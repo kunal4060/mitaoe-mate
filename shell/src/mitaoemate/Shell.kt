@@ -421,7 +421,7 @@ private fun Entry(route: Route, tabStates: SaveableStateHolder) {
             ACTIVITY_HISTORY -> ActivityScreen(showOlder = true)
             SYNC_HISTORY -> {
                 val hostActions = LocalHostAppActions.current
-                SyncHistoryScreen({ hostActions.nextBackgroundSyncAt() }) { details -> BackgroundSyncSetting(details) }
+                SyncHistoryScreen({ hostActions.nextBackgroundSyncAt() }) { BackgroundSyncSetting() }
             }
             DEVELOPER -> {
                 val hostActions = LocalHostAppActions.current

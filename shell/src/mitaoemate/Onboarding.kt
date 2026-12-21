@@ -47,7 +47,7 @@ fun Onboarding(onDone: () -> Unit) {
                 InsightsSetting()
                 host.HostSettingRow(CustomRow.CLASS_MODE)
                 LiveUpdatesSetting()
-                BackgroundSyncSetting {}
+                BackgroundSyncSetting()
                 host.HostSettingRow(CustomRow.CALENDAR)
                 Spacer(Modifier.height(Space.lg))
             }
