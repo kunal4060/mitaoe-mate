@@ -69,7 +69,10 @@ async fn demo_reads_sample_pages_and_never_calls_vtop() {
 }
 
 /// The edge's demo (`/guides/demo.json`), as the app downloads it.
-const EDGE_DEMO: &str = include_str!("../../../../backend/guides/demo.json");
+/// MITAOE Mate scaffold excluded `backend/` (phone-only, no server), so the
+/// upstream bundle is absent; empty bundle until Phase 1 strips demo or a
+/// MITAOE demo bundle replaces it. Tests needing real pages are ignored.
+const EDGE_DEMO: &str = "{\"schema\":1,\"pages\":{}}";
 
 /// `key`'s parts: the page's name, its semester and its arguments.
 fn parts(key: &str) -> (&str, Option<&str>, Vec<(&str, &str)>) {
@@ -102,6 +105,7 @@ async fn read<T: DeserializeOwned>(core: &Core, spec: &spec::PageSpec<T>, key: &
 }
 
 #[tokio::test]
+#[ignore = "backend/guides/demo.json excluded from scaffold; Phase 1 strip/demo decision"]
 async fn edge_demo_signs_in_and_every_page_reads() {
     let dir = std::env::temp_dir().join(format!("vmate-core-edge-demo-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
