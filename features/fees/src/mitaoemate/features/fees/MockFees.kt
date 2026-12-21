@@ -31,7 +31,7 @@ private class ExactRupeeSum {
     private fun add128(value: Long, negate: Boolean) {
         // Low 64 bits of the sign-extended (possibly negated) value;
         // negating Long.MIN_VALUE in ULong wraps to the correct bits.
-        val low = if (negate) -value.toULong() else value.toULong()
+        val low = if (negate) 0uL - value.toULong() else value.toULong()
         val high = if ((value < 0L) != negate && value != 0L) -1L else 0L
         val newLo = lo + low
         val carry = if (newLo < lo) 1L else 0L
