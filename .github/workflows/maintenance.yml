@@ -1,9 +1,10 @@
 name: Maintenance (manual)
-# Manual-only: formats Rust and refreshes yanked lockfile entries, then
-# commits the result. Exists because the dev VM has no cargo, so fmt/lock
-# fixes cannot be produced locally. workflow_dispatch only (repo
-# collaborators), never on push/PR, so it cannot loop or run unreviewed
-# code from forks. Review its commit like any other.
+# Manual-only: formats Rust and refreshes yanked lockfile entries, verifies
+# (fmt/clippy/test/deny) BEFORE committing, then commits to main. Exists
+# because the dev VM has no cargo. workflow_dispatch only, main only.
+# NOTE: GITHUB_TOKEN pushes do not trigger push workflows, so verification
+# happens inside this job; dispatch Rust Check + App Build afterwards for
+# the same-commit record.
 on:
   workflow_dispatch:
     inputs:
@@ -18,15 +19,20 @@ concurrency:
   cancel-in-progress: false
 jobs:
   fmt-and-lock:
-    name: cargo fmt + lockfile refresh
+    name: cargo fmt + lockfile refresh (verified before commit)
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@v1
+      # Third-party actions run BEFORE checkout persists the write token.
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: nightly-2026-11-01
-          components: rustfmt
+          components: rustfmt, clippy
+      - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
+        with:
+          tool: cargo-deny
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Format workspace and erp-proto
         run: |
           cargo fmt --manifest-path rust/Cargo.toml
@@ -36,18 +42,35 @@ jobs:
         env:
           PKGS: ${{ inputs.update_packages }}
         run: |
-          args=""
-          for p in $PKGS; do args="$args -p $p"; done
-          cargo update --manifest-path rust/Cargo.toml $args
-      - name: Commit if changed
+          args=()
+          for p in $PKGS; do
+            [[ $p =~ ^[A-Za-z0-9_-]+(@[0-9][A-Za-z0-9.+-]*)?$ ]] || { echo "bad package spec: $p"; exit 1; }
+            args+=(-p "$p")
+          done
+          cargo update --manifest-path rust/Cargo.toml "${args[@]}"
+      - name: Verify before commit (mirrors Rust Check)
+        run: |
+          bash scripts/ci-annotate.sh maint-fmt cargo fmt --manifest-path rust/Cargo.toml --check
+          bash scripts/ci-annotate.sh maint-erp-fmt cargo fmt --manifest-path rust/erp-proto/Cargo.toml --check
+          bash scripts/ci-annotate.sh maint-clippy cargo clippy --manifest-path rust/Cargo.toml --workspace --all-targets -- -D warnings
+          bash scripts/ci-annotate.sh maint-test cargo test --manifest-path rust/Cargo.toml --workspace
+          bash scripts/ci-annotate.sh maint-erp-clippy cargo clippy --manifest-path rust/erp-proto/Cargo.toml --all-targets -- -D warnings
+          bash scripts/ci-annotate.sh maint-erp-test cargo test --manifest-path rust/erp-proto/Cargo.toml
+          (cd rust && bash ../scripts/ci-annotate.sh maint-deny cargo deny check)
+      - name: Commit if changed (scoped)
         run: |
           if git diff --quiet; then
             echo "no changes"
             exit 0
           fi
           git diff --stat
-          git config user.name "mitaoe-mate maintenance"
-          git config user.email "actions@github.com"
-          git add -A
-          git commit -m "maintenance: cargo fmt + lockfile refresh (manual workflow)"
-          git push
+          unexpected="$(git status --porcelain | grep -vE '^ M rust/.*\.(rs|toml)$|^ M rust/Cargo\.lock$' || true)"
+          if [ -n "$unexpected" ]; then
+            echo "unexpected changes outside rust fmt/lock scope:"; echo "$unexpected"; exit 1
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -u -- 'rust/**/*.rs' rust/Cargo.lock rust/erp-proto/Cargo.lock
+          git commit -m "maintenance: cargo fmt + lockfile refresh (manual workflow, verified in-job)"
+          git pull --rebase origin main
+          git push origin main
