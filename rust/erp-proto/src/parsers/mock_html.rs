@@ -42,11 +42,11 @@ impl MockRow {
     pub(crate) fn opt_u32(&self, page: &str, key: &str) -> ErpResult<Option<u32>> {
         match self.get(key) {
             None => Ok(None),
-            Some(raw) => raw
-                .trim()
-                .parse::<u32>()
-                .map(Some)
-                .map_err(|_| ErpError::layout(page, format!("data-{key} is not a count: {raw:?}"))),
+            Some(raw) => {
+                raw.trim().parse::<u32>().map(Some).map_err(|_| {
+                    ErpError::layout(page, format!("data-{key} is not a count: {raw:?}"))
+                })
+            }
         }
     }
 
@@ -60,22 +60,18 @@ impl MockRow {
     pub(crate) fn opt_f32(&self, page: &str, key: &str) -> ErpResult<Option<f32>> {
         match self.get(key) {
             None => Ok(None),
-            Some(raw) => raw
-                .trim()
-                .parse::<f32>()
-                .map(Some)
-                .map_err(|_| ErpError::layout(page, format!("data-{key} is not a number: {raw:?}"))),
+            Some(raw) => raw.trim().parse::<f32>().map(Some).map_err(|_| {
+                ErpError::layout(page, format!("data-{key} is not a number: {raw:?}"))
+            }),
         }
     }
 
     pub(crate) fn opt_i64(&self, page: &str, key: &str) -> ErpResult<Option<i64>> {
         match self.get(key) {
             None => Ok(None),
-            Some(raw) => raw
-                .trim()
-                .parse::<i64>()
-                .map(Some)
-                .map_err(|_| ErpError::layout(page, format!("data-{key} is not an integer: {raw:?}"))),
+            Some(raw) => raw.trim().parse::<i64>().map(Some).map_err(|_| {
+                ErpError::layout(page, format!("data-{key} is not an integer: {raw:?}"))
+            }),
         }
     }
 

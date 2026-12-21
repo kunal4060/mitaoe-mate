@@ -153,7 +153,10 @@ mod tests {
 
     #[test]
     fn request_debug_hides_query_and_body() {
-        let req = Request::form("https://example.invalid/login?tok=secret", &[("pw", "hunter2")]);
+        let req = Request::form(
+            "https://example.invalid/login?tok=secret",
+            &[("pw", "hunter2")],
+        );
         let shown = format!("{req:?}");
         assert!(!shown.contains("secret"));
         assert!(!shown.contains("hunter2"));

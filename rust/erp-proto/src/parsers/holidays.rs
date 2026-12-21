@@ -16,11 +16,7 @@ pub fn parse_holidays(html: &str, fetched_at_unix: u64) -> ErpResult<HolidaysDat
 }
 
 /// Holiday rows of one mock kind (shared with the dashboard widget).
-pub(crate) fn parse_holiday_rows(
-    page: &str,
-    html: &str,
-    kind: &str,
-) -> ErpResult<Vec<Holiday>> {
+pub(crate) fn parse_holiday_rows(page: &str, html: &str, kind: &str) -> ErpResult<Vec<Holiday>> {
     let mut holidays = Vec::new();
     for row in mock_rows(page, html, kind)? {
         holidays.push(Holiday {

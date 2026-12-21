@@ -4,7 +4,7 @@
 //! `parsers::mod` docs.
 
 use crate::error::ErpResult;
-use crate::parsers::mock_html::{mock_rows, MockRow};
+use crate::parsers::mock_html::{MockRow, mock_rows};
 use crate::types::{Notice, NoticeAttachment, NoticesData};
 
 pub const PAGE: &str = "notices";
@@ -26,8 +26,10 @@ pub(crate) fn parse_notice_rows(page: &str, html: &str, kind: &str) -> ErpResult
 }
 
 fn parse_notice_row(page: &str, row: &MockRow) -> ErpResult<Notice> {
-    let attachment = match (row.opt_string("attachment-label"), row.opt_string("attachment-url"))
-    {
+    let attachment = match (
+        row.opt_string("attachment-label"),
+        row.opt_string("attachment-url"),
+    ) {
         (None, None) => None,
         (label, url) => Some(NoticeAttachment { label, url }),
     };

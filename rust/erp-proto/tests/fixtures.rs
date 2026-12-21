@@ -4,16 +4,16 @@
 //! redacted captures replace the mock extraction.
 
 use erp_proto::error::ErpError;
-use erp_proto::pagespec::{self, Query, MENU_SECTIONS, STUDENT_COMPLETE_DETAIL_TABS};
+use erp_proto::pagespec::{self, MENU_SECTIONS, Query, STUDENT_COMPLETE_DETAIL_TABS};
 use erp_proto::parsers::{
     admit_card, assignments, attendance, attendance_history, course_registered, dashboard,
     disciplinary, exam_registration, exam_schedule, feedback, fees, grievance_history, holidays,
-    hostel_fees, internal_marks, internal_marks_detail, marks_details, mentor, notices,
-    od_records, placement, profile, results, revaluation_details, student_detail, timetable,
+    hostel_fees, internal_marks, internal_marks_detail, marks_details, mentor, notices, od_records,
+    placement, profile, results, revaluation_details, student_detail, timetable,
 };
 use erp_proto::types::{
-    AttendanceStatus, CourseType, ExamRegistrationKind, FeeKind, Weekday,
-    ATTENDANCE_THRESHOLD_PERCENT,
+    ATTENDANCE_THRESHOLD_PERCENT, AttendanceStatus, CourseType, ExamRegistrationKind, FeeKind,
+    Weekday,
 };
 
 const NOW: u64 = 1_767_225_600; // fixed stamp; parsers never read a clock
@@ -121,11 +121,9 @@ fn timetable_is_slot_and_code_only() {
 
 #[test]
 fn internal_marks_course_table_and_component_popup() {
-    let data = internal_marks::parse_internal_marks(
-        include_str!("../fixtures/internal_marks.html"),
-        NOW,
-    )
-    .expect("mock internal marks parse");
+    let data =
+        internal_marks::parse_internal_marks(include_str!("../fixtures/internal_marks.html"), NOW)
+            .expect("mock internal marks parse");
     assert_eq!(data.courses.len(), 3);
     assert!(data.courses[0].components.is_empty()); // popup grain
 
@@ -149,11 +147,9 @@ fn internal_marks_course_table_and_component_popup() {
 fn marks_details_and_results_empty_states_parse() {
     // Both tabs were empty in the recon session; empty is legitimate and
     // the SGPA schema stays unverified (no invented values asserted).
-    let marks = marks_details::parse_marks_details(
-        include_str!("../fixtures/marks_details.html"),
-        NOW,
-    )
-    .expect("empty marks details parse");
+    let marks =
+        marks_details::parse_marks_details(include_str!("../fixtures/marks_details.html"), NOW)
+            .expect("empty marks details parse");
     assert!(marks.rows.is_empty());
     assert!(pagespec::MARKS_DETAILS.is_empty(&marks));
 
@@ -167,8 +163,8 @@ fn marks_details_and_results_empty_states_parse() {
 
 #[test]
 fn fees_fixture_parses_exact_columns_in_paise() {
-    let data = fees::parse_fees(include_str!("../fixtures/fees.html"), NOW)
-        .expect("mock fees parse");
+    let data =
+        fees::parse_fees(include_str!("../fixtures/fees.html"), NOW).expect("mock fees parse");
     assert_eq!(data.kind, FeeKind::Academic);
     assert_eq!(data.gateway.as_deref(), Some("HDFC"));
     assert_eq!(data.rows.len(), 2);
@@ -223,11 +219,9 @@ fn notices_carry_view_attachment() {
 
 #[test]
 fn exam_schedule_parses_verified_columns() {
-    let data = exam_schedule::parse_exam_schedule(
-        include_str!("../fixtures/exam_schedule.html"),
-        NOW,
-    )
-    .expect("mock exam schedule parses");
+    let data =
+        exam_schedule::parse_exam_schedule(include_str!("../fixtures/exam_schedule.html"), NOW)
+            .expect("mock exam schedule parses");
     assert_eq!(data.exams.len(), 2);
     assert_eq!(data.exams[0].date, "2027-05-03");
     assert_eq!(data.exams[0].slot_label, "10:00-13:00");
@@ -236,8 +230,14 @@ fn exam_schedule_parses_verified_columns() {
         data.exams[0].course_name.as_deref(),
         Some("Mock Data Structures")
     );
-    assert_eq!(data.exams[0].registration_kind, ExamRegistrationKind::Regular);
-    assert_eq!(data.exams[1].registration_kind, ExamRegistrationKind::Backlog);
+    assert_eq!(
+        data.exams[0].registration_kind,
+        ExamRegistrationKind::Regular
+    );
+    assert_eq!(
+        data.exams[1].registration_kind,
+        ExamRegistrationKind::Backlog
+    );
     assert_eq!(data.exams[1].start_min, None); // named slot
 }
 
@@ -286,21 +286,16 @@ fn profile_and_student_detail_parse() {
     assert_eq!(data.phone, None);
     assert_eq!(data.extra.len(), 2);
 
-    let detail = student_detail::parse_student_detail(
-        include_str!("../fixtures/student_detail.html"),
-        NOW,
-    )
-    .expect("mock student detail parses");
+    let detail =
+        student_detail::parse_student_detail(include_str!("../fixtures/student_detail.html"), NOW)
+            .expect("mock student detail parses");
     assert_eq!(detail.sections.len(), 4);
     let titles: Vec<&str> = detail.sections.iter().map(|s| s.title.as_str()).collect();
     assert_eq!(
         titles,
         vec!["Student Info", "Personal", "Address", "Qualification"]
     );
-    assert_eq!(
-        detail.sections[0].get("PRN"),
-        Some("MOCK0000001")
-    );
+    assert_eq!(detail.sections[0].get("PRN"), Some("MOCK0000001"));
 }
 
 #[test]
@@ -521,7 +516,11 @@ fn nav_specs_point_at_real_labels() {
                     .find(|(s, _)| *s == section)
                     .map(|(_, items)| *items)
                     .expect("known menu section");
-                assert!(items.contains(&label), "{}: unknown menu label {label}", spec.name);
+                assert!(
+                    items.contains(&label),
+                    "{}: unknown menu label {label}",
+                    spec.name
+                );
             }
             if let Some(tab) = spec.nav.tab_label {
                 assert!(
@@ -595,12 +594,11 @@ fn cache_json_round_trips() {
     let data = dashboard::parse_dashboard(include_str!("../fixtures/dashboard.html"), NOW)
         .expect("mock dashboard parses");
     let json = serde_json::to_string(&data).expect("serializes");
-    let back: erp_proto::types::DashboardData =
-        serde_json::from_str(&json).expect("deserializes");
+    let back: erp_proto::types::DashboardData = serde_json::from_str(&json).expect("deserializes");
     assert_eq!(back, data);
 
-    let fees = fees::parse_fees(include_str!("../fixtures/fees.html"), NOW)
-        .expect("mock fees parse");
+    let fees =
+        fees::parse_fees(include_str!("../fixtures/fees.html"), NOW).expect("mock fees parse");
     let json = serde_json::to_string(&fees).expect("serializes");
     let back: erp_proto::types::FeeStatus = serde_json::from_str(&json).expect("deserializes");
     assert_eq!(back, fees);

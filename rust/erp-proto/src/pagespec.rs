@@ -52,13 +52,13 @@ use crate::http::Request;
 use crate::parsers::{
     admit_card, assignments, attendance, attendance_history, course_registered, dashboard,
     disciplinary, exam_registration, exam_schedule, feedback, fees, grievance_history, holidays,
-    hostel_fees, internal_marks, internal_marks_detail, marks_details, mentor, notices,
-    od_records, placement, profile, results, revaluation_details, student_detail, timetable,
+    hostel_fees, internal_marks, internal_marks_detail, marks_details, mentor, notices, od_records,
+    placement, profile, results, revaluation_details, student_detail, timetable,
 };
 use crate::types::{
     AdmitCardData, AssignmentsData, AttendanceData, AttendanceHistoryData, CourseRegisteredData,
-    DashboardData, DisciplinaryData, ExamRegistrationData, ExamScheduleData, FeedbackData,
-    FeeStatus, GrievanceData, HolidaysData, InternalMarksData, InternalMarksDetailData,
+    DashboardData, DisciplinaryData, ExamRegistrationData, ExamScheduleData, FeeStatus,
+    FeedbackData, GrievanceData, HolidaysData, InternalMarksData, InternalMarksDetailData,
     MarksDetailsData, MentorData, NoticesData, OdRecordsData, PlacementData, ResultData,
     RevaluationData, StudentDetailData, StudentProfile, TimetableData,
 };

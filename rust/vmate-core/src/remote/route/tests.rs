@@ -16,8 +16,7 @@ fn route_and_proxy_files_keep_their_format() {
         let read: Stored = serde_json::from_str(file).unwrap();
         assert_eq!(read.route, route);
     }
-    let proxy =
-        r#"{"server":"https://","url":"https://proxy.example","fetched":5}"#;
+    let proxy = r#"{"server":"https://","url":"https://proxy.example","fetched":5}"#;
     let read: ProxyUrl = serde_json::from_str(proxy).unwrap();
     assert_eq!(serde_json::to_string(&read).unwrap(), proxy);
 }

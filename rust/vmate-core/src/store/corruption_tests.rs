@@ -34,7 +34,8 @@ const VALID_SESSION: &str = r#"{"username":"22BCE0001","saved_at_epoch_ms":17000
 const VALID_SETTINGS: &str = r#"{"theme_mode":"Dark","display_size":110,"pure_black":true}"#;
 const VALID_DEVICE: &str = r#"{"seed":"0000000000000000000000000000000000000000000000000000000000000001","seal_secret":"0000000000000000000000000000000000000000000000000000000000000002","seal_key":"0000000000000000000000000000000000000000000000000000000000000003","clock_offset":0}"#;
 const VALID_CONSENT: &str = r#"{"remembered":["account"]}"#;
-const VALID_FORWARDING: &str = r#"{"server":"https://","id":"mbx-1","address":"otp+mbx-1@","joined":true,"ready":true}"#;
+const VALID_FORWARDING: &str =
+    r#"{"server":"https://","id":"mbx-1","address":"otp+mbx-1@","joined":true,"ready":true}"#;
 const VALID_ROUTE: &str = r#"{"route":"proxy"}"#;
 const VALID_DOCS_INDEX: &str = r#"{"sort":"NameAscending","docs":[{"id":"d1","name":"Syllabus","file":"Syllabus.pdf","uri":"content://doc/1","kind":"Pdf","size":1024,"source":"import","addedAt":1700000000000,"zoom":1.0}]}"#;
 const VALID_ATTENDANCE: &str = r#"{"records":[{"serial":"1","category":"","course_name":"CSE1001 - Intro - ETH","course_code":"CSE1001","course_type":"ETH","faculty_detail":"","classes_attended":"9","total_classes":"10","attendance_percentage":"90","attendence_fat_cat":"","debar_status":"","course_id":"c1"}],"semester_id":"AP2026","update_time":42}"#;

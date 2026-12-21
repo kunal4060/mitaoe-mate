@@ -230,11 +230,7 @@ impl AttendanceCourse {
         }
         // (present + n) / (total + n) >= t  =>  n >= (t*total - present)/(1-t)
         let need = (t * self.classes_total as f32 - self.classes_present as f32) / (1.0 - t);
-        if need <= 0.0 {
-            0
-        } else {
-            need.ceil() as u32
-        }
+        if need <= 0.0 { 0 } else { need.ceil() as u32 }
     }
 }
 
@@ -931,7 +927,10 @@ mod tests {
 
     #[test]
     fn status_and_type_parsing_is_exact() {
-        assert_eq!(AttendanceStatus::parse("PRESENT"), AttendanceStatus::Present);
+        assert_eq!(
+            AttendanceStatus::parse("PRESENT"),
+            AttendanceStatus::Present
+        );
         assert_eq!(AttendanceStatus::parse("ABSENT"), AttendanceStatus::Absent);
         assert_eq!(AttendanceStatus::parse("OD"), AttendanceStatus::Od);
         assert_eq!(AttendanceStatus::parse("Leave"), AttendanceStatus::Other);

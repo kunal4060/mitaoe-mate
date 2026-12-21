@@ -13,8 +13,7 @@ use vtop_proto::dates;
 pub const CLIENT_CONFIG_SCHEMA: i64 = 1;
 
 /// Default Play Store listing URL used when no valid HTTPS `playUrl` is supplied.
-pub const DEFAULT_PLAY_URL: &str =
-    "https://play.google.com/store/apps/details?id=com.mitaoe.mate";
+pub const DEFAULT_PLAY_URL: &str = "https://play.google.com/store/apps/details?id=com.mitaoe.mate";
 
 /// Default GitHub releases URL used when no valid HTTPS `sideloadUrl` is supplied.
 pub const DEFAULT_SIDELOAD_URL: &str = "https://github.com/kunal4060/mitaoe-mate/releases/latest";

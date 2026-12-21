@@ -3,7 +3,7 @@
 //! here. Mock extraction: see `parsers::mod` docs.
 
 use crate::error::ErpResult;
-use crate::parsers::mock_html::{mock_page_attr, mock_rows, parse_slot_range, MockRow};
+use crate::parsers::mock_html::{MockRow, mock_page_attr, mock_rows, parse_slot_range};
 use crate::types::{ExamRegistrationKind, ExamScheduleData, ExamSlot};
 
 pub const PAGE: &str = "exam_schedule";

@@ -178,8 +178,7 @@ async fn keys_are_made_as_the_student() {
     let server = serve(edge.clone()).await;
     let core = signed_in(&core("create").dir, server.clone());
     keep_token(&core, &server);
-    let made =
-        json!({ "id": "ab12cd34", "key": "vtm_secret", "mcpUrl": "https:///mcp" });
+    let made = json!({ "id": "ab12cd34", "key": "vtm_secret", "mcpUrl": "https:///mcp" });
     can(&edge, "keys:create", 201, made);
     let key = core
         .create_key_with(
