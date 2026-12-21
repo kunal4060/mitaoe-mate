@@ -35,7 +35,7 @@ jobs:
       - name: Run detekt
         run: |
           curl -fLo detekt.jar "https://github.com/detekt/detekt/releases/download/v$DETEKT/detekt-cli-$DETEKT-all.jar"
-          java -jar detekt.jar --input app/src,shell/src,core/src,core/src@android,core/src@ios,design/src,design/src@android,design/src@ios,widgets/src,features,themes \
+          bash scripts/ci-annotate.sh detekt java -jar detekt.jar --input app/src,shell/src,core/src,core/src@android,core/src@ios,design/src,design/src@android,design/src@ios,widgets/src,features,themes \
             --excludes '**/VmateFfi*.kt' --config detekt.yml --build-upon-default-config
   build-apk:
     name: Build APK
@@ -85,6 +85,15 @@ jobs:
       # No setup-android step: this relies on the runner image's preinstalled SDK
       # (ANDROID_HOME) or the Kotlin toolchain provisioning its own. Print what is
       # there so a compileSdk/platform failure is diagnosable from the log alone.
+      # compileSdk 37.1 is preinstalled on ubuntu-latest today (verified
+      # 21 Dec 2026); install explicitly so weekly image drift cannot
+      # silently break the build. Package is platforms;android-37.1
+      # (there is no platforms;android-37).
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
+        with:
+          packages: 'platform-tools'
+      - name: Install compileSdk platform
+        run: sdkmanager "platforms;android-37.1" "build-tools;37.0.0"
       - name: Show Android SDK
         run: |
           echo "ANDROID_HOME=${ANDROID_HOME:-unset} ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-unset}"
@@ -98,8 +107,9 @@ jobs:
         run: |
           apk=build/tasks/_app_buildAndroidDebug/gradle-project-debug.apk
           test -f "$apk"
+          unzip -l "$apk" > /tmp/apk-listing.txt
           for abi in arm64-v8a armeabi-v7a; do
-            unzip -l "$apk" | grep -q "lib/$abi/libvmate_ffi.so" || { echo "$apk is missing $abi libvmate_ffi.so" >&2; exit 1; }
+            grep -q "lib/$abi/libvmate_ffi.so" /tmp/apk-listing.txt || { echo "$apk is missing $abi libvmate_ffi.so" >&2; exit 1; }
           done
           ls -lh "$apk"
       # Upload before the tests so a test failure still leaves a usable APK.
