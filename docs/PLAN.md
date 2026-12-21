@@ -820,6 +820,36 @@ per distribution path; **ABI decision with numbers**: armeabi-v7a doubles native
 build cost — keep for release only if the MITAOE user base plausibly includes
 32-bit devices, else arm64-only and say so in the listing.
 
+### Testing phase — 5-loop verification (Kunal's standing order, 21 Dec 2026)
+
+After the app is built, it is tested thoroughly before any release: code read
+line by line, all tests run, the full loop repeated **at least 5 times**,
+including security testing — everything possible. No time pressure; quality
+and completeness first. Each loop is documented with numbers (run links,
+test counts, findings opened/closed) in COORDINATION.md; a loop with an
+unexplained red item does not count as clean.
+
+1. **Loop 1 — compile/CI:** both workflows (App Build, Rust Check) green on
+   the same commit: detekt, Rust fmt/clippy/test, cargo-deny, both-ABI
+   native build, Kotlin build + tests, APK artifact verified. This loop
+   starts at Phase 0.5 and re-runs on every push thereafter.
+2. **Loop 2 — unit + parser fixture tests:** every Rust/Kotlin test suite
+   green; every ERP page spec has scrubbed fixtures + goldens; parser drift
+   guards proven to fail loudly on mutated fixtures.
+3. **Loop 3 — line-by-line code review:** every module read end to end
+   (design, themes, shell, features, core, Rust crates), findings logged
+   and fixed or explicitly accepted with reason; rename leftovers
+   (vitapmate/vmate strings, deep links, log tags) grepped to zero or
+   justified.
+4. **Loop 4 — security audit:** credential sealing (Keystore), session
+   handling/expiry, no secrets or real student data in repo/history,
+   consent gate, network scope (ERP + public sources only, no telemetry
+   by default), dependency audit (cargo-deny + Kotlin deps), permissions
+   audit, WebView/payment handoff review.
+5. **Loop 5 — repeat:** loops 1–4 again in full on the fixed tree; repeat
+   until a complete pass is clean. Minimum 5 documented loops total
+   before release; more if any loop finds a blocker/major.
+
 ## 10. Risks, posture, threat model
 
 1. **Captcha/session/lockout** (§5) — the product's central risk. Mitigated by
