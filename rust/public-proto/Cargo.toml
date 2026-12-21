@@ -1,0 +1,23 @@
+[package]
+name = "public-proto"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "MITAOE public-web data without I/O: academic calendar, MSE/ESE timetable, fee calculator, contacts, alumni jobs, clubs, PYQ/notes links and mess menu (source-stamped types, sans-I/O parsers, mock fixtures)"
+
+# Standalone on purpose: this crate is NOT yet a member of ../Cargo.toml's
+# workspace (see README.md), mirroring erp-proto. The empty [workspace]
+# table detaches it from the parent workspace so `cargo test` here does
+# not try to build the app crates. When the crate is wired into the
+# engine, delete this table, add "public-proto" to the parent workspace
+# members, and switch the dependency versions below to `workspace = true`
+# where the parent defines them.
+[workspace]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+
+[dev-dependencies]
+serde_json = "1"

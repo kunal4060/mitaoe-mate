@@ -1,0 +1,31 @@
+# MOCK FIXTURE: invented sample data. Clubs feed (PLAN.md P2).
+# 22 active mock club cards + Equilibrium fest card + dormant TEDx card,
+# mirroring the verified shape (22 cards, Equilibrium tech fest, TEDx
+# dormant since 2023). Club names below are invented, not the real list.
+Source: MITAOE clubs page (public web) [MOCK]
+Source-Url: https://example.invalid/clubs
+Published: 2099-07-01
+Mock Club 01 | Technical | active | https://example.invalid/clubs/01 | Mock club 01 description
+Mock Club 02 | Cultural | active | https://example.invalid/clubs/02 | Mock club 02 description
+Mock Club 03 | Sports | active | https://example.invalid/clubs/03 | Mock club 03 description
+Mock Club 04 | Social | active | https://example.invalid/clubs/04 | Mock club 04 description
+Mock Club 05 | Technical | active | https://example.invalid/clubs/05 | Mock club 05 description
+Mock Club 06 | Cultural | active | https://example.invalid/clubs/06 | Mock club 06 description
+Mock Club 07 | Sports | active | https://example.invalid/clubs/07 | Mock club 07 description
+Mock Club 08 | Social | active | https://example.invalid/clubs/08 | Mock club 08 description
+Mock Club 09 | Technical | active | https://example.invalid/clubs/09 | Mock club 09 description
+Mock Club 10 | Cultural | active | https://example.invalid/clubs/10 | Mock club 10 description
+Mock Club 11 | Sports | active | https://example.invalid/clubs/11 | Mock club 11 description
+Mock Club 12 | Social | active | https://example.invalid/clubs/12 | Mock club 12 description
+Mock Club 13 | Technical | active | https://example.invalid/clubs/13 | Mock club 13 description
+Mock Club 14 | Cultural | active | https://example.invalid/clubs/14 | Mock club 14 description
+Mock Club 15 | Sports | active | https://example.invalid/clubs/15 | Mock club 15 description
+Mock Club 16 | Social | active | https://example.invalid/clubs/16 | Mock club 16 description
+Mock Club 17 | Technical | active | https://example.invalid/clubs/17 | Mock club 17 description
+Mock Club 18 | Cultural | active | https://example.invalid/clubs/18 | Mock club 18 description
+Mock Club 19 | Sports | active | https://example.invalid/clubs/19 | Mock club 19 description
+Mock Club 20 | Social | active | https://example.invalid/clubs/20 | Mock club 20 description
+Mock Club 21 | Technical | active | https://example.invalid/clubs/21 | Mock club 21 description
+Mock Club 22 | Cultural | active | https://example.invalid/clubs/22 | Mock club 22 description
+Equilibrium | Tech fest | fest | https://example.invalid/equilibrium | Mock fest card (Equilibrium is the verified tech fest)
+TEDx | Talks | dormant-since:2023 |  | Dormant since 2023 - never listed as active

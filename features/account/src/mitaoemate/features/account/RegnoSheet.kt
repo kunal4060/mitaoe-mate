@@ -34,7 +34,13 @@ import androidx.compose.ui.unit.dp
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class, ExperimentalComposeUiApi::class)
 @Composable
-fun RegnoSheet() {
+/** Local-only build (RED-TEAM-2 P0-2): the registration number is never shared, so no sheet. */
+fun RegnoSheet() = Unit
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class, ExperimentalComposeUiApi::class)
+@Composable
+@Suppress("unused")
+private fun RegnoSheetRemoteDisabled() {
     val request = AppStore.view.consent as? ConsentAsk.Regno ?: return
     val sheet = rememberAppSheetState()
     val scope = rememberCoroutineScope()
@@ -89,7 +95,10 @@ fun RegnoSheet() {
 }
 
 @Composable
-fun RegnoSharingSetting(sharing: RegnoSharing, onChanged: () -> Unit) {
+fun RegnoSharingSetting(sharing: RegnoSharing, onChanged: () -> Unit) = Unit
+@Suppress("unused")
+@Composable
+private fun RegnoSharingSettingRemoteDisabled(sharing: RegnoSharing, onChanged: () -> Unit) {
     val scope = rememberCoroutineScope()
     val haptics = rememberHaptics()
     val on = sharing == RegnoSharing.SHARED

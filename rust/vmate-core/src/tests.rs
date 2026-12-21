@@ -459,6 +459,8 @@ async fn a_cancelled_otp_makes_the_next_relogin_start_fresh() {
     // Calls that need VTOP's session (Connected apps) answer with the open challenge too,
     // without checking the session with VTOP, which would wipe the challenge.
     let _gate = consent::tests::yes(&core);
+    // Local-only build: cookies never leave, so no OTP-required handover.
+    #[cfg(feature = "remote-server")]
     assert_eq!(
         core.handover_cookies(
             "f",
@@ -764,6 +766,7 @@ async fn stale_session_needing_otp_returns_otp_required() {
 }
 
 #[test]
+#[cfg(feature = "remote-server")]
 fn sign_out_forgets_the_connection_choice() {
     let dir = std::env::temp_dir().join(format!("vmate-core-route-out-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);

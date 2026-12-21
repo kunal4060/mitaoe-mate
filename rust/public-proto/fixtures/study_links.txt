@@ -1,0 +1,10 @@
+# MOCK FIXTURE: invented URLs. PYQ/notes deep-links (PLAN.md P3).
+# Deep-link only with permission/credit; no bundling/mirroring/scraping.
+# The 5,795 count mirrors the verified pyqs figure (21 Dec 2026); the
+# URLs below are placeholders, not the real org links.
+Source: GitHub org mitaoe (public web) [MOCK]
+Source-Url: https://example.invalid/mitaoe
+Published: 2099-07-01
+Mock PYQs | pyq | https://example.invalid/mitaoe/pyqs | 5,795 | Linked with permission - credit: GitHub org mitaoe maintainers (mock)
+Mock Notes | notes | https://example.invalid/mitaoe/notes |  | Linked with permission - credit: notes maintainers (mock)
+Mock CP Reminders | cp-reminders | https://example.invalid/mitaoe/cp-reminders |  | Linked with permission - credit: cp-reminders maintainers (mock)

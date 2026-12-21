@@ -17,26 +17,20 @@ import com.composables.icons.lucide.ChevronRight
 import com.composables.icons.lucide.FolderDown
 import com.composables.icons.lucide.LogOut
 import com.composables.icons.lucide.Lucide
-import com.composables.icons.lucide.Network
-import com.composables.icons.lucide.Server
 import com.composables.icons.lucide.TriangleAlert
 import com.composables.icons.lucide.Utensils
 import kotlinx.coroutines.launch
 import mitaoemate.core.Core
 import mitaoemate.core.CustomRow
-import mitaoemate.core.DevAction
-import mitaoemate.core.Route as VtopRoute
 import mitaoemate.core.SettingRow
 import mitaoemate.core.SettingsHost
 import mitaoemate.core.SettingsPage
 import mitaoemate.core.SwitchKey
-import mitaoemate.core.VitianStatus
 import mitaoemate.core.settingsRows
 import mitaoemate.data.Downloads
 import mitaoemate.data.SemesterChoice
 import mitaoemate.data.Settings
 import mitaoemate.data.accountVersion
-import mitaoemate.data.attempt
 import mitaoemate.data.coreFlow
 import mitaoemate.data.orNull
 import mitaoemate.data.signOut
@@ -47,7 +41,6 @@ import mitaoemate.ui.AppDialog
 import mitaoemate.ui.AppTheme
 import mitaoemate.ui.Button
 import mitaoemate.ui.ButtonVariant
-import mitaoemate.ui.CONNECTION
 import mitaoemate.ui.Chevron
 import mitaoemate.ui.DownloadFolderDialog
 import mitaoemate.ui.GroupItem
@@ -55,24 +48,14 @@ import mitaoemate.ui.LocalNav
 import mitaoemate.ui.LocalUser
 import mitaoemate.ui.Page
 import mitaoemate.ui.Route
-import mitaoemate.ui.TextDialog
-import mitaoemate.ui.ToastTone
-import mitaoemate.ui.showToast
 import mitaoemate.ui.SETTINGS
 import mitaoemate.ui.SettingsGroup
-import mitaoemate.ui.StatusChip
-import mitaoemate.ui.VITIAN_BACKUP
 import mitaoemate.ui.groups
-import mitaoemate.ui.neutralTone
 import mitaoemate.ui.rememberOnResume
 import mitaoemate.ui.shortSemesterName
-import mitaoemate.ui.title
 
 /** Last cached profile summary per user so Settings renders its header on frame 1 without popping in. */
 private var lastSettingsProfile: Pair<String?, Triple<String, String, String>>? = null
-
-/** Last read chosen route so the Connection row renders its chip on frame 1. */
-private var lastChosenRoute: VtopRoute? = null
 
 @Composable
 fun SettingsScreen() {
@@ -99,9 +82,6 @@ fun SettingsScreen() {
     val needs = buildList {
         if (AppStore.view.account.rejected) add(Need("Your account", "ERP rejected the saved password", "account") { nav.push(Route.Screen(ACCOUNT)) })
         if (caps.backgroundSync) syncPaused(env.syncAvailable())?.let { add(Need("Check for changes", "Paused: $it", "sync") { nav.push(Route.Settings(SettingsPage.NOTIFICATIONS)) }) }
-        if (AppStore.view.features.vitianBackup && AppStore.view.vitian.available && !AppStore.view.account.demo && AppStore.view.vitian.status is VitianStatus.Expired) {
-            add(Need("VITian backup", "Backup session expired — tap to renew", "vitian") { nav.push(Route.Screen(VITIAN_BACKUP)) })
-        }
         if (caps.classMode && env.classModeSupported() && s.classMode && !dndAccess) add(Need("Allow Do Not Disturb access", "Allow MITAOE Mate so it can silence your phone during classes", "class_mode") { env.allowClassMode() })
         if (caps.liveUpdates && env.liveUpdatesSupported() && s.liveUpdates && !promotable) add(Need("Allow Live updates", "Allow Live updates in Android settings so they appear on your lock screen and status bar", "live_updates") { openLiveUpdates() })
     }
@@ -140,13 +120,13 @@ private fun SettingsCustomRow(id: CustomRow) {
     when (id) {
         CustomRow.SEMESTER -> SemesterSetting()
         CustomRow.OTP_AUTOFILL -> Unit // OTP auto-fill removed (phone-only build); Rust row renders nothing.
-        CustomRow.VITIAN_BACKUP -> VitianBackupSetting { nav.push(Route.Screen(VITIAN_BACKUP)) }
+        CustomRow.VITIAN_BACKUP -> Unit // Server backup removed (local-only build); Rust row renders nothing.
         CustomRow.BACKGROUND_SYNC -> if (caps.backgroundSync) {
             BackgroundSyncSetting {}
             SyncOptions()
         }
-        CustomRow.CONNECTION -> ConnectionRow()
-        CustomRow.SERVER -> ServerRow()
+        CustomRow.CONNECTION -> Unit // Proxy route removed (local-only build); ERP is reached directly.
+        CustomRow.SERVER -> Unit // Server URL setting removed (local-only build); no server can be configured.
         CustomRow.ATTENDANCE_GUIDE -> GroupItem(
             "How the numbers work",
             "settings.attendance_guide",
@@ -174,31 +154,6 @@ private fun SettingsCustomRow(id: CustomRow) {
         CustomRow.SIGN_OUT -> SignOutButton()
         else -> Unit
     }
-}
-
-@Composable
-private fun ConnectionRow() {
-    val nav = LocalNav.current
-    val route by produceState(lastChosenRoute) {
-        val loaded = orNull { coreFlow("settings.route") { c, f -> c.routeStatus(f) } }
-        if (loaded != null) {
-            lastChosenRoute = loaded.chosen
-            value = loaded.chosen
-        }
-    }
-    GroupItem(
-        "How the app reaches ERP",
-        "settings.connection",
-        Lucide.Network,
-        "Use Data saver to shrink ERP pages on slow or limited networks",
-        onClick = { nav.push(Route.Screen(CONNECTION)) },
-        trailing = { Chevron() },
-        below = route?.let { chosen ->
-            {
-                Row(Modifier.padding(top = 6.dp)) { StatusChip(chosen.title(), neutralTone) }
-            }
-        },
-    )
 }
 
 private class Need(val title: String, val text: String, val tag: String, val onClick: () -> Unit)
@@ -278,9 +233,9 @@ fun rememberSettingsRows(page: SettingsPage): List<SettingRow> {
         dndAccess = dndAccess,
         livePromoted = livePromoted,
         semester = semesters?.items?.firstOrNull { it.id == semesters.selected }?.let(::shortSemesterName),
-        vitianAvailable = features.vitianBackup && AppStore.view.vitian.available,
-        connectedApps = features.serverConfigured,
-        proxy = features.proxy,
+        vitianAvailable = false, // Local-only build: no server backup, whatever cached flags say.
+        connectedApps = false,
+        proxy = false,
     )
     val settings = Settings.current
     return remember(page, settings, host) { settingsRows(page, settings, host) }
@@ -311,58 +266,3 @@ fun SettingsRows(page: SettingsPage, custom: @Composable (CustomRow) -> Unit = {
 
 @Composable
 fun InsightsSetting() = SettingsRows(SettingsPage.INSIGHTS)
-
-@Composable
-private fun ServerRow() {
-    val scope = rememberCoroutineScope()
-    val debuggable = isDebugBuild()
-    var edit by remember { mutableStateOf(false) }
-    var serverRead by remember { mutableIntStateOf(0) }
-    val server by produceState<String?>(null, serverRead) {
-        value = orNull { coreFlow("settings.server") { c, f -> c.devForwardingServer(f) } }
-    }
-    val detail = when (val current = server) {
-        null -> "…"
-        "" -> "Not set (local only)"
-        else -> current
-    }
-    GroupItem("Server", "settings.server", Lucide.Server, detail, onClick = { edit = true }, trailing = { Chevron() })
-    if (edit) {
-        val hint = if (debuggable) {
-            "Convex server URL (https://..., or http://... in debug builds). Leave empty or tap Default to reset."
-        } else {
-            "Convex server URL (https://...). Leave empty or tap Default to reset."
-        }
-        TextDialog(
-            "Server",
-            hint,
-            server.orEmpty(),
-            number = false,
-            check = { raw ->
-                val trimmed = raw.trim()
-                trimmed.isEmpty() || trimmed.startsWith("https://") || (debuggable && trimmed.startsWith("http://"))
-            },
-            onDismiss = { edit = false },
-            onDefault = {
-                scope.launch {
-                    attempt { coreFlow("settings.server") { c, f -> c.devAction(f, DevAction.SetForwardingServer(null)) } }
-                        .onSuccess {
-                            serverRead++
-                            showToast("Server reset", "Using the build default.")
-                        }
-                        .onFailure { showToast("Couldn't reset server", "Try again in a moment.", tone = ToastTone.Error) }
-                }
-            },
-        ) { url ->
-            val trimmed = url.trim().ifEmpty { null }
-            scope.launch {
-                attempt { coreFlow("settings.server") { c, f -> c.devAction(f, DevAction.SetForwardingServer(trimmed)) } }
-                    .onSuccess {
-                        serverRead++
-                        showToast(if (trimmed == null) "Server cleared" else "Server set", trimmed ?: "Local-only mode.")
-                    }
-                    .onFailure { showToast("Invalid server URL", if (debuggable) "Use https:// or http://." else "Use an https:// URL.", tone = ToastTone.Error) }
-            }
-        }
-    }
-}

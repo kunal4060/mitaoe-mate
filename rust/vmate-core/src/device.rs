@@ -264,7 +264,15 @@ impl Core {
 impl Core {
     /// Saves the FCM token and sends it to the server once this install has an identity there.
     pub async fn set_push_token(&self, flow: String, token: String) -> Result<(), CoreError> {
-        traced("set_push_token", &flow, async {
+        // Local-only build: no server to register the token with, so it is
+        // neither stored nor sent (RED-TEAM-2 P0-2).
+        #[cfg(not(feature = "remote-server"))]
+        {
+            let _ = (&flow, &token);
+            return Ok(());
+        }
+        #[cfg(feature = "remote-server")]
+        return traced("set_push_token", &flow, async {
             self.device();
             self.update_device(|d| d.push_token = Some(SecretString::from(token.clone())));
             if !self.feature_flags().connected_apps || !self.has_convex_backend() {
@@ -280,7 +288,9 @@ impl Core {
                 sent => sent.map(drop).map_err(CoreError::from),
             }
         })
-        .await
+        .await;
+        #[allow(unreachable_code, reason = "one cfg branch above always returns")]
+        Ok(())
     }
 }
 

@@ -13,7 +13,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import mitaoemate.core.AppEvents
 import mitaoemate.core.Core
-import mitaoemate.core.ForwardingAction
 import mitaoemate.core.HandoverStatus
 import mitaoemate.core.activitySave
 import mitaoemate.core.PlatformCleanup
@@ -26,6 +25,9 @@ import mitaoemate.platform.AtomicFlag
 import mitaoemate.platform.postMain
 
 var accountVersion by mutableIntStateOf(0)
+
+/** The demo account's username (vmate-core/src/demo.rs); the only account allowed in this demo-only build. */
+private const val DEMO_USERNAME = "DEMO2026"
 
 /**
  * Rust's sign-out, which also lets go of what was kept for the student; the app follows Rust's
@@ -88,6 +90,24 @@ abstract class CoreHolder internal constructor() {
     /** Publishes the [Core] that [open] makes (or its failure), then does the start's housekeeping. Off the main thread. */
     internal suspend fun boot(cacheDir: String, open: suspend () -> Core) {
         runCatching { open() }.fold({ created ->
+            // P0-1 (docs/RED-TEAM-2.md): demo-only until the MasterSoft erp-client lands.
+            // A real account restored from a previous build would otherwise stay signed in
+            // here, and any fetch/sync could silently re-login with its saved password
+            // through the legacy VTOP client (captcha auto-solve included). Sign it out —
+            // which also wipes the saved password/session — before the core is published
+            // or anything prefetches, so no Kotlin path can reach that re-login. The demo
+            // account is the only one allowed to survive a restart in this build.
+            runCatching {
+                flow("login.demo_only") { id ->
+                    withContext(Dispatchers.IO) {
+                        val saved = created.savedAccount(id)?.username ?: created.signedInUser(id)
+                        if (saved != null && !saved.equals(DEMO_USERNAME, ignoreCase = true)) {
+                            Log.info("ui.login", "demo-only build: signing out restored non-demo account", id)
+                            created.signOut(id, false)
+                        }
+                    }
+                }
+            }.onFailure { e -> Log.warn("ui.login", "demo-only sign-out failed: ${e::class.simpleName}") }
             core.complete(created)
             if (Settings.current.calculatedInsights) TimetablePrefetch.start(created)
         }) { e ->
@@ -112,31 +132,23 @@ abstract class CoreHolder internal constructor() {
     }
 
     /**
-     * Asks Rust (`Core.proveInBackground`) to prove who the student is in the background, handing
-     * it the current network facts from [SystemPort.connectivity]. Rust shows the first-time
-     * registration-number sheet when unasked, applies the network and timeout rules, and joins
-     * concurrent calls under `RunKey.Proof`.
+     * P0-1 demo-only (docs/RED-TEAM-2.md): hard-disabled. Background identity proof can
+     * drive a silent re-login with the saved password through the legacy VTOP client, so
+     * it must not run until the MasterSoft erp-client (manual captcha, no silent
+     * re-login) replaces it. Kept as a no-op so callers need no demo-only branches.
      */
     fun proveInBackground() {
-        val system = systemPort ?: return
-        AppScope.launch {
-            attempt {
-                flow("account.prove_background") { f ->
-                    withContext(Dispatchers.IO) { await().proveInBackground(f, system.connectivity()) }
-                }
-            }.onFailure { Log.info("account", "background proof not done: ${it::class.simpleName}") }
-        }
+        Log.info("account", "background proof disabled in demo-only build")
     }
 
     /**
-     * Takes this phone off the forwarding addresses a sign-out (or another student signing in) left
-     * behind, in the background; Rust keeps the list until the edge confirms each.
+     * P0-1 demo-only (docs/RED-TEAM-2.md): hard-disabled for the same reason as
+     * [proveInBackground] — leaving old forwarding addresses first takes an identity,
+     * which can drive a silent re-login. Queued leaves simply stay queued in Rust until
+     * real ERP login lands; nothing is sent in this build.
      */
     fun leaveOldForwarding() {
-        AppScope.launch {
-            attempt { flow("forwarding.leave", unattended = true) { f -> withContext(Dispatchers.IO) { await().forwardingAction(f, ForwardingAction.LEAVE_OLD) } } }
-                .onFailure { Log.warn("forwarding", "leave failed: ${it::class.simpleName}") }
-        }
+        Log.info("forwarding", "forwarding leave disabled in demo-only build")
     }
 
     suspend fun await(): Core = core.await()

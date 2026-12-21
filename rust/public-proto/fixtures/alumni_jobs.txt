@@ -1,0 +1,11 @@
+# MOCK FIXTURE: invented sample data. Alumni jobs feed (PLAN.md P8).
+# Companies, roles and salary bands are invented; bands are shown as
+# printed with parsed bounds alongside. No applying in-app.
+Source: MITAOE alumni jobs feed (public web) [MOCK]
+Source-Url: https://example.invalid/alumni/jobs
+Published: 2099-09-01
+Mock Software Engineer | Mock Systems Pvt Ltd | Pune | ₹6-9 LPA | 2099-08-28 | https://example.invalid/alumni/jobs/1
+Mock Data Analyst | Mock Analytics | Remote | ₹6.5 LPA | 2099-08-30 | https://example.invalid/alumni/jobs/2
+Mock Support Engineer | Mock Cloud | Bengaluru | Rs 600000 - 900000 per annum | 2099-08-20 |
+Mock Intern | Mock Startup | Alandi | ₹50,000 per month | 2099-09-01 | https://example.invalid/alumni/jobs/4
+Mock Designer | Mock Studio | Pune | Not disclosed |  | https://example.invalid/alumni/jobs/5

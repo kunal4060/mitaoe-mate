@@ -1,0 +1,15 @@
+# MOCK FIXTURE: invented dishes. Mess menu PDF text (PLAN.md P9).
+# Dated 2024-25 like the real found PDF, so the stale-menu guard is
+# exercised: against a later current year this must label stale, never
+# present as today's menu.
+Source: MITAOE mess menu PDF (public web) [MOCK]
+Source-Url: https://example.invalid/mess-menu.pdf
+Published: 2024-07-15
+Academic-Year: 2024-25
+Monday | Mock Poha | Mock Dal Rice | Mock Tea | Mock Roti Sabzi
+Tuesday | Mock Upma | Mock Rajma Rice |  | Mock Khichdi
+Wednesday | Mock Idli | Mock Chole Rice | Mock Tea | Mock Roti Dal
+Thursday | Mock Paratha | Mock Kadhi Rice |  | Mock Pulao
+Friday | Mock Sabudana | Mock Misal Pav | Mock Tea | Mock Roti Sabzi
+Saturday | Mock Dosa | Mock Biryani (mock) |  | Mock Dal Khichdi
+Sunday | Mock Puri Bhaji | Mock Special Thali (mock) | Mock Tea | Mock Light Dinner

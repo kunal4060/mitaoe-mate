@@ -154,7 +154,7 @@ private fun resolveNothingMono(dark: Boolean, pureBlack: Boolean): Pair<ColorSch
             errorContainer = Color(0xFFFFDAD6),
             onErrorContainer = Color(0xFF410002),
             outline = Color(0xFF7D7D85),
-            outlineVariant = Color(0xFFC4C4BE),
+            outlineVariant = Color(0xFF858581),
             scrim = Color(0xFF000000),
             surfaceBright = Color(0xFFFFFFFF),
             surfaceDim = Color(0xFFDDDDD6),
@@ -165,7 +165,9 @@ private fun resolveNothingMono(dark: Boolean, pureBlack: Boolean): Pair<ColorSch
             surfaceContainerHighest = Color(0xFFDADAD3),
         )
     } else {
-        // The background is OLED black either way; pure black only drops the card layers a notch.
+        // Near-black by default (pure black halates under white text); the pure-black
+        // setting still gets true OLED black and drops the card layers a notch.
+        val bg = if (pureBlack) Color.Black else Color(0xFF0C0C0E)
         val low = if (pureBlack) Color(0xFF101013) else Color(0xFF131316)
         val mid = if (pureBlack) Color(0xFF151519) else Color(0xFF18181C)
         darkColorScheme(
@@ -182,9 +184,9 @@ private fun resolveNothingMono(dark: Boolean, pureBlack: Boolean): Pair<ColorSch
             onTertiary = Color(0xFFFFFFFF),
             tertiaryContainer = Color(0xFF3A0B0E),
             onTertiaryContainer = Color(0xFFFFD9DA),
-            background = Color(0xFF000000),
+            background = bg,
             onBackground = Color(0xFFF2F2F2),
-            surface = Color(0xFF000000),
+            surface = bg,
             onSurface = Color(0xFFF2F2F2),
             surfaceVariant = Color(0xFF1B1B1F),
             onSurfaceVariant = Color(0xFF9A9AA4),
@@ -195,12 +197,12 @@ private fun resolveNothingMono(dark: Boolean, pureBlack: Boolean): Pair<ColorSch
             onError = Color(0xFF1A0002),
             errorContainer = Color(0xFF4A0E12),
             onErrorContainer = Color(0xFFFFDAD9),
-            outline = Color(0xFF5A5A63),
-            outlineVariant = Color(0xFF2A2A30),
+            outline = Color(0xFF767680),
+            outlineVariant = Color(0xFF62626E),
             scrim = Color(0xFF000000),
             surfaceBright = Color(0xFF2A2A2F),
-            surfaceDim = Color(0xFF000000),
-            surfaceContainerLowest = Color(0xFF000000),
+            surfaceDim = bg,
+            surfaceContainerLowest = bg,
             surfaceContainerLow = low,
             surfaceContainer = mid,
             surfaceContainerHigh = Color(0xFF1B1B1F),

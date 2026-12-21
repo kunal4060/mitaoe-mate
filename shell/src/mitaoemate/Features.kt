@@ -7,6 +7,7 @@ import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.Settings
 import com.composables.icons.lucide.SquareActivity
 import com.composables.icons.lucide.Utensils
+import mitaoemate.features.admitcard.admitCardFeature
 import mitaoemate.features.attendance.attendanceFeature
 import mitaoemate.features.biometric.biometricFeature
 import mitaoemate.features.calendar.calendarFeature
@@ -14,8 +15,11 @@ import mitaoemate.features.coursepage.coursePageFeature
 import mitaoemate.features.docs.docsFeature
 import mitaoemate.features.docs.messFeature
 import mitaoemate.features.exams.examsFeature
+import mitaoemate.features.fees.feesFeature
 import mitaoemate.features.grades.gradesFeature
 import mitaoemate.features.marks.marksFeature
+import mitaoemate.features.notices.noticesFeature
+import mitaoemate.features.od.odFeature
 import mitaoemate.features.outing.outingFeature
 import mitaoemate.features.profile.profileFeature
 import mitaoemate.features.timetable.timetableFeature
@@ -28,8 +32,8 @@ import mitaoemate.ui.SETTINGS
 
 val featureGroups: List<Pair<String, List<Feature>>> = listOf(
     "Classes" to listOf(timetableFeature, attendanceFeature, coursePageFeature),
-    "Exams and results" to listOf(examsFeature, marksFeature, gradesFeature),
-    "Campus" to listOf(calendarFeature, outingFeature, biometricFeature, messFeature),
+    "Exams and results" to listOf(examsFeature, admitCardFeature, marksFeature, gradesFeature, odFeature),
+    "Campus" to listOf(calendarFeature, noticesFeature, feesFeature, outingFeature, biometricFeature, messFeature),
     "Tools" to listOf(docsFeature, profileFeature, vtopFeature),
 )
 

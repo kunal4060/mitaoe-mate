@@ -62,7 +62,21 @@ private const val EXTENSION_URL = "https://github.com/kunal4060/mitaoe-mate"
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
+/** Local-only build (RED-TEAM-2 P0-2): connected apps need a server, so this screen is inert. */
 fun ConnectedAppsScreen() {
+    Page("Connected apps", CONNECTED_APPS) { padding ->
+        Text(
+            "Connected apps aren't available in this build. Your ERP login stays on this phone.",
+            Modifier.padding(padding).padding(20.dp),
+            style = MaterialTheme.typography.bodyMedium,
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+@Suppress("unused")
+private fun ConnectedAppsScreenRemoteDisabled() {
     val scope = rememberCoroutineScope()
     val uri = LocalUriHandler.current
     val mcpUrl = rememberServer() + "/mcp"

@@ -126,7 +126,7 @@ fun <T> ConnectedChoice(
                         onCheckedChange = { haptics.tick(); onSelect(option) },
                         modifier = when {
                             growing -> Modifier.weight(weight)
-                            iconOnly -> Modifier.size(width = 56.dp, height = 40.dp)
+                            iconOnly -> Modifier.size(width = 56.dp, height = 48.dp) // was 40dp tall (P1 #10)
                             even -> Modifier.weight(1f)
                             else -> Modifier.weight((texts[i] + TightPadding * 2).value)
                         }

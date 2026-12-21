@@ -56,7 +56,20 @@ private val CHOICES = listOf(
 )
 
 @Composable
+/** Local-only build (RED-TEAM-2 P0-2): no proxy route; ERP is always reached directly. */
 fun ConnectionScreen() {
+    Page("How the app reaches ERP", CONNECTION) { padding ->
+        Text(
+            "MITAOE Mate connects straight to ERP from your phone. There is no server route in this build.",
+            Modifier.padding(padding).padding(20.dp),
+            style = MaterialTheme.typography.bodyMedium,
+        )
+    }
+}
+
+@Composable
+@Suppress("unused")
+private fun ConnectionScreenRemoteDisabled() {
     val scope = rememberCoroutineScope()
     val haptics = rememberHaptics()
     var status by remember { mutableStateOf(lastRouteStatus) }

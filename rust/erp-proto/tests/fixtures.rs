@@ -495,7 +495,7 @@ fn menu_and_tab_labels_are_the_recon_vocabulary() {
             .map(|(_, items)| *items)
             .expect("excluded label's section is known");
         assert!(
-            !items.contains(&label),
+            !items.iter().any(|item| *item == label),
             "excluded label must not be navigable: {label}"
         );
     }
@@ -598,7 +598,7 @@ fn request_builders_refuse_until_mechanics_captured() {
     );
     // A discovered href alone does not unlock a builder.
     let with_href = Query {
-        semester: None,
+        term: None,
         args: &[],
         discovered_href: Some("/mock-session-encrypted-path"),
     };
@@ -612,7 +612,7 @@ fn request_builders_refuse_until_mechanics_captured() {
         Err(ErpError::InvalidArgument(_))
     ));
     let popup_query = Query {
-        semester: None,
+        term: None,
         args: &[("course_code", "MOCK301")],
         discovered_href: None,
     };

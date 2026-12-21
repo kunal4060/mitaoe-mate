@@ -1,0 +1,162 @@
+//! PYQ / notes / cp-reminders deep-links (PLAN.md P3).
+//!
+//! The GitHub org `mitaoe` hosts pyqs (**5,795 papers**, verified
+//! 21 Dec 2026), an active cp-reminders repo and a notes site. These
+//! are **deep-links only, with permission/credit shown**: no bundling,
+//! mirroring or scraping of papers/notes into the app, ever. That rule
+//! is structural here — a [`StudyLink`] cannot be parsed without a
+//! credit note, and there is no field that could carry paper content.
+//!
+//! Line format (see [`crate::common`]): headers `Source:`,
+//! `Published:`, then rows
+//! `title | kind | url | item-count | credit-note`
+//! (kind: `pyq`, `notes`, `cp-reminders`; item-count optional;
+//! credit-note mandatory).
+
+use serde::{Deserialize, Serialize};
+
+use crate::common::{opt_cell, require_cell, source_stamp, split_feed, SourceStamp};
+use crate::error::{PublicError, PublicResult};
+
+pub const FEED: &str = "study-links";
+
+/// Papers in the GitHub org `mitaoe` pyqs repo, verified 21 Dec 2026
+/// (PLAN.md §3b/P3). A drift-check reference for the parsed count, not
+/// a number to display without its source + date.
+pub const PYQ_PAPER_COUNT_VERIFIED: u32 = 5_795;
+
+/// The permission/credit note shown with every study link. The exact
+/// wording is settled with the org's maintainers before shipping; the
+/// parser refuses any link whose own credit note is missing, so this
+/// default can never silently replace a required credit.
+pub const PERMISSION_CREDIT_NOTE: &str =
+    "Linked with permission — papers and notes belong to their maintainers (GitHub org: mitaoe).";
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum StudyLinkKind {
+    Pyq,
+    Notes,
+    CpReminders,
+    Other(String),
+}
+
+impl StudyLinkKind {
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "pyq" | "pyqs" | "previous-year-questions" => StudyLinkKind::Pyq,
+            "notes" | "note" => StudyLinkKind::Notes,
+            "cp-reminders" | "cp reminders" => StudyLinkKind::CpReminders,
+            _ => StudyLinkKind::Other(raw.trim().to_string()),
+        }
+    }
+
+    pub fn label(&self) -> &str {
+        match self {
+            StudyLinkKind::Pyq => "Previous-year questions",
+            StudyLinkKind::Notes => "Notes",
+            StudyLinkKind::CpReminders => "CP reminders",
+            StudyLinkKind::Other(label) => label,
+        }
+    }
+}
+
+/// One deep-link out to study material. `deep_link_only` is always true
+/// by construction — it exists so the cache JSON states the rule
+/// explicitly and a future schema change cannot quietly drop it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StudyLink {
+    pub title: String,
+    pub kind: StudyLinkKind,
+    pub url: String,
+    /// Papers/notes count as published by the source, when it prints one.
+    pub item_count: Option<u32>,
+    /// Permission/credit note shown next to the link. Mandatory.
+    pub credit_note: String,
+    pub deep_link_only: bool,
+}
+
+/// A parsed study-links feed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StudyLinks {
+    pub source: SourceStamp,
+    pub links: Vec<StudyLink>,
+    pub fetched_at_unix: u64,
+}
+
+impl StudyLinks {
+    pub fn by_kind(&self, kind: &StudyLinkKind) -> Vec<&StudyLink> {
+        self.links.iter().filter(|l| &l.kind == kind).collect()
+    }
+
+    /// Drift warning when a PYQ link's published count differs from the
+    /// 5,795 verified on 21 Dec 2026 (the repo grows; re-verify and
+    /// update the reference, don't display a stale count as current).
+    pub fn pyq_count_warning(&self) -> Option<String> {
+        for link in self.by_kind(&StudyLinkKind::Pyq) {
+            if let Some(count) = link.item_count {
+                if count != PYQ_PAPER_COUNT_VERIFIED {
+                    return Some(format!(
+                        "PYQ count is {count}, verified reference is {PYQ_PAPER_COUNT_VERIFIED} (21 Dec 2026) — re-verify before displaying"
+                    ));
+                }
+            }
+        }
+        None
+    }
+}
+
+/// Parses a study-links feed. Refuses: a link with no credit note, a
+/// non-https URL (deep-links open the real source securely), and an
+/// empty feed.
+pub fn parse_study_links(text: &str, fetched_at_unix: u64) -> PublicResult<StudyLinks> {
+    let (headers, rows) = split_feed(text);
+    let source = source_stamp(FEED, &headers, fetched_at_unix, false)?;
+    if rows.is_empty() {
+        return Err(PublicError::layout(FEED, "no study-link rows found"));
+    }
+    let mut links = Vec::new();
+    for row in &rows {
+        let title = require_cell(FEED, row, 0, "title")?.to_string();
+        let url = require_cell(FEED, row, 2, "url")?.to_string();
+        if !url.to_ascii_lowercase().starts_with("https://") {
+            return Err(PublicError::validation(
+                FEED,
+                format!("study link {title:?} is not an https deep-link: {url:?}"),
+            ));
+        }
+        let item_count = match opt_cell(row, 3) {
+            Some(raw) => Some(
+                raw.replace(',', "")
+                    .parse::<u32>()
+                    .map_err(|_| {
+                        PublicError::layout(
+                            FEED,
+                            format!("study link {title:?} item count is not a count: {raw:?}"),
+                        )
+                    })?,
+            ),
+            None => None,
+        };
+        let credit_note = opt_cell(row, 4).ok_or_else(|| {
+            PublicError::validation(
+                FEED,
+                format!(
+                    "study link {title:?} has no permission/credit note — deep-links require credit"
+                ),
+            )
+        })?;
+        links.push(StudyLink {
+            title,
+            kind: StudyLinkKind::parse(require_cell(FEED, row, 1, "kind")?),
+            url,
+            item_count,
+            credit_note,
+            deep_link_only: true,
+        });
+    }
+    Ok(StudyLinks {
+        source,
+        links,
+        fetched_at_unix,
+    })
+}

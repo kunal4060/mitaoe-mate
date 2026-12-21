@@ -103,7 +103,7 @@ import kotlinx.coroutines.launch
 import mitaoemate.ui.AppTheme
 import mitaoemate.ui.ButtonSize
 import mitaoemate.ui.Feature
-import mitaoemate.ui.FloatingNavBarHeight
+import mitaoemate.ui.floatingNavBarHeight
 import mitaoemate.ui.FloatingNavBarPad
 import mitaoemate.ui.rememberHaptics
 import kotlin.math.PI
@@ -145,7 +145,7 @@ object BuiltInExtrasPack : ThemePack {
             id = "emerald",
             label = "Emerald",
             primarySwatch = Color(0xFF047857),
-            accentSwatch = Color(0xFF10B981),
+            accentSwatch = Color(0xFF065F46) // 7.16:1 on surfaceSwatch (was 2.36:1),
             surfaceSwatch = Color(0xFFF3F8F5),
             resolve = { dark, black -> seededColorScheme(Color(0xFF047857), dark, black) },
         ),
@@ -153,7 +153,7 @@ object BuiltInExtrasPack : ThemePack {
             id = "rose",
             label = "Rose",
             primarySwatch = Color(0xFFBE123C),
-            accentSwatch = Color(0xFFF43F5E),
+            accentSwatch = Color(0xFFD81B4C) // 4.63:1 on surfaceSwatch (was 3.39:1),
             surfaceSwatch = Color(0xFFFBF4F6),
             resolve = { dark, black -> seededColorScheme(Color(0xFFBE123C), dark, black) },
         ),
@@ -161,7 +161,7 @@ object BuiltInExtrasPack : ThemePack {
             id = "amber",
             label = "Amber",
             primarySwatch = Color(0xFFB45309),
-            accentSwatch = Color(0xFFF59E0B),
+            accentSwatch = Color(0xFF92400E) // 6.69:1 on surfaceSwatch (was 2.03:1),
             surfaceSwatch = Color(0xFFFBF8F2),
             resolve = { dark, black -> seededColorScheme(Color(0xFFB45309), dark, black) },
         ),
@@ -430,7 +430,7 @@ object ExpressiveControlRenderer : ControlRenderer {
         kind: IconActionKind,
         content: @Composable () -> Unit,
     ) {
-        val m = modifier.size(44.dp).semantics { contentDescription = label }
+        val m = modifier.size(48.dp).semantics { contentDescription = label } // was 44dp (P1 #10)
         val enabled = onPress != null
         val shapes = IconButtonDefaults.shapes(shape = LocalDesign.current.shapes.pill)
         when (kind) {
@@ -535,7 +535,7 @@ fun DefaultSlideToConfirm(
     val scope = rememberCoroutineScope()
     val progress = remember { Animatable(if (confirmed) 1f else 0f) }
     var trackWidthPx by remember { mutableFloatStateOf(1f) }
-    val thumbPx = with(density) { 44.dp.toPx() }
+    val thumbPx = with(density) { 48.dp.toPx() }
     val padPx = with(density) { 4.dp.toPx() }
     LaunchedEffect(confirmed) {
         progress.animateTo(if (confirmed) 1f else 0f, spring(dampingRatio = 0.85f, stiffness = 700f))
@@ -545,7 +545,7 @@ fun DefaultSlideToConfirm(
     Box(
         modifier
             .fillMaxWidth()
-            .height(52.dp)
+            .height(56.dp) // 48dp thumb + 4dp pad each side (was 52dp track / 44dp thumb)
             .clip(shapes.pill)
             .background(trackFill)
             .border(1.dp, scheme.outlineVariant.copy(alpha = 0.5f), shapes.pill)
@@ -563,7 +563,7 @@ fun DefaultSlideToConfirm(
                 .align(Alignment.CenterStart)
                 .padding(4.dp)
                 .offset { IntOffset((progress.value * trackWidthPx).roundToInt(), 0) }
-                .size(44.dp)
+                .size(48.dp)
                 .clip(shapes.pill)
                 .background(thumbFill)
                 .pointerInput(enabled, confirmed) {
@@ -639,7 +639,7 @@ object ExpressiveNavBarRenderer : NavBarRenderer {
                 .padding(horizontal = 12.dp)
                 .widthIn(max = maxWidth)
                 .fillMaxWidth()
-                .height(FloatingNavBarHeight),
+                .height(floatingNavBarHeight()),
             shape = barShape,
             color = barBg,
             shadowElevation = (10f * LocalDesign.current.config.shadowScale).coerceAtLeast(0f).dp,
@@ -750,9 +750,16 @@ fun SharedNavItem(
     val filled = remember(feature.id, baseIcon, controls) { controls.iconOverride(feature.id) ?: filledIcon(feature) }
     val latestPosition by rememberUpdatedState(position)
     val emphasized by remember(index) { derivedStateOf { abs(latestPosition() - index) < 0.5f } }
+    // FontScale >= 1.3 (P1 #14): every label at full scale ellipsised inside its slot and
+    // clipped against the 62dp pill. Unselected tabs go icon-only (TalkBack still gets the
+    // label from the item semantics), the selected label may wrap to two lines, and its
+    // effective size is capped at fontScale 1.6 so it fits the slot it now owns.
+    val fontScale = LocalDensity.current.fontScale
+    val largeText = fontScale >= 1.3f
+    val labelSp = 10.5f * minOf(fontScale, 1.6f) / fontScale
     val labelStyle = MaterialTheme.typography.labelSmall.copy(
-        fontSize = 10.5.sp,
-        lineHeight = 12.sp,
+        fontSize = labelSp.sp,
+        lineHeight = (labelSp * 1.15f).sp,
         letterSpacing = 0.sp,
         fontWeight = if (emphasized) FontWeight.SemiBold else FontWeight.Medium,
     )
@@ -790,14 +797,16 @@ fun SharedNavItem(
                 tint = activeTint,
             )
         }
-        BasicText(
-            feature.label,
-            style = labelStyle,
-            color = { lerp(inactiveTint, activeTint, (1f - abs(latestPosition() - index)).coerceIn(0f, 1f)) },
-            maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Ellipsis,
-        )
+        if (!largeText || emphasized) {
+            BasicText(
+                feature.label,
+                style = labelStyle,
+                color = { lerp(inactiveTint, activeTint, (1f - abs(latestPosition() - index)).coerceIn(0f, 1f)) },
+                maxLines = if (largeText) 2 else 1,
+                softWrap = largeText,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 

@@ -226,7 +226,7 @@ private fun ToastCard(data: SnackbarData) {
             toast?.action?.let { (label, run) ->
                 FilledTonalButton(
                     { data.dismiss(); run() },
-                    Modifier.height(40.dp).testTag("toast.action"),
+                    Modifier.heightIn(min = 48.dp).testTag("toast.action"), // was 40dp (P1 #10)
                     shape = CircleShape,
                     colors = ButtonDefaults.filledTonalButtonColors(containerColor = tone.subtle, contentColor = tone.onSubtle),
                     contentPadding = PaddingValues(horizontal = 18.dp),

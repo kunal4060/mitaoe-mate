@@ -74,7 +74,21 @@ private enum class BusyAction { CONNECT, SUBMIT_OTP, RESEND_OTP, CANCEL_OTP, TOG
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
+/** Local-only build (RED-TEAM-2 P0-2): no backup server session can be started. */
 fun VitianBackupScreen() {
+    Page("Backup", VITIAN_BACKUP) { padding ->
+        Text(
+            "Backup isn't available in this build. Your ERP login stays on this phone.",
+            Modifier.padding(padding).padding(20.dp),
+            style = MaterialTheme.typography.bodyMedium,
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+@Suppress("unused")
+private fun VitianBackupScreenRemoteDisabled() {
     Page("VITian backup", VITIAN_BACKUP) { padding ->
         VitianBackupBody(padding)
     }
@@ -83,6 +97,13 @@ fun VitianBackupScreen() {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun VitianBackupSheet(autoConnect: Boolean = false, onDismiss: () -> Unit) {
+    // Local-only build: never auto-connect, never show the sheet.
+    LaunchedEffect(Unit) { onDismiss() }
+}
+@OptIn(ExperimentalMaterial3Api::class)
+@Suppress("unused")
+@Composable
+private fun VitianBackupSheetRemoteDisabled(autoConnect: Boolean = false, onDismiss: () -> Unit) {
     AppSheet(onDismiss, "vitian.sheet") {
         Row(
             Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, bottom = 4.dp),

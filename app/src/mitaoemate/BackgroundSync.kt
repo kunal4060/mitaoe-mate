@@ -58,6 +58,8 @@ object BackgroundSync {
     private const val OLD_CHANNEL = "changes"
     private val debugRegistered = AtomicBoolean(false)
 
+    // Constant by design in this phone-only build (see class doc).
+    @Suppress("FunctionOnlyReturningConstant")
     fun available(): Boolean = false
 
     private fun hasWorkDb(context: Context): Boolean =

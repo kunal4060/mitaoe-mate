@@ -1,0 +1,159 @@
+//! Clubs & fest (PLAN.md P2).
+//!
+//! **22 club cards** were verified on the public site (second pass
+//! 21 Dec 2026), Equilibrium is the tech fest, Ranangan has no official
+//! page (do not build for it), and TEDx is dormant since 2023 — labelled
+//! dormant or omitted, never listed as active. Club names/descriptions
+//! are parsed as published, never hard-coded here; the expected count
+//! is a drift check, not a list.
+//!
+//! Line format (see [`crate::common`]): headers `Source:`,
+//! `Published:`, then rows
+//! `name | category | status | url | description`
+//! (status: `active`, `dormant`, `dormant-since:2023`, `fest`;
+//! url/description optional).
+
+use serde::{Deserialize, Serialize};
+
+use crate::common::{opt_cell, require_cell, source_stamp, split_feed, SourceStamp};
+use crate::error::{PublicError, PublicResult};
+
+pub const FEED: &str = "clubs";
+
+/// Club cards verified on the public site (21 Dec 2026). A parsed feed
+/// with a different active-club count is drift to surface, not an error
+/// to hide behind — see [`ClubsFeed::count_warning`].
+pub const EXPECTED_CLUB_CARDS: usize = 22;
+
+/// Whether a club/fest is live. Dormant entries are kept (labelled) so
+/// the UI can omit or grey them; they are never presented as active.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ClubStatus {
+    Active,
+    Dormant { since_year: Option<i32> },
+    /// A fest (Equilibrium, the tech fest), not a club.
+    Fest,
+    Other(String),
+}
+
+impl ClubStatus {
+    pub fn parse(raw: &str) -> Self {
+        let text = raw.trim();
+        let lower = text.to_ascii_lowercase();
+        if let Some(year) = lower.strip_prefix("dormant-since:") {
+            return ClubStatus::Dormant {
+                since_year: year.trim().parse().ok(),
+            };
+        }
+        match lower.as_str() {
+            "active" => ClubStatus::Active,
+            "dormant" | "inactive" => ClubStatus::Dormant { since_year: None },
+            "fest" | "festival" => ClubStatus::Fest,
+            _ => ClubStatus::Other(text.to_string()),
+        }
+    }
+
+    pub fn is_active(&self) -> bool {
+        matches!(self, ClubStatus::Active)
+    }
+
+    pub fn label(&self) -> String {
+        match self {
+            ClubStatus::Active => "Active".to_string(),
+            ClubStatus::Dormant {
+                since_year: Some(year),
+            } => format!("Dormant since {year}"),
+            ClubStatus::Dormant { since_year: None } => "Dormant".to_string(),
+            ClubStatus::Fest => "Fest".to_string(),
+            ClubStatus::Other(label) => label.clone(),
+        }
+    }
+}
+
+/// One published club/fest card.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Club {
+    pub name: String,
+    pub category: Option<String>,
+    pub status: ClubStatus,
+    pub url: Option<String>,
+    pub description: Option<String>,
+}
+
+/// A parsed clubs feed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClubsFeed {
+    pub source: SourceStamp,
+    pub clubs: Vec<Club>,
+    pub fetched_at_unix: u64,
+}
+
+impl ClubsFeed {
+    pub fn active(&self) -> Vec<&Club> {
+        self.clubs.iter().filter(|c| c.status.is_active()).collect()
+    }
+
+    pub fn dormant(&self) -> Vec<&Club> {
+        self.clubs
+            .iter()
+            .filter(|c| matches!(c.status, ClubStatus::Dormant { .. }))
+            .collect()
+    }
+
+    pub fn fests(&self) -> Vec<&Club> {
+        self.clubs
+            .iter()
+            .filter(|c| matches!(c.status, ClubStatus::Fest))
+            .collect()
+    }
+
+    /// Drift warning when the active-club count differs from the 22
+    /// cards verified on 21 Dec 2026. `None` when it matches. The feed
+    /// still renders — the warning tells the UI/maintainer the public
+    /// list changed since verification.
+    pub fn count_warning(&self) -> Option<String> {
+        let active = self.active().len();
+        if active == EXPECTED_CLUB_CARDS {
+            None
+        } else {
+            Some(format!(
+                "expected {EXPECTED_CLUB_CARDS} active club cards (verified 21 Dec 2026), feed has {active} — re-verify the public list"
+            ))
+        }
+    }
+}
+
+/// Parses a clubs feed. Duplicate names (case-insensitive) are refused:
+/// a card list with the same club twice is a scrape/layout bug.
+pub fn parse_clubs(text: &str, fetched_at_unix: u64) -> PublicResult<ClubsFeed> {
+    let (headers, rows) = split_feed(text);
+    let source = source_stamp(FEED, &headers, fetched_at_unix, false)?;
+    if rows.is_empty() {
+        return Err(PublicError::layout(FEED, "no club rows found"));
+    }
+    let mut clubs: Vec<Club> = Vec::new();
+    for row in &rows {
+        let club = Club {
+            name: require_cell(FEED, row, 0, "name")?.to_string(),
+            category: opt_cell(row, 1),
+            status: ClubStatus::parse(require_cell(FEED, row, 2, "status")?),
+            url: opt_cell(row, 3),
+            description: opt_cell(row, 4),
+        };
+        if clubs
+            .iter()
+            .any(|c: &Club| c.name.eq_ignore_ascii_case(&club.name))
+        {
+            return Err(PublicError::validation(
+                FEED,
+                format!("duplicate club card: {:?}", club.name),
+            ));
+        }
+        clubs.push(club);
+    }
+    Ok(ClubsFeed {
+        source,
+        clubs,
+        fetched_at_unix,
+    })
+}

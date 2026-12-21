@@ -233,8 +233,8 @@ private fun neonNightDark(pureBlack: Boolean): ColorScheme {
         onError = Color(0xFF2D0007),
         errorContainer = Color(0xFF5E0C18),
         onErrorContainer = Color(0xFFFFDADB),
-        outline = Color(0xFF3E5378),
-        outlineVariant = Color(0xFF222E4C),
+        outline = Color(0xFF5470A2),
+        outlineVariant = Color(0xFF445C98),
         scrim = Color.Black,
         surfaceBright = Color(0xFF26314F),
         surfaceDim = lowest,
@@ -247,7 +247,7 @@ private fun neonNightDark(pureBlack: Boolean): ColorScheme {
 }
 
 private fun daylightChrome(): ColorScheme = lightColorScheme(
-    primary = Color(0xFF0070B8),
+    primary = Color(0xFF0066A8),
     onPrimary = Color(0xFFFFFFFF),
     primaryContainer = Color(0xFFC9EAFC),
     onPrimaryContainer = Color(0xFF002F4D),
@@ -266,7 +266,7 @@ private fun daylightChrome(): ColorScheme = lightColorScheme(
     onSurface = Color(0xFF0B1324),
     surfaceVariant = Color(0xFFD6E2EE),
     onSurfaceVariant = Color(0xFF42526B),
-    surfaceTint = Color(0xFF0070B8),
+    surfaceTint = Color(0xFF0066A8),
     inverseSurface = Color(0xFF1A2236),
     inverseOnSurface = Color(0xFFEDF2F8),
     error = Color(0xFFC4162F),
@@ -274,7 +274,7 @@ private fun daylightChrome(): ColorScheme = lightColorScheme(
     errorContainer = Color(0xFFFFDADB),
     onErrorContainer = Color(0xFF410008),
     outline = Color(0xFF667894),
-    outlineVariant = Color(0xFFB0C2D8),
+    outlineVariant = Color(0xFF7B8897),
     scrim = Color(0xFF0B1324),
     surfaceBright = Color(0xFFFFFFFF),
     surfaceDim = Color(0xFFCCD9E6),

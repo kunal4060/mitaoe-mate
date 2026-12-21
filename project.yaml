@@ -5,6 +5,7 @@ modules:
   - core
   - design
   - features/account
+  - features/admitcard
   - features/attendance
   - features/biometric
   - features/calendar
@@ -12,9 +13,12 @@ modules:
   - features/developer
   - features/docs
   - features/exams
+  - features/fees
   - features/grades
   - features/login
   - features/marks
+  - features/notices
+  - features/od
   - features/outing
   - features/profile
   - features/settings

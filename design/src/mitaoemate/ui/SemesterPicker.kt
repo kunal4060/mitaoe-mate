@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -25,6 +26,7 @@ fun SemesterPicker(selected: String, feature: String, onSelect: (String) -> Unit
     val semesters = SemesterChoice.semesters?.items.orEmpty()
     val shown = semesters.firstOrNull { it.id == selected } ?: return
     val picked = semesters.firstOrNull { it.id == SemesterChoice.selected }
+    val strings = appStrings
     var open by remember { mutableStateOf(false) }
     val haptics = rememberHaptics()
     val scope = rememberCoroutineScope()
@@ -32,9 +34,10 @@ fun SemesterPicker(selected: String, feature: String, onSelect: (String) -> Unit
     val color = if (shown == picked) MaterialTheme.colorScheme.onSurfaceVariant else AppTheme.tones.accentTone.base
     Row(
         Modifier
+            .minimumInteractiveComponentSize() // row was ~37dp tall (P1 #10)
             .padding(horizontal = Space.sm)
             .clip(MaterialTheme.shapes.small)
-            .clickable(onClickLabel = "Show another semester") { haptics.tick(); open = true }
+            .clickable(onClickLabel = strings.showAnotherSemester) { haptics.tick(); open = true }
             .padding(horizontal = Space.sm, vertical = 6.dp)
             .testTag("$feature.semester"),
         verticalAlignment = Alignment.CenterVertically,
@@ -46,7 +49,7 @@ fun SemesterPicker(selected: String, feature: String, onSelect: (String) -> Unit
     if (!open) return
     AppSheet({ open = false }, "$feature.semester.sheet", rememberAppSheetState(halfStop = true)) {
         Column(Modifier.padding(horizontal = 24.dp)) {
-            Text("Show semester", style = MaterialTheme.typography.titleLarge)
+            Text(strings.showSemester, style = MaterialTheme.typography.titleLarge)
             Text(
                 "Only changes this screen. Other screens stay on ${picked?.let(::shortSemesterName) ?: "your current semester"}.",
                 style = MaterialTheme.typography.bodyMedium,

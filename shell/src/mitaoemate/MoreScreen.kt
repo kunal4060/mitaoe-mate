@@ -46,6 +46,7 @@ import mitaoemate.ui.ThemeBadge
 import mitaoemate.ui.heroCookie
 import mitaoemate.ui.system.BadgeRole
 import mitaoemate.ui.system.SurfaceRole
+import mitaoemate.ui.appStrings
 import mitaoemate.ui.tappable
 
 private const val COLUMNS = 3
@@ -53,6 +54,7 @@ private const val COLUMNS = 3
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun MoreScreen() {
+    val strings = appStrings
     val nav = LocalNav.current
     val tabs = navTabs
     val demo = AppStore.view.account.demo
@@ -66,14 +68,14 @@ fun MoreScreen() {
         AppTheme.design.surface.badgeShape(BadgeRole.Icon, 3),
     )
     val appItems = remember(tabs) { builtIns.filter { it.id != MORE && it.id != INSPECTOR && it.id !in tabs } }
-    Page("More", MORE) { padding ->
+    Page(strings.more, MORE) { padding ->
         LazyColumn(contentPadding = padding) {
             item("wrapped") { WrappedCard() }
             if (unseen > 0) item("changes.new") {
                 val tones = AppTheme.tones
                 Surface(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
-                        .tappable({ nav.push(Route.Screen(INBOX)) }, "$unseen new changes", Role.Button)
+                        .tappable({ nav.push(Route.Screen(INBOX)) }, if (unseen == 1) strings.newChange else strings.format(strings.newChanges, unseen), Role.Button)
                         .testTag("more.changes_card"),
                     padding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
                     color = tones.accentTone.subtle,
@@ -88,8 +90,8 @@ fun MoreScreen() {
                             Icon(Lucide.Bell, null, Modifier.size(20.dp), tint = tones.onAccent)
                         }
                         Column(Modifier.weight(1f)) {
-                            Text(if (unseen == 1) "1 new change" else "$unseen new changes", style = MaterialTheme.typography.titleMediumEmphasized, color = MaterialTheme.colorScheme.onSurface)
-                            Text("Since you last checked", style = MaterialTheme.typography.bodyMedium, color = tones.accentTone.onSubtle)
+                            Text(if (unseen == 1) strings.newChange else strings.format(strings.newChanges, unseen), style = MaterialTheme.typography.titleMediumEmphasized, color = MaterialTheme.colorScheme.onSurface)
+                            Text(strings.sinceLastChecked, style = MaterialTheme.typography.bodyMedium, color = tones.accentTone.onSubtle)
                         }
                         ThemeBadge(BadgeRole.Avatar, MaterialTheme.colorScheme.error, Modifier.size(24.dp)) {
                             Text(if (unseen > 9) "9+" else "$unseen", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onError)
@@ -102,7 +104,7 @@ fun MoreScreen() {
                 item(title) {
                     Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            title,
+                            strings.groupLabel(title),
                             Modifier.padding(start = 16.dp).semantics { heading() },
                             style = MaterialTheme.typography.titleSmall,
                             color = MaterialTheme.colorScheme.primary,
@@ -129,24 +131,24 @@ fun MoreScreen() {
                 }
             }
             item("app") {
-                ListGroup("App") {
+                ListGroup(strings.appGroup) {
                     InboxRow(unseen)
                     GroupItem(
-                        "Refresh all",
+                        strings.refreshAll,
                         "more.fetch_all",
                         Lucide.CloudDownload,
-                        FetchAll.status ?: "Update all your ERP pages now",
+                        FetchAll.status ?: strings.refreshAllSubtitle,
                         onClick = { FetchAll.start() },
                         trailing = { if (FetchAll.running) LoadingIndicator(Modifier.size(30.dp)) },
                         on = FetchAll.running,
                         below = { if (FetchAll.running) LinearWavyProgressIndicator(Modifier.fillMaxWidth().padding(top = 8.dp)) },
                     )
                     appItems.forEach { f ->
-                        GroupItem(f.label, "more.${f.id}", f.icon, onClick = { nav.push(Route.Screen(f.id)) }, trailing = { Chevron() })
+                        GroupItem(strings.featureLabel(f.id) ?: f.label, "more.${f.id}", f.icon, onClick = { nav.push(Route.Screen(f.id)) }, trailing = { Chevron() })
                     }
                     // The demo account reaches no server.
-                    if (!demo && AppStore.view.features.serverConfigured) GroupItem("Connected apps", "more.connected_apps", Lucide.Unplug, "Browser extension and AI apps", onClick = { nav.push(Route.Screen(CONNECTED_APPS)) }, trailing = { Chevron() })
-                    GroupItem("About", "more.about", Lucide.Info, version?.let { "Version $it · What's new and credits" } ?: "What's new and credits", onClick = { nav.push(Route.Screen(UPDATES)) }, trailing = { Chevron() })
+                    if (!demo && AppStore.view.features.serverConfigured) GroupItem(strings.connectedApps, "more.connected_apps", Lucide.Unplug, strings.connectedAppsSubtitle, onClick = { nav.push(Route.Screen(CONNECTED_APPS)) }, trailing = { Chevron() })
+                    GroupItem(strings.about, "more.about", Lucide.Info, version?.let { strings.format(strings.versionWhatsNew, it) } ?: strings.whatsNewCredits, onClick = { nav.push(Route.Screen(UPDATES)) }, trailing = { Chevron() })
                 }
             }
         }
@@ -155,6 +157,8 @@ fun MoreScreen() {
 
 @Composable
 private fun FeatureTile(feature: Feature, pinned: Boolean, shape: Shape, tileShape: Shape, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val strings = appStrings
+    val label = strings.featureLabel(feature.id) ?: feature.label
     val scheme = MaterialTheme.colorScheme
     val tones = AppTheme.tones
     val design = AppTheme.design
@@ -162,7 +166,7 @@ private fun FeatureTile(feature: Feature, pinned: Boolean, shape: Shape, tileSha
     design.surface.Container(
         role = SurfaceRole.Tile,
         modifier = modifier
-            .tappable(onClick, if (pinned) "${feature.label}, in the bar" else feature.label, Role.Button)
+            .tappable(onClick, if (pinned) "$label, ${strings.inTheBar}" else label, Role.Button)
             .testTag("more.${feature.id}"),
         shape = tileShape,
         fill = AppTheme.colors.card,
@@ -187,7 +191,7 @@ private fun FeatureTile(feature: Feature, pinned: Boolean, shape: Shape, tileSha
                     }
                 }
                 Text(
-                    feature.label,
+                    label,
                     Modifier.fillMaxWidth().padding(top = 10.dp),
                     style = MaterialTheme.typography.labelLarge,
                     color = scheme.onSurface,

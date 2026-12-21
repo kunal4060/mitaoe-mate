@@ -8,14 +8,18 @@ use vmate_shared::base64::{Engine as _, engine::general_purpose::STANDARD};
 
 use super::{
     ACCOUNT_PASSWORD_ALIAS, CookiePort, NetPort, PlatformCleanup, PlatformConfig, SecretOpen,
-    SecretPort, SystemPort, WsHub, convex_network, password_cipher, proof_network, secret_box,
-    url_opener,
+    SecretPort, SystemPort, WsHub, password_cipher, secret_box, url_opener,
 };
+#[cfg(feature = "remote-server")]
+use super::{convex_network, proof_network};
 use crate::Core;
 use crate::events::SecretError;
-use crate::remote::account_proof::{ProofFrame, ProofOpened, ProofSocketOpened};
+use crate::remote::account_proof::{ProofFrame, ProofOpened};
+#[cfg(feature = "remote-server")]
+use crate::remote::account_proof::ProofSocketOpened;
 use crate::store::account::{Opening, Sealing};
 use crate::transport::{Header, HttpRequest, HttpResponse, NetTransport, TransportError};
+#[cfg(feature = "remote-server")]
 use convex_client::ConvexSocketListener;
 use vmate_domain::activity::FlowCtx;
 use vmate_domain::dev::DevConfig;
@@ -232,11 +236,13 @@ impl SystemPort for FakeSystemPort {
     }
 }
 
+#[cfg(feature = "remote-server")]
 #[derive(Default)]
 struct RecordingConvexListener {
     events: Mutex<Vec<String>>,
 }
 
+#[cfg(feature = "remote-server")]
 impl ConvexSocketListener for RecordingConvexListener {
     fn on_open(&self) {
         self.events.lock().unwrap().push("open".into());
@@ -350,6 +356,10 @@ async fn net_cookie_and_system_adapters_forward_to_ports() {
     assert_eq!(resp.status, 200);
     assert_eq!(resp.bytes().await.unwrap(), b"hi");
 
+    #[cfg(not(feature = "remote-server"))]
+    let _ = &ws;
+    #[cfg(feature = "remote-server")]
+    {
     let convex = convex_network(net.clone(), ws.clone());
     let listener = Arc::new(RecordingConvexListener::default());
     let sock = convex.open("wss://example.test".into(), listener.clone());
@@ -424,6 +434,7 @@ async fn net_cookie_and_system_adapters_forward_to_ports() {
     );
     assert_eq!(*net.proof_shutdowns.lock().unwrap(), vec![42]);
     assert_eq!(proof.trust_roots(), vec![vec![0x30, 0x82]]);
+    }
 
     cookies.set_cookies("https://vtop.test".into(), vec!["a=1".into()]);
     assert_eq!(

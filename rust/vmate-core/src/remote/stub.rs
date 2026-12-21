@@ -1,0 +1,1374 @@
+//! Local-only stand-ins for the frozen server modules (RED-TEAM-2 P0-2).
+//!
+//! Compiled instead of `remote/{access,backend,config,consent,edge,forwarding,
+//! handover,keys,plugins,regno,route,server,vitian}.rs` unless the
+//! `remote-server` Cargo feature is on. The real modules stay on disk,
+//! untouched, for Kunal's D1 delete-vs-freeze decision; nothing here opens a
+//! socket, reads a server URL, or sends a credential, cookie, regno or token
+//! anywhere. Every server-backed call answers "unavailable" (or the local
+//! default), feature flags are always off, the route is always Direct, and
+//! consent to send anything to a server is always denied. The public and
+//! crate-internal signatures match the real modules so `vmate-ffi` and the
+//! rest of the core compile unchanged.
+
+use vmate_domain::policy::problem::CoreError;
+
+/// The one answer every server-backed call gives in a local-only build.
+pub(crate) fn unavailable() -> CoreError {
+    CoreError::Other {
+        reason: "This feature isn't available in this build. Your ERP login stays on this phone."
+            .into(),
+    }
+}
+
+pub(crate) mod access {
+    use std::sync::{Arc, Mutex, PoisonError};
+
+    use crate::Core;
+    use vmate_domain::shell::FeatureFlags;
+
+    pub(crate) const FILE: &str = "access.json";
+
+    #[derive(Default)]
+    pub(crate) struct State;
+
+    /// Lock-free in the real module; a mutex is fine for a constant.
+    #[derive(Default)]
+    pub(crate) struct FeatureFlagsCell(Mutex<FeatureFlags>);
+
+    impl FeatureFlagsCell {
+        pub(crate) fn load(&self) -> FeatureFlags {
+            // Always off, whatever a caller stored: no server, no server features.
+            let _ = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            FeatureFlags::default()
+        }
+
+        pub(crate) fn store(&self, _flags: FeatureFlags) -> FeatureFlags {
+            let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            let prev = *held;
+            *held = FeatureFlags::default();
+            prev
+        }
+    }
+
+    pub(crate) fn init(core: &Core) {
+        core.shared.features.store(FeatureFlags::default());
+        core.shared.events.shell.set_discord_url(None);
+        core.shared.events.shell.set_invite_message(None);
+        core.shared
+            .events
+            .shell
+            .set_features(FeatureFlags::default());
+    }
+
+    pub(crate) fn forget(core: &Core) {
+        core.shared.events.shell.set_invite_message(None);
+        core.apply_feature_flags(FeatureFlags::default());
+    }
+
+    impl Core {
+        pub(crate) fn apply_feature_flags(&self, _next: FeatureFlags) {
+            self.shared.features.store(FeatureFlags::default());
+            self.shared
+                .events
+                .shell
+                .set_features(FeatureFlags::default());
+        }
+
+        pub(crate) fn stop_access_watch(&self) {}
+
+        pub(crate) fn on_access_app_shown(&self, _on_screen: bool) {}
+
+        pub(crate) fn on_access_regno_updated(&self, _regno: &str) {}
+
+        pub(crate) fn on_access_server_changed(&self) {}
+
+        /// No invite gate without a server: admit straight away, no proof.
+        pub(crate) async fn run_access_gate(self: Arc<Self>, _student: String) {
+            self.apply_feature_flags(FeatureFlags::default());
+            self.admit_account(false);
+        }
+
+        pub async fn retry_access_check(self: Arc<Self>, _flow: String) {}
+    }
+}
+
+pub(crate) mod account_proof {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use crate::Core;
+    use crate::transport::{Header, TransportError};
+    pub use vmate_domain::host::{ProofFrame, ProofOpened};
+    use vmate_domain::policy::problem::CoreError;
+
+    pub enum ProofSocketOpened {
+        Open { socket: Arc<dyn ProofSocket> },
+        Refused { status: u16, body: Vec<u8> },
+    }
+
+    #[async_trait::async_trait]
+    pub trait ProofNetwork: Send + Sync {
+        async fn open(
+            &self,
+            url: String,
+            headers: Vec<Header>,
+            timeout_ms: u32,
+        ) -> Result<ProofSocketOpened, TransportError>;
+        fn trust_roots(&self) -> Vec<Vec<u8>>;
+    }
+
+    #[async_trait::async_trait]
+    pub trait ProofSocket: Send + Sync {
+        async fn send(&self, frame: ProofFrame) -> Result<(), TransportError>;
+        async fn receive(&self) -> Result<Option<ProofFrame>, TransportError>;
+        fn shutdown(&self);
+    }
+
+    impl Core {
+        pub(crate) async fn prove_account(
+            &self,
+            _flow: &str,
+            _budget: Duration,
+        ) -> Result<String, CoreError> {
+            Err(super::unavailable())
+        }
+    }
+}
+
+pub(crate) mod backend {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use futures::future::BoxFuture;
+    use serde_json::Value;
+
+    use crate::device::EdgeError;
+    use crate::{Core, Shared};
+    use vmate_domain::policy::problem::CoreError;
+    use vmate_domain::server::{LiveError, LiveTopic, ProofConnectivity};
+
+    pub(crate) mod auth {
+        use serde::{Deserialize, Serialize};
+        use vmate_domain::foundations::secret::SecretString;
+
+        #[derive(Clone, PartialEq, Eq)]
+        pub(crate) struct Jwt {
+            pub(crate) server: String,
+            pub(crate) regno: String,
+            pub(crate) token: SecretString,
+            pub(crate) expires_at_ms: i64,
+        }
+
+        #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+        pub(crate) struct StoredJwt {
+            pub(crate) server: String,
+            pub(crate) regno: String,
+            pub(crate) token: String,
+            pub(crate) expires_at_ms: i64,
+        }
+
+        impl From<StoredJwt> for Jwt {
+            fn from(stored: StoredJwt) -> Self {
+                Self {
+                    server: stored.server,
+                    regno: stored.regno,
+                    token: SecretString::from(stored.token),
+                    expires_at_ms: stored.expires_at_ms,
+                }
+            }
+        }
+
+        impl From<&Jwt> for StoredJwt {
+            fn from(jwt: &Jwt) -> Self {
+                Self {
+                    server: jwt.server.clone(),
+                    regno: jwt.regno.clone(),
+                    token: jwt.token.expose().to_owned(),
+                    expires_at_ms: jwt.expires_at_ms,
+                }
+            }
+        }
+    }
+
+    pub(crate) use auth::Jwt;
+
+    pub(crate) mod identity {
+        use std::time::Duration;
+
+        use serde::{Deserialize, Serialize};
+        use vmate_domain::foundations::secret::SecretString;
+
+        use crate::Core;
+
+        pub(crate) const PROOF_BUDGET: Duration = Duration::from_secs(150);
+        pub(crate) const KEPT_SIGN_OUT: &str = "server_last_student.json";
+
+        #[derive(Clone, PartialEq, Eq)]
+        pub(crate) struct Refresh {
+            pub(crate) server: String,
+            pub(crate) token: SecretString,
+            pub(crate) regno: String,
+        }
+
+        #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+        pub(crate) struct StoredRefresh {
+            pub(crate) server: String,
+            pub(crate) token: String,
+            pub(crate) regno: String,
+        }
+
+        impl From<StoredRefresh> for Refresh {
+            fn from(stored: StoredRefresh) -> Self {
+                Self {
+                    server: stored.server,
+                    token: SecretString::from(stored.token),
+                    regno: stored.regno,
+                }
+            }
+        }
+
+        impl From<&Refresh> for StoredRefresh {
+            fn from(refresh: &Refresh) -> Self {
+                Self {
+                    server: refresh.server.clone(),
+                    token: refresh.token.expose().to_owned(),
+                    regno: refresh.regno.clone(),
+                }
+            }
+        }
+
+        #[derive(Debug, PartialEq, Eq)]
+        pub(crate) enum KeptAfter {
+            Nothing,
+            Kept { regno: String, offline: bool },
+        }
+
+        impl Core {
+            pub(crate) async fn signed_in_regno(&self) -> Option<String> {
+                None
+            }
+
+            pub(crate) fn on_jwt_rejected(&self, _jwt_epoch: Option<u64>) {}
+
+            pub(crate) fn on_device_removed(&self, _generation: u64) -> bool {
+                false
+            }
+
+            /// No server to change to; the local identity artifacts go.
+            pub(crate) fn on_server_changed(&self) {
+                self.keep_refresh_and_jwt(None, None);
+                self.remove_file(KEPT_SIGN_OUT);
+            }
+
+            pub(crate) fn set_aside_identity(&self) {
+                self.keep_refresh_and_jwt(None, None);
+            }
+
+            pub(crate) fn set_aside_sign_out(&self, _everywhere: bool) {
+                self.keep_refresh_and_jwt(None, None);
+            }
+
+            /// A kept sign-out token is dropped, never sent.
+            pub(crate) async fn send_kept_sign_out(&self, _flow: &str) -> KeptAfter {
+                self.remove_file(KEPT_SIGN_OUT);
+                KeptAfter::Nothing
+            }
+
+            pub(crate) fn forget_identity(&self) {
+                self.keep_refresh_and_jwt(None, None);
+                self.remove_file(KEPT_SIGN_OUT);
+            }
+        }
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum Kind {
+        Query,
+        Mutation,
+        Action,
+    }
+
+    /// The real module's `convex_client::CallError`, mirrored so test fakes
+    /// compile without the Convex client in the build.
+    #[derive(Debug)]
+    pub(crate) enum CallError {
+        Closed,
+        Convex { message: String, data: Value },
+        Message(String),
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum Served {
+        Server,
+    }
+
+    pub(crate) trait Backend: Send + Sync {
+        fn run<'a>(
+            &'a self,
+            kind: Kind,
+            path: &'a str,
+            args: Value,
+        ) -> BoxFuture<'a, (Result<Value, CallError>, Served)>;
+        fn set_auth(&self, jwt: Option<String>);
+        fn watch(&self, path: &str, args: Value, on_update: OnUpdate) -> u64;
+        fn unwatch(&self, id: u64);
+        fn close(&self) {}
+    }
+
+    pub(crate) type OnUpdate = Box<dyn Fn(Result<Value, CallError>) + Send + Sync>;
+
+    pub trait LiveListener: Send + Sync {
+        fn on_change(&self);
+        fn on_error(&self, error: LiveError);
+    }
+
+    /// One live watch; in a local-only build it never subscribes to anything.
+    pub struct LiveWatch;
+
+    impl LiveWatch {
+        pub fn stop(&self) {}
+    }
+
+    #[derive(Default)]
+    pub(crate) struct State {
+        #[cfg(test)]
+        backend: Option<Arc<dyn Backend>>,
+    }
+
+    #[cfg(test)]
+    impl State {
+        pub(crate) fn set_backend_for_sim(&mut self, backend: Arc<dyn Backend>) {
+            self.backend = Some(backend);
+        }
+    }
+
+    impl Shared {
+        pub(crate) fn identity_may_have_changed(&self) {}
+
+        pub(crate) fn stop_renewal(&self) {}
+    }
+
+    impl Core {
+        pub async fn has_server_identity(&self, _flow: String) -> bool {
+            false
+        }
+
+        pub async fn wait_server_identity(&self, _flow: String) {}
+
+        pub async fn live_watch(
+            self: Arc<Self>,
+            _flow: String,
+            _topic: LiveTopic,
+            _listener: Arc<dyn LiveListener>,
+        ) -> Result<Arc<LiveWatch>, CoreError> {
+            Err(super::unavailable())
+        }
+
+        pub fn live_changes(&self, _flow: String, _topic: LiveTopic) -> u32 {
+            0
+        }
+
+        pub(crate) fn has_convex_backend(&self) -> bool {
+            false
+        }
+
+        pub(crate) fn on_live_app_shown(&self, _on_screen: bool) {}
+
+        pub(crate) fn stop_live_watches(&self) {}
+
+        pub(crate) async fn prove_in_background_within(
+            self: Arc<Self>,
+            _flow: String,
+            _network: ProofConnectivity,
+            _budget: Duration,
+        ) -> Result<bool, CoreError> {
+            Ok(false)
+        }
+
+        pub async fn prove_in_background(
+            self: Arc<Self>,
+            _flow: String,
+            _network: ProofConnectivity,
+        ) -> Result<bool, CoreError> {
+            Ok(false)
+        }
+
+        pub(crate) fn backend(&self) -> Result<Arc<dyn Backend>, EdgeError> {
+            Err(EdgeError::Offline)
+        }
+
+        pub(crate) async fn public_call(
+            &self,
+            _flow: &str,
+            _kind: Kind,
+            _path: &str,
+            _args: Value,
+        ) -> Result<Value, EdgeError> {
+            Err(EdgeError::Offline)
+        }
+
+        pub(crate) async fn jwt_call(
+            &self,
+            _flow: &str,
+            _kind: Kind,
+            _path: &str,
+            _args: Value,
+        ) -> Result<Value, EdgeError> {
+            Err(EdgeError::Offline)
+        }
+
+        pub(crate) async fn signed_call(
+            &self,
+            _flow: &str,
+            _kind: Kind,
+            _path: &str,
+            _payload: &Value,
+        ) -> Result<Value, EdgeError> {
+            Err(EdgeError::Offline)
+        }
+
+        pub(crate) async fn account_call(
+            &self,
+            _flow: &str,
+            _kind: Kind,
+            _path: &str,
+            _action: &str,
+            _ask: bool,
+            _args: Value,
+        ) -> Result<Result<Value, EdgeError>, CoreError> {
+            Err(super::unavailable())
+        }
+
+        pub(crate) async fn device_call(
+            &self,
+            _flow: &str,
+            _kind: Kind,
+            _path: &str,
+            _args: Value,
+        ) -> Result<Value, EdgeError> {
+            Err(EdgeError::Offline)
+        }
+    }
+}
+
+pub(crate) mod config {
+    use std::sync::Arc;
+
+    use crate::Core;
+    use vmate_domain::client_config::{ClientConfigView, ConfigPreviewKind, PausedScope};
+    #[cfg(test)]
+    use vmate_domain::client_config::WireClientConfig;
+    use vmate_domain::policy::problem::CoreError;
+
+    pub(crate) const FILE: &str = "client_config.json";
+
+    #[derive(Default)]
+    pub(crate) struct State;
+
+    /// No remote rules are loaded or enforced; the shell shows the defaults.
+    pub(crate) fn init(core: &Core) {
+        core.shared
+            .events
+            .shell
+            .set_client_config(ClientConfigView::default());
+    }
+
+    pub(crate) fn start(_core: &Arc<Core>) {}
+
+    impl Core {
+        pub(crate) fn paused_for(&self, _scope: &str) -> Option<PausedScope> {
+            None
+        }
+
+        pub(crate) fn check_scope(&self, _scope: &str) -> Result<(), CoreError> {
+            Ok(())
+        }
+
+        pub(crate) fn require_scope(&self, _scope: &str) -> Result<(), CoreError> {
+            Ok(())
+        }
+
+        pub async fn sync_client_config_if_stale(&self, _flow: String) {}
+
+        pub async fn refresh_client_config(self: Arc<Self>, _flow: String) {}
+
+        pub fn dismiss_notice(&self, _flow: String, _notice_id: String, _revision: u32) {}
+
+        pub fn set_config_preview(&self, _flow: String, _preview: ConfigPreviewKind) {}
+
+        pub(crate) fn on_config_app_shown(&self, _on_screen: bool) {}
+
+        pub(crate) fn on_config_server_changed(&self) {}
+
+        #[cfg(test)]
+        pub(crate) fn set_client_config_for_test(&self, _wire: WireClientConfig) {}
+    }
+}
+
+pub(crate) mod consent {
+    use std::sync::{MutexGuard, PoisonError};
+
+    pub use vmate_domain::policy::consent::{ConsentAnswer, ConsentAsk};
+    use vmate_domain::policy::consent::{
+        ConsentMachine, CookieKind, CookiePayload, RegnoAnswer,
+    };
+    use vmate_domain::policy::handover_board::{HandoverAsk, HandoverStatus};
+    use vmate_domain::policy::problem::CoreError;
+
+    use crate::{Core, Shared};
+
+    pub(crate) const FILE: &str = "consent.json";
+
+    /// Only the unattended-flow bookkeeping the OTP prompt needs; no prompt
+    /// is ever opened and no remembered "yes" is ever loaded or honoured.
+    #[derive(Default)]
+    pub(crate) struct State {
+        pub(crate) machine: ConsentMachine,
+    }
+
+    impl Shared {
+        pub(crate) fn consent(&self) -> MutexGuard<'_, State> {
+            self.consent.lock().unwrap_or_else(PoisonError::into_inner)
+        }
+    }
+
+    pub(crate) fn load(_core: &Core) {}
+
+    pub(crate) fn forget(shared: &Shared) {
+        shared.consent().machine.forget_all();
+    }
+
+    /// Whether `flow` has the student on screen (the OTP prompt's gate).
+    pub(crate) fn attended(shared: &Shared, flow: &str) -> bool {
+        !flow.is_empty()
+            && shared.events.shell.watching()
+            && shared.events.on_screen()
+            && !shared.consent().machine.is_unattended(flow)
+            && !shared.events.is_flow_unattended(flow)
+    }
+
+    pub(crate) fn on_app_left(_shared: &Shared) {}
+
+    pub(crate) fn answer_shared(_shared: &Shared, _id: u64, _answer: ConsentAnswer) {}
+
+    pub(crate) async fn ask_regno(_shared: &Shared, _flow: &str) -> RegnoAnswer {
+        RegnoAnswer::Dismissed
+    }
+
+    /// Nothing is ever sent to a server, so consent is always denied.
+    pub(crate) async fn allowed(
+        _shared: &Shared,
+        _flow: &str,
+        _kind: CookieKind,
+        _payload: CookiePayload,
+        _action: &str,
+        _server: &str,
+        _ask: bool,
+    ) -> bool {
+        false
+    }
+
+    pub(crate) async fn allowed_handover(
+        _shared: &Shared,
+        _flow: &str,
+        _ask: HandoverAsk,
+    ) -> bool {
+        false
+    }
+
+    pub(crate) fn handover_status(
+        _shared: &Shared,
+        _flow: &str,
+        _request_id: &str,
+        _status: HandoverStatus,
+    ) {
+    }
+
+    impl Core {
+        pub fn consent_answer(&self, _flow: String, _id: u64, _answer: ConsentAnswer) {}
+
+        pub fn cookie_consent_remembered(&self, _flow: String) -> Vec<CookieKind> {
+            Vec::new()
+        }
+
+        pub fn remember_cookie_consent(
+            &self,
+            _flow: String,
+            _kind: CookieKind,
+        ) -> Result<(), CoreError> {
+            Err(super::unavailable())
+        }
+
+        pub fn forget_cookie_consent(
+            &self,
+            _flow: String,
+            _kind: CookieKind,
+        ) -> Result<(), CoreError> {
+            Ok(())
+        }
+
+        pub fn reset_cookie_consent(&self, _flow: String) -> Result<(), CoreError> {
+            self.remove_file(FILE);
+            forget(&self.shared);
+            Ok(())
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) mod tests {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::{Arc, Mutex};
+
+        use crate::events::AppEvents;
+        use crate::shell::{ShellListener, ShellView};
+        use crate::{Account, Core, Session};
+        use vmate_domain::policy::consent::CookieKind;
+        use vmate_domain::policy::handover_board::HandoverStatus;
+        use vmate_domain::policy::problem::Problem;
+
+        /// Whether flows are attended; answers nothing (no prompt ever opens).
+        #[allow(dead_code, reason = "mirrors the real gate shape for shared tests")]
+        pub(crate) struct TestGate {
+            pub(crate) attended: AtomicBool,
+            pub(crate) deny: bool,
+            asks: Mutex<u32>,
+        }
+
+        impl TestGate {
+            pub(crate) fn asks(&self) -> u32 {
+                *self.asks.lock().unwrap()
+            }
+        }
+
+        impl ShellListener for TestGate {
+            fn on_shell(&self, _view: ShellView) {}
+        }
+
+        impl AppEvents for TestGate {
+            fn on_background_problem(&self, _problem: Problem) {}
+
+            fn on_handover_status(
+                &self,
+                _flow: String,
+                _request_id: String,
+                _status: HandoverStatus,
+            ) {
+            }
+
+            fn is_flow_unattended(&self, _flow: String) -> bool {
+                !self.attended.load(Ordering::SeqCst)
+            }
+        }
+
+        pub(crate) fn install(core: &Core, attended: bool, deny: bool) -> Arc<TestGate> {
+            let gate = Arc::new(TestGate {
+                attended: AtomicBool::new(attended),
+                deny,
+                asks: Mutex::new(0),
+            });
+            *core.shared.consent() = super::State::default();
+            core.events.set_shown_for_test(attended);
+            core.set_events(gate.clone());
+            core.watch_shell_for_test(gate.clone());
+            gate
+        }
+
+        pub(crate) fn yes(core: &Core) -> Arc<TestGate> {
+            install(core, true, false)
+        }
+
+        pub(crate) fn no(core: &Core) -> Arc<TestGate> {
+            install(core, true, true)
+        }
+
+        pub(crate) fn signed_in(core: &Core) {
+            let account = Account {
+                username: "22BCE0001".into(),
+                password: "pw".into(),
+                registration_number: Some("22BCE0001".into()),
+            };
+            let session = Session::new(account, &core.shared).unwrap();
+            core.install(session);
+        }
+
+        pub(crate) fn remember(_core: &Core, _kind: CookieKind) {}
+    }
+}
+
+pub(crate) mod edge {
+    use crate::Core;
+    use vmate_domain::policy::handover_board::HandoverAsk;
+    use vmate_domain::policy::problem::CoreError;
+
+    pub(crate) const SERVER_FILE: &str = "forwarding_server";
+
+    pub(crate) fn compiled_server() -> Option<&'static str> {
+        None
+    }
+
+    /// No build-time server in a local-only build, whatever the build env said.
+    pub fn default_server() -> String {
+        String::new()
+    }
+
+    impl Core {
+        /// Never configured: a saved override file is ignored, not read.
+        pub(crate) fn configured_server(&self) -> Option<String> {
+            None
+        }
+
+        pub(crate) fn forwarding_server(&self) -> String {
+            String::new()
+        }
+
+        /// Session cookies never leave the phone.
+        pub(crate) async fn handover_cookies(
+            &self,
+            _flow: &str,
+            _ask: HandoverAsk,
+        ) -> Result<Option<String>, CoreError> {
+            Err(CoreError::ConsentDenied)
+        }
+    }
+}
+
+pub(crate) mod forwarding {
+    use crate::Core;
+    use vmate_domain::forwarding::Forwarding;
+    use vmate_domain::policy::problem::{CoreError, ForwardingOffKind};
+
+    pub(crate) const FILE: &str = "forwarding.json";
+    pub(crate) const LEAVE_FILE: &str = "forwarding_leave.json";
+    pub(crate) const PROGRESS_FILE: &str = "forwarding_progress.json";
+
+    fn off() -> CoreError {
+        CoreError::ForwardingOff {
+            kind: ForwardingOffKind::NotSetUp,
+            reason: "Mail forwarding isn't available in this build.".into(),
+        }
+    }
+
+    impl Core {
+        pub fn forwarding_status(&self, _flow: String) -> Forwarding {
+            Forwarding::default()
+        }
+
+        pub async fn set_up_forwarding(&self, _flow: String) -> Result<Forwarding, CoreError> {
+            Err(off())
+        }
+
+        pub async fn check_forwarding(&self, _flow: String) -> Result<Forwarding, CoreError> {
+            Err(off())
+        }
+
+        pub fn mark_forwarding_done(&self, _flow: String) -> Forwarding {
+            Forwarding::default()
+        }
+
+        pub fn opened_forwarding_confirm(&self, _flow: String) -> Forwarding {
+            Forwarding::default()
+        }
+
+        pub fn ignore_forwarding_confirm(&self, _flow: String) -> Forwarding {
+            Forwarding::default()
+        }
+
+        pub fn note_typed_otp(&self, _flow: String, _at: i64) -> Forwarding {
+            Forwarding::default()
+        }
+
+        pub fn dismiss_forwarding_hint(&self, _flow: String) -> Forwarding {
+            Forwarding::default()
+        }
+
+        pub async fn fetch_forwarded_otp(
+            &self,
+            _flow: String,
+            _since: i64,
+        ) -> Result<Option<String>, CoreError> {
+            Err(off())
+        }
+
+        pub async fn turn_off_forwarding(&self, _flow: String) -> Result<(), CoreError> {
+            self.forget_any_forwarding();
+            Ok(())
+        }
+
+        pub async fn keep_forwarding(&self, _flow: String) -> Result<(), CoreError> {
+            Ok(())
+        }
+
+        pub async fn leave_old_forwarding(&self, _flow: String) -> Result<(), CoreError> {
+            self.send_kept_sign_out(&_flow).await;
+            self.remove_file(LEAVE_FILE);
+            Ok(())
+        }
+
+        pub(crate) fn push_forwarding(&self) {
+            self.events.shell.set_forwarding(Forwarding::default());
+        }
+
+        pub(crate) fn queue_leave(&self) {}
+
+        pub(crate) async fn leave_with_identity(&self, _flow: &str) {}
+
+        pub(crate) async fn leave_queued(&self, _flow: &str) {}
+
+        pub(crate) fn forwarding_rejoining(&self) -> bool {
+            false
+        }
+
+        pub(crate) fn promote_joined(&self, _id: &str) {}
+
+        pub(crate) fn saved_mailbox(&self) -> Option<(String, String, String)> {
+            None
+        }
+
+        pub(crate) async fn leave_forwarding(
+            &self,
+            _flow: &str,
+            _everywhere: bool,
+        ) -> Result<(), CoreError> {
+            self.forget_any_forwarding();
+            Ok(())
+        }
+
+        pub(crate) fn unjoin_forwarding(&self) {}
+
+        pub(crate) fn forget_any_forwarding(&self) {
+            self.remove_file(FILE);
+            self.remove_file(PROGRESS_FILE);
+            self.remove_file(LEAVE_FILE);
+            self.push_forwarding();
+        }
+
+        pub(crate) fn forget_forwarding(&self, _id: &str) {
+            self.forget_any_forwarding();
+        }
+    }
+}
+
+pub(crate) mod handover {
+    use crate::Core;
+    use vmate_domain::policy::handover_board::{HandoverEffect, HandoverEvent};
+    use vmate_domain::policy::problem::CoreError;
+
+    impl Core {
+        pub fn handover(&self, _flow: String, _event: HandoverEvent) -> Vec<HandoverEffect> {
+            Vec::new()
+        }
+
+        pub async fn answer_handover(
+            &self,
+            _flow: String,
+            _request_id: String,
+            _attempt: u64,
+            _limit_secs: u32,
+        ) -> Result<(), CoreError> {
+            Err(super::unavailable())
+        }
+    }
+}
+
+pub(crate) mod keys {
+    use crate::Core;
+    use crate::device::EdgeError;
+    use vmate_domain::policy::problem::CoreError;
+    use vmate_domain::server::{ConnectedApps, NewKey, PairApp, SessionRequest};
+
+    pub const BROWSER_LABEL: &str = "Browser";
+
+    /// Pairing is disabled; no code is ever accepted.
+    pub fn pair_code(_text: String) -> Option<String> {
+        None
+    }
+
+    pub(crate) fn refused(error: EdgeError) -> CoreError {
+        error.into()
+    }
+
+    pub(crate) enum Delivered {
+        Sent,
+        Refused,
+    }
+
+    impl Core {
+        pub async fn connected_apps(&self, _flow: String) -> Result<ConnectedApps, CoreError> {
+            Err(super::unavailable())
+        }
+
+        pub async fn link_phone(&self, _flow: String) -> Result<(), CoreError> {
+            Err(super::unavailable())
+        }
+
+        pub async fn create_key(
+            &self,
+            _flow: String,
+            _outings: bool,
+            _pair_code: Option<String>,
+            _name: Option<String>,
+        ) -> Result<NewKey, CoreError> {
+            Err(super::unavailable())
+        }
+
+        pub async fn rename_key(
+            &self,
+            _flow: String,
+            _id: String,
+            _name: String,
+        ) -> Result<(), CoreError> {
+            Err(super::unavailable())
+        }
+
+        pub async fn pair_app(
+            &self,
+            _flow: String,
+            _code: String,
+        ) -> Result<Option<PairApp>, CoreError> {
+            Err(super::unavailable())
+        }
+
+        pub async fn revoke_key(&self, _flow: String, _id: String) -> Result<(), CoreError> {
+            Err(super::unavailable())
+        }
+
+        pub async fn move_keys(
+            &self,
+            _flow: String,
+            _from: Option<String>,
+        ) -> Result<u32, CoreError> {
+            Err(super::unavailable())
+        }
+
+        pub async fn set_key_outings(
+            &self,
+            _flow: String,
+            _id: String,
+            _outings: bool,
+        ) -> Result<(), CoreError> {
+            Err(super::unavailable())
+        }
+
+        pub async fn set_key_session(
+            &self,
+            _flow: String,
+            _id: String,
+            _session: bool,
+        ) -> Result<(), CoreError> {
+            Err(super::unavailable())
+        }
+
+        pub async fn pending_session_requests(
+            &self,
+            _flow: String,
+        ) -> Result<Vec<SessionRequest>, CoreError> {
+            Err(super::unavailable())
+        }
+
+        pub(crate) async fn answer_session_request(
+            &self,
+            _flow: &str,
+            _request_id: &str,
+        ) -> Result<(), CoreError> {
+            Err(super::unavailable())
+        }
+
+        pub(crate) async fn answer_with(
+            &self,
+            _flow: &str,
+            _request_id: &str,
+            _session: Result<String, CoreError>,
+        ) -> Result<Delivered, CoreError> {
+            Err(super::unavailable())
+        }
+    }
+}
+
+pub(crate) mod plugins {}
+
+pub(crate) mod regno {
+    use crate::Core;
+    use vmate_domain::policy::consent::{RegnoAnswer, RegnoAsk, RegnoSharing};
+    use vmate_domain::policy::problem::CoreError;
+
+    pub(crate) const FILE: &str = "regno_sharing.json";
+
+    pub(crate) fn forget(core: &Core) {
+        core.remove_file(FILE);
+    }
+
+    impl Core {
+        pub(crate) async fn identity_shared(&self) -> bool {
+            false
+        }
+
+        pub(crate) async fn regno_sharing_now(&self) -> RegnoSharing {
+            RegnoSharing::Declined
+        }
+
+        pub(crate) async fn ask_regno(
+            &self,
+            _flow: &str,
+            _regno: &str,
+            _ask: RegnoAsk,
+        ) -> RegnoSharing {
+            RegnoSharing::Declined
+        }
+
+        pub(crate) async fn stop_sharing_after_delete(&self, _flow: &str) {}
+
+        pub(crate) async fn regno_allowed(
+            &self,
+            _flow: &str,
+            _regno: Option<&str>,
+            _may_ask: bool,
+        ) -> Result<(), CoreError> {
+            Err(CoreError::RegnoNotShared)
+        }
+
+        pub async fn regno_sharing(&self, _flow: String) -> RegnoSharing {
+            RegnoSharing::Declined
+        }
+
+        pub async fn ask_regno_sharing(
+            &self,
+            _flow: String,
+            _ask: RegnoAsk,
+        ) -> Result<RegnoSharing, CoreError> {
+            Ok(RegnoSharing::Declined)
+        }
+
+        pub async fn set_regno_sharing(
+            &self,
+            _flow: String,
+            _answer: RegnoAnswer,
+        ) -> Result<RegnoSharing, CoreError> {
+            // Sharing can only ever be declined in a local-only build.
+            Ok(RegnoSharing::Declined)
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) mod tests {
+        use crate::Core;
+
+        pub(crate) fn shared(_core: &Core, _regno: &str) {}
+    }
+}
+
+pub(crate) mod route {
+    use std::sync::{Arc, MutexGuard, PoisonError};
+
+    use serde::{Deserialize, Serialize};
+    use vtop_client::client::{Hop, HopFuture, Transport};
+
+    use crate::{Core, Shared};
+    use vmate_domain::policy::problem::CoreError;
+    use vmate_domain::policy::route_plan::{Route, RoutePlan, RouteStatus};
+
+    pub(crate) const FILE: &str = "route.json";
+
+    #[derive(Serialize, Deserialize)]
+    struct Stored {
+        route: Route,
+    }
+
+    #[derive(Default)]
+    pub(crate) struct State {
+        plan: RoutePlan,
+    }
+
+    impl Shared {
+        fn routes(&self) -> MutexGuard<'_, State> {
+            self.route.lock().unwrap_or_else(PoisonError::into_inner)
+        }
+
+        #[cfg(test)]
+        pub(crate) fn set_proxy_for_test(&self, _url: &str, _now: i64) {}
+    }
+
+    /// Always Direct: a saved Proxy choice from an older build is ignored.
+    pub(crate) fn load(core: &Core) {
+        core.shared.routes().plan.choose(Route::Direct);
+    }
+
+    pub(crate) fn forget(shared: &Shared) {
+        shared.routes().plan.choose(Route::Direct);
+    }
+
+    impl Core {
+        pub(crate) async fn ensure_proxy(&self, _flow: &str) {}
+
+        pub fn route_status(&self, _flow: String) -> RouteStatus {
+            self.shared.routes().plan.status(self.shared.unix_now())
+        }
+
+        pub fn set_route(&self, _flow: String, route: Route) -> Result<(), CoreError> {
+            if route == Route::Proxy {
+                return Err(CoreError::Other {
+                    reason: "Data saver isn't available in this build.".into(),
+                });
+            }
+            self.try_write(FILE, &Stored { route })?;
+            self.shared.routes().plan.choose(Route::Direct);
+            Ok(())
+        }
+    }
+
+    /// Direct passthrough: hops go to ERP exactly as the inner transport sends them.
+    pub(crate) struct Routed(pub(crate) Arc<dyn Transport>, pub(crate) Arc<Shared>);
+
+    impl std::fmt::Debug for Routed {
+        fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.debug_tuple("Routed").field(&self.0).finish()
+        }
+    }
+
+    impl Transport for Routed {
+        fn send(&self, hop: Hop) -> HopFuture<'_> {
+            self.0.send(hop)
+        }
+
+        fn pause(
+            &self,
+            duration: std::time::Duration,
+        ) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+            self.0.pause(duration)
+        }
+    }
+}
+
+pub(crate) mod server {
+    use crate::Core;
+    use vmate_domain::gmail::GmailGrant;
+    use vmate_domain::policy::problem::CoreError;
+    use vmate_domain::server::{
+        MailPhone, ServerAccount, ServerDevice, ServerSignIn, VaultOptions,
+    };
+
+    pub(crate) fn label(shared: &crate::Shared) -> &str {
+        shared.label.as_deref().unwrap_or("mitaoemate")
+    }
+
+    pub(crate) fn unexpected(_error: serde_json::Error) -> CoreError {
+        super::unavailable()
+    }
+
+    impl Core {
+        pub async fn server_account(&self, _flow: String) -> Result<ServerAccount, CoreError> {
+            Err(super::unavailable())
+        }
+
+        pub async fn server_sign_ins(
+            &self,
+            _flow: String,
+        ) -> Result<Vec<ServerSignIn>, CoreError> {
+            Err(super::unavailable())
+        }
+
+        pub async fn server_device(&self, _flow: String) -> Result<ServerDevice, CoreError> {
+            Err(super::unavailable())
+        }
+
+        pub async fn forwarding_phones(
+            &self,
+            _flow: String,
+        ) -> Result<Vec<MailPhone>, CoreError> {
+            Err(super::unavailable())
+        }
+
+        pub async fn remove_phone(&self, _flow: String, _id: String) -> Result<(), CoreError> {
+            Err(super::unavailable())
+        }
+
+        pub async fn send_server_semester(&self, _flow: String) -> Result<(), CoreError> {
+            Err(super::unavailable())
+        }
+
+        pub async fn set_server_storage(
+            &self,
+            _flow: String,
+            _enabled: bool,
+        ) -> Result<(), CoreError> {
+            Err(super::unavailable())
+        }
+
+        pub async fn set_vault_options(
+            &self,
+            _flow: String,
+            _options: VaultOptions,
+        ) -> Result<(), CoreError> {
+            Err(super::unavailable())
+        }
+
+        /// The credential-custody call: a password (or Gmail grant) is never
+        /// accepted for upload in a local-only build.
+        pub async fn save_server_password(
+            &self,
+            _flow: String,
+            _gmail: Option<GmailGrant>,
+        ) -> Result<(), CoreError> {
+            Err(super::unavailable())
+        }
+
+        pub async fn resend_server_password(
+            &self,
+            _flow: String,
+            _gmail: Option<GmailGrant>,
+        ) -> Result<bool, CoreError> {
+            Err(super::unavailable())
+        }
+
+        pub async fn forget_server_password(&self, _flow: String) -> Result<(), CoreError> {
+            Ok(())
+        }
+
+        /// Local sign-out always succeeds; the server identity artifacts go.
+        pub async fn sign_out_of_server(
+            &self,
+            _flow: String,
+            _everywhere: bool,
+        ) -> Result<(), CoreError> {
+            self.forget_identity();
+            Ok(())
+        }
+
+        pub async fn delete_server_account(&self, _flow: String) -> Result<(), CoreError> {
+            Err(super::unavailable())
+        }
+
+        pub async fn clear_server_sign_ins(&self, _flow: String) -> Result<bool, CoreError> {
+            Ok(false)
+        }
+
+        pub async fn clear_server_session(&self, _flow: String) -> Result<(), CoreError> {
+            self.forget_identity();
+            Ok(())
+        }
+
+        pub async fn remove_forwarding_phone(
+            &self,
+            _flow: String,
+            _id: String,
+        ) -> Result<(), CoreError> {
+            Err(super::unavailable())
+        }
+
+        pub async fn delete_forwarding_everywhere(
+            &self,
+            _flow: String,
+        ) -> Result<(), CoreError> {
+            Err(super::unavailable())
+        }
+
+        pub async fn delete_server_device(&self, _flow: String) -> Result<bool, CoreError> {
+            Ok(false)
+        }
+
+        pub(crate) async fn semester_to_server(&self, _flow: &str) {}
+    }
+}
+
+pub(crate) mod vitian {
+    use std::sync::Arc;
+
+    use serde::Serialize;
+    use serde::de::DeserializeOwned;
+    use vtop_client::spec::PageSpec;
+    use vtop_client::spec::Query;
+
+    use crate::{Core, Shared, Slot};
+    use vmate_domain::policy::problem::CoreError;
+    use vmate_domain::vitian::VitianBackup;
+
+    pub(crate) const FILE: &str = "vitian_session.sealed";
+
+    pub(crate) enum SecondaryOutcome<T> {
+        Served(T),
+        UseVtop,
+        VtopNeedsRelogin { slot: Arc<Slot>, seen_logins: u64 },
+        VtopFailed(CoreError),
+    }
+
+    #[derive(Default)]
+    pub(crate) struct State;
+
+    pub(crate) fn forget(_shared: &Shared) {}
+
+    impl Core {
+        pub fn vitian_backup(&self) -> VitianBackup {
+            VitianBackup::default()
+        }
+
+        pub async fn vitian_connect(&self, _flow: String) -> Result<(), CoreError> {
+            Err(super::unavailable())
+        }
+
+        pub async fn vitian_submit_otp(
+            &self,
+            _flow: String,
+            _code: String,
+        ) -> Result<(), CoreError> {
+            Err(super::unavailable())
+        }
+
+        pub async fn vitian_resend_otp(&self, _flow: String) -> Result<(), CoreError> {
+            Err(super::unavailable())
+        }
+
+        pub fn vitian_cancel_otp(&self, _flow: String) {}
+
+        pub async fn vitian_set_enabled(
+            &self,
+            _flow: String,
+            enabled: bool,
+        ) -> Result<(), CoreError> {
+            if enabled {
+                Err(super::unavailable())
+            } else {
+                Ok(())
+            }
+        }
+
+        pub async fn vitian_disconnect(&self, _flow: String) {
+            self.push_vitian();
+        }
+
+        pub(crate) fn push_vitian(&self) {
+            self.events.shell.set_vitian(VitianBackup::default());
+        }
+
+        pub(crate) fn push_vitian_loaded(&self, _load: bool) {
+            self.push_vitian();
+        }
+
+        pub(crate) fn schedule_vitian_warm(&self) {}
+
+        pub(crate) fn warm_vitian(&self) {}
+
+        pub(crate) fn clear_vitian_cache(&self) {}
+
+        pub(crate) fn vtop_answered(&self) {}
+
+        pub(crate) async fn vitian_log_out(&self) {}
+
+        pub(crate) async fn page_without_relogin<T: Serialize + DeserializeOwned + Send>(
+            &self,
+            _spec: &PageSpec<T>,
+            _query: &Query<'_>,
+            _save: Option<&str>,
+        ) -> Result<SecondaryOutcome<T>, CoreError> {
+            Ok(SecondaryOutcome::UseVtop)
+        }
+
+        pub(crate) async fn vitian_only<T: DeserializeOwned>(
+            &self,
+            _spec: &PageSpec<T>,
+            _query: &Query<'_>,
+            _save: Option<&str>,
+        ) -> Result<Option<T>, CoreError> {
+            Ok(None)
+        }
+    }
+}

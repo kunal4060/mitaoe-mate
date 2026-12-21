@@ -1,6 +1,7 @@
 package mitaoemate.ui
 
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -13,8 +14,10 @@ import mitaoemate.ui.system.ButtonKind
 enum class ButtonVariant { Primary, Tonal, Outline, Ghost, Danger }
 
 enum class ButtonSize(val min: Dp, val padding: PaddingValues, val gap: Dp) {
-    Md(44.dp, PaddingValues(horizontal = 20.dp, vertical = 10.dp), 8.dp),
-    Sm(40.dp, PaddingValues(horizontal = 16.dp, vertical = 8.dp), 6.dp),
+    // 48dp floor for both sizes (DESIGN-REVIEW P1 #10): Md was 44dp, Sm 40dp. The visual
+    // difference between sizes is padding/type, not a sub-48dp touch target.
+    Md(48.dp, PaddingValues(horizontal = 20.dp, vertical = 10.dp), 8.dp),
+    Sm(48.dp, PaddingValues(horizontal = 16.dp, vertical = 8.dp), 6.dp),
 }
 
 @Composable
@@ -33,7 +36,9 @@ fun Button(
         ButtonVariant.Ghost -> ButtonKind.Ghost
         ButtonVariant.Danger -> ButtonKind.Danger
     }
-    AppTheme.design.controls.Button(onPress, modifier, kind, size, prefix, content)
+    // minimumInteractiveComponentSize at the wrapper so every theme renderer (all 7)
+    // gets the 48dp floor without each pack remembering it.
+    AppTheme.design.controls.Button(onPress, modifier.minimumInteractiveComponentSize(), kind, size, prefix, content)
 }
 
 @Composable
@@ -46,7 +51,7 @@ fun ActionButton(
     doneLabel: String = "Done",
     size: ButtonSize = ButtonSize.Md,
     icon: ImageVector? = null,
-) = AppTheme.design.controls.ActionButton(phase, onPress, modifier, size, idleLabel, busyLabel, doneLabel, icon)
+) = AppTheme.design.controls.ActionButton(phase, onPress, modifier.minimumInteractiveComponentSize(), size, idleLabel, busyLabel, doneLabel, icon)
 
 @Composable
 fun ChoiceChip(
@@ -56,7 +61,7 @@ fun ChoiceChip(
     modifier: Modifier = Modifier,
     icon: ImageVector? = null,
     enabled: Boolean = true,
-) = AppTheme.design.controls.ChoiceChip(selected, onClick, label, modifier, icon, enabled)
+) = AppTheme.design.controls.ChoiceChip(selected, onClick, label, modifier.minimumInteractiveComponentSize(), icon, enabled)
 
 @Composable
 fun AppSwitch(
@@ -64,7 +69,7 @@ fun AppSwitch(
     onCheckedChange: ((Boolean) -> Unit)?,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
-) = AppTheme.design.controls.Switch(checked, onCheckedChange, modifier, enabled)
+) = AppTheme.design.controls.Switch(checked, onCheckedChange, modifier.minimumInteractiveComponentSize(), enabled)
 
 @Composable
 fun AppSlider(

@@ -132,8 +132,10 @@ fun AppTheme(
         }
     }
 
-    val type = remember(resolved.fontFamily) { AppType(resolved.fontFamily) }
-    val typography = remember(resolved.fontFamily) { appTypography(resolved.fontFamily) }
+    val language = rememberAppLanguage()
+    val strings = remember(language) { appStrings(language) }
+    val type = remember(resolved.fontFamily, language) { AppType(resolved.fontFamily, language.complexScript) }
+    val typography = remember(resolved.fontFamily, language) { appTypography(resolved.fontFamily, language.complexScript) }
     val shapes = remember(resolved.shapes) { resolved.shapes.toMaterialShapes() }
     val snackbar = remember { SnackbarHostState() }
     MaterialExpressiveTheme(scheme, resolved.motion, shapes, typography) {
@@ -143,6 +145,7 @@ fun AppTheme(
             LocalColors provides remember(scheme, dark) { AppColors.of(scheme, dark) },
             LocalPalette provides appPalette,
             LocalType provides type,
+            LocalAppStrings provides strings,
             LocalSnackbar provides snackbar,
             LocalContentColor provides scheme.onBackground,
             LocalTextStyle provides MaterialTheme.typography.bodyLarge,

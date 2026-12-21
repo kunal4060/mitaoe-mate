@@ -413,6 +413,7 @@ fn device_json_v324_preserves_keys_tokens_and_clock_offset() {
 }
 
 #[tokio::test]
+#[cfg(feature = "remote-server")]
 async fn regno_sharing_and_consent_json_v324_open_without_data_loss() {
     let dir = UpgradeDir::new("regno-consent");
     dir.write_file(
@@ -450,6 +451,7 @@ async fn regno_sharing_and_consent_json_v324_open_without_data_loss() {
 }
 
 #[test]
+#[cfg(feature = "remote-server")]
 fn forwarding_json_v324_active_and_waiting_with_confirmation_open_cleanly() {
     // 1. Active mailbox migrated from v2 (carries owner_claimed).
     let active_dir = UpgradeDir::new("forwarding-active");
@@ -721,6 +723,7 @@ fn activity_jsonl_v324_loads_runs_newest_first_and_skips_corrupt_lines() {
 }
 
 #[tokio::test]
+#[cfg(feature = "remote-server")]
 async fn full_v324_install_opens_all_files_together_without_data_loss() {
     let dir = UpgradeDir::new("full-v324");
     let seed = device_sig::generate_seed();

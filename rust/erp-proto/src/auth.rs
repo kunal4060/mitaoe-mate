@@ -1,0 +1,668 @@
+//! Auth failure taxonomy and the single-attempt gate (RED-TEAM-2 P0-4).
+//!
+//! The failure this module exists to prevent: captcha-wrong, lockout,
+//! expired session and wrong password collapsing into one "Retry" button
+//! that replays the same credentials — the fastest route to a real ERP
+//! lockout, whose policy is unverified and must never be probed
+//! (docs/ERP-MECHANICS.md §1.8, §6).
+//!
+//! Design-in-code, no I/O and no clock reads (callers pass `now_unix`):
+//!
+//! - Every [`ErpError`] classifies into exactly one [`FailureKind`], and
+//!   every kind maps to exactly one [`NextStep`]. No next step replays
+//!   credentials automatically; [`AUTOMATIC_CREDENTIAL_REPLAY`] is a
+//!   constant `false`, pinned by tests.
+//! - A login POST needs an [`AttemptPermit`] from [`AttemptGate::begin`].
+//!   Permits are consumed by value when the outcome is recorded, are not
+//!   `Clone`, and only one can be in flight — a retry loop cannot be
+//!   written against this API without going back through `begin`, which
+//!   refuses non-user-initiated attempts, attempts during cooldown, and
+//!   attempts while locked out.
+//! - Credential failures (wrong password, wrong captcha, lockout,
+//!   expired password) escalate an exponential [`Backoff`] cooldown.
+//!   Captcha-required, session-expired, drift and network failures do
+//!   not consume the credential budget: the student did nothing wrong.
+//! - Gate state is `Serialize`/`Deserialize` so the host persists it
+//!   across process death; a restart must not reset the budget.
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::ErpError;
+
+/// Credentials are never replayed without explicit user action. This is
+/// a constant, not a setting: silent re-login stays off until session
+/// lifetime, captcha-on-relogin and lockout behaviour are measured
+/// (docs/ERP-MECHANICS.md §6), and even then it is capped at one attempt
+/// through this same gate.
+pub const AUTOMATIC_CREDENTIAL_REPLAY: bool = false;
+
+/// What kind of failure happened, at the granularity the UI and the
+/// attempt gate need. The seven RED-TEAM-2 P0-4 kinds come first;
+/// `PasswordExpired`, `Server` and `Other` keep the classification total
+/// so no error falls through unclassified.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum FailureKind {
+    /// ERP wants a captcha solved before login proceeds. Not a student
+    /// failure; show the challenge.
+    CaptchaRequired,
+    /// Captcha answer was wrong; a fresh challenge is needed.
+    CaptchaWrong,
+    /// Account locked out. Stop; do not retry into the lock.
+    LockedOut,
+    /// Session no longer authenticates. Keep caches, nudge to sign in.
+    SessionExpired,
+    /// Username/password rejected.
+    InvalidCredentials,
+    /// Password expired / must be changed on the ERP.
+    PasswordExpired,
+    /// Response layout unrecognised (ERP changed, login-page bounce,
+    /// maintenance page). Keep the good cache; never retry-storm.
+    Drift,
+    /// Transport could not reach the ERP.
+    Network,
+    /// ERP answered with a server-side failure.
+    Server,
+    /// Programmer/configuration error (bad argument, recon-pending
+    /// builder, misconfiguration). Retrying cannot help.
+    Other,
+}
+
+impl FailureKind {
+    /// The one next step for this kind. There is deliberately no
+    /// "retry the same credentials" step.
+    pub fn next_step(self) -> NextStep {
+        match self {
+            FailureKind::CaptchaRequired => NextStep::ShowCaptcha,
+            FailureKind::CaptchaWrong => NextStep::ReenterCaptcha,
+            FailureKind::LockedOut => NextStep::WaitForUnlock,
+            FailureKind::SessionExpired => NextStep::SignInAgain,
+            FailureKind::InvalidCredentials => NextStep::FixCredentials,
+            FailureKind::PasswordExpired => NextStep::ChangePasswordOnErp,
+            FailureKind::Drift => NextStep::KeepCacheReportDrift,
+            FailureKind::Network | FailureKind::Server => NextStep::RetryLater {
+                backoff: Backoff::NETWORK,
+            },
+            FailureKind::Other => NextStep::FixRequest,
+        }
+    }
+
+    /// True when the failure counts against the credential attempt
+    /// budget and starts a cooldown. Wrong captcha counts: whether the
+    /// ERP counts it toward lockout is unverified [O], so assume it can.
+    pub fn consumes_credential_budget(self) -> bool {
+        matches!(
+            self,
+            FailureKind::CaptchaWrong
+                | FailureKind::LockedOut
+                | FailureKind::InvalidCredentials
+                | FailureKind::PasswordExpired
+        )
+    }
+
+    /// True when only explicit user action may move forward (as opposed
+    /// to a later scheduled fetch retry, which network/server/drift
+    /// allow — for reads, never for a credential replay).
+    pub fn requires_user_action(self) -> bool {
+        matches!(
+            self,
+            FailureKind::CaptchaRequired
+                | FailureKind::CaptchaWrong
+                | FailureKind::LockedOut
+                | FailureKind::SessionExpired
+                | FailureKind::InvalidCredentials
+                | FailureKind::PasswordExpired
+                | FailureKind::Other
+        )
+    }
+}
+
+/// The single permitted next step after a failure. UI copy and exits are
+/// chosen from this, so every failure state has a non-replay exit
+/// (including sign-out / open-ERP escapes the screens provide).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NextStep {
+    /// Show the captcha image; the student solves it, then submits one
+    /// new user-initiated attempt.
+    ShowCaptcha,
+    /// Fetch a fresh captcha and let the student re-enter it. The
+    /// previous attempt is dead; nothing is resubmitted for them.
+    ReenterCaptcha,
+    /// Login is blocked until the lock lifts. Show the wait when the
+    /// ERP printed one; otherwise direct the student to the ERP/office.
+    WaitForUnlock,
+    /// Keep rendering cache; offer a user-initiated sign-in.
+    SignInAgain,
+    /// Return to the form for editing. The same credentials must not be
+    /// resubmitted unchanged by any automatic path.
+    FixCredentials,
+    /// Stop login attempts; the password must change on the ERP first.
+    ChangePasswordOnErp,
+    /// Keep stale-but-good cache, surface a drift warning, and let a
+    /// later user-initiated refresh try again. No retry storm.
+    KeepCacheReportDrift,
+    /// A later retry of a *read* is fine after `backoff`. Never a
+    /// credential replay: if the session is gone, that surfaces as
+    /// `SessionExpired` and takes the user-action path instead.
+    RetryLater { backoff: Backoff },
+    /// Fix the request/configuration; retrying as-is cannot succeed.
+    FixRequest,
+}
+
+/// Classifies an error into its failure kind. Total: every variant maps
+/// somewhere exact, so UI/gate code never needs a catch-all retry.
+pub fn classify(error: &ErpError) -> FailureKind {
+    match error {
+        ErpError::CaptchaRequired => FailureKind::CaptchaRequired,
+        ErpError::CaptchaWrong => FailureKind::CaptchaWrong,
+        ErpError::LockedOut { .. } => FailureKind::LockedOut,
+        ErpError::SessionExpired => FailureKind::SessionExpired,
+        ErpError::InvalidCredentials => FailureKind::InvalidCredentials,
+        ErpError::PasswordExpired => FailureKind::PasswordExpired,
+        // A generic authentication rejection is treated as a credential
+        // failure for budget purposes: unknown auth rejections must not
+        // become a free replay channel.
+        ErpError::AuthenticationFailed(_) => FailureKind::InvalidCredentials,
+        ErpError::UnrecognisedLayout { .. } => FailureKind::Drift,
+        ErpError::NetworkError => FailureKind::Network,
+        ErpError::ErpServerError(_) => FailureKind::Server,
+        ErpError::InvalidArgument(_)
+        | ErpError::ReconPending(_)
+        | ErpError::ConfigurationError(_) => FailureKind::Other,
+    }
+}
+
+impl ErpError {
+    /// Method form of [`classify`].
+    pub fn failure_kind(&self) -> FailureKind {
+        classify(self)
+    }
+}
+
+/// Exponential backoff shape: `base * 2^(failures-1)`, capped.
+/// A value type only — the host owns timers; this crate never sleeps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Backoff {
+    pub base_secs: u64,
+    pub cap_secs: u64,
+}
+
+impl Backoff {
+    /// Auth cooldown: 30 s, 60 s, 120 s, … capped at 30 min. Long
+    /// enough that a stuck retry path cannot hammer the ERP into a
+    /// lockout, short enough that one typo is not a punishment.
+    pub const AUTH: Backoff = Backoff {
+        base_secs: 30,
+        cap_secs: 30 * 60,
+    };
+
+    /// Read-fetch retry: 5 s doubling to a 5 min cap.
+    pub const NETWORK: Backoff = Backoff {
+        base_secs: 5,
+        cap_secs: 5 * 60,
+    };
+
+    /// Delay after `consecutive_failures` failures; 0 when none.
+    /// Saturating: absurd failure counts cap instead of overflowing.
+    pub fn delay_secs(self, consecutive_failures: u32) -> u64 {
+        if consecutive_failures == 0 {
+            return 0;
+        }
+        let shift = (consecutive_failures - 1).min(63);
+        let scaled = self
+            .base_secs
+            .saturating_mul(1u64.checked_shl(shift).unwrap_or(u64::MAX));
+        scaled.min(self.cap_secs)
+    }
+}
+
+/// Lockout state as the gate knows it. `UnknownDuration` is the honest
+/// state when the ERP prints no wait: login stays blocked until the
+/// student confirms the account is unlocked
+/// ([`AttemptGate::clear_lockout_after_user_confirms`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LockState {
+    NotLocked,
+    Until { until_unix: u64 },
+    UnknownDuration,
+}
+
+/// Why [`AttemptGate::begin`] refused a login attempt. Every refusal is
+/// a state the UI can explain; none of them is "try again immediately".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GateRefusal {
+    /// An attempt is already in flight. One POST at a time, ever.
+    AttemptInFlight,
+    /// Login attempts are always user-initiated in v1 (no silent
+    /// re-login until measured safe; see module docs).
+    UserActionRequired,
+    /// Credential-failure cooldown is running until this time.
+    CoolingDown { until_unix: u64 },
+    /// Account locked out; `until_unix` is `None` when the ERP gave no
+    /// duration.
+    LockedOut { until_unix: Option<u64> },
+}
+
+/// Proof that one login attempt may proceed. Consumed by value when the
+/// outcome is recorded; not `Clone`/`Copy`, so one permit cannot fan
+/// out into a retry loop.
+#[derive(Debug)]
+pub struct AttemptPermit {
+    _private: (),
+}
+
+/// The single-attempt login gate. Persist this (it is serialisable) so
+/// process death does not reset the budget or the cooldown.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttemptGate {
+    consecutive_credential_failures: u32,
+    cooldown_until_unix: u64,
+    lock: LockState,
+    in_flight: bool,
+}
+
+impl Default for AttemptGate {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl AttemptGate {
+    pub fn new() -> Self {
+        Self {
+            consecutive_credential_failures: 0,
+            cooldown_until_unix: 0,
+            lock: LockState::NotLocked,
+            in_flight: false,
+        }
+    }
+
+    pub fn consecutive_credential_failures(&self) -> u32 {
+        self.consecutive_credential_failures
+    }
+
+    pub fn cooldown_until_unix(&self) -> u64 {
+        self.cooldown_until_unix
+    }
+
+    pub fn lock_state(&self) -> LockState {
+        self.lock
+    }
+
+    pub fn attempt_in_flight(&self) -> bool {
+        self.in_flight
+    }
+
+    /// Begins the one permitted login attempt, or refuses with a typed
+    /// reason. `user_initiated` must be true: a background/silent login
+    /// is refused outright in v1.
+    pub fn begin(
+        &mut self,
+        user_initiated: bool,
+        now_unix: u64,
+    ) -> Result<AttemptPermit, GateRefusal> {
+        if self.in_flight {
+            return Err(GateRefusal::AttemptInFlight);
+        }
+        match self.lock {
+            LockState::Until { until_unix } if now_unix < until_unix => {
+                return Err(GateRefusal::LockedOut {
+                    until_unix: Some(until_unix),
+                });
+            }
+            LockState::Until { .. } => {
+                // The printed wait has elapsed. The failure count is
+                // kept, so the next failure cools down harder.
+                self.lock = LockState::NotLocked;
+            }
+            LockState::UnknownDuration => {
+                return Err(GateRefusal::LockedOut { until_unix: None });
+            }
+            LockState::NotLocked => {}
+        }
+        if now_unix < self.cooldown_until_unix {
+            return Err(GateRefusal::CoolingDown {
+                until_unix: self.cooldown_until_unix,
+            });
+        }
+        if !user_initiated {
+            return Err(GateRefusal::UserActionRequired);
+        }
+        self.in_flight = true;
+        Ok(AttemptPermit { _private: () })
+    }
+
+    /// Records a successful login: budget, cooldown and lock all reset.
+    pub fn record_success(&mut self, _permit: AttemptPermit) {
+        self.in_flight = false;
+        self.consecutive_credential_failures = 0;
+        self.cooldown_until_unix = 0;
+        self.lock = LockState::NotLocked;
+    }
+
+    /// Records a failed attempt. Credential-budget failures escalate
+    /// the cooldown; lockout additionally blocks until it lifts.
+    /// `retry_after_secs` is the ERP-printed lockout wait, when known.
+    pub fn record_failure(
+        &mut self,
+        _permit: AttemptPermit,
+        kind: FailureKind,
+        retry_after_secs: Option<u64>,
+        now_unix: u64,
+    ) {
+        self.in_flight = false;
+        if kind == FailureKind::LockedOut {
+            self.lock = match retry_after_secs {
+                Some(secs) => LockState::Until {
+                    until_unix: now_unix.saturating_add(secs),
+                },
+                None => LockState::UnknownDuration,
+            };
+        }
+        if kind.consumes_credential_budget() {
+            self.consecutive_credential_failures =
+                self.consecutive_credential_failures.saturating_add(1);
+            let delay = Backoff::AUTH.delay_secs(self.consecutive_credential_failures);
+            self.cooldown_until_unix = now_unix.saturating_add(delay);
+        }
+    }
+
+    /// The only exit from an unknown-duration lockout: the student
+    /// confirms (on the ERP / at the office) that the account is
+    /// unlocked. Starts a fresh auth cooldown so confirmation cannot
+    /// become an instant replay either.
+    pub fn clear_lockout_after_user_confirms(&mut self, now_unix: u64) {
+        if self.lock == LockState::UnknownDuration {
+            self.lock = LockState::NotLocked;
+            self.cooldown_until_unix = now_unix.saturating_add(Backoff::AUTH.base_secs);
+        }
+    }
+
+    /// Host calls this on startup with the persisted gate. An attempt
+    /// that was in flight when the process died has an unknown outcome
+    /// — the ERP may have counted it — so it is treated conservatively:
+    /// no longer in flight, but a base cooldown applies.
+    pub fn recover_after_restart(&mut self, now_unix: u64) {
+        if self.in_flight {
+            self.in_flight = false;
+            let until = now_unix.saturating_add(Backoff::AUTH.base_secs);
+            if until > self.cooldown_until_unix {
+                self.cooldown_until_unix = until;
+            }
+        }
+    }
+}
+
+/// Pre-flight check on the typed identifier. The identifier type (PRN vs
+/// roll no. vs email) is unverified [O] and the recon failure was
+/// exactly a wrong-format identifier, so this warns — it never rejects
+/// on a guessed format and never transforms the value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IdentifierCheck {
+    Ok,
+    Empty,
+    /// Contains `@`: looks like an email address. If the ERP wants a
+    /// numeric ID this will fail as invalid credentials and burn budget,
+    /// so the form warns before submit.
+    LooksLikeEmail,
+    /// Internal whitespace (paste artefact); warn before submit.
+    ContainsWhitespace,
+}
+
+pub fn check_identifier(raw: &str) -> IdentifierCheck {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        IdentifierCheck::Empty
+    } else if trimmed.contains('@') {
+        IdentifierCheck::LooksLikeEmail
+    } else if trimmed.chars().any(char::is_whitespace) {
+        IdentifierCheck::ContainsWhitespace
+    } else {
+        IdentifierCheck::Ok
+    }
+}
+
+/// The only normalisation ever applied to an identifier: trim.
+/// Case is preserved verbatim — upper-casing (as the copied VTOP code
+/// does) breaks case-sensitive IDs.
+pub fn normalise_identifier(raw: &str) -> &str {
+    raw.trim()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ALL_KINDS: [FailureKind; 10] = [
+        FailureKind::CaptchaRequired,
+        FailureKind::CaptchaWrong,
+        FailureKind::LockedOut,
+        FailureKind::SessionExpired,
+        FailureKind::InvalidCredentials,
+        FailureKind::PasswordExpired,
+        FailureKind::Drift,
+        FailureKind::Network,
+        FailureKind::Server,
+        FailureKind::Other,
+    ];
+
+    #[test]
+    fn every_error_variant_classifies_exactly() {
+        let cases: [(ErpError, FailureKind); 13] = [
+            (ErpError::CaptchaRequired, FailureKind::CaptchaRequired),
+            (ErpError::CaptchaWrong, FailureKind::CaptchaWrong),
+            (
+                ErpError::LockedOut {
+                    retry_after_secs: Some(900),
+                },
+                FailureKind::LockedOut,
+            ),
+            (
+                ErpError::LockedOut {
+                    retry_after_secs: None,
+                },
+                FailureKind::LockedOut,
+            ),
+            (ErpError::SessionExpired, FailureKind::SessionExpired),
+            (
+                ErpError::InvalidCredentials,
+                FailureKind::InvalidCredentials,
+            ),
+            (ErpError::PasswordExpired, FailureKind::PasswordExpired),
+            (
+                ErpError::AuthenticationFailed("disabled".into()),
+                FailureKind::InvalidCredentials,
+            ),
+            (
+                ErpError::layout("attendance", "drift"),
+                FailureKind::Drift,
+            ),
+            (ErpError::NetworkError, FailureKind::Network),
+            (ErpError::ErpServerError("500".into()), FailureKind::Server),
+            (
+                ErpError::InvalidArgument("x".into()),
+                FailureKind::Other,
+            ),
+            (ErpError::ReconPending("fees".into()), FailureKind::Other),
+        ];
+        for (error, kind) in cases {
+            assert_eq!(classify(&error), kind, "{error:?}");
+            assert_eq!(error.failure_kind(), kind);
+        }
+    }
+
+    #[test]
+    fn no_failure_kind_replays_credentials() {
+        assert!(!AUTOMATIC_CREDENTIAL_REPLAY);
+        for kind in ALL_KINDS {
+            // RetryLater is only ever offered for read failures.
+            if matches!(kind.next_step(), NextStep::RetryLater { .. }) {
+                assert!(
+                    matches!(kind, FailureKind::Network | FailureKind::Server),
+                    "{kind:?} must not offer a retry step"
+                );
+                assert!(!kind.consumes_credential_budget());
+            }
+            if kind.consumes_credential_budget() {
+                assert!(kind.requires_user_action(), "{kind:?}");
+            }
+        }
+        assert_eq!(
+            FailureKind::CaptchaRequired.next_step(),
+            NextStep::ShowCaptcha
+        );
+        assert_eq!(
+            FailureKind::CaptchaWrong.next_step(),
+            NextStep::ReenterCaptcha
+        );
+        assert_eq!(FailureKind::LockedOut.next_step(), NextStep::WaitForUnlock);
+        assert_eq!(FailureKind::Drift.next_step(), NextStep::KeepCacheReportDrift);
+    }
+
+    #[test]
+    fn backoff_doubles_and_caps() {
+        assert_eq!(Backoff::AUTH.delay_secs(0), 0);
+        assert_eq!(Backoff::AUTH.delay_secs(1), 30);
+        assert_eq!(Backoff::AUTH.delay_secs(2), 60);
+        assert_eq!(Backoff::AUTH.delay_secs(3), 120);
+        assert_eq!(Backoff::AUTH.delay_secs(20), 30 * 60);
+        assert_eq!(Backoff::AUTH.delay_secs(u32::MAX), 30 * 60);
+        assert_eq!(Backoff::NETWORK.delay_secs(1), 5);
+        assert_eq!(Backoff::NETWORK.delay_secs(10), 5 * 60);
+    }
+
+    #[test]
+    fn gate_allows_one_user_initiated_attempt_at_a_time() {
+        let mut gate = AttemptGate::new();
+        assert_eq!(
+            gate.begin(false, 1_000).err(),
+            Some(GateRefusal::UserActionRequired),
+            "silent login is refused even with a clean budget"
+        );
+        let permit = gate.begin(true, 1_000).expect("first attempt");
+        assert!(gate.attempt_in_flight());
+        assert_eq!(
+            gate.begin(true, 1_000).err(),
+            Some(GateRefusal::AttemptInFlight)
+        );
+        gate.record_success(permit);
+        assert!(!gate.attempt_in_flight());
+        assert_eq!(gate.consecutive_credential_failures(), 0);
+    }
+
+    #[test]
+    fn credential_failures_cool_down_and_escalate() {
+        let mut gate = AttemptGate::new();
+        let permit = gate.begin(true, 1_000).expect("attempt");
+        gate.record_failure(permit, FailureKind::InvalidCredentials, None, 1_000);
+        assert_eq!(gate.consecutive_credential_failures(), 1);
+        assert_eq!(gate.cooldown_until_unix(), 1_030);
+        assert_eq!(
+            gate.begin(true, 1_010).err(),
+            Some(GateRefusal::CoolingDown { until_unix: 1_030 }),
+            "even a user tap cannot replay inside the cooldown"
+        );
+        let permit = gate.begin(true, 1_030).expect("after cooldown");
+        gate.record_failure(permit, FailureKind::CaptchaWrong, None, 1_030);
+        assert_eq!(gate.consecutive_credential_failures(), 2);
+        assert_eq!(gate.cooldown_until_unix(), 1_030 + 60);
+    }
+
+    #[test]
+    fn non_credential_failures_do_not_burn_budget() {
+        for kind in [
+            FailureKind::CaptchaRequired,
+            FailureKind::SessionExpired,
+            FailureKind::Drift,
+            FailureKind::Network,
+            FailureKind::Server,
+        ] {
+            let mut gate = AttemptGate::new();
+            let permit = gate.begin(true, 500).expect("attempt");
+            gate.record_failure(permit, kind, None, 500);
+            assert_eq!(gate.consecutive_credential_failures(), 0, "{kind:?}");
+            assert_eq!(gate.cooldown_until_unix(), 0, "{kind:?}");
+            // The student may act again immediately (e.g. solve captcha).
+            let permit = gate.begin(true, 500).expect("immediate next attempt");
+            gate.record_success(permit);
+        }
+    }
+
+    #[test]
+    fn lockout_blocks_until_it_lifts() {
+        let mut gate = AttemptGate::new();
+        let permit = gate.begin(true, 1_000).expect("attempt");
+        gate.record_failure(permit, FailureKind::LockedOut, Some(900), 1_000);
+        assert_eq!(
+            gate.lock_state(),
+            LockState::Until { until_unix: 1_900 }
+        );
+        assert_eq!(
+            gate.begin(true, 1_899).err(),
+            Some(GateRefusal::LockedOut {
+                until_unix: Some(1_900)
+            })
+        );
+        let permit = gate.begin(true, 1_900).expect("lock elapsed");
+        gate.record_success(permit);
+        assert_eq!(gate.lock_state(), LockState::NotLocked);
+    }
+
+    #[test]
+    fn unknown_duration_lockout_needs_user_confirmation() {
+        let mut gate = AttemptGate::new();
+        let permit = gate.begin(true, 1_000).expect("attempt");
+        gate.record_failure(permit, FailureKind::LockedOut, None, 1_000);
+        assert_eq!(gate.lock_state(), LockState::UnknownDuration);
+        // No amount of waiting guesses the lock away.
+        assert_eq!(
+            gate.begin(true, 999_999).err(),
+            Some(GateRefusal::LockedOut { until_unix: None })
+        );
+        gate.clear_lockout_after_user_confirms(999_999);
+        assert_eq!(gate.lock_state(), LockState::NotLocked);
+        assert_eq!(
+            gate.begin(true, 999_999).err(),
+            Some(GateRefusal::CoolingDown {
+                until_unix: 999_999 + 30
+            }),
+            "confirmation starts a cooldown, not an instant replay"
+        );
+        let permit = gate.begin(true, 999_999 + 30).expect("after cooldown");
+        gate.record_success(permit);
+    }
+
+    #[test]
+    fn restart_recovery_is_conservative_and_state_persists() {
+        let mut gate = AttemptGate::new();
+        let permit = gate.begin(true, 1_000).expect("attempt");
+        // Process dies with the permit unrecorded; host persists the gate.
+        drop(permit);
+        let json = serde_json::to_string(&gate).expect("serializes");
+        let mut restored: AttemptGate = serde_json::from_str(&json).expect("deserializes");
+        assert!(restored.attempt_in_flight());
+        restored.recover_after_restart(2_000);
+        assert!(!restored.attempt_in_flight());
+        assert_eq!(restored.cooldown_until_unix(), 2_030);
+        assert_eq!(
+            restored.begin(true, 2_000).err(),
+            Some(GateRefusal::CoolingDown { until_unix: 2_030 })
+        );
+    }
+
+    #[test]
+    fn identifier_check_warns_without_transforming() {
+        assert_eq!(check_identifier("  MOCK0000001 "), IdentifierCheck::Ok);
+        assert_eq!(check_identifier(""), IdentifierCheck::Empty);
+        assert_eq!(check_identifier("   "), IdentifierCheck::Empty);
+        assert_eq!(
+            check_identifier("mock.student@example.invalid"),
+            IdentifierCheck::LooksLikeEmail
+        );
+        assert_eq!(
+            check_identifier("MOCK 0001"),
+            IdentifierCheck::ContainsWhitespace
+        );
+        // Case preserved: never upper-cased like the copied VTOP code.
+        assert_eq!(normalise_identifier("  MockId42 "), "MockId42");
+    }
+}

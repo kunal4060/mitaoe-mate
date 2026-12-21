@@ -1,5 +1,8 @@
 package mitaoemate
 
+import android.app.AlarmManager
+import android.app.PendingIntent
+import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProviderInfo
 import android.content.Context
 import android.content.Intent
@@ -50,6 +53,7 @@ import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
 import androidx.glance.unit.ColorProvider
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CancellationException
 import kotlin.reflect.KClass
 import mitaoemate.core.Core
 import mitaoemate.core.ThemeMode
@@ -60,6 +64,7 @@ import mitaoemate.data.attempt
 import mitaoemate.data.offMain
 import mitaoemate.data.coreFlow
 import mitaoemate.observability.Log
+import mitaoemate.ui.relativeTime
 
 object Widgets {
     const val OPEN_EXTRA = "open"
@@ -69,7 +74,7 @@ object Widgets {
     const val BADGE_DP = 170
 
     /** Set once the pickers' previews are published; renamed when a widget's look changes, so they publish again. */
-    private const val PREVIEW_SET = "preview_set_widgets"
+    private const val PREVIEW_SET = "preview_set_widgets_age"
 
     private val receivers: List<Pair<GlanceAppWidget, KClass<out GlanceAppWidgetReceiver>>> = listOf(
         TimetableWidget to TimetableWidgetReceiver::class,
@@ -106,6 +111,78 @@ object Widgets {
         return attempt { coreFlow("widget.$name", block) }
             .onFailure { Log.warn("widget", "$name unavailable: ${it::class.simpleName}") }.getOrNull()
     }
+
+    /**
+     * Redraws [widget] just after its "Now"/"Next" flips ([inMs] from now; null cancels).
+     * Widget content is a static snapshot and the 30-minute update period can leave a
+     * finished class or meal labelled "Now"; this boundary alarm is what retires it.
+     * Exact only when the user has granted exact alarms, inexact otherwise.
+     */
+    suspend fun scheduleBoundary(
+        context: Context,
+        widget: GlanceAppWidget,
+        receiver: KClass<out GlanceAppWidgetReceiver>,
+        inMs: Long?,
+    ) {
+        try {
+            val app = context.applicationContext
+            val alarms = app.getSystemService(AlarmManager::class.java) ?: return
+            val manager = GlanceAppWidgetManager(app)
+            val ids = if (inMs == null) {
+                intArrayOf()
+            } else {
+                manager.getGlanceIds(widget::class.java).map { manager.getAppWidgetId(it) }.toIntArray()
+            }
+            val intent = Intent(app, receiver.java)
+                .setAction(AppWidgetManager.ACTION_APPWIDGET_UPDATE)
+                .putExtra(AppWidgetManager.EXTRA_APPWIDGET_IDS, ids)
+            val pending = PendingIntent.getBroadcast(
+                app, receiver.java.name.hashCode(), intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            if (inMs == null || ids.isEmpty() || inMs <= 0 || inMs > MAX_BOUNDARY_MS) {
+                alarms.cancel(pending)
+            } else {
+                val at = System.currentTimeMillis() + inMs
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && alarms.canScheduleExactAlarms()) {
+                    alarms.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pending)
+                } else {
+                    alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pending)
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.warn("widget", "boundary alarm unavailable: ${e::class.simpleName}")
+        }
+    }
+
+    /** Boundaries further out than this are left to the periodic redraw. */
+    private const val MAX_BOUNDARY_MS = 18L * 60 * 60 * 1000
+}
+
+/** Milliseconds from IST [minute]:[second] on [today] until [boundaryMinute] on [day], plus a 2 s buffer past the flip. */
+internal fun boundaryInMs(today: Int, minute: Int, second: Int, day: Int, boundaryMinute: Int): Long =
+    ((day - today).toLong() * 1440 + boundaryMinute - minute) * 60_000 - second * 1_000L + 2_000
+
+/**
+ * How old the cached data behind a widget is, for its freshness label.
+ * [atMs] is when the data was fetched/added (epoch ms); null when unknown.
+ * Full form ("Updated 2 h ago") for tall widgets, compact ("2h ago") for the short row.
+ */
+internal class DataAge(val full: String, val compact: String)
+
+internal fun dataAge(atMs: Long, nowMs: Long, verb: String = "Updated"): DataAge? {
+    if (atMs <= 0) return null
+    val ageMs = (nowMs - atMs).coerceAtLeast(0)
+    val compact = when {
+        ageMs < 60_000 -> "just now"
+        ageMs < 3_600_000 -> "${ageMs / 60_000}m ago"
+        ageMs < 86_400_000 -> "${ageMs / 3_600_000}h ago"
+        ageMs < 7 * 86_400_000L -> "${ageMs / 86_400_000}d ago"
+        else -> relativeTime(atMs, nowMs)
+    }
+    return DataAge("$verb ${relativeTime(atMs, nowMs)}", compact)
 }
 
 /** Subtle elevated surface for rows/cards on a pure-black OLED widget background. */
@@ -229,14 +306,18 @@ internal fun widgetDrawable(name: String): Int {
 }
 
 @Composable
-fun WidgetMessage(open: String, icon: String, text: String) {
+fun WidgetMessage(open: String, icon: String, text: String, age: DataAge? = null) {
     val c = GlanceTheme.colors
     val badge = widgetBadge()
     Row(widgetRoot(open).background(c.widgetBackground).padding(start = if (badge) 8.dp else 14.dp, end = 14.dp), verticalAlignment = Alignment.CenterVertically) {
         if (badge) Cookie(c.primaryContainer) {
             Image(ImageProvider(widgetDrawable(icon)), null, GlanceModifier.size(22.dp), colorFilter = ColorFilter.tint(c.onPrimaryContainer))
         }
-        Text(text, style = TextStyle(c.onSurface, 14.5.sp, FontWeight.Medium), maxLines = 2)
+        Column {
+            Text(text, style = TextStyle(c.onSurface, 14.5.sp, FontWeight.Medium), maxLines = 2)
+            // Even an empty state says how old the cache behind it is.
+            if (age != null) Text(age.full, style = TextStyle(c.onSurfaceVariant, 11.sp, FontWeight.Medium), maxLines = 1)
+        }
     }
 }
 
@@ -244,13 +325,17 @@ fun WidgetMessage(open: String, icon: String, text: String) {
 fun blockColors(danger: Boolean) = GlanceTheme.colors.let { if (danger) it.error to it.onError else it.primary to it.onPrimary }
 
 @Composable
-fun WidgetShort(open: String, label: String, name: String, badge: @Composable () -> Unit, danger: Boolean = false, chips: @Composable () -> Unit = {}) {
+fun WidgetShort(open: String, label: String, name: String, badge: @Composable () -> Unit, danger: Boolean = false, age: DataAge? = null, chips: @Composable () -> Unit = {}) {
     val (fill, ink) = blockColors(danger)
     val wide = widgetBadge()
     Row(widgetRoot(open).background(fill).padding(start = if (wide) 8.dp else 14.dp, end = 14.dp), verticalAlignment = Alignment.CenterVertically) {
         if (wide) Cookie(ink) { badge() }
-        Column {
-            Text(label, style = TextStyle(ink, 12.sp, FontWeight.Medium), maxLines = 1)
+        Column(GlanceModifier.defaultWeight()) {
+            // Freshness rides on the label line, right-aligned, so the label ellipsises before the age does.
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(label, GlanceModifier.defaultWeight(), TextStyle(ink, 12.sp, FontWeight.Medium), maxLines = 1)
+                if (age != null) Text(age.compact, GlanceModifier.padding(start = 8.dp), TextStyle(ink, 11.sp, FontWeight.Medium), maxLines = 1)
+            }
             Text(name, style = TextStyle(ink, 16.5.sp, FontWeight.Bold), maxLines = 1)
             chips()
         }
@@ -275,6 +360,7 @@ fun WidgetTall(
     chips: @Composable () -> Unit,
     heading: String,
     danger: Boolean = false,
+    age: DataAge? = null,
     rows: LazyListScope.(openAction: Action) -> Unit,
 ) {
     val c = GlanceTheme.colors
@@ -293,10 +379,12 @@ fun WidgetTall(
                     chips()
                 }
             }
-            if (heading.isNotEmpty()) {
+            // Freshness sits in the heading, above the scrollable rows, so it is always visible.
+            val headingWithAge = listOf(heading, age?.full.orEmpty()).filter { it.isNotEmpty() }.joinToString(" · ")
+            if (headingWithAge.isNotEmpty()) {
                 item {
                     Text(
-                        heading,
+                        headingWithAge,
                         GlanceModifier.fillMaxWidth().clickable(openAction).padding(start = 10.dp, end = 10.dp, top = 9.dp, bottom = 5.dp),
                         TextStyle(c.onSurfaceVariant, 12.5.sp, FontWeight.Medium),
                     )

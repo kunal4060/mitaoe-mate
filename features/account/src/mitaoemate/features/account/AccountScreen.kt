@@ -144,12 +144,11 @@ fun AccountScreen() {
     val segment = ListItemDefaults.segmentedShapes(1, 3).shape
     val passwordError = rejected && password == (savedPassword ?: "")
 
-    val server = rememberAccountServer()
     var signingOut by remember { mutableStateOf<Boolean?>(null) }
 
     Page("Account", ACCOUNT) { padding ->
         LazyColumn(contentPadding = padding) {
-            if (saved.isNotBlank()) item { AccountHeader(saved, rejected, server.chip()) }
+            if (saved.isNotBlank()) item { AccountHeader(saved, rejected, null) }
             item {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
                     Column(Modifier.clip(MaterialTheme.shapes.extraLarge), verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
@@ -224,24 +223,15 @@ fun AccountScreen() {
                     }
                 }
             }
-            accountServer(server)
+            // No server account section: local-only build (RED-TEAM-2 P0-2).
             item {
                 ListGroup("Sign out", footer = "Signing out removes your saved login and offline data from this phone.") {
                     GroupItem("Sign out on this phone", "account.sign_out", Lucide.LogOut, onClick = { signingOut = false })
-                    if (server.linked) GroupItem(
-                        "Sign out everywhere",
-                        "account.sign_out_everywhere",
-                        Lucide.LogOut,
-                        "Every phone on your account, this one too",
-                        tone = AppTheme.tones.danger,
-                        onClick = { signingOut = true },
-                    )
                 }
             }
         }
     }
 
-    server.actions.Dialog(server::done)
     signingOut?.let { everywhere ->
         AppDialog(
             { signingOut = null },

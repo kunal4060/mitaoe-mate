@@ -28,6 +28,7 @@ import mitaoemate.data.problem
 import mitaoemate.features.developer.ActivitySheet
 import mitaoemate.features.settings.SemesterPickerSheet
 import mitaoemate.ui.AppTheme
+import mitaoemate.ui.appStrings
 import mitaoemate.ui.Avatar
 import mitaoemate.ui.Feature
 import mitaoemate.ui.LocalUser
@@ -45,6 +46,7 @@ private fun thing(label: String) = label.removePrefix("Refreshing ").removePrefi
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun TabBarLead() {
+    val strings = appStrings
     var activity by rememberSaveable { mutableStateOf(false) }
     val now by rememberNow()
     val entries = Activity.entries
@@ -53,7 +55,7 @@ fun TabBarLead() {
     val label = running?.let { thing(it.label) + (runningCount - 1).let { more -> if (more > 0) " +$more" else "" } }
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(
-            Modifier.clip(MaterialTheme.shapes.large).clickable(onClickLabel = "show activity") { activity = true }.padding(horizontal = 8.dp, vertical = 6.dp).testTag("bar.activity"),
+            Modifier.clip(MaterialTheme.shapes.large).clickable(onClickLabel = strings.showActivity) { activity = true }.padding(horizontal = 8.dp, vertical = 6.dp).testTag("bar.activity"),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             AnimatedContent(
@@ -76,7 +78,7 @@ fun TabBarLead() {
         }
         AnimatedVisibility(Activity.offline && running == null, enter = scaleIn() + fadeIn(), exit = scaleOut() + fadeOut()) {
             IconButton({ activity = true }, Modifier.testTag("bar.offline")) {
-                Icon(Lucide.CloudOff, "Offline", Modifier.size(20.dp), tint = neutralTone.base)
+                Icon(Lucide.CloudOff, strings.offline, Modifier.size(20.dp), tint = neutralTone.base)
             }
         }
     }
@@ -86,9 +88,10 @@ fun TabBarLead() {
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun ActivityTitle(title: String) {
+    val strings = appStrings
     var activity by rememberSaveable { mutableStateOf(false) }
     val running = Activity.entries.lastOrNull { it.isRunning }?.label?.let(::thing)
-    Box(Modifier.clip(MaterialTheme.shapes.large).clickable(onClickLabel = "show activity") { activity = true }.testTag("bar.activity")) {
+    Box(Modifier.clip(MaterialTheme.shapes.large).clickable(onClickLabel = strings.showActivity) { activity = true }.testTag("bar.activity")) {
         AnimatedContent(
             running,
             transitionSpec = { (slideInVertically { it / 2 } + fadeIn()) togetherWith (slideOutVertically { -it / 2 } + fadeOut()) },
@@ -110,6 +113,7 @@ fun ActivityTitle(title: String) {
 
 @Composable
 fun AccountButton(feature: Feature?, onClick: () -> Unit) {
+    val strings = appStrings
     val tones = AppTheme.tones
     val scheme = MaterialTheme.colorScheme
     val haptics = rememberHaptics()
@@ -127,8 +131,8 @@ fun AccountButton(feature: Feature?, onClick: () -> Unit) {
         Box(
             Modifier.size(48.dp).clip(CircleShape)
                 .combinedClickable(
-                    onClickLabel = "Settings",
-                    onLongClickLabel = if (pdf != null) "Share or print as PDF" else null,
+                    onClickLabel = strings.settings,
+                    onLongClickLabel = if (pdf != null) strings.shareOrPrintPdf else null,
                     onLongClick = pdf?.let { { haptics.tick(); menu = true } },
                     onClick = onClick,
                 )

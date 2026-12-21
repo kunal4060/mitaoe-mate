@@ -184,17 +184,136 @@ impl AttendanceStatus {
     }
 }
 
+/// Whether the ERP's printed attendance % counts OD as attended.
+/// Unverified [O] (docs/ERP-MECHANICS.md §3): recon saw the OD column
+/// and the % column but never measured the rule. Until it is measured,
+/// display uses the ERP-printed % and the planner must not present a
+/// verdict that contradicts it (RED-TEAM-2 P0-6: display 95% vs
+/// planner 70%, or worse, skip-into-detention).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum OdRule {
+    /// % = present / total; OD is neither present nor absent.
+    PresentOnly,
+    /// % = (present + OD) / total; approved OD counts as attended.
+    OdCountsAsPresent,
+    /// Rule not yet measured for this cohort. Planner verdicts are
+    /// withheld (`None`); only ERP-printed values may be shown.
+    Unknown,
+}
+
+/// How an ERP-printed % relates to the two candidate OD rules.
+/// Computed from the printed counts, so a capture can measure the rule
+/// from data instead of guessing it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PercentConsistency {
+    /// ERP printed no % (or no classes held): nothing to check.
+    NoErpPercent,
+    /// Both rules produce the printed % (typically OD = 0): the rule
+    /// cannot be told apart from this line.
+    Ambiguous,
+    /// Exactly one rule produces the printed %: evidence for that rule.
+    /// Never [`OdRule::Unknown`].
+    ConsistentWith(OdRule),
+    /// Neither rule produces the printed %: counts and % disagree.
+    /// Surface as a data/drift warning; trust neither computed figure.
+    Inconsistent {
+        erp_percent: f32,
+        present_only_percent: f32,
+        od_counts_percent: f32,
+    },
+}
+
+/// Tolerance (percentage points) when matching a printed % against a
+/// computed one: covers 2-decimal printing and integer rounding.
+pub const PERCENT_MATCH_TOLERANCE: f32 = 0.6;
+
+fn percent_consistency(
+    erp_percent: Option<f32>,
+    present: u32,
+    od: u32,
+    total: u32,
+) -> PercentConsistency {
+    let (Some(erp), true) = (erp_percent, total > 0) else {
+        return PercentConsistency::NoErpPercent;
+    };
+    let present_only = present as f32 * 100.0 / total as f32;
+    let od_counts = present.saturating_add(od) as f32 * 100.0 / total as f32;
+    let matches_present = (erp - present_only).abs() <= PERCENT_MATCH_TOLERANCE;
+    let matches_od = (erp - od_counts).abs() <= PERCENT_MATCH_TOLERANCE;
+    match (matches_present, matches_od) {
+        (true, true) => PercentConsistency::Ambiguous,
+        (true, false) => PercentConsistency::ConsistentWith(OdRule::PresentOnly),
+        (false, true) => PercentConsistency::ConsistentWith(OdRule::OdCountsAsPresent),
+        (false, false) => PercentConsistency::Inconsistent {
+            erp_percent: erp,
+            present_only_percent: present_only,
+            od_counts_percent: od_counts,
+        },
+    }
+}
+
+impl AttendanceSummary {
+    /// See [`PercentConsistency`]: which OD rule the summary boxes'
+    /// printed % is consistent with.
+    pub fn percent_consistency(&self) -> PercentConsistency {
+        percent_consistency(self.percent, self.present, self.od, self.total)
+    }
+}
+
 impl AttendanceCourse {
+    /// Classes counting as attended under `rule`; `None` when the rule
+    /// is unknown, so no planner figure can be derived from a guess.
+    pub fn effective_present(&self, rule: OdRule) -> Option<u32> {
+        match rule {
+            OdRule::PresentOnly => Some(self.classes_present),
+            OdRule::OdCountsAsPresent => {
+                Some(self.classes_present.saturating_add(self.classes_od))
+            }
+            OdRule::Unknown => None,
+        }
+    }
+
     /// Present/total as a percentage, `None` before any class is held.
     /// Whether the ERP's own % counts OD as present is unverified, so this
     /// stays the conservative present-only figure and display prefers
     /// `erp_percent`.
     pub fn computed_percent(&self) -> Option<f32> {
+        self.computed_percent_with_rule(OdRule::PresentOnly)
+    }
+
+    /// Percentage under an explicit OD rule; `None` for
+    /// [`OdRule::Unknown`] or before any class is held. When
+    /// [`Self::percent_consistency`] reports `ConsistentWith(rule)`,
+    /// this agrees with the ERP-printed % within
+    /// [`PERCENT_MATCH_TOLERANCE`] — display and planner cannot
+    /// contradict each other under the measured rule.
+    pub fn computed_percent_with_rule(&self, rule: OdRule) -> Option<f32> {
         if self.classes_total == 0 {
-            None
-        } else {
-            Some(self.classes_present as f32 * 100.0 / self.classes_total as f32)
+            return None;
         }
+        let effective = self.effective_present(rule)?;
+        Some(effective as f32 * 100.0 / self.classes_total as f32)
+    }
+
+    /// Which OD rule this course's ERP-printed % is consistent with.
+    pub fn percent_consistency(&self) -> PercentConsistency {
+        percent_consistency(
+            self.erp_percent,
+            self.classes_present,
+            self.classes_od,
+            self.classes_total,
+        )
+    }
+
+    /// True when present + absent + OD equals total. The columns are
+    /// recon-verified; the identity is inferred [I], so a mismatch is
+    /// a consistency warning (OD may be double-counted in another
+    /// column), never a parse error.
+    pub fn counts_add_up(&self) -> bool {
+        self.classes_present
+            .saturating_add(self.classes_absent)
+            .saturating_add(self.classes_od)
+            == self.classes_total
     }
 
     /// The percentage to display: ERP-printed first, computed as fallback.
@@ -207,30 +326,58 @@ impl AttendanceCourse {
     /// assuming no further classes are added to `classes_total` beyond the
     /// ones skipped. Negative headroom clamps to 0; pair with
     /// [`Self::classes_needed`].
+    ///
+    /// Present-only, hence a conservative lower bound: if the ERP
+    /// counts OD as attended the true headroom is larger, never
+    /// smaller, so this figure alone cannot skip a student into
+    /// detention. Prefer [`Self::skippable_with_rule`] once the rule
+    /// is measured; withhold the verdict entirely while it is unknown.
     pub fn skippable(&self, threshold_percent: f32) -> u32 {
-        // present / (total + skip) >= t  =>  skip <= present/t - total
+        self.skippable_with_rule(threshold_percent, OdRule::PresentOnly)
+            .unwrap_or(0)
+    }
+
+    /// [`Self::skippable`] under an explicit OD rule; `None` when the
+    /// rule is [`OdRule::Unknown`] (no verdict from a guessed rule).
+    pub fn skippable_with_rule(&self, threshold_percent: f32, rule: OdRule) -> Option<u32> {
+        let effective = self.effective_present(rule)?;
+        // effective / (total + skip) >= t  =>  skip <= effective/t - total
         let t = threshold_percent / 100.0;
         if t <= 0.0 {
-            return 0;
+            return Some(0);
         }
-        let headroom = self.classes_present as f32 / t - self.classes_total as f32;
+        let headroom = effective as f32 / t - self.classes_total as f32;
         if headroom <= 0.0 {
-            0
+            Some(0)
         } else {
-            headroom.floor() as u32
+            Some(headroom.floor() as u32)
         }
     }
 
     /// Consecutive classes that must be attended to reach
-    /// `threshold_percent`; 0 when already at/above it.
+    /// `threshold_percent`; 0 when already at/above it. Present-only,
+    /// hence a conservative upper bound (see [`Self::skippable`]).
     pub fn classes_needed(&self, threshold_percent: f32) -> u32 {
+        self.classes_needed_with_rule(threshold_percent, OdRule::PresentOnly)
+            .unwrap_or(0)
+    }
+
+    /// [`Self::classes_needed`] under an explicit OD rule; `None` when
+    /// the rule is [`OdRule::Unknown`].
+    pub fn classes_needed_with_rule(&self, threshold_percent: f32, rule: OdRule) -> Option<u32> {
+        let effective = self.effective_present(rule)?;
         let t = threshold_percent / 100.0;
         if t <= 0.0 || t >= 1.0 {
-            return 0;
+            return Some(0);
         }
-        // (present + n) / (total + n) >= t  =>  n >= (t*total - present)/(1-t)
-        let need = (t * self.classes_total as f32 - self.classes_present as f32) / (1.0 - t);
-        if need <= 0.0 { 0 } else { need.ceil() as u32 }
+        // (effective + n) / (total + n) >= t
+        //   =>  n >= (t*total - effective)/(1-t)
+        let need = (t * self.classes_total as f32 - effective as f32) / (1.0 - t);
+        if need <= 0.0 {
+            Some(0)
+        } else {
+            Some(need.ceil() as u32)
+        }
     }
 }
 
@@ -243,6 +390,26 @@ pub struct AttendanceData {
     pub summary: AttendanceSummary,
     pub courses: Vec<AttendanceCourse>,
     pub fetched_at_unix: u64,
+}
+
+impl AttendanceData {
+    /// True when the summary boxes equal the sum of the course rows
+    /// (total/present/absent/OD). Inferred identity [I]: a mismatch is
+    /// a consistency warning — partial table, double-counted OD, or
+    /// drift — never a reason to blank the screen.
+    pub fn summary_matches_courses(&self) -> bool {
+        let (mut total, mut present, mut absent, mut od) = (0u32, 0u32, 0u32, 0u32);
+        for course in &self.courses {
+            total = total.saturating_add(course.classes_total);
+            present = present.saturating_add(course.classes_present);
+            absent = absent.saturating_add(course.classes_absent);
+            od = od.saturating_add(course.classes_od);
+        }
+        self.summary.total == total
+            && self.summary.present == present
+            && self.summary.absent == absent
+            && self.summary.od == od
+    }
 }
 
 /// The date-wise popup for one course code (`attendance_history` page).
@@ -924,6 +1091,147 @@ mod tests {
         assert_eq!(low.classes_needed(ATTENDANCE_THRESHOLD_PERCENT), 8); // 36/48=75%
 
         assert_eq!(course(0, 0).computed_percent(), None);
+    }
+
+    fn course_with_od(
+        total: u32,
+        present: u32,
+        od: u32,
+        erp_percent: Option<f32>,
+    ) -> AttendanceCourse {
+        AttendanceCourse {
+            classes_absent: total - present - od,
+            classes_od: od,
+            erp_percent,
+            ..course(total, present)
+        }
+    }
+
+    #[test]
+    fn od_rule_changes_percent_and_planner_together() {
+        // 34 present + 1 OD of 40: present-only 85.0%, OD-counts 87.5%.
+        let c = course_with_od(40, 34, 1, Some(85.0));
+        assert_eq!(c.computed_percent(), Some(85.0));
+        assert_eq!(
+            c.computed_percent_with_rule(OdRule::OdCountsAsPresent),
+            Some(87.5)
+        );
+        assert_eq!(c.computed_percent_with_rule(OdRule::Unknown), None);
+        // Planner follows the same rule as the percentage: OD-counts
+        // headroom is larger, present-only is the safe lower bound.
+        assert_eq!(c.skippable(ATTENDANCE_THRESHOLD_PERCENT), 5);
+        assert_eq!(
+            c.skippable_with_rule(ATTENDANCE_THRESHOLD_PERCENT, OdRule::OdCountsAsPresent),
+            Some(6) // 35/46 = 76.1%, 35/47 = 74.5%
+        );
+        assert_eq!(
+            c.skippable_with_rule(ATTENDANCE_THRESHOLD_PERCENT, OdRule::Unknown),
+            None,
+            "unknown rule: no planner verdict"
+        );
+        assert_eq!(
+            c.classes_needed_with_rule(ATTENDANCE_THRESHOLD_PERCENT, OdRule::Unknown),
+            None
+        );
+    }
+
+    #[test]
+    fn percent_consistency_measures_the_od_rule() {
+        // Printed % matches present-only exactly, OD-counts is 2.5 away.
+        let present_only = course_with_od(40, 34, 1, Some(85.0));
+        assert_eq!(
+            present_only.percent_consistency(),
+            PercentConsistency::ConsistentWith(OdRule::PresentOnly)
+        );
+        // Printed % matches OD-counts: evidence the ERP counts OD.
+        let od_counts = course_with_od(40, 34, 1, Some(87.5));
+        assert_eq!(
+            od_counts.percent_consistency(),
+            PercentConsistency::ConsistentWith(OdRule::OdCountsAsPresent)
+        );
+        // OD = 0: both rules agree, rule cannot be told apart.
+        let no_od = course_with_od(38, 27, 0, Some(71.05));
+        assert_eq!(no_od.percent_consistency(), PercentConsistency::Ambiguous);
+        // No printed %: nothing to check.
+        let unprinted = course_with_od(12, 12, 0, None);
+        assert_eq!(
+            unprinted.percent_consistency(),
+            PercentConsistency::NoErpPercent
+        );
+        // Neither rule: counts and % disagree — warn, trust neither.
+        let broken = course_with_od(40, 34, 1, Some(95.0));
+        assert!(matches!(
+            broken.percent_consistency(),
+            PercentConsistency::Inconsistent { .. }
+        ));
+        // Integer-rounded printed % still matches within tolerance.
+        let rounded = course_with_od(38, 27, 0, Some(71.0));
+        assert_eq!(rounded.percent_consistency(), PercentConsistency::Ambiguous);
+    }
+
+    #[test]
+    fn planner_agrees_with_display_under_measured_rule() {
+        // Under the rule the printed % is consistent with, the planner
+        // verdict must be brute-force correct against that same %:
+        // skipping `skippable` keeps >= threshold, one more breaks it.
+        for (erp_percent, rule) in [
+            (85.0, OdRule::PresentOnly),
+            (87.5, OdRule::OdCountsAsPresent),
+        ] {
+            let c = course_with_od(40, 34, 1, Some(erp_percent));
+            assert_eq!(
+                c.percent_consistency(),
+                PercentConsistency::ConsistentWith(rule)
+            );
+            let displayed = c.percent().expect("printed percent");
+            let computed = c
+                .computed_percent_with_rule(rule)
+                .expect("known rule computes");
+            assert!(
+                (displayed - computed).abs() <= PERCENT_MATCH_TOLERANCE,
+                "display {displayed} vs planner basis {computed}"
+            );
+            let effective = c.effective_present(rule).expect("known rule");
+            let skip = c
+                .skippable_with_rule(ATTENDANCE_THRESHOLD_PERCENT, rule)
+                .expect("known rule");
+            let after = |extra: u32| {
+                effective as f32 * 100.0 / (c.classes_total + extra) as f32
+            };
+            assert!(after(skip) >= ATTENDANCE_THRESHOLD_PERCENT);
+            assert!(after(skip + 1) < ATTENDANCE_THRESHOLD_PERCENT);
+        }
+    }
+
+    #[test]
+    fn counts_and_summary_consistency() {
+        let mut data = AttendanceData {
+            semester: Some("Sem 5".into()),
+            session: Some("2026-27".into()),
+            summary: AttendanceSummary {
+                total: 90,
+                present: 73,
+                absent: 16,
+                od: 1,
+                percent: Some(81.11),
+            },
+            courses: vec![
+                course_with_od(40, 34, 1, Some(85.0)),
+                course_with_od(38, 27, 0, Some(71.05)),
+                course_with_od(12, 12, 0, None),
+            ],
+            fetched_at_unix: 0,
+        };
+        assert!(data.courses.iter().all(|c| c.counts_add_up()));
+        assert!(data.summary_matches_courses());
+        // Summary % 73/90 present-only; OD-counts would be 74/90=82.2.
+        assert_eq!(
+            data.summary.percent_consistency(),
+            PercentConsistency::ConsistentWith(OdRule::PresentOnly)
+        );
+        data.courses[0].classes_od = 2;
+        assert!(!data.courses[0].counts_add_up());
+        assert!(!data.summary_matches_courses());
     }
 
     #[test]

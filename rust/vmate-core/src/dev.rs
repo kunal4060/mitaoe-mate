@@ -307,37 +307,54 @@ impl Core {
         url: Option<String>,
     ) -> Result<(), CoreError> {
         traced_sync("dev_set_forwarding_server", &flow, || {
-            match url
-                .as_deref()
-                .map(|url| url.trim().trim_end_matches('/'))
-                .filter(|url| !url.is_empty())
+            // Local-only build (RED-TEAM-2 P0-2): no server URL can be set;
+            // clearing also drops any override an older build saved.
+            #[cfg(not(feature = "remote-server"))]
             {
-                Some(url) => {
-                    let loopback =
-                        url.starts_with("http://127.0.0.1") || url.starts_with("http://localhost");
-                    let allow_http = debuggable(&self.shared) || loopback;
-                    if !url.starts_with("https://") && !(allow_http && url.starts_with("http://")) {
-                        return Err(CoreError::Other {
-                            reason: if allow_http {
-                                "Server URL must start with http:// or https://.".to_string()
-                            } else {
-                                "Server URL must start with https://.".to_string()
-                            },
-                        });
-                    }
-                    let line = format!("{url}\n");
-                    self.shared
-                        .fs
-                        .write_atomic(&self.at(edge::SERVER_FILE), line.as_bytes())?;
-                    info!(server = url, "forwarding server set");
-                }
-                None => {
-                    self.remove_file(edge::SERVER_FILE);
-                    info!("forwarding server back to the default");
-                }
+                self.remove_file(edge::SERVER_FILE);
+                return match url.as_deref().map(str::trim).filter(|url| !url.is_empty()) {
+                    Some(_) => Err(CoreError::Other {
+                        reason: "Servers aren't available in this build.".to_string(),
+                    }),
+                    None => Ok(()),
+                };
             }
-            self.on_server_changed();
-            self.push_forwarding();
+            #[cfg(feature = "remote-server")]
+            return {
+                match url
+                    .as_deref()
+                    .map(|url| url.trim().trim_end_matches('/'))
+                    .filter(|url| !url.is_empty())
+                {
+                    Some(url) => {
+                        let loopback =
+                            url.starts_with("http://127.0.0.1") || url.starts_with("http://localhost");
+                        let allow_http = debuggable(&self.shared) || loopback;
+                        if !url.starts_with("https://") && !(allow_http && url.starts_with("http://")) {
+                            return Err(CoreError::Other {
+                                reason: if allow_http {
+                                    "Server URL must start with http:// or https://.".to_string()
+                                } else {
+                                    "Server URL must start with https://.".to_string()
+                                },
+                            });
+                        }
+                        let line = format!("{url}\n");
+                        self.shared
+                            .fs
+                            .write_atomic(&self.at(edge::SERVER_FILE), line.as_bytes())?;
+                        info!(server = url, "forwarding server set");
+                    }
+                    None => {
+                        self.remove_file(edge::SERVER_FILE);
+                        info!("forwarding server back to the default");
+                    }
+                }
+                self.on_server_changed();
+                self.push_forwarding();
+                Ok(())
+            };
+            #[allow(unreachable_code, reason = "one cfg branch above always returns")]
             Ok(())
         })
     }

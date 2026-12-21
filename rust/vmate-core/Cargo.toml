@@ -7,13 +7,18 @@ publish = false
 description = "OS-neutral mitaoe-mate core runtime, orchestration, store, sync and remote routes"
 
 [features]
-default = ["proof"]
+# Local-only by default (RED-TEAM-2 P0-2): no server credential custody, no
+# arbitrary server URL, no Convex/VITian code in the release path. The frozen
+# server modules compile only behind `remote-server`, pending Kunal's D1
+# delete-vs-freeze decision on the server crates.
+default = []
+remote-server = ["dep:convex-client", "dep:vitian-proto", "proof"]
 # Account proof via Burn-After-Proving TLS 1.2 (disable in fast dev builds).
 proof = ["dep:vtop-proof"]
 
 [dependencies]
-convex-client = { path = "../convex-client" }
-vitian-proto = { path = "../vitian-proto" }
+convex-client = { path = "../convex-client", optional = true }
+vitian-proto = { path = "../vitian-proto", optional = true }
 vmate-domain = { path = "../vmate-domain" }
 vtop-analytics = { path = "../vtop-analytics" }
 vtop-client = { path = "../vtop-client" }

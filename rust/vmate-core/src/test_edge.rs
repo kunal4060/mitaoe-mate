@@ -17,7 +17,10 @@ use vmate_shared::device_sig;
 use crate::Core;
 use crate::remote::backend::identity::Refresh;
 use crate::remote::backend::{Backend, Kind};
+#[cfg(feature = "remote-server")]
 use convex_client::{CallError, Served};
+#[cfg(not(feature = "remote-server"))]
+use crate::remote::backend::{CallError, Served};
 use vmate_domain::policy::server_code::ServerCode;
 
 /// One call the fake server got.

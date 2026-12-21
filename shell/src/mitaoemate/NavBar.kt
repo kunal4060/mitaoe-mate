@@ -34,6 +34,7 @@ import kotlinx.coroutines.launch
 import mitaoemate.ui.Feature
 import mitaoemate.ui.FloatingNavBar
 import mitaoemate.ui.FloatingNavBarPad
+import mitaoemate.ui.appStrings
 import mitaoemate.ui.rememberHaptics
 
 @Stable
@@ -91,6 +92,12 @@ fun NavBar(
     modifier: Modifier = Modifier,
 ) {
     if (tabs.isEmpty()) return
+    val strings = appStrings
+    // Feature labels are defined in their own modules (English); the shell shows the
+    // localised nav label for known ids, so hi/mr reaches every theme's nav renderer.
+    val localizedTabs = remember(tabs, strings) {
+        tabs.map { f -> strings.featureLabel(f.id)?.let { f.copy(label = it) } ?: f }
+    }
     val haptics = rememberHaptics()
     val scope = rememberCoroutineScope()
 
@@ -114,7 +121,7 @@ fun NavBar(
     )
 
     FloatingNavBar(
-        tabs = tabs,
+        tabs = localizedTabs,
         position = position,
         modifier = modifier
             .graphicsLayer { translationY = scroll.offset }
@@ -234,7 +241,7 @@ fun NavBar(
                         onSelect(index)
                         true
                     }
-                    onLongClick(label = "Edit tabs") {
+                    onLongClick(label = strings.editTabs) {
                         haptics.longPress()
                         onEdit()
                         true

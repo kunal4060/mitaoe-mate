@@ -36,13 +36,19 @@ fun seededColorScheme(
     fun nTone(l: Float) = fromHsl(hsl[0], nSat, l)
 
     val scheme = if (!dark) {
-        val primary = pTone(0.42f)
-        val onPrimary = if (primary.luminance() > 0.48f) Color(0xFF141414) else Color.White
+        // Contrast floor (DESIGN-REVIEW P1 #9): a fixed HSL lightness is not a fixed luminance —
+        // a saturated yellow/cyan seed at L=0.42 sat at 1.64:1 as text on the background and
+        // 1.98:1 under white onPrimary. Darken each accent until it clears WCAG AA 4.5:1
+        // against the background; white on it then clears 4.5:1 too (background is near-white),
+        // and onPrimary is still picked by measured contrast, not a luminance guess.
+        val background = nTone(0.985f)
+        val primary = readableTone(hsl[0], sat, 0.42f, background, darken = true)
+        val onPrimary = bestOn(primary)
         val primaryContainer = pTone(0.90f, (sat * 0.78f).coerceAtMost(0.85f))
         val onPrimaryContainer = pTone(0.16f)
-        val secondary = sTone(0.44f)
+        val secondary = readableTone(secHsl[0], secHsl[1], 0.44f, background, darken = true)
         val secondaryContainer = sTone(0.90f)
-        val tertiary = tTone(0.44f)
+        val tertiary = readableTone(tertHsl[0], tertHsl[1], 0.44f, background, darken = true)
         val tertiaryContainer = tTone(0.90f)
         lightColorScheme(
             primary = primary,
@@ -51,16 +57,16 @@ fun seededColorScheme(
             onPrimaryContainer = onPrimaryContainer,
             inversePrimary = pTone(0.76f),
             secondary = secondary,
-            onSecondary = Color.White,
+            onSecondary = bestOn(secondary),
             secondaryContainer = secondaryContainer,
             onSecondaryContainer = sTone(0.16f),
             tertiary = tertiary,
-            onTertiary = Color.White,
+            onTertiary = bestOn(tertiary),
             tertiaryContainer = tertiaryContainer,
             onTertiaryContainer = tTone(0.16f),
-            background = nTone(0.985f),
+            background = background,
             onBackground = nTone(0.11f),
-            surface = nTone(0.985f),
+            surface = background,
             onSurface = nTone(0.11f),
             surfaceVariant = nTone(0.90f),
             onSurfaceVariant = nTone(0.32f),
@@ -83,13 +89,16 @@ fun seededColorScheme(
             surfaceContainerHighest = nTone(0.89f),
         )
     } else {
-        val primary = pTone(0.76f, (sat * 0.85f).coerceIn(0.28f, 0.88f))
+        // Dark accents already clear 4.5:1 for every hue (worst 6.69:1); the same floor
+        // guards them so a future lightness tweak cannot silently regress it.
+        val darkBackground = if (pureBlack) Color.Black else nTone(0.08f)
+        val primary = readableTone(hsl[0], (sat * 0.85f).coerceIn(0.28f, 0.88f), 0.76f, darkBackground, darken = false)
         val onPrimary = pTone(0.14f)
         val primaryContainer = pTone(0.28f, (sat * 0.72f).coerceIn(0.22f, 0.75f))
         val onPrimaryContainer = pTone(0.92f)
-        val secondary = sTone(0.76f)
+        val secondary = readableTone(secHsl[0], secHsl[1], 0.76f, darkBackground, darken = false)
         val secondaryContainer = sTone(0.26f)
-        val tertiary = tTone(0.76f)
+        val tertiary = readableTone(tertHsl[0], tertHsl[1], 0.76f, darkBackground, darken = false)
         val tertiaryContainer = tTone(0.28f)
         val bg = if (pureBlack) Color.Black else nTone(0.08f)
         val lowest = if (pureBlack) Color.Black else nTone(0.055f)
@@ -185,3 +194,31 @@ private fun fromHsl(h: Float, s: Float, l: Float): Color {
     }
     return Color((r + m).coerceIn(0f, 1f), (g + m).coerceIn(0f, 1f), (b + m).coerceIn(0f, 1f), 1f)
 }
+
+/** WCAG contrast ratio between two opaque colours, 1.0 (same) to 21.0 (black on white). */
+internal fun contrastRatio(a: Color, b: Color): Float {
+    val la = a.luminance()
+    val lb = b.luminance()
+    return (max(la, lb) + 0.05f) / (min(la, lb) + 0.05f)
+}
+
+/**
+ * The tone at ([h], [s], [l]) moved toward black ([darken]) or white until it reads at
+ * [floor]:1 against [against]. Hue and saturation are the user's seed and stay untouched;
+ * only lightness gives, in 0.01 steps (at most ~40, so this is cheap and always terminates:
+ * black on a near-white background and white on a near-black one both clear 4.5:1).
+ */
+internal fun readableTone(h: Float, s: Float, l: Float, against: Color, darken: Boolean, floor: Float = 4.5f): Color {
+    var lightness = l
+    var color = fromHsl(h, s, lightness)
+    while (contrastRatio(color, against) < floor) {
+        lightness += if (darken) -0.01f else 0.01f
+        if (lightness <= 0f || lightness >= 1f) return fromHsl(h, s, lightness.coerceIn(0f, 1f))
+        color = fromHsl(h, s, lightness)
+    }
+    return color
+}
+
+/** White or near-black, whichever actually contrasts more on [fill]. */
+internal fun bestOn(fill: Color): Color =
+    if (contrastRatio(Color.White, fill) >= contrastRatio(Color(0xFF141414), fill)) Color.White else Color(0xFF141414)

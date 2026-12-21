@@ -48,12 +48,29 @@
 //! the ERP's payment menu items are known-but-excluded
 //! ([`EXCLUDED_MENU_LABELS`]) and never navigated, and there is no
 //! gateway hand-off.
+//!
+//! ## Term identity, schema version, empty policy (RED-TEAM-2 P0-5/P0-6)
+//!
+//! Cache identity is a [`TermKey`] (session label + semester label),
+//! never a semester label alone: a reused label across sessions must
+//! not overwrite the archived term. Each spec declares whether it is
+//! `term_scoped`, its parser `schema_version`, and its
+//! [`EmptyPolicy`]; [`PageSpec::cache_path`] derives the exact cache
+//! path from term + declared args (popup pages key by course code, so
+//! course B can never overwrite course A offline), and
+//! [`crate::cache_guard`] decides whether a fetch may replace it.
+//! Term-scoping errs wide: archiving a duplicate is harmless, while
+//! overwriting a previous term is data loss. Only identity/cumulative/
+//! announcement pages (profile, student detail, mentor, notices,
+//! holidays, placement, fee ledgers spanning years) are global.
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+use crate::cache_guard::EmptyPolicy;
 use crate::error::{ErpError, ErpResult};
 use crate::http::Request;
+use crate::term::{TermKey, escape_cache_segment};
 use crate::parsers::{
     admit_card, assignments, attendance, attendance_history, course_registered, dashboard,
     disciplinary, exam_registration, exam_schedule, feedback, fees, grievance_history, holidays,
@@ -208,12 +225,14 @@ impl NavSpec {
     }
 }
 
-/// A page's arguments as they travel: the semester (None for a page not
-/// kept per semester), [`PageSpec::args`] by name, and the session's
-/// discovered href for the page's [`NavSpec`] label.
+/// A page's arguments as they travel: the [`TermKey`] (session +
+/// semester; `None` only for global pages), [`PageSpec::args`] by
+/// name, and the session's discovered href for the page's [`NavSpec`]
+/// label. There is deliberately no semester-only field: a semester
+/// label without its session is not an identity (RED-TEAM-2 P0-5).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Query<'a> {
-    pub semester: Option<&'a str>,
+    pub term: Option<&'a TermKey>,
     pub args: &'a [(&'a str, &'a str)],
     /// This session's encrypted href for the page, resolved by the session
     /// layer from the menu/tab/widget label. `None` until discovery runs.
@@ -223,19 +242,30 @@ pub struct Query<'a> {
 
 impl Query<'static> {
     pub const NONE: Self = Query {
-        semester: None,
+        term: None,
         args: &[],
         discovered_href: None,
     };
 }
 
 impl<'a> Query<'a> {
-    pub fn for_semester(semester: &'a str) -> Self {
+    pub fn for_term(term: &'a TermKey) -> Self {
         Self {
-            semester: Some(semester),
+            term: Some(term),
             args: &[],
             discovered_href: None,
         }
+    }
+
+    /// Session label of the query's term, when it has one.
+    pub fn session(&self) -> Option<&'a str> {
+        self.term.map(|term| term.session())
+    }
+
+    /// Semester label of the query's term, when it has one. Display /
+    /// toggle selection only — never a cache key on its own.
+    pub fn semester(&self) -> Option<&'a str> {
+        self.term.map(|term| term.semester())
     }
 
     /// Argument value by name, `""` when absent (builders validate).
@@ -259,21 +289,39 @@ impl<'a> Query<'a> {
     }
 }
 
+/// Parser schema version shared by every page at mock-extraction
+/// stage. Bump per page when its real-layout extraction lands or its
+/// payload shape changes; cached payloads stamped with another version
+/// are refetched before their shape is trusted
+/// ([`crate::cache_guard::PageStamp`]).
+pub const SCHEMA_VERSION: u32 = 1;
+
 /// One read page of the ERP.
 pub struct PageSpec<T> {
     /// Stable page name (`attendance`, `od_records`, …).
     pub name: &'static str,
-    /// Argument names the page takes, beyond the semester.
+    /// Argument names the page takes, beyond the term.
     pub args: &'static [&'static str],
     /// Where the page lives in the ERP, by label (see module docs).
     pub nav: NavSpec,
-    /// The app's cache copy, under `pages/` (`pages/<semester>/` for a
-    /// semester's page). Parsed JSON, rendered cache-first offline.
+    /// The app's cache file name for this page. The full path is
+    /// derived by [`PageSpec::cache_path`] from term + args; this is
+    /// only the final component. Parsed JSON, rendered cache-first.
     pub cache_file: &'static str,
     /// How old the cache may be before background sync refetches it.
     /// A hint for the sync scheduler, not a correctness bound: the UI
     /// always renders cache first regardless of age.
     pub freshness_ttl_secs: u64,
+    /// Parser/payload schema version (see [`SCHEMA_VERSION`]).
+    pub schema_version: u32,
+    /// True when the payload belongs to one term and is cached under
+    /// that term's directory (archived on rollover, never overwritten
+    /// by the next term). False for global pages cached once.
+    pub term_scoped: bool,
+    /// Whether a first-fetch empty parse is a legitimate state or a
+    /// suspect one (see [`crate::cache_guard`]). Either way, an empty
+    /// parse never overwrites a non-empty cache.
+    pub empty_policy: EmptyPolicy,
     /// Validates arguments, then builds the request for the authenticated
     /// session on `Query::discovered_href`. Stub until request mechanics
     /// are captured: returns [`ErpError::ReconPending`].
@@ -293,6 +341,50 @@ impl<T> PageSpec<T> {
     /// Method form of the `is_empty` field, for call-site ergonomics.
     pub fn is_empty(&self, data: &T) -> bool {
         (self.is_empty)(data)
+    }
+
+    /// The exact cache path for this page under `query`:
+    ///
+    /// - term-scoped: `pages/<session>/<semester>/<cache_file>`
+    /// - global: `pages/<cache_file>`
+    /// - with declared args (popups): each arg value becomes a path
+    ///   segment before the file, e.g.
+    ///   `pages/2026-27/Sem%205/attendance_history/MOCK301.json` — one
+    ///   file per course, so popups never overwrite each other.
+    ///
+    /// Loud, never guessed: a term-scoped page without a term, or a
+    /// missing declared arg, is [`ErpError::InvalidArgument`] before
+    /// any file is touched. Extra undeclared args are ignored (they
+    /// cannot widen the path).
+    pub fn cache_path(&self, query: &Query) -> ErpResult<String> {
+        let mut path = if self.term_scoped {
+            let term = query.term.ok_or_else(|| {
+                ErpError::InvalidArgument(format!(
+                    "page {} is term-scoped but the query has no term",
+                    self.name
+                ))
+            })?;
+            term.cache_dir()
+        } else {
+            "pages".to_string()
+        };
+        if self.args.is_empty() {
+            path.push('/');
+            path.push_str(self.cache_file);
+        } else {
+            // `attendance_history.json` + course arg ->
+            // `attendance_history/<course>.json`.
+            let stem = self.cache_file.strip_suffix(".json").unwrap_or(self.cache_file);
+            path.push('/');
+            path.push_str(stem);
+            for arg in self.args {
+                let value = query.require_arg(arg)?;
+                path.push('/');
+                path.push_str(&escape_cache_segment(value.trim()));
+            }
+            path.push_str(".json");
+        }
+        Ok(path)
     }
 }
 
@@ -371,6 +463,9 @@ pub const DASHBOARD: PageSpec<DashboardData> = PageSpec {
     nav: NavSpec::dashboard("Dashboard"),
     cache_file: "dashboard.json",
     freshness_ttl_secs: 6 * HOUR,
+    schema_version: SCHEMA_VERSION,
+    term_scoped: true,
+    empty_policy: EmptyPolicy::ExpectedNonEmpty,
     build_request: |_| recon_pending(dashboard::PAGE),
     parse: dashboard::parse_dashboard,
     is_empty: |d| d.is_empty(),
@@ -382,6 +477,9 @@ pub const ATTENDANCE: PageSpec<AttendanceData> = PageSpec {
     nav: NavSpec::tab("Attendance Details"),
     cache_file: "attendance.json",
     freshness_ttl_secs: 6 * HOUR,
+    schema_version: SCHEMA_VERSION,
+    term_scoped: true,
+    empty_policy: EmptyPolicy::ExpectedNonEmpty,
     build_request: |_| recon_pending(attendance::PAGE),
     parse: attendance::parse_attendance,
     is_empty: |d| d.courses.is_empty(),
@@ -393,6 +491,9 @@ pub const ATTENDANCE_HISTORY: PageSpec<AttendanceHistoryData> = PageSpec {
     nav: NavSpec::popup(attendance::PAGE),
     cache_file: "attendance_history.json",
     freshness_ttl_secs: 6 * HOUR,
+    schema_version: SCHEMA_VERSION,
+    term_scoped: true,
+    empty_policy: EmptyPolicy::LegitimatelyEmpty,
     build_request: |q| {
         q.require_arg("course_code")?;
         recon_pending(attendance_history::PAGE)
@@ -407,6 +508,9 @@ pub const TIMETABLE: PageSpec<TimetableData> = PageSpec {
     nav: NavSpec::dashboard("Class Time Table"),
     cache_file: "timetable.json",
     freshness_ttl_secs: DAY,
+    schema_version: SCHEMA_VERSION,
+    term_scoped: true,
+    empty_policy: EmptyPolicy::ExpectedNonEmpty,
     build_request: |_| recon_pending(timetable::PAGE),
     parse: timetable::parse_timetable,
     is_empty: |d| d.slots.is_empty(),
@@ -418,6 +522,9 @@ pub const INTERNAL_MARKS: PageSpec<InternalMarksData> = PageSpec {
     nav: NavSpec::tab("Internal Marks"),
     cache_file: "internal_marks.json",
     freshness_ttl_secs: 6 * HOUR,
+    schema_version: SCHEMA_VERSION,
+    term_scoped: true,
+    empty_policy: EmptyPolicy::ExpectedNonEmpty,
     build_request: |_| recon_pending(internal_marks::PAGE),
     parse: internal_marks::parse_internal_marks,
     is_empty: |d| d.courses.is_empty(),
@@ -429,6 +536,9 @@ pub const INTERNAL_MARKS_DETAIL: PageSpec<InternalMarksDetailData> = PageSpec {
     nav: NavSpec::popup(internal_marks::PAGE),
     cache_file: "internal_marks_detail.json",
     freshness_ttl_secs: 6 * HOUR,
+    schema_version: SCHEMA_VERSION,
+    term_scoped: true,
+    empty_policy: EmptyPolicy::LegitimatelyEmpty,
     build_request: |q| {
         q.require_arg("course_code")?;
         recon_pending(internal_marks_detail::PAGE)
@@ -443,6 +553,9 @@ pub const MARKS_DETAILS: PageSpec<MarksDetailsData> = PageSpec {
     nav: NavSpec::tab("Marks Details"),
     cache_file: "marks_details.json",
     freshness_ttl_secs: DAY,
+    schema_version: SCHEMA_VERSION,
+    term_scoped: true,
+    empty_policy: EmptyPolicy::LegitimatelyEmpty,
     build_request: |_| recon_pending(marks_details::PAGE),
     parse: marks_details::parse_marks_details,
     is_empty: |d| d.rows.is_empty(),
@@ -454,6 +567,9 @@ pub const RESULTS: PageSpec<ResultData> = PageSpec {
     nav: NavSpec::tab("Result Details"),
     cache_file: "results.json",
     freshness_ttl_secs: DAY,
+    schema_version: SCHEMA_VERSION,
+    term_scoped: true,
+    empty_policy: EmptyPolicy::LegitimatelyEmpty,
     build_request: |_| recon_pending(results::PAGE),
     parse: results::parse_results,
     is_empty: |d| d.courses.is_empty() && d.sgpa.is_none(),
@@ -469,6 +585,9 @@ pub const FEES: PageSpec<FeeStatus> = PageSpec {
     nav: NavSpec::tab("Fees Details"),
     cache_file: "fees.json",
     freshness_ttl_secs: DAY,
+    schema_version: SCHEMA_VERSION,
+    term_scoped: false,
+    empty_policy: EmptyPolicy::ExpectedNonEmpty,
     build_request: |_| recon_pending(fees::PAGE),
     parse: fees::parse_fees,
     is_empty: |d| d.rows.is_empty(),
@@ -489,6 +608,9 @@ pub const HOSTEL_FEES: PageSpec<FeeStatus> = PageSpec {
     nav: NavSpec::disabled(),
     cache_file: "hostel_fees.json",
     freshness_ttl_secs: DAY,
+    schema_version: SCHEMA_VERSION,
+    term_scoped: false,
+    empty_policy: EmptyPolicy::ExpectedNonEmpty,
     build_request: |_| recon_pending(hostel_fees::PAGE),
     parse: hostel_fees::parse_hostel_fees,
     is_empty: |d| d.rows.is_empty(),
@@ -500,6 +622,9 @@ pub const NOTICES: PageSpec<NoticesData> = PageSpec {
     nav: NavSpec::dashboard("Notice/News"),
     cache_file: "notices.json",
     freshness_ttl_secs: 6 * HOUR,
+    schema_version: SCHEMA_VERSION,
+    term_scoped: false,
+    empty_policy: EmptyPolicy::LegitimatelyEmpty,
     build_request: |_| recon_pending(notices::PAGE),
     parse: notices::parse_notices,
     is_empty: |d| d.notices.is_empty(),
@@ -511,6 +636,9 @@ pub const EXAM_SCHEDULE: PageSpec<ExamScheduleData> = PageSpec {
     nav: NavSpec::dashboard("Exam Time Table"),
     cache_file: "exam_schedule.json",
     freshness_ttl_secs: DAY,
+    schema_version: SCHEMA_VERSION,
+    term_scoped: true,
+    empty_policy: EmptyPolicy::LegitimatelyEmpty,
     build_request: |_| recon_pending(exam_schedule::PAGE),
     parse: exam_schedule::parse_exam_schedule,
     is_empty: |d| d.exams.is_empty(),
@@ -522,6 +650,9 @@ pub const EXAM_REGISTRATION: PageSpec<ExamRegistrationData> = PageSpec {
     nav: NavSpec::menu("Examination", "EXAM REGISTRATION"),
     cache_file: "exam_registration.json",
     freshness_ttl_secs: DAY,
+    schema_version: SCHEMA_VERSION,
+    term_scoped: true,
+    empty_policy: EmptyPolicy::LegitimatelyEmpty,
     build_request: |_| recon_pending(exam_registration::PAGE),
     parse: exam_registration::parse_exam_registration,
     is_empty: |d| d.rows.is_empty(),
@@ -533,6 +664,9 @@ pub const ADMIT_CARD: PageSpec<AdmitCardData> = PageSpec {
     nav: NavSpec::menu("Examination", "Admit Card"),
     cache_file: "admit_card.json",
     freshness_ttl_secs: DAY,
+    schema_version: SCHEMA_VERSION,
+    term_scoped: true,
+    empty_policy: EmptyPolicy::LegitimatelyEmpty,
     build_request: |_| recon_pending(admit_card::PAGE),
     parse: admit_card::parse_admit_card,
     is_empty: |d| d.rows.is_empty() && !d.download_available,
@@ -544,6 +678,9 @@ pub const PROFILE: PageSpec<StudentProfile> = PageSpec {
     nav: NavSpec::menu("Academic", "Student Information"),
     cache_file: "profile.json",
     freshness_ttl_secs: 7 * DAY,
+    schema_version: SCHEMA_VERSION,
+    term_scoped: false,
+    empty_policy: EmptyPolicy::ExpectedNonEmpty,
     build_request: |_| recon_pending(profile::PAGE),
     parse: profile::parse_profile,
     is_empty: |d| d.name.trim().is_empty(),
@@ -556,6 +693,9 @@ pub const STUDENT_DETAIL: PageSpec<StudentDetailData> = PageSpec {
     nav: NavSpec::tab("Student Info"),
     cache_file: "student_detail.json",
     freshness_ttl_secs: 7 * DAY,
+    schema_version: SCHEMA_VERSION,
+    term_scoped: false,
+    empty_policy: EmptyPolicy::ExpectedNonEmpty,
     build_request: |_| recon_pending(student_detail::PAGE),
     parse: student_detail::parse_student_detail,
     is_empty: |d| d.sections.is_empty(),
@@ -567,6 +707,9 @@ pub const COURSE_REGISTERED: PageSpec<CourseRegisteredData> = PageSpec {
     nav: NavSpec::tab("Course Registered"),
     cache_file: "course_registered.json",
     freshness_ttl_secs: DAY,
+    schema_version: SCHEMA_VERSION,
+    term_scoped: true,
+    empty_policy: EmptyPolicy::ExpectedNonEmpty,
     build_request: |_| recon_pending(course_registered::PAGE),
     parse: course_registered::parse_course_registered,
     is_empty: |d| d.courses.is_empty(),
@@ -578,6 +721,9 @@ pub const OD_RECORDS: PageSpec<OdRecordsData> = PageSpec {
     nav: NavSpec::menu("Academic", "OD Apply"),
     cache_file: "od_records.json",
     freshness_ttl_secs: 6 * HOUR,
+    schema_version: SCHEMA_VERSION,
+    term_scoped: true,
+    empty_policy: EmptyPolicy::LegitimatelyEmpty,
     build_request: |_| recon_pending(od_records::PAGE),
     parse: od_records::parse_od_records,
     is_empty: |d| d.records.is_empty(),
@@ -589,6 +735,9 @@ pub const PLACEMENT: PageSpec<PlacementData> = PageSpec {
     nav: NavSpec::dashboard("Placement Scheduled"),
     cache_file: "placement.json",
     freshness_ttl_secs: DAY,
+    schema_version: SCHEMA_VERSION,
+    term_scoped: false,
+    empty_policy: EmptyPolicy::LegitimatelyEmpty,
     build_request: |_| recon_pending(placement::PAGE),
     parse: placement::parse_placement,
     is_empty: |d| d.drives.is_empty(),
@@ -600,6 +749,9 @@ pub const HOLIDAYS: PageSpec<HolidaysData> = PageSpec {
     nav: NavSpec::dashboard("Holiday List"),
     cache_file: "holidays.json",
     freshness_ttl_secs: 7 * DAY,
+    schema_version: SCHEMA_VERSION,
+    term_scoped: false,
+    empty_policy: EmptyPolicy::ExpectedNonEmpty,
     build_request: |_| recon_pending(holidays::PAGE),
     parse: holidays::parse_holidays,
     is_empty: |d| d.holidays.is_empty(),
@@ -611,6 +763,9 @@ pub const ASSIGNMENTS: PageSpec<AssignmentsData> = PageSpec {
     nav: NavSpec::dashboard("Assignments"),
     cache_file: "assignments.json",
     freshness_ttl_secs: 6 * HOUR,
+    schema_version: SCHEMA_VERSION,
+    term_scoped: true,
+    empty_policy: EmptyPolicy::LegitimatelyEmpty,
     build_request: |_| recon_pending(assignments::PAGE),
     parse: assignments::parse_assignments,
     is_empty: |d| d.count.is_none(),
@@ -622,6 +777,9 @@ pub const MENTOR: PageSpec<MentorData> = PageSpec {
     nav: NavSpec::tab("Mentor-Mentee"),
     cache_file: "mentor.json",
     freshness_ttl_secs: 7 * DAY,
+    schema_version: SCHEMA_VERSION,
+    term_scoped: false,
+    empty_policy: EmptyPolicy::ExpectedNonEmpty,
     build_request: |_| recon_pending(mentor::PAGE),
     parse: mentor::parse_mentor,
     is_empty: |d| d.sections.is_empty(),
@@ -633,6 +791,9 @@ pub const FEEDBACK: PageSpec<FeedbackData> = PageSpec {
     nav: NavSpec::menu("Academic", "Student Feedback Form"),
     cache_file: "feedback.json",
     freshness_ttl_secs: DAY,
+    schema_version: SCHEMA_VERSION,
+    term_scoped: true,
+    empty_policy: EmptyPolicy::LegitimatelyEmpty,
     build_request: |_| recon_pending(feedback::PAGE),
     parse: feedback::parse_feedback,
     is_empty: |d| d.rows.is_empty(),
@@ -644,6 +805,9 @@ pub const GRIEVANCE_HISTORY: PageSpec<GrievanceData> = PageSpec {
     nav: NavSpec::menu("Administration", "Grievance Redressal"),
     cache_file: "grievance_history.json",
     freshness_ttl_secs: DAY,
+    schema_version: SCHEMA_VERSION,
+    term_scoped: true,
+    empty_policy: EmptyPolicy::LegitimatelyEmpty,
     build_request: |_| recon_pending(grievance_history::PAGE),
     parse: grievance_history::parse_grievance_history,
     is_empty: |d| d.history.is_empty(),
@@ -655,6 +819,9 @@ pub const DISCIPLINARY: PageSpec<DisciplinaryData> = PageSpec {
     nav: NavSpec::tab("Disciplinary"),
     cache_file: "disciplinary.json",
     freshness_ttl_secs: 7 * DAY,
+    schema_version: SCHEMA_VERSION,
+    term_scoped: true,
+    empty_policy: EmptyPolicy::LegitimatelyEmpty,
     build_request: |_| recon_pending(disciplinary::PAGE),
     parse: disciplinary::parse_disciplinary,
     is_empty: |d| d.rows.is_empty(),
@@ -666,6 +833,9 @@ pub const REVALUATION_DETAILS: PageSpec<RevaluationData> = PageSpec {
     nav: NavSpec::tab("Revaluation Details"),
     cache_file: "revaluation_details.json",
     freshness_ttl_secs: DAY,
+    schema_version: SCHEMA_VERSION,
+    term_scoped: true,
+    empty_policy: EmptyPolicy::LegitimatelyEmpty,
     build_request: |_| recon_pending(revaluation_details::PAGE),
     parse: revaluation_details::parse_revaluation_details,
     is_empty: |d| d.rows.is_empty(),

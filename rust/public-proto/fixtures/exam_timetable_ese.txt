@@ -1,0 +1,10 @@
+# MOCK FIXTURE: invented sample data. Published ESE timetable PDF text
+# (PLAN.md P5). Year 2099 on purpose: no date here is a real MITAOE date.
+Source: MITAOE ESE timetable PDF (public web) [MOCK]
+Source-Url: https://example.invalid/ese-timetable.pdf
+Published: 2099-11-10
+Exam: ESE
+Academic-Year: 2099-2100
+2099-11-24 | 10:00-13:00 | MOCK301 | Mock Data Structures | Sem 5 | Mock Block A
+2099-11-26 | 10:00-13:00 | MOCK302 | Mock Operating Systems | Sem 5 | Mock Block A
+2099-11-28 | 10:00-13:00 | MOCK303 | Mock Databases | Sem 5 |

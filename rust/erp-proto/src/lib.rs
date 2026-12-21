@@ -22,6 +22,15 @@
 //!
 //! Nothing here logs. Passwords, cookies, session tokens and discovered
 //! encrypted hrefs never appear in a `Debug` output (see [`http::Request`]).
+//!
+//! Safety design-in-code (RED-TEAM-2 P0-4/5/6), ahead of any real login:
+//! [`auth`] is the failure taxonomy plus single-attempt gate (captcha /
+//! lockout / expired / wrong-password never collapse into a credential
+//! replay), [`term`] is term identity (session + semester) with
+//! archive-not-delete rollover, and [`cache_guard`] decides whether a
+//! fetch outcome may replace the cache (empty/drift never overwrites
+//! good data). Attendance OD maths in [`types`] is rule-explicit:
+//! unknown OD rule means no planner verdict.
 #![forbid(unsafe_code)]
 #![cfg_attr(
     not(test),
@@ -34,10 +43,13 @@
     )
 )]
 
+pub mod auth;
+pub mod cache_guard;
 pub mod error;
 pub mod http;
 pub mod pagespec;
 pub mod parsers;
+pub mod term;
 pub mod types;
 
 pub use error::{ErpError, ErpResult};

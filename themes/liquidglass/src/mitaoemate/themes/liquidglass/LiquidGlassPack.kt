@@ -156,7 +156,7 @@ object LiquidGlassPack : ThemePack {
                 PARAM_GLASS_RIM to 0.75f,
             ),
         ),
-        previewPrimary = Color(0xFF0070DC),
+        previewPrimary = Color(0xFF0063C4),
         previewSurface = Color(0xFFEAF1F9),
         previewAccent = Color(0xFF67D4FF),
         previewKind = PreviewKind.Glass,
@@ -171,7 +171,7 @@ object LiquidGlassPack : ThemePack {
 private val CrystalGlassPalette = ThemePalette(
     id = LIQUID_CRYSTAL_PALETTE_ID,
     label = "Crystal Glass",
-    primarySwatch = Color(0xFF0070DC),
+    primarySwatch = Color(0xFF0063C4),
     accentSwatch = Color(0xFF67D4FF),
     surfaceSwatch = Color(0xFFEAF1F9),
     resolve = ::resolveCrystalGlassPalette,
@@ -180,7 +180,7 @@ private val CrystalGlassPalette = ThemePalette(
 private fun resolveCrystalGlassPalette(dark: Boolean, pureBlack: Boolean): Pair<ColorScheme, AppPalette> {
     val scheme = if (!dark) {
         lightColorScheme(
-            primary = Color(0xFF0070DC),
+            primary = Color(0xFF0063C4),
             onPrimary = Color(0xFFFFFFFF),
             primaryContainer = Color(0xFFD4EBFF),
             onPrimaryContainer = Color(0xFF002B54),
@@ -198,16 +198,16 @@ private fun resolveCrystalGlassPalette(dark: Boolean, pureBlack: Boolean): Pair<
             surface = Color(0xFFEAF1F9),
             onSurface = Color(0xFF0D1726),
             surfaceVariant = Color(0xFFDCE6F2),
-            onSurfaceVariant = Color(0xFF47586E),
-            surfaceTint = Color(0xFF0070DC),
+            onSurfaceVariant = Color(0xFF3E526B),
+            surfaceTint = Color(0xFF0063C4),
             inverseSurface = Color(0xFF172233),
             inverseOnSurface = Color(0xFFEEF4FA),
             error = Color(0xFFC82838),
             onError = Color(0xFFFFFFFF),
             errorContainer = Color(0xFFFFDAD8),
             onErrorContainer = Color(0xFF490610),
-            outline = Color(0xFF7B8FA8),
-            outlineVariant = Color(0xFFC2D1E3),
+            outline = Color(0xFF64788F),
+            outlineVariant = Color(0xFF808A96),
             scrim = Color(0xFF0A1424),
             surfaceBright = Color(0xFFFFFFFF),
             surfaceDim = Color(0xFFD7E2EE),
@@ -229,7 +229,7 @@ private fun resolveCrystalGlassPalette(dark: Boolean, pureBlack: Boolean): Pair<
             onPrimary = Color(0xFF031B29),
             primaryContainer = Color(0xFF0E3954),
             onPrimaryContainer = Color(0xFFD4F3FF),
-            inversePrimary = Color(0xFF0070DC),
+            inversePrimary = Color(0xFF0063C4),
             secondary = Color(0xFFA2C4E4),
             onSecondary = Color(0xFF0C2236),
             secondaryContainer = Color(0xFF182A42),
@@ -243,7 +243,7 @@ private fun resolveCrystalGlassPalette(dark: Boolean, pureBlack: Boolean): Pair<
             surface = bg,
             onSurface = Color(0xFFF0F6FC),
             surfaceVariant = Color(0xFF1C2940),
-            onSurfaceVariant = Color(0xFF9EB3CC),
+            onSurfaceVariant = Color(0xFFAEC6DE),
             surfaceTint = Color(0xFF67D4FF),
             inverseSurface = Color(0xFFEEF4FA),
             inverseOnSurface = Color(0xFF101929),
@@ -252,7 +252,7 @@ private fun resolveCrystalGlassPalette(dark: Boolean, pureBlack: Boolean): Pair<
             errorContainer = Color(0xFF66111D),
             onErrorContainer = Color(0xFFFFDADB),
             outline = Color(0xFF5D7494),
-            outlineVariant = Color(0xFF263652),
+            outlineVariant = Color(0xFF436091),
             scrim = Color.Black,
             surfaceBright = Color(0xFF2B3E5E),
             surfaceDim = lowest,
@@ -370,14 +370,17 @@ object LiquidGlassSurfaceRenderer : SurfaceRenderer {
                 lerp(fill, if (dark) scheme.surfaceContainerHigh else Color.White, if (dark) 0.15f else 0.35f)
         }
 
+        // Minimum tint wherever text sits on the glass: at 0.80, muted text stays
+        // >= 4.5:1 even over a pure black (light) / pure white (dark) backdrop.
+        // The user's frost setting can only add tint above the floor.
         val tintAlpha = when (role) {
-            SurfaceRole.Dialog, SurfaceRole.Sheet -> (glass.tint + 0.42f).coerceIn(0.52f, 0.86f)
-            SurfaceRole.Toast -> (glass.tint + 0.34f).coerceIn(0.46f, 0.82f)
-            SurfaceRole.TilePrimary -> (glass.tint + 0.48f).coerceIn(0.62f, 0.88f)
-            SurfaceRole.TopBar -> (glass.tint + 0.24f).coerceIn(0.32f, 0.72f)
-            SurfaceRole.Input -> (glass.tint + 0.30f).coerceIn(0.40f, 0.76f)
-            SurfaceRole.Chip -> (glass.tint + 0.12f).coerceIn(0.18f, 0.62f)
-            SurfaceRole.Card, SurfaceRole.Tile, SurfaceRole.Panel -> (glass.tint + 0.22f).coerceIn(0.30f, 0.74f)
+            SurfaceRole.Dialog, SurfaceRole.Sheet -> (glass.tint + 0.42f).coerceIn(0.80f, 0.92f)
+            SurfaceRole.Toast -> (glass.tint + 0.34f).coerceIn(0.80f, 0.92f)
+            SurfaceRole.TilePrimary -> (glass.tint + 0.48f).coerceIn(0.88f, 0.94f)
+            SurfaceRole.TopBar -> (glass.tint + 0.24f).coerceIn(0.80f, 0.92f)
+            SurfaceRole.Input -> (glass.tint + 0.30f).coerceIn(0.80f, 0.92f)
+            SurfaceRole.Chip -> (glass.tint + 0.12f).coerceIn(0.80f, 0.92f)
+            SurfaceRole.Card, SurfaceRole.Tile, SurfaceRole.Panel -> (glass.tint + 0.22f).coerceIn(0.80f, 0.92f)
         }
 
         val elevationDp = when (role) {
@@ -469,25 +472,25 @@ object LiquidGlassControlRenderer : ControlRenderer {
         val style = when (kind) {
             ButtonKind.Primary -> GlassControlStyle(
                 tintColor = scheme.primary,
-                tintAlpha = (0.74f + glass.tint * 0.16f).coerceIn(0.74f, 0.90f),
+                tintAlpha = (0.88f + glass.tint * 0.06f).coerceIn(0.88f, 0.94f),
                 contentColor = scheme.onPrimary,
                 rimScale = 1.15f,
             )
             ButtonKind.Danger -> GlassControlStyle(
                 tintColor = scheme.error,
-                tintAlpha = (0.76f + glass.tint * 0.14f).coerceIn(0.76f, 0.90f),
+                tintAlpha = (0.88f + glass.tint * 0.06f).coerceIn(0.88f, 0.94f),
                 contentColor = scheme.onError,
                 rimScale = 1.15f,
             )
             ButtonKind.Tonal -> GlassControlStyle(
                 tintColor = lerp(scheme.secondaryContainer, if (dark) scheme.primary else Color.White, 0.18f),
-                tintAlpha = (0.28f + glass.tint * 0.32f).coerceIn(0.28f, 0.68f),
+                tintAlpha = (0.80f + glass.tint * 0.10f).coerceIn(0.80f, 0.90f),
                 contentColor = scheme.onSecondaryContainer,
                 rimScale = 1.05f,
             )
             ButtonKind.Outline -> GlassControlStyle(
                 tintColor = if (dark) scheme.surfaceContainerHigh else Color.White,
-                tintAlpha = (0.14f + glass.tint * 0.24f).coerceIn(0.14f, 0.48f),
+                tintAlpha = (0.80f + glass.tint * 0.10f).coerceIn(0.80f, 0.90f),
                 contentColor = scheme.onSurface,
                 rimScale = 1.25f,
             )
@@ -619,7 +622,7 @@ object LiquidGlassControlRenderer : ControlRenderer {
         )
         val contentColor = if (phase == ActionPhase.Done) scheme.surface else scheme.onPrimary
         val pillShape = design.shapes.pill
-        val tintAlpha = (0.76f + glass.tint * 0.14f).coerceIn(0.76f, 0.90f)
+        val tintAlpha = (0.88f + glass.tint * 0.06f).coerceIn(0.88f, 0.94f)
 
         val label = when (phase) {
             ActionPhase.Idle -> idleLabel
@@ -791,25 +794,25 @@ object LiquidGlassControlRenderer : ControlRenderer {
         val style = when (kind) {
             IconActionKind.Filled -> GlassControlStyle(
                 tintColor = scheme.primary,
-                tintAlpha = (0.76f + glass.tint * 0.14f).coerceIn(0.76f, 0.90f),
+                tintAlpha = (0.88f + glass.tint * 0.06f).coerceIn(0.88f, 0.94f),
                 contentColor = scheme.onPrimary,
                 rimScale = 1.2f,
             )
             IconActionKind.Tonal -> GlassControlStyle(
                 tintColor = lerp(scheme.secondaryContainer, if (dark) scheme.primary else Color.White, 0.15f),
-                tintAlpha = (0.30f + glass.tint * 0.30f).coerceIn(0.30f, 0.66f),
+                tintAlpha = (0.80f + glass.tint * 0.10f).coerceIn(0.80f, 0.90f),
                 contentColor = scheme.onSecondaryContainer,
                 rimScale = 1.1f,
             )
             IconActionKind.Outline -> GlassControlStyle(
                 tintColor = if (dark) scheme.surfaceContainerHigh else Color.White,
-                tintAlpha = (0.16f + glass.tint * 0.22f).coerceIn(0.16f, 0.46f),
+                tintAlpha = (0.80f + glass.tint * 0.10f).coerceIn(0.80f, 0.90f),
                 contentColor = scheme.onSurface,
                 rimScale = 1.3f,
             )
             IconActionKind.Plain -> GlassControlStyle(
                 tintColor = if (dark) scheme.surfaceContainerHigh else Color.White,
-                tintAlpha = if (pressed) 0.34f else 0.16f,
+                tintAlpha = if (pressed) 0.88f else 0.80f,
                 contentColor = scheme.onSurface,
                 rimScale = if (pressed) 1.1f else 0.70f,
             )
@@ -890,9 +893,9 @@ object LiquidGlassControlRenderer : ControlRenderer {
         )
         val tintAlpha by animateFloatAsState(
             targetValue = if (selected) {
-                (0.70f + glass.tint * 0.18f).coerceIn(0.70f, 0.88f)
+                (0.88f + glass.tint * 0.06f).coerceIn(0.88f, 0.94f)
             } else {
-                (0.18f + glass.tint * 0.24f).coerceIn(0.18f, 0.48f)
+                (0.80f + glass.tint * 0.10f).coerceIn(0.80f, 0.90f)
             },
             animationSpec = if (reduced) tween(1) else spring(dampingRatio = 0.85f, stiffness = 500f),
             label = "glass.chip.alpha",
@@ -1020,8 +1023,13 @@ private fun GlassBadgeImpl(
 
     // Distinguish bold jewel fills (primary, success.base, accent) from subtle tonal containers
     val isSolidFill = fill.alpha >= 0.95f && abs(fill.luminance() - scheme.surface.luminance()) > 0.24f
-    val baseAlpha = if (isSolidFill) 0.78f else 0.55f
-    val tintAlpha = if (fill.alpha < 0.95f) (fill.alpha * 0.55f).coerceIn(0f, 0.55f) else baseAlpha
+    // Badge content (initials, %) is text: same tint floor as other glass, watermark aside.
+    val baseAlpha = if (isSolidFill) 0.88f else 0.80f
+    val tintAlpha = when {
+        role == BadgeRole.Watermark -> if (fill.alpha < 0.95f) (fill.alpha * 0.55f).coerceIn(0f, 0.55f) else 0.55f
+        fill.alpha < 0.95f -> (fill.alpha * baseAlpha).coerceIn(0.80f, baseAlpha)
+        else -> baseAlpha
+    }
     val tintColor = if (fill.alpha > 0.005f) fill.copy(alpha = 1f) else Color.Transparent
     val elevationDp = if (fill.alpha > 0.05f && role != BadgeRole.Watermark) {
         (if (role == BadgeRole.Hero || role == BadgeRole.Status) 4f else 2f) * design.config.shadowScale
@@ -1298,7 +1306,7 @@ private fun GlassSegmentedPillImpl(
     val borderScale = design.config.borderScale.coerceIn(0.6f, 1.8f)
 
     // Travel verb: luminous glossy glass lens pill gliding inside the frosted track
-    val baseAlpha = (0.76f + glass.tint * 0.14f).coerceIn(0.76f, 0.90f)
+    val baseAlpha = (0.88f + glass.tint * 0.06f).coerceIn(0.88f, 0.94f)
     val tintAlpha = if (fill.alpha < 0.95f) (fill.alpha * baseAlpha).coerceIn(0f, baseAlpha) else baseAlpha
     val tintColor = if (fill.alpha > 0.005f) fill.copy(alpha = 1f) else Color.Transparent
     val elevationDp = 3f * design.config.shadowScale
@@ -1885,12 +1893,12 @@ object LiquidGlassNavBarRenderer : NavBarRenderer {
         val cornerScale = design.config.cornerScale
 
         val barTint = if (dark) scheme.surfaceContainerHigh else Color.White
-        val barTintAlpha = (glass.tint + if (dark) 0.14f else 0.24f).coerceIn(0.20f, 0.66f)
+        val barTintAlpha = (glass.tint + if (dark) 0.14f else 0.24f).coerceIn(0.85f, 0.94f)
         // Clear luminous magnifying lens so active labels stay crisp on both monochrome (Graphite) and colored palettes.
         val lensTint = if (dark) Color.White else lerp(Color.White, scheme.primary, 0.08f)
-        val lensTintAlpha = if (dark) 0.18f else 0.56f
+        val lensTintAlpha = if (dark) 0.10f else 0.56f
         val activeTint = if (dark) scheme.onSurface else scheme.primary
-        val inactiveTint = scheme.onSurfaceVariant.copy(alpha = if (dark) 0.85f else 0.88f)
+        val inactiveTint = scheme.onSurfaceVariant
 
         val latestPosition by rememberUpdatedState(position)
         val latestLift by rememberUpdatedState(lift)

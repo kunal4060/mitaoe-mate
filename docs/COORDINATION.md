@@ -10,17 +10,48 @@ the hub routes it and can send follow-ups back and forth.
 
 ```
 Kunal -> main agent -> coordinator (hub)
-                         |- plan+design-audit   -> docs/PLAN.md, docs/DESIGN-AUDIT.md
-                         |- erp-data-layer      -> rust/erp-proto/, docs/ERP-DATA-LAYER.md
-                         |- shell+screens       -> docs/SCREENS.md
-                         |- rust-core           -> docs/RUST-CORE.md
-                         |- ci-verify           -> .github/workflows/, docs/CI.md
-                         |- branding/icon       -> app/res/, docs/BRANDING.md
-                         `- coordinator         -> scaffold copy/rename, push, verify
+                         |- plan+design         -> docs/PLAN.md, DESIGN-AUDIT/REVIEW.md, SCREENS.md
+                         |- erp-data-layer      -> rust/erp-proto/, docs/ERP-DATA-LAYER.md, ERP-MECHANICS.md
+                         |- p0-purge            -> rust/vmate-core (remote/otp/gmail), features/login|account|settings, core/
+                         |- new-screens         -> features/fees|notices|od|admitcard/, design/
+                         |- mcp+public          -> rust/mmate-mcp/, rust/public-proto/
+                         |- rust-core           -> docs/RUST-CORE.md, rust/ARCHITECTURE.md
+                         |- ci+docs             -> .github/workflows/, scripts/ci-annotate.sh, docs/CI.md, docs/COORDINATION.md
+                         |- branding/i18n       -> app/res/ (incl. values-hi/, values-mr/), docs/BRANDING.md
+                         |- red-team            -> docs/RED-TEAM-2.md (findings only, no code)
+                         `- coordinator         -> scaffold, integration, push, CI dispatch/verify
 ```
 
 Nesting limit: depth-2 workers cannot spawn further in this runtime, so the
 graph is hub-and-spoke with back-and-forth via the hub + these shared files.
+Workstream names above are roles, not agent identities: the hub assigns one
+owner per row at a time and reassigns explicitly; a worker who finds its
+files being edited by someone else stops and reports to the hub instead of
+merging blind (the tree has been edited live by several workers at once).
+
+## File ownership (avoid conflicts)
+
+One writer per path. Cross-cutting files are hub-only: request the change
+under "Requests" or in your final report, don't edit them from a workstream.
+
+| Path | Owner | Notes |
+|---|---|---|
+| `docs/COORDINATION.md`, `project.yaml`, `mise.toml` | coordinator (hub) | Shared state / module list / tasks; workers propose, hub applies |
+| `.github/workflows/**`, `scripts/ci-annotate.sh`, `docs/CI.md` | ci+docs | ci-annotate is CI-load-bearing (docs/CI.md); interface changes need all 3 workflows updated together |
+| `rust/erp-proto/**`, `docs/ERP-DATA-LAYER.md`, `docs/ERP-MECHANICS.md` | erp-data-layer | Mock fixtures only, no credentials, no payment parsing/navigation |
+| `rust/vmate-core/**`, `core/**`, `features/login/**`, `features/account/**`, `features/settings/**` | p0-purge | RED-TEAM-2 P0-1/P0-2 deletion/rewiring; test failures here are purge fallout, fix by finishing the purge |
+| `features/fees/**`, `features/notices/**`, `features/od/**`, `features/admitcard/**`, `design/**` | new-screens | New feature modules register in `project.yaml` via hub only |
+| `rust/mmate-mcp/**`, `rust/public-proto/**` | mcp+public | Payment-never in MCP; no ERP credentials |
+| `app/res/**`, `docs/BRANDING.md` | branding/i18n | strings.xml + values-hi/mr; other workstreams request string keys, don't add inline |
+| `docs/PLAN.md`, `docs/DESIGN-AUDIT.md`, `docs/DESIGN-REVIEW.md`, `docs/SCREENS.md`, `docs/ARCHITECTURE.md`, `docs/LIFECYCLE.md` | plan+design | Decision changes also get a line in the Decisions log below (hub) |
+| `docs/RED-TEAM-2.md`, `docs/PLAN-REVIEW.md` | red-team / reviewers | Findings only; fixes belong to the owning workstream above |
+| `rust/Cargo.toml`, `rust/Cargo.lock`, other `rust/vmate-*`, `rust/vtop-*` crates | coordinator (hub) | Legacy crates being deleted/renamed in Phase 1–2; no workstream edits without hub assignment |
+| `app/module.yaml`, `shell/**`, `widgets/**`, `themes/**`, remaining `features/**` | coordinator assigns per task | Hot shared surface (nav, app config); claim via hub before editing |
+
+Rules: (1) edit only your row; (2) if your fix needs another row's file,
+note it under Requests and finish everything else first; (3) docs-only
+tasks touch only the docs named in the task; (4) nobody pushes except the
+coordinator (and the manual maintenance bot for verified fmt/lock commits).
 
 ## Shared facts (all workers)
 
@@ -85,16 +116,47 @@ graph is hub-and-spoke with back-and-forth via the hub + these shared files.
   per module, 4 security audit (credential sealing, session handling, no
   secrets in repo, consent, network scope, dependency audit), 5 repeat full
   loop until clean — minimum 5 documented loops, each with numbers here.
-  Loop 1 started Phase 0.5: detekt green 21 Dec; Rust fmt + cargo-deny red,
-  App Build APK pending (run links recorded when green).
+  Loop 1 started Phase 0.5 (evidence below): App Build green once at
+  `4b79a2d3`; Rust deny + fmt green, erp clippy + workspace tests still red,
+  so Loop 1 is not complete.
 
 ## Verification loops (numbers, appended per loop)
 
-- Loop 1 / Phase 0.5 (in progress, head e413ab10): App Build #17 detekt
-  PASS; Rust Check #8 FAIL (fmt workspace, fmt erp-proto, cargo-deny);
-  Build APK job still running at last check. Job logs unreadable from VM
-  (API wrapper truncates non-JSON at 2000 chars) — workflows now re-emit
-  failure tails as annotations via scripts/ci-annotate.sh.
+- Loop 1 / Phase 0.5 (in progress; snapshot 21 Dec 2026 ~16:45 IST).
+  Job logs are unreadable from the VM (API wrapper truncates non-JSON), so
+  all causes below come from ci-annotate annotations on the check runs —
+  that mechanism works and is now load-bearing (docs/CI.md).
+  - **App Build #22 GREEN once**:
+    https://github.com/kunal4060/mitaoe-mate/actions/runs/50783384858
+    (manual dispatch, head `4b79a2d3`, 18m38s) — detekt PASS, Build APK
+    PASS incl. `./kotlin test`; debug APK 31.7 MB (artifact
+    `mitaoemate-debug-apk` 30.2 MB), both ABIs' `libvmate_ffi.so` verified.
+    compileSdk 37.1 installed explicitly (`platforms;android-37.1`).
+    App Build #23–#29 cancelled by concurrency during a push burst (not
+    failures); #30 at `b6ad6bcb` in progress at snapshot:
+    https://github.com/kunal4060/mitaoe-mate/actions/runs/50787815447
+  - **Rust Check #14 RED**:
+    https://github.com/kunal4060/mitaoe-mate/actions/runs/50786850939
+    (head `12b2ea17`) — cargo-deny PASS, fmt (workspace + erp) PASS,
+    workspace clippy PASS; erp-proto clippy FAIL (7× E0599 `is_empty`
+    missing on `PageSpec`, tests/fixtures.rs:54/82/154/161/265/277/356,
+    so erp tests never ran); workspace tests FAIL (`vmate-core` 473
+    passed / 5 failed / 2 ignored: demo preview, otp gmail-refusing,
+    remote-auth ×2, calls-log).
+  - **Rust Check #15 RED**:
+    https://github.com/kunal4060/mitaoe-mate/actions/runs/50787815496
+    (head `b6ad6bcb`) — deny + fmt + workspace clippy PASS again;
+    erp-proto clippy FAIL down to 1 error (E0277 `str` vs `&str`,
+    tests/fixtures.rs:494); workspace tests FAIL 474/4/2 (otp test fixed;
+    demo preview, remote-auth ×2, calls-log remain — all in P0-purge code).
+  - **Maintenance #1 GREEN**:
+    https://github.com/kunal4060/mitaoe-mate/actions/runs/50782787047 —
+    fmt/lock refresh verified in-job, bot-committed. That is what turned
+    fmt + deny green (Rust Check #8 at `e413ab10` was red on fmt workspace,
+    fmt erp-proto, cargo-deny; App Build #17 detekt had passed).
+  - Loop 1 exit criterion not met: needs Rust Check fully green and App
+    Build green on the same head. Remaining blockers: erp fixtures compile
+    error, 4 vmate-core test failures in purge code.
 
 - design-review (21 Dec, 3-loop critic) -> build team: see
   docs/DESIGN-REVIEW.md. P0 before any student sees app: strip
@@ -109,3 +171,72 @@ graph is hub-and-spoke with back-and-forth via the hub + these shared files.
   fontScale>=1.3, Liquid Glass low-end gate, string-table extraction for
   Hindi/Marathi. Open for Kunal: WebView manual-navigation to payment
   pages; v1 OD apply via WebView vs records-only.
+
+- red-team-2 (21 Dec, 4-loop fresh-eyes) -> build team: see
+  docs/RED-TEAM-2.md for evidence/file:line. **P0 list — gates before any
+  build leaves the team / first real ERP wiring; none may be waived by a
+  workstream, only closed with evidence or by Kunal:**
+  - [ ] **P0-1 Login sends MITAOE credentials to VIT-AP.** erp-proto is not
+    in the app graph; live sign-in builds a VtopClient for
+    vtop.vitap.ac.in, captcha auto-solved up to 40 attempts, silent
+    re-login on — while the login disclaimer promises the opposite.
+    Gate: hard-disable real login (demo-only) in any build that leaves the
+    team until erp-client + manual captcha + auth safety land; disclaimer
+    copy must not ship ahead of the behaviour it describes.
+  - [ ] **P0-2 Server credential custody reachable in release.** remote/
+    uploads ERP password + Gmail refresh token/client secret to a Convex
+    server (server.rs:784-800), remembered consent sends unasked, arbitrary
+    server row in Settings (scheme-prefix validation only), release flow
+    defaults INTO server mode (mise bundle, firebase-distribute.sh,
+    release.ts), Gmail OAuth locked to vitapstudent.ac.in with
+    gmail.modify scope. Gate: delete (not unlink) remote/otp/gmail/
+    vitian/convex + server row, or hard-gate out of release; local-only
+    becomes the release default.
+  - [ ] **P0-3 Maintenance CI write token + untrusted build code.**
+    maintenance.yml persists `contents: write` then runs cargo clippy/test
+    (build.rs/proc-macros of ~350 crates incl. just-updated ones);
+    erp-proto has no committed Cargo.lock and zero cargo-deny coverage;
+    verify→`pull --rebase` TOCTOU pushes an unverified product.
+    Gate: token isolation, erp-proto lockfile + deny coverage (docs/CI.md).
+  - [ ] **P0-4 No auth failure taxonomy.** Captcha/lockout/expired/
+    wrong-format collapse into "retry" that replays the same credentials;
+    no attempt budget/cooldown; username format (email vs numeric ID)
+    unguarded, Rust upper-cases it. Gate: distinct states + copy,
+    non-replay exits, attempt budget before any real login.
+  - [ ] **P0-5 Choose-semester dead-end + semester identity.** Empty list
+    = infinite spinner or banner + disabled Continue with no escape;
+    cache keyed by semester without session, so label reuse across
+    sessions overwrites the archive. Gate: opaque TermKey {session,
+    semester} before first real sync; every selector state has an exit.
+  - [ ] **P0-6 Drift misclassified + OD maths contradictory.** No
+    drift/partial-sync problem kind; empty parse can overwrite good
+    cache; erp-proto computed %/planner ignore OD while copied calculator
+    assumes OD turns absents present. Gate: drift kind + empty-parse
+    guard; measure the ERP OD rule before shipping any planner
+    (unknown cohort = ERP-printed values only).
+  P1: AMARAVATI share card, Built by Aster0, upstream Discord, 236 VTOP
+  strings, VIT rules (75%/grades/CAT/slots/mess menu json), Outing/
+  Biometric/Mess/vtop nav, dead mise check/release/iOS/server tooling,
+  scrub rust/*.md infra, Developer-mode release gate, cookie jar plaintext
+  base64, 40 fetch lanes + spoofed UA, sync gate in apply()/worker,
+  sign-out retention, password always-saved + Credential Manager sync,
+  CI --locked/SHA-pin/R8/targetSdk/licence texts, staleness/widgets age,
+  partial-sync generation, clock IST leaks, slot/date normaliser,
+  empty-state taxonomy, fees headline/overdue maths, notice URL persistence.
+  P2: second recon account before type freeze, graduation archive,
+  Hindi/Marathi string extraction now-or-never, theme-pack cut + Liquid
+  Glass low-end gate, About/licences/privacy/Data Safety.
+
+## Looping graph (Kunal's order, 21 Dec 2026)
+
+Every workstream loops **build -> critic verify -> fix -> re-verify** until
+clean; no workstream closes on its own say-so. This file is the single
+source of truth for decisions; contradictions between docs/code/decisions
+(payment removal, no-server/phone-only, login hard-disabled until
+erp-client, semester lifecycle/TermKey, 5-loop testing) are flagged here
+by whichever agent finds them, and the hub resolves before push.
+Disjoint file ownership per worker; critic is never the author.
+Loop record: round 1 critic (CI/maintenance) 2 blocker/8 major/9 minor ->
+fixed same round; design 3-loop -> P0s fixed/gated; red-team-2 4-loop ->
+6 P0s, fixes in flight; P0 critic verification: payment fully landed,
+consent/OTP gated-not-stripped (2 blocker/6 major/7 minor) -> re-loop.

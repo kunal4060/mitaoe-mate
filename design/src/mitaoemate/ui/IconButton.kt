@@ -1,6 +1,7 @@
 package mitaoemate.ui
 
 import androidx.compose.foundation.layout.size
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -10,11 +11,13 @@ import mitaoemate.ui.system.IconActionKind
 
 @Composable
 fun IconButton(icon: ImageVector, onPress: (() -> Unit)?, label: String, modifier: Modifier = Modifier) =
-    IconButton(onPress, label, modifier) { Icon(icon, label, Modifier.size(18.dp)) }
+    // Icon description null: the renderer's semantics already carry [label]; repeating it
+    // on the icon made TalkBack announce every icon button twice.
+    IconButton(onPress, label, modifier) { Icon(icon, null, Modifier.size(18.dp)) }
 
 @Composable
 fun IconButton(onPress: (() -> Unit)?, label: String, modifier: Modifier = Modifier, content: @Composable () -> Unit) =
-    AppTheme.design.controls.IconAction(onPress, label, modifier, IconActionKind.Outline, content)
+    AppTheme.design.controls.IconAction(onPress, label, modifier.minimumInteractiveComponentSize(), IconActionKind.Outline, content)
 
 @Composable
 fun IconAction(
@@ -23,7 +26,7 @@ fun IconAction(
     label: String,
     modifier: Modifier = Modifier,
     kind: IconActionKind = IconActionKind.Plain,
-) = AppTheme.design.controls.IconAction(onPress, label, modifier, kind) { Icon(icon, label, Modifier.size(18.dp)) }
+) = AppTheme.design.controls.IconAction(onPress, label, modifier.minimumInteractiveComponentSize(), kind) { Icon(icon, null, Modifier.size(18.dp)) }
 
 @Composable
 fun IconAction(
@@ -32,4 +35,4 @@ fun IconAction(
     modifier: Modifier = Modifier,
     kind: IconActionKind = IconActionKind.Plain,
     content: @Composable () -> Unit,
-) = AppTheme.design.controls.IconAction(onPress, label, modifier, kind, content)
+) = AppTheme.design.controls.IconAction(onPress, label, modifier.minimumInteractiveComponentSize(), kind, content)

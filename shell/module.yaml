@@ -19,14 +19,18 @@ dependencies:
   - //features/developer: exported
   - //features/settings: exported
   - //features/login: exported
+  - //features/admitcard: exported
   - //features/attendance: exported
   - //features/timetable: exported
   - //features/calendar: exported
   - //features/marks: exported
   - //features/exams: exported
+  - //features/fees: exported
   - //features/coursepage: exported
   - //features/docs: exported
   - //features/grades: exported
+  - //features/notices: exported
+  - //features/od: exported
   - //features/outing: exported
   - //features/profile: exported
   - //features/biometric: exported

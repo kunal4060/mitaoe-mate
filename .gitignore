@@ -63,3 +63,4 @@ backend/.convex
 
 # Claude Code agent worktrees
 .claude/worktrees/
+build/

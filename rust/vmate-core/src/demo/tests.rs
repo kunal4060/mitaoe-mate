@@ -175,6 +175,7 @@ async fn edge_demo_signs_in_and_every_page_reads() {
 }
 
 #[test]
+#[ignore = "backend/guides/demo.json excluded from scaffold; Phase 1 strip/demo decision"]
 fn demo_preview_stays_in_ram_and_preserves_saved_account() {
     let fs = Arc::new(crate::store::fs::InMemoryFs::new());
     let clock = Arc::new(crate::runtime::ManualClock::at(1_750_000_000_000));

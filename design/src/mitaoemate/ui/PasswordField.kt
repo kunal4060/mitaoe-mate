@@ -33,6 +33,7 @@ fun PasswordField(
     initiallyShown: Boolean = false,
     colors: TextFieldColors = OutlinedTextFieldDefaults.colors(),
 ) {
+    val strings = appStrings
     var shown by remember(initiallyShown) { mutableStateOf(initiallyShown) }
     OutlinedSecureTextField(
         rememberSyncedTextFieldState(value, onValueChange),
@@ -46,8 +47,8 @@ fun PasswordField(
         label = { androidx.compose.material3.Text(label) },
         leadingIcon = leadingIcon,
         trailingIcon = {
-            IconButton({ shown = !shown }, Modifier.testTag("$tag.toggle")) {
-                Icon(if (shown) Lucide.EyeOff else Lucide.Eye, if (shown) "Hide password" else "Show password")
+            IconButton({ shown = !shown }, Modifier.minimumInteractiveComponentSize().testTag("$tag.toggle")) {
+                Icon(if (shown) Lucide.EyeOff else Lucide.Eye, if (shown) strings.hidePassword else strings.showPassword)
             }
         },
         supportingText = supportingText,

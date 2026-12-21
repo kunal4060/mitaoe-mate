@@ -1,0 +1,13 @@
+# MOCK FIXTURE: invented sample data. Academic calendar (PLAN.md P4).
+# Year 2099 on purpose: no date here is a real MITAOE date. The MSE row is
+# a provisional window, superseded by fixtures/exam_timetable_mse.txt.
+Source: MITAOE academic calendar (public web) [MOCK]
+Source-Url: https://example.invalid/academic-calendar
+Published: 2099-07-01
+Academic-Year: 2099-2100
+Mock Semester Start | semester-start | 2099-07-15 |  | false | Mock note
+Mock MSE Window | exam-window:MSE | 2099-09-21 | 2099-09-28 |  | Provisional window - published timetable wins
+Mock Festival Holiday | holiday | 2099-10-20 | 2099-10-22 | false |
+Mock Course Registration | registration | 01/12/2099 | 05/12/2099 | false |
+Mock ESE Window | exam-window:ESE | 2099-11-24 | 2099-12-05 |  | Provisional window
+Mock Semester End | semester-end | 2099-12-10 |  | false |

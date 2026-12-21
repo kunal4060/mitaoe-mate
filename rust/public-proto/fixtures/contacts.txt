@@ -1,0 +1,11 @@
+# MOCK FIXTURE: invented sample data. Contacts hub (PLAN.md P7).
+# Published contacts only - no faculty directory exists, no YourDost URL
+# is guessed. All addresses/numbers below are invented placeholders.
+Source: MITAOE contact page (public web) [MOCK]
+Source-Url: https://example.invalid/contact
+Published: 2099-07-01
+Mock College Office | college-office | office@example.invalid | +91-00000-00001 | https://example.invalid/office | Mock office note
+Mock Student Support | student-support | support@example.invalid | +91-00000-00002 |  | Mock support desk
+Mock Computer Department | department | comp@example.invalid |  | https://example.invalid/comp |
+Mock Scholarships (MahaDBT 2.0) | scholarships |  |  | https://example.invalid/mahadbt | Scholarship applications link-out
+Mock Moodle | learning-platform |  |  | https://example.invalid/moodle | Learning platform link-out

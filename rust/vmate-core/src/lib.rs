@@ -404,9 +404,11 @@ struct Shared {
     http: Option<Arc<dyn vtop_client::client::Transport>>,
     /// The shared cookie store and which session's cookies it holds.
     cookies: store::cookies::Shared,
+    #[cfg(feature = "remote-server")]
     convex: Option<Arc<dyn convex_client::ConvexNetwork>>,
     /// Routes handle-ID Convex WebSocket callbacks from [`Core::ws_on_open`]/`ws_on_text`/`ws_on_closed`.
     ws: Arc<host::WsHub>,
+    #[cfg(feature = "remote-server")]
     proof: Option<Arc<dyn remote::account_proof::ProofNetwork>>,
     /// This phone's name on the server; `mitaoemate` when none was given.
     label: Option<String>,
@@ -487,8 +489,10 @@ impl Shared {
             dev: None,
             http: None,
             cookies: store::cookies::Shared::default(),
+            #[cfg(feature = "remote-server")]
             convex: None,
             ws: Arc::default(),
+            #[cfg(feature = "remote-server")]
             proof: None,
             label: None,
             cipher: None,
@@ -543,8 +547,10 @@ impl Shared {
             dev: Some(config.dev),
             http: Some(Arc::new(transport::NetTransport(net.clone()))),
             cookies: store::cookies::Shared::new(cookies),
+            #[cfg(feature = "remote-server")]
             convex: Some(host::convex_network(net.clone(), ws.clone())),
             ws,
+            #[cfg(feature = "remote-server")]
             proof: Some(host::proof_network(net, system.clone())),
             label: Some(config.device_label.trim().chars().take(64).collect()),
             cipher: Some(host::password_cipher(secrets.clone())),
@@ -789,7 +795,10 @@ impl Core {
         shared.otp.set_listener(events.shell.otp_listener());
         shared.runtime = schedule.runtime.clone();
         shared.settings = Some(settings.clone());
+        #[cfg(feature = "remote-server")]
         let all = vmate_domain::shell::FeatureFlags::all_enabled();
+        #[cfg(not(feature = "remote-server"))]
+        let all = vmate_domain::shell::FeatureFlags::default();
         shared.features.store(all);
         events.shell.set_features(all);
         let shared = Arc::new(shared);
@@ -823,7 +832,10 @@ impl Core {
         shared.otp.set_listener(events.shell.otp_listener());
         shared.runtime = runtime;
         shared.settings = Some(settings.clone());
+        #[cfg(feature = "remote-server")]
         let all = vmate_domain::shell::FeatureFlags::all_enabled();
+        #[cfg(not(feature = "remote-server"))]
+        let all = vmate_domain::shell::FeatureFlags::default();
         shared.features.store(all);
         events.shell.set_features(all);
         let shared = Arc::new(shared);
@@ -861,7 +873,10 @@ impl Core {
         shared.otp.set_listener(events.shell.otp_listener());
         shared.runtime = runtime;
         shared.settings = Some(settings.clone());
+        #[cfg(feature = "remote-server")]
         let all = vmate_domain::shell::FeatureFlags::all_enabled();
+        #[cfg(not(feature = "remote-server"))]
+        let all = vmate_domain::shell::FeatureFlags::default();
         shared.features.store(all);
         events.shell.set_features(all);
         let shared = Arc::new(shared);
@@ -1494,5 +1509,5 @@ pub(crate) fn json_set(value: &mut serde_json::Value, key: &str, item: serde_jso
 
 #[cfg(test)]
 mod tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "remote-server"))]
 mod vopr_tests;

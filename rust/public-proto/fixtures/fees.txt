@@ -1,0 +1,20 @@
+# MOCK FIXTURE: invented breakdown. Fee structure (PLAN.md P6).
+# The total mirrors the verified FY 2026-27 reference (Rs 2,12,737) so the
+# calculator maths is exercised at the real magnitude, but every component
+# and category amount below is INVENTED - the real breakdown is parsed from
+# the published structure when captured, never assumed. Read-only estimate;
+# the ERP balance is truth. No payment flow exists.
+Source: MITAOE fee structure (public web) [MOCK]
+Source-Url: https://example.invalid/fee-structure
+Published: 2026-04-01
+Academic-Year: 2026-27
+Total: ₹2,12,737
+Scholarships-Url: https://example.invalid/mahadbt
+component | Mock Tuition Fee | ₹1,50,000
+component | Mock Development Fee | ₹30,000
+component | Mock Examination Fee | ₹10,000
+component | Mock Library Fee | ₹5,000
+component | Mock Other Fees | ₹17,737
+category | Mock Open | ₹2,12,737 |  | Full fee (mock)
+category | Mock Half Concession |  | 50 | Concession percent only (mock)
+category | Mock Fixed Payable | ₹1,00,000 |  | Printed payable wins (mock)

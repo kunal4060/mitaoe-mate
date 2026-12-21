@@ -83,6 +83,36 @@ jobs:
         run: bash ../../scripts/ci-annotate.sh erp-clippy cargo clippy --all-targets -- -D warnings
       - name: Test
         run: bash ../../scripts/ci-annotate.sh erp-test cargo test
+  standalone:
+    # Standalone crates (own [workspace]): public-web data + MCP skeleton.
+    name: ${{ matrix.crate }} (standalone crate)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        crate: [public-proto, mmate-mcp]
+    defaults:
+      run:
+        working-directory: rust/${{ matrix.crate }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: nightly-2026-11-01
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust/${{ matrix.crate }}
+          cache-on-failure: true
+      - name: Format
+        run: bash ../../scripts/ci-annotate.sh ${{ matrix.crate }}-fmt cargo fmt --check
+      - name: Clippy
+        run: bash ../../scripts/ci-annotate.sh ${{ matrix.crate }}-clippy cargo clippy --all-targets -- -D warnings
+      - name: Test
+        run: bash ../../scripts/ci-annotate.sh ${{ matrix.crate }}-test cargo test
   deny:
     name: cargo deny (advisories, licences)
     runs-on: ubuntu-latest

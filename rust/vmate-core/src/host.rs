@@ -2,22 +2,27 @@
 //! passed into [`crate::Core::new`], plus internal adapters bridging them to the crate's
 //! internal traits and the handle-ID WebSocket hub ([`WsHub`]).
 
+#[cfg(feature = "remote-server")]
 use std::collections::HashMap;
 use std::io;
 use std::path::PathBuf;
+#[cfg(feature = "remote-server")]
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
+#[cfg(feature = "remote-server")]
+use std::sync::{Mutex, PoisonError};
 
 use tracing::warn;
 use vmate_shared::base64::{Engine as _, engine::general_purpose::STANDARD};
 
 use crate::Core;
 use crate::events::{SecretBox, SecretError, UrlOpener};
-use crate::remote::account_proof::{
-    ProofFrame, ProofNetwork, ProofOpened, ProofSocket, ProofSocketOpened,
-};
+use crate::remote::account_proof::{ProofFrame, ProofOpened};
+#[cfg(feature = "remote-server")]
+use crate::remote::account_proof::{ProofNetwork, ProofSocket, ProofSocketOpened};
 use crate::store::account::{Opening, PasswordCipher, Sealing};
 use crate::transport::{Header, HttpRequest, HttpResponse, TransportError};
+#[cfg(feature = "remote-server")]
 use convex_client::{ConvexNetwork, ConvexSocket, ConvexSocketListener};
 pub use vmate_domain::dev::PlatformConfig;
 pub use vmate_domain::host::{PlatformCleanup, SecretOpen};
@@ -73,12 +78,14 @@ pub trait SystemPort: Send + Sync {
 /// Routes incoming Convex WebSocket callbacks (delivered via [`Core::ws_on_open`],
 /// [`Core::ws_on_text`], [`Core::ws_on_closed`]) by handle ID to internal
 /// [`ConvexSocketListener`]s without holding the map lock across listener calls.
+#[cfg(feature = "remote-server")]
 #[derive(Default)]
 pub(crate) struct WsHub {
     next_id: AtomicU64,
     listeners: Mutex<HashMap<u64, Arc<dyn ConvexSocketListener>>>,
 }
 
+#[cfg(feature = "remote-server")]
 impl WsHub {
     pub(crate) fn register(&self, listener: Arc<dyn ConvexSocketListener>) -> u64 {
         let id = self
@@ -138,6 +145,20 @@ impl WsHub {
     }
 }
 
+/// Local-only build: no Convex socket ever opens, so callbacks are dropped.
+#[cfg(not(feature = "remote-server"))]
+#[derive(Default)]
+pub(crate) struct WsHub;
+
+#[cfg(not(feature = "remote-server"))]
+impl WsHub {
+    pub(crate) fn on_open(&self, _id: u64) {}
+
+    pub(crate) fn on_text(&self, _id: u64, _text: String) {}
+
+    pub(crate) fn on_closed(&self, _id: u64, _reason: String) {}
+}
+
 impl Core {
     /// Delivers a WebSocket open event for handle `id` opened via [`NetPort::ws_open`].
     pub fn ws_on_open(&self, id: u64) {
@@ -155,12 +176,14 @@ impl Core {
     }
 }
 
+#[cfg(feature = "remote-server")]
 struct ConvexSocketHandle {
     net: Arc<dyn NetPort>,
     ws: Arc<WsHub>,
     id: u64,
 }
 
+#[cfg(feature = "remote-server")]
 impl ConvexSocket for ConvexSocketHandle {
     fn send(&self, text: String) -> bool {
         self.net.ws_send(self.id, text)
@@ -172,11 +195,13 @@ impl ConvexSocket for ConvexSocketHandle {
     }
 }
 
+#[cfg(feature = "remote-server")]
 struct ProofSocketHandle {
     net: Arc<dyn NetPort>,
     id: u64,
 }
 
+#[cfg(feature = "remote-server")]
 #[async_trait::async_trait]
 impl ProofSocket for ProofSocketHandle {
     async fn send(&self, frame: ProofFrame) -> Result<(), TransportError> {
@@ -192,11 +217,13 @@ impl ProofSocket for ProofSocketHandle {
     }
 }
 
+#[cfg(feature = "remote-server")]
 struct ConvexAdapter {
     net: Arc<dyn NetPort>,
     ws: Arc<WsHub>,
 }
 
+#[cfg(feature = "remote-server")]
 impl ConvexNetwork for ConvexAdapter {
     fn open(&self, url: String, listener: Arc<dyn ConvexSocketListener>) -> Arc<dyn ConvexSocket> {
         let id = self.ws.register(listener);
@@ -209,6 +236,7 @@ impl ConvexNetwork for ConvexAdapter {
     }
 }
 
+#[cfg(feature = "remote-server")]
 struct ProofAdapter {
     net: Arc<dyn NetPort>,
     #[cfg_attr(
@@ -221,6 +249,7 @@ struct ProofAdapter {
     system: Arc<dyn SystemPort>,
 }
 
+#[cfg(feature = "remote-server")]
 #[async_trait::async_trait]
 impl ProofNetwork for ProofAdapter {
     async fn open(
@@ -355,10 +384,12 @@ impl UrlOpener for UrlAdapter {
     }
 }
 
+#[cfg(feature = "remote-server")]
 pub(crate) fn convex_network(net: Arc<dyn NetPort>, ws: Arc<WsHub>) -> Arc<dyn ConvexNetwork> {
     Arc::new(ConvexAdapter { net, ws })
 }
 
+#[cfg(feature = "remote-server")]
 pub(crate) fn proof_network(
     net: Arc<dyn NetPort>,
     system: Arc<dyn SystemPort>,

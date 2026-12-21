@@ -1,0 +1,13 @@
+# MOCK FIXTURE: invented sample data. Published MSE timetable PDF text
+# (PLAN.md P5). Dates are parsed from this text, never hard-coded; they
+# deliberately differ from the calendar fixture's provisional MSE window
+# to pin the supersession rule. Mixed date/time shapes on purpose.
+Source: MITAOE MSE timetable PDF (public web) [MOCK]
+Source-Url: https://example.invalid/mse-timetable.pdf
+Published: 2099-09-25
+Exam: MSE
+Academic-Year: 2099-2100
+2099-10-05 | 10:00-12:00 | MOCK301 | Mock Data Structures | Sem 5 | Mock Block A
+06/10/2099 | 10:00 AM – 12:00 PM | MOCK302 | Mock Operating Systems | Sem 5 |
+7 Oct 2099 | 14:00-16:00 | MOCK303 | Mock Databases | Sem 5 | Mock Block B
+2099-10-08 | 10:00 to 12:00 | MOCK304 |  | Sem 5 |

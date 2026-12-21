@@ -150,6 +150,7 @@ fn saved_attendance_cleared_and_histories_trimmed() {
 }
 
 #[test]
+#[cfg(feature = "remote-server")]
 fn forwarding_server_override() {
     let (core, dir) = core("server");
     let default = core.dev_forwarding_server("f".into());
@@ -177,6 +178,22 @@ fn forwarding_server_override() {
     );
     core.dev_set_forwarding_server("f".into(), None).unwrap();
     assert_eq!(core.dev_forwarding_server("f".into()), default);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[cfg(not(feature = "remote-server"))]
+fn forwarding_server_override() {
+    // Local-only build (RED-TEAM-2 P0-2): no server URL can be set, and the
+    // reported server is always empty.
+    let (core, dir) = core("server");
+    assert_eq!(core.dev_forwarding_server("f".into()), "");
+    assert!(
+        core.dev_set_forwarding_server("f".into(), Some("https://server.example.com".into()))
+            .is_err()
+    );
+    assert_eq!(core.dev_forwarding_server("f".into()), "");
+    core.dev_set_forwarding_server("f".into(), None).unwrap();
     let _ = fs::remove_dir_all(&dir);
 }
 

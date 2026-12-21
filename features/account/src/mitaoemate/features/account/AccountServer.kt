@@ -1,8 +1,6 @@
 package mitaoemate.features.account
 
 import androidx.compose.foundation.layout.*
-import mitaoemate.data.AppStore
-import mitaoemate.data.demo
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -16,17 +14,11 @@ import com.composables.icons.lucide.Trash2
 import com.composables.icons.lucide.TriangleAlert
 import com.composables.icons.lucide.Unlink
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.launch
-import mitaoemate.core.ConsentAsk
-import mitaoemate.core.LiveTopic
 import mitaoemate.core.LinkedPhone
 import mitaoemate.core.RegnoSharing
 import mitaoemate.core.ServerAccount
 import mitaoemate.core.ServerAction
 import mitaoemate.core.ServerLink
-import mitaoemate.data.coreFlow
-import mitaoemate.data.orNull
-import mitaoemate.data.rememberLive
 import mitaoemate.ui.AppTheme
 import mitaoemate.ui.GroupItem
 import mitaoemate.ui.GroupSegment
@@ -38,7 +30,6 @@ import mitaoemate.ui.ServerCalls
 import mitaoemate.ui.ServerConfirm
 import mitaoemate.ui.ServerLoad
 import mitaoemate.ui.StatusChip
-import mitaoemate.ui.after
 import mitaoemate.ui.ago
 import mitaoemate.ui.neutralTone
 import mitaoemate.ui.ready
@@ -54,19 +45,14 @@ internal class AccountServer(private val scope: CoroutineScope, val actions: Ser
     var phase by mutableStateOf<ServerLoad<ServerAccount>>(ServerLoad.Loading)
         private set
 
-    val shown get() = !AppStore.view.account.demo && AppStore.view.features.accountSync && sharing != null
+    // Local-only build (RED-TEAM-2 P0-2): never shown, never read from the core.
+    val shown get() = false
     val shared get() = shown && sharing == RegnoSharing.SHARED
     val linked get() = shared && phase.ready?.link is ServerLink.Linked
 
-    fun readSharing() = scope.launch {
-        sharing = orNull { coreFlow("account.regno") { c, f -> c.regnoSharing(f) } }
-        if (shared) load() else phase = ServerLoad.Loading
-    }
+    fun readSharing() = Unit // Disabled: no regno sharing in a local-only build.
 
-    fun load() = scope.launch {
-        if (!shared) return@launch
-        phase = phase.after(accountCall("load") { c, f -> c.serverAccount(f) })
-    }
+    fun load() = Unit // Disabled: no server account in a local-only build.
 
     fun retry() {
         phase = ServerLoad.Loading
@@ -98,11 +84,7 @@ internal fun rememberAccountServer(): AccountServer {
     val scope = rememberCoroutineScope()
     val actions = rememberServerActions(accountCall)
     val server = remember(scope, actions) { AccountServer(scope, actions) }
-    // Read again after each "Share your registration number?" sheet.
-    val sheetOpen = AppStore.view.consent is ConsentAsk.Regno
-    LaunchedEffect(sheetOpen) { if (!sheetOpen) server.readSharing() }
-    val change by rememberLive(LiveTopic.ACCOUNT, server.phase is ServerLoad.Ready)
-    LaunchedEffect(change) { if (change > 0) server.load() }
+    // No consent sheet, no live watch, no core call: local-only build.
     return server
 }
 

@@ -20,10 +20,12 @@ import mitaoemate.ui.Button
 import mitaoemate.ui.ProblemBanner
 import mitaoemate.ui.SemesterList
 import mitaoemate.ui.Space
+import mitaoemate.ui.appStrings
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun ChooseSemester() {
+    val strings = appStrings
     val scheme = MaterialTheme.colorScheme
     val scope = rememberCoroutineScope()
     var chosen by rememberSaveable { mutableStateOf<String?>(null) }
@@ -44,10 +46,10 @@ fun ChooseSemester() {
                 Icon(Lucide.CalendarRange, null, Modifier.size(32.dp), tint = scheme.onPrimaryContainer)
             }
             Spacer(Modifier.height(Space.lg))
-            Text("Choose your semester", style = MaterialTheme.typography.headlineMediumEmphasized, textAlign = TextAlign.Center)
+            Text(strings.chooseSemester, style = MaterialTheme.typography.headlineMediumEmphasized, textAlign = TextAlign.Center)
             Spacer(Modifier.height(Space.sm))
             Text(
-                "The app shows this semester's timetable, attendance and marks. You can change it later in Settings.",
+                strings.chooseSemesterBody,
                 style = MaterialTheme.typography.bodyLarge,
                 color = scheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
@@ -84,7 +86,7 @@ fun ChooseSemester() {
                 } else null,
                 Modifier.fillMaxWidth().heightIn(min = ButtonDefaults.MediumContainerHeight).testTag("semester.choose.continue"),
             ) {
-                Text("Continue", style = MaterialTheme.typography.titleSmall)
+                Text(strings.continueLabel, style = MaterialTheme.typography.titleSmall)
             }
             Spacer(Modifier.height(Space.lg))
         }

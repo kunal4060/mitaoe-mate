@@ -329,9 +329,15 @@ const MATRIX: &[PersistedFileCase] = &[
             let valid: serde_json::Value = serde_json::from_str(VALID_CONSENT).unwrap();
             core.try_write_plain(consent::FILE, &valid).expect(ctx);
             let reopened = harness.boot();
+            // Local-only build: a remembered "yes" is never honoured.
+            let expected = if cfg!(feature = "remote-server") {
+                vec![CookieKind::Account]
+            } else {
+                Vec::new()
+            };
             assert_eq!(
                 reopened.cookie_consent_remembered("f".into()),
-                vec![CookieKind::Account],
+                expected,
                 "{ctx}"
             );
         },
@@ -352,13 +358,20 @@ const MATRIX: &[PersistedFileCase] = &[
             let valid: serde_json::Value = serde_json::from_str(VALID_FORWARDING).unwrap();
             core.try_write_plain(forwarding::FILE, &valid).expect(ctx);
             let reopened = harness.boot();
-            assert!(
-                matches!(
-                    reopened.forwarding_status("f".into()),
-                    Forwarding::On { .. }
-                ),
-                "{ctx}"
-            );
+            if cfg!(feature = "remote-server") {
+                assert!(
+                    matches!(
+                        reopened.forwarding_status("f".into()),
+                        Forwarding::On { .. }
+                    ),
+                    "{ctx}"
+                );
+            } else {
+                assert!(
+                    matches!(reopened.forwarding_status("f".into()), Forwarding::Off { .. }),
+                    "{ctx}"
+                );
+            }
         },
     },
     PersistedFileCase {
@@ -372,11 +385,21 @@ const MATRIX: &[PersistedFileCase] = &[
         },
         assert_subsequent_write: |core, harness, ctx| {
             core.set_feature_flags_for_test(vmate_domain::shell::FeatureFlags::all_enabled());
-            core.set_route("f".into(), Route::Proxy).expect(ctx);
+            if cfg!(feature = "remote-server") {
+                core.set_route("f".into(), Route::Proxy).expect(ctx);
+            } else {
+                // Local-only build: Proxy is refused, route stays Direct.
+                assert!(core.set_route("f".into(), Route::Proxy).is_err(), "{ctx}");
+            }
             let reopened = harness.boot();
+            let expected = if cfg!(feature = "remote-server") {
+                Route::Proxy
+            } else {
+                Route::Direct
+            };
             assert_eq!(
                 reopened.route_status("f".into()).chosen,
-                Route::Proxy,
+                expected,
                 "{ctx}"
             );
         },
@@ -527,7 +550,11 @@ fn in_memory_fs_corruption_and_truncation_recover_cleanly_on_simulated_core() {
 
     // Subsequent writes succeed and survive a simulated restart on the same InMemoryFs.
     core.set_feature_flags_for_test(vmate_domain::shell::FeatureFlags::all_enabled());
-    core.set_route("f".into(), Route::Proxy).unwrap();
+    if cfg!(feature = "remote-server") {
+        core.set_route("f".into(), Route::Proxy).unwrap();
+    } else {
+        assert!(core.set_route("f".into(), Route::Proxy).is_err());
+    }
     core.settings.set(SettingChange::PureBlack { value: true });
     let valid_att: serde_json::Value = serde_json::from_str(VALID_ATTENDANCE).unwrap();
     core.try_write_plain(&format!("{PAGES}/{SEM}/{ATTENDANCE}"), &valid_att)
@@ -535,7 +562,12 @@ fn in_memory_fs_corruption_and_truncation_recover_cleanly_on_simulated_core() {
     drop(core);
 
     let restarted = Core::open_simulated(&dir, fs, clock).unwrap();
-    assert_eq!(restarted.route_status("f".into()).chosen, Route::Proxy);
+    let expected = if cfg!(feature = "remote-server") {
+        Route::Proxy
+    } else {
+        Route::Direct
+    };
+    assert_eq!(restarted.route_status("f".into()).chosen, expected);
     assert!(restarted.settings().pure_black);
     assert_eq!(
         restarted.cached_attendance("f".into()).unwrap().courses[0].code,
@@ -551,7 +583,11 @@ fn in_memory_fs_power_loss_crash_preserves_previous_committed_files_and_sweeps_o
 
     let core = Core::open_simulated(&dir, fs.clone(), clock.clone()).unwrap();
     core.set_feature_flags_for_test(vmate_domain::shell::FeatureFlags::all_enabled());
-    core.set_route("f".into(), Route::Proxy).unwrap();
+    if cfg!(feature = "remote-server") {
+        core.set_route("f".into(), Route::Proxy).unwrap();
+    } else {
+        core.set_route("f".into(), Route::Direct).unwrap();
+    }
     core.settings.set(SettingChange::ThemeMode {
         value: ThemeMode::Dark,
     });
@@ -593,7 +629,12 @@ fn in_memory_fs_power_loss_crash_preserves_previous_committed_files_and_sweeps_o
         fs.temp_files_in(&dir).is_empty(),
         "restart must sweep all crash-leftover .tmp orphans"
     );
-    assert_eq!(restarted.route_status("f".into()).chosen, Route::Proxy);
+    let expected = if cfg!(feature = "remote-server") {
+        Route::Proxy
+    } else {
+        Route::Direct
+    };
+    assert_eq!(restarted.route_status("f".into()).chosen, expected);
     assert_eq!(restarted.settings().theme_mode, ThemeMode::Dark);
     let att = restarted.cached_attendance("f".into()).unwrap();
     assert_eq!(att.courses.len(), 1);
@@ -624,7 +665,11 @@ fn in_memory_fs_enospc_leaves_in_memory_and_on_disk_state_uncorrupted() {
     fs.fail_writes_enospc(false);
     let core = Core::open_simulated(&dir, fs.clone(), clock.clone()).unwrap();
     core.set_feature_flags_for_test(vmate_domain::shell::FeatureFlags::all_enabled());
-    core.set_route("f".into(), Route::Proxy).unwrap();
+    if cfg!(feature = "remote-server") {
+        core.set_route("f".into(), Route::Proxy).unwrap();
+    } else {
+        core.set_route("f".into(), Route::Direct).unwrap();
+    }
     let route_before = fs.read_raw(dir.join(route::FILE)).unwrap();
 
     fs.fail_writes_enospc(true);

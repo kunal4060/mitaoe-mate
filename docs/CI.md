@@ -1,10 +1,58 @@
-# CI — what it proves, what it does not, first-run risks
+# CI — what it proves, what it does not, current state
 
 GitHub Actions is the compiler for this repo: the dev VM has no Android SDK,
 cargo, or Java build proof, so nothing below was verified by a local build.
-Every claim here is a static cross-check of the workflow files against the
-tree as of 21 Dec 2026 (scaffold copy of Vitap Mate, renamed). First green run
-is the real proof; until then treat the workflows as plausible, not proven.
+This file started as a static cross-check of the workflow files against the
+tree as of 21 Dec 2026 (scaffold copy of Vitap Mate, renamed); it now also
+records the first real runs. Counts in "Static verification" are
+scaffold-time and go stale as the tree grows (32 `module.yaml` files at
+last count, up from 28) — run results below are the proof, counts are not.
+
+## Current CI state (21 Dec 2026, ~16:45 IST snapshot)
+
+| Workflow | Latest evidence | Result |
+|---|---|---|
+| App Build #22 | [run 50783384858](https://github.com/kunal4060/mitaoe-mate/actions/runs/50783384858), manual dispatch at `4b79a2d3`, 18m38s | **GREEN once** — detekt + Build APK (incl. `./kotlin test`) both passed; debug APK 31.7 MB on the runner, uploaded artifact `mitaoemate-debug-apk` 30.2 MB, both ABIs' `libvmate_ffi.so` verified inside |
+| App Build #30 | [run 50787815447](https://github.com/kunal4060/mitaoe-mate/actions/runs/50787815447) at `b6ad6bcb` | In progress at snapshot; #23–#29 were cancelled by concurrency (`cancel-in-progress`) during a burst of pushes, not failures |
+| Rust Check #14 | [run 50786850939](https://github.com/kunal4060/mitaoe-mate/actions/runs/50786850939) at `12b2ea17` | **RED** — deny green, workspace + erp fmt green, workspace clippy green; erp-proto clippy red, workspace tests red (causes below) |
+| Rust Check #15 | [run 50787815496](https://github.com/kunal4060/mitaoe-mate/actions/runs/50787815496) at `b6ad6bcb` | **RED** — same shape: deny + fmt green, erp-proto clippy red, workspace tests red (causes below) |
+| Maintenance #1 | [run 50782787047](https://github.com/kunal4060/mitaoe-mate/actions/runs/50782787047), manual dispatch | **GREEN** — fmt/lock refresh verified in-job and committed by the bot |
+
+So: the Android pipeline is proven end to end once; Rust is not green yet.
+Loop 1 (compile/CI all workflows green, PLAN §9) is **not** complete until
+a Rust Check run is fully green on the same head as a green App Build.
+
+### Why Rust Check is red (#14 → #15)
+
+- **erp-proto clippy** (`cargo clippy --all-targets -- -D warnings`, so test
+  code compiles too): #14 failed with 7× `error[E0599]: no method named
+  is_empty found for struct PageSpec<T>` in `rust/erp-proto/tests/fixtures.rs`
+  (lines 54, 82, 154, 161, 265, 277, 356) — tests called `SPEC.is_empty(&data)`
+  before the method existed (it was only a fn-pointer field). That was fixed
+  between runs; #15 is down to 1 error: `error[E0277]: can't compare str
+  with &str` at `tests/fixtures.rs:494`. The erp **test step never runs**
+  while clippy fails to compile the test target, so erp fixture tests have
+  no CI result yet either way.
+- **Workspace tests** (`cargo test --workspace`, failure is in `vmate-core`
+  lib tests): #14 = 473 passed / 5 failed / 2 ignored; #15 = 474 passed /
+  4 failed / 2 ignored. Remaining failures at #15, all in code the P0 purge
+  (RED-TEAM-2 P0-1/P0-2) is deleting or rewiring, so expect them to move,
+  not to be fixed in place:
+  - `demo::tests::demo_preview_stays_in_ram_and_preserves_saved_account` —
+    got `PickingSemester { user: "DEMO2026", first_time: false }`, expected
+    `Ready { user: "DEMO2026" }` (`vmate-core/src/demo/tests.rs:218`).
+  - `remote::backend::auth::tests::a_saved_jwt_is_taken_up_after_a_restart_only_while_fresh_and_for_its_student`
+    — `matches!(step, Step::Ready(_))` false (`remote/backend/auth/tests.rs:88`).
+  - `remote::backend::auth::tests::a_renewal_without_a_refresh_token_saves_its_jwt_and_still_marks_the_student`
+    — expected `Effect::SaveRefresh(Some(kept("")))` (`remote/backend/auth/tests.rs:109`).
+  - `tests::calls_log_ms_and_outcome_without_secrets` (`vmate-core/src/tests.rs:61`).
+  - Fixed between #14 and #15: `otp::entry::tests::gmail_refusing_ends_autofill_and_has_settings_read_again`.
+- **Green and staying green so far:** `cargo deny check` (advisories +
+  licences) passed in #10, #14 and #15 — the earlier deny red is resolved;
+  `cargo fmt --check` passes for both the workspace and erp-proto (the
+  maintenance workflow's fmt commit did its job); workspace clippy at
+  `-D warnings` passes. Earlier reds (Rust Check #8: fmt + deny) are history,
+  recorded in docs/COORDINATION.md.
 
 ## Workflows
 
@@ -30,7 +78,8 @@ Triggers: push to `main`, pull requests (both ignoring `**/*.md` and
   `mise run rust-android` (task exists in `mise.toml`) builds
   `libvmate_ffi.so` for both ABIs into `app/jniLibs` and generates the
   BoltFFI Kotlin bindings, with **no `VMATE_SERVER_URL`** — local-only, no
-  default backend baked in. Then `./kotlin build`, a check that the APK at
+  default backend baked in. Then the Android SDK platform is installed
+  **explicitly** (see compileSdk note below), `./kotlin build`, a check that the APK at
   `build/tasks/_app_buildAndroidDebug/gradle-project-debug.apk` contains
   `lib/arm64-v8a/libvmate_ffi.so` and `lib/armeabi-v7a/libvmate_ffi.so`,
   upload of that debug APK as the `mitaoemate-debug-apk` artifact (30-day
@@ -39,12 +88,28 @@ Triggers: push to `main`, pull requests (both ignoring `**/*.md` and
 
 No signing secrets, no Firebase config, no iOS job: `app/keystore.properties`
 and `app/res/values/firebase.xml` are gitignored and absent in CI, and
-`iosApp/` was excluded from the scaffold.
+`iosApp/` was excluded from the scaffold. The green #22 run proves the
+toolchain falls back to a debug keystore for the debug variant despite
+`signing: enabled` in `app/module.yaml` — no CI keystore step needed.
+
+**compileSdk 37.1 is installed explicitly, not assumed from the runner
+image.** `app/module.yaml` compiles against Android 37.1 (`minorApiLevel: 1`,
+for Compose 1.13.0-rc01). The build job runs
+`android-actions/setup-android` (SHA-pinned, v4) with `platform-tools`, then
+`sdkmanager "platforms;android-37.1" "build-tools;37.0.0"`. Note the package
+name: `platforms;android-37.1` exists, `platforms;android-37` does not.
+37.1 happened to be preinstalled on `ubuntu-latest` on 21 Dec 2026 (the
+job's `::notice` annotation listed `android-37.1` among the image's
+platforms), but the explicit install means weekly runner-image drift cannot
+silently break the build. The job still prints `ANDROID_HOME` and its
+`platforms/` listing (as log + notice annotation) before `./kotlin build`
+so any future platform failure is diagnosable from annotations alone.
 
 ### `.github/workflows/rust-check.yml` — "Rust Check"
 
-Triggers: push to `main` / PRs touching `rust/**` (or the workflow itself),
-manual dispatch. Three jobs, mirroring `mise run check-rust`:
+Triggers: push to `main` / PRs touching `rust/**`, the workflow itself, or
+`scripts/ci-annotate.sh`; manual dispatch. Three jobs, mirroring
+`mise run check-rust`:
 
 - **check** (60 min cap): `cargo fmt --check`, the six feature-isolation
   `cargo check` invocations from `mise run check-rust`,
@@ -58,9 +123,85 @@ manual dispatch. Three jobs, mirroring `mise run check-rust`:
 - **deny** (30 min cap): `cargo deny check` against `rust/deny.toml`
   (advisories, licence allow-list). Separate job because a newly published
   RUSTSEC advisory can turn it red with zero code change; that must not mask
-  the fmt/clippy/test signal.
+  the fmt/clippy/test signal. Coverage is workspace-only: erp-proto's
+  dependencies get **no** deny check (RED-TEAM-2 P0-3).
 
-## Static verification done (21 Dec 2026)
+### `.github/workflows/maintenance.yml` — "Maintenance (manual)"
+
+Manual-dispatch only, `main` only (`if: github.ref == 'refs/heads/main'`),
+60 min cap, one job (`fmt-and-lock`), concurrency group `maintenance` with
+`cancel-in-progress: false` (never cancel a half-committed maintenance run).
+It exists because the dev VM has no cargo: formatting Rust and refreshing
+yanked lockfile entries has to happen somewhere with a toolchain.
+
+Flow: optional `update_packages` input (space-separated, each spec validated
+against `^[A-Za-z0-9_-]+(@[0-9][A-Za-z0-9.+-]*)?$` before use) →
+`cargo fmt` on the workspace and erp-proto → `cargo update -p …` for the
+named packages only (empty input = fmt only) → **verify before commit**,
+mirroring Rust Check in-job (fmt --check ×2, workspace clippy + test,
+erp-proto clippy + test, cargo deny) → commit only if something changed.
+
+Commit guardrails: the job refuses to commit if `git status` shows anything
+outside `rust/**/*.rs`, `rust/**/*.toml` modifications or `rust/Cargo.lock`;
+it stages with `git add -u` over `rust/**/*.rs`, `rust/Cargo.lock`,
+`rust/erp-proto/Cargo.lock`, commits as `github-actions[bot]`, then
+`git pull --rebase origin main` and pushes. Third-party actions are
+SHA-pinned and run **before** checkout persists the write token. This is
+the only workflow with `contents: write`; App Build and Rust Check are
+`contents: read` with `persist-credentials: false`.
+
+Two consequences to know:
+
+- **Bot pushes don't trigger push workflows** (`GITHUB_TOKEN` rule), so a
+  maintenance commit gets no automatic App Build / Rust Check run. The
+  in-job verification is the check; dispatch Rust Check + App Build manually
+  afterwards for the same-commit record.
+- **Known holes (RED-TEAM-2 P0-3, not yet fixed):** the persisted write
+  token is in `.git/config` while `cargo clippy/test` executes build scripts
+  and proc-macros of ~350 crates, including a just-`cargo update`d version —
+  a compromised crate could push to `main`. erp-proto has no committed
+  `Cargo.lock`, so its deps float every run with no deny coverage, and a
+  generated `rust/erp-proto/Cargo.lock` is untracked, which the scoped guard
+  rejects (`git add -u` never adds it) — maintenance can fail on exactly the
+  file it lists in its add paths. The verify-then-`pull --rebase` order is
+  a TOCTOU: what gets pushed is a rebase product that was never verified,
+  and `.toml` changes pass the guard but are never staged. Fix direction:
+  token isolation (verify in a read-only job, commit in a separate job that
+  runs no crate code), commit erp-proto's lockfile + deny coverage.
+
+### `scripts/ci-annotate.sh` — failure output as annotations
+
+CI-load-bearing: do not rename, move, or change its interface without
+updating all three workflows (Rust Check even triggers on changes to it).
+Reason it exists: job logs are not readable from the dev VM (the API wrapper
+truncates non-JSON log bodies), but check-run **annotations** are — so every
+substantive CI command runs through this wrapper and re-emits its failure
+output where the coordinator can read it.
+
+Usage: `bash scripts/ci-annotate.sh <label> <command...>` (label must match
+`^[A-Za-z0-9_-]+$`; it becomes the annotation title, e.g. `erp-clippy (exit
+101)`). Behaviour:
+
+- Streams the command's combined stdout+stderr live (via `tee`), stdin from
+  `/dev/null`, `pipefail` on; exits with the command's exit code, so job
+  pass/fail semantics are unchanged. On success it emits nothing extra.
+- On failure, re-emits head 80 + tail 160 lines as `::error` annotations,
+  each line capped at 500 chars, chunked to ≤3.5 KB per annotation, with
+  `%` and CR escaped for the workflow-command format. On TERM/timeout it
+  emits what it has and exits 124.
+- Labels in use: `detekt`, `rust-android`, `kotlin-build`, `kotlin-test`
+  (App Build); `fmt`, `check-domain/core/client/proof/server/ffi`, `clippy`,
+  `test`, `erp-fmt`, `erp-clippy`, `erp-test`, `deny` (Rust Check);
+  `maint-*` equivalents (Maintenance). Reading a red run = fetch the job's
+  annotations and read the labelled chunks; that is how the #14/#15 causes
+  above were diagnosed.
+- Caveats: annotations are truncated by design (middle of a long log is
+  lost — head+tail only), ANSI colour codes from cargo ride along in the
+  text, and the wrapper does not sanitise `::` workflow commands appearing
+  in command output (RED-TEAM-2 P1) — a dependency or PR that prints
+  `::error::…`/`::add-mask::…` lines gets them interpreted by the runner.
+
+## Static verification done (21 Dec 2026, scaffold-time)
 
 - Both workflow files parse as YAML; `project.yaml` and all 28
   `module.yaml` files parse too.
@@ -95,17 +236,23 @@ manual dispatch. Three jobs, mirroring `mise run check-rust`:
   and run (push simply stays off). No code or manifest entry references
   the `google_app_id`-style resources that `mise run firebase` would write.
 
-## What CI proves (once green)
+## What CI proves
+
+Proven by the runs above (App Build #22 green once; Rust partially green):
 
 - The Kotlin/Compose tree lints clean under the project's detekt config.
-- The Rust workspace formats, clippy-clean at `-D warnings`, and its unit
-  tests pass on x86_64 Linux; erp-proto likewise, standalone.
 - The full native pipeline works end to end on a clean machine: BoltFFI
   codegen → both Android ABIs compile (build-std, full LTO) → Kotlin
-  bindings generate → the 28-module app compiles and links → a debug APK
-  containing both ABIs' `libvmate_ffi.so` exists → Kotlin tests pass
-  (29 test files under `core/design/features/widgets` test dirs).
-- Dependency advisories/licences satisfy `rust/deny.toml` at run time.
+  bindings generate → the app compiles and links → a debug APK (31.7 MB)
+  containing both ABIs' `libvmate_ffi.so` exists → Kotlin tests pass.
+  One green run at one commit; the burst of cancelled runs after it means
+  newer heads have no App Build verdict yet.
+- The Rust workspace formats and is clippy-clean at `-D warnings`;
+  dependency advisories/licences satisfy `rust/deny.toml` at run time.
+
+Not yet proven (still red): workspace unit tests pass (4 failures in
+`vmate-core` at #15); erp-proto compiles under clippy `--all-targets` and
+its fixture tests pass (clippy step fails first, test step never runs).
 
 ## What CI does not prove
 
@@ -117,9 +264,10 @@ manual dispatch. Three jobs, mirroring `mise run check-rust`:
   beyond the current `1`.
 - **iOS.** `core/src@ios`, `design/src@ios`, and `test@ios` dirs are only
   detekt-linted; nothing compiles them (no macOS runner, no `iosApp`).
-- **ERP correctness.** erp-proto is mock-fixture stage; CI proves its
-  parsers pass their own fixtures, not that they match the real
-  MasterSoft ERP (recon pending, no credentials anywhere).
+- **ERP correctness.** erp-proto is mock-fixture stage; even once its
+  clippy/test job is green, CI would only prove its parsers pass their own
+  fixtures, not that they match the real MasterSoft ERP. (Recon is done —
+  docs/ERP-MECHANICS.md — but no credentials anywhere, fixtures mock only.)
 - **Reproducibility of pins.** Several inputs float: `ubuntu-latest`,
   mise `cache: true`, detekt jar downloaded without a checksum, action
   major-version tags. A green run proves that day's combination.
@@ -127,60 +275,56 @@ manual dispatch. Three jobs, mirroring `mise run check-rust`:
   compile-breaking leftovers, but strings, deep links, or log tags still
   saying the old name would pass silently.
 
-## Expected first-run failure risks, ranked
+## Current risks, ranked
 
-1. **Android SDK platform for compileSdk 37.1.** There is no
-   `setup-android` step; the build relies on the runner image's
-   preinstalled SDK (`ANDROID_HOME`) or the Kotlin toolchain provisioning
-   its own. `app/module.yaml` compiles against Android 37.1
-   (`minorApiLevel: 1`, for Compose 1.13.0-rc01) — a very new platform the
-   runner image may not carry yet. The workflow now prints
-   `ANDROID_HOME` and its `platforms/` listing before `./kotlin build` so
-   this failure is diagnosable from the log. Fix if it bites: add
-   `android-actions/setup-android` + `sdkmanager` for the exact platform
-   package, once its name is confirmed from the error.
-2. **Signing.** `app/module.yaml` has `signing: enabled` but CI has no
-   `app/keystore.properties` (gitignored, by design). Upstream built its
-   debug APK the same way, so the toolchain presumably falls back to a
-   debug keystore for the debug variant — but if it instead demands the
-   properties file, `./kotlin build` fails here first. Fix would be a
-   CI-only throwaway keystore step, never a real secret.
-3. **Rename fallout in generated/FFI code.** The BoltFFI bindings are
-   generated fresh in CI (`VmateFfiCommon.kt` etc. are gitignored and
-   absent locally), and `scripts/gen-kmp-ffi.py` rewrites them with exact
-   string expectations. If the scaffold rename touched anything the
-   script or `core/module.yaml`'s cinterop config expects, this breaks
-   at `mise run rust-android` or at Kotlin compile of `core`. This is
-   the least locally-verifiable step in the whole pipeline.
-4. **First-run duration / cache misses.** Cold caches mean: compiling
-   `boltffi_cli` from source, two full-LTO `-Zbuild-std` Android builds,
-   then a 28-module Compose build. The 90-minute job cap should hold,
-   but a timeout on run #1 is plausible and is not a code failure —
-   re-run before debugging. (`Swatinem/rust-cache` runs after the
-   `boltffi_cli` install, so that compile is never cached.)
-5. **`mise run` with `MISE_AUTO_INSTALL=false`.** Only `java` and
-   `kotlin-toolchain` are installed; `mise.toml` also declares bun,
-   firebase, kotlin, ruby. If mise refuses to run a task while declared
-   tools are missing (rather than warning), `mise run rust-android`
-   fails immediately. Upstream ran the same combination, so this is
-   expected to be fine — listed because it is cheap to recognise.
-6. **Detekt on renamed/moved code.** CI's input list is correct (all 11
-   paths exist, `iosApp/src` already dropped), but detekt has never run
-   on this tree: any finding the rename introduced (e.g. package-path
-   mismatches) turns the job red. Separately, `mise run detekt` locally
-   still points at the deleted `iosApp/src` and will fail until that
-   task is fixed (outside CI's files; flagged to the coordinator).
-7. **Kotlin tests on Linux.** `./kotlin test` runs after the APK upload.
-   `test@ios` source sets exist in 6 modules; on a Linux runner they
-   should be skipped, but if the toolchain tries to build them, or a
-   test assumed upstream fixtures/server behaviour, this is where it
-   shows. The APK artifact survives this failure by design.
-8. **cargo deny going red on its own.** A new RUSTSEC advisory against
-   any of the workspace's dependencies fails the deny job with no code
-   change. That is the job working as intended — triage via
-   `rust/deny.toml`'s ignore-with-reason convention, don't delete the job.
-9. **erp-proto drift.** Its job assumes `rust/erp-proto/Cargo.toml` with
-   the empty `[workspace]` table. If the crate is later added to the
-   parent workspace without removing this job, CI double-checks it
-   (harmless); if it moves, the job fails on a missing directory
-   (visible, easy fix).
+1. **Rust Check red blocks Loop 1.** erp-proto clippy fails to compile its
+   own test target (#15: one `E0277` at `tests/fixtures.rs:494`), so erp
+   fixture tests have never run in CI; workspace tests fail 4 in
+   `vmate-core`, all in demo/remote-auth code the P0 purge is removing.
+   Until both are green, "CI green" claims must name the workflow.
+2. **Maintenance workflow write-token exposure (RED-TEAM-2 P0-3).** See the
+   maintenance section: persisted `contents: write` token + untrusted crate
+   build code in the same job, erp-proto lockfile/deny gap, verify→rebase
+   TOCTOU. Manual-dispatch only limits who can trigger it, not what a
+   compromised dependency could do once triggered.
+3. **Cancelled runs hide verdicts.** Both push workflows use
+   `cancel-in-progress: true`; a burst of pushes (as on 21 Dec, App Build
+   #23-#29) cancels every intermediate run, so only the last head gets a
+   verdict and broken intermediate commits are invisible. Fine for speed,
+   but do not read a cancelled run as either pass or fail.
+4. **Floating inputs.** `ubuntu-latest`, mise `cache: true`, detekt jar
+   downloaded without a checksum, most actions pinned by major tag only
+   (maintenance + setup-android are SHA-pinned; the rest are not), no
+   `--locked` on cargo commands except the boltffi install, no Kotlin
+   dependency lockfile. A green run proves that day's combination.
+   Node.js 20 deprecation warnings already appear on every run
+   (checkout/cache/upload-artifact/mise-action forced onto Node 24).
+5. **`mise run detekt` locally still points at the deleted `iosApp/src`**
+   (CI's input list already dropped it) and will fail until that task is
+   fixed. Flagged to the coordinator; outside CI's files.
+6. **cargo deny going red on its own.** A new RUSTSEC advisory against any
+   workspace dependency fails the deny job with no code change. That is the
+   job working as intended - triage via `rust/deny.toml`'s
+   ignore-with-reason convention, don't delete the job. (erp-proto deps are
+   not covered at all - see risk 2.)
+7. **erp-proto drift.** Its job assumes `rust/erp-proto/Cargo.toml` with the
+   empty `[workspace]` table. If the crate is later added to the parent
+   workspace without removing this job, CI double-checks it (harmless); if
+   it moves, the job fails on a missing directory (visible, easy fix).
+
+### First-run risks that are now resolved (kept for the record)
+
+- **compileSdk 37.1 platform availability** - resolved by the explicit
+  `setup-android` + `sdkmanager "platforms;android-37.1"` install; #22's
+  notice annotation confirmed the platform present.
+- **Signing without `keystore.properties`** - resolved: debug-variant
+  fallback keystore works, #22 built and uploaded the APK.
+- **Rename fallout in generated/FFI code** - resolved at `4b79a2d3`:
+  BoltFFI codegen + `gen-kmp-ffi.py` + Kotlin compile all passed in #22.
+- **First-run duration** - #22 totalled 18m38s, well inside the 90-min cap.
+- **`MISE_AUTO_INSTALL=false` with uninstalled declared tools** - fine in
+  practice, as upstream had it.
+- **Detekt on renamed code / Kotlin tests on Linux** - both passed in #22;
+  `test@ios` source sets did not break the Linux test run.
+- **fmt + deny reds (Rust Check #8)** - resolved via the maintenance
+  workflow; fmt and deny green since.
