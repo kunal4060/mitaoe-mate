@@ -1,0 +1,101 @@
+package mitaoemate
+
+import android.content.Context
+import android.text.format.DateFormat
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.unit.*
+import androidx.glance.GlanceId
+import androidx.glance.GlanceModifier
+import androidx.glance.GlanceTheme
+import androidx.glance.appwidget.GlanceAppWidget
+import androidx.glance.appwidget.GlanceAppWidgetReceiver
+import androidx.glance.appwidget.SizeMode
+import androidx.glance.appwidget.lazy.itemsIndexed
+import androidx.glance.appwidget.provideContent
+import androidx.glance.layout.padding
+import androidx.glance.layout.width
+import androidx.glance.text.FontWeight
+import androidx.glance.text.Text
+import androidx.glance.text.TextStyle
+import mitaoemate.core.ClassKind
+import mitaoemate.core.ClassSlot
+import mitaoemate.core.ClassUp
+import mitaoemate.data.clockMs
+import mitaoemate.observability.Log
+import mitaoemate.ui.clock
+import mitaoemate.ui.dayLabel
+
+object TimetableWidget : GlanceAppWidget() {
+    private class Agenda(val day: List<ClassSlot>, val next: ClassSlot?, val onNow: Boolean, val nextDay: String?)
+
+    override val sizeMode = SizeMode.Exact
+
+    override val previewSizeMode = SizeMode.Responsive(setOf(DpSize(250.dp, 180.dp)))
+
+    override suspend fun provideGlance(context: Context, id: GlanceId) {
+        Widgets.loadSettings(context)
+        val agenda = load(context)
+        val h24 = DateFormat.is24HourFormat(context)
+        provideContent { WidgetTheme { Widget(agenda, h24) } }
+    }
+
+    override suspend fun providePreview(context: Context, widgetCategory: Int) {
+        Widgets.loadSettings(context)
+        fun slot(start: Int, name: String, room: String) = ClassSlot(0, start, start + 50, "", name, ClassKind.THEORY, room, "", "", "", null)
+        val today = listOf(slot(540, "Data Structures", "AB1 204"), slot(600, "Operating Systems", "CB 312"), slot(840, "Computer Networks", "AB2 107"))
+        provideContent { WidgetTheme { Widget(Agenda(today, today[0], true, null), h24 = false) } }
+    }
+
+    private suspend fun load(context: Context): Agenda? = Widgets.cached(context, "timetable") { c, f ->
+        val now = c.now(f, clockMs())
+        Log.info("widget", "timetable", f, mapOf("up" to now.classUp::class.simpleName.orEmpty()))
+        when (val up = now.classUp) {
+            ClassUp.NoTimetable -> null
+            ClassUp.NoneAhead -> Agenda(emptyList(), null, false, null)
+            is ClassUp.Up -> Agenda(up.classes, up.slot, up.onNow, up.day.takeIf { it != now.today }?.let { dayLabel(it, now.today) })
+        }
+    }
+
+    @Composable
+    private fun Widget(agenda: Agenda?, h24: Boolean) {
+        val next = agenda?.next
+        if (next == null) {
+            WidgetMessage("timetable", "widget_calendar", if (agenda == null) "Open MITAOE Mate to load your timetable" else "No classes coming up")
+            return
+        }
+        val now = agenda.onNow
+        val label = agenda.nextDay ?: if (now) "Now" else "Next"
+        val range = "${clock(next.start, h24)} – ${clock(next.end, h24)}"
+        val ends = listOfNotNull(if (now) "ends ${clock(next.end, h24)}" else null)
+        if (!widgetTall()) {
+            val (time, half) = clock(next.start, h24).split(" ").let { it[0] to it.getOrNull(1) }
+            WidgetShort("timetable", "$label · $range", next.name, { BadgeText(time, half) }) { Chips(next.room, ends, 11.5.sp) }
+            return
+        }
+        val c = GlanceTheme.colors
+        WidgetTall("timetable", label, range, next.name, { Chips(next.room, ends, 12.sp) }, agenda.nextDay ?: "Today") { open ->
+            val rows = agenda.day
+            val upAt = agenda.day.indexOf(next)
+            itemsIndexed(rows) { i, s ->
+                val cur = s == next
+                val past = agenda.nextDay == null && i < upAt
+                WidgetRow(i, rows.size, cur, onClick = open) {
+                    val muted = if (past) c.outline else c.onSurfaceVariant
+                    Text(clock(s.start, h24), GlanceModifier.width(66.dp), TextStyle(if (cur) c.primary else muted, 12.sp, if (cur) FontWeight.Bold else FontWeight.Medium), maxLines = 1)
+                    Text(
+                        s.name,
+                        GlanceModifier.defaultWeight(),
+                        TextStyle(if (past) c.outline else c.onSurface, 13.5.sp, if (cur) FontWeight.Bold else if (past) FontWeight.Normal else FontWeight.Medium),
+                        maxLines = 1,
+                    )
+                    if (s.room.isNotEmpty()) Text(s.room, GlanceModifier.padding(start = 10.dp), TextStyle(muted, 12.sp, if (cur) FontWeight.Bold else FontWeight.Normal), maxLines = 1)
+                }
+            }
+        }
+    }
+}
+
+/** Registered in the app's manifest with res/xml/timetable_widget.xml; keeps its name so placed widgets carry on. */
+class TimetableWidgetReceiver : GlanceAppWidgetReceiver() {
+    override val glanceAppWidget: GlanceAppWidget = TimetableWidget
+}
