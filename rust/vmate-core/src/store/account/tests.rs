@@ -61,10 +61,12 @@ fn dir(name: &str) -> std::path::PathBuf {
 }
 
 fn shared(cipher: &Arc<Fake>) -> Shared {
+    // Debuggable: `saved_password` is debuggable-only, and these tests read it back.
     Shared {
         cipher: Some(cipher.clone() as Arc<dyn PasswordCipher>),
         ..Shared::default()
     }
+    .debuggable_for_test()
 }
 
 fn core(name: &str, cipher: &Arc<Fake>) -> Core {
@@ -176,7 +178,7 @@ async fn the_status_is_heard_on_each_change_and_survives_a_restart() {
         core.current().unwrap().read().await.is_password_rejected(),
         "a restored session doesn't sign in with a rejected password"
     );
-    core.set_server_rejected(false);
+    core.set_server_rejected("22BCE0001", false);
     core.write_account(&account("pw-2"), false);
     assert_eq!(core.account_status(), signed_in(Standing::Good));
     core.sign_out_here("f");
@@ -292,11 +294,49 @@ async fn a_sign_out_during_a_save_still_ends_signed_out_on_disk() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+#[tokio::test]
+async fn a_save_for_a_session_no_longer_current_drops_the_cached_password() {
+    // A relogin save (or a password-rejection write) racing sign-out seals
+    // first and only then finds its session gone: the plain password sealing
+    // cached must not stay in memory for the process's life, or a restored
+    // copy of the sealed text would open without the Keystore.
+    let cipher = Fake::new("phone-a");
+    let core = core("save-not-current", &cipher);
+    core.write_account(&account("pw-1"), false);
+    let slot = core.install(crate::Session::new(account("pw-1"), &core.shared).unwrap());
+    core.uninstall();
+
+    core.write_account_of(&slot, &account("pw-1"), true);
+    cipher.set_down(true);
+    assert!(
+        matches!(
+            core.read_account().map(|saved| saved.password),
+            Some(SavedPassword::Locked)
+        ),
+        "the cached plain password survived a write that never landed"
+    );
+    assert!(
+        !core.read_stored().unwrap().rejected,
+        "the rejection was written for a session no longer current"
+    );
+
+    // The same through `save` itself, with the cache refilled first.
+    cipher.set_down(false);
+    assert_eq!(core.read_account().unwrap().password(), Some("pw-1"));
+    core.save(&slot, &*slot.read().await);
+    cipher.set_down(true);
+    assert!(matches!(
+        core.read_account().map(|saved| saved.password),
+        Some(SavedPassword::Locked)
+    ));
+    let _ = fs::remove_dir_all(&core.dir);
+}
+
 #[test]
 fn another_student_starts_without_the_last_ones_rejections() {
     let core = core("status-other", &Fake::new("phone-a"));
     core.write_account(&account("pw-1"), true);
-    core.set_server_rejected(true);
+    core.set_server_rejected("22BCE0001", true);
     let other = Account {
         username: "22BCE0002".into(),
         ..account("pw-2")
@@ -319,7 +359,7 @@ fn a_file_from_before_the_flags_reads_as_not_rejected() {
     .unwrap();
     let saved = core.read_account().unwrap();
     assert!(!saved.rejected && saved.password() == Some("pw-1"));
-    core.set_server_rejected(true);
+    core.set_server_rejected("22BCE0001", true);
     assert_eq!(
         file(&core),
         r#"{"username":"22BCE0001","server_rejected":true,"sealed":"phone-a:1-wp"}"#

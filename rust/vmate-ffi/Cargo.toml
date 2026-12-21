@@ -1,9 +1,9 @@
 [package]
 name = "vmate-ffi"
-version = "0.1.0"
-edition = "2024"
-license = "MIT"
-publish = false
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
 description = "BoltFFI shell for mitaoe-mate over vmate-core, vmate-domain and vtop-analytics"
 
 [lib]
@@ -11,18 +11,25 @@ name = "vmate_ffi"
 crate-type = ["staticlib"]
 
 [features]
-default = ["proof"]
-# Account proof via Burn-After-Proving TLS 1.2 (disable in fast dev builds).
+# Local-only by default: the legacy VTOP account proof is NOT linked into the
+# app build. It compiles only when explicitly requested (`proof`, or via
+# `remote-server` below), pending Kunal's D1 delete-vs-freeze decision.
+default = []
+# Legacy Vitap Mate account proof via Burn-After-Proving TLS 1.2 against the
+# VIT-AP VTOP host. Off by default; never enable for MITAOE builds.
 proof = ["vmate-core/proof"]
+# Frozen server credential-custody surface (handover/consent/keys/server vault):
+# off by default (local-only, RED-TEAM-2 P0-2), pending D1 delete-vs-freeze.
+remote-server = ["vmate-core/remote-server", "vmate-domain/remote-server"]
 
 [dependencies]
 vmate-core = { path = "../vmate-core", default-features = false }
 vmate-domain = { path = "../vmate-domain", features = ["ffi"] }
 vtop-analytics = { path = "../vtop-analytics", features = ["ffi"] }
 # No tokio: async exports run on the futures Kotlin polls.
-boltffi = "0.32.1"
+boltffi = { workspace = true }
 # BoltFFI's foreign async traits (NetPort) need it.
-async-trait = "0.1"
+async-trait = { workspace = true }
 # For FutureExt::catch_unwind on async FFI exports.
 futures = { version = "0.3", default-features = false, features = ["std"] }
 

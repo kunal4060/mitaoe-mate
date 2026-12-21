@@ -61,7 +61,7 @@ pub fn is_regno(s: &str) -> bool {
 pub fn session_id(cookie_header: &str) -> ProofResult<String> {
     let id = vtop_proto::http::cookie_pairs(cookie_header)
         .into_iter()
-        .find(|(name, _)| name == "JSESSIONID")
+        .find(|(name, _)| name.eq_ignore_ascii_case("JSESSIONID"))
         .map(|(_, value)| value)
         .ok_or_else(|| ProofError::Statement("no JSESSIONID cookie".into()))?;
     if id.len() != SESSION_LEN || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -93,6 +93,11 @@ impl Content {
     }
 
     pub fn statement(&self) -> ProofResult<Statement> {
+        // The host goes verbatim into the request's `Host:` line and is the
+        // certificate name; refuse anything that is not a plain DNS name or
+        // IP literal (no port, whitespace, or CR/LF header injection).
+        let _ = rustls_pki_types::ServerName::try_from(self.host.as_str())
+            .map_err(|_| ProofError::Statement(format!("invalid host: {}", self.host)))?;
         let b = &self.binding;
         if b.len() != 32
             || !b
@@ -103,9 +108,17 @@ impl Content {
                 "binding must be 32 lower-case hex digits".into(),
             ));
         }
+        // An IPv6 literal host needs brackets in the `Host:` line
+        // (`Host: [::1]`); the bare form is not a valid authority, so a
+        // server could parse or route it differently from the certificate
+        // name the statement is held to.
+        let host_header = if self.host.parse::<std::net::Ipv6Addr>().is_ok() {
+            format!("[{}]", self.host)
+        } else {
+            self.host.clone()
+        };
         let mut head = format!(
-            "GET {CONTENT_PATH}?n={b} HTTP/1.1\r\nHost: {}\r\n",
-            self.host
+            "GET {CONTENT_PATH}?n={b} HTTP/1.1\r\nHost: {host_header}\r\n"
         );
         for (n, v) in HEADERS {
             head.push_str(&format!("{n}: {v}\r\n"));

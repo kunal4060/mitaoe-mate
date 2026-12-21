@@ -15,6 +15,15 @@ import mitaoemate.ui.nums
 import mitaoemate.ui.rememberNow
 
 /**
+ * Seconds until today's [targetMinute] (India time), never negative. The target is
+ * clamped to the day first: a drifted end past midnight (or an extreme value, whose
+ * `* 60` would overflow Int and read as already reached) counts to midnight, as
+ * [mitaoemate.ui.clock] wraps the displayed time and the weekly grid clamps geometry.
+ */
+internal fun countdownSeconds(targetMinute: Int, istSecond: Int): Int =
+    (targetMinute.coerceIn(0, 24 * 60) * 60 - istSecond.coerceIn(0, 24 * 3600 - 1)).coerceAtLeast(0)
+
+/**
  * "12:05 until it ends" (or starts, unless [ends]) to today's [targetMinute] (India time), large.
  * Ticks once a second on its own, so only this text recomposes, not the agenda.
  */
@@ -22,7 +31,7 @@ import mitaoemate.ui.rememberNow
 @Composable
 fun Countdown(targetMinute: Int, ends: Boolean, modifier: Modifier = Modifier, onReached: () -> Unit = {}) {
     val latestOnReached by rememberUpdatedState(onReached)
-    val seconds = (targetMinute * 60 - istSecond(rememberNow(1_000).value)).coerceAtLeast(0)
+    val seconds = countdownSeconds(targetMinute, istSecond(rememberNow(1_000).value))
     LaunchedEffect(targetMinute, ends, seconds == 0) {
         if (seconds == 0) latestOnReached()
     }
@@ -33,8 +42,15 @@ fun Countdown(targetMinute: Int, ends: Boolean, modifier: Modifier = Modifier, o
     val ss = s.toString().padStart(2, '0')
     val value = if (h > 0) "$h:$mm:$ss" else "$m:$ss"
     val prefix = if (ends) "Ends in" else "Starts in"
+    // Spoken form must match the ticking value: truncating to whole minutes announced
+    // "0 minutes" for the last 59 seconds and "1 minutes" at 90 seconds.
+    val spoken = listOfNotNull(
+        if (h > 0) "$h ${if (h == 1) "hour" else "hours"}" else null,
+        if (m > 0) "$m ${if (m == 1) "minute" else "minutes"}" else null,
+        if (s > 0 || (h == 0 && m == 0)) "$s ${if (s == 1) "second" else "seconds"}" else null,
+    ).joinToString(" ")
     Row(
-        modifier.testTag("timetable.countdown").clearAndSetSemantics { contentDescription = "$prefix ${if (h > 0) "$h hours " else ""}$m minutes" },
+        modifier.testTag("timetable.countdown").clearAndSetSemantics { contentDescription = "$prefix $spoken" },
         verticalAlignment = Alignment.Bottom,
     ) {
         Text(value, Modifier.alignByBaseline(), maxLines = 1, style = MaterialTheme.typography.displayMediumEmphasized.nums())

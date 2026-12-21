@@ -117,7 +117,9 @@ impl From<&KeptSignOut> for StoredKeptSignOut {
 pub(crate) enum KeptAfter {
     /// Nothing kept: sent, refused as signed out already, or for another server.
     Nothing,
-    /// Still kept for the next call, for `regno`; `offline` when the server wasn't reached.
+    /// Still kept for the next call, for `regno`; `offline` when the sign-out
+    /// could not be completed (server unreached, or its answer unusable), so
+    /// a new identity for the same student must wait for it.
     Kept { regno: String, offline: bool },
 }
 
@@ -152,11 +154,46 @@ impl Core {
     /// Runs the side effects emitted by [`auth::AuthMachine`] outside the state lock, coalescing
     /// consecutive `SaveRefresh` + `SaveJwt` effects into a single atomic write of `device.json`.
     pub(super) fn run_effects(&self, effects: Vec<Effect>) {
+        // Effects run outside the state lock, so a sign-out, student switch
+        // or server change on another thread can land between a transition
+        // and its effects. Every effect is therefore checked against the
+        // identity now held: a save/set naming a superseded identity is
+        // dropped (it must not resurrect it on disk or on the socket after
+        // the sign-out cleared it), and a clear is dropped once a newer
+        // identity is ready (it must not wipe that one).
+        let ready = || self.shared.backend_state().auth.ready_jwt();
         let mut pending_refresh: Option<Option<Refresh>> = None;
         let mut pending_jwt: Option<Option<super::Jwt>> = None;
         let flush_device = |refresh: &mut Option<Option<Refresh>>,
                             jwt: &mut Option<Option<super::Jwt>>| {
-            match (refresh.take(), jwt.take()) {
+            let (refresh, jwt) = (refresh.take(), jwt.take());
+            if refresh.is_none() && jwt.is_none() {
+                return;
+            }
+            let current = ready();
+            let names_current = |server: &str, regno: &str| {
+                current.as_ref().is_some_and(|held| {
+                    auth::same_server(&held.server, server)
+                        && held.regno.eq_ignore_ascii_case(regno)
+                })
+            };
+            let saves_match = match (&refresh, &jwt) {
+                (Some(Some(r)), _) if !names_current(&r.server, &r.regno) => false,
+                (_, Some(Some(j)))
+                    if !names_current(&j.server, &j.regno)
+                        || current.as_ref().is_none_or(|held| held.token != j.token) =>
+                {
+                    false
+                }
+                _ => true,
+            };
+            let only_clears =
+                matches!(refresh, Some(None) | None) && matches!(jwt, Some(None) | None);
+            if !saves_match || (only_clears && current.is_some()) {
+                info!("stale identity effects dropped");
+                return;
+            }
+            match (refresh, jwt) {
                 (Some(r), Some(j)) => self.keep_refresh_and_jwt(r, j),
                 (Some(r), None) => self.keep_refresh(r),
                 (None, Some(j)) => self.keep_jwt(j),
@@ -174,20 +211,54 @@ impl Core {
                 other => {
                     flush_device(&mut pending_refresh, &mut pending_jwt);
                     match other {
-                        Effect::SetSocketAuth(jwt) => {
-                            let backend = if jwt.is_some() {
-                                self.backend().ok()
-                            } else {
-                                self.shared.backend_state().backend.clone()
-                            };
-                            if let Some(backend) = backend {
-                                backend.set_auth(jwt.map(|t| t.expose().to_owned()));
+                        Effect::SetSocketAuth(Some(token)) => {
+                            // Captured first, then rechecked: a server switch
+                            // either replaced the backend (pointer mismatch)
+                            // or cleared the phase, and either way the old
+                            // JWT never lands on the new server's socket.
+                            if let Ok(backend) = self.backend() {
+                                let still_current = {
+                                    let state = self.shared.backend_state();
+                                    state.auth.socket_jwt().as_ref() == Some(&token)
+                                        && state.backend.as_ref().is_some_and(|held| {
+                                            std::sync::Arc::ptr_eq(held, &backend)
+                                        })
+                                };
+                                if still_current {
+                                    backend.set_auth(Some(token.expose().to_owned()));
+                                } else {
+                                    info!("stale socket auth dropped");
+                                }
+                            }
+                        }
+                        Effect::SetSocketAuth(None) => {
+                            if ready().is_none()
+                                && let Some(backend) =
+                                    self.shared.backend_state().backend.clone()
+                            {
+                                backend.set_auth(None);
                             }
                         }
                         Effect::KeepSignOut(kept) => {
-                            self.write(KEPT_SIGN_OUT, &StoredKeptSignOut::from(&kept));
+                            // A delayed keep-aside must not overwrite a newer
+                            // student's kept sign-out once that student holds
+                            // an identity; with none held it is the newest.
+                            let existing = self
+                                .read::<StoredKeptSignOut>(KEPT_SIGN_OUT)
+                                .map(KeptSignOut::from);
+                            if ready().is_none()
+                                || existing.is_none_or(|held| held == kept)
+                            {
+                                self.write(KEPT_SIGN_OUT, &StoredKeptSignOut::from(&kept));
+                            } else {
+                                info!("stale kept sign-out dropped");
+                            }
                         }
-                        Effect::ForgetForwarding => self.forget_any_forwarding(),
+                        Effect::ForgetForwarding => {
+                            if ready().is_none() {
+                                self.forget_any_forwarding();
+                            }
+                        }
                         Effect::SaveRefresh(_) | Effect::SaveJwt(_) => {}
                     }
                 }
@@ -266,22 +337,26 @@ impl Core {
         self.regno_allowed(flow, asked_for.as_deref(), may_ask)
             .await?;
         let _turn = self.shared.identity_turn.lock().await;
-        // Another student may have signed in while this one waited (including with an unknown regno).
+        // Another student may have signed in while this one waited (including with an unknown
+        // regno), or the same student may have stopped sharing: recheck unasked either way,
+        // so a revoked Share never still proves or renews from the earlier check.
         let regno = self.signed_in_regno().await;
-        if regno != asked_for || regno.is_none() {
-            self.regno_allowed(flow, regno.as_deref(), false).await?;
-        }
+        self.regno_allowed(flow, regno.as_deref(), false).await?;
         let server = self.forwarding_server();
         if background_only {
             let Some(regno_str) = regno.as_deref() else {
                 return Ok((self.shared.backend_state().auth.stamp(), false));
             };
             let refresh = self.device().refresh;
+            let now_ms = self.server_now_ms();
             let state = self.shared.backend_state();
             if regno_str.eq_ignore_ascii_case(crate::demo::USERNAME)
-                || state
-                    .auth
-                    .has_usable_identity(&server, Some(regno_str), refresh.as_ref())
+                || state.auth.has_usable_identity(
+                    &server,
+                    Some(regno_str),
+                    refresh.as_ref(),
+                    now_ms,
+                )
             {
                 return Ok((state.auth.stamp(), false));
             }
@@ -331,7 +406,29 @@ impl Core {
                 info!(action, "a kept sign-out waits for the server: not proving");
                 return Err(CoreError::Offline);
             }
+            // The identity turn does not stop a server switch, a student
+            // switch (`set_aside_identity`) or a device removal landing
+            // while a proof / `auth:token` is in flight: all bump the
+            // generation (a switch also changes the configured server).
+            // Never send a ticket to, or adopt a JWT from, the old
+            // server/student after that — the socket it would be set on
+            // may already be the new server's.
+            let generation = self.shared.backend_state().auth.stamp().generation;
+            let stale = |core: &Self| {
+                core.shared.backend_state().auth.stamp().generation != generation
+                    || !auth::same_server(&core.forwarding_server(), &server)
+            };
+            if stale(self) {
+                info!(action, "identity changed while taking it: not adopting");
+                return Err(CoreError::Offline);
+            }
             let source = grant.kind();
+            // Who `auth:token` must answer for: never adopt (or save) an
+            // identity issued for another student.
+            let expected_regno = match &grant {
+                Grant::Refresh(refresh) => refresh.regno.clone(),
+                _ => regno.clone().unwrap_or_else(|| crate::demo::USERNAME.into()),
+            };
             let payload = match grant {
                 Grant::Demo => json!({ "demo": true, "device": self.device_info() }),
                 // The signature names the install; the regno makes sure it is still this student's.
@@ -343,6 +440,10 @@ impl Core {
                     info!(action, "no identity: proving");
                     // Boxed so the TLS prover state machine does not bloat every account_call/sign_out future on the stack.
                     let ticket = Box::pin(self.prove_account(flow, budget)).await?;
+                    if stale(self) {
+                        info!(action, "identity changed while proving: ticket dropped");
+                        return Err(CoreError::Offline);
+                    }
                     let now_ms = self.server_now_ms();
                     (self.shared.backend_state().auth).on_proved(&server, regno, ticket, now_ms);
                     continue;
@@ -351,6 +452,10 @@ impl Core {
                     json!({ "ticket": ticket.expose(), "device": self.device_info() })
                 }
             };
+            if stale(self) {
+                info!(action, "identity changed before auth:token: not sending");
+                return Err(CoreError::Offline);
+            }
             let asked = Instant::now();
             let issued = self
                 .signed_call(flow, Kind::Action, "auth:token", &payload)
@@ -388,6 +493,25 @@ impl Core {
                 at if at < 10_000_000_000 => at.saturating_mul(1000),
                 at => at,
             };
+            // (An already-expired expiry is not rejected here: it is the
+            // next step's renew-ahead check that replaces it, and a clock
+            // offset must not make every identity unusable.)
+            if issued.jwt.trim().is_empty()
+                || !expected_regno.eq_ignore_ascii_case(&issued.regno)
+            {
+                warn!(
+                    source = source.as_str(),
+                    "auth:token issued an unusable identity: not adopting it"
+                );
+                return Err(CoreError::Other {
+                    reason: "Something went wrong talking to MITAOE Mate. Try again in a moment."
+                        .into(),
+                });
+            }
+            if stale(self) {
+                info!(action, "identity changed during auth:token: not adopting");
+                return Err(CoreError::Offline);
+            }
             let (stamp, effects) = self.shared.backend_state().auth.on_issued(
                 source,
                 &server,
@@ -404,7 +528,7 @@ impl Core {
             info!(
                 source = source.as_str(),
                 token_ms,
-                expires_in_s = (expires_at - now_ms) / 1000,
+                expires_in_s = expires_at.saturating_sub(now_ms) / 1000,
                 "server identity"
             );
             return Ok((stamp, true));
@@ -435,6 +559,10 @@ impl Core {
     /// Developer changed the server URL: drops the old client and active JWT while leaving the
     /// single renewal coordinator intact.
     pub(crate) fn on_server_changed(&self) {
+        // Watches are subscribed on the old client: left active they would
+        // sit on a closed socket, never resubscribing on the new server
+        // (resume sees them active), while renewal took a new identity.
+        self.stop_live_watches();
         let (old, effects) = {
             let mut state = self.shared.backend_state();
             let old = state.backend.take();
@@ -461,6 +589,10 @@ impl Core {
     /// on the account with `everywhere`), now or on a later call while the server can't be
     /// reached.
     pub(crate) fn set_aside_sign_out(&self, everywhere: bool) {
+        // The watches follow the identity being set aside; left running
+        // they would re-run under the next student's JWT and report their
+        // changes to the previous student's listener.
+        self.stop_live_watches();
         let current = self.device().refresh;
         let effects = self
             .shared
@@ -493,9 +625,26 @@ impl Core {
             refresh: last,
             everywhere,
         } = kept;
+        // A student switch can set a newer sign-out aside while this one is
+        // in flight, overwriting the file: only ever delete the file while
+        // it still holds this sign-out, never the newer one.
+        let ours = KeptSignOut {
+            refresh: last.clone(),
+            everywhere,
+        };
+        let remove_if_ours = |core: &Self| {
+            if core
+                .read::<StoredKeptSignOut>(KEPT_SIGN_OUT)
+                .map(KeptSignOut::from)
+                .as_ref()
+                == Some(&ours)
+            {
+                core.remove_file(KEPT_SIGN_OUT);
+            }
+        };
         if auth::normalize_server(&last.server) != auth::normalize_server(&self.forwarding_server())
         {
-            self.remove_file(KEPT_SIGN_OUT);
+            remove_if_ours(self);
             return KeptAfter::Nothing;
         }
         let kept = |offline: bool| KeptAfter::Kept {
@@ -510,7 +659,7 @@ impl Core {
             Ok(issued) => issued,
             Err(error) if signed_out_already(&error) => {
                 info!(code = error.code(), "kept sign-out: signed out already");
-                self.remove_file(KEPT_SIGN_OUT);
+                remove_if_ours(self);
                 return KeptAfter::Nothing;
             }
             Err(error) => {
@@ -518,13 +667,34 @@ impl Core {
                 return kept(matches!(error, EdgeError::Offline));
             }
         };
-        let (Some(jwt), Ok(backend)) = (issued.get("jwt").and_then(Value::as_str), self.backend())
-        else {
-            return kept(false);
+        let jwt = issued
+            .get("jwt")
+            .and_then(Value::as_str)
+            .filter(|jwt| !jwt.trim().is_empty());
+        let issued_for_kept = issued
+            .get("regno")
+            .and_then(Value::as_str)
+            .is_some_and(|regno| regno.eq_ignore_ascii_case(&last.regno));
+        let (Some(jwt), true, Ok(backend)) = (jwt, issued_for_kept, self.backend()) else {
+            // Unusable answer: keep waiting rather than take a new identity
+            // for this student that a later kept sign-out would then kill.
+            warn!("kept sign-out: auth:token answer unusable, still kept");
+            return kept(true);
         };
+        // A server switch during `auth:token` may have replaced the
+        // backend: never set the old server's JWT on the new server's
+        // socket or sign out (everywhere) there. The file stays kept.
+        if !auth::same_server(&last.server, &self.forwarding_server()) {
+            warn!("kept sign-out: server changed, still kept");
+            return kept(true);
+        }
         backend.set_auth(Some(jwt.to_owned()));
+        // On this backend, not whichever is current at dispatch: a switch
+        // after `set_auth` would otherwise sign out (everywhere) on the new
+        // server under its socket's identity.
         let signed_out = self
-            .run(
+            .run_on(
+                &backend,
                 flow,
                 Kind::Mutation,
                 "auth:signOut",
@@ -538,14 +708,18 @@ impl Core {
             .socket_jwt()
             .map(|t| t.expose().to_owned());
         backend.set_auth(restore);
-        match signed_out {
+        match signed_out.map_err(|error| edge_error("auth:signOut", error)) {
             Ok(_) => {
                 info!(everywhere, "kept sign-out sent");
-                self.remove_file(KEPT_SIGN_OUT);
+                remove_if_ours(self);
+                KeptAfter::Nothing
+            }
+            Err(error) if signed_out_already(&error) => {
+                info!(code = error.code(), "kept sign-out: signed out already");
+                remove_if_ours(self);
                 KeptAfter::Nothing
             }
             Err(error) => {
-                let error = edge_error("auth:signOut", error);
                 info!(code = error.code(), "kept sign-out not sent yet");
                 kept(matches!(error, EdgeError::Offline))
             }
@@ -555,6 +729,7 @@ impl Core {
     /// Drops the JWT and the refresh token (signed out of the server; another student; this
     /// install removed there).
     pub(crate) fn forget_identity(&self) {
+        self.stop_live_watches();
         let effects = self.shared.backend_state().auth.on_forget("explicit");
         self.run_effects(effects);
     }

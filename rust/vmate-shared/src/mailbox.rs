@@ -9,7 +9,10 @@ pub fn owner_hash(vault_key: &[u8; 32], registration_number: &str) -> String {
     hasher.update(b"mitaoemate mail-otp owner v1\0");
     hasher.update(vault_key);
     hasher.update(b"\0");
-    hasher.update(registration_number.trim().to_uppercase().as_bytes());
+    // The one normalisation (`account_id`), not a copy that can drift:
+    // a hash computed over a differently-folded id would orphan the
+    // mailbox it was stored for.
+    hasher.update(crate::account::account_id(registration_number).as_bytes());
     hex::encode(hasher.finalize())
 }
 

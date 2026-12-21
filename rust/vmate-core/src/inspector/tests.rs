@@ -163,3 +163,93 @@ fn history_keeps_finished_runs_once_and_trims_the_oldest() {
     assert_eq!(ids, ["b"]);
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn history_archives_settled_otp_and_survives_a_torn_file() {
+    let dir = temp_dir("history-robust");
+    let cache = dir.to_string_lossy().into_owned();
+    // A run that ended at the OTP prompt in a previous process: settled
+    // at save, or it was dropped as "waiting" and never archived.
+    fs::write(
+        dir.join("logs/app.jsonl"),
+        concat!(
+            "{\"ev\":\"start\",\"flow\":\"a\",\"msg\":\"marks.refresh start\",\"src\":\"flow\",\"step\":\"marks.refresh\",\"t\":1000}\n",
+            "{\"flow\":\"a\",\"ms\":1,\"msg\":\"done\",\"outcome\":\"OtpRequired\",\"src\":\"core.fetch_marks\",\"t\":1001}\n",
+            "{\"ev\":\"failed\",\"flow\":\"a\",\"msg\":\"marks.refresh failed\",\"outcome\":\"OtpRequired\",\"src\":\"flow\",\"step\":\"marks.refresh\",\"t\":1002}\n",
+        ),
+    )
+    .unwrap();
+    activity_save(cache.clone(), 5000);
+    let saved = history::load(&dir);
+    assert_eq!(saved.len(), 1);
+    assert!(!saved[0].waiting);
+    assert_eq!(saved[0].steps.last().unwrap().state, StepState::Skipped);
+    assert!(saved[0].steps.last().unwrap().end_t.is_some());
+
+    // Duplicate ids, then a torn append with no newline: the next save
+    // must not glue onto the torn line, and load keeps one copy per id.
+    let stored = |id: &str, title: &str| {
+        format!(
+            "{{\"id\":\"{id}\",\"flows\":[\"{id}\"],\"title\":\"{title}\",\"trigger\":\"Opened\",\"t\":2000,\"steps\":[{{\"label\":\"Marks\",\"state\":\"Done\",\"t\":2000,\"end\":2100,\"pages\":[],\"count\":1}}]}}\n"
+        )
+    };
+    let history_path = dir.join("activity.jsonl");
+    let mut text = fs::read_to_string(&history_path).unwrap();
+    text += &stored("d", "Old");
+    text += &stored("d", "New");
+    text += "{\"id\":\"x\",\"tit";
+    fs::write(&history_path, text).unwrap();
+    fs::write(
+        dir.join("logs/app.jsonl"),
+        concat!(
+            "{\"ev\":\"start\",\"flow\":\"b\",\"msg\":\"marks.refresh start\",\"src\":\"flow\",\"step\":\"marks.refresh\",\"t\":3000}\n",
+            "{\"flow\":\"b\",\"msg\":\"response vtop.vitap.ac.in/vtop/doStudentMarkView 200 90ms\",\"src\":\"rust.network\",\"t\":3100}\n",
+            "{\"flow\":\"b\",\"ms\":100,\"msg\":\"done\",\"outcome\":\"ok\",\"src\":\"core.fetch_marks\",\"t\":3105}\n",
+            "{\"ev\":\"done\",\"flow\":\"b\",\"msg\":\"marks.refresh done\",\"outcome\":\"ok\",\"src\":\"flow\",\"step\":\"marks.refresh\",\"t\":3110}\n",
+        ),
+    )
+    .unwrap();
+    activity_save(cache.clone(), 5000);
+    let loaded = history::load(&dir);
+    let ids: Vec<&str> = loaded.iter().map(|run| run.id.as_str()).collect();
+    assert_eq!(ids, ["b", "d", "a"]);
+    assert_eq!(loaded[1].title, "New");
+
+    // Invalid UTF-8 costs its line, not the file; trim still shrinks it.
+    let mut bytes = fs::read(&history_path).unwrap();
+    bytes.extend_from_slice(b"\xff\xfe\n");
+    fs::write(&history_path, bytes).unwrap();
+    assert_eq!(history::load(&dir).len(), 3);
+    activity_trim(cache.clone(), 10);
+    assert!(activity_bytes(cache) <= 10);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn saved_waiting_and_running_steps_settle_and_blank_cache_reads_nothing() {
+    let dir = temp_dir("saved-settle");
+    fs::write(
+        dir.join("activity.jsonl"),
+        concat!(
+            "{\"id\":\"k\",\"flows\":[\"k\"],\"title\":\"Marks\",\"trigger\":\"AfterOtp\",\"t\":5,\"steps\":[{\"label\":\"OTP\",\"state\":\"WaitingOtp\",\"t\":5,\"pages\":[],\"count\":1}]}\n",
+            "{\"id\":\"r\",\"flows\":[\"r\"],\"title\":\"Marks\",\"trigger\":\"Opened\",\"t\":6,\"steps\":[{\"label\":\"Marks\",\"state\":\"Running\",\"t\":6,\"pages\":[],\"count\":1}]}\n",
+        ),
+    )
+    .unwrap();
+    let view = LogView::open(&dir, 2000);
+    view.poll();
+    let shown = view.runs(5000, false, true);
+    assert_eq!(shown.len(), 2);
+    assert!(shown.iter().all(|run| !run.waiting && !run.running));
+    assert!(
+        shown
+            .iter()
+            .all(|run| run.steps[0].state == StepState::Skipped && run.steps[0].end_t.is_some())
+    );
+    let _ = fs::remove_dir_all(&dir);
+
+    // No cache dir: never a cwd-relative logs/ or activity.jsonl.
+    let blank = LogView::open(Path::new(""), 10);
+    assert!(!blank.poll());
+    assert!(blank.runs(0, false, true).is_empty());
+}

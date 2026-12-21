@@ -81,8 +81,8 @@ use crate::types::{
     AdmitCardData, AssignmentsData, AttendanceData, AttendanceHistoryData, CourseRegisteredData,
     DashboardData, DisciplinaryData, ExamRegistrationData, ExamScheduleData, FeeStatus,
     FeedbackData, GrievanceData, HolidaysData, InternalMarksData, InternalMarksDetailData,
-    MarksDetailsData, MentorData, NoticesData, OdRecordsData, PlacementData, ResultData,
-    RevaluationData, StudentDetailData, StudentProfile, TimetableData,
+    LabelValue, MarksDetailsData, MentorData, NoticesData, OdRecordsData, PlacementData,
+    ResultData, RevaluationData, StudentDetailData, StudentProfile, TimetableData,
 };
 
 /// The ERP menu items the app may navigate to: section → item labels,
@@ -133,16 +133,95 @@ pub fn is_excluded_menu_label(section: &str, label: &str) -> bool {
     // Normalised compare: menu HTML varies in case/whitespace, and an
     // excluded payment item must not slip through as "unknown" (or worse,
     // navigable) because the portal printed "online payment ".
+    // Punctuation is stripped too ("Online-Payment", "Online Payment.")
+    // and the label alone decides: a payment item that drifted into a
+    // renamed/other section is still a payment item, so a section
+    // mismatch must never make it navigable. `section` stays in the
+    // signature for call-site clarity and future non-payment exclusions.
+    let _ = section;
     fn norm(text: &str) -> String {
-        text.split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
+        text.chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .collect::<String>()
             .to_ascii_lowercase()
     }
-    let (section, label) = (norm(section), norm(label));
-    EXCLUDED_MENU_LABELS
-        .iter()
-        .any(|(s, l)| norm(s) == section && norm(l) == label)
+    // Fail closed on payment variants, not just the two exact
+    // recon labels: "Online Payments", "Hostel Online Payment",
+    // "Payment Online", "Payment History" and a bare "Payment" are
+    // payment items too, and a renamed payment item must never
+    // become navigable because it stopped matching exactly. The
+    // verb forms are the same item under a shorter name — "Pay
+    // Online", "Online Pay", "Pay Fees", "Fee Pay", "Pay Now",
+    // "Checkout" and a bare "Pay" carry no "payment" substring, so
+    // they need their own needles. No navigable label contains any
+    // of these (fees are the read-only "Fees Details" tab).
+    const PAYMENT_NEEDLES: &[&str] = &[
+        "payment",
+        "payonline",
+        "onlinepay",
+        "payfee",
+        "feepay",
+        "paynow",
+        "proceedtopay",
+        "checkout",
+    ];
+    // A standalone (or camel-case) "pay"/"payments" word is the same
+    // action with words added — "Proceed to Pay", "Pay Hostel",
+    // "PayHostel", "Pay Dues" — mirroring Kotlin's isBlockedVtopTitle,
+    // which this list had drifted from. "Payroll"/"Payable" are
+    // information, not an action, and stay navigable. Word boundaries
+    // also fall at acronym-to-word transitions ("PAYHostel" is
+    // PAY/Hostel, "HOSTELPay" is HOSTEL/Pay — a lowercase-to-uppercase
+    // split alone reads both as one unknown word) and at
+    // letter/digit transitions ("Pay123", "123Pay"). The scan is
+    // allocation-free: a hostile menu label must not force a String
+    // per word out of the exclusion check.
+    let standalone_pay = {
+        let bytes = label.as_bytes();
+        let is_pay_word = |start: usize, end: usize| {
+            label
+                .get(start..end)
+                .is_some_and(|w| w.eq_ignore_ascii_case("pay") || w.eq_ignore_ascii_case("payments"))
+        };
+        let mut found = false;
+        let mut word_start: Option<usize> = None;
+        for (index, &byte) in bytes.iter().enumerate() {
+            if !byte.is_ascii_alphanumeric() {
+                if let Some(start) = word_start.take() {
+                    found |= is_pay_word(start, index);
+                }
+                continue;
+            }
+            let Some(start) = word_start else {
+                word_start = Some(index);
+                continue;
+            };
+            let prev = bytes.get(index - 1).copied().unwrap_or_default();
+            let next_is_lowercase = bytes
+                .get(index + 1)
+                .is_some_and(|next| next.is_ascii_lowercase());
+            let boundary = (prev.is_ascii_lowercase() && byte.is_ascii_uppercase())
+                || (prev.is_ascii_uppercase() && byte.is_ascii_uppercase() && next_is_lowercase)
+                || (prev.is_ascii_alphabetic() && byte.is_ascii_digit())
+                || (prev.is_ascii_digit() && byte.is_ascii_alphabetic());
+            if boundary {
+                found |= is_pay_word(start, index);
+                word_start = Some(index);
+            }
+        }
+        if let Some(start) = word_start {
+            found |= is_pay_word(start, bytes.len());
+        }
+        found
+    };
+    let label = norm(label);
+    !label.is_empty()
+        && (label == "pay"
+            || standalone_pay
+            || PAYMENT_NEEDLES.iter().any(|needle| label.contains(needle))
+            || EXCLUDED_MENU_LABELS
+                .iter()
+                .any(|(_, excluded)| norm(excluded) == label))
 }
 
 /// Student Complete Detail tabs exactly as recon saw them, verbatim.
@@ -296,20 +375,50 @@ impl<'a> Query<'a> {
         self.term.map(|term| term.semester())
     }
 
-    /// Argument value by name, `""` when absent (builders validate).
+    /// Argument value by name, trimmed, `""` when absent — and `""`
+    /// when duplicate entries conflict, never silently first-wins.
+    /// Same form [`Query::require_arg`] returns and `cache_path`
+    /// keys on, so a builder reading `arg` and the cache can never
+    /// disagree about which course a popup payload belongs to.
     pub fn arg(&self, name: &str) -> &'a str {
-        self.args
+        let mut values = self
+            .args
             .iter()
-            .find(|(key, _)| *key == name)
-            .map_or("", |(_, value)| *value)
+            .filter(|(key, _)| *key == name)
+            .map(|(_, value)| value.trim());
+        let value = values.next().unwrap_or_default();
+        if values.any(|other| other != value) {
+            ""
+        } else {
+            value
+        }
     }
 
     /// Argument value, or a typed error before any sign-in/network use.
+    /// The value is returned trimmed — the same form `cache_path` keys
+    /// on, so a builder and the cache can never disagree about which
+    /// course a popup payload belongs to. Duplicate entries with
+    /// differing values, control characters and absurd lengths are
+    /// refused rather than silently first-wins / path-forming.
     pub fn require_arg(&self, name: &str) -> ErpResult<&'a str> {
-        let value = self.arg(name);
-        if value.trim().is_empty() {
+        let mut values = self
+            .args
+            .iter()
+            .filter(|(key, _)| *key == name)
+            .map(|(_, value)| value.trim());
+        let value = values.next().unwrap_or_default();
+        if values.any(|other| other != value) {
+            return Err(ErpError::InvalidArgument(format!(
+                "conflicting duplicate argument: {name}"
+            )));
+        }
+        if value.is_empty() {
             Err(ErpError::InvalidArgument(format!(
                 "missing required argument: {name}"
+            )))
+        } else if value.chars().count() > 256 || value.chars().any(char::is_control) {
+            Err(ErpError::InvalidArgument(format!(
+                "malformed argument: {name}"
             )))
         } else {
             Ok(value)
@@ -392,6 +501,21 @@ impl<T> PageSpec<T> {
                     self.name
                 ))
             })?;
+            // `TermKey` caps labels at 128 chars, but escaping
+            // triples every non-ASCII byte: a 128-char multibyte
+            // session/semester label escapes to a >700-byte segment,
+            // past the 255-byte filename limit, and would only fail
+            // at cache-write time (ENAMETOOLONG) after a fetch — the
+            // same trap the arg-segment cap below closes. Refuse
+            // here, before any file or network use.
+            for label in [term.session(), term.semester()] {
+                if escape_cache_segment(label).len() > 255 {
+                    return Err(ErpError::InvalidArgument(format!(
+                        "page {} term label is too long for a cache path segment",
+                        self.name
+                    )));
+                }
+            }
             term.cache_dir()
         } else {
             "pages".to_string()
@@ -410,8 +534,23 @@ impl<T> PageSpec<T> {
             path.push_str(stem);
             for arg in self.args {
                 let value = query.require_arg(arg)?;
+                let segment = escape_cache_segment(value.trim());
+                // `require_arg` caps characters (256), but escaping
+                // triples every non-ASCII byte: a 256-char multibyte
+                // value escapes to >1.5 KB, far past the 255-byte
+                // filename limit, and would only fail at cache-write
+                // time (ENAMETOOLONG) after a fetch. Refuse here,
+                // before any file or network use. Real course codes
+                // are a handful of bytes; 200 leaves room for
+                // `.json` on the final segment.
+                if segment.len() > 200 {
+                    return Err(ErpError::InvalidArgument(format!(
+                        "page {} argument {arg} is too long for a cache path segment",
+                        self.name
+                    )));
+                }
                 path.push('/');
-                path.push_str(&escape_cache_segment(value.trim()));
+                path.push_str(&segment);
             }
             path.push_str(".json");
         }
@@ -484,6 +623,36 @@ fn recon_pending(page: &str) -> ErpResult<Request> {
     Err(ErpError::ReconPending(page.to_string()))
 }
 
+/// Blank-primary-row helpers for the specs' `is_empty` checks. A
+/// vector of rows whose every meaningful field is blank is drift
+/// (an empty grid row in a changed layout, a corrupt cache), not
+/// data: counting it non-empty would let it overwrite a good cache,
+/// which is exactly what the cache guard exists to prevent. The
+/// generic-row pages already check this via `RecordRow::is_empty`;
+/// typed rows get the same treatment here. Misreading a real row as
+/// blank only delays an update (guard keeps the old cache); the
+/// opposite direction loses data.
+fn blank(text: &str) -> bool {
+    text.trim().is_empty()
+}
+
+fn opt_blank(text: Option<&String>) -> bool {
+    text.is_none_or(|text| blank(text))
+}
+
+fn fields_blank(fields: &[LabelValue]) -> bool {
+    fields.iter().all(|field| blank(&field.value))
+}
+
+/// A marks/credits/SGPA figure that is absent or impossible
+/// (non-finite or negative, from a corrupt cache): not data, so it
+/// alone must not count as a non-empty parse. No upper cap — the
+/// scales are unverified. The parser already refuses such values;
+/// this is the same guard for payloads read back from cache.
+fn number_blank(value: Option<f32>) -> bool {
+    value.is_none_or(|value| !(value.is_finite() && value >= 0.0))
+}
+
 const HOUR: u64 = 3_600;
 const DAY: u64 = 24 * HOUR;
 
@@ -513,7 +682,15 @@ pub const ATTENDANCE: PageSpec<AttendanceData> = PageSpec {
     empty_policy: EmptyPolicy::ExpectedNonEmpty,
     build_request: |_| recon_pending(attendance::PAGE),
     parse: attendance::parse_attendance,
-    is_empty: |d| d.courses.is_empty(),
+    // Primary rows decide emptiness: summary boxes surviving while
+    // every course row vanished (or went blank) is drift, and the
+    // guard must treat the parse as empty so it cannot overwrite
+    // good cache.
+    is_empty: |d| {
+        d.courses
+            .iter()
+            .all(|c| blank(&c.course_code) && blank(&c.course_name))
+    },
 };
 
 pub const ATTENDANCE_HISTORY: PageSpec<AttendanceHistoryData> = PageSpec {
@@ -530,7 +707,14 @@ pub const ATTENDANCE_HISTORY: PageSpec<AttendanceHistoryData> = PageSpec {
         recon_pending(attendance_history::PAGE)
     },
     parse: attendance_history::parse_attendance_history,
-    is_empty: |d| d.entries.is_empty(),
+    is_empty: |d| {
+        d.entries.iter().all(|e| {
+            blank(&e.date)
+                && opt_blank(e.slot.as_ref())
+                && opt_blank(e.session_type.as_ref())
+                && opt_blank(e.label.as_ref())
+        })
+    },
 };
 
 pub const TIMETABLE: PageSpec<TimetableData> = PageSpec {
@@ -544,7 +728,11 @@ pub const TIMETABLE: PageSpec<TimetableData> = PageSpec {
     empty_policy: EmptyPolicy::ExpectedNonEmpty,
     build_request: |_| recon_pending(timetable::PAGE),
     parse: timetable::parse_timetable,
-    is_empty: |d| d.slots.is_empty(),
+    is_empty: |d| {
+        d.slots
+            .iter()
+            .all(|s| blank(&s.slot_label) && blank(&s.course_code))
+    },
 };
 
 pub const INTERNAL_MARKS: PageSpec<InternalMarksData> = PageSpec {
@@ -558,7 +746,19 @@ pub const INTERNAL_MARKS: PageSpec<InternalMarksData> = PageSpec {
     empty_policy: EmptyPolicy::ExpectedNonEmpty,
     build_request: |_| recon_pending(internal_marks::PAGE),
     parse: internal_marks::parse_internal_marks,
-    is_empty: |d| d.courses.is_empty(),
+    is_empty: |d| {
+        d.courses.iter().all(|c| {
+            blank(&c.course_code)
+                && opt_blank(c.course_name.as_ref())
+                && c.components
+                    .iter()
+                    .all(|m| {
+                        blank(&m.assessment_type)
+                            && number_blank(m.obtained)
+                            && number_blank(m.max)
+                    })
+        })
+    },
 };
 
 pub const INTERNAL_MARKS_DETAIL: PageSpec<InternalMarksDetailData> = PageSpec {
@@ -575,7 +775,13 @@ pub const INTERNAL_MARKS_DETAIL: PageSpec<InternalMarksDetailData> = PageSpec {
         recon_pending(internal_marks_detail::PAGE)
     },
     parse: internal_marks_detail::parse_internal_marks_detail,
-    is_empty: |d| d.components.is_empty(),
+    is_empty: |d| {
+        d.components
+            .iter()
+            .all(|m| {
+                blank(&m.assessment_type) && number_blank(m.obtained) && number_blank(m.max)
+            })
+    },
 };
 
 pub const MARKS_DETAILS: PageSpec<MarksDetailsData> = PageSpec {
@@ -589,7 +795,7 @@ pub const MARKS_DETAILS: PageSpec<MarksDetailsData> = PageSpec {
     empty_policy: EmptyPolicy::LegitimatelyEmpty,
     build_request: |_| recon_pending(marks_details::PAGE),
     parse: marks_details::parse_marks_details,
-    is_empty: |d| d.rows.is_empty(),
+    is_empty: |d| d.rows.iter().all(|r| r.is_empty()),
 };
 
 pub const RESULTS: PageSpec<ResultData> = PageSpec {
@@ -603,7 +809,21 @@ pub const RESULTS: PageSpec<ResultData> = PageSpec {
     empty_policy: EmptyPolicy::LegitimatelyEmpty,
     build_request: |_| recon_pending(results::PAGE),
     parse: results::parse_results,
-    is_empty: |d| d.courses.is_empty() && d.sgpa.is_none(),
+    // A non-finite/negative figure (SGPA/CGPA, credits, grade
+    // points, total marks; corrupt cache or drift) is not data:
+    // it alone must not count as a published result. No upper
+    // cap — the scales are unverified (see `number_blank`).
+    is_empty: |d| {
+        d.courses.iter().all(|c| {
+            blank(&c.course_code)
+                && opt_blank(c.course_name.as_ref())
+                && opt_blank(c.grade.as_ref())
+                && number_blank(c.credits)
+                && number_blank(c.grade_points)
+                && number_blank(c.total_marks)
+        }) && number_blank(d.sgpa)
+            && number_blank(d.cgpa)
+    },
 };
 
 pub const FEES: PageSpec<FeeStatus> = PageSpec {
@@ -621,7 +841,27 @@ pub const FEES: PageSpec<FeeStatus> = PageSpec {
     empty_policy: EmptyPolicy::ExpectedNonEmpty,
     build_request: |_| recon_pending(fees::PAGE),
     parse: fees::parse_fees,
-    is_empty: |d| d.rows.is_empty(),
+    // Instalments are data too: an instalment-only payload (rows
+    // vanished, schedule surviving) is not empty, and blank rows
+    // alone are not data.
+    is_empty: |d| {
+        d.rows.iter().all(|r| {
+            blank(&r.year)
+                && opt_blank(r.semester.as_ref())
+                && blank(&r.category)
+                && r.total_paise == 0
+                && r.paid_paise == 0
+                && r.balance_paise == 0
+                && r.concession_paise == 0
+                && r.refund_paise == 0
+                && r.total_due_paise == 0
+        }) && d.installments.iter().all(|i| {
+            opt_blank(i.label.as_ref())
+                && opt_blank(i.due_date.as_ref())
+                && i.fine_paise.is_none()
+                && i.payable_paise.is_none()
+        })
+    },
 };
 
 /// Disabled / out-of-scope. The hostel ledger's only recon-verified
@@ -642,9 +882,36 @@ pub const HOSTEL_FEES: PageSpec<FeeStatus> = PageSpec {
     schema_version: SCHEMA_VERSION,
     term_scoped: false,
     empty_policy: EmptyPolicy::ExpectedNonEmpty,
-    build_request: |_| recon_pending(hostel_fees::PAGE),
+    // Disabled means disabled, not "pending capture": a builder that
+    // only says ReconPending would silently become navigable the day
+    // request mechanics land for other pages.
+    build_request: |_| {
+        Err(ErpError::ConfigurationError(
+            "hostel_fees is disabled: no verified non-payment source".to_string(),
+        ))
+    },
     parse: hostel_fees::parse_hostel_fees,
-    is_empty: |d| d.rows.is_empty(),
+    // Instalments are data too: an instalment-only payload (rows
+    // vanished, schedule surviving) is not empty, and blank rows
+    // alone are not data.
+    is_empty: |d| {
+        d.rows.iter().all(|r| {
+            blank(&r.year)
+                && opt_blank(r.semester.as_ref())
+                && blank(&r.category)
+                && r.total_paise == 0
+                && r.paid_paise == 0
+                && r.balance_paise == 0
+                && r.concession_paise == 0
+                && r.refund_paise == 0
+                && r.total_due_paise == 0
+        }) && d.installments.iter().all(|i| {
+            opt_blank(i.label.as_ref())
+                && opt_blank(i.due_date.as_ref())
+                && i.fine_paise.is_none()
+                && i.payable_paise.is_none()
+        })
+    },
 };
 
 pub const NOTICES: PageSpec<NoticesData> = PageSpec {
@@ -658,7 +925,19 @@ pub const NOTICES: PageSpec<NoticesData> = PageSpec {
     empty_policy: EmptyPolicy::LegitimatelyEmpty,
     build_request: |_| recon_pending(notices::PAGE),
     parse: notices::parse_notices,
-    is_empty: |d| d.notices.is_empty(),
+    is_empty: |d| {
+        d.notices.iter().all(|n| {
+            blank(&n.title)
+                && opt_blank(n.date.as_ref())
+                && opt_blank(n.category.as_ref())
+                && opt_blank(n.body.as_ref())
+                && opt_blank(n.source.as_ref())
+                && opt_blank(n.expires_on.as_ref())
+                && n.attachment
+                    .as_ref()
+                    .is_none_or(|a| opt_blank(a.label.as_ref()) && opt_blank(a.url.as_ref()))
+        })
+    },
 };
 
 pub const EXAM_SCHEDULE: PageSpec<ExamScheduleData> = PageSpec {
@@ -672,7 +951,15 @@ pub const EXAM_SCHEDULE: PageSpec<ExamScheduleData> = PageSpec {
     empty_policy: EmptyPolicy::LegitimatelyEmpty,
     build_request: |_| recon_pending(exam_schedule::PAGE),
     parse: exam_schedule::parse_exam_schedule,
-    is_empty: |d| d.exams.is_empty(),
+    is_empty: |d| {
+        d.exams.iter().all(|e| {
+            blank(&e.date)
+                && blank(&e.slot_label)
+                && blank(&e.course_code)
+                && opt_blank(e.course_name.as_ref())
+                && opt_blank(e.semester.as_ref())
+        })
+    },
 };
 
 pub const EXAM_REGISTRATION: PageSpec<ExamRegistrationData> = PageSpec {
@@ -686,7 +973,15 @@ pub const EXAM_REGISTRATION: PageSpec<ExamRegistrationData> = PageSpec {
     empty_policy: EmptyPolicy::LegitimatelyEmpty,
     build_request: |_| recon_pending(exam_registration::PAGE),
     parse: exam_registration::parse_exam_registration,
-    is_empty: |d| d.rows.is_empty(),
+    is_empty: |d| {
+        d.rows.iter().all(|r| {
+            opt_blank(r.course_code.as_ref())
+                && opt_blank(r.course_name.as_ref())
+                && opt_blank(r.semester.as_ref())
+                && opt_blank(r.status.as_ref())
+                && fields_blank(&r.extra)
+        })
+    },
 };
 
 pub const ADMIT_CARD: PageSpec<AdmitCardData> = PageSpec {
@@ -700,7 +995,16 @@ pub const ADMIT_CARD: PageSpec<AdmitCardData> = PageSpec {
     empty_policy: EmptyPolicy::LegitimatelyEmpty,
     build_request: |_| recon_pending(admit_card::PAGE),
     parse: admit_card::parse_admit_card,
-    is_empty: |d| d.rows.is_empty() && !d.download_available,
+    is_empty: |d| {
+        !d.download_available
+            && d.rows.iter().all(|r| {
+                opt_blank(r.course_code.as_ref())
+                    && opt_blank(r.course_name.as_ref())
+                    && opt_blank(r.exam_name.as_ref())
+                    && opt_blank(r.seat_no.as_ref())
+                    && fields_blank(&r.extra)
+            })
+    },
 };
 
 pub const PROFILE: PageSpec<StudentProfile> = PageSpec {
@@ -714,7 +1018,18 @@ pub const PROFILE: PageSpec<StudentProfile> = PageSpec {
     empty_policy: EmptyPolicy::ExpectedNonEmpty,
     build_request: |_| recon_pending(profile::PAGE),
     parse: profile::parse_profile,
-    is_empty: |d| d.name.trim().is_empty(),
+    is_empty: |d| {
+        blank(&d.name)
+            && opt_blank(d.prn.as_ref())
+            && opt_blank(d.programme.as_ref())
+            && opt_blank(d.branch.as_ref())
+            && opt_blank(d.semester.as_ref())
+            && opt_blank(d.division.as_ref())
+            && opt_blank(d.batch.as_ref())
+            && opt_blank(d.email.as_ref())
+            && opt_blank(d.phone.as_ref())
+            && fields_blank(&d.extra)
+    },
 };
 
 pub const STUDENT_DETAIL: PageSpec<StudentDetailData> = PageSpec {
@@ -729,7 +1044,8 @@ pub const STUDENT_DETAIL: PageSpec<StudentDetailData> = PageSpec {
     empty_policy: EmptyPolicy::ExpectedNonEmpty,
     build_request: |_| recon_pending(student_detail::PAGE),
     parse: student_detail::parse_student_detail,
-    is_empty: |d| d.sections.is_empty(),
+    // Sections of blank values are drift, not identity data.
+    is_empty: |d| d.sections.iter().all(|s| s.is_empty()),
 };
 
 pub const COURSE_REGISTERED: PageSpec<CourseRegisteredData> = PageSpec {
@@ -743,7 +1059,22 @@ pub const COURSE_REGISTERED: PageSpec<CourseRegisteredData> = PageSpec {
     empty_policy: EmptyPolicy::ExpectedNonEmpty,
     build_request: |_| recon_pending(course_registered::PAGE),
     parse: course_registered::parse_course_registered,
-    is_empty: |d| d.courses.is_empty(),
+    is_empty: |d| {
+        d.courses.iter().all(|c| {
+            blank(&c.course_code)
+                && blank(&c.course_name)
+                && number_blank(c.credits)
+                && !c.is_audit
+                && !c.is_honor
+                && !c.is_backlog
+                // A blank `Other(" ")` type is no type (corrupt
+                // cache): like a blank string/number above, it alone
+                // must not count as data and overwrite a good cache.
+                && c.course_type.as_ref().is_none_or(|t| blank(t.label()))
+                && opt_blank(c.session.as_ref())
+                && opt_blank(c.semester.as_ref())
+        })
+    },
 };
 
 pub const OD_RECORDS: PageSpec<OdRecordsData> = PageSpec {
@@ -757,7 +1088,16 @@ pub const OD_RECORDS: PageSpec<OdRecordsData> = PageSpec {
     empty_policy: EmptyPolicy::LegitimatelyEmpty,
     build_request: |_| recon_pending(od_records::PAGE),
     parse: od_records::parse_od_records,
-    is_empty: |d| d.records.is_empty(),
+    is_empty: |d| {
+        d.records.iter().all(|r| {
+            opt_blank(r.id.as_ref())
+                && opt_blank(r.from_date.as_ref())
+                && opt_blank(r.to_date.as_ref())
+                && opt_blank(r.reason.as_ref())
+                && opt_blank(r.status.as_ref())
+                && fields_blank(&r.extra)
+        })
+    },
 };
 
 pub const PLACEMENT: PageSpec<PlacementData> = PageSpec {
@@ -771,7 +1111,15 @@ pub const PLACEMENT: PageSpec<PlacementData> = PageSpec {
     empty_policy: EmptyPolicy::LegitimatelyEmpty,
     build_request: |_| recon_pending(placement::PAGE),
     parse: placement::parse_placement,
-    is_empty: |d| d.drives.is_empty(),
+    is_empty: |d| {
+        d.drives.iter().all(|r| {
+            blank(&r.company)
+                && opt_blank(r.date.as_ref())
+                && opt_blank(r.salary.as_ref())
+                && opt_blank(r.eligibility.as_ref())
+                && opt_blank(r.degree_branch.as_ref())
+        })
+    },
 };
 
 pub const HOLIDAYS: PageSpec<HolidaysData> = PageSpec {
@@ -785,7 +1133,11 @@ pub const HOLIDAYS: PageSpec<HolidaysData> = PageSpec {
     empty_policy: EmptyPolicy::ExpectedNonEmpty,
     build_request: |_| recon_pending(holidays::PAGE),
     parse: holidays::parse_holidays,
-    is_empty: |d| d.holidays.is_empty(),
+    is_empty: |d| {
+        d.holidays
+            .iter()
+            .all(|h| blank(&h.title) && blank(&h.date) && opt_blank(h.day.as_ref()))
+    },
 };
 
 pub const ASSIGNMENTS: PageSpec<AssignmentsData> = PageSpec {
@@ -813,7 +1165,12 @@ pub const MENTOR: PageSpec<MentorData> = PageSpec {
     empty_policy: EmptyPolicy::ExpectedNonEmpty,
     build_request: |_| recon_pending(mentor::PAGE),
     parse: mentor::parse_mentor,
-    is_empty: |d| d.sections.is_empty(),
+    is_empty: |d| {
+        d.mentor_name
+            .as_deref()
+            .is_none_or(|name| name.trim().is_empty())
+            && d.sections.iter().all(|s| s.is_empty())
+    },
 };
 
 pub const FEEDBACK: PageSpec<FeedbackData> = PageSpec {
@@ -827,7 +1184,7 @@ pub const FEEDBACK: PageSpec<FeedbackData> = PageSpec {
     empty_policy: EmptyPolicy::LegitimatelyEmpty,
     build_request: |_| recon_pending(feedback::PAGE),
     parse: feedback::parse_feedback,
-    is_empty: |d| d.rows.is_empty(),
+    is_empty: |d| d.rows.iter().all(|r| r.is_empty()),
 };
 
 pub const GRIEVANCE_HISTORY: PageSpec<GrievanceData> = PageSpec {
@@ -841,7 +1198,7 @@ pub const GRIEVANCE_HISTORY: PageSpec<GrievanceData> = PageSpec {
     empty_policy: EmptyPolicy::LegitimatelyEmpty,
     build_request: |_| recon_pending(grievance_history::PAGE),
     parse: grievance_history::parse_grievance_history,
-    is_empty: |d| d.history.is_empty(),
+    is_empty: |d| d.history.iter().all(|r| r.is_empty()),
 };
 
 pub const DISCIPLINARY: PageSpec<DisciplinaryData> = PageSpec {
@@ -855,7 +1212,7 @@ pub const DISCIPLINARY: PageSpec<DisciplinaryData> = PageSpec {
     empty_policy: EmptyPolicy::LegitimatelyEmpty,
     build_request: |_| recon_pending(disciplinary::PAGE),
     parse: disciplinary::parse_disciplinary,
-    is_empty: |d| d.rows.is_empty(),
+    is_empty: |d| d.rows.iter().all(|r| r.is_empty()),
 };
 
 pub const REVALUATION_DETAILS: PageSpec<RevaluationData> = PageSpec {
@@ -869,5 +1226,338 @@ pub const REVALUATION_DETAILS: PageSpec<RevaluationData> = PageSpec {
     empty_policy: EmptyPolicy::LegitimatelyEmpty,
     build_request: |_| recon_pending(revaluation_details::PAGE),
     parse: revaluation_details::parse_revaluation_details,
-    is_empty: |d| d.rows.is_empty(),
+    is_empty: |d| d.rows.iter().all(|r| r.is_empty()),
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde::Serialize;
+    use serde::de::DeserializeOwned;
+
+    use crate::types::{
+        CourseRegisteredData, CourseType, DashboardData, DetailSection, FeeInstallment, FeeKind,
+        FeeStatus, FeedbackData, InternalMarkComponent, InternalMarksDetailData, LabelValue,
+        MentorData,
+        Notice, NoticesData, RecordRow, RegisteredCourse, ResultCourse, ResultData,
+        StudentDetailData,
+    };
+
+    #[test]
+    fn payment_label_variants_stay_excluded() {
+        for label in [
+            "Online Payment",
+            "Online Payments",
+            "Hostel Online Payment",
+            "Online Payment History",
+            "Online-Payment-Receipt",
+            "Payment Online",
+            "PAYMENT  ONLINE  HOSTEL",
+            "Payment",
+            "Payment History",
+            // Verb forms carry no "payment" substring.
+            "Pay Online",
+            "Online Pay",
+            "Pay Fees",
+            "Fee Pay",
+            "Pay Now",
+            "Checkout",
+            "Pay",
+            // Standalone/camel-case "pay" word, as Kotlin blocks it.
+            "Proceed to Pay",
+            "Pay Hostel",
+            "PayHostel",
+            "Pay Dues",
+            // Acronym-to-word and letter/digit boundaries: a
+            // lowercase-to-uppercase split alone reads these as one
+            // unknown word and lets them through as merely unknown.
+            "PAYHostel",
+            "HOSTELPay",
+            "EPay",
+            "Pay123",
+            "123Pay",
+        ] {
+            assert!(is_excluded_menu_label("Academic", label), "{label}");
+            assert!(is_excluded_menu_label("Renamed", label), "{label}");
+        }
+        for label in [
+            "Student Complete Detail",
+            "Fees Details",
+            "Payroll",
+            "Payable",
+            "Payroll2026",
+            "Payback",
+            "",
+        ] {
+            assert!(!is_excluded_menu_label("Academic", label), "{label}");
+        }
+    }
+
+    #[test]
+    fn arg_trims_and_conflicting_duplicates_read_absent() {
+        let query = Query {
+            term: None,
+            args: &[("course_code", "  MOCK301  ")],
+            discovered_href: None,
+        };
+        assert_eq!(query.arg("course_code"), "MOCK301");
+        assert_eq!(query.arg("missing"), "");
+        let conflict = Query {
+            term: None,
+            args: &[("course_code", "MOCK301"), ("course_code", "MOCK302")],
+            discovered_href: None,
+        };
+        assert_eq!(conflict.arg("course_code"), "", "never first-wins");
+        let agreeing = Query {
+            term: None,
+            args: &[("course_code", "MOCK301"), ("course_code", " MOCK301 ")],
+            discovered_href: None,
+        };
+        assert_eq!(agreeing.arg("course_code"), "MOCK301");
+    }
+
+    #[test]
+    fn cache_path_arg_segments_are_bounded_and_single() {
+        use crate::term::TermKey;
+
+        let term = TermKey::new("2099-2100", "Sem 5").expect("term");
+        // Traversal text stays one escaped segment, never a path.
+        let traversal = [("course_code", "../fees")];
+        let path = ATTENDANCE_HISTORY
+            .cache_path(&Query {
+                term: Some(&term),
+                args: &traversal,
+                discovered_href: None,
+            })
+            .expect("escaped path");
+        assert!(!path.contains("/../"), "{path}");
+        assert!(path.ends_with(".json"), "{path}");
+        // 256 multibyte chars pass `require_arg` but escape past
+        // the filename limit: refuse here, not at cache-write time.
+        let long = "é".repeat(256);
+        let long_args = [("course_code", long.as_str())];
+        assert!(matches!(
+            ATTENDANCE_HISTORY.cache_path(&Query {
+                term: Some(&term),
+                args: &long_args,
+                discovered_href: None,
+            }),
+            Err(ErpError::InvalidArgument(_))
+        ));
+        let ok_args = [("course_code", "MOCK301")];
+        assert!(
+            ATTENDANCE_HISTORY
+                .cache_path(&Query {
+                    term: Some(&term),
+                    args: &ok_args,
+                    discovered_href: None,
+                })
+                .is_ok()
+        );
+        // Term segments get the same bound: 128 multibyte chars pass
+        // `TermKey::new` (its cap is in chars) but escape to a
+        // >700-byte segment. Either label alone must refuse here,
+        // not at cache-write time; a label escaping within the
+        // 255-byte filename limit still paths fine.
+        for (session, semester) in [
+            ("é".repeat(128), "Sem 5".to_string()),
+            ("2099-2100".to_string(), "é".repeat(128)),
+        ] {
+            let long_term = TermKey::new(session, semester).expect("term labels accepted");
+            assert!(matches!(
+                ATTENDANCE.cache_path(&Query::for_term(&long_term)),
+                Err(ErpError::InvalidArgument(_))
+            ));
+        }
+        let fits = TermKey::new("é".repeat(42), "Sem 5").expect("term");
+        assert!(ATTENDANCE.cache_path(&Query::for_term(&fits)).is_ok());
+    }
+
+    #[test]
+    fn blank_or_invalid_payloads_are_empty() {
+        let blank_row = RecordRow::new(vec![LabelValue {
+            label: "Status".into(),
+            value: " ".into(),
+        }]);
+        let feedback = FeedbackData {
+            rows: vec![blank_row],
+            fetched_at_unix: 0,
+        };
+        assert!(FEEDBACK.is_empty(&feedback));
+        let blank_section = DetailSection {
+            title: "Student Info".into(),
+            fields: vec![LabelValue {
+                label: "PRN".into(),
+                value: "".into(),
+            }],
+        };
+        assert!(STUDENT_DETAIL.is_empty(&StudentDetailData {
+            sections: vec![blank_section.clone()],
+            fetched_at_unix: 0,
+        }));
+        assert!(MENTOR.is_empty(&MentorData {
+            mentor_name: Some("  ".into()),
+            sections: vec![blank_section],
+            fetched_at_unix: 0,
+        }));
+        for sgpa in [f32::NAN, f32::INFINITY, -1.0] {
+            assert!(RESULTS.is_empty(&ResultData {
+                semester: None,
+                session: None,
+                courses: Vec::new(),
+                sgpa: Some(sgpa),
+                cgpa: None,
+                fetched_at_unix: 0,
+            }));
+        }
+        assert!(!RESULTS.is_empty(&ResultData {
+            semester: None,
+            session: None,
+            courses: Vec::new(),
+            sgpa: Some(8.5),
+            cgpa: None,
+            fetched_at_unix: 0,
+        }));
+        // The same impossible-figure guard covers course/component
+        // numbers, not just SGPA/CGPA: a blank row whose only
+        // content is NaN credits / negative marks is not data and
+        // must not overwrite a good cache.
+        assert!(RESULTS.is_empty(&ResultData {
+            semester: None,
+            session: None,
+            courses: vec![ResultCourse {
+                course_code: " ".into(),
+                course_name: None,
+                credits: Some(f32::NAN),
+                grade: None,
+                grade_points: Some(-1.0),
+                total_marks: Some(f32::INFINITY),
+            }],
+            sgpa: None,
+            cgpa: None,
+            fetched_at_unix: 0,
+        }));
+        assert!(INTERNAL_MARKS_DETAIL.is_empty(&InternalMarksDetailData {
+            course_code: "MOCK301".into(),
+            course_name: None,
+            components: vec![InternalMarkComponent {
+                assessment_type: " ".into(),
+                obtained: Some(f32::NAN),
+                max: Some(-10.0),
+            }],
+            fetched_at_unix: 0,
+        }));
+        assert!(COURSE_REGISTERED.is_empty(&CourseRegisteredData {
+            session: None,
+            semester: None,
+            courses: vec![RegisteredCourse {
+                course_code: " ".into(),
+                course_name: " ".into(),
+                credits: Some(f32::NAN),
+                is_audit: false,
+                is_honor: false,
+                is_backlog: false,
+                // A blank `Other` type is no type, not data.
+                course_type: Some(CourseType::Other(" ".into())),
+                session: None,
+                semester: None,
+            }],
+            registration_slip_available: false,
+            fetched_at_unix: 0,
+        }));
+        // Dashboard emptiness is the same guard via its own method.
+        let dashboard = DashboardData {
+            institute: Vec::new(),
+            attendance_overall_percent: Some(999.0),
+            assignments_count: None,
+            announcements: Vec::new(),
+            notifications: Vec::new(),
+            today_timetable: Vec::new(),
+            class_timetable: Vec::new(),
+            attendance_by_subject: Vec::new(),
+            exam_timetable: Vec::new(),
+            placement: Vec::new(),
+            holidays: Vec::new(),
+            notices: Vec::new(),
+            fetched_at_unix: 0,
+        };
+        assert!(DASHBOARD.is_empty(&dashboard));
+        // A blank-primary typed row is drift, not data.
+        assert!(NOTICES.is_empty(&NoticesData {
+            notices: vec![Notice {
+                id: None,
+                title: "  ".into(),
+                date: None,
+                category: None,
+                body: None,
+                attachment: None,
+                source: None,
+                expires_on: None,
+            }],
+            fetched_at_unix: 0,
+        }));
+        // Instalments are data: a schedule surviving while fee rows
+        // vanished must not read empty (the guard would keep a stale
+        // ledger over it / flag a real first fetch suspect).
+        assert!(!FEES.is_empty(&FeeStatus {
+            kind: FeeKind::Academic,
+            rows: Vec::new(),
+            installments: vec![FeeInstallment {
+                label: None,
+                due_date: Some("2027-01-15".into()),
+                fine_paise: None,
+                payable_paise: Some(500),
+            }],
+            fetched_at_unix: 0,
+        }));
+    }
+
+    #[test]
+    fn registry_invariants_hold_for_every_page() {
+        struct Check {
+            names: Vec<&'static str>,
+            cache_files: Vec<&'static str>,
+        }
+        impl Visit for Check {
+            fn page<T: Serialize + DeserializeOwned + Send + 'static>(
+                &mut self,
+                spec: &'static PageSpec<T>,
+            ) {
+                assert!(!spec.name.is_empty());
+                assert!(
+                    spec.cache_file.ends_with(".json")
+                        && !spec.cache_file.contains('/')
+                        && !spec.cache_file.contains('\\'),
+                    "{} cache file is one plain component",
+                    spec.name
+                );
+                assert!(spec.freshness_ttl_secs > 0, "{} ttl", spec.name);
+                assert!(spec.schema_version > 0, "{} schema", spec.name);
+                let mut args = spec.args.to_vec();
+                args.sort_unstable();
+                args.dedup();
+                assert_eq!(args.len(), spec.args.len(), "{} args unique", spec.name);
+                assert!(spec.args.iter().all(|a| !a.trim().is_empty()));
+                self.names.push(spec.name);
+                self.cache_files.push(spec.cache_file);
+            }
+        }
+        let mut check = Check {
+            names: Vec::new(),
+            cache_files: Vec::new(),
+        };
+        each(&mut check);
+        let mut names = check.names.clone();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), check.names.len(), "page names unique");
+        let mut files = check.cache_files.clone();
+        files.sort_unstable();
+        files.dedup();
+        assert_eq!(
+            files.len(),
+            check.cache_files.len(),
+            "cache files unique: two pages must never share one cache"
+        );
+    }
+}

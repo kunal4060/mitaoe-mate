@@ -101,7 +101,7 @@ object CyberpunkPack : ThemePack {
             ),
         ),
         previewPrimary = Color(0xFF00F0FF),
-        previewSurface = Color(0xFF0F1426),
+        previewSurface = Color(0xFF101629),
         previewAccent = Color(0xFFFF2A85),
         previewKind = PreviewKind.Flat,
     )
@@ -135,11 +135,14 @@ internal fun ResolvedDesign.cyberTuning(): CyberTuning = CyberTuning(
     bevel = param(PARAM_BEVEL, DEFAULT_BEVEL),
     scan = param(PARAM_SCAN, DEFAULT_SCAN),
     chroma = param(PARAM_CHROMA, DEFAULT_CHROMA),
-    border = config.borderScale,
+    // Same bounds as DesignConfig.normalized, re-applied so a manually constructed
+    // ResolvedDesign cannot hand the chrome a NaN/infinite rim width.
+    border = if (config.borderScale.isFinite()) config.borderScale.coerceIn(0.5f, 2f) else 1f,
 )
 
 /** Octagon cut as a fraction of the badge's short side; 0 bevel gives a square readout. */
-internal fun octFraction(bevel: Float): Float = (0.3f * bevel / DEFAULT_BEVEL).coerceIn(0f, 0.34f)
+internal fun octFraction(bevel: Float): Float =
+    if (bevel.isFinite()) (0.3f * bevel / DEFAULT_BEVEL).coerceIn(0f, 0.34f) else 0f
 
 /** Neon roles read from the active scheme so mixed palettes still get matching HUD chrome. */
 @Immutable
@@ -185,7 +188,7 @@ private val NeonNightPalette = ThemePalette(
     label = "Neon Night",
     primarySwatch = Color(0xFF00F0FF),
     accentSwatch = Color(0xFFFF2A85),
-    surfaceSwatch = Color(0xFF0F1426),
+    surfaceSwatch = Color(0xFF101629),
     resolve = ::resolveNeonNight,
 )
 
@@ -252,11 +255,11 @@ private fun daylightChrome(): ColorScheme = lightColorScheme(
     primaryContainer = Color(0xFFC9EAFC),
     onPrimaryContainer = Color(0xFF002F4D),
     inversePrimary = Color(0xFF5FDFFF),
-    secondary = Color(0xFFC77D00),
+    secondary = Color(0xFF8F5B00), // darkened: white-on 5.73:1, as-text 4.88:1 (was 3.30/2.81)
     onSecondary = Color(0xFFFFFFFF),
     secondaryContainer = Color(0xFFD8E9F7),
     onSecondaryContainer = Color(0xFF00416B),
-    tertiary = Color(0xFFE11D62),
+    tertiary = Color(0xFFD11557), // darkened: as-text 4.52:1 (was 3.93)
     onTertiary = Color(0xFFFFFFFF),
     tertiaryContainer = Color(0xFFFFD9E6),
     onTertiaryContainer = Color(0xFF5C0026),

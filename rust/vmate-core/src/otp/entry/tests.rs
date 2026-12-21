@@ -66,6 +66,7 @@ fn a_typed_code_accepted_while_forwarding_is_noted_but_not_a_filled_one() {
         [
             Event::Found {
                 code: "123456".into(),
+                round: 0,
             },
             Event::Submit {
                 code: "123456".into(),
@@ -106,6 +107,7 @@ fn a_turned_down_code_is_not_filled_again_and_an_expired_one_unlocks_resend() {
             },
             Event::Found {
                 code: "111111".into(),
+                round: 0,
             },
             Event::Submit { code: "22".into() },
         ],
@@ -146,6 +148,7 @@ fn the_sheet_shows_what_autofill_watches_and_what_filled_the_code() {
         entry,
         [Event::Found {
             code: "123456".into(),
+            round: 0,
         }],
     );
     assert_eq!(entry.view().source.as_deref(), Some("From your Gmail"));
@@ -154,6 +157,13 @@ fn the_sheet_shows_what_autofill_watches_and_what_filled_the_code() {
 
     let (entry, _) = run(Entry::new("x", 5), [watch(None, true)]);
     assert_eq!(entry.view().source.as_deref(), Some(RECONNECT_GMAIL));
+    assert!(!entry.view().will_auto_resend);
+
+    // The source going away between rounds clears the watching line.
+    let (entry, _) = run(entry, [watch(Some(OtpSource::Gmail), false)]);
+    assert_eq!(entry.view().source.as_deref(), Some("Watching your Gmail…"));
+    let (entry, _) = run(entry, [watch(None, false)]);
+    assert_eq!(entry.view().source, None);
     assert!(!entry.view().will_auto_resend);
 }
 
@@ -245,6 +255,53 @@ async fn autofill_stops_once_the_code_expires() {
     // Expiring asked VTOP for a new code: the next round watches for it, so the sheet stays shut.
     assert_eq!(steps.recv().await, Ok(AutofillStep::Ended { open: false }));
     assert!(lab.cleanups().is_empty());
+}
+
+#[tokio::test]
+async fn autofill_with_no_source_in_use_ends_open_at_once() {
+    // No Gmail connected and forwarding off: nothing is watched, and the
+    // sheet is told to open instead of waiting as its pill.
+    let dir =
+        std::env::temp_dir().join(format!("vmate-core-entry-no-source-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let core = Core::for_test(&dir).into_arc();
+    let (tell, steps) = async_channel::unbounded();
+    let entry = OtpEntry::new("x".into(), ISSUED, Arc::new(Heard(tell)));
+    entry.clone().autofill(core, "test.autofill".into());
+    assert_eq!(steps.recv().await, Ok(AutofillStep::Ended { open: true }));
+    entry.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn autofill_ending_after_the_code_was_accepted_does_not_reopen() {
+    let lab = Lab::new("sheet-done").await;
+    lab.no_mail();
+    let (entry, steps, every) = sheet(&lab);
+    autofill(&lab, &entry);
+    assert_eq!(steps.recv().await, Ok(AutofillStep::Watching));
+    lab.clock.wait_for_sleepers(1);
+    entry.apply(Event::Accepted { gmail_picked: true });
+    lab.clock.advance(every);
+    assert_eq!(steps.recv().await, Ok(AutofillStep::Ended { open: false }));
+    entry.stop();
+}
+
+#[tokio::test]
+async fn the_countdown_follows_the_wall_clock_not_the_sleeps_it_got() {
+    // The app frozen for a minute gets one tick, not sixty: the countdown
+    // must still land on the code's true remaining time.
+    let lab = Lab::new("sheet-frozen").await;
+    let (entry, _steps, _every) = sheet(&lab);
+    entry
+        .clone()
+        .start(lab.core.clone(), "test.countdown".into());
+    lab.clock.wait_for_sleepers(1);
+    lab.clock.advance(60_000);
+    lab.clock.wait_for_sleepers(1);
+    assert_eq!(entry.view().remaining, LIFETIME_S - 60);
+    entry.stop();
 }
 
 #[test]
@@ -344,4 +401,104 @@ async fn manual_resend_restarts_countdown_without_deadlocking() {
     assert_eq!(entry.view().round, 1);
     assert_eq!(lab.sent(), (Vec::new(), 1));
     entry.stop();
+}
+
+#[test]
+fn reissued_starts_a_fresh_round_and_stale_notices_do_not() {
+    // Expired, then a fresh sign-in under the same prompt mails a new code.
+    let (entry, _) = run(Entry::new("x", 5), ticks(LIFETIME_S));
+    assert!(entry.view().can_resend);
+    let (entry, _) = run(entry, [Event::Reissued { issued_at: 500 }]);
+    let view = entry.view();
+    assert_eq!((view.issued_at, view.remaining, view.round), (500, LIFETIME_S, 1));
+    assert_eq!(view.error, None);
+    assert!(view.takes_code && !view.can_resend);
+    // Duplicate/stale notices neither extend the countdown nor rewind it.
+    let (entry, _) = run(entry, ticks(10));
+    let (entry, _) = run(
+        entry,
+        [
+            Event::Reissued { issued_at: 500 },
+            Event::Reissued { issued_at: 499 },
+        ],
+    );
+    assert_eq!(entry.view().remaining, LIFETIME_S - 10);
+    assert_eq!(entry.view().issued_at, 500);
+}
+
+#[test]
+fn late_answers_never_resurrect_or_reset_an_entry() {
+    // Done: a late rejection/resend answer leaves it done.
+    let (entry, effects) = run(
+        Entry::new("x", 5),
+        [
+            Event::Submit { code: "123456".into() },
+            Event::Accepted { gmail_picked: true },
+            Event::Rejected { reason: "late".into(), expired: true },
+            Event::Resent { sent_at: Some(99) },
+            Event::ResendFailed { message: "late".into() },
+            Event::Reissued { issued_at: 100 },
+        ],
+    );
+    assert!(entry.view().done);
+    assert_eq!(entry.view().issued_at, 5);
+    assert!(effects[2..].iter().all(|e| *e == Effect::None));
+    // Active: a resent answer nobody asked for does not reset the round,
+    // and a code found while Resending (the old round's) is not filled.
+    let (entry, _) = run(Entry::new("x", 5), ticks(10));
+    let (entry, effect) = run(entry, [Event::Resent { sent_at: Some(50) }]);
+    assert_eq!(effect, vec![Effect::None]);
+    assert_eq!((entry.view().remaining, entry.view().round), (LIFETIME_S - 10, 0));
+    let (entry, _) = run(Entry::new("x", 5), ticks(LIFETIME_S));
+    let (entry, _) = run(entry, [Event::Resend]);
+    let (_, effect) = run(
+        entry,
+        [Event::Found {
+            code: "123456".into(),
+            round: 0,
+        }],
+    );
+    assert_eq!(effect, vec![Effect::None]);
+    // A look in flight for round 0 that lands after a reissue moved the entry
+    // to round 1 must not fill the old round's code into the new round; the
+    // same code found for round 1 fills.
+    let (entry, _) = run(
+        Entry::new("x", 5),
+        [Event::Reissued { issued_at: 500 }],
+    );
+    let (entry, effect) = run(
+        entry,
+        [Event::Found {
+            code: "123456".into(),
+            round: 0,
+        }],
+    );
+    assert_eq!(effect, vec![Effect::None]);
+    let (_, effect) = run(
+        entry,
+        [Event::Found {
+            code: "123456".into(),
+            round: 1,
+        }],
+    );
+    assert_eq!(effect, vec![Effect::Fill]);
+}
+
+#[test]
+fn sync_counts_from_when_the_code_was_mailed_not_when_the_sheet_opened() {
+    // Opened two minutes after the code was mailed: one minute is left,
+    // not a fresh three.
+    let (entry, _) = run(Entry::new("x", 5), [Event::Sync { now: 125 }]);
+    assert_eq!(entry.view().remaining, LIFETIME_S - 120);
+    // Already past its lifetime: one second, so the next tick expires it
+    // through the usual path.
+    let (entry, _) = run(entry, [Event::Sync { now: 10_000 }]);
+    assert_eq!(entry.view().remaining, 1);
+    let (entry, _) = run(entry, ticks(1));
+    assert!(entry.view().can_resend);
+    // A code stamped in the future, or with no stamp, never gains time.
+    let (entry, _) = run(Entry::new("x", 500), [Event::Sync { now: 5 }]);
+    assert_eq!(entry.view().remaining, LIFETIME_S);
+    let (entry, _) = run(Entry::new("x", 0), [Event::Sync { now: 10_000 }]);
+    assert_eq!(entry.view().remaining, LIFETIME_S);
 }

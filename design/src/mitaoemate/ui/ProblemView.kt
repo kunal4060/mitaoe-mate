@@ -8,9 +8,10 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
 import com.composables.icons.lucide.Clock
 import com.composables.icons.lucide.Download
@@ -22,6 +23,8 @@ import mitaoemate.core.StatusFixAction
 import mitaoemate.data.LocalInspector
 import mitaoemate.data.Problem
 import mitaoemate.data.ProblemKind
+import mitaoemate.platform.isTrustedUpdateUrl
+import mitaoemate.ui.system.BadgeRole
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -39,26 +42,32 @@ fun ProblemView(
     val (icon, tone) = problem.kind.look()
     val inspector = LocalInspector.current
     val signIn = problem.kind == ProblemKind.SIGN_IN_NEEDED && onSignIn != null
-    ProblemFrame(MaterialShapes.Cookie9Sided.toShape(), icon, tone, problem.title, problem.message, modifier) {
+    ProblemFrame(2, icon, tone, problem.title, problem.message, modifier) {
         Spacer(Modifier.height(Space.xl))
         val action = if (signIn) onSignIn else onRetry?.takeIf { problem.retryable }
         if (action != null) {
             Button(
                 action.takeIf { !busy },
                 Modifier.testTag("problem.action"),
-                prefix = (if (signIn) Lucide.LogIn else Lucide.RotateCw).takeIf { !busy },
+                prefix = (if (signIn) Lucide.LogIn.autoMirrored() else Lucide.RotateCw).takeIf { !busy },
             ) {
                 if (busy) LoadingIndicator(Modifier.size(ButtonDefaults.IconSize))
                 Text(if (!signIn) "Try again" else if (AppStore.view.account.rejected) "Update password" else "Sign in again")
             }
         }
-        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(0.dp)) {
-            TextButton({ inspector.open(problem.flow) }, Modifier.padding(top = Space.sm).testTag("problem.details")) { Text("Details") }
-            Text(
-                problem.flow,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+        // Debug-only: Details opens the Inspector flow screen, which DeveloperGate
+        // blocks in release — showing it (and the raw flow id) there is a dead end.
+        // A blank flow names no flow log either (Nav refuses the push), so it is the
+        // same dead end in debug — ProblemBanner already gates on both.
+        if (isDebugBuild() && problem.flow.isNotBlank()) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(0.dp)) {
+                TextButton({ inspector.open(problem.flow) }, Modifier.padding(top = Space.sm).testTag("problem.details")) { Text("Details") }
+                Text(
+                    problem.flow,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
     }
 }
@@ -66,7 +75,7 @@ fun ProblemView(
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun ProblemFrame(
-    badge: Shape,
+    badgeVariant: Int,
     icon: ImageVector,
     tone: Tone,
     title: String,
@@ -78,11 +87,13 @@ private fun ProblemFrame(
         modifier.padding(horizontal = Space.xl, vertical = Space.xxl).widthIn(max = 420.dp).testTag("problem.view"),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Box(Modifier.size(88.dp).background(tone.subtle, badge), Alignment.Center) {
+        // Theme hero badge (variant 2 = Cookie9, 0 = Sunny in the expressive pack),
+        // not a hardcoded Material shape other theme packs would ignore.
+        ThemeBadge(BadgeRole.Hero, tone.subtle, Modifier.size(88.dp), variant = badgeVariant) {
             Icon(icon, null, Modifier.size(36.dp), tint = tone.base)
         }
         Spacer(Modifier.height(Space.xl))
-        Text(title, style = MaterialTheme.typography.headlineSmallEmphasized, textAlign = TextAlign.Center)
+        Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmallEmphasized, textAlign = TextAlign.Center)
         Spacer(Modifier.height(Space.sm))
         Text(
             message,
@@ -105,22 +116,28 @@ private fun PausedView(problem: Problem, onRetry: (() -> Unit)?, modifier: Modif
     val routeId = (LocalRoute.current as? Route.Screen)?.id
     val paused = problem.scope?.let(config::pausedFor) ?: routeId?.let(config::pausedForRoute)
     val fix = paused?.fixAction
-    val isUpdate = fix is StatusFixAction.Update
     val tone = statusTone(fix)
     val notice = paused?.noticeId?.let(config::noticeById)
     val openUpdate = LocalOpenUpdateUrl.current
     val openNotice = LocalOpenNotice.current
     val check = rememberConfigCheck(paused?.scope ?: problem.scope, onCleared = onRetry)
-    TrackScreenUpdateOffer("problem.paused", isUpdate && openUpdate != null)
+    // Only offer Update when this channel can update from that URL; otherwise the
+    // button would be refused by the opener and Check again is the honest action.
+    val updateFix = (fix as? StatusFixAction.Update)
+        ?.takeIf { openUpdate != null && isTrustedUpdateUrl(it.url, config.installChannel) }
+    val canUpdate = updateFix != null
+    TrackScreenUpdateOffer("problem.paused", canUpdate)
     ProblemFrame(
-        (if (isUpdate) MaterialShapes.Cookie9Sided else MaterialShapes.Sunny).toShape(),
-        if (isUpdate) Lucide.Download else Lucide.Wrench,
+        if (canUpdate) 2 else 0,
+        if (canUpdate) Lucide.Download else Lucide.Wrench,
         tone,
         paused?.title ?: problem.title,
         paused?.message ?: problem.message,
         modifier,
     ) {
-        paused?.etaDetail?.let {
+        // Blank is no eta (ClientNotices guards the same field): it rendered
+        // an empty pill with just a clock.
+        paused?.etaDetail?.takeIf { it.isNotBlank() }?.let {
             Spacer(Modifier.height(Space.lg))
             Row(
                 Modifier.background(tone.subtle, AppTheme.shapes.pill).padding(horizontal = Space.md, vertical = Space.sm),
@@ -132,9 +149,9 @@ private fun PausedView(problem: Problem, onRetry: (() -> Unit)?, modifier: Modif
             }
         }
         Spacer(Modifier.height(Space.xl))
-        if (fix is StatusFixAction.Update && openUpdate != null) {
-            Button({ openUpdate(fix.url) }, Modifier.testTag("problem.update"), prefix = Lucide.Download) {
-                Text(fix.label.ifBlank { config.updateButtonLabel.ifBlank { "Update" } })
+        if (updateFix != null && openUpdate != null) {
+            Button({ openUpdate(updateFix.url) }, Modifier.testTag("problem.update"), prefix = Lucide.Download) {
+                Text(updateFix.label.ifBlank { config.updateButtonLabel.ifBlank { "Update" } })
             }
         } else {
             val checking = check.state == ConfigCheckState.Checking || busy

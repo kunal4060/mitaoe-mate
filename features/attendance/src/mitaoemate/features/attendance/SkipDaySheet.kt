@@ -43,10 +43,33 @@ internal fun SkipDaySheet(courses: List<AttendanceCourse>, outlook: Map<String, 
     val scope = rememberCoroutineScope()
     val tones = AppTheme.tones
     val days = outlook.values.flatMap { plan -> plan.days.map { it.day } }.distinct().sorted()
+    // The outlook plan stops at the next exam when one is coming, so
+    // these are not every class day of the semester; name the horizon
+    // instead of letting the calendar imply the semester ends there.
+    val horizon = outlook.values.firstNotNullOfOrNull { it.until }?.let { examDisplayName(it) }
     var mark by rememberSaveable { mutableStateOf(Mark.Skip) }
     var skipped by rememberSaveable { mutableStateOf(emptyList<Int>()) }
     var attended by rememberSaveable { mutableStateOf(emptyList<Int>()) }
     var calendar by rememberSaveable { mutableStateOf(false) }
+    // Saved marks for days that have left the plan (passed, or a refresh
+    // moved them) must not linger: they would hold Clear on and show the
+    // results area with no rows. An empty outlook is not proof, so only
+    // prune against a non-empty day list.
+    LaunchedEffect(days) {
+        // A drifted saved list can repeat a day or hold it in both
+        // lists: toggle's minus removes only the first copy, so the
+        // mark would survive its own un-tap. Skip wins, as stateOf
+        // already reads it first.
+        val cleanSkipped = skipped.distinct()
+        val cleanAttended = attended.distinct().filter { it !in cleanSkipped }
+        if (cleanSkipped != skipped) skipped = cleanSkipped
+        if (cleanAttended != attended) attended = cleanAttended
+        if (days.isNotEmpty()) {
+            val valid = days.toSet()
+            if (skipped.any { it !in valid }) skipped = skipped.filter { it in valid }
+            if (attended.any { it !in valid }) attended = attended.filter { it in valid }
+        }
+    }
     val log: (String, Map<String, String>) -> Unit = { what, fields ->
         scope.logAction("attendance.plan_days", "ui.attendance", "plan days $what", fields)
     }
@@ -61,13 +84,16 @@ internal fun SkipDaySheet(courses: List<AttendanceCourse>, outlook: Map<String, 
                 ) { Text("Clear") }
             }
             Text(
-                "Tap days you plan to skip or attend to see how each course is affected.",
+                "Tap days you plan to skip or attend to see how each course is affected." +
+                    (horizon?.let { " Class days till $it are shown." } ?: ""),
                 Modifier.padding(start = Space.lg, end = Space.lg, top = Space.xs, bottom = Space.md),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             if (days.isEmpty()) {
-                Text("No classes left before the next exam.", Modifier.padding(Space.lg), style = MaterialTheme.typography.bodyLarge)
+                // Not necessarily "before the next exam": the semester may be
+                // over, or the outlook may not have loaded.
+                Text("No upcoming class days to plan.", Modifier.padding(Space.lg), style = MaterialTheme.typography.bodyLarge)
                 return@Column
             }
             val stateOf = { d: Int ->
@@ -87,10 +113,21 @@ internal fun SkipDaySheet(courses: List<AttendanceCourse>, outlook: Map<String, 
                 log("day", mapOf("day" to formatDay(d, "yyyy-MM-dd"), "mark" to if (state == mark) "none" else mark.name.lowercase()))
             }
             val hit = remember(courses, outlook, skipped, attended) {
-                courses.mapNotNull { course ->
+                // Deduped like the list behind the sheet: a repeated
+                // course key crashes the rows' item keys below.
+                courses.distinctBy { it.key }.mapNotNull { course ->
                     val plan = outlook[course.key] ?: return@mapNotNull null
-                    val skip = plan.days.filter { it.day in skipped }.sumOf { it.classes }
-                    val attend = plan.days.filter { it.day in attended }.sumOf { it.classes }
+                    // Long, non-negative, saturating (as Calculator does):
+                    // an Int sumOf could wrap negative and drop the row,
+                    // and a drifted negative count must not subtract.
+                    // One entry per day: PlanDay is a per-day aggregate,
+                    // so a duplicated day is drift, not two lots of
+                    // classes to count twice.
+                    val planDays = plan.days.distinctBy { it.day }
+                    val skip = planDays.filter { it.day in skipped }
+                        .sumOf { it.classes.toLong().coerceAtLeast(0L) }.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+                    val attend = planDays.filter { it.day in attended }
+                        .sumOf { it.classes.toLong().coerceAtLeast(0L) }.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
                     if (skip + attend == 0) null
                     else PlannedCourse(course, attend, skip, projectAttendance(course, attend, skip, 0))
                 }.sortedBy { it.projection.percent }
@@ -115,7 +152,14 @@ internal fun SkipDaySheet(courses: List<AttendanceCourse>, outlook: Map<String, 
                 item("days") {
                     Column(Modifier.animateContentSize(MaterialTheme.motionScheme.defaultSpatialSpec())) {
                         Row(Modifier.padding(start = Space.lg, end = Space.sm), verticalAlignment = Alignment.CenterVertically) {
-                            Text(if (calendar) "Every class day" else "Next 7 days", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                            // The week window starts at the first class day,
+                            // which after a break is not within 7 days of
+                            // today; label the window, not the calendar.
+                            Text(
+                                if (calendar) "Every class day" + (horizon?.let { " till $it" } ?: "") else "Next class week",
+                                Modifier.weight(1f),
+                                style = MaterialTheme.typography.titleSmall,
+                            )
                             Button(
                                 { calendar = !calendar; log("calendar", mapOf("open" to "$calendar")) },
                                 Modifier.testTag("attendance.skip_day.calendar"),
@@ -133,13 +177,20 @@ internal fun SkipDaySheet(courses: List<AttendanceCourse>, outlook: Map<String, 
                                 toggle,
                                 Modifier.padding(horizontal = Space.lg).testTag("attendance.skip_day.month"),
                                 AppTheme.shapes.medium,
+                                labelOf = { d ->
+                                    when (stateOf(d)) {
+                                        Mark.Skip -> "skipping"
+                                        Mark.Attend -> "attending"
+                                        null -> null
+                                    }
+                                },
                             ) { d, tone ->
                                 stateOf(d)?.let { st ->
                                     Icon(if (st == Mark.Skip) Lucide.X else Lucide.Check, null, Modifier.size(12.dp).align(Alignment.TopEnd).padding(top = 4.dp, end = 4.dp), tint = tone?.base ?: Color.Unspecified)
                                 }
                             }
                         } else {
-                            val week = days.filter { it < days.first() + 7 }
+                            val week = days.filter { it.toLong() < days.first().toLong() + 7 } // Long: first + 7 wraps at Int.MAX_VALUE
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(Space.sm), contentPadding = PaddingValues(horizontal = Space.lg)) {
                                 items(week, key = { it }) { d ->
                                     val state = stateOf(d)
@@ -167,7 +218,11 @@ internal fun SkipDaySheet(courses: List<AttendanceCourse>, outlook: Map<String, 
                 items(hit, key = { it.course.key }) { row ->
                     PlanRow(row, outlook[row.course.key]?.unposted ?: 0, Modifier.padding(horizontal = Space.lg))
                 }
-                val others = outlook.size - hit.size
+                // Count from the courses on screen, not the outlook map: it
+                // can hold stale keys, and a course with no plan at all is
+                // unknown, not "no class on those days".
+                val hitKeys = hit.map { it.course.key }.toSet()
+                val others = courses.count { it.key in outlook && it.key !in hitKeys }
                 if (others > 0) item("others") {
                     Text(
                         "$others other ${if (others == 1) "course has" else "courses have"} no class on those days",
@@ -211,7 +266,7 @@ private fun PlanRow(row: PlannedCourse, unposted: Int, modifier: Modifier = Modi
     val unit = { n: Int -> course.labs(n).ifEmpty { if (n == 1) " class" else " classes" } }
     Row(modifier.fillMaxWidth().testTag("attendance.skip_day.course.${course.key}"), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
-            Text(course.name.ifBlank { course.code }, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(course.displayName, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
                 listOfNotNull(
                     if (course.isLab) "Lab" else "Theory",
@@ -223,7 +278,13 @@ private fun PlanRow(row: PlannedCourse, unposted: Int, modifier: Modifier = Modi
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        Text("${projection.baseLabel}% → ", style = MaterialTheme.typography.labelLarge.nums(), color = MaterialTheme.colorScheme.onSurfaceVariant)
+        // Nothing held yet: the base label is the core's 0 placeholder,
+        // not a current percentage to move from.
+        Text(
+            if (course.noClassesYet) "– → " else "${projection.baseLabel}% → ",
+            style = MaterialTheme.typography.labelLarge.nums(),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
         Text(
             "${projection.label}%",
             Modifier.background(tone.subtle, AppTheme.shapes.small).padding(horizontal = 8.dp, vertical = 2.dp),

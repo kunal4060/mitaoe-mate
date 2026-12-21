@@ -37,10 +37,10 @@ internal actual fun appIconChoices(): List<AppIcon> = emptyList()
 internal actual fun rememberCurrentAppIcon(): AppIcon? = AppIcon.Yellow
 
 @Composable
-internal actual fun rememberAppIconApplier(splashStyle: (AppIcon) -> Int): suspend (AppIcon) -> Unit = remember { {} }
+internal actual fun rememberAppIconApplier(splashStyle: (AppIcon) -> Int): suspend (AppIcon) -> Boolean = remember { { false } }
 
 @Composable
-internal actual fun AppIconForeground(lightHead: Boolean, foregroundRes: Int, foregroundLightRes: Int) = Unit
+internal actual fun AppIconForeground(lightBadge: Boolean, foregroundRes: Int, foregroundLightRes: Int) = Unit
 
 @Composable
 internal actual fun rememberOpenLiveUpdatesSettings(): () -> Unit = remember { {} }

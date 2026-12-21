@@ -10,6 +10,43 @@ internal const val VTOP_LOG_SRC = "ui.vtop"
 
 internal data class VtopPage(val url: String, val title: String, val section: String = "")
 
+/** Where the web view's main frame actually is, for the toolbar: never assumed to be ERP. */
+internal data class VtopAddress(val host: String, val secure: Boolean, val erp: Boolean)
+
+/**
+ * The address a toolbar may honestly show for [url], or null before any page (or for a page with
+ * no host, such as `about:blank`). Userinfo is stripped, so `https://mitaoe…@evil.example` reads
+ * as the host it really is; a non-default port stays visible and is never ERP.
+ */
+internal fun vtopAddress(url: String?): VtopAddress? {
+    if (url.isNullOrEmpty()) return null
+    val schemeEnd = url.indexOf("://")
+    if (schemeEnd <= 0) return null
+    val scheme = url.substring(0, schemeEnd).lowercase()
+    if (scheme != "https" && scheme != "http") return null
+    val authority = url.substring(schemeEnd + 3).substringBefore('/').substringBefore('?').substringBefore('#')
+    val hostPort = authority.substringAfterLast('@')
+    if (hostPort.isEmpty()) return null
+    val host: String
+    val port: Int?
+    if (hostPort.startsWith('[')) {
+        val close = hostPort.indexOf(']')
+        if (close < 0) return null
+        host = hostPort.substring(0, close + 1)
+        port = hostPort.substring(close + 1).removePrefix(":").toIntOrNull()
+    } else {
+        val colon = hostPort.lastIndexOf(':')
+        val parsed = if (colon >= 0) hostPort.substring(colon + 1).toIntOrNull() else null
+        host = if (parsed != null) hostPort.substring(0, colon) else hostPort
+        port = parsed
+    }
+    if (host.isEmpty()) return null
+    val defaultPort = if (scheme == "https") 443 else 80
+    val shown = if (port != null && port != defaultPort) "${host.lowercase()}:$port" else host.lowercase()
+    val erp = scheme == "https" && host.lowercase() == VtopScripts.ORIGIN.substringAfter("://") && (port == null || port == 443)
+    return VtopAddress(shown, secure = scheme == "https", erp = erp)
+}
+
 /**
  * Platform-neutral controller for the in-app ERP browser: Android's `VtopBrowser` (`WebView`) and
  * iOS's `VtopIosBrowser` (`WKWebView`).
@@ -22,6 +59,8 @@ internal interface VtopBrowserController {
     val hasContent: Boolean
     val error: String?
     val page: VtopPage?
+    /** The main frame's current address; a redirect can take it off ERP (a payment gateway, say). */
+    val address: VtopAddress?
     val canStepBack: Boolean
     val reloading: Boolean
 
@@ -102,8 +141,11 @@ internal fun formatBytes(bytes: Long): String {
         scaled /= 1_000L
         unitIdx++
     }
-    val unit = units[unitIdx + 1]
     val tenths = (scaled + 50L) / 100L
+    // The band just under a unit boundary rounds up to 1000 of the smaller
+    // unit (999,950 B -> "1000 KB"); promote it to 1 of the next unit.
+    if (tenths >= 10_000L && unitIdx + 1 < units.lastIndex) return "1 ${units[unitIdx + 2]}"
+    val unit = units[unitIdx + 1]
     val whole = tenths / 10L
     val frac = tenths % 10L
     return if (whole >= 100L || frac == 0L) "$whole $unit" else "$whole.$frac $unit"

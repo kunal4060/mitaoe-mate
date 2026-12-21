@@ -34,3 +34,20 @@ fn mess_day_resolves_the_dish_for_the_date_and_skips_days_off_the_menu() {
     assert_eq!(day["meals"][1]["dishes"][0]["name"], "Aloo Curry");
     assert_eq!(mess_day(&menu, None, &windows, OCT_1 + 1), Value::Null);
 }
+
+#[test]
+fn attendance_percent_never_relays_the_computed_placeholder() {
+    // Total all not-posted, ERP printed no percent: the producer's
+    // computed 0.0 is a placeholder, not 0% attendance.
+    assert_eq!(attendance_percent(4, 0, 0.0, None, true), None);
+    // A reported figure relays as ERP showed it, counted or not.
+    assert_eq!(attendance_percent(4, 0, 75.0, Some(75.0), true), Some(75.0));
+    assert_eq!(attendance_percent(4, 0, 75.0, Some(75.0), false), Some(75.0));
+    // Computed fills in only under insights, once a class is counted.
+    assert_eq!(attendance_percent(4, 4, 50.0, None, true), Some(50.0));
+    assert_eq!(attendance_percent(4, 4, 50.0, None, false), None);
+    // Nothing held, and non-finite drift, are no figure.
+    assert_eq!(attendance_percent(0, 0, 0.0, Some(0.0), true), None);
+    assert_eq!(attendance_percent(4, 4, f64::NAN, None, true), None);
+    assert_eq!(attendance_percent(4, 4, 140.0, None, true), Some(100.0));
+}

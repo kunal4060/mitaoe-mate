@@ -568,16 +568,19 @@ fn vanished_rows_parse_empty_and_guard_keeps_good_cache() {
 
 #[test]
 fn truncated_body_never_yields_partial_truth() {
-    // First 200 chars keep the marker comment but cut every row: the
-    // result is empty (guard-protected), never a partial course list
-    // presented as the whole term.
+    // First 200 chars keep the marker comment but cut the summary
+    // boxes and every row: missing required summary is layout drift
+    // (never zeroed summary boxes), and the guard keeps good cache.
     let fixture = include_str!("../fixtures/attendance.html");
     let truncated: String = fixture.chars().take(200).collect();
-    let parsed = attendance::parse_attendance(&truncated, NOW).expect("marker present");
-    assert!(parsed.courses.is_empty());
+    let outcome = attendance::parse_attendance(&truncated, NOW);
+    assert!(
+        matches!(outcome, Err(ErpError::UnrecognisedLayout { .. })),
+        "truncated summary must fail loudly: {outcome:?}"
+    );
     assert_eq!(
-        decide_for_spec(&pagespec::ATTENDANCE, ExistingCache::NonEmpty, Ok(parsed)),
-        CacheDecision::KeepExisting(KeepReason::EmptyOverNonEmpty)
+        decide_for_spec(&pagespec::ATTENDANCE, ExistingCache::NonEmpty, outcome),
+        CacheDecision::KeepExisting(KeepReason::Drift)
     );
 }
 

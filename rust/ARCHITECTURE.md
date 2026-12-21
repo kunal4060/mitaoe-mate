@@ -1,4 +1,11 @@
-# VTOP code architecture
+# VTOP code architecture (legacy copied tree — reference only)
+
+> **Not MITAOE Mate's architecture.** This describes the copied Vitap Mate
+> Rust tree as scaffold/reference (its "13-crate workspace", `backend/`,
+> `mail/`, `deploy/` etc. do not exist here; the workspace now has 17
+> members incl. `erp-proto`/`public-proto`/`mmate-mcp`). MITAOE architecture
+> of record: `docs/ARCHITECTURE.md` + `docs/RUST-CORE.md`. Kept only so the
+> legacy crates remain navigable until excision (D1).
 
 ```
 rust/                    13-crate Cargo workspace
@@ -234,7 +241,9 @@ feature screen → rememberPage (core) → Core (BoltFFI, JNI) → vmate-core �
   prompt in `ShellView::consent` (`ConsentAsk`) for Kotlin (`CookieConsentDialog`,
   `RegnoSheet`, `HandoverSheet` in `features/account/`, answering through
   `Consent.answer` → `Core::consent_answer`): Send, Cancel and "Don't ask again"
-  per kind (`Account`, `Handover`; kept in `consent.json`, dropped on sign-out or another student). Connected apps'
+  per exact scope (kind + payload + action + server; a cookie-only yes never authorises
+  cookie+password, another action, or another server; kept in `consent.json`, dropped on
+  sign-out or another student; legacy kind-only ticks are dropped, never honoured). Connected apps'
   "Ask before handing over your cookie" toggles `CookieKind::Handover` through
   `Core::set_cookie_consent` (`remember_cookie_consent` / `forget_cookie_consent`).
   It fails closed: no shell watching, an empty flow, the app not shown or a
@@ -278,8 +287,8 @@ feature screen → rememberPage (core) → Core (BoltFFI, JNI) → vmate-core �
   "Background proof timeout" (90 s) and tries again at the next open, and holds
   the identity's turn, so a call started meanwhile waits for its JWT instead of
   proving again. Saving the password: asked, Connected apps' "Save your password
-  on the server?" dialog is the consent; unasked, it needs a remembered `Account`
-  yes.
+  on the server?" dialog is the consent; unasked, it needs a remembered grant for that
+  exact cookie+password scope (a cookie-only `Account` tick does not suffice).
 - **Account proof — Burn-After-Proving** (`vmate-core/src/remote/account_proof.rs`,
   gated by feature `proof` behind `IdentityProver` / `BurnProver` in
   `vmate-core/src/remote/plugins.rs`, `vtop-proof` (`#![forbid(unsafe_code)]`),
@@ -494,8 +503,12 @@ synchronous `std::sync::Mutex` critical sections:
     `Shared::consent` and runs them lock-free.
   - `LiveWatch` (`remote/backend/live.rs`) drops `backend_state` and
     `LiveWatch::active` before `LiveListener::on_change`/`on_error`.
-  - `SessionCookies` (`store/cookies.rs`) clones `Arc<dyn SharedCookies>` and
-    drops its mutex before every `CookiePort` HTTP-hop call.
+  - `SessionCookies` (`store/cookies.rs`) drops its mutex before every
+    `CookiePort` call. The one exception is the shared store's dedicated
+    `RwLock` gate, held across `CookiePort` mutations (shared for a set,
+    exclusive for activate/sign-out/clear) with an epoch captured at entry and
+    rechecked under it, so an in-flight set can never land after a clear and
+    resurrect the previous session's cookies.
   - `teardown.rs` calls `SystemPort::on_platform_cleanup` outside `Phase::now`.
 - **Poison recovery:** Every `std::sync::Mutex` in `vmate-core` recovers via
   `.unwrap_or_else(PoisonError::into_inner)` so an unwound panic at `vmate-ffi`
@@ -518,7 +531,7 @@ proportionally to 10 MB by `Core::enforce_store_cap`.
 | `filesDir` | `pages/<sem>/<spec>.json`, `pages/<sem>/attendance_detail/<key>.json`, `pages/<sem>/grade_details/<key>.json`, `pages/<sem>/marks_seen.json`, `pages/<sem>/course_page/{classes,plan}/<key>.json`, `pages/biometric/<day>.json`, `pages/{profile,mentor,grade_history,outing_general,outing_vacation,outing_weekend}.json` | `vmate-core/src/store.rs`, `pages/*` | Frozen `vtop-proto` JSON (plus `marks_seen.json` first-seen map) | Yes (`remove_dir_all`) |
 | `filesDir` | `route.json` | `vmate-core/src/remote/route.rs` | `{"route":"direct"\|"proxy"}` JSON | Yes |
 | `filesDir` | `proxy.json` | `vmate-core/src/remote/route.rs` | Cached `proxy:info` Worker URL + fetched timestamp (6 h TTL) | No |
-| `filesDir` | `consent.json` | `vmate-core/src/remote/consent.rs` | `StoredConsent` JSON (remembered `CookieKind` ticks) | Yes (`STUDENT_FILES`) |
+| `filesDir` | `consent.json` | `vmate-core/src/remote/consent.rs` | `StoredConsent` JSON (remembered scope-exact grants) | Yes (`STUDENT_FILES`) |
 | `filesDir` | `regno_sharing.json` | `vmate-core/src/remote/regno.rs` | Per-regno `shared`/`declined` map JSON | Emptied (empty file kept) |
 | `filesDir` | `access.json` | `vmate-core/src/remote/access.rs` | `StoredAccess` JSON (`invite_exempt` install flag + cached `verified` student access) | `verified` cleared (`invite_exempt` kept) |
 | `filesDir` | `forwarding.json` | `vmate-core/src/remote/forwarding.rs` | `StoredMailbox` JSON (server, mailbox id, address) | Yes (`STUDENT_FILES`; queued to leave) |

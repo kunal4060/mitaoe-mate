@@ -178,3 +178,144 @@ fn text() {
     assert!(!has_value(" n/a ") && has_value("0"));
     assert!(is_serial("Sl.No.") && !is_serial("Name"));
 }
+
+#[test]
+fn mess_fee_word_boundary_and_pincode_only_address() {
+    let mut p = profile();
+    for section in &mut p.sections {
+        for group in &mut section.groups {
+            for f in &mut group.fields {
+                if f.label == "MESS INFORMATION" {
+                    f.value = "Coffee".into();
+                }
+                if group.title == "CURRENT ADDRESS" && f.label != "PINCODE" && f.label != "COUNTRY" {
+                    f.value = "-".into();
+                }
+            }
+        }
+    }
+    let p = Profile::new(p, None);
+    assert_eq!(
+        p.hostel.as_ref().and_then(|h| h.line.as_deref()),
+        Some("4 Bed AC · Coffee")
+    );
+    assert_eq!(p.addresses[0].text, "522000, India");
+}
+
+#[test]
+fn secret_labels_and_debug_redaction() {
+    for label in [
+        "AADHAR NUMBER",
+        "PAN Card",
+        "Passport No",
+        "Bank Account Number",
+        "DATE OF BIRTH",
+        "IFSC Code",
+        // Spelling variants of the same identifiers.
+        "D.O.B",
+        "D.O.B. No",
+        "Birth Date",
+        "Voter ID No",
+        "Driving Licence Number",
+        "Driving License No",
+        "UID Number",
+        "Unique Identification Number",
+        "Bank A/C No",
+        "Bank Details",
+        "IBAN",
+        "SWIFT Code",
+        "GSTIN",
+        "Tax ID No",
+    ] {
+        assert!(is_secret(label), "{label}");
+    }
+    for label in ["COMPANY NAME", "NATIVE LANGUAGE", "PANEL", "DOBSON HALL"] {
+        assert!(!is_secret(label), "{label}");
+    }
+    let field = Field {
+        label: "Aadhar number".into(),
+        value: "123412341234".into(),
+        raw: "123412341234".into(),
+        secret: true,
+    };
+    assert!(!format!("{field:?}").contains("123412341234"));
+    let contact = Contact {
+        label: "Mobile".into(),
+        value: "9876543210".into(),
+        kind: ContactKind::Phone,
+    };
+    assert!(!format!("{contact:?}").contains("9876543210"));
+    // The sub-records redact too: a derived Debug printed the room,
+    // the address text, a parent's name and a mentor message body.
+    let p = Profile::new(profile(), None);
+    let hostel = format!("{:?}", p.hostel);
+    assert!(!hostel.contains("101") && !hostel.contains("MH-2"), "{hostel}");
+    let address = format!("{:?}", p.addresses[0]);
+    assert!(!address.contains("522000"), "{address}");
+    let parent = format!("{:?}", p.parents[0]);
+    assert!(
+        !parent.contains("Ravi") && !parent.contains("9000000000"),
+        "{parent}"
+    );
+    let message = MentorMessage {
+        body: "Meet me".into(),
+        meta: vec!["Date: 01-Nov-2026".into()],
+    };
+    assert!(!format!("{message:?}").contains("Meet me"));
+}
+
+#[test]
+fn label_words_not_substrings_and_duplicates_kept() {
+    // "Username"/"Surname" contain "name" but are not the mentor's name;
+    // a second email stays in `more`; "Message Date" is not the body.
+    let m = Mentor::of(MentorData {
+        details: vec![
+            field("Username", "prof.x"),
+            field("Faculty Name", "Dr. A B"),
+            field("Faculty Email", "a@vitap.ac.in"),
+            field("Email", "b@vitap.ac.in"),
+        ],
+        messages: vec![vtop_proto::types::MentorMessage {
+            fields: vec![
+                field("Message Date", "01-Nov-2026"),
+                field("Message", "Meet me"),
+            ],
+        }],
+        update_time: 3,
+    });
+    assert_eq!(m.name.as_deref(), Some("Dr. A B"));
+    assert_eq!(m.more.len(), 2, "username and the second email");
+    assert_eq!(m.messages[0].body, "Meet me");
+    assert_eq!(m.messages[0].meta, ["Message Date: 01-Nov-2026"]);
+
+    // "Surname" is not the parent's name, and a second mobile is kept.
+    let father = Parent::of(&group(
+        "FATHER DETAILS",
+        vec![
+            field("SURNAME", "SHARMA"),
+            field("FATHER NAME", "RAVI SHARMA"),
+            field("MOBILE NUMBER", "9000000000"),
+            field("MOBILE NUMBER", "9000000001"),
+        ],
+    ));
+    assert_eq!(father.name.as_deref(), Some("Ravi Sharma"));
+    assert_eq!(father.more.len(), 2, "surname and the second mobile");
+
+    // "Shipping" contains "PIN" but is an address line; a second pincode
+    // field is kept as a line instead of replacing the first.
+    let text = address(&group(
+        "CURRENT ADDRESS",
+        vec![
+            field("SHIPPING ADDRESS", "SAMPLE STREET"),
+            field("PINCODE", "522000"),
+            field("PIN CODE", "522001"),
+        ],
+    ));
+    assert!(text.contains("Sample Street"), "{text}");
+    assert!(text.contains("522000") && text.contains("522001"), "{text}");
+
+    assert!(is_secret("PANNo") && is_secret("IFSCCode") && is_secret("UIDNumber"));
+    assert!(!is_secret("Panchayat"));
+    assert_eq!(nice_case("ÉLODIE"), "Élodie");
+    assert_eq!(details_title("INFORMATION"), "More details");
+}

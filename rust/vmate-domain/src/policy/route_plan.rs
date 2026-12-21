@@ -129,13 +129,30 @@ impl RoutePlan {
     }
 
     pub fn on_result(&mut self, route: Route, outcome: Outcome, now: i64) {
+        // Concurrent tries can report out of order: a stale result must not
+        // clear a newer skip, replace a newer failure, or move `last`
+        // backwards.
         match outcome {
             Outcome::Used => {
-                self.skipped.remove(&route);
-                self.last = Some((route, now));
+                if self
+                    .skipped
+                    .get(&route)
+                    .is_none_or(|(failed_at, _)| *failed_at <= now)
+                {
+                    self.skipped.remove(&route);
+                }
+                if self.last.is_none_or(|(_, at)| at <= now) {
+                    self.last = Some((route, now));
+                }
             }
             Outcome::Failed(reason) => {
-                self.skipped.insert(route, (now, reason));
+                if self
+                    .skipped
+                    .get(&route)
+                    .is_none_or(|(failed_at, _)| *failed_at <= now)
+                {
+                    self.skipped.insert(route, (now, reason));
+                }
             }
         }
     }

@@ -20,8 +20,8 @@ use std::path::PathBuf;
 use serde::Serialize;
 use serde_json::Value;
 use vtop_proto::parser::{
-    attendance, biometric, calendar, exam_schedule, grade_history, grades, marks, mentor, profile,
-    timetable,
+    attendance, biometric, calendar, course_page, exam_schedule, grade_history, grades, hostel,
+    marks, mentor, page as login_page, profile, timetable,
 };
 
 const FIXED_NOW: u64 = 1_700_000_000;
@@ -39,10 +39,23 @@ fn fixture(name: &str) -> String {
 }
 
 fn zero_update_time(value: &mut Value) {
-    if let Value::Object(map) = value
-        && map.contains_key("update_time")
-    {
-        map.insert("update_time".into(), Value::from(0));
+    // Everywhere, not just the top level: a nested record carrying its
+    // own update_time must not make the snapshot depend on FIXED_NOW.
+    match value {
+        Value::Object(map) => {
+            if map.contains_key("update_time") {
+                map.insert("update_time".into(), Value::from(0));
+            }
+            for child in map.values_mut() {
+                zero_update_time(child);
+            }
+        }
+        Value::Array(items) => {
+            for child in items {
+                zero_update_time(child);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -50,7 +63,13 @@ fn assert_snapshot(name: &str, parsed: &impl Serialize) {
     let mut actual = serde_json::to_value(parsed).expect("parsed data serialises");
     zero_update_time(&mut actual);
     let path = fixture_dir().join(format!("{name}.expected.json"));
-    if std::env::var_os("UPDATE_SNAPSHOTS").is_some() {
+    if std::env::var_os("UPDATE_SNAPSHOTS").is_some_and(|value| value == "1") {
+        // Snapshots are committed: never regenerate them from pages read
+        // out of another directory, which may be a real student's.
+        assert!(
+            std::env::var_os("FIXTURE_HTML_DIR").is_none(),
+            "refusing to update snapshots from FIXTURE_HTML_DIR"
+        );
         let pretty = serde_json::to_string_pretty(&actual).expect("pretty json");
         std::fs::write(&path, pretty + "\n").expect("write snapshot");
         return;
@@ -343,6 +362,23 @@ fn parsers_never_panic_on_truncated_pages() {
             calendar::parse_calendar_month(page, "01-OCT-2026");
             profile::parse_profile(page, FIXED_NOW);
             mentor::parse_mentor(page, page, FIXED_NOW);
+            hostel::parse_general_outing(page, FIXED_NOW);
+            hostel::parse_weekend_outing(page, FIXED_NOW);
+            hostel::parse_vacation_outing(page, FIXED_NOW);
+            hostel::parse_apply_response(page, 2);
+            hostel::parse_cancel_response(page, "W123");
+            course_page::parse_courses(page, "S", FIXED_NOW);
+            course_page::parse_classes(page, "S", "CSE1001", FIXED_NOW);
+            course_page::parse_detail(page, "S", "70123", FIXED_NOW);
+            login_page::extract_javascript_var(page, "csrfValue");
+            login_page::extract_csrf_token(page);
+            login_page::extract_registration_number(page);
+            login_page::extract_session_fields(page);
+            login_page::extract_captcha_data(page);
+            login_page::login_alert_message(page);
+            login_page::login_page_error(page);
+            login_page::is_invalid_credentials_response(page);
+            login_page::is_security_otp_required_response(page);
         }
     }
 }

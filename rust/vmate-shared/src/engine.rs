@@ -143,24 +143,34 @@ impl GmailGrant {
     /// The grant with its fields trimmed, or `None` when it cannot be
     /// used at all.
     pub fn usable(self) -> Option<Self> {
-        let refresh_token = self.refresh_token.trim().to_string();
-        let client_id = self.client_id.trim().to_string();
-        if refresh_token.is_empty() || client_id.is_empty() {
-            return None;
+        // Google's tokens and client ids/secrets are printable ASCII
+        // with no whitespace. Anything else (a pasted newline, a space
+        // inside, non-ASCII) can never be presented to Google, so the
+        // grant is unusable now rather than failing at sign-in — and a
+        // whitespace-bearing value must not reach a header or form
+        // field downstream.
+        fn clean(value: &str) -> Option<String> {
+            let value = value.trim_ascii();
+            (!value.is_empty() && value.bytes().all(|byte| byte.is_ascii_graphic()))
+                .then(|| value.to_string())
         }
         Some(Self {
-            refresh_token,
-            client_id,
-            client_secret: self
-                .client_secret
-                .map(|secret| secret.trim().to_string())
-                .filter(|secret| !secret.is_empty()),
+            refresh_token: clean(&self.refresh_token)?,
+            client_id: clean(&self.client_id)?,
+            client_secret: match self.client_secret {
+                Some(secret) if !secret.trim_ascii().is_empty() => Some(clean(&secret)?),
+                _ => None,
+            },
             delete_after_reading: self.delete_after_reading,
         })
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// No `Debug`: the sealed vault is a replayable credential (anyone
+/// holding it and the account can ask the engine to sign in), so it
+/// must not land in logs through a derived `Debug`, like the other
+/// secret-bearing types here.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SealedVault {
     pub sealed_vault: String,
@@ -368,6 +378,12 @@ mod tests {
         assert!(grant("r", None).usable().is_some());
         assert!(grant(" ", None).usable().is_none());
         assert_eq!(grant("r", Some(" ")).usable().unwrap().client_secret, None);
+        // Whitespace or non-ASCII inside a field can never be presented
+        // to Google; the grant is unusable, not trimmed into shape.
+        assert!(grant("r t", None).usable().is_none());
+        assert!(grant("r\nt", None).usable().is_none());
+        assert!(grant("ré", None).usable().is_none());
+        assert!(grant("r", Some("s s")).usable().is_none());
     }
 
     /// Every sample of `name` in `vectors/engine.json` reads as `T` and

@@ -54,9 +54,6 @@ internal fun roiSlide(r: WrappedReport): Slide? {
                 val yOf = { s: Int -> pad + h * (1 - ((s - minY) / (100f - minY)).coerceIn(0f, 1f)) }
                 val axis = type(11.5f, 600, 0f, 1.1f).copy(color = ink.text.copy(alpha = 0.85f))
                 Canvas(Modifier.fillMaxSize()) {
-                    val x75 = xOf(75).toPx()
-                    drawLine(ink.text.copy(alpha = 0.7f), Offset(x75, 10.dp.toPx()), Offset(x75, size.height - 10.dp.toPx()), 2.dp.toPx(), StrokeCap.Round, PathEffect.dashPathEffect(floatArrayOf(1f, 7.dp.toPx())))
-                    label(measurer, "75%", axis, Offset(x75 + 6.dp.toPx(), size.height - 26.dp.toPx()))
                     label(measurer, scoreAxis, axis, Offset(12.dp.toPx(), 10.dp.toPx()))
                     val dots = roi.points.map { Offset(xOf(it.attendance).toPx(), yOf(it.score).toPx()) }
                     // Each initial above its dot, else below, right or left: the first spot clear
@@ -132,6 +129,9 @@ internal fun roiSlide(r: WrappedReport): Slide? {
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 internal fun degreeSlide(r: WrappedReport): Slide? {
+    // Entirely GPA rank/trend, CGPA and credits earned: hidden until those semantics
+    // are sourced (see GPA_SEMANTICS_SOURCED), as docs/SCREENS.md hides the CGPA trend.
+    if (!GPA_SEMANTICS_SOURCED) return null
     val d = r.degree?.takeIf { it.semesters.size >= 2 } ?: return null
     val now = d.semesters.firstOrNull { it.current } ?: return null
     val n = d.semesters.size
@@ -156,7 +156,7 @@ internal fun degreeSlide(r: WrappedReport): Slide? {
                     Text("#${d.rank}", color = ink.onShape, style = type(s * 0.48f, 800, -0.05f, 1f), maxLines = 1)
                 }
                 Column(Modifier.weight(1f)) {
-                    H(if (d.rank == 1) "your best\nGPA yet" else "highest\nGPA yet", fits(30f, 26f))
+                    H(if (d.rank == 1) "your best\nGPA yet" else "of $n graded\nsemesters", fits(30f, 26f))
                     P(
                         "${gpa(now.gpa)} this semester, ${count(n, "semester")} graded" + (cgpa?.let { "\n$it" } ?: ""),
                         13f, top = 8,

@@ -35,7 +35,14 @@ class ColorTablesTest {
         return listOf(palette.toneColor(80), quiet.toneColor(25), palette.toneColor(90))
     }
 
-    private fun hex(c: Color) = "%06X".format(c.toArgb() and 0xFFFFFF)
+    private fun hex(c: Color): String {
+        // The generated table writes every colour as 0xFFRRGGBB: a translucent
+        // role must fail here, not silently become opaque in the table.
+        // Locale.ROOT, as in dec() below: the default locale can localize the
+        // digits of a %X conversion, which would generate invalid Kotlin.
+        assertTrue(c.alpha == 1f, "non-opaque colour $c would lose its alpha in ColorTables.kt")
+        return "%06X".format(java.util.Locale.ROOT, c.toArgb() and 0xFFFFFF)
+    }
 
     /** Ten decimals: the last bits of pow/atan2 differ between CPUs (arm64 laptop, x86 CI). */
     private fun dec(d: Double) = "%.10f".format(java.util.Locale.ROOT, d)

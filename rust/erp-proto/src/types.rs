@@ -22,6 +22,8 @@
 //! - ERP-printed values (attendance %, fee balance) are kept next to
 //!   computed ones and preferred for display.
 
+use std::fmt;
+
 use serde::{Deserialize, Serialize};
 
 /// Attendance threshold the **app** applies. Recon-verified: the ERP shows
@@ -31,7 +33,10 @@ pub const ATTENDANCE_THRESHOLD_PERCENT: f32 = 75.0;
 
 /// One label/value pair from a tab or grid whose exact columns recon did
 /// not verify. Carries the data verbatim instead of inventing fields.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// `Debug` is manual and value-free: these pairs carry identity fields
+/// (father's name, address, DOB) on the profile/detail tabs, and a
+/// derived `Debug` would put them in any log or panic that formats one.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LabelValue {
     pub label: String,
     pub value: String,
@@ -40,44 +45,131 @@ pub struct LabelValue {
 /// One generic record row (feedback / grievance / disciplinary /
 /// revaluation / marks-details grids). `status` is lifted out when a field
 /// is labelled `Status`; every field, status included, stays in `fields`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// `status` is derived from `fields`, never trusted from the wire:
+/// deserialisation recomputes it via [`RecordRow::new`], so a corrupt or
+/// hand-edited cache cannot display e.g. `Approved` for a row whose own
+/// fields say `Pending` (or carry conflicting statuses).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RecordRow {
     pub fields: Vec<LabelValue>,
     pub status: Option<String>,
 }
 
+impl<'de> Deserialize<'de> for RecordRow {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        struct Wire {
+            fields: Vec<LabelValue>,
+            // Read only so the stored shape stays accepted; the value
+            // is discarded and recomputed from `fields` below.
+            #[serde(default)]
+            #[allow(dead_code)]
+            status: Option<String>,
+        }
+        let wire = Wire::deserialize(deserializer)?;
+        Ok(Self::new(wire.fields))
+    }
+}
+
+/// Field value by label for generic rows/sections, never first-wins:
+/// blank values are absent (a blank first duplicate must not shadow a
+/// real later one), agreeing duplicates yield the value, and
+/// conflicting non-blank duplicates are ambiguous — `None`, exactly
+/// like a conflicting lifted `Status`, a conflicting page attribute
+/// and a conflicting query argument elsewhere in this crate.
+fn unique_field_value<'a>(fields: &'a [LabelValue], label: &str) -> Option<&'a str> {
+    let label = label.trim();
+    if label.is_empty() {
+        return None;
+    }
+    let mut found: Option<&str> = None;
+    for field in fields
+        .iter()
+        .filter(|f| f.label.trim().eq_ignore_ascii_case(label))
+    {
+        let value = field.value.trim();
+        if value.is_empty() {
+            continue;
+        }
+        match found {
+            // Trimmed, like the lifted `Status`, a query argument and
+            // a page attribute: agreeing duplicates that differ only
+            // in padding must yield the same identity value whichever
+            // copy came first, never a padded PRN/name.
+            None => found = Some(value),
+            Some(existing) if existing == value => {}
+            Some(_) => return None,
+        }
+    }
+    found
+}
+
 impl RecordRow {
     pub fn new(fields: Vec<LabelValue>) -> Self {
-        let status = fields
-            .iter()
-            .find(|f| f.label.trim().eq_ignore_ascii_case("status"))
-            .map(|f| f.value.clone());
+        // A blank status is no status, and conflicting duplicate
+        // `Status` fields are ambiguous: lifting the first would
+        // display e.g. "Pending" for a row that also says "Approved".
+        // Withhold (`None`); every field stays in `fields` verbatim.
+        let mut status: Option<String> = None;
+        for field in &fields {
+            if !field.label.trim().eq_ignore_ascii_case("status") {
+                continue;
+            }
+            let value = field.value.trim();
+            if value.is_empty() {
+                continue;
+            }
+            match &status {
+                None => status = Some(value.to_string()),
+                Some(existing) if existing == value => {}
+                Some(_) => {
+                    status = None;
+                    break;
+                }
+            }
+        }
         Self { fields, status }
     }
 
-    /// Field value by label (case-insensitive), when present.
+    /// Field value by label (case-insensitive), when present and
+    /// unambiguous (see `unique_field_value`). A blank lookup label
+    /// matches nothing (it is a caller bug, not a field).
     pub fn get(&self, label: &str) -> Option<&str> {
-        self.fields
-            .iter()
-            .find(|f| f.label.trim().eq_ignore_ascii_case(label))
-            .map(|f| f.value.as_str())
+        unique_field_value(&self.fields, label)
+    }
+
+    /// True when no field carries a non-blank value: a row of labels
+    /// with blank values is drift, not data, and must not count as a
+    /// non-empty parse for the cache guard.
+    pub fn is_empty(&self) -> bool {
+        self.fields.iter().all(|f| f.value.trim().is_empty())
     }
 }
 
 /// One titled block of label/value fields (a Student Complete Detail tab,
 /// the dashboard's Institute Details widget, the Mentor-Mentee tab, …).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Manual `Debug`: title and field count only (see [`LabelValue`]).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DetailSection {
     pub title: String,
     pub fields: Vec<LabelValue>,
 }
 
 impl DetailSection {
+    /// Field value by label (case-insensitive), when present and
+    /// unambiguous (see `unique_field_value`).
     pub fn get(&self, label: &str) -> Option<&str> {
-        self.fields
-            .iter()
-            .find(|f| f.label.trim().eq_ignore_ascii_case(label))
-            .map(|f| f.value.as_str())
+        unique_field_value(&self.fields, label)
+    }
+
+    /// True when no field carries a non-blank value (see
+    /// [`RecordRow::is_empty`]).
+    pub fn is_empty(&self) -> bool {
+        self.fields.iter().all(|f| f.value.trim().is_empty())
     }
 }
 
@@ -224,8 +316,15 @@ pub enum PercentConsistency {
 }
 
 /// Tolerance (percentage points) when matching a printed % against a
-/// computed one: covers 2-decimal printing and integer rounding.
-pub const PERCENT_MATCH_TOLERANCE: f32 = 0.6;
+/// computed one: covers 2-decimal printing and any integer printing
+/// (rounded, floored or ceiled — the mode is unverified, and a ceiled
+/// present-only figure can sit nearer the OD-counts figure than its
+/// own, which must read `Ambiguous`, never evidence for the wrong rule).
+/// The match is strict (`<`): every one of those printings lands within
+/// less than a point of the true figure (an exact integer prints as
+/// itself), so a printed % a full point away — 75 over a true 74.0 —
+/// is evidence for neither rule, not for the nearer one.
+pub const PERCENT_MATCH_TOLERANCE: f32 = 1.0;
 
 fn percent_consistency(
     erp_percent: Option<f32>,
@@ -233,13 +332,34 @@ fn percent_consistency(
     od: u32,
     total: u32,
 ) -> PercentConsistency {
-    let (Some(erp), true) = (erp_percent, total > 0) else {
+    // A non-finite or out-of-range printed percent (corrupt cache) is
+    // no evidence for either rule, exactly as `percent()` treats it.
+    let (Some(erp), true) = (
+        erp_percent.filter(|p| p.is_finite() && (0.0..=100.0).contains(p)),
+        total > 0,
+    ) else {
         return PercentConsistency::NoErpPercent;
     };
-    let present_only = present as f32 * 100.0 / total as f32;
-    let od_counts = present.saturating_add(od) as f32 * 100.0 / total as f32;
-    let matches_present = (erp - present_only).abs() <= PERCENT_MATCH_TOLERANCE;
-    let matches_od = (erp - od_counts).abs() <= PERCENT_MATCH_TOLERANCE;
+    // u64 sum, never saturating u32: present = u32::MAX, OD = 1,
+    // total = u32::MAX must not saturate into attended == total.
+    let attended = u64::from(present) + u64::from(od);
+    let present_only = (f64::from(present) * 100.0 / f64::from(total)) as f32;
+    let od_counts = (attended as f64 * 100.0 / f64::from(total)) as f32;
+    if present > total || od > total || attended > u64::from(total) {
+        // Counts that cannot all be true (drift/corrupt cache): even
+        // a printed 100% within tolerance of 201/200 = 100.5% — or of
+        // (98 + 3)/100 = 101% — is not evidence for either rule. The
+        // OD-counts planner itself withholds on present + OD > total
+        // (`effective_present`), so consistency must not claim that
+        // rule from the same counts.
+        return PercentConsistency::Inconsistent {
+            erp_percent: erp,
+            present_only_percent: present_only,
+            od_counts_percent: od_counts,
+        };
+    }
+    let matches_present = (erp - present_only).abs() < PERCENT_MATCH_TOLERANCE;
+    let matches_od = (erp - od_counts).abs() < PERCENT_MATCH_TOLERANCE;
     match (matches_present, matches_od) {
         (true, true) => PercentConsistency::Ambiguous,
         (true, false) => PercentConsistency::ConsistentWith(OdRule::PresentOnly),
@@ -252,6 +372,18 @@ fn percent_consistency(
     }
 }
 
+/// Threshold percent as basis points, rounded **up** to the next
+/// 0.01%: quantising can only make the planner stricter (fewer
+/// skippable, more needed), never laxer. `None` for a non-finite or
+/// out-of-range threshold.
+fn threshold_basis_points(threshold_percent: f32) -> Option<u32> {
+    if !threshold_percent.is_finite() || !(0.0..=100.0).contains(&threshold_percent) {
+        return None;
+    }
+    // f64 intermediate so 75.0 lands on exactly 7500, not 7501.
+    Some((f64::from(threshold_percent) * 100.0).ceil() as u32)
+}
+
 impl AttendanceSummary {
     /// See [`PercentConsistency`]: which OD rule the summary boxes'
     /// printed % is consistent with.
@@ -262,13 +394,23 @@ impl AttendanceSummary {
 
 impl AttendanceCourse {
     /// Classes counting as attended under `rule`; `None` when the rule
-    /// is unknown, so no planner figure can be derived from a guess.
+    /// is unknown, so no planner figure can be derived from a guess,
+    /// and `None` when the counts are impossible under that rule
+    /// (attended above total — drift/corrupt cache, or OD already
+    /// inside the present column). Withholding the verdict is the
+    /// safe direction: `skippable` reads 0 and `classes_needed`
+    /// reads `u32::MAX`, never "skip freely, already safe" from a
+    /// 50-of-40 line.
     pub fn effective_present(&self, rule: OdRule) -> Option<u32> {
-        match rule {
+        // Checked, never saturating: present = u32::MAX, OD = 1,
+        // total = u32::MAX is attended above total, not a perfect
+        // line the planner may skip from.
+        let effective = match rule {
             OdRule::PresentOnly => Some(self.classes_present),
-            OdRule::OdCountsAsPresent => Some(self.classes_present.saturating_add(self.classes_od)),
+            OdRule::OdCountsAsPresent => self.classes_present.checked_add(self.classes_od),
             OdRule::Unknown => None,
-        }
+        }?;
+        (effective <= self.classes_total).then_some(effective)
     }
 
     /// Present/total as a percentage, `None` before any class is held.
@@ -290,6 +432,11 @@ impl AttendanceCourse {
             return None;
         }
         let effective = self.effective_present(rule)?;
+        if effective > self.classes_total {
+            // Counts that cannot both be true (drift/corrupt cache):
+            // no honest percent exists, and >100% must never display.
+            return None;
+        }
         Some(effective as f32 * 100.0 / self.classes_total as f32)
     }
 
@@ -308,10 +455,12 @@ impl AttendanceCourse {
     /// a consistency warning (OD may be double-counted in another
     /// column), never a parse error.
     pub fn counts_add_up(&self) -> bool {
+        // Checked, never saturating: present=u32::MAX, absent=1,
+        // total=u32::MAX must not saturate into a false "adds up".
         self.classes_present
-            .saturating_add(self.classes_absent)
-            .saturating_add(self.classes_od)
-            == self.classes_total
+            .checked_add(self.classes_absent)
+            .and_then(|sum| sum.checked_add(self.classes_od))
+            == Some(self.classes_total)
     }
 
     /// The percentage to display: ERP-printed first, computed as fallback.
@@ -343,20 +492,25 @@ impl AttendanceCourse {
     /// rule is [`OdRule::Unknown`] (no verdict from a guessed rule).
     pub fn skippable_with_rule(&self, threshold_percent: f32, rule: OdRule) -> Option<u32> {
         let effective = self.effective_present(rule)?;
-        // effective / (total + skip) >= t  =>  skip <= effective/t - total
-        if !threshold_percent.is_finite() || !(0.0..=100.0).contains(&threshold_percent) {
-            return None;
+        let basis_points = threshold_basis_points(threshold_percent)?;
+        if basis_points == 0 {
+            // A 0% threshold can never be crossed by skipping: the
+            // headroom is unbounded, not zero. `u32::MAX` is the
+            // documented sentinel (pair with `classes_needed` == 0).
+            return Some(u32::MAX);
         }
-        let t = threshold_percent / 100.0;
-        if t <= 0.0 {
+        // Exact integer maths, never f32: a float headroom that rounds
+        // 2.9999999 up to 3.0 would tell a student they may skip one
+        // class too many and land below the line.
+        // effective/(total+skip) >= bp/10000
+        //   => skip <= (effective*10000 - bp*total) / bp
+        let numerator = i128::from(effective) * 10_000
+            - i128::from(basis_points) * i128::from(self.classes_total);
+        if numerator < 0 {
             return Some(0);
         }
-        let headroom = effective as f32 / t - self.classes_total as f32;
-        if headroom <= 0.0 {
-            Some(0)
-        } else {
-            Some(headroom.floor() as u32)
-        }
+        let skip = numerator / i128::from(basis_points);
+        Some(u32::try_from(skip).unwrap_or(u32::MAX))
     }
 
     /// Consecutive classes that must be attended to reach
@@ -373,26 +527,28 @@ impl AttendanceCourse {
     /// the rule is [`OdRule::Unknown`].
     pub fn classes_needed_with_rule(&self, threshold_percent: f32, rule: OdRule) -> Option<u32> {
         let effective = self.effective_present(rule)?;
-        if !threshold_percent.is_finite() || !(0.0..=100.0).contains(&threshold_percent) {
-            return None;
-        }
-        let t = threshold_percent / 100.0;
-        if t <= 0.0 {
+        let basis_points = threshold_basis_points(threshold_percent)?;
+        if basis_points == 0 {
             return Some(0);
         }
-        if t >= 1.0 {
+        if basis_points >= 10_000 {
             // 100% is reachable only when already perfect; attending more
             // classes can never erase a past absence.
             return (effective >= self.classes_total).then_some(0);
         }
-        // (effective + n) / (total + n) >= t
-        //   =>  n >= (t*total - effective)/(1-t)
-        let need = (t * self.classes_total as f32 - effective as f32) / (1.0 - t);
-        if need <= 0.0 {
-            Some(0)
-        } else {
-            Some(need.ceil() as u32)
+        // Exact integer maths (see `skippable_with_rule`):
+        // (effective+n)/(total+n) >= bp/10000
+        //   => n*(10000-bp) >= bp*total - effective*10000
+        let numerator = i128::from(basis_points) * i128::from(self.classes_total)
+            - i128::from(effective) * 10_000;
+        if numerator <= 0 {
+            return Some(0);
         }
+        let denominator = i128::from(10_000 - basis_points);
+        let need = (numerator + denominator - 1) / denominator;
+        // Unreachable within u32 is `None`, never a saturated figure
+        // that still leaves the student below the line.
+        u32::try_from(need).ok()
     }
 }
 
@@ -413,17 +569,20 @@ impl AttendanceData {
     /// a consistency warning — partial table, double-counted OD, or
     /// drift — never a reason to blank the screen.
     pub fn summary_matches_courses(&self) -> bool {
-        let (mut total, mut present, mut absent, mut od) = (0u32, 0u32, 0u32, 0u32);
+        // u128 sums, never saturating u32: corrupt course counts
+        // summing past u32::MAX must not saturate into a false match
+        // with a summary box that also reads u32::MAX.
+        let (mut total, mut present, mut absent, mut od) = (0u128, 0u128, 0u128, 0u128);
         for course in &self.courses {
-            total = total.saturating_add(course.classes_total);
-            present = present.saturating_add(course.classes_present);
-            absent = absent.saturating_add(course.classes_absent);
-            od = od.saturating_add(course.classes_od);
+            total += u128::from(course.classes_total);
+            present += u128::from(course.classes_present);
+            absent += u128::from(course.classes_absent);
+            od += u128::from(course.classes_od);
         }
-        self.summary.total == total
-            && self.summary.present == present
-            && self.summary.absent == absent
-            && self.summary.od == od
+        u128::from(self.summary.total) == total
+            && u128::from(self.summary.present) == present
+            && u128::from(self.summary.absent) == absent
+            && u128::from(self.summary.od) == od
     }
 }
 
@@ -544,11 +703,20 @@ impl InternalMarksCourse {
         let mut any = false;
         for component in &self.components {
             if let Some(obtained) = component.obtained {
+                // A NaN/inf/negative component (corrupt cache) poisons
+                // the whole total: `None`, never a NaN sum to display.
+                if !obtained.is_finite() || obtained < 0.0 {
+                    return None;
+                }
                 total += obtained;
                 any = true;
             }
         }
-        if any { Some(total) } else { None }
+        if any && total.is_finite() {
+            Some(total)
+        } else {
+            None
+        }
     }
 }
 
@@ -686,7 +854,11 @@ fn is_valid_iso_date(text: &str) -> bool {
     let (Some(year), Some(month), Some(day)) = (digits(0..4), digits(5..7), digits(8..10)) else {
         return false;
     };
-    if !(1..=12).contains(&month) || day == 0 {
+    // Same 1970..=2100 bound the Kotlin fee-due reader uses: a year
+    // outside it is a corrupt print, not a due date — `0001-01-15`
+    // would otherwise sort as the earliest instalment and read as
+    // long overdue, and `9999-01-15` as a real far-future due date.
+    if !(1970..=2100).contains(&year) || !(1..=12).contains(&month) || day == 0 {
         return false;
     }
     let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
@@ -699,33 +871,63 @@ fn is_valid_iso_date(text: &str) -> bool {
     day <= days
 }
 
+/// Exact paise sum, clamped to `i64` only at the end. A saturating
+/// `i64` fold is order-dependent — `[MAX, MAX, -MAX]` folds to 0, not
+/// MAX — so corrupt/extreme cache values could display a balance of
+/// zero for a ledger that owes a fortune. `i128` cannot overflow for
+/// any row count that fits in memory.
+fn clamped_paise_sum(values: impl Iterator<Item = i64>) -> i64 {
+    values
+        .fold(0i128, |acc, value| acc + i128::from(value))
+        .clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64
+}
+
 impl FeeStatus {
-    /// Sum of the ERP-printed row balances (saturating: corrupt cache
-    /// values must not overflow-panic or wrap).
+    /// Sum of the ERP-printed row balances (exact, clamped to `i64`:
+    /// corrupt cache values must not overflow-panic, wrap, or
+    /// saturate away in fold order).
     pub fn balance_paise(&self) -> i64 {
-        self.rows
-            .iter()
-            .fold(0i64, |acc, r| acc.saturating_add(r.balance_paise))
+        clamped_paise_sum(self.rows.iter().map(|r| r.balance_paise))
     }
 
     /// Sum of the ERP-printed Total Due column.
     pub fn total_due_paise(&self) -> i64 {
-        self.rows
-            .iter()
-            .fold(0i64, |acc, r| acc.saturating_add(r.total_due_paise))
+        clamped_paise_sum(self.rows.iter().map(|r| r.total_due_paise))
     }
 
     pub fn is_cleared(&self) -> bool {
-        !self.rows.is_empty() && self.balance_paise() <= 0 && self.total_due_paise() <= 0
+        // Per row, never netted: one year's credit balance must not
+        // mask another row's amount still due, and a positive
+        // instalment payable — or a positive fine, even when the
+        // payable is absent/zero — blocks "cleared" even if rows
+        // net to 0. An instalment whose payable the ERP did not
+        // print is unknown, never zero (module convention), so it
+        // blocks "cleared" too: `next_due_date` already counts such
+        // an instalment as due, and the two verdicts must not
+        // contradict each other ("Cleared" beside a due date).
+        !self.rows.is_empty()
+            && self
+                .rows
+                .iter()
+                .all(|r| r.balance_paise <= 0 && r.total_due_paise <= 0)
+            && self.installments.iter().all(|i| {
+                i.payable_paise.is_some_and(|p| p <= 0) && i.fine_paise.is_none_or(|f| f <= 0)
+            })
     }
 
-    /// Earliest instalment due date still shown, for Due/Overdue state
-    /// (may be in the past: that is the overdue case). Only real ISO
-    /// calendar dates count; raw-text or impossible dates (`2026-99-99`)
-    /// are skipped rather than guessed at.
+    /// Earliest instalment due date with an amount still due (or an
+    /// amount the ERP did not print), for Due/Overdue state (may be
+    /// in the past: that is the overdue case). A settled instalment
+    /// (payable known <= 0 and no positive fine) never counts: its
+    /// past date would read as overdue on a cleared ledger. Only
+    /// real ISO calendar dates count; raw-text or impossible dates
+    /// (`2026-99-99`, year 0000) are skipped rather than guessed at.
     pub fn next_due_date(&self) -> Option<&str> {
         self.installments
             .iter()
+            .filter(|i| {
+                i.payable_paise.is_none_or(|p| p > 0) || i.fine_paise.is_some_and(|f| f > 0)
+            })
             .filter_map(|i| i.due_date.as_deref())
             .filter(|d| is_valid_iso_date(d))
             .min()
@@ -739,7 +941,11 @@ impl FeeStatus {
 
 /// A notice attachment behind the ERP's "View Attachment" affordance. The
 /// file itself is a host download through the session, never parsed here;
-/// `url` is the session-discovered target when the parser can see one.
+/// `url` is retained only when it is a plain public https URL — a
+/// session-discovered href (relative or absolute), a private/localhost/
+/// IP-literal host, or any other non-public target is dropped by the
+/// parser (`url: None`, label kept) and re-discovered through the live
+/// session, never persisted in the cached payload.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NoticeAttachment {
     /// Link label verbatim (`View Attachment` in the ERP).
@@ -877,8 +1083,9 @@ pub struct AdmitCardData {
 
 /// The signed-in student's profile summary (Student Information). Column
 /// set beyond identity is unverified, so anything else the ERP shows rides
-/// in `extra` verbatim.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// in `extra` verbatim. Manual `Debug`: presence and counts only, never
+/// name/PRN/email/phone (see [`LabelValue`]).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StudentProfile {
     pub name: String,
     /// PRN / enrolment number as printed.
@@ -897,11 +1104,57 @@ pub struct StudentProfile {
 
 /// Student Complete Detail identity tabs (Student Info, Personal, Address,
 /// Qualification) as generic sections — all data, no invented columns.
-/// Privacy-sensitive: cache stays on-device, never logged.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Privacy-sensitive: cache stays on-device, never logged. Manual
+/// `Debug` (section/field counts only) so formatting one cannot break
+/// that rule by accident.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StudentDetailData {
     pub sections: Vec<DetailSection>,
     pub fetched_at_unix: u64,
+}
+
+impl fmt::Debug for LabelValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LabelValue")
+            .field("label", &self.label)
+            .field("value", &"<redacted>")
+            .finish()
+    }
+}
+
+impl fmt::Debug for DetailSection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DetailSection")
+            .field("title", &self.title)
+            .field("fields", &self.fields.len())
+            .finish()
+    }
+}
+
+impl fmt::Debug for StudentProfile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StudentProfile")
+            .field("name", &"<redacted>")
+            .field("prn", &self.prn.is_some())
+            .field("email", &self.email.is_some())
+            .field("phone", &self.phone.is_some())
+            .field("extra", &self.extra.len())
+            .field("fetched_at_unix", &self.fetched_at_unix)
+            .finish()
+    }
+}
+
+impl fmt::Debug for StudentDetailData {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StudentDetailData")
+            .field("sections", &self.sections.len())
+            .field(
+                "fields",
+                &self.sections.iter().map(|s| s.fields.len()).sum::<usize>(),
+            )
+            .field("fetched_at_unix", &self.fetched_at_unix)
+            .finish()
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1098,18 +1351,70 @@ pub struct DashboardData {
 impl DashboardData {
     /// True when no widget carried anything — the layout-drift guard.
     pub fn is_empty(&self) -> bool {
-        self.institute.is_empty()
-            && self.attendance_overall_percent.is_none()
+        // Blank institute values and an invalid printed percent
+        // (NaN / outside 0..=100, as `AttendanceCourse::percent`
+        // treats it) are drift, not data: either alone must not
+        // count as a non-empty parse for the cache guard. The same
+        // holds for a widget vector of blank-primary rows (empty
+        // grid rows in a drifted layout): length alone is not data.
+        fn blank(text: &str) -> bool {
+            text.trim().is_empty()
+        }
+        fn opt_blank(text: Option<&String>) -> bool {
+            text.is_none_or(|text| blank(text))
+        }
+        fn notice_blank(notice: &Notice) -> bool {
+            blank(&notice.title)
+                && opt_blank(notice.date.as_ref())
+                && opt_blank(notice.category.as_ref())
+                && opt_blank(notice.body.as_ref())
+                && opt_blank(notice.source.as_ref())
+                && opt_blank(notice.expires_on.as_ref())
+                && notice.attachment.as_ref().is_none_or(|attachment| {
+                    opt_blank(attachment.label.as_ref()) && opt_blank(attachment.url.as_ref())
+                })
+        }
+        self.institute.iter().all(|f| blank(&f.value))
+            && self
+                .attendance_overall_percent
+                .is_none_or(|p| !(p.is_finite() && (0.0..=100.0).contains(&p)))
             && self.assignments_count.is_none()
-            && self.announcements.is_empty()
-            && self.notifications.is_empty()
-            && self.today_timetable.is_empty()
-            && self.class_timetable.is_empty()
-            && self.attendance_by_subject.is_empty()
-            && self.exam_timetable.is_empty()
-            && self.placement.is_empty()
-            && self.holidays.is_empty()
-            && self.notices.is_empty()
+            && self.announcements.iter().all(notice_blank)
+            && self.notifications.iter().all(notice_blank)
+            && self
+                .today_timetable
+                .iter()
+                .all(|e| blank(&e.slot_label) && blank(&e.course_code))
+            && self
+                .class_timetable
+                .iter()
+                .all(|s| blank(&s.slot_label) && blank(&s.course_code))
+            && self.attendance_by_subject.iter().all(|r| {
+                blank(&r.subject)
+                    && r.lectures_present == 0
+                    && r.lectures_total == 0
+                    && r.percent
+                        .is_none_or(|p| !(p.is_finite() && (0.0..=100.0).contains(&p)))
+            })
+            && self.exam_timetable.iter().all(|e| {
+                blank(&e.date)
+                    && blank(&e.slot_label)
+                    && blank(&e.course_code)
+                    && opt_blank(e.course_name.as_ref())
+                    && opt_blank(e.semester.as_ref())
+            })
+            && self.placement.iter().all(|r| {
+                blank(&r.company)
+                    && opt_blank(r.date.as_ref())
+                    && opt_blank(r.salary.as_ref())
+                    && opt_blank(r.eligibility.as_ref())
+                    && opt_blank(r.degree_branch.as_ref())
+            })
+            && self
+                .holidays
+                .iter()
+                .all(|h| blank(&h.title) && blank(&h.date) && opt_blank(h.day.as_ref()))
+            && self.notices.iter().all(notice_blank)
     }
 }
 
@@ -1132,6 +1437,48 @@ mod tests {
     }
 
     #[test]
+    fn profile_debug_redacts_identity_values() {
+        let profile = StudentProfile {
+            name: "Mock Student".into(),
+            prn: Some("PRN-SECRET-1".into()),
+            programme: None,
+            branch: None,
+            semester: None,
+            division: None,
+            batch: None,
+            email: Some("mock@example.invalid".into()),
+            phone: Some("9876543210".into()),
+            extra: vec![LabelValue {
+                label: "Father Name".into(),
+                value: "Mock Father".into(),
+            }],
+            fetched_at_unix: 7,
+        };
+        let detail = StudentDetailData {
+            sections: vec![DetailSection {
+                title: "Address".into(),
+                fields: vec![LabelValue {
+                    label: "Current Address".into(),
+                    value: "1 Mock Street".into(),
+                }],
+            }],
+            fetched_at_unix: 7,
+        };
+        for shown in [format!("{profile:?}"), format!("{detail:?}")] {
+            for secret in [
+                "Mock Student",
+                "PRN-SECRET-1",
+                "mock@example.invalid",
+                "9876543210",
+                "Mock Father",
+                "1 Mock Street",
+            ] {
+                assert!(!shown.contains(secret), "{secret} in {shown}");
+            }
+        }
+    }
+
+    #[test]
     fn percent_and_planner_math() {
         let c = course(40, 34); // 85%
         assert_eq!(c.computed_percent(), Some(85.0));
@@ -1143,6 +1490,99 @@ mod tests {
         assert_eq!(low.classes_needed(ATTENDANCE_THRESHOLD_PERCENT), 8); // 36/48=75%
 
         assert_eq!(course(0, 0).computed_percent(), None);
+        // Total 0 is safe, not a verdict: no percent, nothing to
+        // skip, nothing needed yet.
+        let none_held = course(0, 0);
+        assert_eq!(none_held.percent(), None);
+        assert_eq!(none_held.skippable(ATTENDANCE_THRESHOLD_PERCENT), 0);
+        assert_eq!(none_held.classes_needed(ATTENDANCE_THRESHOLD_PERCENT), 0);
+    }
+
+    #[test]
+    fn impossible_counts_withhold_the_planner_verdict() {
+        // 50 present of 40 held (125%): no percent, and the planner
+        // must not say "skip 26, already safe" from corrupt counts.
+        let mut impossible = course(40, 40);
+        impossible.classes_present = 50;
+        impossible.classes_absent = 0;
+        impossible.erp_percent = Some(100.0);
+        assert_eq!(impossible.computed_percent(), None);
+        assert_eq!(impossible.effective_present(OdRule::PresentOnly), None);
+        assert_eq!(
+            impossible.skippable_with_rule(ATTENDANCE_THRESHOLD_PERCENT, OdRule::PresentOnly),
+            None
+        );
+        assert_eq!(impossible.skippable(ATTENDANCE_THRESHOLD_PERCENT), 0);
+        assert_eq!(
+            impossible.classes_needed(ATTENDANCE_THRESHOLD_PERCENT),
+            u32::MAX
+        );
+        assert!(matches!(
+            impossible.percent_consistency(),
+            PercentConsistency::Inconsistent { .. }
+        ));
+
+        // Present within total but present + OD above it (OD already
+        // inside the present column): present-only still computes,
+        // the OD-counts rule withholds instead of reading 112.5%.
+        let mut od_double = course(40, 40);
+        od_double.classes_od = 5;
+        od_double.classes_absent = 0;
+        assert_eq!(od_double.computed_percent(), Some(100.0));
+        assert_eq!(
+            od_double.computed_percent_with_rule(OdRule::OdCountsAsPresent),
+            None
+        );
+        assert_eq!(
+            od_double.skippable_with_rule(ATTENDANCE_THRESHOLD_PERCENT, OdRule::OdCountsAsPresent),
+            None
+        );
+        // 201/200 = 100.5% is within tolerance of a printed 100%,
+        // but impossible counts are evidence for neither rule.
+        let mut near = course(200, 200);
+        near.classes_present = 201;
+        near.erp_percent = Some(100.0);
+        assert!(matches!(
+            near.percent_consistency(),
+            PercentConsistency::Inconsistent { .. }
+        ));
+        // Each count within total, but present + OD above it: the
+        // OD-counts figure (101%) sits within tolerance of a printed
+        // 100% while present-only (98%) does not — still no evidence
+        // for the OD rule, whose planner withholds on these counts.
+        let mut over = course(100, 98);
+        over.classes_od = 3;
+        over.classes_absent = 0;
+        over.erp_percent = Some(100.0);
+        assert!(matches!(
+            over.percent_consistency(),
+            PercentConsistency::Inconsistent { .. }
+        ));
+        // Saturating boundary: present = total = u32::MAX with one
+        // OD on top is attended above total. A saturating add read
+        // it as a perfect line (100%, skippable headroom); the
+        // OD-counts verdict must withhold and consistency must not
+        // call the printed 100% ambiguous evidence.
+        let mut extreme = course(u32::MAX, u32::MAX);
+        extreme.classes_od = 1;
+        extreme.classes_absent = 0;
+        extreme.erp_percent = Some(100.0);
+        assert_eq!(extreme.effective_present(OdRule::OdCountsAsPresent), None);
+        assert_eq!(
+            extreme.computed_percent_with_rule(OdRule::OdCountsAsPresent),
+            None
+        );
+        assert_eq!(
+            extreme.skippable_with_rule(
+                ATTENDANCE_THRESHOLD_PERCENT,
+                OdRule::OdCountsAsPresent
+            ),
+            None
+        );
+        assert!(matches!(
+            extreme.percent_consistency(),
+            PercentConsistency::Inconsistent { .. }
+        ));
     }
 
     fn course_with_od(
@@ -1219,6 +1659,27 @@ mod tests {
         // Integer-rounded printed % still matches within tolerance.
         let rounded = course_with_od(38, 27, 0, Some(71.0));
         assert_eq!(rounded.percent_consistency(), PercentConsistency::Ambiguous);
+        // Integer-ceiled present-only % (31/34 = 91.2 -> 92) is still
+        // evidence for present-only when OD-counts is far away.
+        let ceiled = course_with_od(34, 31, 1, Some(92.0));
+        assert_eq!(
+            ceiled.percent_consistency(),
+            PercentConsistency::ConsistentWith(OdRule::PresentOnly)
+        );
+        // But a ceiled present-only 92 (310/340 = 91.2) sitting nearer
+        // the OD-counts figure (314/340 = 92.4) is evidence for
+        // neither rule, never for OD-counts.
+        let nearer_od = course_with_od(340, 310, 4, Some(92.0));
+        assert_eq!(nearer_od.percent_consistency(), PercentConsistency::Ambiguous);
+        // A full point away is no printing of the true figure (74.0
+        // prints as 74 rounded, floored or ceiled): a printed 75 over
+        // present-only 74.0, OD-counts 84.0, is evidence for neither
+        // rule — it must not measure the rule as present-only.
+        let full_point = course_with_od(100, 74, 10, Some(75.0));
+        assert!(matches!(
+            full_point.percent_consistency(),
+            PercentConsistency::Inconsistent { .. }
+        ));
     }
 
     #[test]
@@ -1319,5 +1780,198 @@ mod tests {
         ]);
         assert_eq!(row.status.as_deref(), Some("Pending"));
         assert_eq!(row.get("subject"), Some("Mock"));
+        // Blank status is no status; conflicting duplicates withhold.
+        let blank = RecordRow::new(vec![LabelValue {
+            label: "Status".into(),
+            value: "  ".into(),
+        }]);
+        assert_eq!(blank.status, None);
+        assert!(blank.is_empty());
+        let conflict = RecordRow::new(vec![
+            LabelValue {
+                label: "Status".into(),
+                value: "Pending".into(),
+            },
+            LabelValue {
+                label: "status".into(),
+                value: "Approved".into(),
+            },
+        ]);
+        assert_eq!(conflict.status, None);
+        assert_eq!(conflict.get(""), None);
+        assert_eq!(conflict.get("  "), None);
+        // `get` must not bypass the withheld status by first-wins,
+        // a blank duplicate must not shadow a real value, and
+        // agreeing duplicates still read as the value.
+        assert_eq!(conflict.get("status"), None);
+        let blank_first = RecordRow::new(vec![
+            LabelValue {
+                label: "Mentor Name".into(),
+                value: " ".into(),
+            },
+            LabelValue {
+                label: "Mentor Name".into(),
+                value: "Prof. Mock".into(),
+            },
+        ]);
+        assert_eq!(blank_first.get("mentor name"), Some("Prof. Mock"));
+        let agreeing = DetailSection {
+            title: "Student Info".into(),
+            fields: vec![
+                LabelValue {
+                    label: "PRN".into(),
+                    value: "MOCK1".into(),
+                },
+                LabelValue {
+                    label: "prn".into(),
+                    value: " MOCK1 ".into(),
+                },
+                LabelValue {
+                    label: "Branch".into(),
+                    value: " ".into(),
+                },
+            ],
+        };
+        assert_eq!(agreeing.get("PRN"), Some("MOCK1"));
+        assert_eq!(agreeing.get("Branch"), None, "blank is absent");
+        // Padding on the first copy must not leak into the identity
+        // value either: agreeing duplicates read trimmed.
+        let padded_first = DetailSection {
+            title: "Student Info".into(),
+            fields: vec![
+                LabelValue {
+                    label: "PRN".into(),
+                    value: " MOCK1 ".into(),
+                },
+                LabelValue {
+                    label: "prn".into(),
+                    value: "MOCK1".into(),
+                },
+            ],
+        };
+        assert_eq!(padded_first.get("PRN"), Some("MOCK1"));
+    }
+
+    #[test]
+    fn saturating_counts_never_fake_consistency() {
+        let mut c = course(40, 40);
+        c.classes_present = u32::MAX;
+        c.classes_absent = 1;
+        c.classes_total = u32::MAX;
+        assert!(!c.counts_add_up(), "MAX + 1 must not saturate to MAX");
+        let data = AttendanceData {
+            semester: None,
+            session: None,
+            summary: AttendanceSummary {
+                total: u32::MAX,
+                present: u32::MAX,
+                absent: 0,
+                od: 0,
+                percent: None,
+            },
+            courses: vec![c.clone(), c],
+            fetched_at_unix: 0,
+        };
+        assert!(
+            !data.summary_matches_courses(),
+            "course sums past u32::MAX must not saturate into a match"
+        );
+    }
+
+    #[test]
+    fn fee_fine_blocks_cleared_and_settled_date_is_not_due() {
+        let row = FeeRow {
+            year: "2099".into(),
+            semester: None,
+            category: "Mock".into(),
+            total_paise: 0,
+            paid_paise: 0,
+            balance_paise: 0,
+            concession_paise: 0,
+            refund_paise: 0,
+            total_due_paise: 0,
+        };
+        let installment = |due: &str, fine: Option<i64>, payable: Option<i64>| FeeInstallment {
+            label: None,
+            due_date: Some(due.into()),
+            fine_paise: fine,
+            payable_paise: payable,
+        };
+        let mut status = FeeStatus {
+            kind: FeeKind::Academic,
+            rows: vec![row],
+            installments: vec![installment("2026-08-01", Some(0), Some(0))],
+            fetched_at_unix: 0,
+        };
+        assert!(status.is_cleared());
+        assert_eq!(status.next_due_date(), None, "settled date is not due");
+        status.installments = vec![installment("2027-01-15", Some(500), None)];
+        assert!(!status.is_cleared(), "positive fine blocks cleared");
+        assert_eq!(status.next_due_date(), Some("2027-01-15"));
+        status.installments = vec![installment("0000-01-01", None, Some(500))];
+        assert_eq!(status.next_due_date(), None, "year 0000 is not a date");
+        for absurd in ["0001-01-15", "1969-12-31", "2101-01-01", "9999-01-15"] {
+            status.installments = vec![installment(absurd, None, Some(500))];
+            assert_eq!(status.next_due_date(), None, "{absurd} is not a due date");
+        }
+        status.installments = vec![installment("2100-12-31", None, Some(500))];
+        assert_eq!(status.next_due_date(), Some("2100-12-31"));
+        // Dated instalment, payable not printed: unknown is not zero.
+        // It counts as due, so it must also block "cleared".
+        status.installments = vec![installment("2027-01-15", None, None)];
+        assert_eq!(status.next_due_date(), Some("2027-01-15"));
+        assert!(!status.is_cleared(), "unknown payable blocks cleared");
+        // Sums are exact until the final clamp, in any fold order:
+        // a saturating i64 fold of [MAX, MAX, -MAX] would read 0.
+        let base = status.rows.first().expect("row").clone();
+        let extreme = |balance: i64| FeeRow {
+            balance_paise: balance,
+            total_due_paise: balance,
+            ..base.clone()
+        };
+        status.rows = vec![extreme(i64::MAX), extreme(i64::MAX), extreme(-i64::MAX)];
+        assert_eq!(status.balance_paise(), i64::MAX);
+        assert_eq!(status.total_due_paise(), i64::MAX);
+        status.rows = vec![extreme(i64::MIN), extreme(i64::MIN), extreme(i64::MAX)];
+        assert_eq!(status.balance_paise(), i64::MIN + 1);
+    }
+
+    #[test]
+    fn dashboard_blank_or_invalid_widgets_are_empty() {
+        let mut data = DashboardData {
+            institute: vec![LabelValue {
+                label: "Institute".into(),
+                value: "  ".into(),
+            }],
+            attendance_overall_percent: Some(f32::NAN),
+            assignments_count: None,
+            announcements: Vec::new(),
+            notifications: Vec::new(),
+            today_timetable: Vec::new(),
+            class_timetable: Vec::new(),
+            attendance_by_subject: Vec::new(),
+            exam_timetable: Vec::new(),
+            placement: Vec::new(),
+            holidays: Vec::new(),
+            notices: Vec::new(),
+            fetched_at_unix: 0,
+        };
+        assert!(data.is_empty());
+        data.attendance_overall_percent = Some(150.0);
+        assert!(data.is_empty());
+        // A widget vector of blank-primary rows is not data either.
+        data.notices = vec![Notice {
+            id: None,
+            title: " ".into(),
+            date: None,
+            category: None,
+            body: None,
+            attachment: None,
+            source: None,
+            expires_on: None,
+        }];
+        assert!(data.is_empty());
+        data.attendance_overall_percent = Some(81.11);
+        assert!(!data.is_empty());
     }
 }

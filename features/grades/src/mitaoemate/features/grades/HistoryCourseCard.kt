@@ -26,15 +26,20 @@ import mitaoemate.ui.tappable
 internal fun HistoryCourseCard(course: HistoryCourse, expanded: Boolean, onToggle: () -> Unit, modifier: Modifier = Modifier, shape: Shape = AppTheme.shapes.large) {
     val scheme = MaterialTheme.colorScheme
     val motion = MaterialTheme.motionScheme
-    val parts = course.components.isNotEmpty()
+    val title = course.title.ifBlank { course.code }.ifBlank { "Course" }
+    val gradeLabel = course.grade.trim().takeIf { it.isNotEmpty() && it != "-" } ?: "none"
+    val subtitle = listOf(course.code, course.distribution).map { it.trim() }.filter { it.isNotEmpty() }.joinToString(" · ")
+    // A component with neither label nor declared date expands to a blank row.
+    val components = course.components.filter { it.label.isNotBlank() || it.declared.isNotBlank() }
+    val parts = components.isNotEmpty()
     val chevron by animateFloatAsState(if (expanded) 180f else 0f, motion.defaultSpatialSpec())
     SectionCard(
         modifier.fillMaxWidth()
-            .then(if (parts) Modifier.tappable(onToggle, course.title, Role.Button, pressedScale = 0.99f) else Modifier)
+            .then(if (parts) Modifier.tappable(onToggle, title, Role.Button, pressedScale = 0.99f) else Modifier)
             .testTag("grades.history.${course.key}")
             .semantics {
                 if (parts) stateDescription = if (expanded) "expanded" else "collapsed"
-                contentDescription = "${course.title}, grade ${course.grade}" + (course.credits?.let { ", ${it.creditsLabel()} credits" } ?: "")
+                contentDescription = "$title, grade $gradeLabel" + (course.credits?.takeIf { it.isFinite() && it >= 0.0 }?.let { ", ${it.creditsLabel()} ${if (it == 1.0) "credit" else "credits"}" } ?: "")
             },
         shape = shape,
     ) {
@@ -42,15 +47,19 @@ internal fun HistoryCourseCard(course: HistoryCourse, expanded: Boolean, onToggl
             GradeBadge(course.grade)
             Spacer(Modifier.width(Space.md))
             Column(Modifier.weight(1f)) {
-                Text(course.title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Text(
-                    listOf(course.code, course.distribution).filter { it.isNotBlank() }.joinToString(" · "),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = scheme.onSurfaceVariant,
-                    maxLines = 1,
-                )
+                Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (subtitle.isNotEmpty()) {
+                    Text(
+                        subtitle,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = scheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
-            course.credits?.let {
+            // Negative credits are drift, not a "-4 credits" column.
+            course.credits?.takeIf { it.isFinite() && it >= 0.0 }?.let {
                 Spacer(Modifier.width(Space.md))
                 Column(horizontalAlignment = Alignment.End) {
                     Text(it.creditsLabel(), style = MaterialTheme.typography.titleLargeEmphasized.nums())
@@ -69,11 +78,13 @@ internal fun HistoryCourseCard(course: HistoryCourse, expanded: Boolean, onToggl
         ) {
             Column(Modifier.padding(top = Space.md)) {
                 HorizontalDivider(color = scheme.outlineVariant)
-                course.components.forEach { part ->
+                components.forEach { part ->
                     Row(Modifier.fillMaxWidth().padding(top = Space.sm), verticalAlignment = Alignment.CenterVertically) {
-                        Text(part.label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                        Text(part.label.trim(), Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         if (part.declared.isNotBlank()) {
-                            Text("Declared ${part.declared}", style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant)
+                            // Width-capped: a drift-length date must not
+                            // squeeze the component label to nothing.
+                            Text("Declared ${part.declared.trim()}", Modifier.widthIn(max = 160.dp), style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }

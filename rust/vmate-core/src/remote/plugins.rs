@@ -1,7 +1,9 @@
 //! Optional cryptography plugins behind Cargo features (`proof`).
 //!
 //! Keeping `vtop-proof` behind a trait here lets the rest of `remote` compile
-//! and type-check cleanly with `--no-default-features` while keeping default builds identical.
+//! and type-check cleanly without it. `proof` is off by default everywhere
+//! (including `vmate-ffi`); it compiles only via explicit `proof`/`remote-server`,
+//! pending Kunal's D1 delete-vs-freeze decision.
 
 use std::sync::Arc;
 
@@ -277,7 +279,16 @@ mod tests {
             "Account verification is unavailable in this version of the app."
         );
         assert!(prover.session_id("JSESSIONID=abc").is_none());
-        let core = Core::for_test(std::env::temp_dir());
+        // Own directory, not bare temp_dir(): SettingsStore caches
+        // process-wide by directory, so temp_dir() shares one store (and
+        // <temp>/settings.json) with every parallel test doing the same.
+        let dir = std::env::temp_dir().join(format!(
+            "vmate-core-disabled-prover-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let core = Core::for_test(dir);
         let prep_err = prover
             .prepare(&core, "t", "d", SecretString::new("s".into()))
             .err()

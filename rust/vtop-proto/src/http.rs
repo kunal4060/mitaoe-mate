@@ -67,6 +67,23 @@ impl Request {
     pub fn multipart(url: impl Into<String>, fields: &[(&str, &str)]) -> Self {
         let mut body = String::new();
         for (name, value) in fields {
+            // A name must not break out of its quoted parameter, and a
+            // value must not forge a boundary and inject extra fields
+            // (the values are server-supplied tokens). Corrupting such a
+            // value fails the request; injecting a field could pass it.
+            let name: String = name
+                .chars()
+                .map(|c| {
+                    // A trailing backslash would escape the closing
+                    // quote for parsers that honour `\"` in the name.
+                    if matches!(c, '"' | '\\' | '\r' | '\n') {
+                        '_'
+                    } else {
+                        c
+                    }
+                })
+                .collect();
+            let value = value.replace(BOUNDARY, "mitaoemate-boundary");
             body.push_str(&format!(
                 "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n"
             ));
@@ -96,13 +113,26 @@ impl Request {
     }
 }
 
+/// The URL as `Debug` may show it: no query/fragment (a download's query
+/// carries the CSRF token) and no userinfo (it can carry a password).
+pub(crate) fn debug_url(url: &str) -> String {
+    let url = url.split(['?', '#']).next().unwrap_or(url);
+    match url.split_once("://") {
+        Some((scheme, rest)) => {
+            let authority_end = rest.find('/').unwrap_or(rest.len());
+            let (authority, path) = rest.split_at_checked(authority_end).unwrap_or((rest, ""));
+            match authority.rsplit_once('@') {
+                Some((_, host)) => format!("{scheme}://{host}{path}"),
+                None => url.to_string(),
+            }
+        }
+        None => url.to_string(),
+    }
+}
+
 impl fmt::Debug for Request {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let url = self
-            .url
-            .split_once('?')
-            .map_or(self.url.as_str(), |(url, _)| url);
-        write!(f, "{:?} {url}", self.method)
+        write!(f, "{:?} {}", self.method, debug_url(&self.url))
     }
 }
 
@@ -157,7 +187,7 @@ impl Response {
 
 impl fmt::Debug for Response {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} {}", self.status, self.url)
+        write!(f, "{} {}", self.status, debug_url(&self.url))
     }
 }
 
@@ -233,10 +263,20 @@ pub fn http_date(unix: u64) -> String {
 
 /// An HTTP date, `Sun, 06 Nov 1994 08:49:37 GMT`, as unix seconds ([`http_date`] backwards).
 pub fn parse_http_date(text: &str) -> Option<u64> {
-    let mut parts = text.split_whitespace().skip(1);
-    let day: i64 = parts.next()?.parse().ok()?;
+    let mut parts = text.split_whitespace();
+    // `Sun,` — the weekday is checked against the date below, not skipped:
+    // a header whose weekday disagrees with its date is not one to trust
+    // for "when did the server send this".
+    let weekday = crate::dates::Weekday::parse_short_ascii_ci(parts.next()?.strip_suffix(',')?)?;
+    let digits = |part: &str| {
+        part.bytes()
+            .all(|b| b.is_ascii_digit())
+            .then(|| part.parse::<i64>().ok())
+            .flatten()
+    };
+    let day: i64 = digits(parts.next()?)?;
     let month = i64::from(crate::dates::parse_month_exact(parts.next()?)?);
-    let year: i64 = parts.next()?.parse().ok()?;
+    let year: i64 = digits(parts.next()?)?;
     if !(1970..=9999).contains(&year) {
         return None;
     }
@@ -245,9 +285,9 @@ pub fn parse_http_date(text: &str) -> Option<u64> {
         return None;
     }
     let mut clock = parts.next()?.split(':');
-    let hour: i64 = clock.next()?.parse().ok()?;
-    let minute: i64 = clock.next()?.parse().ok()?;
-    let second: i64 = clock.next()?.parse().ok()?;
+    let hour: i64 = digits(clock.next()?)?;
+    let minute: i64 = digits(clock.next()?)?;
+    let second: i64 = digits(clock.next()?)?;
     if clock.next().is_some()
         || !(0..=23).contains(&hour)
         || !(0..=59).contains(&minute)
@@ -260,6 +300,9 @@ pub fn parse_http_date(text: &str) -> Option<u64> {
         return None;
     }
     let days = crate::dates::day_number(day, month, year);
+    if crate::dates::weekday(days) != weekday {
+        return None;
+    }
     let total = days
         .checked_mul(86_400)?
         .checked_add(hour.checked_mul(3600)?)?
@@ -272,14 +315,52 @@ pub fn parse_http_date(text: &str) -> Option<u64> {
 /// or fragment, `/` when empty). `None` for anything without `scheme://`.
 pub fn url_parts(url: &str) -> Option<(&str, String, &str)> {
     let (scheme, rest) = url.split_once("://")?;
+    let mut scheme_chars = scheme.chars();
+    if !scheme_chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+        || !scheme_chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+    {
+        return None;
+    }
     let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let (authority, rest) = rest.split_at_checked(end)?;
     let authority = authority
         .rsplit_once('@')
         .map_or(authority, |(_, host)| host);
+    // A port, when present, is digits in range; anything else is not a
+    // host:port the transport would agree with us about.
+    let valid_port = |port: &str| {
+        !port.is_empty()
+            && port.bytes().all(|b| b.is_ascii_digit())
+            && port.parse::<u32>().is_ok_and(|port| port <= 65_535)
+    };
     let host = match authority.strip_prefix('[') {
-        Some(v6) => v6.split(']').next().unwrap_or_default(),
-        None => authority.split(':').next().unwrap_or_default(),
+        Some(v6) => {
+            let (host, after) = v6.split_once(']')?;
+            if !(after.is_empty() || after.strip_prefix(':').is_some_and(valid_port))
+                || host.is_empty()
+                || !host
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() || matches!(b, b':' | b'.'))
+            {
+                return None;
+            }
+            host
+        }
+        None => {
+            let (host, port) = match authority.split_once(':') {
+                Some((host, port)) => (host, Some(port)),
+                None => (authority, None),
+            };
+            if port.is_some_and(|port| !valid_port(port))
+                || host.is_empty()
+                || !host
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_'))
+            {
+                return None;
+            }
+            host
+        }
     };
     let path = rest.split(['?', '#']).next().unwrap_or_default();
     Some((
@@ -294,7 +375,18 @@ pub fn url_parts(url: &str) -> Option<(&str, String, &str)> {
 /// segments are kept as they are (VTOP sends none).
 pub fn join_url(base: &str, location: &str) -> Option<String> {
     let location = location.trim();
-    if location.contains("://") {
+    // Absolute only when `scheme://` leads: a `://` inside a relative
+    // location's query (`/x?u=https://…`) does not make it absolute.
+    if let Some((scheme, _)) = location.split_once("://")
+        && !scheme.is_empty()
+        && scheme
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+        && scheme
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic())
+    {
         return Some(location.to_string());
     }
     let (scheme, rest) = base.split_once("://")?;
@@ -302,7 +394,10 @@ pub fn join_url(base: &str, location: &str) -> Option<String> {
     let (authority, path) = rest.split_at_checked(origin_end)?;
     let origin = format!("{scheme}://{authority}");
     let path = path.split(['?', '#']).next().unwrap_or_default();
-    Some(if let Some(after) = location.strip_prefix("//") {
+    let path = if path.is_empty() { "/" } else { path };
+    Some(if location.is_empty() || location.starts_with('#') {
+        format!("{origin}{path}{location}")
+    } else if let Some(after) = location.strip_prefix("//") {
         format!("{scheme}://{after}")
     } else if location.starts_with('/') {
         format!("{origin}{location}")
@@ -343,7 +438,34 @@ pub fn cookie_pairs(cookie_header: &str) -> Vec<(String, String)> {
         };
         let name = raw_name.trim();
         let value = raw_value.trim();
-        if name.is_empty() || value.is_empty() || is_cookie_attribute_name(name) {
+        // Names are tokens and values must not carry controls: pairs are
+        // rejoined into a `Cookie` header, where a CR/LF would inject
+        // whole new headers.
+        if name.is_empty()
+            || value.is_empty()
+            || is_cookie_attribute_name(name)
+            || !name.bytes().all(|b| {
+                b.is_ascii_alphanumeric()
+                    || matches!(
+                        b,
+                        b'!' | b'#'
+                            | b'$'
+                            | b'%'
+                            | b'&'
+                            | b'\''
+                            | b'*'
+                            | b'+'
+                            | b'-'
+                            | b'.'
+                            | b'^'
+                            | b'_'
+                            | b'`'
+                            | b'|'
+                            | b'~'
+                    )
+            })
+            || value.chars().any(char::is_control)
+        {
             continue;
         }
 
@@ -418,6 +540,10 @@ mod tests {
         assert_eq!(parse_http_date("Sun, 06 Nov 1994 08:49:37 +0530"), None);
         assert_eq!(parse_http_date("Sun, 06 Nov 1994 08:49:37 PST"), None);
         assert_eq!(parse_http_date("Sun, 06 Nov 1994 08:49:37 GMT extra"), None);
+        // 06 Nov 1994 was a Sunday; a lying weekday is rejected, as are
+        // signed components `i64` parsing alone would accept.
+        assert_eq!(parse_http_date("Mon, 06 Nov 1994 08:49:37 GMT"), None);
+        assert_eq!(parse_http_date("Sun, +6 Nov 1994 08:49:37 GMT"), None);
     }
 
     #[test]
@@ -462,6 +588,14 @@ mod tests {
             !shown.contains("secret") && !shown.contains("token"),
             "{shown}"
         );
+        // A download's query carries the CSRF token, in both directions.
+        let download = Request::get("https://vtop.example/dl?_csrf=secret#frag");
+        let answered = Response {
+            url: "https://vtop.example/dl?_csrf=secret".into(),
+            ..response
+        };
+        let shown = format!("{download:?} {answered:?}");
+        assert!(!shown.contains("secret"), "{shown}");
     }
 
     #[test]
@@ -517,6 +651,49 @@ mod tests {
             );
         }
         assert_eq!(join_url("http://h:1", "a").as_deref(), Some("http://h:1/a"));
+        // `://` in a query does not make a relative location absolute;
+        // fragment-only and empty keep the base path.
+        assert_eq!(
+            join_url(base, "/x?u=https://o.example/").as_deref(),
+            Some("https://v.example/x?u=https://o.example/")
+        );
+        assert_eq!(
+            join_url(base, "#frag").as_deref(),
+            Some("https://v.example/vtop/login/x#frag")
+        );
+        assert_eq!(
+            join_url(base, "").as_deref(),
+            Some("https://v.example/vtop/login/x")
+        );
+        assert_eq!(url_parts("https:///vtop"), None);
+        assert_eq!(url_parts("1https://v.example/vtop"), None);
+        assert_eq!(url_parts("https://v.example:99999/vtop"), None);
+        assert_eq!(url_parts("https://v.example:evil/vtop"), None);
+        assert_eq!(url_parts("https://[::1/vtop"), None);
+        assert_eq!(
+            url_parts("https://[::1]:8443/vtop"),
+            Some(("https", "::1".to_string(), "/vtop"))
+        );
+        assert_eq!(url_parts("https://vtop example/vtop"), None);
+    }
+
+    #[test]
+    fn debug_hides_url_userinfo_and_multipart_cannot_inject_fields() {
+        let shown = format!("{:?}", Request::get("https://user:secret@v.example/x?y=1"));
+        assert!(
+            !shown.contains("secret") && !shown.contains("user"),
+            "{shown}"
+        );
+        let request = Request::multipart(
+            "https://vtop.example/m",
+            &[(
+                "a\"\\\r\nInjected: 1",
+                &format!("x\r\n--{BOUNDARY}\r\n\r\nforged"),
+            )],
+        );
+        let body = String::from_utf8(request.body).unwrap();
+        assert_eq!(body.matches(BOUNDARY).count(), 2, "{body}");
+        assert!(!body.contains("\r\nInjected"), "{body}");
     }
 
     #[test]

@@ -191,6 +191,13 @@ fn marks_published_and_updated() {
     was.records[0].marks[0].weightage = "10".into();
     let out = dt(MARKS, &json(&was), &json(&reweighed));
     assert_eq!(out[0].body, "Weightage changed · CAT-1 10 → 15");
+    // Max and weightage moving together are two changes, not one.
+    let mut both = reweighed.clone();
+    both.records[0].marks[0].maxmarks = "60".into();
+    let out = dt(MARKS, &json(&was), &json(&both));
+    assert_eq!(out.len(), 2);
+    assert_eq!(out[0].body, "Max marks changed · CAT-1 50 → 60");
+    assert_eq!(out[1].body, "Weightage changed · CAT-1 10 → 15");
     assert!(
         dt(
             MARKS,
@@ -385,6 +392,32 @@ fn grades_published_and_changed() {
     assert_eq!(out[0].body, "Grade changed · B → A");
     assert!(dt(GRADES, &json(&grade("")), &json(&grade("F")))[0].urgent);
     assert!(dt(GRADES, &json(&grade("A")), &json(&grade("A"))).is_empty());
+}
+
+#[test]
+fn embedded_theory_and_lab_sharing_a_course_id_do_not_collapse() {
+    // Exam papers: same course id, theory and lab, only the lab moves.
+    let mut old = exam("16-Nov-2026", "CB 101");
+    let mut lab = old.exams[0].records[0].clone();
+    lab.course_type = "ELA".into();
+    old.exams[0].records.push(lab);
+    let mut new = old.clone();
+    new.exams[0].records[1].venue = "CB 202".into();
+    let out = dt(EXAMS, &json(&old), &json(&new));
+    assert_eq!(out.len(), 1);
+    assert!(out[0].body.contains("venue CB 202"), "{}", out[0].body);
+
+    // Grades: same course id, theory A and lab B; the lab grade moves.
+    let mut old = grade("A");
+    let mut lab = old.courses[0].clone();
+    lab.course_type = "ELA".into();
+    lab.grade = "B".into();
+    old.courses.push(lab);
+    let mut new = old.clone();
+    new.courses[1].grade = "S".into();
+    let out = dt(GRADES, &json(&old), &json(&new));
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].body, "Grade changed · B → S");
 }
 
 fn general(status: &str) -> Vec<u8> {
@@ -1211,4 +1244,135 @@ fn outing_mentor_to_warden_transition_is_neutral_and_declined_is_danger() {
         ChangeTone::Positive
     );
     assert!(!approved[0].urgent);
+}
+
+#[test]
+fn store_ids_semester_dedupe_and_future_notifications() {
+    let mut store = ChangeStore::default();
+    let d = |body: &str| draft(ChangeKind::Marks, "Course", body, "", None);
+    // Two batches in the same millisecond mint distinct ids, and the
+    // same words under another semester are not a repeat.
+    assert_eq!(add(&mut store, vec![d("a")], Some("S"), 1_000), 1);
+    assert_eq!(add(&mut store, vec![d("b")], Some("S"), 1_000), 1);
+    assert_eq!(add(&mut store, vec![d("a")], Some("T"), 1_000), 1);
+    let ids: BTreeSet<_> = store.changes.iter().map(|c| c.id.as_str()).collect();
+    assert_eq!(ids.len(), store.changes.len());
+    // A future-dated change is not notified early (and again later),
+    // and the watermark never moves backwards.
+    store.notified_ms = Some(500);
+    let batch = store.select_notifications(900, &[]);
+    assert!(batch.changes.is_empty());
+    assert_eq!(batch.watermark_ms, 900);
+    let batch = store.select_notifications(400, &[]);
+    assert_eq!(batch.watermark_ms, 500);
+}
+
+#[test]
+fn max_marks_change_is_news() {
+    let mut was = marks_of("40", &["CAT-1"]);
+    was.records[0].marks[0].maxmarks = "50".into();
+    let mut now = marks_of("40", &["CAT-1"]);
+    now.records[0].marks[0].maxmarks = "60".into();
+    let out = dt(MARKS, &json(&was), &json(&now));
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].body, "Max marks changed · CAT-1 50 → 60");
+}
+
+#[test]
+fn add_counts_only_what_survives_the_keep_cap() {
+    let mut store = ChangeStore::default();
+    let drafts: Vec<_> = (0..KEEP + 5)
+        .map(|n| draft(ChangeKind::Marks, "Course", &format!("change {n}"), "", None))
+        .collect();
+    assert_eq!(add(&mut store, drafts, None, 1_000), KEEP);
+    assert_eq!(store.changes.len(), KEEP);
+}
+
+#[test]
+fn round3_percent_marks_and_calendar_order() {
+    // Below the line never rounds up onto it.
+    assert_eq!(percent_text(74.6), "74.6%");
+    assert_eq!(percent_text(74.999), "74.99%");
+    assert_eq!(percent_text(75.0), "75%");
+    // 10/10 → 15/20 is a fall in share, so the tone warns.
+    let was = marks_rows(&[("Quiz", "10", "10")]);
+    let now = marks_rows(&[("Quiz", "15", "20")]);
+    let out = dt(MARKS, &json(&was), &json(&now));
+    assert_eq!(out.len(), 1);
+    assert_eq!(
+        out[0].delta.as_ref().map(|delta| delta.tone),
+        Some(ChangeTone::Warning)
+    );
+    // A weightage appearing from "-" is a first posting, not a change.
+    let mut was = marks_of("40", &["CAT-1"]);
+    was.records[0].marks[0].weightage = "-".into();
+    let mut now = marks_of("40", &["CAT-1"]);
+    now.records[0].marks[0].weightage = "10".into();
+    assert!(dt(MARKS, &json(&was), &json(&now)).is_empty());
+    // A removed earlier day reads before a changed later one.
+    let context = Context {
+        names: BTreeMap::new(),
+        today: epoch_day("2026-11-21").unwrap(),
+    };
+    let old = cal(&[
+        ("2026-11-22", "Holiday", "Deepavali"),
+        ("2026-11-24", "Instructional Day", ""),
+    ]);
+    let new = cal(&[("2026-11-24", "Holiday", "Founders Day")]);
+    let out = detect(CALENDAR, &old, &new, &context);
+    assert_eq!(out.len(), 1);
+    assert!(
+        out[0].body.find("22 Nov").unwrap() < out[0].body.find("24 Nov").unwrap(),
+        "{}",
+        out[0].body
+    );
+    // A mixed-case name key still names the course.
+    let context = Context {
+        names: [("Cse4007".to_string(), "Digital Image Processing".to_string())].into(),
+        today: 0,
+    };
+    assert_eq!(
+        context.name("", "CSE4007"),
+        "Digital Image Processing"
+    );
+}
+
+#[test]
+fn round4_exam_time_semester_and_split_marks() {
+    // The same range written another way is not a move; the end moving is.
+    assert!(same_exam_time("9:30 AM-11:00 AM", "09:30 AM - 11:00 AM"));
+    assert!(!same_exam_time("09:30 AM - 11:00 AM", "09:30 AM - 12:00 PM"));
+    // Semester spellings normalise across prime/add/dedupe.
+    let mut store = ChangeStore::default();
+    assert!(!prime(&mut store, Some(" AP1 "), Some("AP1"), MARKS));
+    assert!(prime(&mut store, Some("AP1"), Some(" AP1 "), MARKS));
+    let one = || draft(ChangeKind::Marks, "Course", "New marks", "CAT 1", None);
+    assert_eq!(add(&mut store, vec![one()], Some("-"), 1_000), 1);
+    assert_eq!(add(&mut store, vec![one()], None, 2_000), 0);
+    // A stored change with no course_key/semester, or a null semester, reads.
+    let change: Change = serde_json::from_str(
+        r#"{"id":"1","kind":"Marks","at_ms":1,"title":"T","body":"B","semester":null}"#,
+    )
+    .unwrap();
+    assert_eq!(change.semester, None);
+    assert_eq!(change.course_key, None);
+    // A course split over two records on both sides diffs as one:
+    // only the genuinely new CAT-2 fires, once.
+    let mut was = marks_of("10", &["CAT-1"]);
+    was.records.push(was.records[0].clone());
+    was.records[1].marks[0].markstitle = "Quiz".into();
+    let mut now = was.clone();
+    now.records[1].marks.push(MarksRecordEach {
+        serial: "9".into(),
+        markstitle: "CAT-2".into(),
+        maxmarks: "50".into(),
+        weightage: String::new(),
+        status: String::new(),
+        scoredmark: "20".into(),
+        weightagemark: String::new(),
+        remark: String::new(),
+    });
+    let out = dt(MARKS, &json(&was), &json(&now));
+    assert_eq!(out.len(), 1, "{out:?}");
+    assert!(out[0].body.contains("CAT-2"), "{}", out[0].body);
 }

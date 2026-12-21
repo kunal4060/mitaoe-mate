@@ -201,19 +201,55 @@ impl FileSystem for RealFs {
     }
 
     fn write_atomic(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
-        let mut temp_name = path
-            .file_name()
-            .map_or_else(Default::default, OsStr::to_os_string);
-        temp_name.push(format!(
-            ".{}.{}.tmp",
-            std::process::id(),
-            self.next.fetch_add(1, Ordering::Relaxed)
-        ));
-        let temp = path.with_file_name(temp_name);
-        let written = File::create(&temp)
+        // `create_new`, never truncating a temp another writer (or a planted
+        // symlink) already holds, and owner-only: these files hold sealed
+        // passwords and tokens. A name collision just takes the next number.
+        let mut temp = path.to_path_buf();
+        let mut created = None;
+        let mut ours = false;
+        for _ in 0..16 {
+            let mut temp_name = path
+                .file_name()
+                .map_or_else(Default::default, OsStr::to_os_string);
+            temp_name.push(format!(
+                ".{}.{}.tmp",
+                std::process::id(),
+                self.next.fetch_add(1, Ordering::Relaxed)
+            ));
+            temp = path.with_file_name(temp_name);
+            let mut options = fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            match options.open(&temp) {
+                Ok(file) => {
+                    ours = true;
+                    created = Some(Ok(file));
+                    break;
+                }
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(error) => {
+                    created = Some(Err(error));
+                    break;
+                }
+            }
+        }
+        let written = created
+            .unwrap_or_else(|| {
+                Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "temporary file name kept colliding",
+                ))
+            })
             .and_then(|mut file| file.write_all(bytes).and_then(|()| file.sync_all()))
             .and_then(|()| fs::rename(&temp, path));
+        // Only a temp this call created is this call's to remove: a colliding
+        // name belongs to another writer (or a planted symlink).
         if written.is_err()
+            && ours
             && let Err(error) = fs::remove_file(&temp)
             && error.kind() != io::ErrorKind::NotFound
         {

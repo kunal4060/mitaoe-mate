@@ -36,8 +36,6 @@ use vmate_domain::forwarding::SetupStep;
 use vmate_domain::foundations::docs::{DocKind, DocSort};
 use vmate_domain::foundations::session_phase::Setup;
 #[cfg(feature = "remote-server")]
-use vmate_domain::policy::consent::CookieKind;
-#[cfg(feature = "remote-server")]
 use vmate_domain::policy::consent::RegnoSharing;
 use vmate_domain::policy::settings_rows::{
     DownloadFolder, OtpSource, ThemeMode, TimetableViewMode, TunableKey,
@@ -164,10 +162,14 @@ fn account_json_legacy_plaintext_upgrades_and_opens_without_data_loss() {
         r#"{"username":"22BCE0001","password":"v3-plain-password","registration_number":"22BCE0001"}"#,
     );
 
-    let core = dir.open(Shared {
-        cipher: Some(Arc::new(TestCipher("k1"))),
-        ..Shared::default()
-    });
+    // Debuggable: `saved_password` is debuggable-only, and this test reads it back.
+    let core = dir.open(
+        Shared {
+            cipher: Some(Arc::new(TestCipher("k1"))),
+            ..Shared::default()
+        }
+        .debuggable_for_test(),
+    );
 
     assert_eq!(core.signed_in_user("f".into()), Some("22BCE0001".into()));
     let saved = core.saved_account("f".into()).unwrap();
@@ -202,10 +204,14 @@ fn account_json_sealed_opens_with_standing_flags_preserved() {
         ),
     );
 
-    let core = dir.open(Shared {
-        cipher: Some(Arc::new(TestCipher("k1"))),
-        ..Shared::default()
-    });
+    // Debuggable: `saved_password` is debuggable-only, and this test reads it back.
+    let core = dir.open(
+        Shared {
+            cipher: Some(Arc::new(TestCipher("k1"))),
+            ..Shared::default()
+        }
+        .debuggable_for_test(),
+    );
 
     assert_eq!(core.signed_in_user("f".into()), Some("22BCE0002".into()));
     assert_eq!(
@@ -273,7 +279,7 @@ fn settings_json_v324_deserializes_with_all_fields_intact() {
             "color_choice": "blue",
             "pure_black": true,
             "display_size": 110,
-            "avatar_path": "/data/user/0/avatar.jpg",
+            "avatar_path": "/data/user/0/com.mitaoe.mate/files/avatar-1700000000000.webp",
             "nav_tabs": ["timetable", "attendance", "marks", "more"],
             "developer_enabled": true,
             "inspect_traffic": true,
@@ -306,6 +312,7 @@ fn settings_json_v324_deserializes_with_all_fields_intact() {
         }"#,
     );
 
+    dir.write_file("avatar-1700000000000.webp", "webp");
     let store = SettingsStore::open(dir.files.to_string_lossy().into_owned());
     let s = store.get();
     assert!(!s.show_skip_advice);
@@ -320,7 +327,9 @@ fn settings_json_v324_deserializes_with_all_fields_intact() {
     assert_eq!(s.color_choice.as_deref(), Some("blue"));
     assert!(s.pure_black);
     assert_eq!(s.display_size, 110);
-    assert_eq!(s.avatar_path.as_deref(), Some("/data/user/0/avatar.jpg"));
+    // The legacy absolute avatar path migrates to its bare confined name (the file
+    // itself is present in the fixture, as on a real upgrade; a restore without it drops).
+    assert_eq!(s.avatar_path.as_deref(), Some("avatar-1700000000000.webp"));
     assert_eq!(s.nav_tabs, vec!["timetable", "attendance", "marks", "more"]);
     assert!(s.developer_enabled);
     assert!(s.inspect_traffic);
@@ -439,10 +448,9 @@ async fn regno_sharing_and_consent_json_v324_open_without_data_loss() {
 
     let core = dir.open(Shared::default());
     assert_eq!(core.regno_sharing("f".into()).await, RegnoSharing::Shared);
-    assert_eq!(
-        core.cookie_consent_remembered("f".into()),
-        vec![CookieKind::Account, CookieKind::Handover]
-    );
+    // Legacy kind-only consent ticks named no payload/action/server: they open fine but are
+    // dropped, never honoured, so the student is asked again under a scoped grant.
+    assert_eq!(core.cookie_consent_remembered("f".into()), Vec::new());
 
     // Declined student reads as Declined.
     let dir2 = UpgradeDir::new("regno-declined");
@@ -783,10 +791,14 @@ async fn full_v324_install_opens_all_files_together_without_data_loss() {
         "{\"id\":\"r1\",\"flows\":[\"r1\"],\"title\":\"Marks\",\"trigger\":\"Pulled\",\"t\":1733200000000,\"steps\":[{\"label\":\"Marks\",\"state\":\"Done\",\"t\":1733200000000,\"end\":1733200000500,\"pages\":[]}]}\n",
     );
 
-    let core = dir.open(Shared {
-        cipher: Some(Arc::new(TestCipher("k1"))),
-        ..Shared::default()
-    });
+    // Debuggable: `saved_password` is debuggable-only, and this test reads it back.
+    let core = dir.open(
+        Shared {
+            cipher: Some(Arc::new(TestCipher("k1"))),
+            ..Shared::default()
+        }
+        .debuggable_for_test(),
+    );
 
     assert_eq!(core.signed_in_user("f".into()), Some("22BCE0001".into()));
     assert_eq!(

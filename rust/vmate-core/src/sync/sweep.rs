@@ -9,6 +9,7 @@
 //! first failure, slow or dropped page so it never competes with the student.
 //! Flow `sync.stale`, log src `sync.stale`.
 
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -78,6 +79,9 @@ enum Step {
 #[derive(Default)]
 struct SweepState {
     running: bool,
+    /// Bumped on every start and cancel, so a cancelled sweep's guard dropping late
+    /// cannot mark a newer sweep not-running (letting a second one start beside it).
+    generation: u64,
     task: Option<async_executor::Task<()>>,
     #[cfg(test)]
     done: Vec<oneshot::Sender<Step>>,
@@ -99,7 +103,8 @@ impl Sweep {
         let schedule = fetcher.schedule();
         let settings = fetcher.settings();
         let quick_ms = i64::from(settings.tunable(TunableKey::SweepQuick)) * 1000;
-        if ms > quick_ms
+        if ms < 0
+            || ms > quick_ms
             || schedule.flight.slow_link()
             || !settings.auto_refresh
             || !fetcher.on_screen()
@@ -116,11 +121,14 @@ impl Sweep {
             return false;
         };
         state.running = true;
+        state.generation = state.generation.wrapping_add(1);
+        let generation = state.generation;
         let fetcher_run = fetcher.clone();
         let id = flow_id();
         let task = schedule.runtime.spawn(&id.clone(), async move {
             let mut guard = SweepRunning {
                 fetcher: fetcher_run.as_ref(),
+                generation,
                 end: None,
             };
             let end = run_sweep(&fetcher_run, id).await;
@@ -136,6 +144,11 @@ impl Sweep {
         let task = {
             let mut state = self.lock();
             state.running = false;
+            state.generation = state.generation.wrapping_add(1);
+            #[cfg(test)]
+            for tx in state.done.drain(..) {
+                let _ = tx.send(Step::Stop("cancelled".into()));
+            }
             state.task.take()
         };
         drop(task);
@@ -156,12 +169,16 @@ impl Sweep {
 
 struct SweepRunning<'a> {
     fetcher: &'a dyn PageFetcher,
+    generation: u64,
     end: Option<Step>,
 }
 
 impl Drop for SweepRunning<'_> {
     fn drop(&mut self) {
         let mut state = self.fetcher.schedule().sweep.lock();
+        if state.generation != self.generation {
+            return; // Cancelled and superseded: the newer sweep owns `running` now.
+        }
         state.running = false;
         #[cfg(test)]
         {
@@ -217,12 +234,18 @@ fn due(fetcher: &dyn PageFetcher, id: &str, updated_at: Option<i64>) -> Option<i
     } else {
         base_max_age_s
     };
-    (now_s - at >= max_age_s).then_some(at)
+    let max_age_s = max_age_s.max(0);
+    let age_s = now_s.saturating_sub(at);
+    // A copy dated far in the future (clock set back) is as untrustworthy as a stale
+    // one; without this it would never come due until the clock caught up.
+    (age_s >= max_age_s || age_s < -max_age_s).then_some(at)
 }
 
 /// Waits for idle activity and [`QUIET_MS`], then runs `fetch` through [`super::Flight`] under
-/// `key` at background priority. Stops on app leave, auto-refresh off, drop, cancel, error, or
-/// slow page.
+/// `key` at background priority. Stops on app leave, auto-refresh off, the remote pause
+/// landing, drop, cancel, error, or slow page. `still_due` is re-checked after the quiet
+/// spell (the student may have fetched the page meanwhile, or put it on screen), and
+/// `fetch` is only built once the step actually runs.
 #[expect(
     clippy::too_many_arguments,
     reason = "internal step helper passing queue key and log id separately"
@@ -235,14 +258,43 @@ async fn run_step(
     label: &str,
     at: i64,
     fetched: &mut usize,
-    fetch: BoxFuture<'static, Result<(), CoreError>>,
+    still_due: &dyn Fn(&dyn PageFetcher) -> bool,
+    fetch: impl FnOnce() -> BoxFuture<'static, Result<(), CoreError>>,
 ) -> Step {
+    if fetcher.background_sync_paused() {
+        return Step::Stop("background sync paused".into());
+    }
     let schedule = fetcher.schedule();
-    schedule.activity.wait_idle().await;
-    schedule.runtime.clock().sleep(QUIET_MS).await;
+    // Idle, then a full quiet spell with no activity at all: work that starts and
+    // finishes inside the spell restarts it, rather than the sweep stepping in
+    // immediately behind the student's own fetch.
+    loop {
+        schedule.activity.wait_idle().await;
+        let idle_since = schedule.activity.idle_since_ms();
+        schedule.runtime.clock().sleep(QUIET_MS).await;
+        // Gates re-checked inside the wait, not only after it: activity that
+        // keeps restarting the quiet spell must not keep a sweep alive (and
+        // blocking the next one) after the app left or Auto Refresh went off.
+        if !fetcher.settings().auto_refresh || !fetcher.on_screen() {
+            return Step::Stop("app left or auto refresh off".into());
+        }
+        if fetcher.background_sync_paused() {
+            return Step::Stop("background sync paused".into());
+        }
+        if schedule.activity.idle_since_ms() == idle_since && idle_since.is_some() {
+            break;
+        }
+    }
     if !fetcher.settings().auto_refresh || !fetcher.on_screen() {
         return Step::Stop("app left or auto refresh off".into());
     }
+    if fetcher.background_sync_paused() {
+        return Step::Stop("background sync paused".into());
+    }
+    if !still_due(fetcher.as_ref()) {
+        return Step::Continue;
+    }
+    let fetch = fetch();
     let opts = RunOpts {
         source: RunSource::Sweep,
         user: false,
@@ -263,7 +315,7 @@ async fn run_step(
             .activity
             .track(&label_owned, &flow_owned, fetch)
             .await?;
-        elapsed_run.store(clock.now_ms() - start, Ordering::SeqCst);
+        elapsed_run.store(clock.now_ms().saturating_sub(start), Ordering::SeqCst);
         Ok(())
     });
     match run.result.await {
@@ -278,14 +330,14 @@ async fn run_step(
     let ms = match elapsed.load(Ordering::SeqCst) {
         ms if ms >= 0 => ms,
         // Joined another caller's fetch: measure how long we waited for it.
-        _ => (schedule.runtime.clock().now_ms() - queued_at).max(0),
+        _ => schedule.runtime.clock().now_ms().saturating_sub(queued_at).max(0),
     };
     *fetched += 1;
     let now_s = schedule.runtime.clock().now_ms() / 1000;
     let age = if at == 0 {
         "null".to_owned()
     } else {
-        (now_s - at).to_string()
+        now_s.saturating_sub(at).to_string()
     };
     log(
         "info",
@@ -316,13 +368,22 @@ async fn sweep_pages(fetcher: &Arc<dyn PageFetcher>, flow: &str, fetched: &mut u
         let Some(at) = due(fetcher.as_ref(), candidate.id(), cached_at) else {
             continue;
         };
-        let fetch = match &candidate.0 {
-            Some(page) => fetcher
-                .clone()
-                .fetch_page(page.clone(), "", flow.to_owned())
+        let still_due = |fetcher: &dyn PageFetcher| {
+            let cached_at = match &candidate.0 {
+                Some(page) => fetcher.cached_at(page, "", flow),
+                None => fetcher.cached_semesters_at(flow),
+            };
+            due(fetcher, candidate.id(), cached_at).is_some()
+        };
+        let fetcher_fetch = fetcher.clone();
+        let candidate_fetch = candidate.clone();
+        let flow_fetch = flow.to_owned();
+        let fetch = move || match &candidate_fetch.0 {
+            Some(page) => fetcher_fetch
+                .fetch_page(page.clone(), "", flow_fetch)
                 .map(|res| res.map(drop))
                 .boxed(),
-            None => fetcher.clone().fetch_semesters(flow.to_owned()),
+            None => fetcher_fetch.fetch_semesters(flow_fetch),
         };
         let step = run_step(
             fetcher,
@@ -332,6 +393,7 @@ async fn sweep_pages(fetcher: &Arc<dyn PageFetcher>, flow: &str, fetched: &mut u
             candidate.label(),
             at,
             fetched,
+            &still_due,
             fetch,
         )
         .await;
@@ -339,7 +401,16 @@ async fn sweep_pages(fetcher: &Arc<dyn PageFetcher>, flow: &str, fetched: &mut u
             return Step::Stop(reason);
         }
     }
-    if let Some(semester) = semester {
+    // The calendar step bypasses Auto Refresh (`anyway`), so it re-checks the
+    // sweep's own gates here: the app may have left, Auto Refresh may have
+    // been turned off, or the remote pause may have landed, while the
+    // candidates above were fetching. (`anyway` is for a sweep that started
+    // with Auto Refresh on, not a licence to fetch after it goes off.)
+    if let Some(semester) = semester
+        && fetcher.settings().auto_refresh
+        && fetcher.on_screen()
+        && !fetcher.background_sync_paused()
+    {
         fetcher
             .schedule()
             .freshness
@@ -351,12 +422,35 @@ async fn sweep_pages(fetcher: &Arc<dyn PageFetcher>, flow: &str, fetched: &mut u
         .flight
         .is_shown(PageId::Attendance.name())
     {
+        // A duplicated course key would be fetched twice in a row.
+        let mut seen_histories = HashSet::new();
         for key in fetcher.mismatched_attendance_details(flow) {
+            if !seen_histories.insert(key.clone()) {
+                continue;
+            }
             let id = format!("history.{key}");
             let Some(at) = due(fetcher.as_ref(), &id, None) else {
                 continue;
             };
             let flight_key = fetcher.run_key(PageId::AttendanceDetail, &key);
+            let still_due = |fetcher: &dyn PageFetcher| {
+                !fetcher
+                    .schedule()
+                    .flight
+                    .is_shown(PageId::Attendance.name())
+                    && fetcher
+                        .mismatched_attendance_details(flow)
+                        .contains(&key)
+            };
+            let fetcher_fetch = fetcher.clone();
+            let key_fetch = key.clone();
+            let flow_fetch = flow.to_owned();
+            let fetch = move || {
+                fetcher_fetch
+                    .fetch_page(PageId::AttendanceDetail, &key_fetch, flow_fetch)
+                    .map(|res| res.map(drop))
+                    .boxed()
+            };
             let step = run_step(
                 fetcher,
                 flow,
@@ -365,11 +459,8 @@ async fn sweep_pages(fetcher: &Arc<dyn PageFetcher>, flow: &str, fetched: &mut u
                 "Refreshing class history",
                 at,
                 fetched,
-                fetcher
-                    .clone()
-                    .fetch_page(PageId::AttendanceDetail, &key, flow.to_owned())
-                    .map(|res| res.map(drop))
-                    .boxed(),
+                &still_due,
+                fetch,
             )
             .await;
             if let Step::Stop(reason) = step {

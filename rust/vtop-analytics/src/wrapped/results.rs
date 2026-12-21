@@ -1,7 +1,7 @@
 //! Wrapped's results slides: marks, assessments, exams, grades and CGPA.
 
 use super::*;
-use crate::grades_plan::HistoryCourse;
+use crate::grades_plan::{HistoryCourse, weighted_gpa};
 
 /// Assessment kinds, in the order [`assessment_kind`] tries them.
 pub(super) const KINDS: [&str; 8] = [
@@ -42,14 +42,22 @@ pub(super) fn cat_of(title: &str) -> Option<String> {
     let rest = lower
         .strip_prefix("continuous assessment test")
         .or_else(|| lower.strip_prefix("cat"))?;
-    // The number, before any note in brackets.
+    // The number, before any note in brackets or trailing words:
+    // "CAT-1 Theory" is CAT-I, not a distinct "cat-1 theory" exam
+    // that the CAT-I→CAT-II rise then never matches.
     let number = rest
         .split('(')
         .next()
         .unwrap_or_default()
         .trim()
         .trim_start_matches(['-', '_', ' '])
-        .trim();
+        .split_whitespace()
+        .next()
+        .unwrap_or_default()
+        .split('-')
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches('_');
     if number.is_empty() {
         return Some("CAT".to_string());
     }
@@ -65,7 +73,18 @@ pub(super) fn marks(marks: &Marks) -> Option<WrappedMarks> {
             .assessments
             .iter()
             .filter(|a| !a.reevaluation)
-            .filter_map(|a| Some((cat_of(&a.title)?, a.percent?)))
+            // A non-finite percent would win/lose every comparison
+            // unpredictably (NaN first becomes "best" and sticks).
+            // Clamped to a percent, as the ROI score is: a drifted
+            // scored/max (1e300 of 1) is finite, and its round() as i32
+            // saturated the slide at 2147483647%, the CAT rise at the
+            // same. Bonus marks past 100 read 100, as attendance does.
+            .filter_map(|a| {
+                Some((
+                    cat_of(&a.title)?,
+                    a.percent.filter(|p| p.is_finite())?.clamp(0.0, 100.0),
+                ))
+            })
             .fold(Vec::new(), |mut cats, (exam, percent)| {
                 if !cats.iter().any(|(seen, _)| *seen == exam) {
                     cats.push((exam, percent));
@@ -92,8 +111,13 @@ pub(super) fn marks(marks: &Marks) -> Option<WrappedMarks> {
     let best_course = marks
         .courses
         .iter()
-        .filter(|course| course.max_weighted >= 50.0)
-        .filter_map(|course| Some((course, course.percent?)))
+        .filter(|course| course.max_weighted.is_finite() && course.max_weighted >= 50.0)
+        .filter_map(|course| {
+            Some((
+                course,
+                course.percent.filter(|p| p.is_finite())?.clamp(0.0, 100.0),
+            ))
+        })
         .max_by(|a, b| a.1.total_cmp(&b.1));
     let report = WrappedMarks {
         best_cat: best_cat.map(|(_, cat)| cat),
@@ -122,14 +146,35 @@ pub(super) fn assessment_kind(title: &str) -> &'static str {
     let da = lower
         .split(|c: char| !c.is_ascii_alphabetic())
         .any(|word| word == "da");
+    // Whole words (with an optional number stuck on: "FAT1", "Exp2"), so
+    // "Father's Day", "expected" and "available" are not FATs/lab work.
+    let word = |stems: &[&str]| {
+        lower
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|token| {
+                stems.iter().any(|stem| {
+                    token == *stem
+                        || token
+                            .strip_prefix(stem)
+                            .is_some_and(|rest| {
+                                !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit())
+                            })
+                })
+            })
+    };
+    // Whole words throughout, not substrings: "Quizzical", "Projected"
+    // and "Reported" are not a quiz, a project or a report.
     let rules = [
-        has(&["quiz"]),
-        cat_of(title).is_some() || title.trim().starts_with("CAT"),
-        has(&["fat"]),
-        has(&["exp", "lab"]),
+        word(&["quiz", "quizzes"]),
+        // Whole-word CAT/CATs only: "CATALOG Review" is not a CAT.
+        cat_of(title).is_some() || word(&["cat", "cats"]),
+        word(&["fat"]),
+        word(&["exp", "experiment", "experiments", "lab"]),
         da || has(&["digital assessment"]),
-        has(&["review", "project", "report"]),
-        has(&["assignment"]),
+        word(&[
+            "review", "reviews", "project", "projects", "report", "reports",
+        ]),
+        word(&["assignment", "assignments"]),
     ];
     rules
         .iter()
@@ -141,12 +186,15 @@ pub(super) fn assessment_kind(title: &str) -> &'static str {
 }
 
 /// Posted assessments, re-evaluations left out, with their course's name.
+/// An absence is not a scored assessment: a stray scored value riding
+/// along with it (which `marks` already refuses as a percent) must not
+/// count it here either, or as a full mark.
 pub(super) fn posted(marks: &Marks) -> impl Iterator<Item = (&str, &Assessment)> {
     marks.courses.iter().flat_map(|course| {
         course
             .assessments
             .iter()
-            .filter(|a| a.scored.is_some() && !a.reevaluation)
+            .filter(|a| a.scored.is_some() && !a.reevaluation && a.band != ScoreBand::Absent)
             .map(move |a| (course.name.as_str(), a))
     })
 }
@@ -169,7 +217,13 @@ pub(super) fn by_kind<'a>(titles: impl Iterator<Item = &'a str>) -> Vec<WrappedK
 /// None without a full mark.
 pub(super) fn full_marks(marks: &Marks) -> Option<WrappedFullMarks> {
     let full: Vec<(&str, &Assessment)> = posted(marks)
-        .filter(|(_, a)| a.max > 0.0 && a.scored.is_some_and(|scored| scored >= a.max))
+        // An absence with a stray full score printed beside it is not
+        // a full mark (marks.rs already gains it nothing).
+        .filter(|(_, a)| {
+            a.band != crate::marks::ScoreBand::Absent
+                && a.max > 0.0
+                && a.scored.is_some_and(|scored| scored >= a.max)
+        })
         .collect();
     let (course, top_count) = most(full.iter().map(|(name, _)| (name.to_string(), 1)))?;
     Some(WrappedFullMarks {
@@ -199,7 +253,7 @@ pub(super) fn exams(exams: &Exams, today: i32) -> Option<WrappedExams> {
             .filter(|paper| paper.day.is_some_and(|day| day < today))
             .count() as i32
     };
-    let papers = |matches: fn(&str) -> bool| -> i32 {
+    let papers = |matches: &dyn Fn(&str) -> bool| -> i32 {
         exams
             .groups
             .iter()
@@ -207,10 +261,11 @@ pub(super) fn exams(exams: &Exams, today: i32) -> Option<WrappedExams> {
             .map(sat)
             .sum()
     };
-    let (cats, fats) = (
-        papers(|n| n == "CAT" || n.starts_with("CAT-")),
-        papers(|n| n == "FAT"),
-    );
+    // Every sat paper counts, as crunch/minutes/venue already did: a final-named
+    // group (FAT, Lab FAT) is a final, anything else (CAT, Mid-Term, MSE) internal.
+    // Counting only CAT/FAT names dropped papers the rest of the slide included.
+    let is_final = |n: &str| n.to_uppercase().contains("FAT") || n.to_uppercase().contains("FINAL");
+    let (cats, fats) = (papers(&|n| !is_final(n)), papers(&is_final));
     let venues = exams
         .groups
         .iter()
@@ -224,7 +279,7 @@ pub(super) fn exams(exams: &Exams, today: i32) -> Option<WrappedExams> {
         .filter(|(_, paper)| paper.day.is_some_and(|day| day < today))
         .map(|(group, paper)| match (paper.start, paper.end) {
             (Some(start), Some(end)) if end > start => end - start,
-            _ if group.name == "FAT" => FAT_MINUTES,
+            _ if is_final(&group.name) => FAT_MINUTES,
             _ => CAT_MINUTES,
         })
         .sum();
@@ -249,19 +304,19 @@ pub(super) fn crunch(exams: &Exams, today: i32) -> Option<WrappedCrunch> {
     let on = |day: i32| days.iter().filter(|&&d| d == day).count() as i32;
     let (papers, first_day) = days
         .iter()
-        .map(|&from| ((from..from + 7).map(on).sum::<i32>(), from))
+        .map(|&from| ((from..from.saturating_add(7)).map(on).sum::<i32>(), from))
         .max_by_key(|&(n, from)| (n, std::cmp::Reverse(from)))
         .filter(|&(n, _)| n >= CRUNCH_MIN)?;
     let (most_in_a_day, most_day) = days
         .iter()
         .map(|&day| (on(day), day))
         .max_by_key(|&(n, day)| (n, std::cmp::Reverse(day)))?;
-    let by_day = (first_day..first_day + 7).map(on).collect();
+    let by_day = (first_day..first_day.saturating_add(7)).map(on).collect();
     days.dedup();
     Some(WrappedCrunch {
         papers,
         first_day,
-        last_day: first_day + 6,
+        last_day: first_day.saturating_add(6),
         by_day,
         most_in_a_day,
         most_day,
@@ -269,12 +324,14 @@ pub(super) fn crunch(exams: &Exams, today: i32) -> Option<WrappedCrunch> {
     })
 }
 
-/// The semester's course codes, uppercase.
+/// The semester's course codes, uppercase. Blank is no identity: it must
+/// not match a blank-code history course into this semester's session.
 pub(super) fn grade_codes(grades: &Grades) -> HashSet<String> {
     grades
         .courses
         .iter()
         .map(|course| course.code.trim().to_uppercase())
+        .filter(|code| !code.is_empty())
         .collect()
 }
 
@@ -297,8 +354,10 @@ pub(super) fn day_month(day: i32) -> Option<i32> {
 /// This semester's is the newest dated session after the month classes started (`first_day`),
 /// or in it when classes also ended that month (`last_day`, a short summer semester), that
 /// holds one of its course `codes`, so an earlier attempt of a re-registered course stays in its
-/// own session. The one before is the newest dated session older than that (or than every
-/// session, while this semester isn't in the history yet).
+/// own session. A session more than two months after classes ended is a later retake of the
+/// same code, not this semester, when an in-window session exists; with none in window the
+/// newest candidate still wins, as before. The one before is the newest dated session older
+/// than that (or than every session, while this semester isn't in the history yet).
 pub(super) fn sessions(
     history: &GradeHistory,
     codes: &HashSet<String>,
@@ -313,7 +372,7 @@ pub(super) fn sessions(
             .filter_map(|(at, session)| Some((at, session_month(session)?, session)))
     };
     let (started, ended) = (day_month(first_day), day_month(last_day));
-    let this = dated()
+    let candidates: Vec<(usize, i32)> = dated()
         .filter(|&(_, month, session)| {
             started.is_some_and(|started| {
                 month > started || (month == started && ended == Some(started))
@@ -322,8 +381,18 @@ pub(super) fn sessions(
                 .iter()
                 .any(|c| codes.contains(&c.code.trim().to_uppercase()))
         })
-        .max_by_key(|&(at, month, _)| (month, at))
-        .map(|(at, month, _)| (at, month));
+        .map(|(at, month, _)| (at, month))
+        .collect();
+    let in_window = candidates
+        .iter()
+        .copied()
+        .filter(|&(_, month)| ended.is_some_and(|ended| month <= ended + 2))
+        .max_by_key(|&(at, month)| (month, at));
+    let this = in_window.or_else(|| {
+        candidates
+            .into_iter()
+            .max_by_key(|&(at, month)| (month, at))
+    });
     let before = dated()
         .filter(|&(at, month, _)| this.is_none_or(|(this, newest)| at != this && month < newest))
         .max_by_key(|&(at, month, _)| (month, at))
@@ -369,7 +438,15 @@ pub(super) fn grades(
                     .zip(session_month(session))
                     .is_some_and(|(this, m)| m < this)
         })
-        .map(|session| session.courses.iter().filter(|c| c.grade == "S").count() as i32)
+        // Normalised like `counts`/`passed`: a lowercase/padded " s "
+        // in an earlier session is still an S to beat.
+        .map(|session| {
+            session
+                .courses
+                .iter()
+                .filter(|c| c.grade.trim().eq_ignore_ascii_case("S"))
+                .count() as i32
+        })
         .collect();
     Some(WrappedGrades {
         gpa,
@@ -394,13 +471,22 @@ pub(super) fn cgpa(history: &GradeHistory, this: usize) -> Option<WrappedCgpa> {
         .courses
         .iter()
         .filter(|course| passed(&course.grade))
-        .filter_map(|course| course.credits.filter(|credit| *credit > 0.0))
-        .sum();
+        .filter_map(|course| {
+            course
+                .credits
+                .filter(|credit| credit.is_finite() && *credit > 0.0)
+        })
+        // Saturate, as in `cumulative`: drift-scale credits must not
+        // sum to an infinite semester total.
+        .fold(0.0, |sum, credit| (sum + credit).min(f64::MAX));
     let vtop = |raw: &str| raw.trim().parse::<f64>().ok().filter(|n| n.is_finite());
     let (after, total) = if newest {
         (
-            vtop(&history.cgpa)?,
-            vtop(&history.credits_earned).unwrap_or(0.0),
+            // A CGPA outside 0–10 is drift, not a story fact.
+            vtop(&history.cgpa).filter(|n| (0.0..=10.0).contains(n))?,
+            vtop(&history.credits_earned)
+                .filter(|n| *n >= 0.0)
+                .unwrap_or(0.0),
         )
     } else {
         let (cgpa, total) = cumulative(history, |m| m <= month);
@@ -414,9 +500,15 @@ pub(super) fn cgpa(history: &GradeHistory, this: usize) -> Option<WrappedCgpa> {
     })
 }
 
-/// A grade that earns the course's credits.
+/// A grade that earns the course's credits: S–E and P, as
+/// `pass_fail_counts` counts them. Anything else (F, N, blank, or an
+/// unknown code like I/W/X) earns nothing until VTOP says otherwise —
+/// the old "not F/N" rule credited every unknown grade.
 pub(super) fn passed(grade: &str) -> bool {
-    !matches!(grade, "F" | "N" | "" | "-")
+    matches!(
+        grade.trim().to_uppercase().as_str(),
+        "S" | "A" | "B" | "C" | "D" | "E" | "P"
+    )
 }
 
 /// The CGPA (none without a graded credit) and credits earned over the dated sessions whose
@@ -426,20 +518,30 @@ pub(super) fn cumulative(
     history: &GradeHistory,
     counts: impl Fn(i32) -> bool,
 ) -> (Option<f64>, f64) {
-    let (mut credits, mut points, mut earned) = (0.0, 0.0, 0.0);
+    // The scaled weighted mean, as in a session's GPA: plain sums
+    // overflowed to inf/inf = NaN on drift-scale credits, and earned
+    // saturated instead of reading infinite.
+    let mut earned = 0.0;
+    let mut pairs = Vec::new();
     for course in latest(history, counts) {
-        let Some(credit) = course.credits.filter(|credit| *credit > 0.0) else {
+        let Some(credit) = course
+            .credits
+            .filter(|credit| credit.is_finite() && *credit > 0.0)
+        else {
             continue;
         };
         if passed(&course.grade) {
-            earned += credit;
+            earned = (earned + credit).min(f64::MAX);
         }
-        if let Some(value) = grade_points(&course.grade).filter(|_| course.grade != "N") {
-            credits += credit;
-            points += credit * value;
+        // Normalised like grade_points: a lowercase/padded " n " is
+        // still N and stays out of the CGPA denominator.
+        if let Some(value) =
+            grade_points(&course.grade).filter(|_| course.grade.trim().to_uppercase() != "N")
+        {
+            pairs.push((credit, value));
         }
     }
-    ((credits > 0.0).then_some(points / credits), earned)
+    (weighted_gpa(pairs.into_iter()).0, earned)
 }
 
 /// `value` in hundredths, as the story draws a GPA.
@@ -457,18 +559,27 @@ pub(super) fn roi(
 ) -> Option<WrappedRoi> {
     let key = |code: &str| code.trim().to_uppercase();
     // (code, name, attended, counted), codes in the order first seen.
-    let mut pooled: Vec<(String, String, i32, i32)> = Vec::new();
+    // Wide sums of per-course capped counts, as in `pooled`: plain i32
+    // adds overflowed on drifted counts, and one part's excess over
+    // its counted masked the other part's absences.
+    let mut pooled: Vec<(String, String, i64, i64)> = Vec::new();
     for course in courses {
+        // A blank code has no score to match against: pooling every
+        // blank-code course into one point paired their summed
+        // attendance with whichever blank-code score came first.
+        if course.code.trim().is_empty() {
+            continue;
+        }
         match pooled.iter_mut().find(|p| p.0 == key(&course.code)) {
             Some(p) => {
-                p.2 += course.attended;
-                p.3 += course.counted;
+                p.2 += i64::from(capped_attended(course));
+                p.3 += i64::from(course.counted.max(0));
             }
             None => pooled.push((
                 key(&course.code),
                 course.name.clone(),
-                course.attended,
-                course.counted,
+                i64::from(capped_attended(course)),
+                i64::from(course.counted.max(0)),
             )),
         }
     }
@@ -487,7 +598,11 @@ pub(super) fn roi(
         let parts = marks?.courses.iter().filter(|c| key(&c.code) == code);
         let (weighted, max) =
             parts.fold((0.0, 0.0), |(w, m), c| (w + c.weighted, m + c.max_weighted));
-        (max >= ROI_MARKS_MIN).then_some(weighted * 100.0 / max)
+        // Non-finite or negative marks are drift: NaN here rounded to
+        // a 0 score and poisoned the correlation verdict.
+        (max.is_finite() && weighted.is_finite() && weighted >= 0.0 && max >= ROI_MARKS_MIN)
+            .then_some(weighted * 100.0 / max)
+            .filter(|score| score.is_finite())
     };
     let paired = |score: &dyn Fn(&str) -> Option<f64>| -> Vec<WrappedRoiPoint> {
         pooled
@@ -495,8 +610,10 @@ pub(super) fn roi(
             .filter_map(|(code, name, attended, counted)| {
                 Some(WrappedRoiPoint {
                     course: name.clone(),
-                    attendance: percent(*attended, *counted)?,
-                    score: score(code)?.round() as i32,
+                    attendance: percent_wide(*attended, *counted)?,
+                    // Out of 100, as documented: bonus marks can push the
+                    // weighted marks past the assessed maximum.
+                    score: (score(code)?.round() as i32).clamp(0, 100),
                 })
             })
             .collect()
@@ -582,7 +699,9 @@ pub(super) fn degree(history: &GradeHistory, this: usize) -> Option<WrappedDegre
     for (code, credit) in latest_passed(history, |m| m <= month) {
         let label = distribution(&code);
         match by_distribution.iter_mut().find(|c| c.label == label) {
-            Some(c) => c.credits += credit,
+            // Saturate as `cumulative` does: two drift-scale credits in
+            // one distribution summed to infinity here.
+            Some(c) => c.credits = (c.credits + credit).min(f64::MAX),
             None => by_distribution.push(WrappedCredits {
                 label,
                 credits: credit,
@@ -630,7 +749,7 @@ fn latest_passed(history: &GradeHistory, counts: impl Fn(i32) -> bool) -> Vec<(S
         .filter_map(|course| {
             Some((
                 course.distribution.clone(),
-                course.credits.filter(|c| *c > 0.0)?,
+                course.credits.filter(|c| c.is_finite() && *c > 0.0)?,
             ))
         })
         .collect();
@@ -639,14 +758,22 @@ fn latest_passed(history: &GradeHistory, counts: impl Fn(i32) -> bool) -> Vec<(S
 }
 
 /// Each course's latest attempt in the dated sessions whose month `counts`, by code.
+/// A blank code is no identity: each blank-code row is its own course, not
+/// the latest attempt of every other blank-code row (which dropped their
+/// credits and grades from the CGPA).
 fn latest(history: &GradeHistory, counts: impl Fn(i32) -> bool) -> Vec<&HistoryCourse> {
     let mut latest: HashMap<String, (i32, &HistoryCourse)> = HashMap::new();
-    for session in &history.sessions {
+    for (session_at, session) in history.sessions.iter().enumerate() {
         let Some(month) = session_month(session).filter(|&m| counts(m)) else {
             continue;
         };
-        for course in &session.courses {
+        for (course_at, course) in session.courses.iter().enumerate() {
             let code = course.code.trim().to_uppercase();
+            let code = if code.is_empty() {
+                format!("\0{session_at}:{course_at}")
+            } else {
+                code
+            };
             if latest.get(&code).is_none_or(|&(seen, _)| month >= seen) {
                 latest.insert(code, (month, course));
             }

@@ -22,6 +22,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
 import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.Share
 import com.composables.icons.lucide.Sparkles
@@ -29,6 +30,7 @@ import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -50,6 +52,7 @@ import mitaoemate.ui.AppSheet
 import mitaoemate.ui.AppTheme
 import mitaoemate.ui.Button
 import mitaoemate.ui.ButtonVariant
+import mitaoemate.ui.focusRing
 import mitaoemate.ui.ChoiceChip
 import mitaoemate.ui.EmptyView
 import mitaoemate.ui.ProblemView
@@ -81,13 +84,16 @@ internal fun WrappedScreen() {
     val semester = SemesterChoice.selected
     var attempt by remember { mutableIntStateOf(0) }
     var loaded by remember(semester) { mutableStateOf<Loaded?>(null) }
+    // Settings.set lands async: opening two semesters in quick succession must
+    // build on the seen set just queued, not the stale snapshot, or the second
+    // write drops the first semester back to unseen.
+    var seenQueued by remember { mutableStateOf<Set<String>?>(null) }
     var phase by remember(semester, attempt) { mutableStateOf<Phase>(Phase.Loading) }
     LaunchedEffect(semester, attempt) {
         if (semester == null) {
             phase = Phase.Done
             return@LaunchedEffect
         }
-        if (semester !in Settings.current.wrappedSeen) Settings.set(SettingChange.WrappedSeen((Settings.current.wrappedSeen + semester).distinct().sorted()))
         flow("wrapped.open") { f ->
             var problem: Problem? = null
             suspend fun reread(): Boolean = try {
@@ -103,6 +109,14 @@ internal fun WrappedScreen() {
             if (reread()) {
                 problem = attempt { fetchMissing(f, semester) }.getOrElse { problemOf(it, f) }
                 reread()
+                // Seen only once a story exists: opening a running semester (or a
+                // failed read) must not turn the More card into the seen row.
+                val seen = seenQueued ?: Settings.current.wrappedSeen.toSet()
+                if (loaded?.report != null && semester !in seen) {
+                    val next = seen + semester
+                    seenQueued = next
+                    Settings.set(SettingChange.WrappedSeen(next.sorted()))
+                }
                 Log.info("ui.wrapped", "open", f, mapOf("report" to "${loaded?.report != null}", "problem" to "${problem?.kind}"))
             }
             phase = problem?.let(Phase::Failed) ?: Phase.Done
@@ -117,17 +131,21 @@ internal fun WrappedScreen() {
             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 LoadingIndicator(Modifier.size(64.dp))
                 Text("Putting your semester together…", style = MaterialTheme.typography.titleMediumEmphasized, color = Ink.Accent.tone().onSubtle)
+                DemoDataBadge()
             }
         }
         else -> Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface).windowInsetsPadding(WindowInsets.systemBars), Alignment.Center) {
             val p = phase
-            if (p is Phase.Failed) ProblemView(p.problem, { attempt++ })
-            else EmptyView(
-                Lucide.Sparkles,
-                "Nothing to wrap yet",
-                Modifier.testTag("wrapped.empty"),
-                message = "Wrapped opens once this semester's classes wrap up.",
-            )
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                DemoDataBadge()
+                if (p is Phase.Failed) ProblemView(p.problem, { attempt++ })
+                else EmptyView(
+                    Lucide.Sparkles,
+                    "Nothing to wrap yet",
+                    Modifier.testTag("wrapped.empty"),
+                    message = "Wrapped opens once this semester's classes wrap up.",
+                )
+            }
         }
     }
 }
@@ -138,10 +156,11 @@ private suspend fun read(f: String): Loaded = withContext(Dispatchers.IO) {
 }
 
 /**
- * The given name from ERP's "SURNAME GIVEN [OTHER]" order: "MALLIDI YASWANTH REDDY" as
- * "Yaswanth", a lone word as itself. Never the registration number.
+ * The first token of the ERP name, as printed: MITAOE name order is not assumed
+ * to be VIT's surname-first, so "KUNAL UGALE" greets "Kunal", never the second
+ * token. A lone word is itself; never the registration number.
  */
-private fun firstName(name: String) = name.trim().split(Regex("\\s+")).filter { it.isNotBlank() }.let { it.getOrNull(1) ?: it.firstOrNull() }?.let(::titled)
+private fun firstName(name: String) = name.trim().split(Regex("\\s+")).firstOrNull { it.isNotBlank() }?.let(::titled)
 
 private suspend fun fetchMissing(f: String, semester: String): Problem? {
     val core = AppCore.await()
@@ -186,13 +205,22 @@ private fun Story(report: WrappedReport, semester: String, name: String?) {
     val state = remember(semester) { StoryState() }
     val at = index.coerceIn(0, slides.lastIndex)
     val slide = slides[at]
+    // Same async-write hazard as seenQueued, for the hide-grades set: hiding
+    // grades on one semester then switching and hiding on another before the
+    // first write lands must not drop the first semester (silently un-hiding
+    // its grades on the next open).
+    var hideGradesQueued by remember { mutableStateOf<Set<String>?>(null) }
     var privacy by remember(semester) {
         val s = Settings.current
-        mutableStateOf(Privacy(semester in s.wrappedHideGrades, s.wrappedHideName))
+        mutableStateOf(Privacy(semester in (hideGradesQueued ?: s.wrappedHideGrades.toSet()), s.wrappedHideName))
     }
-    var sharing by remember { mutableStateOf<Slide?>(null) }
+    // Keyed by semester: a switch with the sheet open must not share the old
+    // semester's slide under the new semester's name and report.
+    var sharing by remember(semester) { mutableStateOf<Slide?>(null) }
     var capture by remember { mutableStateOf<Capture?>(null) }
-    LaunchedEffect(slide.name, slides.size) {
+    // Keyed on everything reported: privacy toggles and a same-named slide at
+    // a new index otherwise left the registry showing the stale values.
+    LaunchedEffect(slide.name, at, slides.size, privacy) {
         StateRegistry.report("ui.wrapped", mapOf("slide" to slide.name, "index" to at, "slides" to slides.size, "hide_grades" to privacy.grades, "hide_name" to privacy.name))
     }
     fun go(to: Int) {
@@ -201,15 +229,29 @@ private fun Story(report: WrappedReport, semester: String, name: String?) {
         haptics.tick()
     }
     fun keep(p: Privacy) {
+        val before = privacy
         privacy = p
-        val current = Settings.current.wrappedHideGrades.toSet()
-        val next = (if (p.grades) current + semester else current - semester).sorted()
-        Settings.set(SettingChange.WrappedHideGrades(next))
-        Settings.set(SettingChange.WrappedHideName(p.name))
+        // Only the field that changed is written. Settings.set lands async, so
+        // rewriting hide-grades from Settings.current on a hide-name toggle
+        // could clobber a just-queued hide-grades write with the stale set,
+        // silently un-hiding grades on the next open.
+        if (p.grades != before.grades) {
+            val current = hideGradesQueued ?: Settings.current.wrappedHideGrades.toSet()
+            val next = if (p.grades) current + semester else current - semester
+            hideGradesQueued = next
+            Settings.set(SettingChange.WrappedHideGrades(next.sorted()))
+        }
+        if (p.name != before.name) Settings.set(SettingChange.WrappedHideName(p.name))
     }
     fun export(target: Slide, wallpaper: Boolean, action: String, use: suspend (ImageBitmap, String) -> Unit) {
-        if (capture != null) return
-        val shot = Capture(target, SlideContext(report, name, share = true, privacy = privacy, state = state, wallpaper = wallpaper))
+        if (capture != null) {
+            // The outro's save hub stays tappable while a capture runs; say so
+            // instead of swallowing the tap.
+            haptics.reject()
+            showToast("Still making the last image", "Give it a moment, then try again.")
+            return
+        }
+        val shot = Capture(target, SlideContext(report, name, share = true, privacy = privacy, state = state.snapshot(), wallpaper = wallpaper))
         capture = shot
         scope.launch {
             try {
@@ -224,7 +266,7 @@ private fun Story(report: WrappedReport, semester: String, name: String?) {
                     use(image, f)
                     Log.info(
                         "ui.wrapped", action, f,
-                        mapOf("slide" to target.name, "wallpaper" to "$wallpaper", "hide_grades" to "${privacy.grades}", "hide_name" to "${privacy.name}", "named" to "${name != null}"),
+                        mapOf("slide" to target.name, "wallpaper" to "$wallpaper", "hide_grades" to "${shot.context.privacy.grades}", "hide_name" to "${shot.context.privacy.name}", "named" to "${name != null}"),
                     )
                 }
             } catch (e: CancellationException) {
@@ -238,11 +280,11 @@ private fun Story(report: WrappedReport, semester: String, name: String?) {
         }
     }
     val share = { target: Slide, wallpaper: Boolean ->
-        export(target, wallpaper, "share") { image, _ -> shareWrappedCard(image, semester, target.name) }
+        export(target, wallpaper, "share") { image, _ -> shareWrappedCard(image, semester, target.name, wallpaper) }
     }
     val save = { target: Slide, wallpaper: Boolean ->
         export(target, wallpaper, "save") { image, f ->
-            saveImage(image, semester, report.semesterName, target.name, f)
+            saveImage(image, semester, report.semesterName, target.name, wallpaper, f)
             haptics.confirm()
             showToast("Saved to Docs", "Find it in Docs any time.")
         }
@@ -260,48 +302,79 @@ private fun Story(report: WrappedReport, semester: String, name: String?) {
         pick = { id ->
             haptics.tick()
             scope.logAction("wrapped.semester", "ui.wrapped", "switch semester")
-            SemesterChoice.pick(id)
+            scope.launch {
+                // A failed switch says so; it used to vanish and leave the old semester up.
+                SemesterChoice.pick(id)?.let { showToast(it.title, it.message, tone = ToastTone.Error) }
+            }
         },
     )
     val ink = inks(slide.ink)
     val bg by animateColorAsState(ink.bg, MaterialTheme.motionScheme.defaultEffectsSpec())
     val foot by animateColorAsState(inks(slide.foot ?: slide.ink).bg, MaterialTheme.motionScheme.defaultEffectsSpec())
-    val drag = remember { Animatable(0f) }
+    // Accumulated synchronously in snapshot state: queued Animatable.snapTo
+    // launches can run after onDragEnd, so the close decision read a stale
+    // offset and a late snap could cancel the settle, leaving the story
+    // stuck translated/scaled (the pattern ExpressivePack already avoids).
+    val drag = remember(semester) { mutableFloatStateOf(0f) }
+    val settle = remember(semester) { mutableStateOf<Job?>(null) }
+    fun settleBack() {
+        settle.value?.cancel()
+        settle.value = scope.launch {
+            Animatable(drag.floatValue).animateTo(0f) { drag.floatValue = value }
+        }
+    }
     val dragShape = AppTheme.shapes.extraLargeIncreased
     Box(
         Modifier.fillMaxSize()
             .graphicsLayer {
-                translationY = drag.value
-                val s = 1f - (drag.value / size.height).coerceIn(0f, 1f) * 0.12f
+                translationY = drag.floatValue
+                val s = 1f - (drag.floatValue / size.height).coerceIn(0f, 1f) * 0.12f
                 scaleX = s
                 scaleY = s
-                shape = if (drag.value > 0f) dragShape else RectangleShape
+                shape = if (drag.floatValue > 0f) dragShape else RectangleShape
                 clip = true
             }
             .background(bg)
-            .pointerInput(Unit) {
+            .pointerInput(drag, settle, close) {
                 val limit = 140.dp.toPx()
                 detectVerticalDragGestures(
-                    onDragEnd = { scope.launch { if (drag.value > limit) close() else drag.animateTo(0f) } },
-                    onDragCancel = { scope.launch { drag.animateTo(0f) } },
+                    onDragStart = { settle.value?.cancel() },
+                    onDragEnd = { if (drag.floatValue > limit) close() else settleBack() },
+                    onDragCancel = { settleBack() },
                 ) { change, dy ->
                     change.consume()
-                    scope.launch { drag.snapTo((drag.value + dy).coerceAtLeast(0f)) }
+                    drag.floatValue = (drag.floatValue + dy).coerceAtLeast(0f)
                 }
             }
             .testTag("wrapped.story"),
     ) {
         capture?.let { CaptureBox(it) }
+        // Rings unconditionally: focusRing holds remember state, and the
+        // enabled branches below toggling at the story ends must not change
+        // the slot table.
+        val backRing = focusRing(RectangleShape)
+        val nextRing = focusRing(RectangleShape)
         Row(Modifier.fillMaxSize()) {
+            // Absent at the ends, not merely disabled: a disabled clickable
+            // still took a TalkBack/keyboard stop and announced a dead
+            // Previous/Next. traversalIndex puts both zones after the slide
+            // content (composed below, so otherwise read first): the story is
+            // heard before the way onward.
             Box(
-                Modifier.weight(1f).fillMaxHeight().testTag("wrapped.back")
-                    .semantics { contentDescription = "Previous slide" }
-                    .clickable(interactionSource = null, indication = null) { go(at - 1) },
+                Modifier.weight(1f).fillMaxHeight().testTag("wrapped.back").then(
+                    if (at > 0) backRing
+                        .semantics { contentDescription = "Previous slide"; traversalIndex = 1f }
+                        .clickable(interactionSource = null, indication = null, role = Role.Button) { go(at - 1) }
+                    else Modifier,
+                ),
             )
             Box(
-                Modifier.weight(2f).fillMaxHeight().testTag("wrapped.next")
-                    .semantics { contentDescription = "Next slide" }
-                    .clickable(interactionSource = null, indication = null) { go(at + 1) },
+                Modifier.weight(2f).fillMaxHeight().testTag("wrapped.next").then(
+                    if (at < slides.lastIndex) nextRing
+                        .semantics { contentDescription = "Next slide"; traversalIndex = 1f }
+                        .clickable(interactionSource = null, indication = null, role = Role.Button) { go(at + 1) }
+                    else Modifier,
+                ),
             )
         }
         val spatial = MaterialTheme.motionScheme.defaultSpatialSpec<Float>()
@@ -317,7 +390,9 @@ private fun Story(report: WrappedReport, semester: String, name: String?) {
                     },
                     label = "slide",
                 ) { i ->
-                    SlideCanvas(slides[i], SlideContext(report, name, share = false, privacy = Privacy(), state = state, outro = outro))
+                    // A re-read can shrink the story while AnimatedContent still
+                    // holds the old index for its exit slide; clamp, never crash.
+                    SlideCanvas(slides[i.coerceIn(0, slides.lastIndex)], SlideContext(report, name, share = false, privacy = Privacy(), state = state, outro = outro))
                 }
             }
             Box(Modifier.fillMaxWidth().background(foot).windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom))) {
@@ -414,12 +489,26 @@ private fun ShareSheet(
     var wallpaper by rememberSaveable { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
     AppSheet(onDismiss, "wrapped.sheet", rememberAppSheetState(halfStop = true), haptic = false) {
-        Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, bottom = 20.dp)) {
+        // Scrollable: on a short screen (landscape, large font) the preview
+        // plus options push Save/Share past the sheet's expanded height.
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, bottom = 20.dp)) {
             Text("Share as", style = MaterialTheme.typography.titleLarge)
+            if (demoDataActive()) Text(
+                "Demo data — fictional, not your ERP data. The card carries a demo label.",
+                Modifier.padding(top = 6.dp), color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium,
+            )
             Row(Modifier.fillMaxWidth().padding(top = 14.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                Preview(slide, contextOf(privacy, wallpaper), wallpaper, 116.dp)
+                if (slide.canShare(privacy)) Preview(slide, contextOf(privacy, wallpaper), wallpaper, 116.dp)
+                else Box(
+                    Modifier.size(116.dp, 116.dp * (CONTENT_HEIGHT + FOOTER_HEIGHT) / DESIGN_WIDTH)
+                        .clip(AppTheme.shapes.tile).background(colors.surfaceContainerHighest, AppTheme.shapes.tile)
+                        .testTag("wrapped.sheet.preview_hidden"),
+                    Alignment.Center,
+                ) {
+                    Text("Hidden", color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelLarge)
+                }
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(false to ("Story" to "With the MITAOE Mate link"), true to ("Wallpaper" to "Just the slide")).forEach { (wall, text) ->
+                    listOf(false to ("Story" to "With the MITAOE Mate footer"), true to ("Wallpaper" to "Just the slide")).forEach { (wall, text) ->
                         val on = wallpaper == wall
                         // A border and a check as well as the colour: dynamic colours can make the
                         // two containers look alike.
@@ -487,7 +576,9 @@ private fun ShareSheet(
 private fun Preview(slide: Slide, context: SlideContext, wallpaper: Boolean, width: Dp) {
     val base = LocalDensity.current.density
     val shape = AppTheme.shapes.tile
-    Box(Modifier.size(width, width * (CONTENT_HEIGHT + FOOTER_HEIGHT) / DESIGN_WIDTH).clip(shape).border(2.dp, MaterialTheme.colorScheme.primary, shape)) {
+    // A picture of the slide, not a second copy of it: keep its texts, tags
+    // and controls out of the semantics tree.
+    Box(Modifier.size(width, width * (CONTENT_HEIGHT + FOOTER_HEIGHT) / DESIGN_WIDTH).clip(shape).border(2.dp, MaterialTheme.colorScheme.primary, shape).clearAndSetSemantics { }) {
         CompositionLocalProvider(LocalDensity provides Density(base * width.value / DESIGN_WIDTH, 1f), LocalFrame provides shareFrame(wallpaper)) {
             SlideCanvas(slide, context)
         }
@@ -502,7 +593,10 @@ private fun Bars(count: Int, at: Int, ink: Inks, modifier: Modifier) {
         fill.snapTo(0f)
         fill.animateTo(1f, spec)
     }
-    Row(modifier.fillMaxWidth().height(3.dp), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+    Row(
+        modifier.fillMaxWidth().height(3.dp).semantics { contentDescription = "Slide ${at + 1} of $count" },
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
         repeat(count) { i ->
             Box(Modifier.weight(1f).fillMaxHeight().background(ink.text.copy(alpha = 0.28f), AppTheme.shapes.bar)) {
                 val part = when {
@@ -544,7 +638,11 @@ internal fun SlideCanvas(slide: Slide, context: SlideContext) {
             val semester = @Composable {
                 if (slide.semesterLine) {
                     val line = context.shownName?.takeIf { context.share }?.let { "$it's ${context.report.semesterName}" } ?: context.report.semesterName
-                    Text(line, Modifier.padding(start = 24.dp, top = if (context.share) 24.dp else 28.dp), color = ink.text.copy(alpha = 0.85f), style = type(13f, 600, -0.01f, 1.2f))
+                    Text(
+                        line,
+                        Modifier.padding(start = 24.dp, end = if (demoDataActive()) 156.dp else 24.dp, top = if (context.share) 24.dp else 28.dp),
+                        color = ink.text.copy(alpha = 0.85f), style = type(13f, 600, -0.01f, 1.2f), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
             if (slide.fixed) {
@@ -558,9 +656,13 @@ internal fun SlideCanvas(slide: Slide, context: SlideContext) {
                     slide.content(this, context)
                 }
             }
+            // Demo badge last, over the slide: on screen, in the preview and burned into
+            // every shared/saved image (wallpaper too), never cropped out by the footer.
+            DemoDataBadge(Modifier.align(Alignment.TopEnd).padding(end = 16.dp, top = if (context.share) 16.dp else 24.dp))
+            // Brand only: no store link until a listing is actually published
+            // (docs/RED-TEAM-2.md, docs/LIFECYCLE.md D2 undecided).
             if (footer) Column(Modifier.align(Alignment.BottomStart).padding(start = 24.dp, bottom = 22.dp)) {
                 Text("mitaoemate", color = ink.text, style = type(17f, 800, -0.03f, 1.1f))
-                Text(PLAY_LINK.removePrefix("https://"), Modifier.padding(top = 2.dp), color = ink.text.copy(alpha = 0.75f), style = type(11f, 500, 0f, 1.2f))
             }
         }
     }

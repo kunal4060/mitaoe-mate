@@ -40,7 +40,7 @@ internal fun MentorTab(mentor: Mentor?) {
             item("messages") { SectionTitle("Messages · ${messages.size}") }
             itemsIndexed(messages) { i, message -> MessageCard(message, Modifier.testTag("profile.message.$i")) }
         }
-        val name = mentor?.name
+        val name = mentor?.name?.takeIf { it.isNotBlank() }
         if (mentor == null || name == null) {
             item("none") {
                 Column(
@@ -67,7 +67,7 @@ internal fun MentorTab(mentor: Mentor?) {
                                 mentor.lines.forEach { Text(it, Modifier.padding(top = 2.dp), style = MaterialTheme.typography.bodySmall, color = lab.onSubtle) }
                             }
                         }
-                        mentor.cabin?.let { cabin ->
+                        mentor.cabin?.takeIf { it.isNotBlank() }?.let { cabin ->
                             Row(
                                 Modifier.padding(top = Space.md, bottom = Space.xs).clip(AppTheme.shapes.pill).background(lab.base).copyable(cabin).height(34.dp).padding(horizontal = 13.dp),
                                 horizontalArrangement = Arrangement.spacedBy(7.dp),
@@ -78,7 +78,7 @@ internal fun MentorTab(mentor: Mentor?) {
                             }
                         }
                     }
-                    mentor.contacts.forEach { ContactRow(it, tone = lab) }
+                    mentor.contacts.filter { it.value.isNotBlank() }.forEach { ContactRow(it, tone = lab) }
                     if (mentor.more.isNotEmpty()) Expandable("More", "profile.mentor.more", header = false, accent = lab.base) { mentor.more.forEach { FieldRow(it) } }
                 }
             }

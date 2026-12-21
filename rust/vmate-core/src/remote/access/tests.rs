@@ -198,7 +198,8 @@ fn sim_core(
         );
     }
     let runtime = Arc::new(Runtime::simulated(clock));
-    let shared = Shared::for_sim(fs.clone(), runtime.clone());
+    // Debuggable: a test below switches server via the dev-only setter.
+    let shared = Shared::for_sim(fs.clone(), runtime.clone()).debuggable_for_test();
     if let Some(backend) = backend {
         shared.backend.lock().unwrap().set_backend_for_sim(backend);
     }

@@ -29,12 +29,15 @@ import mitaoemate.core.CustomRow
 import mitaoemate.core.LiveUpdateKind
 import mitaoemate.core.SettingChange
 import mitaoemate.core.SettingsPage
+import mitaoemate.data.AppScope
 import mitaoemate.data.Settings
+import mitaoemate.observability.Log
 import mitaoemate.observability.logAction
 import mitaoemate.platform.Platform
 import mitaoemate.ui.AppTheme
 import mitaoemate.ui.GroupItem
 import mitaoemate.ui.GroupSegment
+import mitaoemate.ui.autoMirrored
 import mitaoemate.ui.rememberHaptics
 import mitaoemate.ui.rememberOnResume
 
@@ -45,7 +48,12 @@ fun LiveUpdatesSetting() {
         when (it) {
             CustomRow.LIVE_UPDATE_KINDS -> LiveUpdateKinds()
             CustomRow.ALLOW_LIVE_UPDATES -> AllowLiveUpdates()
-            else -> Unit
+            else -> UnavailableSettingRow(
+                "Not available",
+                "settings.custom.${it.name.lowercase()}",
+                Lucide.Bell,
+                "This row isn't available in MITAOE Mate.",
+            )
         }
     }
 }
@@ -59,12 +67,18 @@ fun AllowLiveUpdates() {
     if (!promotable) GroupItem(
         "Allow Live updates",
         "settings.live_updates.allow",
-        Lucide.ExternalLink,
+        Lucide.ExternalLink.autoMirrored(),
         "Allow Live updates in Android settings so they appear on your lock screen and status bar",
         onClick = openLiveUpdates,
         tone = AppTheme.tones.warning,
     )
 }
+
+// Kinds with a write in flight. File-level, not remembered (SettingsGroup's
+// savingKeys pattern): leaving and re-entering Settings mid-write must not
+// let a second tap re-save the same captured value. Main-thread only:
+// taps and AppScope both run there.
+private val savingKinds = mutableSetOf<LiveUpdateKind>()
 
 /** A small card per kind of Live update, unfolding from the Live updates switch while it is on. */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -72,7 +86,6 @@ fun AllowLiveUpdates() {
 fun LiveUpdateKinds() {
     if (!Platform.actions.capabilities.liveUpdates) return
     val env = LocalSettingsEnv.current
-    val scope = rememberCoroutineScope()
     val haptics = rememberHaptics()
     val s = Settings.current
     val motion = MaterialTheme.motionScheme
@@ -88,10 +101,33 @@ fun LiveUpdateKinds() {
                 for (kind in LiveUpdateKind.entries.filter { it != LiveUpdateKind.OUTINGS }) {
                     val on = s.liveUpdateEnabled(kind)
                     KindCard(kind, on, Modifier.weight(1f)) {
-                        Settings.set(SettingChange.LiveUpdate(kind, !on))
+                        // One write per kind at a time: `on` only flips once the
+                        // write lands, so a double-tap in between captured the
+                        // same value twice — two toggles netted one, with two
+                        // haptics and two refreshes (switch rows already guard).
+                        if (kind in savingKinds) return@KindCard
+                        savingKinds.add(kind)
                         haptics.toggle(!on)
-                        scope.logAction("settings.live_updates.kind", "ui.settings", "live ${kind.name.lowercase()} ${if (on) "off" else "on"}")
-                        scope.launch { env.refreshLiveUpdates("live.settings") }
+                        // Await the write before refreshing (CalendarSync/ClassMode's
+                        // pattern): Settings.set is fire-and-forget on a queued writer, so
+                        // the refresh could redraw with the old kind set — a kind just
+                        // turned off stayed posted, one just turned on never appeared. On
+                        // AppScope, not the screen scope, so leaving Settings can't cancel
+                        // the queued write or the refresh.
+                        AppScope.launch {
+                            try {
+                                if (!Settings.apply(SettingChange.LiveUpdate(kind, !on))) {
+                                    // The setting still holds the old value and the card shows
+                                    // it: don't refresh as if the toggle landed.
+                                    Log.warn("ui.settings", "live kind write failed: setting unchanged", fields = mapOf("kind" to kind.name.lowercase(), "on" to "${!on}"))
+                                    return@launch
+                                }
+                                AppScope.logAction("settings.live_updates.kind", "ui.settings", "live ${kind.name.lowercase()} ${if (on) "off" else "on"}")
+                                env.refreshLiveUpdates("live.settings")
+                            } finally {
+                                savingKinds.remove(kind)
+                            }
+                        }
                     }
                 }
             }

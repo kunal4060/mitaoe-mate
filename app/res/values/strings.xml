@@ -5,13 +5,20 @@
   <string name="shortcut_timetable">Timetable</string>
   <string name="shortcut_attendance">Attendance</string>
   <string name="shortcut_exams">Exams</string>
+  <string name="shortcut_timetable_long">Open timetable</string>
+  <string name="shortcut_attendance_long">Open attendance</string>
+  <string name="shortcut_exams_long">Open exams</string>
+  <string name="shortcut_disabled">This shortcut is no longer available. Open MITAOE Mate and pin it again.</string>
   <string name="widget_timetable_description">Your next class and today\'s timetable</string>
   <string name="widget_attendance_description">Courses closest to the attendance threshold, with classes to attend or skip</string>
   <string name="widget_exams">Exams</string>
   <string name="widget_exams_description">A countdown to your next exam, with its venue and seat</string>
-  <!-- Core UI strings, mirrored from design Strings.kt (nav, attendance, timetable,
-       login, settings). Compose reads the typed table; these serve Android-side
-       surfaces and keep the translations reviewable as resources. Keep in sync. -->
+  <!-- Core UI strings: the 99 below mirror design Strings.kt (nav, attendance,
+       timetable, login, settings) exactly, per locale; the 13 above/below them
+       (app_name, shortcut_*, widget_*, tile_in_class) are Android-only.
+       Compose reads the typed table; only the 13 Android-only ones are referenced
+       by Android-side surfaces, the 99 mirrored ones keep the translations
+       reviewable as resources. Keep in sync. -->
   <string name="timetable">Timetable</string>
   <string name="attendance">Attendance</string>
   <string name="more">More</string>
@@ -85,6 +92,9 @@
   <string name="login_disclaimer">Unofficial app: MITAOE Mate is not affiliated with MITAOE or MasterSoft.\n\nERP login coming soon — demo only in this build. This build never asks for your MITAOE ERP username or password, and it creates no ERP session. Please don\'t enter your ERP password anywhere in this app.\n\nThe demo opens sample data so you can look around. It is not your ERP account and shows none of your real timetable, attendance or marks.</string>
   <string name="choose_semester">Choose your semester</string>
   <string name="choose_semester_body">The app shows this semester\'s timetable, attendance and marks. You can change it later in Settings.</string>
+  <string name="demo_sample_label">Demo account · sample data</string>
+  <string name="no_semesters">No semesters available</string>
+  <string name="no_semesters_body">No semester is available for this account yet. Refresh, open the ERP to check, or sign out and use another account.</string>
   <string name="appearance">Appearance</string>
   <string name="language">Language</string>
   <string name="theme">Theme</string>

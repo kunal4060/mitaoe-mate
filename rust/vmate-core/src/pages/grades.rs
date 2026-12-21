@@ -8,7 +8,7 @@ use vtop_client::types::{
     GradeDetailsData, GradeHistoryData, GradeViewData, SemesterData, TimetableData,
 };
 
-use crate::{Core, PAGES, SEMESTERS, TIMETABLE, traced, traced_sync};
+use crate::{Core, PAGES, SEMESTERS, TIMETABLE, plain_semester_id, traced, traced_sync};
 use vmate_domain::policy::page_state::PageId;
 use vmate_domain::policy::problem::CoreError;
 
@@ -56,7 +56,7 @@ impl Core {
         course_id: String,
     ) -> Option<GradeDetails> {
         traced_sync("cached_grade_details", &flow, || {
-            let path = self.details_path(&semester_id, &course_id)?;
+            let (_, path) = self.details_path(&semester_id, &course_id)?;
             Ok(self
                 .read_kept::<GradeDetailsData>(&path)
                 .map(GradeDetails::from))
@@ -74,11 +74,11 @@ impl Core {
         course_id: String,
     ) -> Result<GradeDetails, CoreError> {
         traced("fetch_grade_details", &flow, async {
-            let path = self.details_path(&semester_id, &course_id)?;
+            let (semester, path) = self.details_path(&semester_id, &course_id)?;
             let data = self
                 .saved(
                     &spec::GRADE_DETAILS,
-                    Some(&semester_id),
+                    Some(&semester),
                     &[("course_id", &course_id)],
                     Some(path),
                 )
@@ -144,7 +144,11 @@ impl Core {
             return self.semester_of(requested);
         }
         let picked = self.pick(&list).ok_or(CoreError::SemesterNeeded)?;
-        Ok(default_grade_semester(&list).map_or(picked, str::to_owned))
+        // The default names a cache folder too: a traversal id in the list
+        // falls back to the (plain-checked) pick instead of a path.
+        Ok(default_grade_semester(&list)
+            .filter(|id| plain_semester_id(id))
+            .map_or(picked, str::to_owned))
     }
 
     fn cached_grade_view(&self, semester: &str) -> Option<Grades> {
@@ -167,20 +171,28 @@ impl Core {
         Ok(Grades::new(data, semester))
     }
 
-    /// The breakdown's cache file, named from the course found in the
-    /// semester's cached grades, never from the caller's text alone.
-    fn details_path(&self, semester: &str, course_id: &str) -> Result<String, CoreError> {
-        self.grade_semester(semester)?;
+    /// The breakdown's cache file and the semester it belongs to, named
+    /// from the course found in that semester's cached grades, never from
+    /// the caller's text alone. An empty `semester` resolves to the same
+    /// default [`Self::cached_grades`] shows (the resolved id was computed
+    /// and discarded, so an empty id always failed here).
+    fn details_path(
+        &self,
+        semester: &str,
+        course_id: &str,
+    ) -> Result<(String, String), CoreError> {
+        let semester = self.grade_semester(semester)?;
         let known = self
-            .cached_grade_view(semester)
+            .cached_grade_view(&semester)
             .is_some_and(|grades| grades.courses.iter().any(|c| c.course_id == course_id));
-        if semester.is_empty() || !known {
+        if !known {
             return Err(CoreError::Other {
                 reason: "Grade breakdown isn't available for this course.".into(),
             });
         }
         let file = course_id.replace(['/', '\\', '.'], "_");
-        Ok(format!("{PAGES}/{semester}/{DETAILS}/{file}.json"))
+        let path = format!("{PAGES}/{semester}/{DETAILS}/{file}.json");
+        Ok((semester, path))
     }
 }
 
@@ -318,6 +330,30 @@ mod tests {
         assert_eq!(grades.semester_id, "AP2026271");
         assert_eq!(grades.courses[0].code, "ONLY1001");
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn details_path_resolves_empty_semester_to_the_default() {
+        let dir = temp_dir("details-default");
+        let list = r#"{"semesters":[{"id":"AP2026271","name":"Fall"},{"id":"AP2025264","name":"Winter"}],"update_time":1}"#;
+        fs::write(dir.join(SEMESTERS), list).unwrap();
+        write_grades(&dir, "AP2025264", "PREV2001");
+        let core = Core::for_test(&dir);
+        core.select_semester("f".into(), "AP2026271".into()).unwrap();
+        let (semester, path) = core.details_path("", "AP2025264001").unwrap();
+        assert_eq!(semester, "AP2025264");
+        assert!(path.starts_with("pages/AP2025264/"), "{path}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn traversal_semester_id_cannot_be_selected() {
+        let dir = temp_dir("traversal");
+        let list = r#"{"semesters":[{"id":"../outside","name":"Evil"}],"update_time":1}"#;
+        fs::write(dir.join(SEMESTERS), list).unwrap();
+        let core = Core::for_test(&dir);
+        assert!(core.select_semester("f".into(), "../outside".into()).is_err());
         let _ = fs::remove_dir_all(&dir);
     }
 }

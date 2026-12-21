@@ -4,6 +4,7 @@ import mitaoemate.ui.rememberHaptics
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -11,8 +12,10 @@ import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import com.composables.icons.lucide.Check
 import com.composables.icons.lucide.Lucide
@@ -32,7 +35,9 @@ import mitaoemate.ui.system.DesignConfig
 import mitaoemate.ui.system.DesignPreset
 import mitaoemate.ui.system.LocalThemeRegistry
 import mitaoemate.ui.system.PreviewKind
+import mitaoemate.ui.system.SavedPreset
 import mitaoemate.ui.system.ThemeEffects
+import mitaoemate.ui.system.seededColorScheme
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.ui.geometry.*
 import androidx.compose.ui.graphics.drawscope.clipPath
@@ -40,7 +45,9 @@ import androidx.graphics.shapes.Morph
 import mitaoemate.platform.Platform
 import mitaoemate.ui.AppTheme
 import mitaoemate.data.AppScope
+import mitaoemate.data.AppStore
 import mitaoemate.data.Settings
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import mitaoemate.core.SettingChange
 import mitaoemate.core.ThemeMode
@@ -55,9 +62,22 @@ import mitaoemate.ui.LocalNav
 import mitaoemate.ui.Palette
 import mitaoemate.ui.Route
 import mitaoemate.ui.ThemeBadge
+import mitaoemate.ui.ToastTone
 import mitaoemate.ui.appColorScheme
 import mitaoemate.ui.showToast
 import mitaoemate.ui.system.BadgeRole
+
+/**
+ * A preset/saved mix is only "selected" while the whole config still equals it (saved
+ * mixes aside). Matching just presetId + surface/controls/nav kept the checkmark on a
+ * preset after Theme Studio tweaks to atmosphere, palette, seed, font, motion, geometry
+ * or pack params — and tapping the apparently-selected card then silently reset them.
+ */
+internal fun DesignConfig.matchesPreset(preset: DesignPreset): Boolean =
+    withoutSaved().normalized() == preset.config.withoutSaved().normalized()
+
+internal fun DesignConfig.matchesSaved(saved: SavedPreset): Boolean =
+    withoutSaved().normalized() == saved.config.copy(presetId = saved.id).withoutSaved().normalized()
 
 @Composable
 fun AppearanceGroup() {
@@ -67,19 +87,87 @@ fun AppearanceGroup() {
     val haptics = rememberHaptics()
     val s = Settings.current
     val registry = LocalThemeRegistry.current
-    val activeConfig = AppTheme.design.config
+    // Optimistic pending values, same pattern as TabsScreen/ThemeStudioScreen:
+    // Settings.set/apply land with Rust's next push, and until then a second tap
+    // read the stale snapshot — double-tapping a toggle re-sent the same value
+    // instead of toggling back, and every control lagged its own tap. Each pending
+    // value clears only when the push that matches it lands.
+    var pendingDesign by remember { mutableStateOf<DesignConfig?>(null) }
+    var pendingTheme by remember { mutableStateOf<ThemeMode?>(null) }
+    var pendingPureBlack by remember { mutableStateOf<Boolean?>(null) }
+    var pendingHaptics by remember { mutableStateOf<Boolean?>(null) }
+    var pendingDisplay by remember { mutableStateOf<Int?>(null) }
+    var pendingColor by remember { mutableStateOf<String?>(null) }
+    // Every pending value above must roll back if its write never lands:
+    // fire-and-forget set() left it showing a value Rust never saved (store
+    // load failure, or disk-full where Rust returns the old snapshot and
+    // apply() still reports true), so verify against the published snapshot.
+    // The rollback lambda guards on still being the latest pending value, so
+    // an older write finishing cannot drop a newer tap's pending value.
+    fun writeVerified(change: SettingChange, landed: () -> Boolean, rollback: () -> Unit) {
+        AppScope.launch {
+            if (!Settings.apply(change) || !landed()) rollback()
+        }
+    }
+    fun setHaptics(next: Boolean) {
+        pendingHaptics = next
+        writeVerified(
+            SettingChange.Haptics(next),
+            landed = { AppStore.flow.value.settings.haptics == next },
+            rollback = { if (pendingHaptics == next) pendingHaptics = null },
+        )
+        haptics.toggle(next)
+    }
+    fun pickColor(choice: String) {
+        pendingColor = choice
+        writeVerified(
+            SettingChange.ColorChoice(choice),
+            landed = { AppStore.flow.value.settings.colorChoice == choice },
+            rollback = { if (pendingColor == choice) pendingColor = null },
+        )
+        Log.info("ui.settings", "colors $choice")
+    }
+    val savedConfig = AppTheme.design.config
+    LaunchedEffect(savedConfig) { if (pendingDesign == savedConfig) pendingDesign = null }
+    LaunchedEffect(s.themeMode) { if (pendingTheme == s.themeMode) pendingTheme = null }
+    LaunchedEffect(s.pureBlack) { if (pendingPureBlack == s.pureBlack) pendingPureBlack = null }
+    LaunchedEffect(s.haptics) { if (pendingHaptics == s.haptics) pendingHaptics = null }
+    LaunchedEffect(s.displaySize) { if (pendingDisplay == s.displaySize) pendingDisplay = null }
+    LaunchedEffect(s.colorChoice) { if (pendingColor == s.colorChoice) pendingColor = null }
+    val activeConfig = pendingDesign ?: savedConfig
+    val themeMode = pendingTheme ?: s.themeMode
+    val pureBlack = pendingPureBlack ?: s.pureBlack
+    val hapticsOn = pendingHaptics ?: s.haptics
+    val displaySize = pendingDisplay ?: s.displaySize
+    val colorChoice = pendingColor ?: s.colorChoice
+    // A Theme Studio palette/custom seed outranks the Colours choice below
+    // (AppTheme's precedence: seed, then pack palette, then wallpaper/colour).
+    // Every non-default design preset sets a palette, so without this the
+    // Theme previews showed colours the app never renders and tapping a
+    // swatch appeared to do nothing, with no hint why.
+    val seedArgb = activeConfig.customSeedArgb
+    val themePalette = registry.palette(activeConfig.paletteId)
+    val colourOverride = seedArgb != null || themePalette != null
     ListGroup(null) {
         GroupSegment(Modifier.testTag("settings.design_style.row")) {
             Label("Design style", Lucide.Sparkles)
+            val styleScroll = rememberScrollState()
+            val styleDensity = LocalDensity.current
+            // Start scrolled to the active style: with several packs installed the
+            // selected card otherwise sits off-screen with no hint it is selected.
+            // Once only, so it never fights the user's own scrolling afterwards.
+            LaunchedEffect(Unit) {
+                val index = registry.presets.indexOfFirst { activeConfig.matchesPreset(it) }
+                    .takeIf { it >= 0 }
+                    ?: registry.presets.indexOfFirst { it.id == activeConfig.presetId }
+                if (index > 0) styleScroll.scrollTo(with(styleDensity) { 126.dp.roundToPx() } * index)
+            }
             Row(
-                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                Modifier.fillMaxWidth().selectableGroup().horizontalScroll(styleScroll),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 registry.presets.forEach { preset ->
-                    val selected = activeConfig.presetId == preset.id &&
-                        activeConfig.surfaceId == preset.config.surfaceId &&
-                        activeConfig.controlsId == preset.config.controlsId &&
-                        activeConfig.navBarId == preset.config.navBarId
+                    val selected = activeConfig.matchesPreset(preset)
                     StylePresetCard(
                         preset = preset,
                         selected = selected,
@@ -87,7 +175,15 @@ fun AppearanceGroup() {
                             haptics.tick()
                             val next = preset.config.copy(savedPresets = activeConfig.savedPresets)
                             val encoded = if (next == DesignConfig.Default) null else next.encode()
-                            Settings.set(SettingChange.DesignConfig(encoded))
+                            // Round-tripped, as in ThemeStudio: encode() rounds
+                            // floats, so this is what the push will equal.
+                            val sent = DesignConfig.decode(encoded)
+                            pendingDesign = sent
+                            writeVerified(
+                                SettingChange.DesignConfig(encoded),
+                                landed = { DesignConfig.decode(AppStore.flow.value.settings.designConfig) == sent },
+                                rollback = { if (pendingDesign == sent) pendingDesign = null },
+                            )
                             ThemeEffects.triggerForConfig(next, preset.previewAccent)
                             Log.info("ui.settings", "design_style ${preset.id}")
                         },
@@ -95,8 +191,10 @@ fun AppearanceGroup() {
                 }
             }
         }
-        val activePresetLabel = registry.presets.firstOrNull { it.id == activeConfig.presetId }?.label
-            ?: activeConfig.savedPresets.firstOrNull { it.id == activeConfig.presetId }?.name
+        // Exact match only: a tweaked preset/saved mix is a custom mix now, and
+        // naming it after the preset it came from misstates what is applied.
+        val activePresetLabel = registry.presets.firstOrNull { activeConfig.matchesPreset(it) }?.label
+            ?: activeConfig.savedPresets.firstOrNull { activeConfig.matchesSaved(it) }?.name
             ?: "Custom"
         GroupItem(
             "Theme Studio",
@@ -108,13 +206,25 @@ fun AppearanceGroup() {
         )
         GroupSegment(Modifier.testTag("settings.theme.row")) {
             Label("Theme", Lucide.SunMoon)
-            val palette = Palette.entries.firstOrNull { it.name == s.colorChoice } ?: Palette.Default
-            val wallpaper = s.colorChoice == Settings.WALLPAPER && caps.dynamicWallpaper
-            val light = (if (wallpaper) rememberDynamicColorScheme(false) else null) ?: remember(palette) { appColorScheme(false, palette) }
-            val dark = (if (wallpaper) rememberDynamicColorScheme(true) else null) ?: remember(palette, s.pureBlack) { appColorScheme(true, palette, s.pureBlack) }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            val palette = Palette.entries.firstOrNull { it.name == colorChoice } ?: Palette.Default
+            val wallpaper = colorChoice == Settings.WALLPAPER && caps.dynamicWallpaper && !colourOverride
+            // Same precedence AppTheme renders with, so the preview is the
+            // scheme each mode would actually produce right now.
+            val light = when {
+                seedArgb != null -> remember(seedArgb) { seededColorScheme(Color(seedArgb), false).first }
+                themePalette != null -> remember(themePalette) { themePalette.resolve(false, false).first }
+                else -> (if (wallpaper) rememberDynamicColorScheme(false) else null)
+                    ?: remember(palette) { appColorScheme(false, palette) }
+            }
+            val dark = when {
+                seedArgb != null -> remember(seedArgb, pureBlack) { seededColorScheme(Color(seedArgb), true, pureBlack).first }
+                themePalette != null -> remember(themePalette, pureBlack) { themePalette.resolve(true, pureBlack).first }
+                else -> (if (wallpaper) rememberDynamicColorScheme(true) else null)
+                    ?: remember(palette, pureBlack) { appColorScheme(true, palette, pureBlack) }
+            }
+            Row(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 ThemeMode.entries.forEach { mode ->
-                    val selected = mode == s.themeMode
+                    val selected = mode == themeMode
                     val label = mode.name.lowercase().replaceFirstChar { it.uppercase() }
                     val scheme = MaterialTheme.colorScheme
                     Box(Modifier.weight(1f)) {
@@ -123,8 +233,11 @@ fun AppearanceGroup() {
                                 .border(2.dp, if (selected) scheme.primary else Color.Transparent, Corners.inset)
                                 .selectable(selected, role = Role.RadioButton) {
                                     haptics.tick()
+                                    pendingTheme = mode
                                     AppScope.launch {
-                                        Settings.apply(SettingChange.ThemeMode(mode))
+                                        val landed = Settings.apply(SettingChange.ThemeMode(mode)) &&
+                                            AppStore.flow.value.settings.themeMode == mode
+                                        if (!landed && pendingTheme == mode) pendingTheme = null
                                         env.refreshWidgets()
                                     }
                                     Log.info("ui.settings", "theme ${mode.name.lowercase()}")
@@ -153,11 +266,20 @@ fun AppearanceGroup() {
                 }
             }
         }
-        val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+        // The mode AppTheme actually renders (pending tap included), not a
+        // luminance guess at the current scheme: a pack palette whose dark
+        // scheme has a light background disabled Pure black in dark theme,
+        // and right after tapping Dark the toggle stayed disabled until the
+        // push landed and the scheme flipped.
+        val systemDark = isSystemInDarkTheme()
+        val dark = themeMode == ThemeMode.DARK || (themeMode == ThemeMode.SYSTEM && systemDark)
         val setPureBlack: (Boolean) -> Unit = { next ->
             haptics.toggle(next)
+            pendingPureBlack = next
             AppScope.launch {
-                Settings.apply(SettingChange.PureBlack(next))
+                val landed = Settings.apply(SettingChange.PureBlack(next)) &&
+                    AppStore.flow.value.settings.pureBlack == next
+                if (!landed && pendingPureBlack == next) pendingPureBlack = null
                 env.refreshWidgets()
             }
         }
@@ -167,26 +289,42 @@ fun AppearanceGroup() {
             Lucide.Moon,
             if (dark) "Black backgrounds, for OLED screens" else "Only in dark theme",
             enabled = dark,
-            onClick = { setPureBlack(!s.pureBlack) },
-            trailing = { ItemSwitch(s.pureBlack, setPureBlack, enabled = dark) },
-            on = s.pureBlack,
+            onClick = { setPureBlack(!(pendingPureBlack ?: s.pureBlack)) },
+            // Toggle from pending, not the switch's value: that value derives
+            // from the checked prop, so a second tap before recompose re-sent
+            // the same state instead of toggling back (row tap already did).
+            trailing = { ItemSwitch(pureBlack, { setPureBlack(!(pendingPureBlack ?: s.pureBlack)) }, enabled = dark, label = "Pure black") },
+            on = pureBlack,
         )
         GroupItem(
             "Haptics",
             "settings.haptics",
             Lucide.Vibrate,
-            onClick = { val next = !s.haptics; Settings.set(SettingChange.Haptics(next)); haptics.toggle(next) },
-            trailing = { ItemSwitch(s.haptics, { Settings.set(SettingChange.Haptics(it)); haptics.toggle(it) }) },
-            on = s.haptics,
+            // Toggle from the pending delegate, not the composition snapshot:
+            // a second tap before recompose must toggle back, not re-send.
+            onClick = { val next = !(pendingHaptics ?: s.haptics); setHaptics(next) },
+            trailing = { ItemSwitch(hapticsOn, { setHaptics(!(pendingHaptics ?: s.haptics)) }, label = "Haptics") },
+            on = hapticsOn,
         )
         GroupSegment(Modifier.testTag("settings.display_size.row")) {
             Label("Display size", Lucide.ZoomIn)
             val choices = remember { displaySizeChoices() }
-            ConnectedChoice(
+            // Unknown stored percent renders at Rust's default (100), not at
+            // choices.first() (System) — mark what is actually applied. No
+            // choices at all draws no control instead of crashing on first().
+            val selectedChoice = choices.firstOrNull { it.percent == displaySize }
+                ?: choices.firstOrNull { it.percent == 100 }
+                ?: choices.firstOrNull()
+            if (selectedChoice != null) ConnectedChoice(
                 choices,
-                choices.firstOrNull { it.percent == s.displaySize } ?: choices.first(),
+                selectedChoice,
                 onSelect = { choice ->
-                    Settings.set(SettingChange.DisplaySize(choice.percent))
+                    pendingDisplay = choice.percent
+                    writeVerified(
+                        SettingChange.DisplaySize(choice.percent),
+                        landed = { AppStore.flow.value.settings.displaySize == choice.percent },
+                        rollback = { if (pendingDisplay == choice.percent) pendingDisplay = null },
+                    )
                     Log.info("ui.settings", "display size ${choice.percent}")
                 },
                 tag = "settings.display_size",
@@ -196,22 +334,33 @@ fun AppearanceGroup() {
         }
         GroupSegment {
             Label("Colours", Lucide.PaletteIcon)
-            val choice = s.colorChoice
-            val wallpaper = choice == Settings.WALLPAPER
+            if (colourOverride) {
+                Text(
+                    "Your Theme Studio ${if (seedArgb != null) "accent seed" else "palette"} is in use; this choice applies when it follows the app.",
+                    Modifier.padding(bottom = 8.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            val choice = colorChoice
+            // Wallpaper chosen on a device that had it, opened on one that doesn't
+            // (older Android, iOS): the app renders the default palette, so mark
+            // that selected instead of leaving every swatch unselected.
+            val wallpaper = choice == Settings.WALLPAPER && caps.dynamicWallpaper
             val selected = if (wallpaper) null else Palette.entries.firstOrNull { it.name == choice } ?: Palette.Default
             Row(
-                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                Modifier.fillMaxWidth().selectableGroup().horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 if (caps.dynamicWallpaper) {
-                    Swatch("Wallpaper", "settings.colors.wallpaper", wallpaper, { pick(Settings.WALLPAPER) }) {
+                    Swatch("Wallpaper", "settings.colors.wallpaper", wallpaper, { pickColor(Settings.WALLPAPER) }) {
                         Box(Modifier.size(48.dp).background(MaterialTheme.colorScheme.primaryContainer, CircleShape), Alignment.Center) {
                             Icon(Lucide.Wallpaper, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onPrimaryContainer)
                         }
                     }
                 }
                 Palette.entries.forEach { p ->
-                    Swatch(p.label, "settings.colors.${p.name.lowercase()}", p == selected, { pick(p.name) }, ring = null) {
+                    Swatch(p.label, "settings.colors.${p.name.lowercase()}", p == selected, { pickColor(p.name) }, ring = null) {
                         val scheme = remember(p, dark) { appColorScheme(dark, p) }
                         val cookie by animateFloatAsState(if (p == selected) 1f else 0f, MaterialTheme.motionScheme.defaultSpatialSpec())
                         PaletteDot(scheme.primary, scheme.surfaceContainerHigh, p.accent, remember(cookie) { MorphShape(cookieMorph, cookie) })
@@ -222,28 +371,70 @@ fun AppearanceGroup() {
         if (caps.appIconChange) {
             GroupSegment {
                 Label("App icon", Lucide.Smile)
-                val scope = rememberCoroutineScope()
                 val loadedIcon = rememberCurrentAppIcon()
-                var icon by remember(loadedIcon) { mutableStateOf(loadedIcon) }
+                var icon by remember { mutableStateOf<AppIcon?>(null) }
+                var iconTouched by remember { mutableStateOf(false) }
+                var iconJob by remember { mutableStateOf<Job?>(null) }
+                // The last icon the platform confirmed (loaded, or an apply that
+                // verified). A failed apply rolls back to this, not to the
+                // previous tap: tap A then B, both fail, and rolling B back to
+                // the optimistic A showed an icon the launcher never took.
+                var confirmedIcon by remember { mutableStateOf<AppIcon?>(null) }
+                var iconApplySucceeded by remember { mutableStateOf(false) }
+                // The current icon loads async; a tap before it lands must not be
+                // overwritten when the (now stale) loaded value arrives. The
+                // loaded value is still the confirmed one until an apply
+                // succeeds — after that it is stale and must not replace it.
+                LaunchedEffect(loadedIcon) {
+                    if (!iconTouched) icon = loadedIcon
+                    if (!iconApplySucceeded) confirmedIcon = loadedIcon
+                }
                 val applyIcon = rememberAppIconApplier(env.splashStyle)
                 Row(
-                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    Modifier.fillMaxWidth().selectableGroup().horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     appIconChoices().forEach { i ->
                         Swatch(i.name, "settings.icon.${i.name.lowercase()}", i == icon, ring = RoundedCornerShape(21.dp), onClick = {
                             if (i != icon) {
+                                iconTouched = true
                                 icon = i
-                                scope.launch { applyIcon(i) }
                                 haptics.tick()
-                                Log.info("ui.settings", "icon ${i.name.lowercase()}")
-                                showToast("App icon changed", "Your home screen may take a moment to show it.")
+                                // Serialized on AppScope: rapid taps apply in tap order
+                                // (a slower earlier apply must not win last), leaving
+                                // Settings does not cancel the change, and the toast
+                                // waits for the platform result instead of claiming
+                                // success before PackageManager has answered.
+                                val priorJob = iconJob
+                                iconJob = AppScope.launch {
+                                    priorJob?.join()
+                                    val applied = applyIcon(i)
+                                    // Record a verified apply even if a newer tap
+                                    // already moved the selection: it is the
+                                    // confirmed icon that tap rolls back to.
+                                    if (applied) {
+                                        confirmedIcon = i
+                                        iconApplySucceeded = true
+                                    }
+                                    if (icon != i) return@launch
+                                    if (applied) {
+                                        Log.info("ui.settings", "icon ${i.name.lowercase()}")
+                                        showToast("App icon changed", "Your home screen may take a moment to show it.")
+                                    } else {
+                                        // Back to the confirmed icon; if none is
+                                        // known yet, un-touch so the loaded
+                                        // value's arrival fills it in.
+                                        icon = confirmedIcon
+                                        if (icon == null) iconTouched = false
+                                        showToast("App icon not changed", "Your launcher kept the previous icon.", tone = ToastTone.Warning)
+                                    }
+                                }
                             }
                         }) {
                             // The adaptive icon's layers: the foreground's middle two thirds fill the squircle.
                             val squircle = RoundedCornerShape(17.dp)
                             Box(Modifier.size(48.dp).clip(squircle).background(i.background).border(1.dp, MaterialTheme.colorScheme.outlineVariant, squircle), Alignment.Center) {
-                                AppIconForeground(i.lightHead, env.launcherForeground, env.launcherForegroundLight)
+                                AppIconForeground(i.lightBadge, env.launcherForeground, env.launcherForegroundLight)
                             }
                         }
                     }
@@ -260,11 +451,6 @@ fun AppearanceGroup() {
             below = { BarPreview(Modifier.padding(top = 7.dp)) },
         )
     }
-}
-
-private fun pick(choice: String) {
-    Settings.set(SettingChange.ColorChoice(choice))
-    Log.info("ui.settings", "colors $choice")
 }
 
 @Composable
@@ -416,6 +602,7 @@ internal fun StylePresetCard(
                 style = MaterialTheme.typography.labelMedium,
                 color = if (selected) scheme.onSurface else scheme.onSurfaceVariant,
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
             preset.badge?.let { badge ->
                 Text(
@@ -423,6 +610,7 @@ internal fun StylePresetCard(
                     style = MaterialTheme.typography.labelSmall,
                     color = scheme.primary,
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }

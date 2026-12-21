@@ -8,6 +8,10 @@ apply:
 
 dependencies:
   - //design
+  # CourseCard.kt imports androidx.graphics.shapes.{Morph,RoundedPolygon}
+  # directly; same transitive-only fragility as features/settings, declared
+  # at the 1.1.0 material3/foundation 1.13 already pull.
+  - androidx.graphics:graphics-shapes:1.1.0
 
 settings:
   android:

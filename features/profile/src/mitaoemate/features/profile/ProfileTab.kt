@@ -36,24 +36,28 @@ internal fun ProfileTab(profile: Profile) {
         item("hero") {
             Segmented {
                 Hero(profile)
-                profile.hostel?.let { hostel ->
+                profile.hostel?.takeIf { it.title.isNotBlank() || !it.line.isNullOrBlank() }?.let { hostel ->
                     Segment(Modifier.testTag("profile.hostel")) {
                         Headline(AppTheme.tones.lab, hostel.title, listOfNotNull(hostel.line), icon = Lucide.BedDouble)
                     }
                 }
             }
         }
-        if (profile.contacts.isNotEmpty()) {
+        // Blank values render as empty tappable rows; drop them (and the
+        // section with them) rather than showing hollow cards.
+        val contacts = profile.contacts.filter { it.value.isNotBlank() }
+        if (contacts.isNotEmpty()) {
             item("contacts") {
                 SectionTitle("Contact")
-                Segmented(Modifier.testTag("profile.contacts")) { profile.contacts.forEach { ContactRow(it) } }
+                Segmented(Modifier.testTag("profile.contacts")) { contacts.forEach { ContactRow(it) } }
             }
         }
-        if (profile.addresses.isNotEmpty()) {
+        val addresses = profile.addresses.filter { it.text.isNotBlank() }
+        if (addresses.isNotEmpty()) {
             item("addresses") {
                 SectionTitle("Addresses")
                 Segmented(Modifier.testTag("profile.addresses")) {
-                    profile.addresses.forEachIndexed { i, address ->
+                    addresses.forEachIndexed { i, address ->
                         InfoRow(if (i == 0) Lucide.MapPin else Lucide.House, AppTheme.tones.accentTone, address.text) {
                             Text(address.title, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Text(address.text, style = MaterialTheme.typography.bodyMedium)
@@ -62,20 +66,31 @@ internal fun ProfileTab(profile: Profile) {
                 }
             }
         }
-        if (profile.parents.isNotEmpty()) {
+        // A parent/section whose every value is blank is a hollow card.
+        val parents = profile.parents.filter { parent ->
+            !parent.name.isNullOrBlank() || parent.relation.isNotBlank() ||
+                parent.contacts.any { it.value.isNotBlank() } ||
+                parent.more.any { it.label.isNotBlank() || it.value.isNotBlank() || it.raw.isNotBlank() }
+        }
+        if (parents.isNotEmpty()) {
             item("parents") {
                 SectionTitle("Parents")
                 Column(verticalArrangement = Arrangement.spacedBy(Space.md)) {
-                    profile.parents.forEachIndexed { i, parent -> ParentCard(parent, i) }
+                    parents.forEachIndexed { i, parent -> ParentCard(parent, i) }
                 }
             }
         }
-        if (profile.details.isNotEmpty()) {
+        val details = profile.details.filter { section ->
+            section.groups.any { group ->
+                group.fields.any { it.label.isNotBlank() || it.value.isNotBlank() || it.raw.isNotBlank() }
+            }
+        }
+        if (details.isNotEmpty()) {
             item("details") {
                 SectionTitle("More details")
                 Segmented {
-                    profile.details.forEachIndexed { i, section ->
-                        Expandable(section.title, "profile.details.$i", section.count) { Fields(section.groups) }
+                    details.forEachIndexed { i, section ->
+                        Expandable(section.title.ifBlank { "Details" }, "profile.details.$i", section.count) { Fields(section.groups) }
                     }
                 }
             }
@@ -87,7 +102,9 @@ internal fun ProfileTab(profile: Profile) {
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun Hero(profile: Profile) {
-    var menu by remember { mutableStateOf(false) }
+    // Keyed on the profile: a menu opened for one student must not stay
+    // open over the next one's photo after an account switch.
+    var menu by remember(profile.registrationNumber, profile.name) { mutableStateOf(false) }
     val scheme = MaterialTheme.colorScheme
     val tones = AppTheme.tones
     Box(Modifier.fillMaxWidth().clip(SegmentShape).background(tones.accentTone.subtle).heroCookie().testTag("profile.hero")) {
@@ -107,7 +124,9 @@ private fun Hero(profile: Profile) {
                 Spacer(Modifier.weight(1f))
                 if (profile.registrationNumber.isNotBlank()) RegnoPill(profile.registrationNumber)
             }
-            Text(profile.name, Modifier.padding(top = 18.dp, bottom = Space.md), style = MaterialTheme.typography.headlineLargeEmphasized, color = scheme.onSurface)
+            if (profile.name.isNotBlank()) {
+                Text(profile.name, Modifier.padding(top = 18.dp, bottom = Space.md), style = MaterialTheme.typography.headlineLargeEmphasized, color = scheme.onSurface)
+            }
             if (profile.program.isNotBlank()) Text(profile.program, style = MaterialTheme.typography.bodyMedium, color = scheme.onSurface)
             if (profile.school.isNotBlank()) Text(profile.school, Modifier.padding(top = 2.dp), style = MaterialTheme.typography.bodySmall, color = tones.accentTone.onSubtle)
         }
@@ -121,14 +140,17 @@ private fun ParentCard(parent: Parent, index: Int) {
         Segment {
             Headline(
                 AppTheme.tones.warning,
-                parent.name ?: parent.relation,
-                listOf(listOfNotNull(parent.relation, parent.occupation).joinToString(" · ")),
+                parent.name?.takeIf { it.isNotBlank() } ?: parent.relation.takeIf { it.isNotBlank() } ?: "Parent",
+                listOfNotNull(
+                    listOfNotNull(parent.relation.takeIf { it.isNotBlank() }, parent.occupation?.takeIf { it.isNotBlank() })
+                        .joinToString(" · ").takeIf { it.isNotBlank() },
+                ),
                 initials = parent.initials,
                 size = 48.dp,
                 shape = MaterialShapes.Clover4Leaf.toShape(),
             )
         }
-        parent.contacts.forEach { ContactRow(it) }
+        parent.contacts.filter { it.value.isNotBlank() }.forEach { ContactRow(it) }
         if (parent.more.isNotEmpty()) {
             Expandable("More", "profile.parent.$index.more", header = false) { parent.more.forEach { FieldRow(it) } }
         }

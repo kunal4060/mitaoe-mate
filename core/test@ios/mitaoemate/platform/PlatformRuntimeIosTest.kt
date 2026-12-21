@@ -5,6 +5,7 @@ import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.Dispatchers
@@ -37,6 +38,18 @@ class PlatformRuntimeIosTest {
         assertTrue(1 in set && 2 !in set)
     }
 
+    @Test fun setBulkRemovalsWriteThrough() {
+        // removeAll/retainAll must not run over the iterator's copy and report
+        // success while removing nothing (Android's set removes for real).
+        val set = newThreadSafeSet<Int>()
+        set += listOf(1, 2, 3, 4)
+        assertTrue(set.removeAll(listOf(2, 4)))
+        assertEquals(setOf(1, 3), set.toSet())
+        assertTrue(set.retainAll(listOf(3)))
+        assertEquals(setOf(3), set.toSet())
+        assertFalse(set.removeAll(listOf(9)))
+    }
+
     @Test fun lockIsReentrant() {
         val lock = PlatformLock()
         assertEquals(1, withPlatformLock(lock) { withPlatformLock(lock) { 1 } })
@@ -44,15 +57,20 @@ class PlatformRuntimeIosTest {
 
     @Test fun filesUnderRelativePathsAreInDocuments() {
         val path = "test-${NSUUID().UUIDString}/a.bin"
-        assertNull(readFileBytes(path))
-        for (bytes in listOf(byteArrayOf(1, 2), ByteArray(0))) {
-            writeFileBytes(path, bytes)
-            assertTrue(fileExists("$filesDir/$path"))
-            assertContentEquals(bytes, readFileBytes(path))
+        try {
+            assertNull(readFileBytes(path))
+            for (bytes in listOf(byteArrayOf(1, 2), ByteArray(0))) {
+                writeFileBytes(path, bytes)
+                assertTrue(fileExists("$filesDir/$path"))
+                assertContentEquals(bytes, readFileBytes(path))
+            }
+            assertTrue(deleteFileIfExists(path.substringBefore('/')))
+            assertFalse(fileExists(path))
+            assertFalse(deleteFileIfExists(path))
+        } finally {
+            // A failed assert must not leak the folder into Documents.
+            runCatching { deleteFileIfExists(path.substringBefore('/')) }
         }
-        assertTrue(deleteFileIfExists(path.substringBefore('/')))
-        assertFalse(fileExists(path))
-        assertFalse(deleteFileIfExists(path))
     }
 
     @Test fun clocksAgree() {
@@ -67,10 +85,13 @@ class PlatformRuntimeIosTest {
     @Test fun longTablesMakeAPdfOfManyPages() {
         val path = NSTemporaryDirectory() + NSUUID().UUIDString + ".pdf"
         val rows = List(100) { listOf("$it", "A long course name that has to be cut ".repeat(5)) }
-        IosPdf.write(path, "Grades", listOf("22BCE0001"), listOf(PdfTable("Fall", listOf("No", "Course"), listOf(1f, 3f), rows)))
-        val pdf = readFileBytes(path)!!
-        deleteFileIfExists(path)
-        assertEquals("%PDF", pdf.decodeToString(0, 4))
-        assertEquals(3, Regex("/Type\\s*/Page\\b").findAll(pdf.decodeToString()).count())
+        try {
+            IosPdf.write(path, "Grades", listOf("22BCE0001"), listOf(PdfTable("Fall", listOf("No", "Course"), listOf(1f, 3f), rows)))
+            val pdf = assertNotNull(readFileBytes(path), "IosPdf.write left no file at $path")
+            assertEquals("%PDF", pdf.decodeToString(0, 4))
+            assertEquals(3, Regex("/Type\\s*/Page\\b").findAll(pdf.decodeToString()).count())
+        } finally {
+            deleteFileIfExists(path)
+        }
     }
 }

@@ -1,5 +1,14 @@
 # vtop-mcp
 
+> **LEGACY / REFERENCE ONLY — not MITAOE Mate.** This crate and this README
+> are copied Vitap Mate (VIT-AP/VTOP) scaffold. The routes, hosts, tools
+> and pairing flow below describe the upstream VIT-AP MCP deployment;
+> none of them is a MITAOE Mate endpoint or instruction, and there is no
+> MITAOE Mate MCP server to connect to (the planned local `mmate-mcp` is
+> separate, docs/PLAN.md §4e). Do not connect a client to, or send any
+> key/credential to, anything named here. This crate's fate is the open
+> D1 delete-vs-freeze decision (docs/COORDINATION.md).
+
 The MCP tools for VTOP, as a library: the engine (`vtop-engine`) mounts them at
 `/mcp` (and `/mcp/<key>`), and the Convex backend (`backend/convex/http.ts`)
 forwards `/mcp` to it. Every tool is read-only except `get_session`, which hands
@@ -14,27 +23,27 @@ the phone app uses.
 ## Connecting
 
 MCP clients with OAuth 2.1 support (Claude and others) connect to
-`https:///mcp` and pair via QR code or pairing code in
+`<legacy-upstream-origin>/mcp` and pair via QR code or pairing code in
 **VITAP Mate → Settings → Connected apps → Pair a browser**.
 
 You can also create an access key in **VITAP Mate → Settings → Connected apps**
 and pass it in the `Authorization` header:
 
 ```
-URL:    https:///mcp
+URL:    <legacy-upstream-origin>/mcp
 Header: Authorization: Bearer vtm_…
 ```
 
 An agent that only takes a URL can carry the key in the path instead:
 
 ```
-https:///mcp/vtm_…
+<legacy-upstream-origin>/mcp/vtm_…
 ```
 
 For Claude Code:
 
 ```sh
-claude mcp add --transport http vtop https:///mcp \
+claude mcp add --transport http vtop <legacy-upstream-origin>/mcp \
   --header "Authorization: Bearer vtm_…"
 ```
 
@@ -65,7 +74,7 @@ or storage settings change. When VTOP rejects a session, the server calls
 | `get_grade_history` | — | all grades and CGPA + per-session GPAs and pass/fail breakdowns |
 | `get_biometric` | `date` (DD/MM/YYYY) | entry log for a day + entry/exit classification and counts |
 | `get_biometric_range` | `from`, `to` (DD/MM/YYYY, ≤ 14 days) | enriched entry log for each day |
-| `get_profile` | — | the student's profile (no photo, Aadhaar masked to last 4 digits) |
+| `get_profile` | — | the student's profile (no photo; Aadhaar, PAN, passport, bank-account, date-of-birth and other identity-number values masked to last 4 digits/characters) |
 | `get_mentor` | — | mentor details and this week's messages |
 | `get_academic_calendar` | `semester_id` | calendar entries sorted by date + analytics (today's status, remaining instructional days, upcoming exam/holiday) |
 | `get_courses` | `semester_id` | course-page courses: id, code, title, type |
@@ -131,10 +140,13 @@ request.
 
 The code is a SHA-256 hash of the caller's key, the action, the expiry (10
 minutes) and the exact arguments, so a code only works for the request it was
-given for. The server keeps no state between calls, so the code proves the agent
-saw the preview, not that the student said yes: tool descriptions and server
-instructions require asking the student first. Before sending, the tool re-reads
-VTOP's list and refuses a duplicate request.
+given for. The server keeps no state and holds no secret of its own between
+calls, so anyone holding the key can compute a code without seeing the
+preview: the code proves neither that the agent saw the preview nor that the
+student said yes. Tool descriptions and server instructions require asking
+the student first; making the code unforgeable (a server secret) is an open
+design decision. Before sending, the tool re-reads VTOP's list and refuses a
+duplicate request.
 
 ## Configuration
 

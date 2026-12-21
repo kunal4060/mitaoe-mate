@@ -14,6 +14,8 @@ that changes the generated code fails here instead of compiling into a wrong cal
 """
 
 import argparse
+import os
+import tempfile
 import re
 import sys
 import unittest
@@ -114,17 +116,51 @@ def swap_block(text: str, first_line: str, new: str) -> str:
     return text[:start] + new + text[end:]
 
 
+def index_of(text: str, needle: str, start: int = 0) -> int:
+    """`text.index`, but a missing needle is a GenError, not a traceback."""
+    found = text.find(needle, start)
+    if found < 0:
+        raise GenError(f"expected {needle!r}, not found")
+    return found
+
+
 def split_args(text: str) -> list[str]:
-    """Split on the commas outside brackets."""
+    """Split on the commas outside brackets and string/char literals.
+
+    A comma or bracket inside a literal (`"a,b"`, `')'`) is data, not
+    structure: counting it shifted every later argument's index, which is
+    how callback_arguments() maps a Native argument to its trait.
+    """
     parts, depth, last = [], 0, 0
-    for i, char in enumerate(text):
+    i = 0
+    while i < len(text):
+        char = text[i]
+        if text.startswith('"""', i):
+            end = text.find('"""', i + 3)
+            if end < 0:
+                raise GenError(f"unterminated string in {text!r}")
+            i = end + 3
+            continue
+        if char in "\"'":
+            i += 1
+            while i < len(text) and text[i] != char:
+                i += 2 if text[i] == "\\" else 1
+            if i >= len(text):
+                raise GenError(f"unterminated literal in {text!r}")
+            i += 1
+            continue
         if char in "([{<":
             depth += 1
         elif char in ")]}>" and text[i - 1 : i + 1] != "->":
             depth -= 1
+            if depth < 0:
+                raise GenError(f"unbalanced brackets in {text!r}")
         elif char == "," and depth == 0:
             parts.append(text[last:i].strip())
             last = i + 1
+        i += 1
+    if depth != 0:
+        raise GenError(f"unbalanced brackets in {text!r}")
     tail = text[last:].strip()
     return [*parts, tail] if tail else parts
 
@@ -133,7 +169,11 @@ def split_args(text: str) -> list[str]:
 
 
 def parse_kt_fun(name: str, params: str, ret: str | None) -> KtFun:
-    parsed = [Param(*(s.strip() for s in p.split(":", 1))) for p in split_args(params)]
+    parsed = []
+    for p in split_args(params):
+        if ":" not in p:
+            raise GenError(f"{name}: parameter {p!r} has no type")
+        parsed.append(Param(*(s.strip() for s in p.split(":", 1))))
     return KtFun(name, parsed, ret or "Unit")
 
 
@@ -165,28 +205,55 @@ class Header:
     def __init__(self, text: str) -> None:
         self.scalars = dict(SCALARS)
         for base, name in re.findall(r"^typedef (\w+) (___\w+);$", text, re.MULTILINE):
+            if base not in SCALARS:
+                raise GenError(f"typedef {name}: unknown base type {base!r}")
+            if name in self.scalars:
+                raise GenError(f"duplicate typedef {name}")
             self.scalars[name] = SCALARS[base]
         structs = re.findall(
             r"^typedef struct \{\n(.*?)^\} (___\w+);$", text, re.MULTILINE | re.DOTALL
         )
-        self.vtables = {
-            name.removeprefix("___").removesuffix("VTable"): self._fields(body)
-            for body, name in structs
-            if name.endswith("VTable")
-        }
+        # A dict comprehension would keep only the last of two structs with
+        # one name, silently generating a vtable of the wrong shape.
+        self.vtables: dict[str, list[CFun]] = {}
+        seen_structs: set[str] = set()
+        for body, name in structs:
+            # Records went into a set, so a duplicated record struct was
+            # silently accepted (only vtables were checked); a struct
+            # reusing a typedef's name is the same invalid header.
+            if name in seen_structs or name in self.scalars:
+                kind = "vtable" if name.endswith("VTable") else "struct"
+                raise GenError(f"duplicate {kind} {name}")
+            seen_structs.add(name)
+            if not name.endswith("VTable"):
+                continue
+            trait = name.removeprefix("___").removesuffix("VTable")
+            if trait in self.vtables:
+                raise GenError(f"duplicate vtable {name}")
+            self.vtables[trait] = self._fields(body)
         self.records = {name for _, name in structs if not name.endswith("VTable")}
         self.funs: dict[str, CFun] = {}
         for ret, name, params in re.findall(
             r"^(\w+) (boltffi_\w+)\((.*)\);$", text, re.MULTILINE
         ):
             split = [] if params == "void" else split_args(params)
+            if name in self.funs:
+                raise GenError(f"duplicate C function {name}")
             self.funs[name] = CFun(name, [self._param(p) for p in split], ret)
-        self.register = {
-            p.type.removeprefix("const ___").removesuffix("VTable *"): f.name
-            for f in self.funs.values()
-            if f.name.startswith("boltffi_register_callback_")
-            for p in f.params
-        }
+        self.register: dict[str, str] = {}
+        for f in self.funs.values():
+            if not f.name.startswith("boltffi_register_callback_"):
+                continue
+            if len(f.params) != 1:
+                raise GenError(f"{f.name}: expected one vtable parameter")
+            trait = (
+                f.params[0]
+                .type.removeprefix("const ___")
+                .removesuffix("VTable *")
+            )
+            if trait in self.register:
+                raise GenError(f"duplicate register function for {trait}")
+            self.register[trait] = f.name
 
     @staticmethod
     def _param(text: str) -> Param:
@@ -284,6 +351,7 @@ WRITER_HEAD = """internal class WireWriter(initialCapacity: Int) {
     private var ffi: FfiBuffer? = null
 
     fun reset(requiredCapacity: Int) {
+        require(requiredCapacity >= 0) { "negative capacity" }
         if (buffer.bytes.size < requiredCapacity) {
             buffer = RecordBuffer(ByteArray(requiredCapacity))
         }
@@ -304,11 +372,15 @@ WRITE_BYTES_RAW = """    private fun writeBytesRaw(bytes: ByteArray) {
 """
 
 ENSURE_CAPACITY = """    private fun ensureCapacity(needed: Int) {
-        val required = position + needed
+        // Long arithmetic: position + needed (and size * 2) overflow Int
+        // near 2 GiB, and a wrapped-negative `required` looked like room.
+        val required = position.toLong() + needed
         if (required <= buffer.bytes.size) {
             return
         }
-        buffer = RecordBuffer(buffer.bytes.copyOf(maxOf(buffer.bytes.size * 2, required)))
+        require(required <= Int.MAX_VALUE) { "wire message too large" }
+        val grown = minOf(maxOf(buffer.bytes.size * 2L, required), Int.MAX_VALUE.toLong())
+        buffer = RecordBuffer(buffer.bytes.copyOf(grown.toInt()))
     }
 """
 
@@ -359,8 +431,8 @@ def common_runtime(text: str) -> str:
             f"    }}\n",
         )
     native_buffer = "    private fun nativeBuffer(bytes: ByteArray)"
-    start = text.index(native_buffer)
-    text = text[:start] + text[text.index("    private fun elementCount", start) :]
+    start = index_of(text, native_buffer)
+    text = text[:start] + text[index_of(text, "    private fun elementCount", start) :]
     text = replace(text, "nativeBuffer(bytes)", "RecordBuffer(bytes)", 2)
     text = replace(
         text, f"read: ({BYTE_BUFFER}, Int) -> T", "read: (RecordBuffer, Int) -> T", 1
@@ -390,11 +462,11 @@ def common_runtime(text: str) -> str:
         text, "value.toByteArray(Charsets.UTF_8)", "value.encodeToByteArray()", 1
     )
 
-    start = text.index("internal class WireWriter(")
+    start = index_of(text, "internal class WireWriter(")
     text = (
         text[:start]
         + WRITER_HEAD
-        + text[text.index("    fun size(): Int = position", start) :]
+        + text[index_of(text, "    fun size(): Int = position", start) :]
     )
     text = swap_block(text, "    private fun writeBytesRaw(", WRITE_BYTES_RAW)
     text = swap_block(text, "    private fun ensureCapacity(", ENSURE_CAPACITY)
@@ -643,11 +715,14 @@ private fun CValue<FfiBuf_u8>.take(): ByteArray {{
     val buffer = this
     return useContents {{
         val data = ptr
-        if (data == null) {{
-            check(len == 0uL) {{ "BoltFFI buffer pointer was null with non-zero length" }}
-            return ByteArray(0)
-        }}
+        // Free on every path, the malformed ones included: a null pointer
+        // with a non-zero length (or an over-long slice) used to leak the
+        // buffer Rust handed over.
         try {{
+            if (data == null) {{
+                check(len == 0uL) {{ "BoltFFI buffer pointer was null with non-zero length" }}
+                return ByteArray(0)
+            }}
             data.copy(len)
         }} finally {{
             boltffi_free_buf(buffer)
@@ -662,6 +737,27 @@ private fun ByteArray.give(): CValue<FfiBuf_u8> =
 /** A fallible call returns its error in a buffer; an empty one is success. */
 private fun throwIfError(error: CValue<FfiBuf_u8>) {{
     if (error.useContents {{ ptr != null || len != 0uL }}) throw BoltFfiErrorBufferException(error.take())
+}}
+
+/** Frees this buffer if [block] throws: a status/error check after the call
+ *  must not leak the buffer Rust already handed over. */
+private fun CValue<FfiBuf_u8>.takeOnError(block: () -> Unit): ByteArray {{
+    try {{
+        block()
+    }} catch (error: Throwable) {{
+        take()
+        throw error
+    }}
+    return take()
+}}
+
+private fun CPointer<FfiBuf_u8>.takeOnError(block: () -> Unit) {{
+    try {{
+        block()
+    }} catch (error: Throwable) {{
+        pointed.readValue().take()
+        throw error
+    }}
 }}
 
 private fun CPointer<FfiStatus>.check() = pointed.check()
@@ -708,17 +804,37 @@ private val continuation = staticCFunction {{ handle: ULong, pollResult: Byte ->
 """
 
 # Helpers jni_glue.c defines itself, so the header has no C function for them.
+# Each body references BoltFFI's parameter names, so the names are part of
+# the shape this script knows: a rename must fail here, not in the macOS
+# compile of the generated file.
 IOS_GLUE = {
-    "boltffi_async_callback_complete_Bytes": "completeCallback(callback, context, 0, result.give())",
-    "boltffi_async_callback_complete_Bytes_error": "completeCallback(callback, context, 1, result.give())",
-    "boltffi_async_callback_complete_Bytes_failure": "completeCallback(callback, context, 1, callbackError(exception))",
-    "boltffi_success_bytes": "returnOut.toCPointer<FfiBuf_u8>()!!.let { value.give().place(it) }",
+    "boltffi_async_callback_complete_Bytes": (
+        {"callback", "context", "result"},
+        "completeCallback(callback, context, 0, result.give())",
+    ),
+    "boltffi_async_callback_complete_Bytes_error": (
+        {"callback", "context", "result"},
+        "completeCallback(callback, context, 1, result.give())",
+    ),
+    "boltffi_async_callback_complete_Bytes_failure": (
+        {"callback", "context", "exception"},
+        "completeCallback(callback, context, 1, callbackError(exception))",
+    ),
+    "boltffi_success_bytes": (
+        {"returnOut", "value"},
+        "returnOut.toCPointer<FfiBuf_u8>()!!.let { value.give().place(it) }",
+    ),
 }
 
 
 def ios_fun(kt: KtFun, header: Header, bridges: dict[int, str], package: str) -> str:
     if kt.name in IOS_GLUE:
-        return f"    actual {kt.signature()} {{\n        {IOS_GLUE[kt.name]}\n    }}\n"
+        names, body = IOS_GLUE[kt.name]
+        if {p.name.strip("`") for p in kt.params} != names:
+            raise GenError(
+                f"{kt.name}: parameters {[p.name for p in kt.params]} are not the glue shape {sorted(names)}"
+            )
+        return f"    actual {kt.signature()} {{\n        {body}\n    }}\n"
     c = header.funs.get(kt.name)
     if c is None:
         raise GenError(f"{kt.name} is neither in vmate-ffi.h nor a known glue helper")
@@ -726,6 +842,20 @@ def ios_fun(kt: KtFun, header: Header, bridges: dict[int, str], package: str) ->
     def unknown(what: str) -> GenError:
         return GenError(f"{kt.name}: {what}")
 
+    # Generated locals must not collide with BoltFFI's parameter names: a
+    # parameter called status/out/result used to redeclare (or be shadowed
+    # by) the local, which only the macOS compile would ever catch. Pick a
+    # fresh spelling for each local instead of assuming the names are free.
+    taken = {p.name.strip("`") for p in kt.params}
+
+    def fresh(base: str) -> str:
+        name = base
+        while name in taken:
+            name += "_"
+        taken.add(name)
+        return name
+
+    status_name, out_name, result_name = fresh("status"), fresh("out"), fresh("result")
     args: list[str] = []
     setup: list[str] = []
     status = out = None
@@ -734,11 +864,15 @@ def ios_fun(kt: KtFun, header: Header, bridges: dict[int, str], package: str) ->
     while native:
         c_name, c_type = native.pop(0)
         if c_type == "continuation":
+            # The staticCFunction in IOS_PRIMITIVES: a parameter of the same
+            # name would shadow it and be passed to Rust as the callback.
+            if "continuation" in {p.name.strip("`") for p in kt.params}:
+                raise unknown("parameter named continuation shadows the poll callback")
             args.append("continuation")
         elif c_type == "FfiStatus *" and c_name == "out_status":
-            status = "status"
-            setup.append("val status = zeroed<FfiStatus>()")
-            args.append("status")
+            status = status_name
+            setup.append(f"val {status_name} = zeroed<FfiStatus>()")
+            args.append(status_name)
         elif c_type.endswith(" *") and c_name == "return_out":
             out = c_type.removesuffix(" *")
             scalar = header.scalars.get(out)
@@ -746,11 +880,11 @@ def ios_fun(kt: KtFun, header: Header, bridges: dict[int, str], package: str) ->
                 raise unknown(f"unknown return_out type {out}")
             # An out parameter starts as zero; FfiBuf_u8 has a `ptr` of its own, so hand out pointers.
             setup.append(
-                f"val out = alloc<{scalar.native}Var> {{ value = {scalar.zero} }}.ptr"
+                f"val {out_name} = alloc<{scalar.native}Var> {{ value = {scalar.zero} }}.ptr"
                 if scalar
-                else f"val out = zeroed<{out}>()"
+                else f"val {out_name} = zeroed<{out}>()"
             )
-            args.append("out")
+            args.append(out_name)
         else:
             if not kotlin:
                 raise unknown(f"no Kotlin argument for C's {c_name}")
@@ -771,6 +905,8 @@ def ios_fun(kt: KtFun, header: Header, bridges: dict[int, str], package: str) ->
             elif c_type == "BoltFFICallbackHandle" and kt_type == "Long":
                 if index not in bridges:
                     raise unknown(f"no call site says which callback {name} is")
+                if bridges[index] not in header.register:
+                    raise unknown(f"unknown callback trait {bridges[index]}")
                 create = header.register[bridges[index]].replace(
                     "_register_", "_create_"
                 )
@@ -801,15 +937,28 @@ def ios_fun(kt: KtFun, header: Header, bridges: dict[int, str], package: str) ->
     call = f"{package}.{c.name}({', '.join(args)})"
     body: list[str]
     if c.ret == "FfiBuf_u8" and (out or kt.ret == "Unit"):
-        body = [f"throwIfError({call})"]
-        if status:
-            body.append("status.check()")
-        if out:
+        check = f"throwIfError({call})" + (f"; {status_name}.check()" if status else "")
+        # An FfiBuf return_out is Rust-allocated: if the error/status check
+        # throws, it still has to be freed (takeOnError), not leaked.
+        body = [
+            f"{out_name}.takeOnError {{ {check} }}"
+            if out == "FfiBuf_u8"
+            else f"throwIfError({call})"
+        ]
+        if status and out != "FfiBuf_u8":
+            body.append(f"{status_name}.check()")
+        if out == "FfiBuf_u8":
+            # takeOnError above already took (and freed) the buffer and
+            # its result is the return value: appending the usual
+            # out.pointed.readValue().take() took it a second time.
+            if kt.ret not in ("ByteArray?", "Unit"):
+                raise unknown(f"returns {kt.ret}, C fills an FfiBuf_u8")
+        elif out:
             body.append(
                 to_kotlin(
-                    "out.pointed.value"
+                    f"{out_name}.pointed.value"
                     if out in header.scalars
-                    else "out.pointed.readValue()",
+                    else f"{out_name}.pointed.readValue()",
                     out,
                 )
             )
@@ -818,9 +967,20 @@ def ios_fun(kt: KtFun, header: Header, bridges: dict[int, str], package: str) ->
     elif c.ret == "FfiStatus" and kt.ret == "Unit":
         body = [f"{call}.useContents {{ check() }}"]
     elif c.ret == "void" and kt.ret == "Unit":
-        body = [call] + (["status.check()"] if status else [])
+        body = [call] + ([f"{status_name}.check()"] if status else [])
     elif status:
-        body = [f"val result = {call}", "status.check()", to_kotlin("result", c.ret)]
+        # Same leak on this path: status.check() throwing used to strand
+        # an FfiBuf_u8 result Rust had already handed over.
+        result = (
+            f"{result_name}.takeOnError {{ {status_name}.check() }}"
+            if c.ret == "FfiBuf_u8" and kt.ret == "ByteArray?"
+            else None
+        )
+        body = [f"val {result_name} = {call}"] + (
+            [result]
+            if result
+            else [f"{status_name}.check()", to_kotlin(result_name, c.ret)]
+        )
     else:
         body = [to_kotlin(call, c.ret)]
 
@@ -835,6 +995,8 @@ def ios_fun(kt: KtFun, header: Header, bridges: dict[int, str], package: str) ->
 
 def ios_vtable(trait: str, funs: list[KtFun], header: Header) -> str:
     """The vtable jni_glue.c builds, with its answers for a callback that throws."""
+    if trait not in header.vtables or trait not in header.register:
+        raise GenError(f"unknown callback trait {trait}")
     by_name = {f.name.strip("`"): f for f in funs}
     fields = header.vtables[trait]
     if [f.name for f in fields] != list(by_name):
@@ -845,43 +1007,51 @@ def ios_vtable(trait: str, funs: list[KtFun], header: Header) -> str:
     for c in fields:
         kt = by_name[c.name]
         params, args = [], []
-        fallible = complete = False
+        fallible = False
+        complete = context = None
         kotlin = list(kt.params)
         native = [p.type for p in c.params]
+
+        # Lambda parameters are named by position, never after the dispatch
+        # parameters: a Rust argument called complete/context/returnOut (or
+        # x next to xPtr) used to declare the same Kotlin parameter twice,
+        # and a backticked keyword (`object`) was one strip away from an
+        # invalid declaration. Position names cannot collide with each
+        # other, and nothing else is in scope inside the lambda.
+        def declare(type_: str) -> str:
+            name = f"__p{len(params)}"
+            params.append(f"{name}: {type_}")
+            return name
+
         while native:
             c_type = native.pop(0)
             if not kotlin:
                 raise GenError(f"{trait}.{c.name}: no Kotlin argument for {c_type}")
             kt_param = kotlin.pop(0)
-            name = kt_param.name.strip("`")
             if (
                 c_type == "const uint8_t *"
                 and native[:1] == ["uintptr_t"]
                 and kt_param.type == "ByteArray"
             ):
                 native.pop(0)
-                params += [f"{name}Ptr: CPointer<UByteVar>?", f"{name}Len: ULong"]
-                args.append(f"{name}Ptr.copy({name}Len)")
+                ptr = declare("CPointer<UByteVar>?")
+                length = declare("ULong")
+                args.append(f"{ptr}.copy({length})")
             elif c_type == "FfiBuf_u8 *" and kt_param.type == "Long":
                 fallible = True
-                params.append("returnOut: CPointer<FfiBuf_u8>?")
-                args.append("returnOut.toLong()")
+                args.append(f"{declare('CPointer<FfiBuf_u8>?')}.toLong()")
             elif c_type == COMPLETE_FN and native[:1] == ["void *"] and kotlin:
                 native.pop(0)
                 kotlin.pop(0)
-                complete = True
-                params += [
-                    "complete: CPointer<AsyncComplete>?",
-                    "context: COpaquePointer?",
-                ]
-                args += ["complete.toLong()", "context.toLong()"]
+                complete = declare("CPointer<AsyncComplete>?")
+                context = declare("COpaquePointer?")
+                args += [f"{complete}.toLong()", f"{context}.toLong()"]
             elif (
                 c_type in header.scalars
                 and header.scalars[c_type].kotlin == kt_param.type
             ):
                 scalar = header.scalars[c_type]
-                params.append(f"{name}: {scalar.native}")
-                args.append(convert(name, scalar.native, scalar.kotlin))
+                args.append(convert(declare(scalar.native), scalar.native, scalar.kotlin))
             else:
                 raise GenError(
                     f"{trait}.{c.name}: {kt_param.type} does not match C's {c_type}"
@@ -890,7 +1060,7 @@ def ios_vtable(trait: str, funs: list[KtFun], header: Header) -> str:
             raise GenError(f"{trait}.{c.name}: C passes no {kotlin[0].name}")
         call = f"{trait}Dispatch.{kt.name}({', '.join(args)})"
         if complete:
-            on_error = "{ completeCallback(complete.toLong(), context.toLong(), 1, callbackError(it)) }"
+            on_error = f"{{ completeCallback({complete}.toLong(), {context}.toLong(), 1, callbackError(it)) }}"
         elif c.ret == "void":
             on_error = "{}"
         elif c.ret == "FfiBuf_u8":
@@ -924,12 +1094,34 @@ def callback_arguments(text: str) -> dict[str, dict[int, str]]:
     for m in re.finditer(r"\bNative\.(boltffi_\w+)\(", text):
         depth, end = 1, m.end()
         while depth:
-            depth += {"(": 1, ")": -1}.get(text[end], 0)
+            if end >= len(text):
+                raise GenError(f"Native.{m[1]}( never closes")
+            if text.startswith('"""', end):
+                close = text.find('"""', end + 3)
+                if close < 0:
+                    raise GenError(f"Native.{m[1]}( has an unterminated string")
+                end = close + 3
+                continue
+            if text[end] in "\"'":
+                quote, end = text[end], end + 1
+                while end < len(text) and text[end] != quote:
+                    end += 2 if text[end] == "\\" else 1
+                if end >= len(text):
+                    raise GenError(f"Native.{m[1]}( has an unterminated literal")
+            else:
+                depth += {"(": 1, ")": -1}.get(text[end], 0)
             end += 1
         for index, arg in enumerate(split_args(text[m.end() : end - 1])):
             bridge = re.match(r"(\w+)Bridge\.create\(", arg)
             if bridge:
-                found.setdefault(m[1], {})[index] = bridge[1]
+                # One argument slot is one trait: two call sites disagreeing
+                # would register the wrong vtable for one of them.
+                previous = found.setdefault(m[1], {}).setdefault(index, bridge[1])
+                if previous != bridge[1]:
+                    raise GenError(
+                        f"Native.{m[1]} argument {index} is both "
+                        f"{previous} and {bridge[1]}"
+                    )
     return found
 
 
@@ -965,21 +1157,78 @@ def ios_file(
 # --- output -------------------------------------------------------------------------------------
 
 
-def declarations(text: str, keyword: str) -> set[str]:
-    """Every `expect`/`actual` declaration in `text`, members included, as comparable signatures."""
-    found = set()
+def _balanced(text: str, start: int) -> tuple[str, int]:
+    """The parenthesised text at `start` (which must be `(`) and the index just past `)`."""
+    depth = 0
+    for i in range(start, len(text)):
+        if text[i] == "(":
+            depth += 1
+        elif text[i] == ")":
+            depth -= 1
+            if depth == 0:
+                return text[start + 1 : i], i + 1
+    raise GenError(f"unbalanced parentheses in {text[start:]!r}")
+
+
+def _params(text: str, constructor: bool = False) -> str:
+    """Parameter list as a comparable signature: defaults dropped (they live on the expect
+    only), and a constructor property (`private val step`) reads as the plain parameter the
+    expect declares."""
+    parts = []
+    for part in split_args(text):
+        part = re.sub(r"\s*=.*$", "", part, flags=re.DOTALL).strip()
+        if constructor:
+            part = re.sub(r"^(?:private |internal |protected )?(?:val |var )", "", part)
+        parts.append(re.sub(r"\s+", " ", part))
+    return ", ".join(parts)
+
+
+def _fun_signature(name: str, rest: str, line: str) -> str:
+    paren = rest.find("(")
+    if paren < 0:
+        raise GenError(f"cannot read the parameters of {line!r}")
+    params, after = _balanced(rest, paren)
+    tail = rest[after:].strip()
+    ret = "Unit"
+    if tail.startswith(":"):
+        ret = re.split(r"\s*(?:\{|=)", tail[1:].strip(), maxsplit=1)[0].strip()
+    return f"fun {name}({_params(params)}): {ret}"
+
+
+def declarations(text: str, keyword: str) -> list[str]:
+    """Every `expect`/`actual` declaration in `text`, members included, as comparable
+    signatures. A list, not a set: a duplicated declaration is a redeclaration error at
+    compile time and must not compare equal to a single expect."""
+    found = []
     for m in re.finditer(
-        rf"^internal {keyword} (?:abstract )?(class|object|typealias|fun) (\w+)",
+        rf"^internal {keyword} (?:abstract |const )?(class|object|typealias|fun|val|var) (\w+)",
         text,
         re.MULTILINE,
     ):
-        line = text[m.start() : text.index("\n", m.start())]
+        eol = text.find("\n", m.start())
+        line = text[m.start() : eol if eol >= 0 else len(text)]
         kind = "class" if m[1] == "typealias" else m[1]
+        rest = line[m.end() - m.start() :]
         if kind == "fun":
-            params = re.sub(r" = [^,)]+", "", re.search(r"\((.*?)\)", line)[1])
-            found.add(f"fun {m[2]}({params})")
+            found.append(_fun_signature(m[2], rest, line))
             continue
-        found.add(f"{kind} {m[2]}")
+        if kind in ("val", "var"):
+            typed = re.match(r"\s*:\s*([^={]+)", rest)
+            if typed is None:
+                raise GenError(f"cannot read the type of {line!r}")
+            found.append(f"{kind} {m[2]}: {typed[1].strip()}")
+            continue
+        generics = re.match(r"\s*(<[^>]*>)", rest)
+        signature = f"{kind} {m[2]}{generics[1] if generics else ''}"
+        if generics:
+            rest = rest[generics.end() :]
+        ctor = re.search(r"(?:actual constructor\s*)?\(", rest)
+        # An object/typealias has no constructor; a class line's first parens are its
+        # primary constructor (a supertype call comes after a colon).
+        if kind == "class" and ctor is not None and ":" not in rest[: ctor.start()]:
+            params, _ = _balanced(rest, ctor.end() - 1)
+            signature += f"({_params(params, constructor=True)})"
+        found.append(signature)
         if line.endswith("{"):
             start, end = find_block(text, line)
             member = (
@@ -988,25 +1237,84 @@ def declarations(text: str, keyword: str) -> set[str]:
                 else r"^    "
             )
             for f in re.finditer(
-                member + r"(fun \w+\(.*?\): [\w?]+)", text[start:end], re.MULTILINE
+                member + r"(fun|val|var) (\w+)(.*)$", text[start:end], re.MULTILINE
             ):
-                found.add(f"{m[2]}.{f[1]}")
+                if f[1] == "fun":
+                    found.append(f"{m[2]}.{_fun_signature(f[2], f[3], f[0])}")
+                else:
+                    typed = re.match(r"\s*:\s*([^={]+)", f[3])
+                    if typed is None:
+                        raise GenError(f"cannot read the type of {f[0]!r}")
+                    found.append(f"{m[2]}.{f[1]} {f[2]}: {typed[1].strip()}")
     return found
 
 
+def _strip_comments_and_strings(text: str) -> str:
+    """`text` with comments and literal contents blanked (newlines kept).
+
+    A regex stripper treated the `//` in `"https://…"` as a comment start
+    and hid the rest of that line from the JVM check below, and stopped a
+    nested Kotlin block comment at the first `*/`.
+    """
+    out: list[str] = []
+    i = 0
+    while i < len(text):
+        if text.startswith("//", i):
+            end = text.find("\n", i)
+            i = len(text) if end < 0 else end
+        elif text.startswith("/*", i):
+            depth, i = 1, i + 2
+            while i < len(text) and depth:
+                if text.startswith("/*", i):
+                    depth, i = depth + 1, i + 2
+                elif text.startswith("*/", i):
+                    depth, i = depth - 1, i + 2
+                else:
+                    out.append("\n" if text[i] == "\n" else " ")
+                    i += 1
+        elif text.startswith('"""', i):
+            end = text.find('"""', i + 3)
+            end = len(text) if end < 0 else end + 3
+            out.append("".join("\n" if c == "\n" else " " for c in text[i:end]))
+            i = end
+        elif text[i] in "\"'":
+            quote, start = text[i], i
+            i += 1
+            while i < len(text) and text[i] != quote and text[i] != "\n":
+                i += 2 if text[i] == "\\" else 1
+            i = min(i + 1, len(text))
+            out.append(" " * (i - start))
+        else:
+            out.append(text[i])
+            i += 1
+    return "".join(out)
+
+
 def verify(common: str, android: str, ios: str) -> None:
-    code = re.sub(r"/\*.*?\*/|//[^\n]*", "", common, flags=re.DOTALL)
+    code = _strip_comments_and_strings(common)
     jvm = re.search(
         r".*(\bjava\.|\bandroid\.|\bandroidx\.|@Jvm|\bSystem\.|\bThreadLocal\b).*", code
     )
     if jvm:
         raise GenError(f"VmateFfiCommon.kt still has JVM code: {jvm[0].strip()}")
     expected = declarations(common, "expect")
-    for name, text in (("android", android), ("ios", ios)):
-        # On Android FfiBuffer is an alias, and the externals keep BoltFFI's spelling.
-        missing = sorted(
-            expected ^ declarations(text.replace(BYTE_BUFFER, "FfiBuffer"), "actual")
+    for name, text in (("common", common), ("android", android), ("ios", ios)):
+        keyword = "expect" if name == "common" else "actual"
+        decls = (
+            expected
+            if name == "common"
+            else declarations(text.replace(BYTE_BUFFER, "FfiBuffer"), keyword)
         )
+        duplicates = sorted({d for d in decls if decls.count(d) > 1})
+        if duplicates:
+            raise GenError(
+                f"VmateFfi{'Common' if name == 'common' else f'Native.{name}'}.kt "
+                f"declares {duplicates[:5]} more than once"
+            )
+        if name == "common":
+            continue
+        # On Android FfiBuffer is an alias, and the externals keep BoltFFI's spelling.
+        missing = sorted(set(expected) ^ set(decls))
         if missing:
             raise GenError(
                 f"VmateFfiNative.{name}.kt and the expects differ: {missing[:5]}"
@@ -1016,7 +1324,7 @@ def verify(common: str, android: str, ios: str) -> None:
 def generate(kotlin: str, header_text: str, package: str) -> dict[str, str]:
     kotlin = kotlin.replace("\r\n", "\n")
     header = Header(header_text.replace("\r\n", "\n"))
-    start = kotlin.index('@Suppress("FunctionName")\nprivate object Native {')
+    start = index_of(kotlin, '@Suppress("FunctionName")\nprivate object Native {')
     end = find_block(kotlin, "private object Native {")[1]
     runtime, native, rest = kotlin[:start], kotlin[start:end], kotlin[end:]
 
@@ -1033,6 +1341,8 @@ def generate(kotlin: str, header_text: str, package: str) -> dict[str, str]:
     ]
     traits = {}
     for trait in re.findall(r"^object (\w+)Callbacks \{$", rest, re.MULTILINE):
+        if trait in traits:
+            raise GenError(f"duplicate {trait}Callbacks")
         block = slice(*find_block(rest, f"object {trait}Callbacks {{"))
         traits[trait] = parse_dispatch(rest[block])
     if set(traits) != set(header.vtables) or set(traits) != set(header.register):
@@ -1068,6 +1378,7 @@ class SelfTest(unittest.TestCase):
         "FfiBuf_u8 boltffi_c_complete(RustFutureHandle handle, FfiStatus *out_status);\n"
         "int8_t boltffi_c_poll(RustFutureHandle handle, uint64_t callback_data, void (*callback)(uint64_t, int8_t));\n"
         "FfiBuf_u8 boltffi_d(void);\n"
+        "FfiBuf_u8 boltffi_e(FfiBuf_u8 *return_out, FfiStatus *out_status);\n"
     )
 
     def ios(self, signature: str, bridges: dict[int, str] | None = None) -> str:
@@ -1104,8 +1415,22 @@ class SelfTest(unittest.TestCase):
             "throwIfError(c.boltffi_c_complete(",
             self.ios("boltffi_c_complete(handle: Long): Unit"),
         )
+        # A throwing status check must free the result buffer, not leak it.
         self.assertIn(
-            "result.take()", self.ios("boltffi_c_complete(handle: Long): ByteArray?")
+            "result.takeOnError { status.check() }",
+            self.ios("boltffi_c_complete(handle: Long): ByteArray?"),
+        )
+        # Same for an FfiBuf return_out behind an error/status check.
+        # takeOnError's result is the return value: a second
+        # out.pointed.readValue().take() after it double-freed the buffer.
+        body = self.ios("boltffi_e(): ByteArray?")
+        self.assertIn(
+            "out.takeOnError { throwIfError(c.boltffi_e(out, status)); status.check() }",
+            body,
+        )
+        self.assertNotIn("out.pointed", body)
+        self.assertNotIn(
+            "out.pointed", self.ios("boltffi_e(): Unit")
         )
 
     def test_poll_passes_the_continuation(self) -> None:
@@ -1127,7 +1452,7 @@ class SelfTest(unittest.TestCase):
     def test_vtable_answers_for_callbacks_that_throw(self) -> None:
         funs = [
             parse_kt_fun("free", "handle: Long", None),
-            parse_kt_fun("clone", "handle: Long", "Long"),
+            parse_kt_fun("clone", "`object`: Long", "Long"),
             parse_kt_fun(
                 "seal", "handle: Long, return_out: Long, plain: ByteArray", "ByteArray"
             ),
@@ -1136,13 +1461,106 @@ class SelfTest(unittest.TestCase):
             ),
         ]
         vtable = ios_vtable("Port", funs, self.HEADER)
+        # Position names: the backticked dispatch parameter never becomes a
+        # lambda parameter, so no invalid or duplicate declaration is emitted.
         self.assertIn(
-            "guarded({ 0uL }) { PortDispatch.clone(handle.toLong()).toULong() }", vtable
+            "guarded({ 0uL }) { PortDispatch.clone(__p0.toLong()).toULong() }", vtable
         )
+        self.assertNotIn("`object`", vtable)
         self.assertIn("guarded(::callbackError) { PortDispatch.seal(", vtable)
         self.assertIn("guarded({ completeCallback(", vtable)
         with self.assertRaises(GenError):
             ios_vtable("Port", funs[:2], self.HEADER)
+
+    def test_generated_names_do_not_collide_with_parameters(self) -> None:
+        # status/out/result are the generator's own locals; parameters with
+        # those names must not redeclare or shadow them.
+        body = self.ios("boltffi_b(status: Long): Boolean", {0: "Port"})
+        self.assertIn("val out = alloc<BooleanVar>", body)
+        body = self.ios("boltffi_b(out: Long): Boolean", {0: "Port"})
+        self.assertIn("val out_ = alloc<BooleanVar>", body)
+        self.assertIn("out_.pointed.value", body)
+        body = self.ios("boltffi_c_complete(result: Long): ByteArray?")
+        self.assertIn("val result_ = c.boltffi_c_complete(result.toCPointer<COpaque>(), status)", body)
+        self.assertIn("result_.takeOnError { status.check() }", body)
+        with self.assertRaisesRegex(GenError, "continuation"):
+            self.ios("boltffi_c_poll(continuation: Long, callback_data: Long): Byte")
+        # Glue bodies reference BoltFFI's parameter names: a rename is a
+        # generator error here, not a macOS compile error later.
+        self.assertIn(
+            "completeCallback(callback, context, 0, result.give())",
+            self.ios(
+                "boltffi_async_callback_complete_Bytes(callback: Long, context: Long, result: ByteArray): Unit"
+            ),
+        )
+        with self.assertRaisesRegex(GenError, "glue shape"):
+            self.ios(
+                "boltffi_async_callback_complete_Bytes(callback: Long, context: Long, value: ByteArray): Unit"
+            )
+        # Dispatch parameters named like the vtable's own complete/context/
+        # returnOut (or x beside xPtr) declare each lambda parameter once.
+        funs = [
+            parse_kt_fun("free", "complete: Long", None),
+            parse_kt_fun("clone", "context: Long", "Long"),
+            parse_kt_fun(
+                "seal", "returnOut: Long, complete: Long, plain: ByteArray", "ByteArray"
+            ),
+            parse_kt_fun(
+                "send", "plainPtr: Long, callbackToken: Long, callbackContext: Long", None
+            ),
+        ]
+        vtable = ios_vtable("Port", funs, self.HEADER)
+        for name in ("complete:", "context:", "returnOut:", "plainPtr:"):
+            self.assertNotIn(name, vtable)
+
+    def test_literals_do_not_shift_argument_indices(self) -> None:
+        self.assertEqual(split_args('"a,b", c'), ['"a,b"', "c"])
+        self.assertEqual(split_args("')', c"), ["')'", "c"])
+        with self.assertRaisesRegex(GenError, "unbalanced"):
+            split_args("a > b, c")
+        found = callback_arguments(
+            'Native.boltffi_x(")", PortBridge.create(a))'
+        )
+        self.assertEqual(found, {"boltffi_x": {1: "Port"}})
+        with self.assertRaisesRegex(GenError, "both Port and Other"):
+            callback_arguments(
+                "Native.boltffi_x(PortBridge.create(a))\n"
+                "Native.boltffi_x(OtherBridge.create(b))"
+            )
+
+    def test_duplicate_header_declarations_fail(self) -> None:
+        vtable = "typedef struct {\n    void (*free)(uint64_t);\n} ___PortVTable;\n"
+        with self.assertRaisesRegex(GenError, "duplicate vtable"):
+            Header(vtable + vtable)
+        with self.assertRaisesRegex(GenError, "duplicate register"):
+            Header(
+                vtable
+                + "void boltffi_register_callback_aaaPort(const ___PortVTable *vtable);\n"
+                + "void boltffi_register_callback_bbbPort(const ___PortVTable *vtable);\n"
+            )
+        record = "typedef struct {\n    int32_t day;\n} ___Moment;\n"
+        with self.assertRaisesRegex(GenError, "duplicate struct"):
+            Header(record + record)
+        # An unknown callback trait is a GenError, not a KeyError.
+        with self.assertRaisesRegex(GenError, "unknown callback trait"):
+            self.ios("boltffi_b(port: Long): Boolean", {0: "Nope"})
+        with self.assertRaisesRegex(GenError, "unknown callback trait"):
+            ios_vtable("Nope", [], self.HEADER)
+
+    def test_unknown_input_is_a_gen_error_not_a_traceback(self) -> None:
+        # A BoltFFI upgrade changing the shape must fail with the script's
+        # own message (main catches GenError), never KeyError/ValueError/
+        # IndexError from a dict, .index or an unbalanced scan.
+        with self.assertRaisesRegex(GenError, "unknown base type"):
+            Header("typedef mystery_t ___Mode;\n")
+        with self.assertRaisesRegex(GenError, "duplicate C function"):
+            Header("void boltffi_a(void);\nvoid boltffi_a(void);\n")
+        with self.assertRaisesRegex(GenError, "not found"):
+            generate("no Native object here\n", "", "c")
+        with self.assertRaisesRegex(GenError, "never closes"):
+            callback_arguments("Native.boltffi_a(PortBridge.create(1)")
+        with self.assertRaisesRegex(GenError, "has no type"):
+            parse_kt_fun("f", "untyped", None)
 
     def test_verify_wants_every_actual_and_no_jvm(self) -> None:
         common = "internal expect object Native {\n    fun a(x: Int): Unit\n}\n"
@@ -1152,6 +1570,34 @@ class SelfTest(unittest.TestCase):
             verify(common, actual, actual.replace("x: Int", "x: Long"))
         with self.assertRaisesRegex(GenError, "JVM"):
             verify(common + "val x = java.util.Date()\n", actual, actual)
+        # The // of a URL string is not a comment hiding the rest of the line,
+        # and a nested block comment does not end at the first */.
+        with self.assertRaisesRegex(GenError, "JVM"):
+            verify(
+                common + 'val u = "https://x"; val d = java.util.Date()\n',
+                actual,
+                actual,
+            )
+        verify(
+            common + "/* outer /* inner */ java.util.Date() */\n", actual, actual
+        )
+        # A duplicated actual is a redeclaration, not a match for one expect.
+        hook = "internal expect fun registerPort()\n"
+        hook_actual = "internal actual fun registerPort() = Unit\n"
+        verify(hook, hook_actual, hook_actual)
+        with self.assertRaisesRegex(GenError, "more than once"):
+            verify(hook, hook_actual + hook_actual, hook_actual)
+        # Return type and constructor parameters are part of the signature.
+        with self.assertRaisesRegex(GenError, "ios"):
+            verify(common, actual, actual.replace("): Unit", "): Long"))
+        box = "internal expect class Box<T : Any>(step: Long) {\n    fun get(): T?\n}\n"
+        box_actual = (
+            "internal actual class Box<T : Any> actual constructor(private val step: Long) {\n"
+            "    actual fun get(): T? = null\n}\n"
+        )
+        verify(box, box_actual, box_actual)
+        with self.assertRaisesRegex(GenError, "android"):
+            verify(box, box_actual.replace("step: Long", "step: Int"), box_actual)
 
 
 def main() -> None:
@@ -1177,19 +1623,42 @@ def main() -> None:
     args = parser.parse_args()
     if args.self_test:
         unittest.main(argv=[sys.argv[0]])
+    # Interpolated into an import and every qualified C call: anything but
+    # a dotted identifier would inject arbitrary Kotlin into the bindings.
+    if not re.fullmatch(r"[A-Za-z_]\w*(\.[A-Za-z_]\w*)*", args.cinterop_package):
+        sys.exit(f"gen-kmp-ffi: bad --cinterop-package {args.cinterop_package!r}")
     try:
         files = generate(
             args.kotlin.read_text("utf-8"),
             args.header.read_text("utf-8"),
             args.cinterop_package,
         )
-    except (GenError, OSError) as error:
+    except (GenError, OSError, UnicodeDecodeError) as error:
         sys.exit(f"gen-kmp-ffi: {error}")
-    for name, text in files.items():
-        out = args.module / PLACES[name] / name
-        out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(text, "utf-8")
-        print(out)
+    # Write every temp first, then replace: replacing file by file left a
+    # mixed-generation set (new Common, stale Native) if a later write
+    # failed, and the next build compiled that mismatch as current.
+    pending: list[tuple[Path, Path]] = []
+    try:
+        for name, text in files.items():
+            out = args.module / PLACES[name] / name
+            out.parent.mkdir(parents=True, exist_ok=True)
+            # mkstemp, not a predictable "<name>.kt.tmp": write_text on a
+            # planted symlink at that path would truncate its target, and
+            # two concurrent runs would share one temp file.
+            fd, tmp_name = tempfile.mkstemp(dir=out.parent, suffix=".tmp")
+            tmp = Path(tmp_name)
+            pending.append((tmp, out))
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(text)
+            os.chmod(tmp, 0o644)  # mkstemp makes 0600; these are repo files
+        for tmp, out in pending:
+            os.replace(tmp, out)
+            print(out)
+    except OSError as error:
+        for tmp, _ in pending:
+            tmp.unlink(missing_ok=True)
+        sys.exit(f"gen-kmp-ffi: {error}")
     # From before the split: the same declarations as VmateFfiCommon.kt.
     (args.module / "src/mitaoemate/core/VmateFfi.kt").unlink(missing_ok=True)
 

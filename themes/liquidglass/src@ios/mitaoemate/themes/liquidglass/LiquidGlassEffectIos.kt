@@ -4,6 +4,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 
 // shortcut: no live backdrop on iOS, so glass is the tinted fill of Android 11 and older; Skiko runs the same shader (RuntimeEffect) when it's wanted.
+internal actual val liveGlassPlatformCapable: Boolean = false
+
+@Composable
 internal actual fun supportsLiveGlassBackdrop(): Boolean = false
 
 @Composable

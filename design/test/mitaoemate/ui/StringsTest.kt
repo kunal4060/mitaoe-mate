@@ -15,6 +15,9 @@ class StringsTest {
         assertEquals(AppLanguage.English, AppLanguage.of("en"))
         assertEquals(AppLanguage.English, AppLanguage.of(null))
         assertEquals(AppLanguage.English, AppLanguage.of("te"))
+        assertEquals(AppLanguage.Hindi, AppLanguage.of("HI"))
+        assertEquals(AppLanguage.Marathi, AppLanguage.of("mr-IN"))
+        assertEquals(AppLanguage.English, AppLanguage.of(""))
     }
 
     @Test
@@ -50,5 +53,9 @@ class StringsTest {
         val en = appStrings(AppLanguage.English)
         assertEquals("3 new changes", en.format(en.newChanges, 3))
         assertEquals("Version 1.2 · What's new and credits", en.format(en.versionWhatsNew, "1.2"))
+        assertEquals("100%", en.format("100%%"))
+        // Out-of-range and Int-overflowing indices stay literal, not a bare "%".
+        assertEquals("%2$s", en.format("%2$s", "only"))
+        assertEquals("%9999999999$s", en.format("%9999999999$s", "only"))
     }
 }

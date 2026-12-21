@@ -9,6 +9,7 @@ import androidx.compose.ui.draw.*
 import androidx.compose.ui.geometry.*
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.*
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.*
 import mitaoemate.ui.system.BadgeRole
@@ -47,9 +48,10 @@ internal fun PaperContainerImpl(
     }
     val paper = lerp(fill, warmTint, warmth * warmFactor)
 
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val ruled = (role == SurfaceRole.Card || role == SurfaceRole.Panel) && lines > 0.02f
     val earDp = (shape as? NotebookPaperShape)?.dogEar ?: 0.dp
-    val stacked = design.config.shadowScale > 0.02f && when (role) {
+    val stacked = design.config.shadowScaleSafe > 0.02f && when (role) {
         SurfaceRole.Card, SurfaceRole.Tile, SurfaceRole.TilePrimary, SurfaceRole.Dialog -> true
         else -> false
     }
@@ -69,9 +71,11 @@ internal fun PaperContainerImpl(
         } * if (borderColor != null) 1.15f else 1f,
     )
     val sheetBelow = if (dark) {
-        Color.Black.copy(alpha = 0.42f * design.config.shadowScale.coerceAtMost(1.5f))
+        Color.Black.copy(alpha = 0.42f * design.config.shadowScaleSafe.coerceAtMost(1.5f))
     } else {
-        lerp(PaperAged, InkNavy, 0.14f).copy(alpha = 0.9f)
+        // Fades with shadowScale like the dark sheet; a near-opaque sheet at
+        // shadowScale 0.03 contradicted the flat setting.
+        lerp(PaperAged, InkNavy, 0.14f).copy(alpha = 0.9f * design.config.shadowScaleSafe.coerceIn(0f, 1f))
     }
     val rule = ruleColor(dark).copy(alpha = (if (dark) 0.07f else 0.28f) * lines)
     val margin = marginColor(dark).copy(alpha = (if (dark) 0.18f else 0.34f) * lines)
@@ -101,17 +105,29 @@ internal fun PaperContainerImpl(
             val flapPath = Path()
             val shadePath = Path()
             if (ear > 0f) {
+                // Fold mirrors with the shape's dog-ear (top end corner).
                 val w = size.width
-                flapPath.moveTo(w - ear, 0f)
-                flapPath.lineTo(w - ear, ear)
-                flapPath.lineTo(w, ear)
-                flapPath.close()
                 val s = 1.2.dp.toPx()
-                shadePath.moveTo(w - ear - s, 0f)
-                shadePath.lineTo(w - ear - s, ear + s)
-                shadePath.lineTo(w, ear + s)
-                shadePath.lineTo(w, ear)
-                shadePath.lineTo(w - ear, 0f)
+                if (!rtl) {
+                    flapPath.moveTo(w - ear, 0f)
+                    flapPath.lineTo(w - ear, ear)
+                    flapPath.lineTo(w, ear)
+                    shadePath.moveTo(w - ear - s, 0f)
+                    shadePath.lineTo(w - ear - s, ear + s)
+                    shadePath.lineTo(w, ear + s)
+                    shadePath.lineTo(w, ear)
+                    shadePath.lineTo(w - ear, 0f)
+                } else {
+                    flapPath.moveTo(ear, 0f)
+                    flapPath.lineTo(ear, ear)
+                    flapPath.lineTo(0f, ear)
+                    shadePath.moveTo(ear + s, 0f)
+                    shadePath.lineTo(ear + s, ear + s)
+                    shadePath.lineTo(0f, ear + s)
+                    shadePath.lineTo(0f, ear)
+                    shadePath.lineTo(ear, 0f)
+                }
+                flapPath.close()
                 shadePath.close()
             }
             onDrawBehind {
@@ -121,7 +137,8 @@ internal fun PaperContainerImpl(
                         drawLine(rule, Offset(0f, y), Offset(size.width, y), hair)
                         y += gap
                     }
-                    drawLine(margin, Offset(marginX, 0f), Offset(marginX, size.height), 1.dp.toPx())
+                    val mx = if (rtl) size.width - marginX else marginX
+                    drawLine(margin, Offset(mx, 0f), Offset(mx, size.height), 1.dp.toPx())
                 }
                 if (ear > 0f) {
                     drawPath(shadePath, flapShade)
@@ -163,7 +180,7 @@ internal fun StampBadgeImpl(
     val stampInk = borderColor ?: lerp(fill, if (fill.luminance() > 0.4f) Color.Black else Color.White, 0.5f)
     val wash = highlighterColor(dark)
     val cardFill = if (role == BadgeRole.Icon) lerp(fill, wash, 0.12f * highlight) else fill
-    val edgeWidth = if (borderColor == null && design.config.borderScale <= 0.02f) {
+    val edgeWidth = if (borderColor == null && design.config.borderScaleSafe <= 0.02f) {
         0.dp
     } else {
         inkWidth(design, if (stamped) 1.4f else 1.1f).coerceAtLeast(0.6.dp)
@@ -243,7 +260,8 @@ internal fun RuledHeaderImpl(modifier: Modifier) {
                 drawLine(rule, Offset(cx + gap, y), Offset(size.width - inset, y), hair, StrokeCap.Round)
             }
         }
-        val tickX = inset + 10.dp.toPx()
+        val tick = inset + 10.dp.toPx()
+        val tickX = if (layoutDirection == LayoutDirection.Rtl) size.width - tick else tick
         drawLine(margin, Offset(tickX, 0f), Offset(tickX, size.height), 1.2.dp.toPx(), StrokeCap.Round)
 
         val arm = size.height / 2f + 1.dp.toPx()

@@ -26,15 +26,16 @@ internal object NothingIcons {
         "p_tt" to "timetable",
         "p_att" to "attendance",
         "p_more" to "more",
+        "erp" to "vtop",
     )
 
-    private val cache = mutableMapOf<String, ImageVector>()
+    // Built eagerly in object init (class-init is thread-safe): a lazy
+    // mutableMap cache races if iconOverride is ever called off the main
+    // thread, and there are only a handful of glyphs to build.
+    private val built: Map<String, ImageVector> =
+        Glyphs.mapValues { (key, spec) -> buildGlyph(key, spec) }
 
-    fun forId(featureId: String): ImageVector? {
-        val key = aliases[featureId] ?: featureId
-        val spec = Glyphs[key] ?: return null
-        return cache.getOrPut(key) { buildGlyph(key, spec) }
-    }
+    fun forId(featureId: String): ImageVector? = built[aliases[featureId] ?: featureId]
 }
 
 private class GlyphScope {
@@ -207,5 +208,56 @@ private val Glyphs: Map<String, GlyphScope.() -> Unit> = mapOf(
             dot(6.5f, y, 1f)
             dot(17.5f, y, 1f)
         }
+    },
+    // Wallet with a dot clasp and a coin slot of LEDs.
+    "fees" to glyph {
+        frame(3f, 6f, 21f, 19f, 3.5f)
+        line(3f, 10f, 21f, 10f)
+        dot(17f, 14.5f, 1.4f)
+        dot(6.5f, 14.5f, 1f)
+        dot(10f, 14.5f, 1f)
+    },
+    // Bell with a dotted clapper arc.
+    "notices" to glyph {
+        stroke {
+            moveTo(6f, 18f)
+            curveTo(6f, 12f, 7f, 5.5f, 12f, 5.5f)
+            curveTo(17f, 5.5f, 18f, 12f, 18f, 18f)
+        }
+        line(4.5f, 18f, 19.5f, 18f)
+        dot(12f, 3.8f, 1.1f)
+        dot(9.5f, 20.8f, 1f)
+        dot(12f, 21.4f, 1.2f)
+        dot(14.5f, 20.8f, 1f)
+    },
+    // Gate pass: door frame, exit arrow, LED studs on the post.
+    "od" to glyph {
+        frame(4f, 3.5f, 15f, 20.5f, 2.5f)
+        dot(7f, 7f, 1f)
+        dot(7f, 12f, 1f)
+        dot(7f, 17f, 1f)
+        line(10.5f, 12f, 20.5f, 12f)
+        line(17f, 8.5f, 20.5f, 12f, 17f, 15.5f)
+    },
+    // ID card: photo ring, name bars, chip dots.
+    "admit-card" to glyph {
+        frame(2.5f, 5f, 21.5f, 19f, 3f)
+        ring(8f, 11f, 2.6f)
+        dot(8f, 11f, 1f)
+        line(13.5f, 9.5f, 18.5f, 9.5f)
+        line(13.5f, 12.5f, 17f, 12.5f)
+        dot(6f, 16.2f, 1f)
+        dot(9.5f, 16.2f, 1f)
+        dot(13f, 16.2f, 1f)
+        dot(16.5f, 16.2f, 1f)
+    },
+    // Wrapped: gift box with a dotted ribbon cross and bow studs.
+    "wrapped" to glyph {
+        frame(4.5f, 9.5f, 19.5f, 20.5f, 2f)
+        line(3f, 9.5f, 21f, 9.5f)
+        line(12f, 9.5f, 12f, 20.5f)
+        dot(8.5f, 6f, 1.5f)
+        dot(15.5f, 6f, 1.5f)
+        dot(12f, 7.5f, 1.2f)
     },
 )

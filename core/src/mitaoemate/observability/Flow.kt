@@ -19,25 +19,56 @@ fun <T> trace(label: String, block: () -> T): T = traceSync(label, block)
  * session to our servers only over the chosen route, and only with its "Don't ask again" ticked.
  */
 suspend fun <T> flow(name: String, unattended: Boolean = false, block: suspend (id: String) -> T): T {
-    val id = Random.nextInt().toUInt().toString(16).padStart(8, '0')
-    val start = nanoTime()
-    fun ms() = ((nanoTime() - start) / 1_000_000).toString()
-    Log.info("flow", "$name start", id, mapOf("step" to name, "ev" to "start"))
-    if (unattended) Unattended.ids += id
-    return traceAsyncSection("flow.$name", id.hashCode()) {
-        try {
-            block(id).also { Log.info("flow", "$name done", id, mapOf("step" to name, "ev" to "done", "ms" to ms(), "outcome" to "ok")) }
-        } catch (e: CancellationException) {
-            Log.info("flow", "$name cancelled", id, mapOf("step" to name, "ev" to "cancelled", "ms" to ms(), "outcome" to "cancelled"))
-            throw e
-        } catch (e: Throwable) {
-            Log.warn("flow", "$name failed: ${e::class.simpleName}", id, mapOf("step" to name, "ev" to "failed", "ms" to ms(), "outcome" to (e::class.simpleName ?: "error")))
-            throw e
-        } finally {
-            Unattended.ids -= id
+    val id = claimFlowId()
+    try {
+        val start = nanoTime()
+        fun ms() = ((nanoTime() - start) / 1_000_000).toString()
+        Log.info("flow", "$name start", id, mapOf("step" to name, "ev" to "start"))
+        if (unattended) Unattended.ids += id
+        return traceAsyncSection("flow.$name", flowCookie(id)) {
+            try {
+                block(id).also { Log.info("flow", "$name done", id, mapOf("step" to name, "ev" to "done", "ms" to ms(), "outcome" to "ok")) }
+            } catch (e: CancellationException) {
+                Log.info("flow", "$name cancelled", id, mapOf("step" to name, "ev" to "cancelled", "ms" to ms(), "outcome" to "cancelled"))
+                throw e
+            } catch (e: Throwable) {
+                Log.warn("flow", "$name failed: ${e::class.simpleName}", id, mapOf("step" to name, "ev" to "failed", "ms" to ms(), "outcome" to (e::class.simpleName ?: "error")))
+                throw e
+            } finally {
+                // Only the flow that marked itself unattended unmarks: an attended
+                // flow must never clear another flow's marker.
+                if (unattended) Unattended.ids -= id
+            }
         }
+    } finally {
+        liveFlowIds -= id
     }
 }
+
+/**
+ * Ids of flows running now. A 32-bit random id can repeat while its first flow
+ * still runs (birthday bound over a process's many flows): the repeat would
+ * share the first flow's log lines and, worse, its [Unattended] marker — the
+ * attended repeat finishing would unmark the unattended original, so Rust
+ * would treat its remaining work as attended. Claiming the id in this set
+ * (atomic add on both platforms' thread-safe sets) makes live ids unique;
+ * reuse after a flow ends is harmless.
+ */
+private val liveFlowIds: MutableSet<String> = newThreadSafeSet()
+
+private fun claimFlowId(): String {
+    while (true) {
+        val id = Random.nextInt().toUInt().toString(16).padStart(8, '0')
+        if (liveFlowIds.add(id)) return id
+    }
+}
+
+/**
+ * The Perfetto async-section cookie for [id]: the id's own 32 bits, which is
+ * injective, so two live flows sharing a name never merge into one section.
+ * `id.hashCode()` made no such promise — distinct live ids may hash alike.
+ */
+internal fun flowCookie(id: String): Int = id.toUInt(16).toInt()
 
 object Unattended {
     val ids: MutableSet<String> = newThreadSafeSet()

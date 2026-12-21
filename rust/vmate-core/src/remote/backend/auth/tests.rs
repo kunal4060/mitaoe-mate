@@ -146,6 +146,35 @@ fn normalize_server_never_eats_the_scheme_slashes() {
         normalize_server("  https://example.invalid/  "),
         "https://example.invalid"
     );
+    // Scheme and host case never hides a kept token; path case is kept, so
+    // deployments differing only there stay different servers.
+    assert_eq!(
+        normalize_server("HTTPS://Example.Invalid/Prod/"),
+        "https://example.invalid/Prod"
+    );
+    assert!(same_server(
+        "https://EXAMPLE.invalid",
+        "https://example.invalid/"
+    ));
+    assert!(!same_server(
+        "https://example.invalid/Prod",
+        "https://example.invalid/prod"
+    ));
+    // Default ports and the trailing root dot are the same host; a
+    // non-default port is a different server.
+    assert!(same_server(
+        "https://example.invalid:443/Prod",
+        "https://example.invalid./Prod"
+    ));
+    assert!(same_server(
+        "http://127.0.0.1:80",
+        "http://127.0.0.1"
+    ));
+    assert!(!same_server(
+        "https://example.invalid:8443",
+        "https://example.invalid"
+    ));
+    assert!(same_server("https://[::1]:443", "https://[::1]"));
 }
 
 #[test]
@@ -295,7 +324,7 @@ fn a_proved_ticket_is_traded_in_again_until_the_server_says_no() {
         _ => None,
     };
     machine.on_proved(SERVER, "22bce0001", "t1".into(), 0);
-    assert!(machine.has_usable_identity(SERVER, Some(REGNO), None));
+    assert!(machine.has_usable_identity(SERVER, Some(REGNO), None, 1));
     // A lost answer, the server busy, or the engine still on it: the ticket stays, so no
     // proof runs again (not even where proving isn't allowed).
     for error in [
@@ -306,6 +335,15 @@ fn a_proved_ticket_is_traded_in_again_until_the_server_says_no() {
         },
         EdgeError::Status {
             code: ServerCode::ProofPending,
+            message: String::new(),
+        },
+        // Never judged: the clock was refused, or nothing could be signed.
+        EdgeError::Status {
+            code: ServerCode::StaleTime,
+            message: String::new(),
+        },
+        EdgeError::Status {
+            code: ServerCode::IdentityFailed,
             message: String::new(),
         },
     ] {
@@ -361,7 +399,7 @@ fn a_proved_ticket_is_traded_in_again_until_the_server_says_no() {
     assert_eq!(ticket(&mut machine, 1), None);
     machine.on_proved(SERVER, REGNO, "t3".into(), 0);
     assert_eq!(ticket(&mut machine, PROVED_TICKET_MS), None);
-    assert!(!machine.has_usable_identity(SERVER, Some(REGNO), None));
+    assert!(!machine.has_usable_identity(SERVER, Some(REGNO), None, PROVED_TICKET_MS));
 }
 
 #[test]
@@ -371,7 +409,7 @@ fn matching_refresh_requires_a_known_regno() {
     assert!(matching_refresh(SERVER, Some(REGNO), Some(&refresh)).is_some());
     assert!(matching_refresh(SERVER, Some("22BCE9999"), Some(&refresh)).is_none());
     let machine = AuthMachine::new();
-    assert!(!machine.has_usable_identity(SERVER, None, Some(&refresh)));
+    assert!(!machine.has_usable_identity(SERVER, None, Some(&refresh), 0));
 }
 
 #[test]
@@ -402,4 +440,91 @@ fn device_removed_on_refresh_is_reported_only_for_generations_before_it() {
         Some("vrt_new".into()),
     );
     assert_eq!(machine.removed_since(before), None);
+}
+
+#[test]
+fn extreme_expiry_values_neither_overflow_nor_count_as_fresh() {
+    let mut machine = AuthMachine::new();
+    machine.on_issued(
+        GrantKind::Refresh,
+        SERVER,
+        REGNO,
+        "jwt-min".into(),
+        i64::MIN,
+        Some("vrt".into()),
+    );
+    assert_eq!(machine.renew_due_ms(), Some(i64::MIN));
+    assert!(!machine.has_usable_identity(SERVER, Some(REGNO), None, 0));
+    let (step, _) = machine.next_step(&input(None, false, 0));
+    assert!(!matches!(step, Step::Ready(_)));
+    // A proved ticket stamped at the clock's end saturates instead of wrapping.
+    machine.on_proved(SERVER, REGNO, "t".into(), i64::MAX);
+    assert!(machine.has_usable_identity(SERVER, Some(REGNO), None, i64::MAX - 1));
+}
+
+#[test]
+fn usable_identity_requires_a_fresh_jwt_for_the_signed_in_student() {
+    let mut machine = AuthMachine::new();
+    machine.on_issued(
+        GrantKind::Refresh,
+        SERVER,
+        REGNO,
+        "jwt-1".into(),
+        1_000_000,
+        None,
+    );
+    assert!(machine.has_usable_identity(SERVER, Some(REGNO), None, 900_000));
+    // Expired (within renew-ahead), another student, or signed out: not usable,
+    // so a background proof / renewal is not suppressed.
+    assert!(!machine.has_usable_identity(
+        SERVER,
+        Some(REGNO),
+        None,
+        1_000_000 - RENEW_AHEAD_MS
+    ));
+    assert!(!machine.has_usable_identity(SERVER, Some("22BCE0002"), None, 900_000));
+    assert!(!machine.has_usable_identity(SERVER, None, None, 900_000));
+
+    // An expired proved ticket is not usable either.
+    let mut machine = AuthMachine::new();
+    machine.on_proved(SERVER, REGNO, "t1".into(), 0);
+    assert!(machine.has_usable_identity(SERVER, Some(REGNO), None, 1));
+    assert!(!machine.has_usable_identity(SERVER, Some(REGNO), None, PROVED_TICKET_MS));
+}
+
+#[test]
+fn a_rejected_saved_jwt_is_never_restored_in_the_same_run() {
+    let mut machine = AuthMachine::new();
+    let (_, _) = machine.on_issued(
+        GrantKind::Refresh,
+        SERVER,
+        REGNO,
+        "jwt-rejected".into(),
+        1_000_000,
+        None,
+    );
+    // The socket callback drops the ready JWT but cannot clear device.json.
+    let (changed, _) = machine.on_jwt_rejected(None);
+    assert!(changed);
+    let saved = Jwt {
+        server: SERVER.into(),
+        regno: REGNO.into(),
+        token: "jwt-rejected".into(),
+        expires_at_ms: 1_000_000,
+    };
+    let refresh = kept("");
+    let step_in = StepInput {
+        server: SERVER,
+        regno: Some(REGNO),
+        refresh: Some(&refresh),
+        saved_jwt: Some(&saved),
+        allow_proof: false,
+        now_ms: 900_000,
+    };
+    // Renewal via the refresh grant, not the rejected saved JWT.
+    assert!(matches!(
+        machine.next_step(&step_in).0,
+        Step::FetchToken(Grant::Refresh(_))
+    ));
+    assert_eq!(machine.socket_jwt(), None);
 }

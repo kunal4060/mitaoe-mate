@@ -1,13 +1,13 @@
 [package]
 name = "vtop-client"
-version = "0.1.0"
-edition = "2024"
-license = "MIT"
-publish = false
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
 description = "Legacy Vitap Mate reference, to be replaced by an MITAOE ERP client: VTOP client, session handling and HTML parsers, with no FFI dependencies"
 
 [dependencies]
-async-lock = "3.5"
+async-lock = { workspace = true }
 vmate-shared = { path = "../vmate-shared" }
 vtop-proto = { path = "../vtop-proto" }
 # The server's transport and the Gmail OTP reader. The app (vmate-core) leaves
@@ -20,17 +20,19 @@ serde_json = { workspace = true }
 # The server's timers (Gmail polling, retry pauses); the app has none (see `sync`).
 tokio = { workspace = true, features = ["time"], optional = true }
 log = { workspace = true }
-base64 = { version = "0.23.1", optional = true }
 
 [features]
-reqwest = ["dep:reqwest", "dep:rustls", "dep:webpki-roots", "dep:base64", "dep:tokio"]
+reqwest = ["dep:reqwest", "dep:rustls", "dep:webpki-roots", "dep:tokio"]
 
 [[example]]
 name = "captcha_samples"
 required-features = ["reqwest"]
 
 [dev-dependencies]
-httpdate = "1"
+# Only examples/captcha_samples.rs encodes with it; the library never does,
+# so it stays out of every reqwest-feature consumer build.
+base64 = { workspace = true }
+httpdate = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net", "io-util", "time"] }
 
 [lints]

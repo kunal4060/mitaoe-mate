@@ -24,14 +24,18 @@ import mitaoemate.core.WrappedReport
 import mitaoemate.ui.AppTheme
 import mitaoemate.ui.formatDay
 import mitaoemate.ui.rememberHaptics
+import mitaoemate.ui.system.isReducedMotion
 
 private const val TALL_FRAME = 640f
 
-private fun badge(r: WrappedReport) = shortName(r.semesterName).take(1).uppercase() + formatDay(r.firstDay, "yyyy").toInt() % 100
+private fun badge(r: WrappedReport) = semesterBadge(r.semesterName, formatDay(r.firstDay, "yyyy").toInt())
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 internal fun openingSlide(r: WrappedReport) = Slide("opening", Ink.Accent, fixed = false) { c ->
     val ink = LocalInks.current
+    // Reduced motion stills the hero drift and the course ticker, as it does
+    // the shell: both loop forever and neither is on the motion scheme.
+    val animate = !c.share && !isReducedMotion()
     Flow {
         val facts = listOfNotNull(
             r.spanDays.takeIf { it > 0 }?.let { count(it, "day") },
@@ -45,8 +49,8 @@ internal fun openingSlide(r: WrappedReport) = Slide("opening", Ink.Accent, fixed
             Box(Modifier.size(8.dp).background(ink.shape, CircleShape))
             Text(facts, color = ink.text, style = type(13f, 600, -0.01f, 1.2f), maxLines = 2)
         }
-        Hero(badge(r), animate = !c.share, Modifier.fillMaxWidth().weight(1f).padding(top = 10.dp, bottom = 6.dp).heightIn(min = 96.dp))
-        if (r.courseCodes.isNotEmpty()) Ticker(r.courseCodes, animate = !c.share)
+        Hero(badge(r), animate = animate, Modifier.fillMaxWidth().weight(1f).padding(top = 10.dp, bottom = 6.dp).heightIn(min = 96.dp))
+        if (r.courseCodes.isNotEmpty()) Ticker(r.courseCodes, animate = animate)
         val tall = LocalFrame.current.height >= TALL_FRAME
         H("${shortName(r.semesterName)},\nwrapped", if (tall) 58f else fits(48f, 40f), Modifier.padding(top = if (tall) 18.dp else 14.dp))
         P(c.shownName?.let { "$it, let's check the receipts." } ?: "Let's check the receipts.", 15f, top = 8)
@@ -57,7 +61,7 @@ internal fun openingSlide(r: WrappedReport) = Slide("opening", Ink.Accent, fixed
 @Composable
 private fun Hero(badge: String, animate: Boolean, modifier: Modifier) {
     val ink = LocalInks.current
-    val parts = remember { List(4) { Animatable(if (animate) 0f else 1f) } }
+    val parts = remember(animate) { List(4) { Animatable(if (animate) 0f else 1f) } }
     LaunchedEffect(animate) {
         if (!animate) return@LaunchedEffect
         parts.forEachIndexed { i, part ->
@@ -137,7 +141,10 @@ internal fun attendanceSlide(r: WrappedReport): Slide? {
                 !revealed -> {
                     Label("Before the big number")
                     H("Guess your\nattendance", fits(38f, 32f), Modifier.padding(top = 6.dp))
-                    P(if (r.courses > 1) "All ${r.courses} courses together, OD counts as present." else "OD counts as present.", 14f, top = 8)
+                    // Whether OD counts toward the ERP percentage is unverified
+                    // (docs/ERP-DATA-LAYER.md Attendance), so no rule is stated here:
+                    // OD is shown as its own count, as the ERP prints it.
+                    P(if (r.courses > 1) "All ${r.courses} courses together." else "Every class, counted.", 14f, top = 8)
                 }
                 picked == null -> {
                     Label("Your attendance")
@@ -169,7 +176,7 @@ internal fun attendanceSlide(r: WrappedReport): Slide? {
                 Modifier.fillMaxWidth().weight(1f).padding(vertical = 10.dp).heightIn(min = 110.dp),
                 transitionSpec = { (fadeIn() + scaleIn(initialScale = 0.6f)) togetherWith fadeOut() },
                 label = "reveal",
-            ) { open -> GuessHero(open, a.percent, animate = !c.share) }
+            ) { open -> GuessHero(open, a.percent, animate = !c.share && !isReducedMotion()) }
             if (!revealed || picked != null) Pills(a.guesses, c.state.guess.takeIf { revealed }, revealed) { i ->
                 c.state.guess = i
                 c.state.guessed = true
@@ -177,14 +184,14 @@ internal fun attendanceSlide(r: WrappedReport): Slide? {
             }
             val line = when {
                 !revealed -> "Tap one. ERP already knows."
-                picked != null -> "${a.attended} of ${a.counted} classes" + (od?.let { ", $it of them on OD" } ?: "")
+                picked != null -> "${a.attended} of ${a.counted} classes" + (od?.let { "; $it on OD" } ?: "")
                 else -> null
             }
             if (line != null) Text(line, Modifier.fillMaxWidth().padding(top = 12.dp), color = ink.text.copy(alpha = 0.85f), style = type(13f, 600, -0.01f, 1.3f), textAlign = TextAlign.Center)
             if (revealed && od != null) {
                 val top = o?.top?.firstOrNull()
                 Chip(
-                    if (o != null) listOfNotNull("${o.classes} on OD", count(o.days, "day"), top?.let { "most in ${titled(it.name)}" }).joinToString(" · ") else "$od of them on OD",
+                    if (o != null) listOfNotNull("${o.classes} on OD", count(o.days, "day"), top?.let { "most in ${titled(it.name)}" }).joinToString(" · ") else "$od on OD",
                     Modifier.padding(top = 10.dp).align(Alignment.CenterHorizontally),
                 )
             }
@@ -206,8 +213,10 @@ private fun GuessHero(open: Boolean, percent: Int, animate: Boolean) {
             Decor(CircleShape, s * 0.55f, s * 0.36f, s * 0.42f, ink.mid, -14f, h = s * 0.19f)
             return@BoxWithConstraints
         }
-        val shown = remember { Animatable(if (animate) (percent - 12).coerceAtLeast(0).toFloat() else percent.toFloat()) }
-        LaunchedEffect(Unit) { if (animate) shown.animateTo(percent.toFloat(), tween(650)) }
+        // Keyed: a re-read that changes the percent must not leave the old
+        // number on the hero while the text below shows the new one.
+        val shown = remember(percent, animate) { Animatable(if (animate) (percent - 12).coerceAtLeast(0).toFloat() else percent.toFloat()) }
+        LaunchedEffect(percent, animate) { if (animate) shown.animateTo(percent.toFloat(), tween(650)) }
         listOf(
             Triple(MaterialShapes.Cookie6Sided, -0.7f to -0.45f, 0.14f),
             Triple(MaterialShapes.SoftBurst, 0.66f to -0.5f, 0.16f),
@@ -242,11 +251,18 @@ private fun Pills(guesses: List<WrappedGuess>, picked: Int?, revealed: Boolean, 
                         miss -> m.border(2.dp, ink.text.copy(alpha = 0.55f), shape)
                         else -> m.background(ink.panel, shape)
                     }
-                    if (!revealed) m = m.clickable { pick(i) }
+                    if (!revealed) m = m.clickable(role = Role.Button) { pick(i) }
                     Box(
                         m.testTag("wrapped.guess.$i").semantics {
-                            role = Role.Button
-                            contentDescription = "Guess ${g.to?.let { "${g.from} to $it percent" } ?: "${g.from} percent or more"}"
+                            // A button only while it can be picked; once revealed
+                            // it is a result, and says which kind.
+                            if (!revealed) role = Role.Button
+                            contentDescription = "Guess ${g.to?.let { "${g.from} to $it percent" } ?: "${g.from} percent or more"}" +
+                                when {
+                                    hit -> ", correct"
+                                    miss -> ", your guess"
+                                    else -> ""
+                                }
                         }.graphicsLayer { alpha = if (revealed && !hit && !miss) 0.32f else 1f },
                         Alignment.Center,
                     ) {

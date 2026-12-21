@@ -504,3 +504,43 @@ fn aimd_lanes_halve_on_network_or_slow_and_recover_one_by_one() {
     );
     assert_eq!(q.0.lanes, 6);
 }
+
+#[test]
+fn a_queued_ticket_reported_finished_never_marks_success() {
+    let mut q = Q::default();
+    let (running, _) = q.start(ap1(PageId::Marks));
+    let (queued, _) = q.start(ap1(PageId::Exams));
+    // The queued run never held the lane: finishing it (cancel race) frees
+    // its slot without a success cooldown, and the running run is untouched.
+    q.on(
+        finished(queued, ap1(PageId::Exams), Outcome::Succeeded),
+        1_000,
+    );
+    assert_eq!(q.0.slot(&ap1(PageId::Exams)), None);
+    assert!(!q.0.succeeded_within(&ap1(PageId::Exams), 60_000, 1_000));
+    assert!(
+        q.0.active(&ap1(PageId::Marks))
+            .is_some_and(|t| t.id == running)
+    );
+    // A negative fetch duration (clock step) is unknown: it must not enter
+    // the median as a 0 ms quick fetch or grow the lanes.
+    let lanes = q.0.lanes();
+    q.on(fetched(-50_000), 1_000);
+    assert!(q.0.recent_fetches().is_empty());
+    assert_eq!(q.0.lanes(), lanes);
+}
+
+#[test]
+fn a_duplicate_start_drops_the_new_ticket_and_keeps_the_live_run() {
+    let mut q = Q::default();
+    let (running, effects) = q.start(ap1(PageId::Marks));
+    assert!(effects.contains(&QueueEffect::Go(running)));
+    // Same key again while it runs: dropped, never overwriting the live run.
+    let (duplicate, effects) = q.start(ap1(PageId::Marks));
+    assert_ne!(duplicate, running);
+    assert_eq!(effects, [QueueEffect::Drop(duplicate)]);
+    assert!(q.0.active(&ap1(PageId::Marks)).is_some_and(|t| t.id == running));
+    // The live run still finishes normally afterwards.
+    q.on(finished(running, ap1(PageId::Marks), Outcome::Succeeded), 1_000);
+    assert!(q.0.succeeded_within(&ap1(PageId::Marks), 60_000, 1_000));
+}

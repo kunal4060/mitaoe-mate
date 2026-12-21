@@ -186,15 +186,28 @@ fn field(sections: &[ProfileSection], label: &str) -> String {
 }
 
 /// The inline photo's base64, without the `data:...;base64,` prefix.
+/// VTOP serves it as `data:null;base64,...` (no media type), so that
+/// spelling counts alongside `data:image/...;base64,...`; the scheme,
+/// media type and `base64` marker are case-insensitive.
 fn photo(html: &str) -> String {
     for tok in Tags::new(html) {
         if let Tag::Start { name, attrs, .. } = tok
             && name.eq_ignore_ascii_case("img")
             && let Some(src) = attrs.get("src")
-            && src.starts_with("data:")
-            && let Some((_, data)) = src.split_once("base64,")
+            && let Some((header, data)) = src.split_once(',')
         {
-            return data.chars().filter(|c| !c.is_whitespace()).collect();
+            let mut parts = header.split(';');
+            let media_type = parts.next().unwrap_or_default().trim();
+            let is_photo_type = media_type
+                .get(..11)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("data:image/"))
+                || media_type.eq_ignore_ascii_case("data:null");
+            if is_photo_type && parts.any(|part| part.trim().eq_ignore_ascii_case("base64")) {
+                let data: String = data.chars().filter(|c| !c.is_whitespace()).collect();
+                if !data.is_empty() {
+                    return data;
+                }
+            }
         }
     }
     String::new()
@@ -227,6 +240,13 @@ mod tests {
         assert_eq!(section.groups[0].fields[0].value, "O+");
         assert_eq!(section.groups[1].title, "CURRENT ADDRESS");
         assert_eq!(section.groups[1].fields[0].label, "CITY");
+        // The data-URL spelling is case-insensitive, and an empty inline
+        // image does not mask a later photo.
+        let upper = parse_profile(
+            r#"<img src="data:image/png;base64," /><img src="DATA:NULL;BASE64,/9j/XYZ=" />"#,
+            0,
+        );
+        assert_eq!(upper.photo, "/9j/XYZ=");
     }
 
     #[test]

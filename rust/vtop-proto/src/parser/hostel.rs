@@ -8,7 +8,7 @@
 
 use super::html::{
     Element, Tag, Tags, collapse_whitespace, find_first, for_each_descendant, for_each_element,
-    normalize_header,
+    js_call_args, normalize_header,
 };
 use super::word_text;
 use crate::types::{
@@ -24,13 +24,24 @@ const DEFAULT_GENERAL_DAYS_AWAY: u32 = 15;
 const DEFAULT_VACATION_DAYS: u32 = 30;
 const DEFAULT_WEEKEND_DAYS_AHEAD: u32 = 6;
 const DEFAULT_WEEKEND_DAYS: [u8; 2] = [0, 1];
+/// Ceiling for a day limit read off the page: ten years is already far
+/// beyond any outing window, and an unbounded `maxDate` would make
+/// `outing::weekend_dates` build a list with billions of entries.
+const MAX_OUTING_DAYS: u32 = 3660;
+
+/// A page-supplied day limit, or `default` when it is missing or absurd.
+fn sane_days(days: Option<u32>, default: u32) -> u32 {
+    days.filter(|days| *days <= MAX_OUTING_DAYS).unwrap_or(default)
+}
 
 pub fn parse_general_outing(html: &str, now_unix: u64) -> GeneralOutingData {
     GeneralOutingData {
-        max_days_ahead: datepicker_number(html, "outDate", "maxDate")
-            .unwrap_or(DEFAULT_GENERAL_DAYS_AHEAD),
+        max_days_ahead: sane_days(
+            datepicker_number(html, "outDate", "maxDate"),
+            DEFAULT_GENERAL_DAYS_AHEAD,
+        ),
         // `maxDate.setDate(maxDate.getDate() + 15)` once a leaving date is set.
-        max_days_away: number_after(html, "getDate() +").unwrap_or(DEFAULT_GENERAL_DAYS_AWAY),
+        max_days_away: sane_days(number_after(html, "getDate() +"), DEFAULT_GENERAL_DAYS_AWAY),
         ..leave_page(html, now_unix)
     }
 }
@@ -40,12 +51,14 @@ pub fn parse_general_outing(html: &str, now_unix: u64) -> GeneralOutingData {
 /// leaving-day limit (`max_days_ahead` stays 0; the rules ignore it).
 pub fn parse_vacation_outing(html: &str, now_unix: u64) -> GeneralOutingData {
     GeneralOutingData {
-        max_days_ahead: datepicker_number(html, "outDate", "maxDate").unwrap_or(0),
-        max_days_away: input_value(html, "maxAllowed")
-            .parse()
-            .ok()
-            .filter(|days| *days > 0)
-            .unwrap_or(DEFAULT_VACATION_DAYS),
+        max_days_ahead: sane_days(datepicker_number(html, "outDate", "maxDate"), 0),
+        max_days_away: sane_days(
+            input_value(html, "maxAllowed")
+                .parse()
+                .ok()
+                .filter(|days| *days > 0),
+            DEFAULT_VACATION_DAYS,
+        ),
         ..leave_page(html, now_unix)
     }
 }
@@ -113,8 +126,10 @@ pub fn parse_weekend_outing(html: &str, now_unix: u64) -> WeekendOutingData {
         places: options(html, "outPlace"),
         time_slots: options(html, "outTime"),
         purpose_max_length: max_length(html, "purposeOfVisit"),
-        max_days_ahead: datepicker_number(html, "outingDate", "maxDate")
-            .unwrap_or(DEFAULT_WEEKEND_DAYS_AHEAD),
+        max_days_ahead: sane_days(
+            datepicker_number(html, "outingDate", "maxDate"),
+            DEFAULT_WEEKEND_DAYS_AHEAD,
+        ),
         weekdays: allowed_weekdays(html),
         update_time: now_unix,
     }
@@ -164,6 +179,16 @@ pub fn parse_apply_response(html: &str, requests_before: usize) -> OutingApplyRe
 /// Reads the page VTOP sends back after a delete: the outing page reloaded.
 /// The request is cancelled when no row carries [cancel_id] any more.
 pub fn parse_cancel_response(html: &str, cancel_id: &str) -> OutingCancelResult {
+    // Row ids are trimmed when read; the caller's id must be too, or a
+    // padded id never matches and a live request reads as cancelled.
+    let cancel_id = cancel_id.trim();
+    if cancel_id.is_empty() {
+        return OutingCancelResult {
+            cancelled: false,
+            message: "VTOP sent an unexpected response. Check your requests list to confirm."
+                .to_string(),
+        };
+    }
     let table = booking_table(html);
     let error = notice(html, table.map(|t| (t.start, t.end)));
     if !error.is_empty() {
@@ -221,6 +246,27 @@ impl RequestRow {
     }
 }
 
+/// A pass/cancel id as VTOP writes it: letters, digits, `_` and `-`.
+/// Anything else (a `javascript:` URL's tail, a file name) is not an id
+/// the pass download or the cancel call could use.
+fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+/// The pass id in a `.../downloadLeavePass/<id>` or
+/// `.../downloadOutingForm/<id>` URL. Any other link's last path segment
+/// (a leave list, a profile) is not a pass id and must not mask the real
+/// download link later in the row.
+fn pass_id_from_url(url: &str) -> Option<&str> {
+    let path = url.split(['?', '#']).next()?.trim_end_matches('/');
+    let (parent, id) = path.rsplit_once('/')?;
+    let endpoint = parent.rsplit('/').next()?;
+    (matches!(endpoint, "downloadLeavePass" | "downloadOutingForm") && valid_id(id)).then_some(id)
+}
+
 fn request_rows(table: Element<'_>) -> Vec<RequestRow> {
     let mut headers = Vec::new();
     for_each_element(
@@ -241,8 +287,44 @@ fn request_rows(table: Element<'_>) -> Vec<RequestRow> {
                 |tag, _| tag.eq_ignore_ascii_case("td"),
                 |td| cells.push(td.inner),
             );
+            // A header row written with <td> instead of <th>: without this
+            // it becomes a blank request and every field reads as empty.
+            if headers.is_empty() {
+                let named: Vec<String> =
+                    cells.iter().map(|cell| normalize_header(cell)).collect();
+                let known = named
+                    .iter()
+                    .filter(|header| {
+                        matches!(
+                            header.as_str(),
+                            "s.no"
+                                | "sl.no"
+                                | "status"
+                                | "place of visit"
+                                | "purpose of visit"
+                                | "from date"
+                                | "to date"
+                                | "date"
+                                | "time"
+                        )
+                    })
+                    .count();
+                if known >= 3 {
+                    headers = named;
+                    return;
+                }
+            }
             // DataTables renders "No data available in table" as one cell.
-            if cells.is_empty() || cells.len() < headers.len() {
+            // A real row missing trailing cells still counts (its missing
+            // fields read as empty) — dropping it would also fake a
+            // cancellation / hide a new application in the counts below.
+            if cells.is_empty()
+                || (cells.len() == 1
+                    && headers.len() > 1
+                    && word_text(cells.first().copied().unwrap_or_default())
+                        .to_ascii_lowercase()
+                        .contains("no data"))
+            {
                 return;
             }
 
@@ -253,19 +335,18 @@ fn request_rows(table: Element<'_>) -> Vec<RequestRow> {
                     continue;
                 };
                 let is_link = name.eq_ignore_ascii_case("a");
+                // A real call to that function, not a longer identifier
+                // (`notdeleteStudentBookingInfo(...)`) containing its name.
                 let delete_call = (is_link || name.eq_ignore_ascii_case("button"))
                     .then(|| attrs.get("onclick"))
                     .flatten()
-                    .filter(|call| call.contains("deleteStudentBookingInfo"));
+                    .filter(|call| js_call_args(call, "deleteStudentBookingInfo").is_some());
                 if is_link && delete_call.is_none() {
                     if pass_id.is_empty()
                         && let Some(url) = attrs
                             .get("data-url")
                             .or_else(|| attrs.get("data-leave-url"))
-                        && let Some(id) = url
-                            .split('?')
-                            .next()
-                            .and_then(|path| path.rsplit('/').next())
+                        && let Some(id) = pass_id_from_url(&url)
                     {
                         pass_id = id.to_string();
                     }
@@ -279,14 +360,14 @@ fn request_rows(table: Element<'_>) -> Vec<RequestRow> {
                         .get("data-bookingid")
                         .map(|id| id.into_owned())
                         .or_else(|| {
-                            let (_, args) = call.split_once("deleteStudentBookingInfo(")?;
-                            let arg = args.split(')').next()?.trim();
-                            arg.starts_with('\'')
-                                .then(|| arg.trim_matches('\'').to_string())
+                            js_call_args(&call, "deleteStudentBookingInfo")?
+                                .into_iter()
+                                .next()
                         });
-                    if let Some(id) = raw.map(|id| id.trim().to_string()).filter(|id| {
-                        !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric())
-                    }) {
+                    if let Some(id) = raw
+                        .map(|id| id.trim().to_string())
+                        .filter(|id| valid_id(id))
+                    {
                         cancel_id = id;
                     }
                 }
@@ -343,8 +424,15 @@ fn notice(html: &str, booking_range: Option<(usize, usize)>) -> String {
             {
                 return;
             }
-            let style = span.attrs.get("style").unwrap_or_default().replace(' ', "");
-            if style.to_ascii_lowercase().contains("color:red") {
+            let style: String = span
+                .attrs
+                .get("style")
+                .unwrap_or_default()
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .collect::<String>()
+                .to_ascii_lowercase();
+            if style.starts_with("color:red") || style.contains(";color:red") {
                 let text = word_text(span.inner);
                 if !text.is_empty() {
                     found = text;
@@ -381,30 +469,36 @@ fn notice(html: &str, booking_range: Option<(usize, usize)>) -> String {
 }
 
 fn input_value(html: &str, id: &str) -> String {
+    // An empty first input with this id (a hidden placeholder) must not
+    // mask a later filled one.
     for tok in Tags::new(html) {
         if let Tag::Start { name, attrs, .. } = tok
             && name.eq_ignore_ascii_case("input")
             && attrs.eq_attr("id", id)
+            && let Some(value) = attrs.get("value")
         {
-            return attrs
-                .get("value")
-                .map_or_default(|value| collapse_whitespace(&value));
+            let value = collapse_whitespace(&value);
+            if !value.is_empty() {
+                return value;
+            }
         }
     }
     String::new()
 }
 
 fn max_length(html: &str, id: &str) -> u32 {
+    // A first input with this id but no usable maxlength (a hidden
+    // placeholder) must not mask a later one that carries it.
     for tok in Tags::new(html) {
         if let Tag::Start { name, attrs, .. } = tok
             && name.eq_ignore_ascii_case("input")
             && attrs.eq_attr("id", id)
-        {
-            return attrs
+            && let Some(length) = attrs
                 .get("maxlength")
                 .and_then(|value| value.trim().parse().ok())
                 .filter(|length| *length > 0)
-                .unwrap_or(DEFAULT_TEXT_LENGTH);
+        {
+            return length;
         }
     }
     DEFAULT_TEXT_LENGTH
@@ -481,12 +575,20 @@ fn datepicker_number(html: &str, id: &str, key: &str) -> Option<u32> {
 }
 
 /// The first unsigned number after `marker`, skipping `:`, quotes, `+` and spaces.
+/// A mention of the marker with no number after it (a variable read inside
+/// `beforeShowDay`, say) does not hide the assignment that follows.
 fn number_after(text: &str, marker: &str) -> Option<u32> {
-    let (_, rest) = text.split_once(marker)?;
-    let rest =
-        rest.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, ':' | '\'' | '"' | '+'));
-    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
-    digits.parse().ok()
+    let mut rest = text;
+    while let Some((_, after)) = rest.split_once(marker) {
+        let after = after
+            .trim_start_matches(|c: char| c.is_whitespace() || matches!(c, ':' | '\'' | '"' | '+'));
+        let digits: String = after.chars().take_while(char::is_ascii_digit).collect();
+        if let Ok(number) = digits.parse() {
+            return Some(number);
+        }
+        rest = after;
+    }
+    None
 }
 
 /// Weekdays left open by `beforeShowDay`, which blocks days with
@@ -495,19 +597,32 @@ fn allowed_weekdays(html: &str) -> Vec<u8> {
     let Some((_, body)) = html.split_once("beforeShowDay") else {
         return DEFAULT_WEEKEND_DAYS.to_vec();
     };
+    // The blocked days sit in the `return [...]` array; an array used
+    // earlier in the function must not cut the rule short.
+    let body = body.split_once("return").map_or(body, |(_, rest)| rest);
     let body = body.split(']').next().unwrap_or_default();
-    let blocked: Vec<u8> = body
-        .split("!=")
-        .skip(1)
-        .filter_map(|after| {
-            after
-                .trim_start()
-                .chars()
-                .next()
-                .and_then(|c| c.to_digit(10))
-                .map(|day| day as u8)
-        })
-        .collect();
+    let mut blocked: Vec<u8> = Vec::new();
+    let mut rest = body;
+    while let Some((before, after)) = rest.split_once("!=") {
+        // `day != 2`, `day !== 2` and the reversed `2 != day` all block 2.
+        let after = after.trim_start().strip_prefix('=').unwrap_or(after);
+        let mut chars = after.trim_start().chars();
+        let day = match chars.next().and_then(|c| c.to_digit(10)) {
+            // `day != 10` blocks no weekday; do not read it as Monday.
+            Some(day) if !chars.next().is_some_and(|c| c.is_ascii_digit()) => Some(day),
+            _ => {
+                let mut tail = before.trim_end().chars().rev();
+                match tail.next().and_then(|c| c.to_digit(10)) {
+                    Some(day) if !tail.next().is_some_and(|c| c.is_ascii_digit()) => Some(day),
+                    _ => None,
+                }
+            }
+        };
+        if let Some(day) = day.filter(|day| *day <= 6) {
+            blocked.push(day as u8);
+        }
+        rest = after;
+    }
     if blocked.is_empty() {
         return DEFAULT_WEEKEND_DAYS.to_vec();
     }
@@ -661,6 +776,20 @@ mod tests {
         assert_eq!(data.max_days_ahead, 30);
     }
 
+    #[test]
+    fn absurd_page_day_limits_fall_back_to_defaults() {
+        let page = r##"<script>
+            $("#outingDate").datepicker({ maxDate: 4000000000 });
+            $("#outDate").datepicker({ maxDate: 4000000000 });
+            maxDate.setDate(maxDate.getDate() + 4000000000);
+            </script>
+            <input type="hidden" id="maxAllowed" value="4000000000" />"##;
+        assert_eq!(parse_weekend_outing(page, 0).max_days_ahead, 6);
+        let general = parse_general_outing(page, 0);
+        assert_eq!((general.max_days_ahead, general.max_days_away), (30, 15));
+        assert_eq!(parse_vacation_outing(page, 0).max_days_away, 30);
+    }
+
     const WEEKEND_PAGE: &str = r##"
         <input type="hidden" id="jsonBom" value="" />
         <input value="23ABC4567" id="regNo" />
@@ -719,6 +848,30 @@ mod tests {
     #[test]
     fn weekdays_default_without_a_rule() {
         assert_eq!(allowed_weekdays("no picker here"), vec![0, 1]);
+        // Reversed comparisons, and an array before the returned one.
+        let page = "beforeShowDay: function(d) { var seen = [1]; var day = d.getDay(); \
+                    return [2 != day && 3 !== day && day != 4]; }";
+        assert_eq!(allowed_weekdays(page), vec![0, 1, 5, 6]);
+    }
+
+    #[test]
+    fn td_header_row_and_padded_cancel_id() {
+        let html = r##"<table id="BookingRequests"><tr><td>S.No</td><td>Place Of Visit</td>
+            <td>Status</td><td>Action</td></tr>
+            <tr><td>1</td><td>Home</td><td>Waiting</td>
+            <td><button onclick="deleteStudentBookingInfo('L7')">x</button></td></tr></table>"##;
+        let data = parse_general_outing(html, 0);
+        assert_eq!(data.records.len(), 1);
+        assert_eq!(data.records[0].place, "Home");
+        assert_eq!(data.records[0].status, "Waiting");
+        assert!(!parse_cancel_response(html, " L7 ").cancelled);
+    }
+
+    #[test]
+    fn datepicker_limit_survives_an_earlier_mention() {
+        let html = r##"<script>$("#outDate").datepicker({
+            beforeShowDay: function(d) { return [maxDate]; }, maxDate: 14 });</script>"##;
+        assert_eq!(parse_general_outing(html, 0).max_days_ahead, 14);
     }
 
     #[test]
@@ -853,6 +1006,20 @@ mod tests {
     }
 
     #[test]
+    fn short_request_row_and_underscore_cancel_id_survive() {
+        let html = r##"<table id="BookingRequests"><tr><th>S.No</th><th>Place Of Visit</th>
+            <th>Status</th><th>Action</th><th>Download</th></tr>
+            <tr><td>1</td><td>Home</td><td>Waiting</td>
+            <td><button onclick="deleteStudentBookingInfo('L1_2')">x</button></td></tr>
+            <tr><td colspan="5">No data available in table</td></tr></table>"##;
+        let data = parse_general_outing(html, 0);
+        assert_eq!(data.records.len(), 1);
+        assert_eq!(data.records[0].cancel_id, "L1_2");
+        assert!(!parse_cancel_response(html, "L1_2").cancelled);
+        assert!(!parse_cancel_response(html, "").cancelled);
+    }
+
+    #[test]
     fn cancel_link_works_like_the_button() {
         for delete in [
             r##"<a data-bookingId="L1" onclick="deleteStudentBookingInfo(this.getAttribute('data-bookingId'));">x</a>"##,
@@ -873,5 +1040,36 @@ mod tests {
                 assert!(!parse_cancel_response(&html, "L1").cancelled);
             }
         }
+    }
+
+    #[test]
+    fn an_unrelated_link_is_not_a_pass_id_and_a_bare_input_does_not_mask_maxlength() {
+        let html = r##"<input id="placeOfVisit" />
+            <input id="placeOfVisit" maxlength="35" />
+            <table id="BookingRequests"><tr><th>S.No</th><th>Action</th><th>Download</th></tr>
+            <tr><td>1</td>
+            <td><a data-url="/vtop/hostel/leaveList/L1">List</a></td>
+            <td><a data-url="/vtop/hostel/downloadLeavePass/P9">PDF</a></td></tr>
+            <tr><td>2</td>
+            <td><a data-url="/vtop/hostel/profile/ABC123">Profile</a></td>
+            <td></td></tr></table>"##;
+        let data = parse_general_outing(html, 0);
+        assert_eq!(data.place_max_length, 35);
+        assert_eq!(data.records[0].pass_id, "P9");
+        assert_eq!(data.records[1].pass_id, "");
+    }
+
+    #[test]
+    fn lookalike_calls_and_urls_are_not_ids() {
+        let html = r##"<table id="BookingRequests"><tr><th>S.No</th><th>Action</th><th>Download</th></tr>
+            <tr><td>1</td>
+            <td><button onclick="notdeleteStudentBookingInfo('L1')">x</button></td>
+            <td><a data-url="javascript:void(0)">PDF</a>
+                <a data-url="/vtop/hostel/downloadLeavePass/P9/">PDF</a></td></tr></table>"##;
+        let data = parse_general_outing(html, 0);
+        assert_eq!(data.records[0].cancel_id, "");
+        // The trailing slash does not hide the pass id, and the
+        // `javascript:` link before it is not taken as one.
+        assert_eq!(data.records[0].pass_id, "P9");
     }
 }

@@ -51,8 +51,12 @@ fn open_box(seal_secret: &SecretString, id: &str, sealed: &str) -> Option<MailPa
 }
 
 fn string_field(body: &Value, key: &str) -> Result<String, CoreError> {
+    // Bounded, non-empty: mailbox id/address are stored and shown (the
+    // address goes into the student's Gmail filter instructions).
     body[key]
         .as_str()
+        .map(str::trim)
+        .filter(|value| !value.is_empty() && value.len() <= 512)
         .map(str::to_string)
         .ok_or_else(|| CoreError::Other {
             reason: "Something went wrong talking to MITAOE Mate. Try again in a moment.".into(),
@@ -467,7 +471,10 @@ impl Core {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let mut queue = self.read::<Vec<LeaveEntry>>(LEAVE_FILE).unwrap_or_default();
-        if !queue.iter().any(|leave| leave.id == mailbox.id) {
+        if !queue
+            .iter()
+            .any(|leave| leave.id == mailbox.id && leave.server == mailbox.server)
+        {
             queue.push(LeaveEntry {
                 server: mailbox.server.clone(),
                 id: mailbox.id.clone(),

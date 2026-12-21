@@ -7,6 +7,12 @@ import androidx.compose.foundation.text.input.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.*
 import androidx.compose.ui.graphics.RectangleShape
@@ -23,6 +29,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import mitaoemate.ui.Space
+import mitaoemate.ui.autoMirrored
 import mitaoemate.ui.labelSmallSemiBold
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
@@ -31,20 +38,54 @@ internal fun VtopSearch(pages: List<VtopPage>?, recent: List<VtopPage>, onSelect
     val field = rememberTextFieldState()
     val query = field.text.toString()
     val focus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { focus.requestFocus() }
-    val all = pages.orEmpty()
-    val words = query.trim().lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
-    val matches = all.filter { p -> "${p.title} ${p.section}".lowercase().let { t -> words.all(t::contains) } }
-        .sortedBy { if (words.isNotEmpty() && it.title.lowercase().contains(words.first())) 0 else 1 }
-    val sections = all.groupBy { it.section }.let { g -> g.filterKeys { it.isNotEmpty() } + (g[""]?.let { mapOf("Other" to it) } ?: emptyMap()) }
+    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+    // Payment pages are never listed or offered as recents, whatever the caller hands over.
+    // The two lists are judged together: a URL that is a payment page in the menu must not
+    // be offered from recents under an innocent title recorded earlier (or the reverse).
+    // Duplicated URLs are dropped too: the list keys rows by URL, and a duplicate key
+    // crashes the lazy list instead of merely showing the page twice.
+    val blockedUrls = blockedVtopPageUrls(pages.orEmpty(), recent)
+    // A menu item that is not a menu page at all (a javascript:/off-ERP
+    // data-url, a blank title) is never listed either, whatever the caller
+    // hands over: iOS's page list judged only length and title, so such an
+    // item was offered here and clickable there while Android refused it.
+    fun List<VtopPage>.offerable() =
+        filter {
+            it.url !in blockedUrls && it.title.isNotBlank() && isSafeVtopMenuUrl(it.url) &&
+                !isVtopDownloadMenuUrl(it.url)
+        }.distinctBy { it.url }
+    val all = pages.orEmpty().offerable()
+    val recentShown = recent.offerable()
+    // A whitespace-only section is no section: shown under "Other", found by "other".
+    fun sectionOf(page: VtopPage) = page.section.trim().ifEmpty { "Other" }
+    // Punctuation is a word break on both sides, so "fee-details", "fee_details"
+    // and "feesdetails" all find "Fees Details".
+    fun spaced(text: String) =
+        text.lowercase().map { if (it.isLetterOrDigit()) it else ' ' }.joinToString("")
+    val words = spaced(query).split(' ').filter { it.isNotEmpty() }
+    // Recents are searchable too, menu loaded or not: a recent page the menu no
+    // longer lists was offered empty-query but unfindable by name, and a query
+    // matching only a recent spun on the loading indicator instead.
+    val searchable = (all + recentShown).distinctBy { it.url }
+    val matches = searchable.filter { p ->
+        val haystack = spaced("${p.title} ${sectionOf(p)}")
+        words.all(haystack::contains) ||
+            haystack.filter { it != ' ' }.contains(words.joinToString(""))
+    }.sortedBy { if (words.isNotEmpty() && spaced(it.title).contains(words.first())) 0 else 1 }
+    // Sectionless pages join a real "Other" section instead of replacing it.
+    val sections = all.groupBy(::sectionOf)
     AppSheet(onDismiss, "vtop.search") {
         Column(Modifier.fillMaxHeight(0.88f)) {
             SearchBarDefaults.InputField(
                 textFieldState = field,
                 searchBarState = rememberSearchBarState(SearchBarValue.Expanded),
-                onSearch = {},
+                // Keyboard search opens the only match; with several, the list stays.
+                onSearch = { if (matches.size == 1) onSelect(matches.single()) },
+                // Placeholder is not a label: it leaves the semantics tree once
+                // text is entered, and the field then announces only its value.
                 modifier = Modifier.fillMaxWidth().padding(horizontal = Space.page).clip(AppTheme.shapes.pill)
-                    .background(MaterialTheme.colorScheme.surfaceContainerHigh).focusRequester(focus).testTag("vtop.search.field"),
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh).focusRequester(focus)
+                    .semantics { contentDescription = "Search ERP pages" }.testTag("vtop.search.field"),
                 placeholder = { Text("Search ERP pages") },
                 leadingIcon = { Icon(Lucide.Search, null, Modifier.size(20.dp)) },
                 trailingIcon = {
@@ -56,7 +97,8 @@ internal fun VtopSearch(pages: List<VtopPage>?, recent: List<VtopPage>, onSelect
                     item(key = "h:$tag") {
                         Text(
                             title.uppercase(),
-                            Modifier.padding(start = Space.page + Space.xs, top = Space.lg, bottom = Space.xs),
+                            Modifier.padding(start = Space.page + Space.xs, top = Space.lg, bottom = Space.xs)
+                                .semantics { heading() },
                             style = MaterialTheme.typography.labelSmallSemiBold,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -69,26 +111,29 @@ internal fun VtopSearch(pages: List<VtopPage>?, recent: List<VtopPage>, onSelect
                             bottomStart = if (i == list.lastIndex) big else small, bottomEnd = if (i == list.lastIndex) big else small,
                         )
                         ListItem(
-                            supportingContent = if (showSection && p.section.isNotEmpty()) ({ Text(p.section) }) else null,
-                            leadingContent = if (recentIcon) ({ Icon(Lucide.History, null, Modifier.padding(end = 4.dp).size(18.dp)) }) else null,
-                            trailingContent = { Icon(Lucide.ChevronRight, null, Modifier.padding(start = 4.dp).size(18.dp)) },
+                            supportingContent = if (showSection && p.section.isNotBlank()) ({ Text(p.section.trim()) }) else null,
+                            leadingContent = if (recentIcon) ({ Icon(Lucide.History.autoMirrored(), null, Modifier.padding(end = 4.dp).size(18.dp)) }) else null,
+                            trailingContent = { Icon(Lucide.ChevronRight.autoMirrored(), null, Modifier.padding(start = 4.dp).size(18.dp)) },
                             shapes = ListItemDefaults.shapes(RectangleShape),
                             colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
                             elevation = ListItemDefaults.elevation(0.dp),
                             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                             modifier = Modifier.padding(horizontal = Space.page, vertical = 1.dp).clip(shape)
-                                .clickable { onSelect(p) }.testTag("vtop.search.page"),
-                        ) { Text(p.title) }
+                                .clickable(onClickLabel = p.title.trim(), role = Role.Button) { onSelect(p) }.testTag("vtop.search.page"),
+                        ) { Text(p.title.trim()) }
                     }
                 }
                 when {
+                    // Still loading is not "no match": the page list has not answered yet.
+                    words.isNotEmpty() && matches.isEmpty() && pages == null ->
+                        item { Box(Modifier.fillMaxWidth().padding(Space.xl), Alignment.Center) { LoadingIndicator() } }
                     words.isNotEmpty() && matches.isEmpty() -> item { Message("No ERP page matches \"${query.trim()}\".") }
-                    words.isNotEmpty() -> group("${matches.size} pages", matches, "match", showSection = true)
+                    words.isNotEmpty() -> group(if (matches.size == 1) "1 page" else "${matches.size} pages", matches, "match", showSection = true)
                     else -> {
-                        if (recent.isNotEmpty()) group("Recent", recent, "recent", showSection = true, recentIcon = true)
+                        if (recentShown.isNotEmpty()) group("Recent", recentShown, "recent", showSection = true, recentIcon = true)
                         sections.forEach { (section, list) -> group(section, list, "s:$section", showSection = false) }
                         if (pages == null) item { Box(Modifier.fillMaxWidth().padding(Space.xl), Alignment.Center) { LoadingIndicator() } }
-                        else if (all.isEmpty()) item { Message("ERP pages appear once ERP has finished loading.") }
+                        else if (all.isEmpty() && recentShown.isEmpty()) item { Message("No ERP pages are available yet. They appear once ERP has finished loading.") }
                     }
                 }
             }
@@ -99,7 +144,13 @@ internal fun VtopSearch(pages: List<VtopPage>?, recent: List<VtopPage>, onSelect
 @Composable
 private fun Message(text: String) = Text(
     text,
-    Modifier.fillMaxWidth().padding(Space.xl).testTag("vtop.search.empty"),
+    // Announced when it appears: a query with no match must not be silent
+    // for a screen-reader user typing in the field above.
+    Modifier.fillMaxWidth().padding(Space.xl).testTag("vtop.search.empty")
+        .semantics {
+            contentDescription = text
+            liveRegion = LiveRegionMode.Polite
+        },
     style = MaterialTheme.typography.bodyMedium,
     color = MaterialTheme.colorScheme.onSurfaceVariant,
     textAlign = TextAlign.Center,

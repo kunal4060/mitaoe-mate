@@ -85,6 +85,19 @@ internal class StoryState {
         unsealed = false
         receipt = false
     }
+
+    /**
+     * A frozen copy for a share capture: the live state stays tappable while
+     * the image is drawn (the summary's Grid/Receipt switch, Replay resetting
+     * the guess), and sharing the live object let those taps change the
+     * image after the preview had shown a different card.
+     */
+    fun snapshot() = StoryState().also {
+        it.guess = guess
+        it.guessed = guessed
+        it.unsealed = unsealed
+        it.receipt = receipt
+    }
 }
 
 internal class Outro(
@@ -142,8 +155,8 @@ internal class Slide(
 
 internal fun slides(r: WrappedReport): List<Slide> {
     val story = listOfNotNull(
-        openingSlide(r), attendanceSlide(r), streakSlide(r), mosaicSlide(r), arcSlide(r), coursesSlide(r), closeCallSlide(r),
-        rhythmSlide(r), timeSlide(r), trapsSlide(r), ffcsSlide(r), examsSlide(r), marksSlide(r), roiSlide(r), gradesSlide(r),
+        openingSlide(r), attendanceSlide(r), streakSlide(r), mosaicSlide(r), arcSlide(r), coursesSlide(r),
+        rhythmSlide(r), timeSlide(r), timetableSlide(r), examsSlide(r), marksSlide(r), roiSlide(r), gradesSlide(r),
         degreeSlide(r), previousSlide(r), mixtapeSlide(r),
         titleSlide(r),
     ).let(::distinctInks)
@@ -267,35 +280,6 @@ internal fun Shaped(
 }
 
 @Composable
-internal fun Minis(y: Int, items: List<Pair<String, String>>, columns: Int = 2) {
-    if (items.isEmpty()) return
-    val ink = LocalInks.current
-    Txt(y) {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            items.chunked(columns).forEach { row ->
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    row.forEach { (value, label) ->
-                        Column(Modifier.weight(1f).background(ink.panel, AppTheme.shapes.panel).padding(horizontal = 14.dp, vertical = 12.dp)) {
-                            Text(value, color = ink.shape, style = type(22f, 800, -0.04f, 1.15f), maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            Text(label, color = ink.text, style = type(12f, 600, -0.01f, 1.3f))
-                        }
-                    }
-                    repeat(columns - row.size) { Box(Modifier.weight(1f)) }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-internal fun Panel(y: Int, modifier: Modifier = Modifier, content: @Composable BoxScope.() -> Unit) {
-    Box(
-        Modifier.offset(24.dp, y.dp).width(312.dp).background(LocalInks.current.panel, MaterialTheme.shapes.extraLargeIncreased).then(modifier),
-        content = content,
-    )
-}
-
-@Composable
 internal fun Flow(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
     val compact = LocalFrame.current.compact
     Column(Modifier.fillMaxSize().padding(start = 24.dp, end = 24.dp, top = if (compact) 52.dp else 58.dp, bottom = 12.dp).then(modifier), content = content)
@@ -308,9 +292,10 @@ internal fun fits(roomy: Float, compact: Float): Float = if (LocalFrame.current.
 @Composable
 internal fun MiniRow(items: List<Pair<String, String>>, modifier: Modifier = Modifier, columns: Int = items.size.coerceIn(1, 3)) {
     if (items.isEmpty()) return
+    val cols = columns.coerceIn(1, 3)
     val ink = LocalInks.current
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        items.chunked(columns).forEach { row ->
+        items.chunked(cols).forEach { row ->
             Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 row.forEach { (value, label) ->
                     Column(Modifier.weight(1f).fillMaxHeight().background(ink.panel, AppTheme.shapes.panel).padding(horizontal = 14.dp, vertical = 11.dp)) {
@@ -318,7 +303,7 @@ internal fun MiniRow(items: List<Pair<String, String>>, modifier: Modifier = Mod
                         Text(label, color = ink.text, style = type(12f, 600, -0.01f, 1.3f), maxLines = 3, overflow = TextOverflow.Ellipsis)
                     }
                 }
-                repeat(columns - row.size) { Box(Modifier.weight(1f)) }
+                repeat(cols - row.size) { Box(Modifier.weight(1f)) }
             }
         }
     }
@@ -331,13 +316,17 @@ internal fun SplitBar(y: Int, h: Int, parts: List<Triple<String, Float, Pair<Col
 
 @Composable
 internal fun Split(h: Int, parts: List<Triple<String, Float, Pair<Color, Color>>>) {
+    // Modifier.weight throws on a non-positive or NaN weight; a zero-count
+    // part has nothing to show, so drop it instead of crashing the slide.
+    val shown = parts.filter { it.second.isFinite() && it.second > 0f }
+    if (shown.isEmpty()) return
     val outer = AppTheme.shapes.cornerRadius((h / 2).dp)
     val inner = AppTheme.shapes.cornerRadius(8.dp)
     Row(Modifier.fillMaxWidth().height(h.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        parts.forEachIndexed { i, (text, weight, colors) ->
+        shown.forEachIndexed { i, (text, weight, colors) ->
             val shape = RoundedCornerShape(
                 topStart = if (i == 0) outer else inner, bottomStart = if (i == 0) outer else inner,
-                topEnd = if (i == parts.lastIndex) outer else inner, bottomEnd = if (i == parts.lastIndex) outer else inner,
+                topEnd = if (i == shown.lastIndex) outer else inner, bottomEnd = if (i == shown.lastIndex) outer else inner,
             )
             Box(Modifier.weight(weight).height(h.dp).background(colors.first, shape), Alignment.Center) {
                 Text(text, color = colors.second, style = type(if (h > 46) 16f else 14f, 800, -0.02f, 1f), maxLines = 1, overflow = TextOverflow.Clip)
@@ -362,11 +351,15 @@ internal fun epochDayOfMonthStart(year: Int, month: Int): Int {
 }
 
 internal fun formatFixed(v: Double, decimals: Int): String {
-    val factor = when (decimals) {
-        1 -> 10L
-        2 -> 100L
-        else -> 1L
-    }
+    // roundToLong throws on NaN/Infinity: a non-finite figure shows as a dash,
+    // never a crash and never an invented 0.00. Drift-scale figures stay
+    // scientific, as creditsLabel/marks do: roundToLong saturates at
+    // Long.MAX_VALUE, which printed a fabricated 92233720368547758.07.
+    if (!v.isFinite()) return "—"
+    if (abs(v) >= 1e15) return v.toString()
+    if (decimals <= 0) return v.roundToLong().toString()
+    var factor = 1L
+    repeat(decimals) { factor *= 10L }
     val scaled = (abs(v) * factor).roundToLong()
     val whole = scaled / factor
     val frac = (scaled % factor).toString().padStart(decimals, '0')
@@ -378,14 +371,58 @@ internal val WEEKDAYS = listOf("Monday", "Tuesday", "Wednesday", "Thursday", "Fr
 
 internal fun count(n: Int, one: String, many: String = one + "s") = "$n ${if (n == 1) one else many}"
 
+// Minutes to rounded hours in Long: a saturated minutes total plus 30
+// wrapped Int hours negative.
+internal fun hoursRounded(minutes: Int): Int = ((minutes.toLong() + 30L) / 60L).toInt()
+
+/**
+ * Whether MITAOE's SGPA/CGPA formula, grade scale and credit-earning rules are sourced.
+ * They are not yet: Result/Marks were empty in recon (docs/PLAN.md §4, docs/SCREENS.md
+ * grades, docs/ERP-DATA-LAYER.md Results), and the core still computes GPA/CGPA/credits
+ * with upstream VIT semantics. Until a rulebook or ERP-printed values source them,
+ * Wrapped gates every GPA/CGPA/credits-earned figure and wording behind this flag and
+ * shows grades as printed, the top grade as "top grade" — never remapped (S is not "A+").
+ * Flip only with a source; the demo badge stays either way.
+ */
+internal val GPA_SEMANTICS_SOURCED = false
+
+/** A grade as printed; the upstream top grade reads "top grade", as its count already does. */
+internal fun gradeLabel(grade: String) = if (grade == "S") "top grade" else grade
+
 internal fun gpa(v: Double) = formatFixed(v, 2)
 
-internal fun credits(v: Double) = if (v % 1.0 == 0.0) v.toLong().toString() else formatFixed(v, 1)
+internal fun credits(v: Double) =
+    if (v.isFinite() && abs(v) < 1e15 && v % 1.0 == 0.0) v.toLong().toString() else formatFixed(v, 1)
 
 internal fun titled(text: String) =
     if (text.any { it.isLowerCase() }) text else text.lowercase().split(' ').joinToString(" ") { w -> w.replaceFirstChar { it.uppercase() } }
 
-internal fun shortName(semester: String) = semester.trim().substringBefore(' ')
+private val SEMESTER_NUMBER = Regex("(?i)^semester\\s+([A-Za-z0-9][^\\s(]*)")
+
+/**
+ * Short display name for a semester. MITAOE's "Semester 3 (2026-27)" becomes
+ * "Sem 3" — the first token alone is just "Semester" for every MITAOE
+ * semester, so headings and compare bars could not tell them apart. Season
+ * names keep their first token ("Winter Semester 2026-27" -> "Winter"), as
+ * does any other label; a bare "Semester" with no number is left as-is
+ * rather than inventing one. Compare [semesterChip], which keeps the year.
+ */
+internal fun shortName(semester: String): String {
+    val trimmed = semester.trim().replace(Regex("\\s+"), " ")
+    SEMESTER_NUMBER.find(trimmed)?.let { return "Sem ${it.groupValues[1]}" }
+    return trimmed.substringBefore(' ')
+}
+
+/**
+ * Opening-slide badge: semester number and two-digit year for MITAOE names
+ * ("Semester 3 (2026-27)" in 2026 -> "3·26", not the old "S26"), season
+ * initial and year otherwise ("Winter Semester 2026-27" -> "W26").
+ */
+internal fun semesterBadge(semester: String, year: Int): String {
+    val yy = (year % 100).toString().padStart(2, '0')
+    SEMESTER_NUMBER.find(semester.trim())?.let { return "${it.groupValues[1]}·$yy" }
+    return shortName(semester).take(1).uppercase() + yy
+}
 
 internal fun WrappedTitle.label() = when (this) {
     WrappedTitle.TOPPER -> "The Topper"
@@ -393,9 +430,9 @@ internal fun WrappedTitle.label() = when (this) {
     WrappedTitle.EXAM_CLUTCH -> "The Exam Clutch"
     WrappedTitle.PERFECTIONIST -> "The Perfectionist"
     WrappedTitle.COMEBACK -> "The Comeback"
-    WrappedTitle.EDGE_WALKER -> "The 75% Tactician"
+    WrappedTitle.EDGE_WALKER -> "The Edge Walker"
     WrappedTitle.IRON_STREAK -> "The Iron Streak"
-    WrappedTitle.EARLY_REGULAR -> "The 8 AM Regular"
+    WrappedTitle.EARLY_REGULAR -> "The Early Regular"
     WrappedTitle.REGULAR -> "The Regular"
     WrappedTitle.CLUB_CAPTAIN -> "The Club Captain"
     WrappedTitle.LAB_RAT -> "The Lab Rat"
@@ -406,9 +443,36 @@ internal fun WrappedTitle.label() = when (this) {
 }
 
 // Titles earned from outing or biometric-punch data are not MITAOE Mate titles: the ERP
-// has neither module, so they never show even if an older report carries them.
+// has neither module, so they never show even if an older report carries them. Topper and
+// Ghost Genius are earned from GPA alone, so they too stay hidden while GPA semantics are
+// unsourced (see GPA_SEMANTICS_SOURCED) — a fallback reason must not launder the title.
 internal fun WrappedReport.shownTraits(privacy: Privacy) = traits.filter {
-    !(privacy.grades && it.grades) && it.title != WrappedTitle.EXPLORER && it.title != WrappedTitle.STAIRMASTER
+    !(privacy.grades && it.grades) && it.title != WrappedTitle.EXPLORER && it.title != WrappedTitle.STAIRMASTER &&
+        (GPA_SEMANTICS_SOURCED || (it.title != WrappedTitle.TOPPER && it.title != WrappedTitle.GHOST_GENIUS))
 }
 
 internal fun WrappedReport.shownTitle(privacy: Privacy): WrappedTitle = shownTraits(privacy).firstOrNull()?.title ?: WrappedTitle.STEADY_CRUISER
+
+/**
+ * MITAOE-safe wording for data-derived exam labels. The report's fields still carry the
+ * upstream VIT vocabulary (CAT/FAT/FFCS/S grade) until the core is rewritten for the
+ * MasterSoft ERP, whose assessment scheme is unverified, so nothing user-visible may
+ * repeat those terms as if they were MITAOE's: they are shown generically instead.
+ */
+internal fun genericExamLabel(text: String): String = text
+    .replace(Regex("""\bLab FAT\b"""), "Lab final")
+    .replace(Regex("""\bCAT[- ]?II\b"""), "Assessment 2")
+    .replace(Regex("""\bCAT[- ]?I\b"""), "Assessment 1")
+    .replace(Regex("""\bCAT[- ]?2\b"""), "Assessment 2")
+    .replace(Regex("""\bCAT[- ]?1\b"""), "Assessment 1")
+    .replace(Regex("""\bCATs\b"""), "assessments")
+    .replace(Regex("""\bCAT\b"""), "assessment")
+    .replace(Regex("""\bFATs\b"""), "final exams")
+    .replace(Regex("""\bFAT\b"""), "final exam")
+    .replace(Regex("""\bFFCS\b"""), "timetable")
+    .replace(Regex("""\bS grades\b"""), "top grades")
+    .replace(Regex("""\bS grade\b"""), "top grade")
+    .replace(Regex("""\bVTOP\b"""), "ERP")
+    // Early means starting before 9:00 (classes.rs EARLY_BEFORE), not at 8:00 sharp.
+    .replace("8 AM classes", "before-9 classes")
+    .replace("8 AM timetable-Regret", "Early-start timetable-regret")

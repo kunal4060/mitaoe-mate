@@ -38,15 +38,24 @@ internal class IosPdfDocument(path: String) : PdfDocument {
     private val pages: List<PDFPage> = autoreleasepool {
         val pdf = PDFDocument(uRL = NSURL.fileURLWithPath(path))
         check(!pdf.isLocked()) { "the PDF needs a password" }
-        (0uL until pdf.pageCount).mapNotNull { pdf.pageAtIndex(it) }
+        // Not mapNotNull: dropping a page PDFKit won't hand back shifted every
+        // later page's index, so page numbers (and the saved page) pointed at
+        // the wrong page instead of the file failing as unreadable, as Android.
+        (0uL until pdf.pageCount).map { pdf.pageAtIndex(it) ?: error("unreadable page") }
     }
     private val sizes = pages.map { it.shownSize() }
 
     override val ratios: List<Float> = sizes.map { (w, h) -> (w / h).toFloat() }
 
     override suspend fun renderPage(index: Int, widthPx: Int): ImageBitmap = withContext(one) {
-        val (w, h) = sizes[index]
-        autoreleasepool { pages[index].render(widthPx, (widthPx * h / w).toInt().coerceAtLeast(1)) }
+        // Raw page-box maths, as on Android: a zero/non-finite side made the height
+        // Int.MAX_VALUE and the pixel ByteArray overflowed/OOMed instead of failing
+        // the page. Both sides capped at the texture limit.
+        val (w, h) = sizes.getOrNull(index) ?: error("invalid page size")
+        if (!w.isFinite() || !h.isFinite() || w <= 0.0 || h <= 0.0) error("invalid page size")
+        val width = widthPx.coerceIn(1, 4096)
+        val height = (width * h / w).toInt().coerceIn(1, 4096)
+        autoreleasepool { pages[index].render(width, height) }
     }
 
     /** Nothing to close: the pages go with this object. */
@@ -61,14 +70,28 @@ private fun PDFPage.shownSize(): Pair<Double, Double> = boundsForBox(kPDFDisplay
 /** On white: a PDF page has no background. */
 private fun PDFPage.render(width: Int, height: Int): ImageBitmap {
     val (w, h) = shownSize()
+    // renderPage checked its cached sizes; the box is re-read here, and a
+    // zero/non-finite side would scale the context by Inf/NaN instead of
+    // failing the page.
+    if (!w.isFinite() || !h.isFinite() || w <= 0.0 || h <= 0.0) error("invalid page size")
     val pixels = ByteArray(width * height * 4) { -1 }
     pixels.usePinned {
-        val colors = CGColorSpaceCreateDeviceRGB()
-        val context = CGBitmapContextCreate(it.addressOf(0), width.toULong(), height.toULong(), 8u, width.toULong() * 4u, colors, CGImageAlphaInfo.kCGImageAlphaNoneSkipLast.value)
-        CGContextScaleCTM(context, width / w, height / h)
-        drawWithBox(kPDFDisplayBoxCropBox, toContext = context)
-        CGContextRelease(context)
-        CGColorSpaceRelease(colors)
+        // Both creators can return null (memory pressure at the 4096px cap):
+        // drawing into a null context crashed instead of failing the page,
+        // and a throw from drawWithBox leaked both objects.
+        val colors = CGColorSpaceCreateDeviceRGB() ?: error("can't render the page")
+        try {
+            val context = CGBitmapContextCreate(it.addressOf(0), width.toULong(), height.toULong(), 8u, width.toULong() * 4u, colors, CGImageAlphaInfo.kCGImageAlphaNoneSkipLast.value)
+                ?: error("can't render the page")
+            try {
+                CGContextScaleCTM(context, width / w, height / h)
+                drawWithBox(kPDFDisplayBoxCropBox, toContext = context)
+            } finally {
+                CGContextRelease(context)
+            }
+        } finally {
+            CGColorSpaceRelease(colors)
+        }
     }
     return Image.makeRaster(ImageInfo(width, height, ColorType.RGBA_8888, ColorAlphaType.OPAQUE), pixels, width * 4).toComposeImageBitmap()
 }

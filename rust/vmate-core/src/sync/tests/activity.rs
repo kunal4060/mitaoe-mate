@@ -4,7 +4,7 @@ use futures_lite::future::{block_on, poll_once};
 
 use crate::runtime::{Clock, ManualClock};
 use crate::sync::activity::{Activity, ActivityState, KEEP};
-use vmate_domain::activity::{ActivityEntry, ActivityRun};
+use vmate_domain::activity::{ActivityEntry, ActivityRun, TrackEnd};
 use vmate_domain::policy::problem::CoreError;
 use vmate_domain::policy::problem::{Problem, ProblemKind};
 
@@ -123,4 +123,38 @@ fn track_records_done_failed_and_cancelled_and_pushes_each_change() {
     assert_eq!(pushed.len(), 6);
     assert_eq!(pushed.last().map(Vec::len), Some(3));
     assert_eq!(clock.now_ms(), 40);
+}
+
+#[test]
+fn ending_an_unknown_run_pushes_nothing_and_keeps_idle_since() {
+    let clock = ManualClock::default();
+    let pushed = Arc::new(Mutex::new(0usize));
+    let activity = Activity::new(Arc::new(clock.clone()), {
+        let pushed = pushed.clone();
+        Arc::new(move |_| *pushed.lock().unwrap() += 1)
+    });
+    let id = activity.start("f1", "Refreshing marks");
+    clock.advance(40);
+    activity.end(id, TrackEnd::Done);
+    let idle = activity.idle_since_ms();
+    assert_eq!(idle.map(|(ms, _)| ms), Some(40));
+    clock.advance(1_000);
+    activity.end(id, TrackEnd::Done);
+    activity.end(999, TrackEnd::Cancelled);
+    assert_eq!(activity.idle_since_ms(), idle);
+    assert_eq!(*pushed.lock().unwrap(), 2);
+}
+
+#[test]
+fn same_millisecond_activity_moves_the_idle_mark() {
+    let clock = ManualClock::default();
+    let activity = Activity::new(Arc::new(clock), Arc::new(|_| {}));
+    let before = activity.idle_since_ms();
+    // The clock never moves: start+finish inside one millisecond must still
+    // restart the sweep's quiet spell.
+    let id = activity.start("f1", "Refreshing marks");
+    activity.end(id, TrackEnd::Done);
+    let after = activity.idle_since_ms();
+    assert_eq!(before.map(|(ms, _)| ms), after.map(|(ms, _)| ms));
+    assert_ne!(before, after);
 }

@@ -10,10 +10,19 @@ import mitaoemate.core.ScheduledPaper
 import mitaoemate.ui.Space
 
 @Composable
-internal fun CourseLine(paper: ScheduledPaper, modifier: Modifier = Modifier) {
-    Row(modifier.fillMaxWidth().testTag("exams.undated.${paper.key}"), verticalAlignment = Alignment.CenterVertically) {
-        Text(paper.name.ifBlank { paper.code }, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Spacer(Modifier.width(Space.md))
-        Text(paper.code, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+internal fun CourseLine(paper: ScheduledPaper, modifier: Modifier = Modifier, occurrence: Int = 0) {
+    Row(modifier.fillMaxWidth().testTag("exams.undated.$occurrence.${paper.key}"), verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            paper.name.ifBlank { paper.code.ifBlank { "Exam" } },
+            Modifier.weight(1f),
+            style = MaterialTheme.typography.bodyMedium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        // Don't repeat the code when it is already the title (blank printed name).
+        if (paper.name.isNotBlank() && paper.code.isNotBlank()) {
+            Spacer(Modifier.width(Space.md))
+            Text(paper.code, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
     }
 }

@@ -12,7 +12,11 @@ pub use attendance::{
 };
 pub use timetable::{next_classes, timetable_days};
 
-/// Minimum attendance VIT requires, in percent: the one owner of the 75% line.
+/// Attendance line the app applies, in percent: the one owner of the 75% line
+/// in this crate. 75% is an unconfirmed MITAOE assumption, not a verified
+/// MITAOE requirement — the ERP prints no threshold of its own (see
+/// `ATTENDANCE_THRESHOLD_PERCENT` in erp-proto), so nothing here may present
+/// it as an institute rule until the MITAOE rulebook confirms it.
 pub const THRESHOLD: i32 = 75;
 
 /// Canonical `{code}.{kind}` key (`"CSE4007.theory"`, `"CSE4007.lab"`, `"CSE4007.project"`).
@@ -244,7 +248,8 @@ pub struct AttendanceProjection {
     pub base_label: String,
     /// `percent` as shown, cut like `base_label`.
     pub label: String,
-    /// The change between the two labels ("+1.7", "−0.4"); None when they match.
+    /// The change between the two labels ("+1.7", "−0.4"); None when they
+    /// match, and when no class is held yet (no base figure to move from).
     pub delta_label: Option<String>,
 }
 
@@ -418,7 +423,12 @@ pub struct NextClass {
 /// midnight.
 pub fn ist_at(now_ms: i64) -> (i32, i32) {
     let (day, minute) = dates::ist_day_and_minute(now_ms);
-    (day as i32, minute)
+    // Clamp, never wrap: an extreme timestamp cast to i32 lands on a
+    // plausible-looking wrong day instead of the far edge it is.
+    (
+        i32::try_from(day).unwrap_or(if day < 0 { i32::MIN } else { i32::MAX }),
+        minute,
+    )
 }
 
 /// Days since 1970-01-01 in India at unix ms `now_ms`.
@@ -440,8 +450,11 @@ pub fn split_course_name(full: &str, code: &str) -> (String, String) {
 /// "PRASHANTH KUMAR - SCOPE" → "Prashanth Kumar". Mixed-case names are
 /// kept so initials like "Md" survive.
 pub fn person_name(raw: &str) -> String {
+    // Only the spaced " - SCHOOL" suffix goes: a bare hyphen is part of
+    // the name ("MARY-ANN SMITH" is not "Mary", "ABDUL-RAHMAN" not
+    // "Abdul").
     let name = raw
-        .rfind('-')
+        .rfind(" - ")
         .filter(|&i| i > 0)
         .and_then(|i| raw.get(..i))
         .unwrap_or(raw)
@@ -472,11 +485,22 @@ pub fn minutes(raw: &str) -> Option<i32> {
         (_, Some(clock)) => (clock, Some(false)),
         _ => (upper.as_str(), None),
     };
+    // Digits only: a signed field ("-0:00", "+8:00") is drift, not a time.
+    let digits = |part: &str| {
+        let part = part.trim();
+        (!part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| part.parse::<i32>().ok())
+            .flatten()
+    };
     let (mut hour, minute): (i32, i32) = match clock.trim().split_once(':') {
-        Some((h, m)) => (h.trim().parse().ok()?, m.trim().parse().ok()?),
-        None if pm.is_some() => (clock.trim().parse().ok()?, 0),
+        Some((h, m)) => (digits(h)?, digits(m)?),
+        None if pm.is_some() => (digits(clock)?, 0),
         None => return None,
     };
+    // A 12-hour clock has no hour 0 or 13+: "0 PM" is not noon.
+    if pm.is_some() && !(1..=12).contains(&hour) {
+        return None;
+    }
     match pm {
         Some(true) if hour != 12 => hour += 12,
         Some(false) if hour == 12 => hour = 0,
@@ -486,7 +510,12 @@ pub fn minutes(raw: &str) -> Option<i32> {
 }
 
 fn credits(raw: &str) -> Option<f64> {
-    raw.trim().parse::<f64>().ok().filter(|c| c.is_finite())
+    // A negative credit is drift, not a course worth less than nothing:
+    // it poisoned every credit total it was summed into.
+    raw.trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|c| c.is_finite() && *c >= 0.0)
 }
 
 /// Days since 1970-01-01 for a `YYYY-MM-DD`.

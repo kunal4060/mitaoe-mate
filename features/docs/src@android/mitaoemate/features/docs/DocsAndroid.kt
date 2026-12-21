@@ -4,26 +4,39 @@ import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.FileProvider
+import java.io.ByteArrayInputStream
+import java.io.File
+import java.util.UUID
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.IO
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import mitaoemate.core.Doc
+import mitaoemate.data.DocImportTooLargeException
 import mitaoemate.data.Docs
 import mitaoemate.data.attempt
 import mitaoemate.data.readSpreadsheet
 import mitaoemate.observability.Log
 import mitaoemate.observability.flow
+import mitaoemate.ui.ToastTone
 import mitaoemate.ui.showToast
 import mitaoemate.ui.startSafely
 
@@ -43,38 +56,60 @@ internal actual fun rememberDocImportPicker(onImported: (Doc) -> Unit): () -> Un
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val currentOnImported by rememberUpdatedState(onImported)
+    // A double tap on Add/Import launched the picker twice and could import the same
+    // file as two documents; one launch until its result lands.
+    val picking = remember { mutableStateOf(false) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        picking.value = false
         scope.launch {
             attempt {
                 flow("docs.import") { f ->
                     if (uri == null) return@flow Log.info(SRC, "import cancelled", f)
-                    val doc = Docs.import(context, uri, f)
+                    // Picked by the student, and the picker also offers text/JSON/XML, which the
+                    // manifest share filter does not: only shared/opened files are type-restricted.
+                    val doc = Docs.import(context, uri, f, restrictToSharedTypes = false)
                     Log.info(SRC, "imported", f, mapOf("kind" to doc.kind.name, "bytes" to "${doc.size}", "count" to "${Docs.docs.size}"))
                     currentOnImported(doc)
                 }
             }.onFailure { e ->
                 Log.warn(SRC, "import failed: ${e::class.simpleName}")
-                showToast("Couldn't add that file", "Please try another file.")
+                if (e is DocImportTooLargeException) {
+                    showToast("File too large", "Files up to 50 MB can be added to Docs.", tone = ToastTone.Error)
+                } else {
+                    showToast("Couldn't add that file", "Please try another file.")
+                }
             }
         }
     }
-    return remember(picker) { { picker.launch(pickable) } }
+    return remember(picker) {
+        {
+            if (!picking.value) {
+                picking.value = true
+                try {
+                    picker.launch(pickable)
+                } catch (e: Throwable) {
+                    picking.value = false
+                    throw e
+                }
+            }
+        }
+    }
 }
 
 @Composable
-internal actual fun rememberDocExternalOpener(): (Doc) -> Unit {
+internal actual fun rememberDocExternalOpener(): suspend (Doc) -> Boolean {
     val context = LocalContext.current
     return remember(context) { { doc -> openDocExternallyAndroid(context, doc) } }
 }
 
 @Composable
-internal actual fun rememberSingleDocSharer(): (Doc) -> Unit {
+internal actual fun rememberSingleDocSharer(): suspend (Doc) -> Unit {
     val context = LocalContext.current
     return remember(context) { { doc -> shareSingleDocAndroid(context, doc) } }
 }
 
 @Composable
-internal actual fun rememberMultiDocSharer(): (List<Doc>) -> Unit {
+internal actual fun rememberMultiDocSharer(): suspend (List<Doc>) -> Unit {
     val context = LocalContext.current
     return remember(context) { { docs -> shareMultipleDocsAndroid(context, docs) } }
 }
@@ -85,23 +120,114 @@ internal actual fun loadDocImage(doc: Doc): ImageBitmap {
     val bytes = Docs.readBytes(doc)
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) error("not an image")
     var sample = 1
-    while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 4096) sample *= 2
+    // Ceiling division: plain division stopped at 8193/2 = 4096 and decoded 4097 px,
+    // one past the texture cap this loop exists to respect.
+    while ((maxOf(bounds.outWidth, bounds.outHeight) + sample - 1) / sample > 4096) sample *= 2
     val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
         ?: error("not an image")
-    return bitmap.asImageBitmap()
+    // BitmapFactory ignores EXIF orientation, so an imported camera photo showed sideways.
+    val orientation = runCatching {
+        ExifInterface(ByteArrayInputStream(bytes)).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+    }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+    return bitmap.oriented(orientation).asImageBitmap()
 }
 
-internal actual fun loadDocText(doc: Doc): String = Docs.readBytes(doc).decodeToString().take(1_000_000)
+/** This bitmap turned the way its EXIF [orientation] says; recycles the original when it makes a new one. */
+private fun Bitmap.oriented(orientation: Int): Bitmap {
+    val matrix = Matrix()
+    when (orientation) {
+        ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
+        ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+        ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
+        ExifInterface.ORIENTATION_TRANSPOSE -> { matrix.postRotate(90f); matrix.postScale(-1f, 1f) }
+        ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+        ExifInterface.ORIENTATION_TRANSVERSE -> { matrix.postRotate(270f); matrix.postScale(-1f, 1f) }
+        ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+        else -> return this
+    }
+    val turned = Bitmap.createBitmap(this, 0, 0, width, height, matrix, true)
+    if (turned !== this) recycle()
+    return turned
+}
+
+internal actual fun loadDocText(doc: Doc): String = decodeDocText(Docs.readBytes(doc))
 
 internal actual fun loadDocSpreadsheet(doc: Doc): Map<String, List<List<String>>> = Docs.withFile(doc, ::readSpreadsheet)
 
-private fun shareableUriOf(context: Context, doc: Doc): Uri? = Docs.shareableUriOf(context, doc) ?: run {
-    showToast("Not ready yet", "This document is still moving to your download folder.")
-    null
+/**
+ * [Docs.shareableUriOf], except a plain file the FileProvider has no root for: on API 28 a doc
+ * saved to the public Downloads (or the app's external Downloads) is outside every configured
+ * path, so `getUriForFile` throws [IllegalArgumentException] — opening/sharing it crashed. Stage
+ * a copy under `cache/share` (a configured root) and share that instead. Null, with a toast,
+ * while the doc is still moving to the download folder or its file is gone.
+ */
+private suspend fun shareableUriOf(context: Context, doc: Doc): Uri? {
+    val uri = try {
+        Docs.shareableUriOf(context, doc)
+    } catch (_: IllegalArgumentException) {
+        return attempt { stageCopy(context, doc) }
+            .onFailure { e ->
+                Log.warn(SRC, "stage copy failed: ${e::class.simpleName}", fields = mapOf("kind" to doc.kind.name))
+                showToast("File missing", "It's no longer in your download folder.")
+            }
+            .getOrNull()
+    }
+    if (uri == null) showToast("Not ready yet", "This document is still moving to your download folder.")
+    return uri
 }
 
-private fun shareMultipleDocsAndroid(context: Context, docs: List<Doc>) {
+private suspend fun stageCopy(context: Context, doc: Doc): Uri {
+    val source = Docs.uriOf(doc) ?: error("not saved")
+    // Only a managed download-folder file may be copied out. Docs.exists goes through
+    // the core fileOf/isManagedUri guard; without it a corrupt index entry naming a
+    // file:// path in the app's private stores reached here (FileProvider has no root
+    // for it, so shareableUriOf threw) and its bytes were staged and shared.
+    if (!withContext(Dispatchers.IO) { Docs.exists(doc) }) error("not a managed document")
+    val staged = withContext(Dispatchers.IO) {
+        val raw = doc.file.substringAfterLast('/').substringAfterLast('\\')
+            .map { if (it.code < 32 || it.code == 127) '_' else it }.joinToString("")
+            .takeIf { it.isNotBlank() && it != "." && it != ".." } ?: "document"
+        // A folder file name can exceed the filesystem's 255-byte limit once staged;
+        // keep the extension (receivers pick an app by it) and cap the rest. The cap
+        // is in bytes, not chars: 120 chars of Devanagari/emoji is up to 480 UTF-8
+        // bytes, so the char cap still handed File a name it refused to create and
+        // the share failed as "File missing".
+        val ext = raw.substringAfterLast('.', "").takeIf { it.isNotEmpty() && it.length <= 10 }
+        val suffix = ext?.let { ".$it" } ?: ""
+        var stem = (if (ext == null) raw else raw.dropLast(suffix.length)).take(120 - suffix.length)
+        while (stem.isNotEmpty() && (stem + suffix).toByteArray(Charsets.UTF_8).size > 200) {
+            // Drop a whole code point, never half a surrogate pair.
+            stem = stem.dropLast(if (stem.length >= 2 && stem[stem.lastIndex - 1].isHighSurrogate()) 2 else 1)
+        }
+        val name = stem.ifEmpty { "document" } + suffix
+        val shareRoot = File(context.cacheDir, "share").apply { mkdirs() }
+        // Staged copies are the student's documents sitting in cache: prune ours after
+        // a day (a share/open target reads at once) instead of keeping them — including
+        // copies of since-deleted docs — until the system clears the cache.
+        val dayAgo = System.currentTimeMillis() - 24 * 60 * 60 * 1000L
+        shareRoot.listFiles()?.filter { it.isDirectory && it.name.startsWith("docs-") && it.lastModified() < dayAgo }
+            ?.forEach { it.deleteRecursively() }
+        // Unique per staging: a dir named by doc.id's 32-bit hash collided across docs
+        // (and overwrote a copy an earlier share's receiver might still be reading).
+        val dir = File(shareRoot, "docs-${UUID.randomUUID()}").apply { mkdirs() }
+        File(dir, name).also { copy ->
+            try {
+                (context.contentResolver.openInputStream(source) ?: error("can't open the file")).use { input ->
+                    copy.outputStream().use(input::copyTo)
+                }
+            } catch (e: Throwable) {
+                copy.delete()
+                throw e
+            }
+        }
+    }
+    return FileProvider.getUriForFile(context, "${context.packageName}.logs", staged)
+}
+
+private suspend fun shareMultipleDocsAndroid(context: Context, docs: List<Doc>) {
+    if (docs.isEmpty()) return
     if (docs.size == 1) return shareSingleDocAndroid(context, docs.single())
     val uris = docs.map { shareableUriOf(context, it) ?: return }
     val types = docs.map { Docs.mimeOf(it.file) }.distinct()
@@ -113,7 +239,7 @@ private fun shareMultipleDocsAndroid(context: Context, docs: List<Doc>) {
     context.startSafely(Intent.createChooser(send, "${docs.size} documents"), SRC)
 }
 
-private fun shareSingleDocAndroid(context: Context, doc: Doc) {
+private suspend fun shareSingleDocAndroid(context: Context, doc: Doc) {
     val uri = shareableUriOf(context, doc) ?: return
     val send = Intent(Intent.ACTION_SEND)
         .setType(Docs.mimeOf(doc.file))
@@ -124,13 +250,15 @@ private fun shareSingleDocAndroid(context: Context, doc: Doc) {
     context.startSafely(Intent.createChooser(send, doc.name), SRC)
 }
 
-private fun openDocExternallyAndroid(context: Context, doc: Doc) {
+private suspend fun openDocExternallyAndroid(context: Context, doc: Doc): Boolean {
     val view = Intent(Intent.ACTION_VIEW)
-        .setDataAndType(shareableUriOf(context, doc) ?: return, Docs.mimeOf(doc.file))
+        .setDataAndType(shareableUriOf(context, doc) ?: return false, Docs.mimeOf(doc.file))
         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-    try {
+    return try {
         context.startActivity(Intent.createChooser(view, doc.name))
+        true
     } catch (_: ActivityNotFoundException) {
         showToast("No app can open this", "Install one that reads this kind of file.")
+        false
     }
 }

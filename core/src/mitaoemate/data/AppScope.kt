@@ -17,7 +17,9 @@ import mitaoemate.platform.isMissingPlatformApi
  */
 val AppScope: CoroutineScope = CoroutineScope(
     SupervisorJob() + Dispatchers.Main.immediate + CoroutineExceptionHandler { _, e ->
-        Log.warn("app", "uncaught coroutine error: ${e::class.simpleName}", fields = mapOf("error" to e.toString().take(200)))
+        // Class only: exception text can embed a bare secret/PII/path
+        // the log scrubber cannot key on, and the log is shareable.
+        Log.warn("app", "uncaught coroutine error: ${e::class.simpleName}")
     },
 )
 
@@ -34,6 +36,6 @@ suspend fun <T> offMain(src: String, what: String, flow: String? = null, block: 
     } catch (e: Throwable) {
         val missing = e.isMissingPlatformApi()
         if (e !is Exception && !missing) throw e
-        Log.warn(src, "$what ${if (missing) "unavailable" else "failed"}: ${e::class.simpleName}", flow, mapOf("error" to e.message.orEmpty().take(200)))
+        Log.warn(src, "$what ${if (missing) "unavailable" else "failed"}: ${e::class.simpleName}", flow)
         null
     }

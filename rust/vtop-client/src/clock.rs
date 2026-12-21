@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 pub fn now_unix() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_or(1, |elapsed| elapsed.as_secs())
+        .map_or(1, |elapsed| elapsed.as_secs().max(1))
 }
 
 /// Clock and sleep source injected into [`crate::VtopClient`],

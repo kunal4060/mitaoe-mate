@@ -17,6 +17,13 @@ fn required_text(value: &str, label: &str) -> VtopResult<String> {
             "{label} is too long"
         )));
     }
+    // These end up in form bodies, multipart fields and URLs; a control
+    // character (CR/LF above all) is never part of a real id or name.
+    if trimmed.chars().any(char::is_control) {
+        return Err(VtopError::ConfigurationError(format!(
+            "{label} is not valid"
+        )));
+    }
     Ok(trimmed.to_owned())
 }
 
@@ -39,7 +46,8 @@ macro_rules! required_text_type {
 }
 
 required_text_type!(
-    /// A VTOP login name. Upper-cased, as VTOP expects.
+    /// A VTOP login name. `parse` keeps the case as typed; call
+    /// [`Username::to_uppercase`] before sending, as VTOP expects.
     Username,
     "username"
 );
@@ -133,7 +141,12 @@ impl BiometricDate {
         else {
             return Err(Self::invalid());
         };
-        if day.len() != 2 || month.len() != 2 || year.len() != 4 {
+        // Digits only: `i64` parsing alone would accept `-1/01/2026`,
+        // `+1/01/2026` and a signed year.
+        let digits = |part: &str, len: usize| {
+            part.len() == len && part.bytes().all(|byte| byte.is_ascii_digit())
+        };
+        if !digits(day, 2) || !digits(month, 2) || !digits(year, 4) {
             return Err(Self::invalid());
         }
         let day = day.parse::<i64>().map_err(|_| Self::invalid())?;
@@ -304,9 +317,14 @@ impl CourseFilePath {
 
     pub fn parse(raw: &str) -> VtopResult<Self> {
         let path = raw.trim().trim_start_matches('/');
-        let allowed = Self::PREFIXES.iter().any(|prefix| path.starts_with(prefix))
-            && path.len() <= 200
-            && !path.contains("..")
+        let allowed = Self::PREFIXES.iter().any(|prefix| {
+            // Something must follow the prefix, in non-empty segments:
+            // `downloadPdf/`, `downloadPdf//x` and a trailing `/` name
+            // no file (and `.` is already excluded by the charset).
+            path.strip_prefix(prefix).is_some_and(|rest| {
+                !rest.is_empty() && rest.split('/').all(|segment| !segment.is_empty())
+            })
+        }) && path.len() <= 200
             && path
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '-' | '_'));
@@ -330,7 +348,16 @@ pub struct RegistrationNumber(String);
 impl RegistrationNumber {
     pub fn parse(raw: &str) -> VtopResult<Self> {
         let value = raw.trim();
-        if value.is_empty() {
+        // It is posted back as `authorizedID` in form and multipart
+        // bodies, so it must be a plain token, not arbitrary page text:
+        // a hostile or misparsed page must not smuggle `&`, CR/LF or a
+        // multipart boundary in through the registration number.
+        if value.is_empty()
+            || value.len() > 32
+            || !value
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        {
             Err(VtopError::RegistrationParsingError)
         } else {
             Ok(Self(value.to_owned()))
@@ -375,12 +402,24 @@ mod tests {
         assert!(BiometricDate::parse("31/04/2024").is_err());
         assert!(BiometricDate::parse("01/01/2024/1").is_err());
         assert!(BiometricDate::parse("1/1/2024").is_err());
+        // Signed components parse as integers but are not dates.
+        for bad in ["-1/01/2024", "+1/01/2024", "01/-1/2024", "01/01/-001"] {
+            assert!(BiometricDate::parse(bad).is_err(), "{bad}");
+        }
+        assert!(OutingDate::parse("-1-Oct-2026").is_err());
     }
 
     #[test]
     fn registration_number_cannot_be_empty() {
         assert!(RegistrationNumber::parse("22BCE0001").is_ok());
         assert!(RegistrationNumber::parse("   ").is_err());
+        for bad in ["22BCE0001&admin=1", "22BCE0001\r\nX: y", &"1".repeat(33)] {
+            assert!(RegistrationNumber::parse(bad).is_err(), "{bad:?}");
+        }
+        assert!(SemesterId::parse("AP2026\r\n").is_err());
+        assert!(CourseFilePath::parse("downloadPdf/").is_err());
+        assert!(CourseFilePath::parse("downloadPdf//x").is_err());
+        assert!(CourseFilePath::parse("downloadPdf/x/").is_err());
     }
 
     #[test]

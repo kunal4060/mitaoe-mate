@@ -17,19 +17,43 @@ import mitaoemate.observability.flow
 @Composable
 fun AvatarMenu(expanded: Boolean, onDismiss: () -> Unit, vtopPhoto: String? = null) {
     val scope = rememberCoroutineScope()
+    // A save still decoding: "Remove photo" stays offered so it can cancel the
+    // in-flight change (remove bumps the generation, the stale commit drops).
+    var changingToken by remember { mutableStateOf<Long?>(null) }
     val pickPhoto = rememberAvatarPicker { saveAvatar ->
-        scope.launch {
-            attempt {
-                flow("profile.photo.pick") { id ->
-                    if (saveAvatar == null) return@flow Log.info("ui.profile", "photo pick cancelled", id)
-                    saveAvatar()
-                    Log.info("ui.profile", "photo set", id)
+        if (saveAvatar == null) {
+            scope.launch { flow("profile.photo.pick") { id -> Log.info("ui.profile", "photo pick cancelled", id) } }
+        } else {
+            val token = AvatarPhoto.beginChange()
+            changingToken = token
+            scope.launch {
+                try {
+                    attempt {
+                        flow("profile.photo.pick") { id ->
+                            saveAvatar(token)
+                            Log.info("ui.profile", "photo set", id)
+                        }
+                    }.onFailure { showToast("Couldn't use that photo", "Try another image.", tone = ToastTone.Error) }
+                } finally {
+                    if (changingToken == token) changingToken = null
                 }
-            }.onFailure { showToast("Couldn't use that photo", "Try another image.", tone = ToastTone.Error) }
+            }
         }
     }
-    val saveVtopPhoto = rememberSaveVtopAvatar()
+    val saveErpPhoto = rememberSaveErpAvatar()
     DropdownMenu(expanded, onDismiss, Modifier.testTag("avatar.menu")) {
+        if (AvatarPhoto.isDemoPreview()) {
+            // Every change is refused in demo preview (it would overwrite the
+            // saved student's photo underneath): say so up front instead of
+            // offering pick/remove and failing with a toast after the decode.
+            DropdownMenuItem(
+                text = { Text("Photo can't be changed in demo preview") },
+                onClick = {},
+                enabled = false,
+                modifier = Modifier.testTag("avatar.demo_preview"),
+            )
+            return@DropdownMenu
+        }
         DropdownMenuItem(
             text = { Text("Choose photo") },
             onClick = {
@@ -39,30 +63,49 @@ fun AvatarMenu(expanded: Boolean, onDismiss: () -> Unit, vtopPhoto: String? = nu
             leadingIcon = { Icon(Lucide.ImagePlus, null) },
             modifier = Modifier.testTag("avatar.choose"),
         )
-        if (!vtopPhoto.isNullOrEmpty()) {
+        if (!vtopPhoto.isNullOrBlank()) {
             DropdownMenuItem(
                 text = { Text("Use ERP photo") },
                 onClick = {
                     onDismiss()
+                    val token = AvatarPhoto.beginChange()
+                    changingToken = token
                     scope.launch {
-                        attempt {
-                            flow("profile.photo.vtop") { id ->
-                                saveVtopPhoto(vtopPhoto)
-                                Log.info("ui.profile", "photo set from ERP", id)
-                            }
-                        }.onFailure { showToast("Couldn't use the ERP photo", "Choose one instead.", tone = ToastTone.Error) }
+                        try {
+                            attempt {
+                                flow("profile.photo.erp") { id ->
+                                    saveErpPhoto(vtopPhoto, token)
+                                    Log.info("ui.profile", "photo set from ERP", id)
+                                }
+                            }.onFailure { showToast("Couldn't use the ERP photo", "Choose one instead.", tone = ToastTone.Error) }
+                        } finally {
+                            if (changingToken == token) changingToken = null
+                        }
                     }
                 },
                 leadingIcon = { Icon(Lucide.IdCard, null) },
-                modifier = Modifier.testTag("avatar.vtop"),
+                modifier = Modifier.testTag("avatar.erp"),
             )
         }
-        if (Settings.current.avatarPath != null) {
+        if (Settings.current.avatarPath != null || changingToken != null) {
             DropdownMenuItem(
                 text = { Text("Remove photo") },
                 onClick = {
                     onDismiss()
-                    scope.launch { flow("profile.photo.remove") { id -> AvatarPhoto.remove().also { Log.info("ui.profile", "photo removed", id) } } }
+                    // Remove bumps the generation, cancelling any in-flight
+                    // change either way: its token no longer marks a change
+                    // this item could cancel, so keeping it re-offered
+                    // "Remove photo" for a photo that was already gone
+                    // (and, if the remove failed, for a pick already lost).
+                    changingToken = null
+                    scope.launch {
+                        attempt {
+                            flow("profile.photo.remove") { id ->
+                                AvatarPhoto.remove()
+                                Log.info("ui.profile", "photo removed", id)
+                            }
+                        }.onFailure { showToast("Couldn't remove the photo", "Try again.", tone = ToastTone.Error) }
+                    }
                 },
                 leadingIcon = { Icon(Lucide.Trash2, null) },
                 modifier = Modifier.testTag("avatar.remove"),

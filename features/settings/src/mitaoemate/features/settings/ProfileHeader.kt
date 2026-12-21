@@ -2,6 +2,7 @@ package mitaoemate.features.settings
 
 import androidx.compose.foundation.background
 import mitaoemate.data.AppStore
+import mitaoemate.data.demo
 import mitaoemate.data.rejected
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
@@ -19,6 +20,7 @@ import mitaoemate.data.SemesterChoice
 import mitaoemate.ui.AppTheme
 import mitaoemate.ui.Avatar
 import mitaoemate.ui.AvatarMenu
+import mitaoemate.ui.avatarInitial
 import mitaoemate.ui.CameraBadge
 import mitaoemate.ui.heroCookie
 import mitaoemate.ui.StatusChip
@@ -27,17 +29,25 @@ import mitaoemate.ui.tappable
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-fun ProfileHeader(user: String?, name: String?, vtopPhoto: String?, regno: String?, modifier: Modifier = Modifier) {
-    var menu by remember { mutableStateOf(false) }
+fun ProfileHeader(user: String?, name: String?, erpPhoto: String?, registrationNumber: String?, modifier: Modifier = Modifier) {
+    // Keyed on the identity, as in the profile hero: an open menu must not
+    // survive onto another account's photo.
+    var menu by remember(user, name) { mutableStateOf(false) }
     val scheme = MaterialTheme.colorScheme
     val tones = AppTheme.tones
     val semester = SemesterChoice.semesters?.let { list -> list.items.firstOrNull { it.id == list.selected } }
     val offline = Activity.offline
-    val rejected = AppStore.view.account.rejected
-    val number = regno?.takeIf { it.isNotBlank() && !it.equals(user, ignoreCase = true) }
-    val showOffline = user != null && !rejected && offline
+    val demo = AppStore.view.account.demo
+    val rejected = !demo && AppStore.view.account.rejected
+    // A blank-but-non-null name/user (a partial profile) must fall through to
+    // the next fallback, not render an empty title and a bullet avatar.
+    val displayName = name?.trim()?.takeIf { it.isNotEmpty() }
+    val displayUser = user?.trim()?.takeIf { it.isNotEmpty() }
+    val number = registrationNumber?.takeIf { it.isNotBlank() && !it.equals(displayUser, ignoreCase = true) }
+    val showOffline = displayUser != null && !rejected && offline
     val (state, tone) = when {
-        user == null -> "Not signed in" to tones.warning
+        demo -> "Demo account" to tones.warning
+        displayUser == null -> "Not signed in" to tones.warning
         rejected -> "Needs attention" to tones.warning
         showOffline -> "Offline" to tones.warning
         else -> "Signed in" to tones.success
@@ -47,25 +57,25 @@ fun ProfileHeader(user: String?, name: String?, vtopPhoto: String?, regno: Strin
             .clip(MaterialTheme.shapes.extraLarge).background(tones.accentTone.subtle).heroCookie()
             .testTag("settings.user")
             .semantics(mergeDescendants = true) {
-                contentDescription = listOfNotNull(name, user, number, semester?.let(::shortSemesterName), state).joinToString(", ")
+                contentDescription = listOfNotNull(displayName, displayUser, number, semester?.let(::shortSemesterName), state).joinToString(", ")
             },
     ) {
         Row(Modifier.fillMaxWidth().padding(18.dp), horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
             Box {
                 Avatar(
-                    (name ?: user)?.firstOrNull()?.uppercase().orEmpty(),
+                    avatarInitial(displayName ?: displayUser),
                     78.dp,
                     Modifier.tappable({ menu = true }, "Profile photo", Role.Button).testTag("settings.avatar"),
                     shape = MaterialShapes.Cookie9Sided.toShape(),
                     style = MaterialTheme.typography.headlineMediumEmphasized,
                 )
                 CameraBadge(28.dp, Modifier.align(Alignment.BottomEnd).offset(4.dp, 2.dp))
-                AvatarMenu(menu, { menu = false }, vtopPhoto)
+                AvatarMenu(menu, { menu = false }, erpPhoto)
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(name ?: user ?: "…", style = MaterialTheme.typography.titleLargeEmphasized, color = scheme.onSurface, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                if (name != null && user != null) {
-                    Text(user, style = MaterialTheme.typography.labelLarge, color = tones.accentTone.onSubtle, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(displayName ?: displayUser ?: "…", style = MaterialTheme.typography.titleLargeEmphasized, color = scheme.onSurface, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (displayName != null && displayUser != null) {
+                    Text(displayUser, style = MaterialTheme.typography.labelLarge, color = tones.accentTone.onSubtle, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 listOfNotNull(number, semester?.let(::shortSemesterName)).takeIf { it.isNotEmpty() }?.let {
                     Text(it.joinToString(" · "), style = MaterialTheme.typography.bodyMedium, color = tones.accentTone.onSubtle, maxLines = 1, overflow = TextOverflow.Ellipsis)

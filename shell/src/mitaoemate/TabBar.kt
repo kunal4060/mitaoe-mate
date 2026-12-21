@@ -26,6 +26,7 @@ import mitaoemate.features.settings.SemesterPickerSheet
 import mitaoemate.ui.AppTheme
 import mitaoemate.ui.appStrings
 import mitaoemate.ui.Avatar
+import mitaoemate.ui.avatarInitial as designAvatarInitial
 import mitaoemate.ui.Feature
 import mitaoemate.ui.LocalUser
 import mitaoemate.ui.PdfMenu
@@ -36,8 +37,19 @@ import mitaoemate.ui.rememberNow
 import mitaoemate.ui.seasonIcon
 import mitaoemate.ui.shortSemesterName
 
-/** "Refreshing attendance" as "Attendance": the spinner next to it already says it is loading, and the bar is short. */
-private fun thing(label: String) = label.removePrefix("Refreshing ").removePrefix("Loading ").replaceFirstChar { it.uppercase() }
+/** "Refreshing attendance…" as "Attendance": the spinner next to it already says it is loading, and the bar is short. */
+internal fun thing(label: String): String =
+    label.trim().removePrefix("Refreshing ").removePrefix("Loading ").trimEnd('…', '.').trim()
+        .replaceFirstChar { it.uppercase() }
+        // A blank/prefix-only label must not blank the bar next to the spinner.
+        .ifBlank { "Syncing" }
+
+/**
+ * First letter for the avatar: the design module's one implementation, so the
+ * tab bar and the profile/settings headers cannot drift (this copy dropped
+ * combining marks, so किरण read क here and कि there).
+ */
+internal fun avatarInitial(name: String?): String = designAvatarInitial(name)
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -51,7 +63,7 @@ fun TabBarLead() {
     val label = running?.let { thing(it.label) + (runningCount - 1).let { more -> if (more > 0) " +$more" else "" } }
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(
-            Modifier.clip(MaterialTheme.shapes.large).clickable(onClickLabel = strings.showActivity) { activity = true }.padding(horizontal = 8.dp, vertical = 6.dp).testTag("bar.activity"),
+            Modifier.minimumInteractiveComponentSize().clip(MaterialTheme.shapes.large).clickable(onClickLabel = strings.showActivity, role = Role.Button) { activity = true }.padding(horizontal = 8.dp, vertical = 6.dp).testTag("bar.activity"),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             AnimatedContent(
@@ -86,8 +98,11 @@ fun TabBarLead() {
 fun ActivityTitle(title: String) {
     val strings = appStrings
     var activity by rememberSaveable { mutableStateOf(false) }
-    val running = Activity.entries.lastOrNull { it.isRunning }?.label?.let(::thing)
-    Box(Modifier.clip(MaterialTheme.shapes.large).clickable(onClickLabel = strings.showActivity) { activity = true }.testTag("bar.activity")) {
+    val entries = Activity.entries
+    val runningCount = entries.count { it.isRunning }
+    val running = entries.lastOrNull { it.isRunning }?.label?.let(::thing)
+        ?.let { it + if (runningCount > 1) " +${runningCount - 1}" else "" }
+    Box(Modifier.minimumInteractiveComponentSize().clip(MaterialTheme.shapes.large).clickable(onClickLabel = strings.showActivity, role = Role.Button) { activity = true }.testTag("bar.activity")) {
         AnimatedContent(
             running,
             transitionSpec = { (slideInVertically { it / 2 } + fadeIn()) togetherWith (slideOutVertically { -it / 2 } + fadeOut()) },
@@ -121,15 +136,17 @@ fun AccountButton(feature: Feature?, onClick: () -> Unit) {
             Modifier.size(48.dp).clip(CircleShape)
                 .combinedClickable(
                     onClickLabel = strings.settings,
+                    role = Role.Button,
                     onLongClickLabel = if (pdf != null) strings.shareOrPrintPdf else null,
                     onLongClick = pdf?.let { { haptics.tick(); menu = true } },
                     onClick = onClick,
                 )
+                .semantics { if (dot != null) stateDescription = "Recent activity needs attention" }
                 .testTag("header.account"),
             Alignment.Center,
         ) {
             Box {
-                Avatar(LocalUser.current?.firstOrNull()?.uppercase().orEmpty(), 32.dp)
+                Avatar(avatarInitial(LocalUser.current), 32.dp)
                 if (dot != null) {
                     Box(Modifier.align(Alignment.TopEnd).size(10.dp).border(2.dp, scheme.background, CircleShape).padding(2.dp).background(dot, CircleShape))
                 }
@@ -150,13 +167,20 @@ fun SemesterButton() {
         Row(
             Modifier.minimumInteractiveComponentSize().testTag("bar.semester")
                 .semantics(mergeDescendants = true) { contentDescription = "Showing ${shortSemesterName(shown)}; a newer semester is out" }
-                .clip(CircleShape).background(warning.subtle).clickable(onClickLabel = "choose semester") { open = true }
+                .clip(CircleShape).background(warning.subtle).clickable(onClickLabel = "choose semester", role = Role.Button) { open = true }
                 .padding(start = 8.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(seasonIcon(shown.season), null, Modifier.size(18.dp), tint = warning.onSubtle)
-            Text(shortSemesterName(shown), style = MaterialTheme.typography.labelLarge, color = warning.onSubtle, maxLines = 1)
+            Text(
+                shortSemesterName(shown),
+                Modifier.widthIn(max = 140.dp),
+                style = MaterialTheme.typography.labelLarge,
+                color = warning.onSubtle,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
     if (open) SemesterPickerSheet { open = false }

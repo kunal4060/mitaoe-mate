@@ -69,6 +69,13 @@ fn next_after_takes_courses_in_turn() {
     assert_eq!(Some("a".into()), next_after(&ids, Some("c")));
     assert_eq!(Some("a".into()), next_after(&ids, Some("gone")));
     assert_eq!(None, next_after(&[], Some("a")));
+    // A duplicated course part must not trap the rotation on itself.
+    let dup: Vec<String> = ["a", "a", "b", "b", "c"].map(String::from).into();
+    assert_eq!(Some("b".into()), next_after(&dup, Some("a")));
+    assert_eq!(Some("c".into()), next_after(&dup, Some("b")));
+    assert_eq!(Some("a".into()), next_after(&dup, Some("c")));
+    let same: Vec<String> = ["a", "a"].map(String::from).into();
+    assert_eq!(Some("a".into()), next_after(&same, Some("a")));
 }
 
 #[test]

@@ -10,6 +10,7 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::future::{Future, poll_fn};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
@@ -60,6 +61,10 @@ pub(crate) trait Clock: Send + Sync {
 struct SystemTimer {
     state: Mutex<TimerState>,
     changed: Condvar,
+    /// Whether the timer thread actually started; without it a sleep
+    /// would register and never wake, so sleeps end at once instead
+    /// (as `vtop_client::sync::sleep` does when its thread won't start).
+    started: AtomicBool,
 }
 
 #[derive(Default)]
@@ -75,13 +80,15 @@ impl SystemTimer {
             let timer = Arc::new(SystemTimer {
                 state: Mutex::new(TimerState::default()),
                 changed: Condvar::new(),
+                started: AtomicBool::new(false),
             });
             let worker = timer.clone();
             let started = std::thread::Builder::new()
                 .name("vtop-timer".into())
                 .spawn(move || worker.run());
-            if let Err(error) = started {
-                warn!(%error, "timer thread not started");
+            match started {
+                Ok(_) => timer.started.store(true, Ordering::Release),
+                Err(error) => warn!(%error, "timer thread not started"),
             }
             timer
         })
@@ -121,7 +128,12 @@ impl SystemTimer {
                 }
             }
             for waker in due.drain(..) {
-                waker.wake();
+                // A foreign waker that panics (a Kotlin throw arrives as
+                // one) must not kill the one timer thread every later
+                // sleep in the process waits on.
+                if catch_unwind(AssertUnwindSafe(|| waker.wake())).is_err() {
+                    warn!("timer waker panicked");
+                }
             }
         }
     }
@@ -195,16 +207,20 @@ impl Clock for SystemClock {
         SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .map_or(0, |elapsed| elapsed.as_millis() as i64)
-            + self.0
+            .saturating_add(self.0)
     }
 
     fn sleep(&self, ms: u64) -> Pin<Box<dyn Future<Output = ()> + Send>> {
         let timer = SystemTimer::global();
         let id = timer.next_id();
         let now = Instant::now();
-        let deadline = now
-            .checked_add(Duration::from_millis(ms.min(MAX_SLEEP_MS)))
-            .unwrap_or(now);
+        // No timer thread: end at once rather than hang every timeout.
+        let wait = if timer.started.load(Ordering::Acquire) {
+            ms.min(MAX_SLEEP_MS)
+        } else {
+            0
+        };
+        let deadline = now.checked_add(Duration::from_millis(wait)).unwrap_or(now);
         Box::pin(SystemSleep {
             deadline,
             id,

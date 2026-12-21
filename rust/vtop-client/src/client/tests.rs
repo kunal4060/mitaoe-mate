@@ -824,6 +824,13 @@ impl Transport for DiskTransport {
 #[tokio::test]
 async fn a_pass_goes_to_its_file_whichever_transport_writes_it() {
     let dir = std::env::temp_dir().join(format!("vtop-client-pass-{}", std::process::id()));
+    // A leftover pass file from a crashed run at the same pid would
+    // break the error-page case's "not kept" assertion.
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "removing a temporary folder"
+    )]
+    let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let id = OutingPassId::parse("W9").unwrap();
     for (saves, body, ok) in [
@@ -863,12 +870,25 @@ async fn a_pass_goes_to_its_file_whichever_transport_writes_it() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 struct RecordedHop {
     method: String,
     url: String,
     cookie: Option<String>,
     body: String,
+}
+
+impl std::fmt::Debug for RecordedHop {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Never the cookie value; the URL query and body can carry CSRF/OTP.
+        formatter
+            .debug_struct("RecordedHop")
+            .field("method", &self.method)
+            .field("url", &self.url.split('?').next().unwrap_or_default())
+            .field("cookie", &self.cookie.as_ref().map(|_| "<redacted>"))
+            .field("body_len", &self.body.len())
+            .finish()
+    }
 }
 
 #[derive(Debug)]

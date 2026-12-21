@@ -216,6 +216,49 @@ fn contacts_flag_guessed_yourdost_and_insecure_http() {
     ));
 }
 
+/// Kind aliases/labels and search edges the fixture rows do not reach:
+/// every documented alias, unknown kinds kept verbatim, blank and
+/// over-long queries, and note/kind-label search (not just names).
+#[test]
+fn contacts_kind_aliases_labels_and_search_edges() {
+    for (raw, kind, label) in [
+        ("college-office", ContactKind::CollegeOffice, "College office"),
+        (" Office ", ContactKind::CollegeOffice, "College office"),
+        ("department", ContactKind::Department, "Department"),
+        ("student support", ContactKind::StudentSupport, "Student support"),
+        ("support", ContactKind::StudentSupport, "Student support"),
+        ("scholarship", ContactKind::Scholarships, "Scholarships"),
+        ("moodle", ContactKind::LearningPlatform, "Learning platform"),
+        (
+            "learning platform",
+            ContactKind::LearningPlatform,
+            "Learning platform",
+        ),
+    ] {
+        assert_eq!(ContactKind::parse(raw), kind, "{raw:?}");
+        assert_eq!(kind.label(), label, "{raw:?}");
+    }
+    let other = ContactKind::parse("  Alumni Cell ");
+    assert_eq!(other, ContactKind::Other("Alumni Cell".to_string()));
+    assert_eq!(other.label(), "Alumni Cell");
+
+    let text = "Source: Mock\n\
+                Mock Desk | office | desk@example.invalid |  |  | Fee receipts\n\
+                Mock Mentors | student-support | mentors@example.invalid\n";
+    let hub = parse_contacts(text, NOW).expect("rows parse");
+    assert_eq!(hub.search("").len(), 2, "blank query lists everyone");
+    assert_eq!(hub.search("   ").len(), 2);
+    assert_eq!(hub.search("FEE").len(), 1, "note search, case-insensitive");
+    assert_eq!(hub.search("college office").len(), 1, "kind-label search");
+    assert_eq!(hub.search("mock").len(), 2, "name search");
+    assert!(hub.search("no such desk").is_empty());
+    assert!(
+        hub.search(&"x".repeat(257)).is_empty(),
+        "over-long query matches nothing instead of scanning"
+    );
+    assert_eq!(hub.by_kind(&ContactKind::Department).len(), 0);
+}
+
 // --- Alumni jobs (P8) ------------------------------------------------------
 
 #[test]
@@ -373,6 +416,13 @@ fn every_feed_round_trips_through_json_for_the_cache() {
     let json = serde_json::to_string(&menu).expect("serialises");
     let back: public_proto::mess::MessMenu = serde_json::from_str(&json).expect("deserialises");
     assert_eq!(back, menu);
+
+    let timetable = parse_exam_timetable(include_str!("../fixtures/exam_timetable_mse.txt"), NOW)
+        .expect("mock MSE timetable parses");
+    let json = serde_json::to_string(&timetable).expect("serialises");
+    let back: public_proto::exam_timetable::ExamTimetable =
+        serde_json::from_str(&json).expect("deserialises");
+    assert_eq!(back, timetable);
 }
 
 #[test]

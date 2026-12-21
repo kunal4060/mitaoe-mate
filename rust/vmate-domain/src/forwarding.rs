@@ -16,6 +16,11 @@ pub const VTOP_SLACK_SECS: i64 = 3;
 /// With no challenge to go by, the caller's time is the phone's clock, which may be off.
 pub const CLOCK_SKEW_SECS: i64 = 60;
 
+/// How far after `since` an OTP mail may be stamped and still count:
+/// the code's lifetime plus clock skew. A stamp further ahead is a
+/// future-dated (corrupt or poisoned) payload, not this round's code.
+pub const OTP_FUTURE_SECS: i64 = 240;
+
 /// VTOP's OTP sender address, exposed to shells so they never duplicate the literal.
 #[cfg_attr(feature = "ffi", boltffi::export)]
 pub fn vtop_otp_sender() -> String {
@@ -32,14 +37,29 @@ pub enum ConfirmFrom {
     NotSaid,
 }
 
-/// What Gmail's confirmation mail offers.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// What Gmail's confirmation mail offers. `Debug` hides the code and the link.
+#[derive(Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", boltffi::data)]
 pub enum ConfirmBy {
     Code { code: String },
     Link { link: String },
     CodeAndLink { code: String, link: String },
     Neither,
+}
+
+impl std::fmt::Debug for ConfirmBy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Code { .. } => f.debug_struct("Code").field("code", &"[REDACTED]").finish(),
+            Self::Link { .. } => f.debug_struct("Link").field("link", &"[REDACTED]").finish(),
+            Self::CodeAndLink { .. } => f
+                .debug_struct("CodeAndLink")
+                .field("code", &"[REDACTED]")
+                .field("link", &"[REDACTED]")
+                .finish(),
+            Self::Neither => f.write_str("Neither"),
+        }
+    }
 }
 
 /// Gmail's "confirm forwarding" mail.
@@ -359,12 +379,24 @@ pub fn confirm_from(
 }
 
 /// A [`GmailConfirmation`] in `forwarding.json` / `forwarding_progress.json`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// `Debug` hides the code and the link.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoredConfirmation {
     pub code: Option<String>,
     pub link: Option<String>,
     pub requester: Option<String>,
     pub sent_at: i64,
+}
+
+impl std::fmt::Debug for StoredConfirmation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StoredConfirmation")
+            .field("code", &self.code.as_ref().map(|_| "[REDACTED]"))
+            .field("link", &self.link.as_ref().map(|_| "[REDACTED]"))
+            .field("requester", &self.requester)
+            .field("sent_at", &self.sent_at)
+            .finish()
+    }
 }
 
 impl From<StoredConfirmation> for GmailConfirmation {
@@ -521,7 +553,8 @@ pub struct Mailbox {
 }
 
 /// What a sealed box in `mail:inbox` holds (the edge's `Payload` in `edge/src/mail.ts`).
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+/// `Debug` hides the OTP and the confirmation code/link.
+#[derive(Clone, PartialEq, Eq, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum MailPayload {
     Otp {
@@ -538,6 +571,30 @@ pub enum MailPayload {
     },
 }
 
+impl std::fmt::Debug for MailPayload {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Otp { sent_at, .. } => f
+                .debug_struct("Otp")
+                .field("code", &"[REDACTED]")
+                .field("sent_at", sent_at)
+                .finish(),
+            Self::GmailConfirm {
+                code,
+                link,
+                requester,
+                sent_at,
+            } => f
+                .debug_struct("GmailConfirm")
+                .field("code", &code.as_ref().map(|_| "[REDACTED]"))
+                .field("link", &link.as_ref().map(|_| "[REDACTED]"))
+                .field("requester", requester)
+                .field("sent_at", sent_at)
+                .finish(),
+        }
+    }
+}
+
 impl MailPayload {
     pub fn sent_at(&self) -> i64 {
         match self {
@@ -552,12 +609,14 @@ impl MailPayload {
         }
     }
 
-    /// A valid VTOP OTP sent no earlier than `since` (minus `slack`).
+    /// A valid VTOP OTP sent no earlier than `since` (minus `slack`)
+    /// and no later than [`OTP_FUTURE_SECS`] after it.
     pub fn otp_since(&self, since: i64, slack: i64) -> Option<&str> {
         match self {
             Self::Otp { code, sent_at }
                 if vtop_proto::inputs::OtpCode::is_valid(code)
-                    && *sent_at >= since.saturating_sub(slack) =>
+                    && *sent_at >= since.saturating_sub(slack)
+                    && *sent_at <= since.saturating_add(OTP_FUTURE_SECS) =>
             {
                 Some(code)
             }
@@ -570,7 +629,13 @@ impl MailPayload {
 /// when known, else the caller's phone clock with clock-skew slack.
 pub fn otp_window(otp_issued_at: Option<u64>, caller_since: i64) -> (i64, i64) {
     match otp_issued_at {
-        Some(issued_at) => (issued_at as i64, VTOP_SLACK_SECS),
+        // Saturate, never wrap: an issued-at above i64::MAX (corrupt
+        // stored session) cast with `as` goes negative, and a
+        // negative `since` accepts every stale OTP ever mailed.
+        Some(issued_at) => (
+            i64::try_from(issued_at).unwrap_or(i64::MAX),
+            VTOP_SLACK_SECS,
+        ),
         None => (caller_since, CLOCK_SKEW_SECS),
     }
 }

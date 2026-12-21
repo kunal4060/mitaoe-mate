@@ -14,14 +14,18 @@ import mitaoemate.ui.nums
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun RoomTile(room: String, block: String, fill: Color, onFill: Color, size: Dp, blockColor: Color = MaterialTheme.colorScheme.onSurfaceVariant, modifier: Modifier = Modifier) {
+    // ERP timetable is course-code only: no room/block means no tile, never a blank "Room –".
+    if (room.isBlank() && block.isBlank()) return
     Column(
-        modifier.width(size + 4.dp).clearAndSetSemantics { contentDescription = "Room $room, $block" },
+        modifier.width(size + 4.dp).clearAndSetSemantics {
+            contentDescription = listOfNotNull(room.takeIf { it.isNotBlank() }?.let { "Room $it" }, block.takeIf { it.isNotBlank() }).joinToString(", ")
+        },
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Box(Modifier.size(size).background(fill, MaterialShapes.Cookie9Sided.toShape()).padding(14.dp), Alignment.Center) {
-            Text(room.ifBlank { "–" }, Modifier.fitDown(), maxLines = 1, softWrap = false, style = MaterialTheme.typography.headlineSmallEmphasized.nums(), color = onFill)
+            Text(room.ifBlank { block }, Modifier.fitDown(), maxLines = 1, softWrap = false, style = MaterialTheme.typography.headlineSmallEmphasized.nums(), color = onFill)
         }
-        if (block.isNotBlank()) {
+        if (room.isNotBlank() && block.isNotBlank()) {
             Spacer(Modifier.height(4.dp))
             Text(block, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center, style = MaterialTheme.typography.labelMedium, color = blockColor)
         }

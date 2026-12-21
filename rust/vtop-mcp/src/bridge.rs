@@ -49,15 +49,96 @@ pub struct BridgeClient {
     internal_token: Option<String>,
 }
 
+/// Bridge replies are a whoami or one session: anything bigger is not one,
+/// and reading it whole would let a broken/hostile bridge exhaust memory.
+const MAX_BRIDGE_BYTES: usize = 1024 * 1024;
+
+fn capped(text: &str, max_chars: usize) -> String {
+    // Control and bidi-format characters go too: these strings reach logs
+    // and tool results verbatim, where a newline would forge a log line
+    // and a right-to-left override would reorder what is read.
+    let clean: String = text
+        .chars()
+        .filter(|c| {
+            !c.is_control()
+                && !matches!(
+                    c,
+                    '\u{200e}'
+                        | '\u{200f}'
+                        | '\u{202a}'..='\u{202e}'
+                        | '\u{2066}'..='\u{2069}'
+                        | '\u{feff}'
+                )
+        })
+        .collect();
+    if clean.chars().count() <= max_chars {
+        clean
+    } else {
+        clean.chars().take(max_chars).collect::<String>() + "…"
+    }
+}
+
+/// Whether the bridge may be spoken to at `base_url`: HTTPS, or plain
+/// HTTP only to this machine (tests). The requests carry the caller's
+/// access key, the internal token and, back, a live VTOP session, so a
+/// misconfigured `http://` edge must fail closed instead of sending
+/// them in clear. Userinfo, a query or a fragment in the base would
+/// also change where the appended paths land.
+fn base_url_ok(base_url: &str) -> bool {
+    if base_url.contains(['?', '#']) {
+        return false;
+    }
+    let Some((scheme, authority)) = base_url.split_once("://") else {
+        return false;
+    };
+    let authority = authority.split('/').next().unwrap_or_default();
+    if authority.is_empty() || authority.contains('@') {
+        return false;
+    }
+    if scheme.eq_ignore_ascii_case("https") {
+        return true;
+    }
+    if !scheme.eq_ignore_ascii_case("http") {
+        return false;
+    }
+    let host = authority
+        .strip_prefix('[')
+        .and_then(|rest| rest.split(']').next())
+        .unwrap_or_else(|| authority.split(':').next().unwrap_or_default());
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
+/// Whether `url` is on the bridge's own origin. The HTTP client is the
+/// caller's and may follow redirects; a redirect elsewhere must not be
+/// answered with a session, and the custom internal-token header is not
+/// one reqwest strips cross-host, so the reply is refused outright.
+fn same_origin(base_url: &str, url: &reqwest::Url) -> bool {
+    let Ok(base) = reqwest::Url::parse(base_url) else {
+        return false;
+    };
+    base.scheme() == url.scheme()
+        && base.host_str() == url.host_str()
+        && base.port_or_known_port() == url.port_or_known_port()
+}
+
 fn error_text(body: &Value, fallback: &str) -> String {
-    let code = body
-        .get("code")
-        .and_then(Value::as_str)
-        .unwrap_or("bridge_error");
-    let message = body
-        .get("error")
-        .and_then(Value::as_str)
-        .unwrap_or(fallback);
+    // Capped: these strings reach tool results and logs verbatim.
+    let code = capped(
+        body.get("code")
+            .and_then(Value::as_str)
+            .unwrap_or("bridge_error"),
+        64,
+    );
+    let message = capped(
+        body.get("error")
+            .and_then(Value::as_str)
+            .unwrap_or(fallback),
+        500,
+    );
+    let (code, message) = (code.as_str(), message.as_str());
     if message.starts_with(code) {
         message.to_string()
     } else {
@@ -74,6 +155,18 @@ fn session_of(body: &Value) -> Result<SessionState, String> {
 
 impl BridgeClient {
     pub fn new(http: reqwest::Client, base_url: String) -> Self {
+        // Redirects are never followed: reqwest strips `Authorization`
+        // cross-host but not the custom `x-vtop-internal` header, and
+        // `same_origin` can only refuse the reply after a redirect target
+        // has already been sent that header. A built client's policy
+        // cannot be changed, so the bridge gets its own no-redirect
+        // client (the same bundled roots the engine builds with); the
+        // passed client is only a fallback if that build fails, where
+        // `same_origin` still refuses a cross-origin reply.
+        let http = vtop_client::client::https_client(&[])
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap_or(http);
         Self {
             http,
             base_url: base_url.trim_end_matches('/').to_string(),
@@ -110,7 +203,7 @@ impl BridgeClient {
         path: &str,
         key: &str,
     ) -> Result<(StatusCode, Value), String> {
-        self.call_with_timeout(method, path, key, &[], self.call_timeout)
+        self.call_with_timeout(method, path, key, &[], self.call_timeout, true)
             .await
     }
 
@@ -121,8 +214,14 @@ impl BridgeClient {
         key: &str,
         headers: &[(&str, &str)],
         timeout: Duration,
+        // False when `timeout` is a hard deadline (session polling): a retry
+        // would run a second full timeout past it.
+        allow_retry: bool,
     ) -> Result<(StatusCode, Value), String> {
-        let idempotent = method == reqwest::Method::GET;
+        if !base_url_ok(&self.base_url) {
+            return Err("bridge url is not https (or loopback http)".to_string());
+        }
+        let idempotent = allow_retry && method == reqwest::Method::GET;
         let mut attempt = 0;
         loop {
             attempt += 1;
@@ -149,11 +248,29 @@ impl BridgeClient {
                 }
                 Err(error) => return Err(format!("bridge unreachable: {}", error.without_url())),
             };
+            if !same_origin(&self.base_url, response.url()) {
+                return Err("bridge redirected to another origin".to_string());
+            }
             let status = response.status();
-            let bytes = response
-                .bytes()
-                .await
-                .map_err(|error| format!("bridge response unreadable: {}", error.without_url()))?;
+            let mut response = response;
+            let mut bytes: Vec<u8> = Vec::new();
+            loop {
+                match response.chunk().await {
+                    Ok(Some(chunk)) => {
+                        if bytes.len() + chunk.len() > MAX_BRIDGE_BYTES {
+                            return Err("bridge response too large".to_string());
+                        }
+                        bytes.extend_from_slice(&chunk);
+                    }
+                    Ok(None) => break,
+                    Err(error) => {
+                        return Err(format!(
+                            "bridge response unreadable: {}",
+                            error.without_url()
+                        ));
+                    }
+                }
+            }
             let parsed = if status == StatusCode::NO_CONTENT && bytes.is_empty() {
                 Ok(Value::Null)
             } else {
@@ -182,17 +299,28 @@ impl SessionSource for BridgeClient {
     async fn whoami(&self, key: &str) -> Result<Option<Identity>, String> {
         let (status, body) = self.call(reqwest::Method::GET, "/v1/whoami", key).await?;
         match status {
+            // A 200 without a registration number is a broken bridge, not a
+            // revoked key: reporting None would 401 a valid key and hide it.
+            StatusCode::OK
+                if body
+                    .get("registrationNumber")
+                    .and_then(Value::as_str)
+                    .is_none_or(|reg| reg.trim().is_empty()) =>
+            {
+                Err("bridge: unreadable whoami reply".to_string())
+            }
             StatusCode::OK => Ok(body.get("registrationNumber").and_then(Value::as_str).map(
                 |registration_number| Identity {
-                    registration_number: registration_number.to_string(),
+                    // Capped like error text: these reach tool results.
+                    registration_number: capped(registration_number, 64),
                     key_label: body
                         .get("keyLabel")
                         .and_then(Value::as_str)
-                        .map(String::from),
+                        .map(|label| capped(label, 200)),
                     semester_id: body
                         .get("semesterId")
                         .and_then(Value::as_str)
-                        .map(String::from),
+                        .map(|id| capped(id, 64)),
                     outings: body.get("keyOutings").and_then(Value::as_bool) == Some(true),
                     session: body.get("keySession").and_then(Value::as_bool) == Some(true),
                 },
@@ -203,7 +331,14 @@ impl SessionSource for BridgeClient {
     }
 
     async fn session(&self, key: &str, ip: Option<&str>) -> Result<SessionState, String> {
-        let deadline = Instant::now() + self.pending_wait;
+        // A zero or absurd pending wait is a phone timeout, not a
+        // zero-length request timeout or an overflowing deadline.
+        let Some(deadline) = Instant::now().checked_add(self.pending_wait) else {
+            return Err(PHONE_TIMEOUT_ERROR.to_string());
+        };
+        if self.pending_wait.is_zero() {
+            return Err(PHONE_TIMEOUT_ERROR.to_string());
+        }
         // The token proves our engine asks, so Convex lets an AI app's key without `session`
         // through for the read tools; get_session checks `session` itself first.
         let engine: Vec<(&str, &str)> = self
@@ -213,7 +348,12 @@ impl SessionSource for BridgeClient {
             .into_iter()
             .collect();
         let mut asker = engine.clone();
-        if let (Some(ip), false) = (ip, engine.is_empty()) {
+        // Only a parseable address is stated to Convex / shown on the
+        // approve sheet; other header text is dropped.
+        if let (Some(ip), false) = (
+            ip.filter(|ip| ip.parse::<std::net::IpAddr>().is_ok()),
+            engine.is_empty(),
+        ) {
             asker.push(("x-vtop-asker-ip", ip));
         }
         let (status, body) = self
@@ -222,7 +362,9 @@ impl SessionSource for BridgeClient {
                 "/v1/session",
                 key,
                 &asker,
-                self.call_timeout,
+                // The pending-wait deadline covers this first call too.
+                self.call_timeout.min(self.pending_wait),
+                false,
             )
             .await?;
         match status {
@@ -235,6 +377,18 @@ impl SessionSource for BridgeClient {
             .and_then(Value::as_str)
             .ok_or_else(|| "bridge: pending reply without requestId".to_string())?
             .to_string();
+        // Interpolated into the poll path with the internal token attached:
+        // a bridge-supplied id must not be able to traverse or add a query.
+        if request_id.is_empty()
+            || request_id.len() > 128
+            || !request_id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~'))
+            || request_id == "."
+            || request_id == ".."
+        {
+            return Err("bridge: pending reply with an unusable requestId".to_string());
+        }
         let poll_after = Duration::from_millis(
             body.get("pollAfterMs")
                 .and_then(Value::as_u64)
@@ -259,6 +413,7 @@ impl SessionSource for BridgeClient {
                     key,
                     &engine,
                     remaining.min(self.call_timeout),
+                    false,
                 )
                 .await
             {
@@ -306,6 +461,9 @@ struct CachedEntry {
 struct SessionCacheState {
     entries: HashMap<String, CachedEntry>,
     clock: u64,
+    /// Bumped on evict/expire so a fetch in flight during a revocation
+    /// cannot re-cache the revoked key's session when it answers.
+    epoch: u64,
 }
 
 /// Keeps each key's session in RAM for `ttl`, so tools called one after another
@@ -339,7 +497,11 @@ impl CachedSessions {
 
     /// Drops cached sessions for the given SHA-256 hex key hashes.
     pub fn evict_hashes(&self, key_hashes: &[String]) -> usize {
+        if key_hashes.is_empty() {
+            return 0;
+        }
         let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+        kept.epoch = kept.epoch.wrapping_add(1);
         let mut removed = 0;
         for hash in key_hashes {
             if kept.entries.remove(hash).is_some() {
@@ -358,7 +520,7 @@ impl SessionSource for CachedSessions {
 
     async fn session(&self, key: &str, ip: Option<&str>) -> Result<SessionState, String> {
         let hash = crate::hex_sha256(key);
-        {
+        let epoch = {
             let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
             kept.entries
                 .retain(|_, entry| entry.inserted_at.elapsed() < self.ttl);
@@ -370,11 +532,15 @@ impl SessionSource for CachedSessions {
                     return Ok(entry.session.clone());
                 }
             }
-        }
+            kept.epoch
+        };
         let session = self.inner.session(key, ip).await?;
         // Only a signed-in session is worth reusing, not one waiting on an OTP.
         if session.otp_issued_at.is_none() && self.max_entries > 0 {
             let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+            if kept.epoch != epoch {
+                return Ok(session);
+            }
             kept.entries
                 .retain(|_, entry| entry.inserted_at.elapsed() < self.ttl);
             if !kept.entries.contains_key(&hash) {
@@ -406,11 +572,11 @@ impl SessionSource for CachedSessions {
     }
 
     async fn expire(&self, key: &str) -> Result<(), String> {
-        self.kept
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .entries
-            .remove(&crate::hex_sha256(key));
+        {
+            let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+            kept.epoch = kept.epoch.wrapping_add(1);
+            kept.entries.remove(&crate::hex_sha256(key));
+        }
         self.inner.expire(key).await
     }
 }
@@ -447,6 +613,74 @@ mod tests {
             self.expires.fetch_add(1, Ordering::SeqCst);
             Ok(())
         }
+    }
+
+    #[test]
+    fn bridge_url_must_be_https_or_loopback() {
+        for ok in [
+            "https://convex.example",
+            "https://convex.example/base",
+            "http://127.0.0.1:8080",
+            "http://localhost:8080",
+            "http://[::1]:8080",
+        ] {
+            assert!(base_url_ok(ok), "{ok}");
+        }
+        for bad in [
+            "http://convex.example",
+            "http://127.0.0.1.evil.example",
+            "https://user@convex.example",
+            "https://convex.example?x=1",
+            "convex.example",
+            "",
+        ] {
+            assert!(!base_url_ok(bad), "{bad}");
+        }
+        assert_eq!(capped("a\nb\u{7}c", 10), "abc");
+        assert_eq!(capped("a\u{202e}b\u{2066}c", 10), "abc");
+        let url = |raw: &str| reqwest::Url::parse(raw).unwrap();
+        assert!(same_origin(
+            "https://convex.example",
+            &url("https://convex.example/v1/whoami")
+        ));
+        assert!(!same_origin(
+            "https://convex.example",
+            &url("https://evil.example/v1/whoami")
+        ));
+        assert!(!same_origin(
+            "https://convex.example",
+            &url("http://convex.example/v1/whoami")
+        ));
+    }
+
+    /// A redirect elsewhere must not be followed at all: following it
+    /// would send `x-vtop-internal` (which reqwest does not strip
+    /// cross-host) to the target before `same_origin` could refuse.
+    #[tokio::test]
+    async fn bridge_redirect_is_not_followed_with_the_internal_token() {
+        let target = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"registrationNumber": "22BCE0001"})),
+            )
+            .mount(&target)
+            .await;
+        let location = format!("{}/v1/whoami", target.uri());
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .and(wiremock::matchers::path("/v1/whoami"))
+            .respond_with(
+                wiremock::ResponseTemplate::new(302)
+                    .insert_header("location", location.as_str()),
+            )
+            .mount(&server)
+            .await;
+        let http = vtop_client::client::https_client(&[]).build().unwrap();
+        let client =
+            BridgeClient::new(http, server.uri()).with_internal_token("internal-token".into());
+        assert!(client.whoami("vtm_k").await.is_err());
+        assert!(target.received_requests().await.unwrap().is_empty());
     }
 
     #[tokio::test]

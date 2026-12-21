@@ -44,17 +44,19 @@ internal fun ExamCard(
 ) {
     val motion = MaterialTheme.motionScheme
     val h24 = is24Hour()
-    val name = paper.name.ifBlank { paper.code }
+    val name = paper.name.ifBlank { paper.code.ifBlank { "Exam" } }
     Card(
         modifier.fillMaxWidth()
             .tappable(if (done) onToggle else null, name, Role.Button, pressedScale = 0.99f)
-            .semantics {
+            // Merged: without it an upcoming (non-tappable) card announced
+            // this summary and then every child text again.
+            .semantics(mergeDescendants = true) {
                 if (done) stateDescription = if (open) "expanded" else "finished"
                 contentDescription = listOfNotNull(
                     name,
                     paper.day?.let { formatDay(it, "EEEE d MMMM") },
                     paper.start?.let { clock(it, h24) },
-                    paper.venue,
+                    paper.venue?.takeIf { it.isNotBlank() },
                     if (next) "next" else null,
                 ).joinToString(", ")
             },
@@ -64,23 +66,20 @@ internal fun ExamCard(
         if (!done) {
             Full(paper, today, minute, next, h24)
         } else {
+            // Transition state starts at the first open value, so the
+            // first composition does not animate and later toggles do —
+            // no snapshot state written during composition to gate it.
             val initialOpen = remember { open }
-            var toggled by remember { mutableStateOf(false) }
-            if (open != initialOpen) toggled = true
-            if (!toggled) {
-                if (open) Full(paper, today, minute, next, h24) else Folded(paper, today, h24)
-            } else {
-                val state = remember { MutableTransitionState(initialOpen) }
-                state.targetState = open
-                val transition = rememberTransition(state, label = "exam-card")
-                transition.AnimatedContent(
-                    transitionSpec = {
-                        fadeIn(motion.defaultEffectsSpec()) togetherWith fadeOut(motion.fastEffectsSpec()) using
-                            SizeTransform(clip = true) { _, _ -> motion.defaultSpatialSpec() }
-                    },
-                ) { full ->
-                    if (full) Full(paper, today, minute, next, h24) else Folded(paper, today, h24)
-                }
+            val state = remember { MutableTransitionState(initialOpen) }
+            state.targetState = open
+            val transition = rememberTransition(state, label = "exam-card")
+            transition.AnimatedContent(
+                transitionSpec = {
+                    fadeIn(motion.defaultEffectsSpec()) togetherWith fadeOut(motion.fastEffectsSpec()) using
+                        SizeTransform(clip = true) { _, _ -> motion.defaultSpatialSpec() }
+                },
+            ) { full ->
+                if (full) Full(paper, today, minute, next, h24) else Folded(paper, today, h24)
             }
         }
     }
@@ -108,10 +107,13 @@ private fun Full(paper: ScheduledPaper, today: Int, minute: Int, next: Boolean, 
         }
         Row(verticalAlignment = Alignment.Top) {
             Column(Modifier.weight(1f)) {
-                Text(paper.name.ifBlank { paper.code }, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(paper.name.ifBlank { paper.code.ifBlank { "Exam" } }, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Spacer(Modifier.height(2.dp))
                 Text(
-                    listOf(paper.code, paper.slot).filter { it.isNotBlank() }.joinToString(" · "),
+                    listOf(
+                        paper.code.takeIf { paper.name.isNotBlank() }.orEmpty(),
+                        paper.slot,
+                    ).filter { it.isNotBlank() }.joinToString(" · "),
                     style = MaterialTheme.typography.labelMedium,
                     color = scheme.onSurfaceVariant,
                     maxLines = 1,
@@ -120,7 +122,7 @@ private fun Full(paper: ScheduledPaper, today: Int, minute: Int, next: Boolean, 
             Spacer(Modifier.width(Space.md))
             Column(horizontalAlignment = Alignment.End) {
                 Text(
-                    paper.start?.let { clock(it, h24) } ?: paper.session ?: "–",
+                    paper.start?.let { clock(it, h24) } ?: paper.session?.takeIf { it.isNotBlank() } ?: "–",
                     style = MaterialTheme.typography.titleMediumEmphasized.nums(),
                 )
                 paper.end?.let {
@@ -128,10 +130,11 @@ private fun Full(paper: ScheduledPaper, today: Int, minute: Int, next: Boolean, 
                 }
             }
         }
+        // Blank printed fields are absent fields: no empty Venue/Seat tiles.
         val facts = listOfNotNull(
-            paper.venue?.let { "Venue" to it },
-            paper.seatNo?.let { "Seat no." to it },
-            paper.seat?.let { "Seat" to it },
+            paper.venue?.takeIf { it.isNotBlank() }?.let { "Venue" to it },
+            paper.seatNo?.takeIf { it.isNotBlank() }?.let { "Seat no." to it },
+            paper.seat?.takeIf { it.isNotBlank() }?.let { "Seat" to it },
             paper.reporting?.let { "Report" to clock(it, h24) },
         )
         val tile = if (next) AppTheme.colors.card else scheme.surfaceContainerHigh
@@ -169,8 +172,8 @@ private fun Folded(paper: ScheduledPaper, today: Int, h24: Boolean) {
         }
         Spacer(Modifier.width(Space.md))
         Column(Modifier.weight(1f)) {
-            Text(paper.name.ifBlank { paper.code }, style = MaterialTheme.typography.bodyMedium, color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            paper.venue?.let { Text(it, style = MaterialTheme.typography.labelMedium, color = muted, maxLines = 1) }
+            Text(paper.name.ifBlank { paper.code.ifBlank { "Exam" } }, style = MaterialTheme.typography.bodyMedium, color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            paper.venue?.takeIf { it.isNotBlank() }?.let { Text(it, style = MaterialTheme.typography.labelMedium, color = muted, maxLines = 1) }
         }
         paper.start?.let {
             Spacer(Modifier.width(Space.md))

@@ -36,6 +36,8 @@ fn phone() -> SettingsHost {
         semester: Some("Fall 2026-27".into()),
         connected_apps: true,
         proxy: true,
+        // A debuggable build, so an unlocked Developer entry can show at all.
+        debuggable: true,
         ..SettingsHost::default()
     }
 }
@@ -273,12 +275,15 @@ fn skip_advice_needs_insights_and_a_switch_saves() {
 
 #[test]
 fn a_changed_tunable_shows_its_default_and_counts() {
-    let mut s = Settings::default();
+    let mut s = Settings {
+        developer_enabled: true,
+        ..Settings::default()
+    };
     s.apply(SettingChange::Tunable {
         key: TunableKey::SlowPage,
         value: Some(TunableKey::SlowPage.spec().default + 1),
     });
-    let rows = settings_rows(SettingsPage::Developer, s, SettingsHost::default());
+    let rows = settings_rows(SettingsPage::Developer, s, phone());
     assert!(rows.iter().any(|row| matches!(
         row,
         SettingRow::Section { title: Some(title), note: Some(note), .. } if title == "Refresh times" && note == "1 changed"
@@ -459,4 +464,74 @@ fn live_update_cards_follow_the_switch_and_the_hub_names_what_is_on() {
     });
     assert!(notifications(&s).contains("Live updates paused"));
     assert!(!notifications(&off).contains("Live"));
+}
+
+#[test]
+fn developer_entry_needs_a_debuggable_build_and_the_unlock() {
+    let unlocked = Settings {
+        developer_enabled: true,
+        ..Settings::default()
+    };
+    let locked = Settings::default();
+    let release = SettingsHost {
+        debuggable: false,
+        ..phone()
+    };
+    let debug = phone();
+    // Neither half alone surfaces the link, the hub summary, or the page's rows:
+    // a flag persisted by a debug install reveals nothing in release, and a
+    // locked debug build keeps the entry hidden until the 7-tap unlock.
+    for (s, host) in [(&unlocked, &release), (&locked, &debug)] {
+        let advanced = settings_rows(SettingsPage::Advanced, s.clone(), host.clone());
+        assert!(
+            !advanced.iter().any(|row| matches!(
+                row,
+                SettingRow::Link { to, .. } if to == "developer"
+            )),
+            "developer link leaked: debuggable={} enabled={}",
+            host.debuggable,
+            s.developer_enabled
+        );
+        let summary = hub(s, host)
+            .into_iter()
+            .find(|(p, ..)| *p == SettingsPage::Advanced)
+            .unwrap()
+            .1;
+        assert!(!summary.contains("Developer"), "summary leaked: {summary}");
+        assert!(
+            settings_rows(SettingsPage::Developer, s.clone(), host.clone()).is_empty(),
+            "developer rows leaked: debuggable={} enabled={}",
+            host.debuggable,
+            s.developer_enabled
+        );
+    }
+    // Both halves together: the entry and the page appear.
+    let advanced = settings_rows(SettingsPage::Advanced, unlocked.clone(), phone());
+    assert!(advanced.iter().any(|row| matches!(
+        row,
+        SettingRow::Link { to, .. } if to == "developer"
+    )));
+    assert!(!settings_rows(SettingsPage::Developer, unlocked, phone()).is_empty());
+}
+
+#[test]
+fn session_reuse_number_note_names_its_default_like_the_row_does() {
+    let s = Settings {
+        developer_enabled: true,
+        ..Settings::default()
+    };
+    let rows = settings_rows(SettingsPage::Developer, s, phone());
+    let note = rows
+        .iter()
+        .find_map(|row| match row {
+            SettingRow::Number {
+                key: TunableKey::SessionReuse,
+                note,
+                ..
+            } => Some(note.as_str()),
+            _ => None,
+        })
+        .expect("session reuse row present");
+    assert!(note.contains("Default Any age"), "{note}");
+    assert!(!note.contains("Default 0 min"), "{note}");
 }

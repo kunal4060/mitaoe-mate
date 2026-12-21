@@ -16,6 +16,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import com.composables.icons.lucide.Ban
@@ -41,7 +43,14 @@ import mitaoemate.ui.rememberSyncedTextFieldState
 import mitaoemate.ui.system.IconActionKind
 
 fun clock(t: Long): String {
-    val local = t + localOffsetMs(t)
+    // Saturating: a torn log line's clock near a Long extreme must not wrap to
+    // the opposite end of time when the zone offset is added.
+    val offset = localOffsetMs(t)
+    val local = when {
+        offset > 0 && t > Long.MAX_VALUE - offset -> Long.MAX_VALUE
+        offset < 0 && t < Long.MIN_VALUE - offset -> Long.MIN_VALUE
+        else -> t + offset
+    }
     val secsOfDay = (local.mod(DAY_MS) / 1000L).toInt()
     val h = secsOfDay / 3600
     val m = (secsOfDay % 3600) / 60
@@ -57,17 +66,37 @@ internal fun offsetText(ms: Long): String = when {
     ms < 1_000 -> "+${ms}ms"
     ms < 10_000 -> {
         val hundredths = (ms + 5L) / 10L
-        "+${hundredths / 100}.${pad2((hundredths % 100).toInt())}s"
+        // 9_995..9_999 rounds up to a whole 10 s, in the next branch's shape.
+        if (hundredths >= 1_000L) "+10.0s"
+        else "+${hundredths / 100}.${pad2((hundredths % 100).toInt())}s"
     }
     else -> {
-        val tenths = (ms + 50L) / 100L
+        // Not (ms + 50) / 100: that wraps negative near Long.MAX_VALUE (a torn
+        // log line's clock), printing a negative offset for the largest gap.
+        val tenths = ms / 100L + if (ms % 100L >= 50L) 1L else 0L
         "+${tenths / 10}.${tenths % 10}s"
     }
 }
 
-/** One line as text, for the clipboard. */
+/** `later - earlier`, saturating: torn-log clocks at the Long extremes must not wrap a huge gap negative (and hide its marker / read as offset "0"). */
+internal fun diffMs(later: Long, earlier: Long): Long = when {
+    later >= earlier -> if (earlier < 0 && later > Long.MAX_VALUE + earlier) Long.MAX_VALUE else later - earlier
+    else -> if (earlier > 0 && later < Long.MIN_VALUE + earlier) Long.MIN_VALUE else later - earlier
+}
+
+/** Controls and bidi/format chars flattened: a decoded log string carrying a
+ *  newline (or an override) must not forge extra lines in the copied text. */
+internal fun oneLineText(text: String): String = text.map { c ->
+    if (c.isISOControl() || c == '\u061C' || c == '\u180E' || c in '\u200B'..'\u200F' ||
+        c in '\u202A'..'\u202E' || c in '\u2060'..'\u2064' || c in '\u2066'..'\u206F' || c == '\uFEFF'
+    ) ' ' else c
+}.joinToString("")
+
+/** One line as text, for the clipboard. Fields sorted: they arrive in a hash map. */
 internal fun lineText(l: LogLine): String =
-    "${clock(l.t)} ${l.level.name} ${l.src} ${l.msg}" + if (l.fields.isEmpty()) "" else " " + l.fields.entries.joinToString(" ") { (k, v) -> "$k=$v" }
+    "${clock(l.t)} ${l.level.name} ${oneLineText(l.src)} ${oneLineText(l.msg)}" +
+        if (l.fields.isEmpty()) "" else " " + l.fields.entries.sortedBy { it.key }
+            .joinToString(" ") { (k, v) -> "${oneLineText(k)}=${oneLineText(v)}" }
 
 @Composable
 internal fun flowTone(state: FlowState): Tone = when (state) {
@@ -136,10 +165,14 @@ internal fun PillSearch(query: String, hint: String, tag: String, modifier: Modi
     val icon = if (compact) 18.dp else 20.dp
     TextField(
         rememberSyncedTextFieldState(query, onQuery),
-        modifier.fillMaxWidth().testTag(tag),
+        // Placeholder is not a label: it leaves the semantics tree once text
+        // is entered, and the field then announces only its value.
+        modifier.fillMaxWidth().semantics { contentDescription = hint }.testTag(tag),
         placeholder = { Text(hint) },
         leadingIcon = { Icon(Lucide.Search, null, Modifier.size(icon)) },
-        trailingIcon = if (query.isEmpty()) null else ({ IconAction({ onQuery("") }, "Clear", kind = IconActionKind.Plain) { Icon(Lucide.X, "Clear", Modifier.size(icon)) } }),
+        // The action carries the "Clear" label; the glyph itself stays unlabelled so a
+        // screen reader does not announce it twice.
+        trailingIcon = if (query.isEmpty()) null else ({ IconAction({ onQuery("") }, "Clear", kind = IconActionKind.Plain) { Icon(Lucide.X, null, Modifier.size(icon)) } }),
         lineLimits = TextFieldLineLimits.SingleLine,
         textStyle = if (compact) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodyLarge,
         shape = AppTheme.shapes.pill,

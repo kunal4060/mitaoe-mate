@@ -9,15 +9,16 @@
 
 use std::cmp;
 use std::collections::{BTreeMap, VecDeque};
+use std::fmt;
 
 use futures::channel::oneshot;
 use serde_json::{Value as JsonValue, json};
 
 use super::value::{ConvexError, ConvexValue as Value};
 use super::wire::{
-    self, AuthenticationToken, CanonicalizedUdfPath, ClientMessage, IdentityVersion, QueryId,
-    QuerySetModification, QuerySetVersion, SerializedArgs, SessionRequestSeqNumber,
-    StateModification, StateVersion, Timestamp, UdfPath,
+    self, AuthenticationToken, CanonicalizedUdfPath, ClientMessage, IdentityVersion,
+    LogLinesMessage, QueryId, QuerySetModification, QuerySetVersion, SerializedArgs,
+    SessionRequestSeqNumber, StateModification, StateVersion, Timestamp, UdfPath,
 };
 
 /// Why the protocol must restart (convex's `sync::ReconnectProtocolReason`).
@@ -35,13 +36,47 @@ macro_rules! convex_logs {
 mod query_result;
 mod request_manager;
 
+/// A server frame is capped, but one frame can still carry thousands of log
+/// lines (or one enormous one): only a bounded, sanitized prefix reaches
+/// the log (a line's own newlines/escapes must not forge log lines).
+fn emit_log_lines(lines: LogLinesMessage) {
+    const MAX_LINES: usize = 100;
+    const MAX_CHARS: usize = 512;
+    for line in lines.0.into_iter().take(MAX_LINES) {
+        if line.chars().count() > MAX_CHARS {
+            convex_logs!("{}...", super::sanitize_for_log(&line, MAX_CHARS));
+        } else {
+            convex_logs!("{}", super::sanitize_for_log(&line, MAX_CHARS));
+        }
+    }
+}
+
+/// A bounded, sanitized prefix of a server error message, for the log (the
+/// full text still reaches the caller / the reconnect reason, capped there).
+fn log_prefix(text: &str) -> String {
+    const MAX_CHARS: usize = 512;
+    if text.chars().count() > MAX_CHARS {
+        format!("{}...", super::sanitize_for_log(text, MAX_CHARS))
+    } else {
+        super::sanitize_for_log(text, MAX_CHARS)
+    }
+}
+
 pub use query_result::{FunctionResult, QueryResults};
 use request_manager::{RequestId, RequestManager, RequestType};
 
-#[derive(Clone, Eq, PartialEq, PartialOrd, Ord, Debug)]
+#[derive(Clone, Eq, PartialEq, PartialOrd, Ord)]
 struct QueryToken(String);
 
-#[derive(Clone, Debug)]
+/// Never the token text: it is the query path plus its serialized
+/// arguments, which can carry a regno or other student data.
+impl fmt::Debug for QueryToken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("QueryToken(<redacted>)")
+    }
+}
+
+#[derive(Clone)]
 struct LocalQuery {
     id: QueryId,
     canonicalized_udf_path: CanonicalizedUdfPath,
@@ -51,6 +86,19 @@ struct LocalQuery {
     /// Must be incremented each time a new subscription is added, and never
     /// decremented.
     subscription_index: usize,
+}
+
+/// Argument values stay out (they can carry a regno or other student
+/// data); the path and argument names are the diagnostic part.
+impl fmt::Debug for LocalQuery {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LocalQuery")
+            .field("id", &self.id)
+            .field("canonicalized_udf_path", &self.canonicalized_udf_path)
+            .field("args", &self.args.keys().collect::<Vec<_>>())
+            .field("subscription_index", &self.subscription_index)
+            .finish()
+    }
 }
 
 /// An identifier for a single subscriber to a query.
@@ -224,6 +272,7 @@ impl RemoteQuerySet {
         start_version: StateVersion,
         end_version: StateVersion,
         modifications: Vec<StateModification<Value>>,
+        subscribed: &BTreeMap<QueryId, QueryToken>,
     ) -> Result<(), ReconnectProtocolReason> {
         if start_version != self.version {
             tracing::error!(
@@ -234,6 +283,19 @@ impl RemoteQuerySet {
             );
             return Err("StartVersionMismatch".into());
         }
+        // No component may move backwards: a regressed end version would
+        // rewind the query-set/identity/timestamp the next transition (and
+        // the mutation fence) is checked against, then mismatch forever.
+        if end_version.query_set < start_version.query_set
+            || end_version.identity < start_version.identity
+            || end_version.ts < start_version.ts
+        {
+            tracing::error!(
+                "INTERNAL BUG: Protocol Error end_version {end_version:?} regresses from \
+                 start_version {start_version:?}"
+            );
+            return Err("EndVersionRegression".into());
+        }
         for modification in modifications {
             match modification {
                 StateModification::QueryUpdated {
@@ -242,11 +304,16 @@ impl RemoteQuerySet {
                     log_lines,
                     journal: _,
                 } => {
-                    for log_line in log_lines.0 {
-                        convex_logs!("{}", log_line);
+                    emit_log_lines(log_lines);
+                    // Only a subscribed query's result is kept: a buggy or
+                    // hostile server naming fresh query ids in every
+                    // transition must not grow this map without bound (the
+                    // ids are never reused, so an unsubscribed result can
+                    // never become wanted later).
+                    if subscribed.contains_key(&query_id) {
+                        self.remote_query_set
+                            .insert(query_id, FunctionResult::Value(value));
                     }
-                    self.remote_query_set
-                        .insert(query_id, FunctionResult::Value(value));
                 }
                 StateModification::QueryFailed {
                     query_id,
@@ -255,9 +322,7 @@ impl RemoteQuerySet {
                     journal: _,
                     error_data,
                 } => {
-                    for log_line in log_lines.0 {
-                        convex_logs!("{}", log_line);
-                    }
+                    emit_log_lines(log_lines);
                     let function_result = match error_data {
                         Some(v) => FunctionResult::ConvexError(ConvexError {
                             message: error_message,
@@ -265,7 +330,9 @@ impl RemoteQuerySet {
                         }),
                         None => FunctionResult::ErrorMessage(error_message),
                     };
-                    self.remote_query_set.insert(query_id, function_result);
+                    if subscribed.contains_key(&query_id) {
+                        self.remote_query_set.insert(query_id, function_result);
+                    }
                 }
                 StateModification::QueryRemoved { query_id } => {
                     self.remote_query_set.remove(&query_id);
@@ -378,12 +445,29 @@ impl BaseConvexClient {
     }
 
     /// Pop the next message from the outgoing message queue.
+    ///
+    /// Popping is not sending: an action is only marked sent by
+    /// [`Self::mark_action_sent`] once its frame is handed to the socket, so
+    /// one still queued when the socket dies is sent on the next socket
+    /// instead of being failed as in flight.
     pub fn pop_next_message(&mut self) -> Option<ClientMessage> {
-        let message = self.outgoing_message_queue.pop_front()?;
-        if let ClientMessage::Action { request_id, .. } = &message {
-            self.request_manager.mark_sent(RequestId::new(*request_id));
-        }
-        Some(message)
+        self.outgoing_message_queue.pop_front()
+    }
+
+    /// The action's frame is being handed to the socket now.
+    pub fn mark_action_sent(&mut self, request_id: SessionRequestSeqNumber) {
+        self.request_manager.mark_sent(RequestId::new(request_id));
+    }
+
+    /// The action's frame never reached the socket after all.
+    pub fn mark_action_unsent(&mut self, request_id: SessionRequestSeqNumber) {
+        self.request_manager.mark_unsent(RequestId::new(request_id));
+    }
+
+    /// The identity version the server should be at once it has applied the
+    /// latest `Authenticate` (0 before any, reset by a restart).
+    pub fn identity_version(&self) -> IdentityVersion {
+        self.state.identity_version
     }
 
     /// Discard unsent messages while disconnected (canonical state rebuilds them on open).
@@ -416,9 +500,16 @@ impl BaseConvexClient {
                 client_clock_skew: _,
                 server_ts: _,
             } => {
+                // Observe only once applied: a rejected transition (start
+                // version mismatch) must not advance the timestamp the next
+                // `Connect` claims to have seen.
+                self.remote_query_set.transition(
+                    start_version,
+                    end_version,
+                    modifications,
+                    &self.state.query_id_to_token,
+                )?;
                 self.observe_timestamp(end_version.ts);
-                self.remote_query_set
-                    .transition(start_version, end_version, modifications)?;
                 self.request_manager
                     .remove_and_notify_completed(end_version.ts);
                 self.sync_latest_results();
@@ -430,13 +521,8 @@ impl BaseConvexClient {
                 ts,
                 log_lines,
             } => {
-                for log_line in log_lines.0 {
-                    convex_logs!("{}", log_line);
-                }
+                emit_log_lines(log_lines);
 
-                if let Some(ts) = ts {
-                    self.observe_timestamp(ts);
-                }
                 let request_id = RequestId::new(request_id);
                 self.request_manager.update_request(
                     &request_id,
@@ -444,6 +530,9 @@ impl BaseConvexClient {
                     result.into(),
                     ts,
                 )?;
+                if let Some(ts) = ts {
+                    self.observe_timestamp(ts);
+                }
                 if self.remote_query_set.version.ts > Timestamp::MIN {
                     self.request_manager
                         .remove_and_notify_completed(self.remote_query_set.version.ts);
@@ -455,15 +544,18 @@ impl BaseConvexClient {
                 ..
             } => {
                 tracing::error!(
-                    "AuthError: {error_message} for identity version {base_version:?}. Restarting \
-                     protocol."
+                    "AuthError: {} for identity version {base_version:?}. Restarting protocol.",
+                    log_prefix(&error_message)
                 );
                 return Err(format!(
                     "AuthError: {error_message} for identity version {base_version:?}"
                 ));
             }
             ServerMessage::FatalError { error_message } => {
-                tracing::error!("FatalError: {error_message}. Restarting protocol.");
+                tracing::error!(
+                    "FatalError: {}. Restarting protocol.",
+                    log_prefix(&error_message)
+                );
                 return Err(format!("FatalError: {error_message}"));
             }
             ServerMessage::ActionResponse {
@@ -471,9 +563,7 @@ impl BaseConvexClient {
                 result,
                 log_lines,
             } => {
-                for log_line in log_lines.0 {
-                    convex_logs!("{}", log_line);
-                }
+                emit_log_lines(log_lines);
                 let request_id = RequestId::new(request_id);
                 self.request_manager.update_request(
                     &request_id,
@@ -496,6 +586,12 @@ impl BaseConvexClient {
     /// (mitaoemate: used when auth fails for good or the client closes).
     pub fn cancel_requests(&mut self) {
         self.request_manager = RequestManager::new();
+    }
+
+    /// How many remote results are retained (test: unsubscribed ids are not).
+    #[cfg(test)]
+    pub(crate) fn remote_result_count(&self) -> usize {
+        self.remote_query_set.remote_query_set.len()
     }
 
     /// Grab a snapshot of the latest query results to all subscribed queries.

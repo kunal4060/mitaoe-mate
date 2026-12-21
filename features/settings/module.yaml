@@ -1,4 +1,4 @@
-# Settings hub, pages, appearance, tabs, sync, live updates, OTP auto-fill and semester picker: depends on design (and through it core), never on another feature.
+# Settings hub, pages, appearance, tabs, sync, live updates and semester picker (demo-only build; no OTP/credential rows): depends on design (and through it core), never on another feature.
 product:
   type: kmp/lib
   platforms: [android, iosArm64, iosSimulatorArm64]
@@ -8,10 +8,18 @@ apply:
 
 dependencies:
   - //design
+  # Appearance.kt imports androidx.graphics.shapes.Morph directly. Declared
+  # directly: it previously arrived only transitively (material3 api /
+  # foundation runtime), so a Compose bump could drop it from settings'
+  # compile classpath. 1.1.0 is the version material3/foundation 1.13 pull.
+  - androidx.graphics:graphics-shapes:1.1.0
 
 dependencies@android:
   # Notification permission launcher (BackgroundSyncSetting, rememberSwitchEffects).
   - androidx.activity:activity-compose:1.13.0
+  # SettingsAndroid.kt imports androidx.annotation.StyleRes directly; it
+  # previously arrived only transitively. Same 1.11.0 core declares.
+  - androidx.annotation:annotation:1.11.0
 
 settings:
   android:

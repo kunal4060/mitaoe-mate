@@ -35,16 +35,10 @@ pub(super) fn edge_error(path: &str, error: CallError) -> EdgeError {
         CallError::Closed => EdgeError::Offline,
         CallError::Message(message) => {
             let missing = message.contains("Could not find public function");
-            // Only the first line: later ones can quote the arguments (a validator's `Value:`),
-            // which may hold credentials. The first carries the request id when redacted.
-            let reason: String = message
-                .lines()
-                .next()
-                .unwrap_or("")
-                .chars()
-                .take(300)
-                .collect();
-            warn!(path, missing, reason = reason.as_str(), "server failed");
+            // Never log the message text, not even its first line: a
+            // validator or function error can quote the arguments on that
+            // same line, and they may hold credentials.
+            warn!(path, missing, "server failed");
             EdgeError::Status {
                 code: if missing {
                     ServerCode::NotFound
@@ -61,26 +55,17 @@ pub(super) fn edge_error(path: &str, error: CallError) -> EdgeError {
                 text("code").map_or(ServerCode::ServerError, |code| ServerCode::parse(&code));
             let message = text("error").unwrap_or(message);
             // These answer the phone's own state (an expired JWT, a removed phone, the demo):
-            // the caller handles them. Any other code is worth a look.
+            // the caller handles them. Any other code is worth a look. The
+            // server's message text is never logged: it can quote arguments.
             if matches!(
                 code,
                 ServerCode::Unauthenticated
                     | ServerCode::DeviceRemoved
                     | ServerCode::DemoUnavailable
             ) {
-                info!(
-                    path,
-                    code = code.as_str(),
-                    message = message.as_str(),
-                    "server refused"
-                );
+                info!(path, code = code.as_str(), "server refused");
             } else {
-                warn!(
-                    path,
-                    code = code.as_str(),
-                    message = message.as_str(),
-                    "server refused"
-                );
+                warn!(path, code = code.as_str(), "server refused");
             }
             EdgeError::Status { code, message }
         }
@@ -156,6 +141,25 @@ impl Core {
         self.send(flow, kind, path, args).await
     }
 
+    /// [`Self::run`] on a backend the caller already holds (and set auth on):
+    /// a server switch between setting that auth and dispatch must not send
+    /// the call on the new server's socket under whatever identity it holds.
+    pub(super) async fn run_on(
+        &self,
+        backend: &Arc<dyn Backend>,
+        flow: &str,
+        kind: Kind,
+        path: &str,
+        args: Value,
+    ) -> Result<Value, CallError> {
+        let args = if kind == Kind::Query {
+            args
+        } else {
+            with_flow(flow, args)
+        };
+        self.send_on(backend.clone(), flow, kind, path, args).await
+    }
+
     /// Runs `path` with `args` as they are, logged in `flow`.
     async fn send(
         &self,
@@ -165,6 +169,17 @@ impl Core {
         args: Value,
     ) -> Result<Value, CallError> {
         let backend = self.backend().map_err(|_| CallError::Closed)?;
+        self.send_on(backend, flow, kind, path, args).await
+    }
+
+    async fn send_on(
+        &self,
+        backend: Arc<dyn Backend>,
+        flow: &str,
+        kind: Kind,
+        path: &str,
+        args: Value,
+    ) -> Result<Value, CallError> {
         let timeout = if is_engine_path(path) {
             ENGINE_TIMEOUT
         } else {
@@ -178,19 +193,23 @@ impl Core {
         )
         .await
         .unwrap_or_else(|late| (Err(late), Served::Server));
+        // Parsed, never the raw server string: an unknown code is logged, so
+        // it must collapse to the token-shaped form `ServerCode` keeps.
         let outcome = match &answer {
-            Ok(_) => "ok",
-            Err(CallError::Closed) => "offline",
-            Err(CallError::Message(_)) => "failed",
+            Ok(_) => "ok".to_string(),
+            Err(CallError::Closed) => "offline".to_string(),
+            Err(CallError::Message(_)) => "failed".to_string(),
             Err(CallError::Convex { data, .. }) => data
                 .get("code")
                 .and_then(Value::as_str)
-                .unwrap_or("refused"),
+                .map_or_else(|| "refused".to_string(), |code| {
+                    ServerCode::parse(code).as_str().to_string()
+                }),
         };
         let ms = started.elapsed().as_millis() as u64;
         // `served = Local`: a live watch held the answer (Convex never saw this read), so a
         // query's flow is traced here, never in its arguments, which would split the cache.
-        info!(flow, path, ?kind, ?served, ms, outcome, "server call");
+        info!(flow, path, ?kind, ?served, ms, outcome = outcome.as_str(), "server call");
         answer
     }
 
@@ -233,24 +252,39 @@ impl Core {
         payload: &Value,
     ) -> Result<Value, EdgeError> {
         let text = payload.to_string();
+        // One backend for both attempts: a server switch during the
+        // `stale_time` retry must not re-send this signed payload (a proved
+        // ticket, say) to the new server.
+        let backend = self.backend()?;
         let mut retried = false;
         loop {
             let device = self.device();
             let time = self.shared.unix_now().saturating_add(device.clock_offset);
-            let signed = json!({
-                "key": device_sig::public_key(device.seed.expose()).unwrap_or_default(),
-                "time": time,
-                "sig": device_sig::sign(
+            let (Some(key), Some(sig)) = (
+                device_sig::public_key(device.seed.expose()),
+                device_sig::sign(
                     device.seed.expose(),
                     "CALL",
                     &format!("/{path}"),
                     time,
-                    text.as_bytes()
-                )
-                .unwrap_or_default(),
+                    text.as_bytes(),
+                ),
+            ) else {
+                // Never send an unsigned/empty-key call and let the server's
+                // refusal masquerade as a server verdict on this install.
+                warn!(path, "device key unusable: signed call not sent");
+                return Err(EdgeError::Status {
+                    code: ServerCode::IdentityFailed,
+                    message: "This phone's server identity is damaged. Sign in again.".into(),
+                });
+            };
+            let signed = json!({
+                "key": key,
+                "time": time,
+                "sig": sig,
             });
             let args = json!({ "signed": signed, "payload": text });
-            match self.run(flow, kind, path, args).await {
+            match self.run_on(&backend, flow, kind, path, args).await {
                 Err(CallError::Convex { data, .. })
                     if !retried
                         && data
@@ -264,9 +298,18 @@ impl Core {
                     let server_time =
                         server_time.map(|t| if t > 10_000_000_000 { t / 1000 } else { t });
                     let now = self.shared.unix_now();
-                    let offset = server_time.unwrap_or(now).saturating_sub(now);
-                    info!(offset, "clock offset from the server");
-                    self.set_clock_offset(offset);
+                    // No (or an absurd) `serverTime`: keep the offset we
+                    // have rather than resetting a good one to zero, or
+                    // persisting a poisoned one every later signed call and
+                    // JWT expiry check would trust, on a malformed refusal.
+                    // 2020..2100 still fixes a phone clock set years off.
+                    if let Some(server_time) = server_time
+                        .filter(|t| (1_577_836_800..4_102_444_800).contains(t))
+                    {
+                        let offset = server_time.saturating_sub(now);
+                        info!(offset, "clock offset from the server");
+                        self.set_clock_offset(offset);
+                    }
                     retried = true;
                 }
                 answer => return answer.map_err(|error| edge_error(path, error)),
@@ -305,7 +348,21 @@ impl Core {
                 }
                 Err(error) => return Err(error),
             };
-            let answer = self.run(flow, kind, path, args.clone()).await;
+            // The identity changed while it was being taken (student or
+            // server switch, sign-out, removal): these arguments were meant
+            // for the earlier identity, so never dispatch them under the new
+            // one. The caller retries as whoever is signed in now. The
+            // backend is captured before the check and dispatched on
+            // directly: a server switch after the check closes that client
+            // instead of the call landing on the new server's socket (with
+            // whatever it carries, e.g. a saved password) under no identity
+            // or the new one.
+            let backend = self.backend().map_err(|_| CoreError::Offline)?;
+            if self.shared.backend_state().auth.stamp().generation != stamp.generation {
+                info!(path, gen = stamp.generation, "identity changed: call not sent");
+                return Err(CoreError::Offline);
+            }
+            let answer = self.run_on(&backend, flow, kind, path, args.clone()).await;
             let code = match &answer {
                 Err(CallError::Convex { data, .. }) => data
                     .get("code")
@@ -317,6 +374,13 @@ impl Core {
                 Some(ServerCode::Unauthenticated) if attempt == 0 => {
                     info!(path, jwt_epoch = stamp.jwt_epoch, "jwt refused: renewing");
                     self.on_jwt_rejected(Some(stamp.jwt_epoch));
+                }
+                Some(ServerCode::Unauthenticated) => {
+                    // Renewed once and still refused: drop that JWT too, so
+                    // the next call does not start from a known-rejected one.
+                    info!(path, jwt_epoch = stamp.jwt_epoch, "jwt refused again: dropping");
+                    self.on_jwt_rejected(Some(stamp.jwt_epoch));
+                    return Ok(answer.map_err(|error| edge_error(path, error)));
                 }
                 Some(ServerCode::DeviceRemoved) => {
                     warn!(path, gen = stamp.generation, "this install was removed on the server");

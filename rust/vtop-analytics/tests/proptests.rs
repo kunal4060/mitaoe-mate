@@ -125,6 +125,8 @@ proptest! {
     ) {
         let split = attendance_goal_split(goal, attended, held, left);
         let total = i64::from(held) + i64::from(left);
+        // Attended above held is impossible counts and caps at held.
+        let attended = attended.min(held);
         let oracle = (0..=left).find(|&m| (i64::from(attended) + i64::from(m)) * 100 >= i64::from(goal) * total);
         prop_assert_eq!(split.must_attend, oracle);
         prop_assert_eq!(split.can_miss, oracle.map_or(0, |m| left - m));
@@ -289,7 +291,9 @@ proptest! {
                     prop_assert!((p - expected).abs() <= 1e-9 * (1.0 + expected.abs()));
                 }
             } else if total_credits == 0.0 {
-                prop_assert_eq!(p, 0.0);
+                // 0/0 has no projection; reaching here means
+                // plan_gpa fabricated one.
+                prop_assert!(false, "projected {p} over no credits at all");
             }
         }
         if let (Some(c), Some(n)) = (plan.current, plan.needed) {

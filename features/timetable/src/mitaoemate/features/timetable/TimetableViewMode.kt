@@ -14,6 +14,8 @@ import com.composables.icons.lucide.Columns3
 import com.composables.icons.lucide.ListTodo
 import com.composables.icons.lucide.Lucide
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import mitaoemate.core.SettingChange
 import mitaoemate.core.TimetableViewMode
 import mitaoemate.data.Settings
@@ -28,6 +30,10 @@ fun timetableViewMode(): TimetableViewMode = Settings.current.timetableView
 fun TimetableViewToggleButton() {
     val haptics = rememberHaptics()
     val scope = rememberCoroutineScope()
+    // Serializes rapid taps: each toggle reads the latest mode only after the previous
+    // write has landed, so a double tap flips twice instead of both taps computing the
+    // same next mode from the mode captured at composition.
+    val toggleLock = remember { Mutex() }
     val current = timetableViewMode()
     val label = when {
         current == TimetableViewMode.AGENDA -> "Show weekly timetable"
@@ -37,10 +43,15 @@ fun TimetableViewToggleButton() {
         onPress = {
             haptics.tick()
             scope.launch {
-                flow("timetable.toggle") { id ->
-                    val next = if (current == TimetableViewMode.AGENDA) TimetableViewMode.WEEKLY else TimetableViewMode.AGENDA
-                    Settings.set(SettingChange.TimetableView(next))
-                    Log.info("ui.timetable", "view ${next.name.lowercase()}", id, mapOf("view" to next.name.lowercase()))
+                toggleLock.withLock {
+                    flow("timetable.toggle") { id ->
+                        val next = if (timetableViewMode() == TimetableViewMode.AGENDA) TimetableViewMode.WEEKLY else TimetableViewMode.AGENDA
+                        if (Settings.apply(SettingChange.TimetableView(next))) {
+                            Log.info("ui.timetable", "view ${next.name.lowercase()}", id, mapOf("view" to next.name.lowercase()))
+                        } else {
+                            Log.warn("ui.timetable", "view toggle not applied", id)
+                        }
+                    }
                 }
             }
         },

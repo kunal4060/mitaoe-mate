@@ -8,6 +8,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.*
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
@@ -40,7 +42,12 @@ internal fun LazyListScope.classHistory(classes: List<AttendedClass>, showCounts
         }
         return
     }
-    val months = classes.groupBy { formatDay(it.day, "MMMM yyyy") }
+    // Newest first is the core's contract, but a drifted order must not
+    // scramble the month groups or the rows inside them.
+    val ordered = classes.sortedWith(
+        compareByDescending<AttendedClass> { it.day }.thenByDescending { it.start ?: -1 },
+    )
+    val months = ordered.groupBy { formatDay(it.day, "MMMM yyyy") }
     months.entries.forEachIndexed { i, (month, rows) ->
         item("history.$month") {
             val posted = rows.count { it.status != null && it.status != ClassStatus.OTHER }
@@ -48,7 +55,8 @@ internal fun LazyListScope.classHistory(classes: List<AttendedClass>, showCounts
             Column(Modifier.fillMaxWidth().then(if (i == 0) Modifier.testTag("attendance.detail.history") else Modifier)) {
                 Row(Modifier.padding(start = Space.sm, end = Space.sm, bottom = Space.sm), verticalAlignment = Alignment.CenterVertically) {
                     Text(month, Modifier.weight(1f), style = MaterialTheme.typography.titleMediumEmphasized)
-                    if (showCounts) {
+                    // All not-posted/OTHER month: "0/0" is no figure.
+                    if (showCounts && posted > 0) {
                         Text("$present/$posted", style = MaterialTheme.typography.labelLarge.nums(), fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
@@ -69,9 +77,21 @@ private fun ClassRow(row: AttendedClass, shape: Shape) {
     val h24 = is24Hour()
     val (label, tone) = row.status.look()
     val tint = row.status == ClassStatus.ABSENT || row.status == ClassStatus.ON_DUTY
+    val time = row.start?.let { start -> row.end?.let { "${clock(start, h24)}–${clock(it, h24)}" } ?: clock(start, h24) }
+    val title = listOfNotNull(row.slot.trim().ifBlank { null }, time).joinToString(" · ")
     Row(
         Modifier.fillMaxWidth().background(AppTheme.colors.card, shape).padding(start = 10.dp, end = Space.md, top = 10.dp, bottom = 10.dp)
-            .testTag("attendance.detail.history.${row.day}"),
+            .testTag("attendance.detail.history.${row.day}")
+            // One TalkBack stop per class, date and status included, instead
+            // of date tile, slot and chip as three fragments.
+            .semantics(mergeDescendants = true) {
+                contentDescription = listOfNotNull(
+                    formatDay(row.day, "EEEE d MMMM"),
+                    title.ifBlank { null },
+                    label,
+                    row.remark.trim().ifBlank { null },
+                ).joinToString(", ")
+            },
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(
@@ -85,15 +105,24 @@ private fun ClassRow(row: AttendedClass, shape: Shape) {
         }
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
-            val time = row.start?.let { start -> row.end?.let { "${clock(start, h24)}–${clock(it, h24)}" } ?: clock(start, h24) }
-            Text(
-                listOfNotNull(row.slot.ifBlank { null }, time).joinToString(" · "),
+            // No slot and no time: no empty title line taking row height.
+            if (title.isNotBlank()) Text(
+                title,
                 style = MaterialTheme.typography.bodyMediumEmphasized.nums(),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             if (row.remark.isNotBlank()) {
-                Text(row.remark, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+                // Capped visually (the TalkBack description above keeps
+                // the whole remark): a paragraph-length ERP remark must
+                // not stretch one history row down the screen.
+                Text(
+                    row.remark,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.onSurfaceVariant,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
         Spacer(Modifier.width(Space.sm))

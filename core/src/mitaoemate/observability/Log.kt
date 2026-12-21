@@ -19,14 +19,29 @@ object Log {
         try {
             logEvent(level, src, flow, msg, fields)
         } catch (e: Throwable) {
-            // The native library isn't loaded (or failed to): platform fallback only.
-            platformLogFallback(level, src, "${flow.orEmpty()} $msg $fields ($e)")
+            // The native library isn't loaded (or failed to): platform fallback
+            // only. It bypasses Rust's name/value redaction, so it must not
+            // carry msg/fields/exception text (any may embed a secret or PII)
+            // into logcat/NSLog — level, src, flow and the failure class only.
+            platformLogFallback(level, src, "${flow.orEmpty()} log pipeline unavailable: ${e::class.simpleName}")
         }
     }
 
     fun catchUncaught() {
         installUncaughtHandler { threadName, e ->
-            error("crash", "uncaught on $threadName: $e", fields = mapOf("stack" to e.stackTraceToString()))
+            // Class and frames only, never the exception text: a message
+            // can embed a bare secret/PII the Rust scrubber cannot see
+            // (no `name=` for it to key on), and this log is shareable.
+            // stackTraceToString's first/`Caused by:` lines carry that
+            // text; the frame lines (`\tat …`) are the diagnostic part.
+            val frames = e.stackTraceToString().lineSequence()
+                .filter { it.startsWith("\tat ") || it.startsWith("\t...") }
+                .joinToString("\n")
+            error(
+                "crash",
+                "uncaught on $threadName: ${e::class.simpleName}",
+                fields = mapOf("stack" to frames),
+            )
         }
     }
 }

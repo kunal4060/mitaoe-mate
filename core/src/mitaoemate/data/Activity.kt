@@ -4,6 +4,7 @@ import kotlin.coroutines.cancellation.CancellationException
 import mitaoemate.core.ActivityEntry
 import mitaoemate.core.ActivityRun
 import mitaoemate.core.TrackEnd
+import mitaoemate.observability.Log
 
 val ActivityEntry.isRunning: Boolean get() = run is ActivityRun.Running
 
@@ -31,14 +32,37 @@ object Activity {
 
     suspend fun <T> track(label: String, flow: String, block: suspend () -> T): T {
         val core = AppCore.await()
-        val id = core.trackStart(flow, label)
-        return try {
-            block().also { core.trackEnd(flow, id, TrackEnd.Done) }
+        // Tracking is observability, never the work: a start/end that throws (the
+        // push into the shell rides these calls) must not stop the block, mask its
+        // failure, or turn its success into a failure the caller retries. Logged
+        // by class only, like the other housekeeping paths.
+        val id = try {
+            core.trackStart(flow, label)
         } catch (e: CancellationException) {
-            core.trackEnd(flow, id, TrackEnd.Cancelled)
             throw e
         } catch (e: Throwable) {
-            core.trackEnd(flow, id, TrackEnd.Failed(problemOf(e, flow)))
+            // Throwable, not Exception: a native-load Error from the shell push
+            // must not stop the block either (as enforceStoreCap's housekeeping).
+            Log.warn("activity", "track start failed: ${e::class.simpleName}", flow)
+            null
+        }
+        fun end(make: () -> TrackEnd) {
+            val trackId = id ?: return
+            try {
+                core.trackEnd(flow, trackId, make())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                Log.warn("activity", "track end failed: ${e::class.simpleName}", flow)
+            }
+        }
+        return try {
+            block().also { end { TrackEnd.Done } }
+        } catch (e: CancellationException) {
+            end { TrackEnd.Cancelled }
+            throw e
+        } catch (e: Throwable) {
+            end { TrackEnd.Failed(problemOf(e, flow)) }
             throw e
         }
     }

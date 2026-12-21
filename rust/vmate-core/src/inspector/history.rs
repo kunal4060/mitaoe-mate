@@ -4,8 +4,8 @@
 //! start and after a background sync); [`activity_trim`] drops the oldest lines.
 
 use std::collections::HashSet;
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -14,7 +14,9 @@ use tracing::{info, warn};
 
 use super::{LogView, locked};
 use crate::store::write_atomic;
-use vmate_domain::policy::inspector_runs::{PageHit, Run, RunKind, RunStep, RunTrigger, StepState};
+use vmate_domain::policy::inspector_runs::{
+    PageHit, Run, RunKind, RunStep, RunTrigger, StepState, settle_otp,
+};
 
 const FILE: &str = "activity.jsonl";
 /// Upper bound on log lines scanned when archiving finished runs (app.jsonl + .1 hold ~2 MiB).
@@ -158,9 +160,38 @@ fn path(cache: &Path) -> PathBuf {
     cache.join(FILE)
 }
 
+/// Past this, only the tail is read: the store cap trims the file to a
+/// share of 10 MiB, so a far larger one is tampered/restored garbage and
+/// must not be read whole on every Activity open.
+const MAX_LOAD_BYTES: u64 = 16 * 1024 * 1024;
+
+fn read_tail(path: &Path, max: u64) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let read = File::open(path).and_then(|mut file| {
+        let len = file.metadata()?.len();
+        file.seek(SeekFrom::Start(len.saturating_sub(max)))?;
+        file.read_to_end(&mut bytes).map(drop)
+    });
+    if read.is_err() {
+        return Vec::new();
+    }
+    bytes
+}
+
 fn load_unlocked(cache: &Path) -> Vec<Run> {
-    let text = fs::read_to_string(path(cache)).unwrap_or_default();
-    text.lines().rev().filter_map(decode).collect()
+    // Lossy, not read_to_string: one torn append splitting a multi-byte
+    // character must cost its own line, not the whole history (and a
+    // strict read also wedged `activity_trim` on the same file forever).
+    let bytes = read_tail(&path(cache), MAX_LOAD_BYTES);
+    let text = String::from_utf8_lossy(&bytes);
+    // Newest copy of an id wins: a legacy file can hold duplicates, and
+    // two runs sharing an id crash Activity's keyed list outright.
+    let mut seen: HashSet<String> = HashSet::new();
+    text.lines()
+        .rev()
+        .filter_map(decode)
+        .filter(|run| seen.insert(run.id.clone()))
+        .collect()
 }
 
 /// Every saved run, newest first; unreadable lines are skipped.
@@ -175,7 +206,14 @@ pub fn activity_save(cache_dir: String, since: i64) {
     let cache = Path::new(&cache_dir);
     let view = LogView::open(cache, MAX_SAVE_LOG_LINES);
     view.poll();
-    let candidates = view.finished_runs(since);
+    let mut candidates = view.finished_runs(since);
+    // Settle OTP waits from before this process (pending = true settles
+    // only those): unsettled they read as waiting, the filter below drops
+    // them, and a run that ended at the OTP prompt is never archived —
+    // Activity shows it settled from the log until the log rolls over,
+    // then it is gone. A wait from this process may still be answered,
+    // so it stays waiting and unarchived until a later save.
+    settle_otp(&mut candidates, true, since);
     let _lock = locked(&LOCK);
     // By id, not time: a run stamped while the phone's clock was ahead would hold back every later one.
     let saved: HashSet<String> = load_unlocked(cache).into_iter().map(|run| run.id).collect();
@@ -189,6 +227,22 @@ pub fn activity_save(cache_dir: String, since: i64) {
     if text.is_empty() {
         return;
     }
+    // A crash mid-append leaves a torn last line with no newline: without
+    // one first, this batch glues onto it and both lines decode as none.
+    let torn_tail = File::open(path(cache))
+        .and_then(|mut file| {
+            let len = file.metadata()?.len();
+            if len == 0 {
+                return Ok(false);
+            }
+            file.seek(SeekFrom::Start(len - 1))?;
+            let mut last = [0u8; 1];
+            file.read_exact(&mut last)?;
+            Ok(last[0] != b'\n')
+        })
+        .unwrap_or(false);
+    let saved_runs = text.lines().count();
+    let text = if torn_tail { format!("\n{text}") } else { text };
     let written = OpenOptions::new()
         .create(true)
         .append(true)
@@ -197,7 +251,7 @@ pub fn activity_save(cache_dir: String, since: i64) {
     match written {
         Ok(()) => info!(
             src = "activity",
-            runs = text.lines().count(),
+            runs = saved_runs,
             bytes = activity_bytes(cache_dir),
             "history saved"
         ),
@@ -214,23 +268,30 @@ pub(crate) fn activity_bytes(cache_dir: String) -> u64 {
 pub(crate) fn activity_trim(cache_dir: String, max: u64) {
     let path = path(Path::new(&cache_dir));
     let _lock = locked(&LOCK);
-    let Ok(text) = fs::read_to_string(&path) else {
+    // Bytes, not read_to_string: a torn append's invalid UTF-8 must not
+    // wedge the cap — trimming is how the file ever shrinks again.
+    let Ok(meta) = fs::metadata(&path) else {
         return;
     };
-    let mut size = text.len() as u64;
-    if size <= max {
+    if meta.len() <= max {
         return;
     }
-    let mut rest = text.as_str();
+    // Only the kept tail is read, however large the file grew: trimming is
+    // how it shrinks again, and reading it whole first could OOM on the
+    // very file the cap exists to bound. The partial first line of the
+    // tail is dropped by the newline scan below.
+    let bytes = read_tail(&path, max.saturating_add(1024 * 1024));
+    let mut size = bytes.len() as u64;
+    let mut rest: &[u8] = &bytes;
     while size > max {
-        let Some((line, after)) = rest.split_once('\n') else {
-            rest = "";
+        let Some(at) = rest.iter().position(|&byte| byte == b'\n') else {
+            rest = &[];
             break;
         };
-        size -= line.len() as u64 + 1;
-        rest = after;
+        size -= at as u64 + 1;
+        rest = &rest[at + 1..];
     }
-    if let Err(error) = write_atomic(&path, rest.as_bytes()) {
+    if let Err(error) = write_atomic(&path, rest) {
         warn!(src = "activity", %error, "history not trimmed");
     }
 }

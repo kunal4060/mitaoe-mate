@@ -28,8 +28,9 @@ import mitaoemate.core.CourseView
 import mitaoemate.core.Lecture
 import mitaoemate.core.FileLink
 import mitaoemate.core.PageId
+import mitaoemate.data.SemesterChoice
 import mitaoemate.data.Settings
-import mitaoemate.data.epochDayOf
+import mitaoemate.data.istDay
 import mitaoemate.data.rememberPage
 import mitaoemate.observability.StateRegistry
 import mitaoemate.observability.logAction
@@ -53,7 +54,7 @@ private const val UPCOMING_SHOWN = 3
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun CourseScreen(courseId: String) {
-    var picked by rememberSaveable(courseId) { mutableStateOf<String?>(null) }
+    var picked by rememberSaveable(courseId, SemesterChoice.selected) { mutableStateOf<String?>(null) }
     val insights = Settings.current.calculatedInsights
     val page = rememberPage<CourseView>(
         PageId.CoursePageCourse(courseId = courseId, classId = picked, insights = insights),
@@ -75,22 +76,26 @@ internal fun CourseScreen(courseId: String) {
         val plan = view.plan
         if (view.selected == null || plan == null) SectionPicker(view) { pick(it, "list") }
         else Plan(view, plan, onSwitch = { sheet = true })
-        if (sheet) SectionSheet(view.sections, view.selected, onPick = { pick(it, "sheet") }, onDismiss = { sheet = false })
+        if (sheet) SectionSheet(view.sections, view.selected, onPick = { if (it == view.selected) sheet = false else pick(it, "sheet") }, onDismiss = { sheet = false })
     }
 }
 
 @Composable
 private fun SectionPicker(view: CourseView, onPick: (String) -> Unit) {
-    LaunchedEffect(view) { StateRegistry.report("ui.coursepage.course", mapOf("code" to view.course.code, "sections" to view.sections.size, "selected" to null)) }
+    LaunchedEffect(view) { StateRegistry.report("ui.coursepage.course", mapOf("code" to view.course.code, "sections" to view.sections.size, "selected" to view.selected)) }
+    val rowKeys = remember(view.sections) { sectionRowKeys(view.sections) }
     LazyColumn(
         Modifier.fillMaxSize().testTag("coursepage.sections"),
         contentPadding = PaddingValues(start = Space.sm, top = Space.sm, end = Space.sm, bottom = LocalContentPadding.current.calculateBottomPadding() + Space.lg),
         verticalArrangement = Arrangement.spacedBy(Space.sm),
     ) {
+        item("demo_label") { DemoDataLabel() }
         item("title") { CourseTitle(view.course, large = true) }
         item("header") { SectionHeader("Sections", trailing = { Text("${view.sections.size}") }) }
-        items(view.sections, key = { it.classId }) { section ->
-            SectionRow(section, selected = false, onPress = { onPick(section.classId) }, Modifier.animateItem())
+        itemsIndexed(view.sections, key = { i, _ -> rowKeys[i] }) { i, section ->
+            // First row with the selected id only, as in SectionSheet/ClassHeader:
+            // a drifted duplicate class id must not also render as selected.
+            SectionRow(section, selected = i == view.sections.indexOfFirst { it.classId == view.selected }, onPress = { onPick(section.classId) }, Modifier.animateItem())
         }
         item("updated") { UpdatedFooter() }
     }
@@ -103,28 +108,48 @@ private fun Plan(view: CourseView, plan: CoursePlan, onSwitch: () -> Unit) {
     val openFile = rememberCourseFileOpener(opener)
     val scope = rememberCoroutineScope()
     val now by rememberNow()
-    val today = epochDayOf(now)
-    var withMaterialOnly by rememberSaveable(plan.classId) { mutableStateOf(false) }
-    var showAll by rememberSaveable(plan.classId) { mutableStateOf(false) }
+    // Lecture days are ERP (IST) civil dates, so "today" is the IST epoch day — not the
+    // phone-local day, which is off by one near midnight on a phone set to another zone.
+    val today = istDay(now)
+    var withMaterialOnly by rememberSaveable(plan.classId, SemesterChoice.selected) { mutableStateOf(false) }
+    var showAll by rememberSaveable(plan.classId, SemesterChoice.selected) { mutableStateOf(false) }
     var busy by remember { mutableStateOf(setOf<String>()) }
-    val download: (key: String, kind: String, keep: Boolean, fetch: suspend (Core, String) -> FileLink) -> Unit = { key, kind, keep, fetch ->
-        if (key !in busy) {
-            busy = busy + key
+    // Busy keys are section-scoped: switching section mid-download must neither spin the
+    // new section's same-named tile nor let the old download clear the new one's flag.
+    val busyHere = busy.filter { it.startsWith("${plan.classId}:") }.map { it.removePrefix("${plan.classId}:") }.toSet()
+    // Material busy keys carry their own namespace (materialBusyKey): a material
+    // whose ERP path is literally "syllabus"/"plan"/"general"/"all" must neither
+    // spin that file tile nor block its download (and vice versa).
+    val busyMaterials = busyMaterialPaths(busyHere)
+    // The busy key and the Docs id are separate: a kept file is reused by id, so
+    // the id must name the file itself (the syllabus by its path, a material by
+    // its path under its own namespace), not just the tile — a fixed "syllabus"
+    // id kept serving the first copy after ERP replaced the syllabus, and a
+    // material whose path happened to equal a tile key shared that tile's doc.
+    val download: (key: String, docId: String, kind: String, keep: Boolean, fetch: suspend (Core, String) -> FileLink) -> Unit = { key, docId, kind, keep, fetch ->
+        val scoped = "${plan.classId}:$key"
+        if (scoped !in busy) {
+            busy = busy + scoped
             scope.launch {
                 try {
-                    openFile("${plan.classId}:$key", kind, keep, fetch)
+                    openFile("${plan.classId}:$docId", kind, keep, fetch)
                 } finally {
-                    busy = busy - key
+                    busy = busy - scoped
                 }
             }
         }
     }
     val insights = Settings.current.calculatedInsights
-    val lectures = plan.lectures.filter { !withMaterialOnly || it.materials.isNotEmpty() }
-    val upcoming = if (insights) lectures.filter { (it.day ?: Int.MIN_VALUE) >= today } else emptyList()
-    val covered = if (insights) lectures.filter { (it.day ?: Int.MIN_VALUE) < today }.reversed() else emptyList()
+    val lectures = plan.lectures.filter { !withMaterialOnly || it.materials.any { m -> m.path.isNotBlank() } }
+    // An undated lecture (ERP gave no parseable date) is neither covered nor planned:
+    // it gets its own group below instead of inflating "Covered". Dated groups are
+    // sorted by day (stable, so VTOP's order holds within a day) so NEXT is the
+    // earliest upcoming lecture even if the plan lists a rescheduled one first.
+    val upcoming = if (insights) lectures.filter { (it.day ?: Int.MIN_VALUE) >= today }.sortedBy { it.day ?: Int.MAX_VALUE } else emptyList()
+    val covered = if (insights) lectures.filter { (it.day ?: Int.MAX_VALUE) < today }.sortedByDescending { it.day ?: Int.MIN_VALUE } else emptyList()
+    val undated = if (insights) lectures.filter { it.day == null } else emptyList()
     val next = upcoming.firstOrNull()
-    val withMaterial = plan.lectures.count { it.materials.isNotEmpty() }
+    val withMaterial = plan.lectures.count { it.materials.any { m -> m.path.isNotBlank() } }
     LaunchedEffect(view, withMaterialOnly, showAll, today) {
         StateRegistry.report(
             "ui.coursepage.course",
@@ -137,6 +162,7 @@ private fun Plan(view: CourseView, plan: CoursePlan, onSwitch: () -> Unit) {
                 "withMaterial" to withMaterial,
                 "upcoming" to upcoming.size,
                 "covered" to covered.size,
+                "undated" to undated.size,
                 "filter" to if (withMaterialOnly) "material" else "all",
                 "showAll" to showAll,
                 "files" to listOf("syllabus" to plan.syllabusPath.isNotEmpty(), "plan" to plan.hasCoursePlan, "general" to plan.generalMaterialsPath.isNotEmpty(), "all" to plan.allMaterialsPath.isNotEmpty())
@@ -151,14 +177,15 @@ private fun Plan(view: CourseView, plan: CoursePlan, onSwitch: () -> Unit) {
         contentPadding = PaddingValues(start = Space.sm, top = Space.sm, end = Space.sm, bottom = LocalContentPadding.current.calculateBottomPadding() + Space.lg),
         verticalArrangement = Arrangement.spacedBy(Space.sm),
     ) {
+        item("demo_label") { DemoDataLabel() }
         item("header") {
             ClassHeader(view, today, onSwitch = onSwitch.takeIf { view.sections.size > 1 })
         }
         val files = buildList {
-            if (plan.syllabusPath.isNotEmpty()) add(FileAction("syllabus", Lucide.FileText, "Syllabus", true) { c, f -> c.courseFileLink(f, plan.syllabusPath) })
-            if (plan.hasCoursePlan) add(FileAction("plan", Lucide.Sheet, "Course plan", false) { c, f -> c.coursePlanLink(f, plan.classId) })
-            if (plan.generalMaterialsPath.isNotEmpty()) add(FileAction("general", Lucide.FolderArchive, "General material", false) { c, f -> c.courseFileLink(f, plan.generalMaterialsPath) })
-            if (plan.allMaterialsPath.isNotEmpty()) add(FileAction("all", Lucide.Download, "All material (zip)", false) { c, f -> c.courseFileLink(f, plan.allMaterialsPath) })
+            if (plan.syllabusPath.isNotEmpty()) add(FileAction("syllabus", Lucide.FileText, "Syllabus", true, "syllabus:${plan.syllabusPath}") { c, f -> c.courseFileLink(f, plan.syllabusPath) })
+            if (plan.hasCoursePlan) add(FileAction("plan", Lucide.Sheet, "Course plan", false, "plan") { c, f -> c.coursePlanLink(f, plan.classId) })
+            if (plan.generalMaterialsPath.isNotEmpty()) add(FileAction("general", Lucide.FolderArchive, "General material", false, "general") { c, f -> c.courseFileLink(f, plan.generalMaterialsPath) })
+            if (plan.allMaterialsPath.isNotEmpty()) add(FileAction("all", Lucide.Download, "All material (zip)", false, "all") { c, f -> c.courseFileLink(f, plan.allMaterialsPath) })
         }
         if (files.isNotEmpty()) item("files") {
             val motion = MaterialTheme.motionScheme
@@ -173,13 +200,13 @@ private fun Plan(view: CourseView, plan: CoursePlan, onSwitch: () -> Unit) {
                             Row(
                                 Modifier.weight(1f).fillMaxHeight().heightIn(min = 60.dp)
                                     .background(AppTheme.colors.card, ListItemDefaults.segmentedShapes(1, 3).shape)
-                                    .tappable({ download(file.key, file.key, file.keep, file.fetch) }, file.label, Role.Button, haptic = true)
+                                    .tappable({ download(file.key, file.docId, file.key, file.keep, file.fetch) }, if (file.key in busyHere) "${file.label}, downloading" else file.label, Role.Button, haptic = true)
                                     .testTag("coursepage.file.${file.key}")
                                     .padding(horizontal = 14.dp, vertical = Space.md),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Box(Modifier.size(36.dp).background(accent.subtle, AppTheme.shapes.medium), Alignment.Center) {
-                                    AnimatedContent(file.key in busy, transitionSpec = { (fadeIn(motion.fastEffectsSpec()) + scaleIn(motion.fastSpatialSpec())) togetherWith fadeOut(motion.fastEffectsSpec()) }, label = "file-tile") { loading ->
+                                    AnimatedContent(file.key in busyHere, transitionSpec = { (fadeIn(motion.fastEffectsSpec()) + scaleIn(motion.fastSpatialSpec())) togetherWith fadeOut(motion.fastEffectsSpec()) }, label = "file-tile") { loading ->
                                         if (loading) LoadingIndicator(Modifier.size(20.dp))
                                         else Icon(file.icon, null, Modifier.size(18.dp), tint = accent.base)
                                     }
@@ -212,22 +239,28 @@ private fun Plan(view: CourseView, plan: CoursePlan, onSwitch: () -> Unit) {
                 modifier = Modifier.padding(top = Space.sm),
             )
         }
-        if (lectures.isEmpty()) item("empty") { EmptyView(Lucide.BookOpen, "Nothing here yet", Modifier.fillMaxWidth().testTag("coursepage.lectures.empty")) }
-        val onMaterial: (String) -> Unit = { path -> download(path, "material", true) { c, f -> c.courseFileLink(f, path) } }
+        if (lectures.isEmpty()) item("empty") {
+            EmptyView(
+                Lucide.BookOpen,
+                if (withMaterialOnly && plan.lectures.isNotEmpty()) "No lectures with material yet" else "Nothing here yet",
+                Modifier.fillMaxWidth().testTag("coursepage.lectures.empty"),
+            )
+        }
+        val onMaterial: (String) -> Unit = { path -> download(materialBusyKey(path), "material:$path", "material", true) { c, f -> c.courseFileLink(f, path) } }
         if (!insights && lectures.isNotEmpty()) {
             item("lectures.header") { SectionHeader("Lectures", Modifier.animateItem(), trailing = { Text("${lectures.size}") }) }
-            item("lectures") { JoinedBlock(Modifier.animateItem()) { lectures.forEach { LectureItem(it, null, today, planned = false, busy, onMaterial) } } }
+            item("lectures") { JoinedBlock(Modifier.animateItem()) { lectures.forEach { LectureItem(it, null, today, planned = false, busyMaterials, onMaterial) } } }
         }
         if (upcoming.isNotEmpty()) {
             item("upcoming.header") { SectionHeader("Coming up", Modifier.animateItem(), trailing = { Text("${upcoming.size} planned") }) }
-            next?.let { item("upcoming.next") { LectureItem(it, next, today, planned = true, busy, onMaterial, AppTheme.shapes.extraLarge, Modifier.animateItem()) } }
+            next?.let { item("upcoming.next") { LectureItem(it, next, today, planned = true, busyMaterials, onMaterial, AppTheme.shapes.extraLarge, Modifier.animateItem()) } }
             if (upcoming.size > 1) item("upcoming.rest") {
                 JoinedBlock(Modifier.animateItem()) {
-                    upcoming.take(UPCOMING_SHOWN).drop(1).forEach { LectureItem(it, next, today, planned = true, busy, onMaterial) }
+                    upcoming.take(UPCOMING_SHOWN).drop(1).forEach { LectureItem(it, next, today, planned = true, busyMaterials, onMaterial) }
                     if (upcoming.size > UPCOMING_SHOWN) {
                         AnimatedVisibility(showAll, enter = expandVertically(MaterialTheme.motionScheme.defaultSpatialSpec()) + fadeIn(), exit = shrinkVertically(MaterialTheme.motionScheme.fastSpatialSpec()) + fadeOut()) {
                             JoinedBlock(clip = false) {
-                                upcoming.drop(UPCOMING_SHOWN).forEach { LectureItem(it, next, today, planned = true, busy, onMaterial) }
+                                upcoming.drop(UPCOMING_SHOWN).forEach { LectureItem(it, next, today, planned = true, busyMaterials, onMaterial) }
                             }
                         }
                     }
@@ -246,7 +279,11 @@ private fun Plan(view: CourseView, plan: CoursePlan, onSwitch: () -> Unit) {
         }
         if (covered.isNotEmpty()) {
             item("covered.header") { SectionHeader("Covered", Modifier.animateItem(), trailing = { Text("${covered.size}") }) }
-            item("covered") { JoinedBlock(Modifier.animateItem()) { covered.forEach { LectureItem(it, next, today, planned = false, busy, onMaterial) } } }
+            item("covered") { JoinedBlock(Modifier.animateItem()) { covered.forEach { LectureItem(it, next, today, planned = false, busyMaterials, onMaterial) } } }
+        }
+        if (undated.isNotEmpty()) {
+            item("undated.header") { SectionHeader("No date given", Modifier.animateItem(), trailing = { Text("${undated.size}") }) }
+            item("undated") { JoinedBlock(Modifier.animateItem()) { undated.forEach { LectureItem(it, next, today, planned = false, busyMaterials, onMaterial) } } }
         }
         item("updated") { UpdatedFooter() }
     }
@@ -277,5 +314,13 @@ private class FileAction(
     val icon: ImageVector,
     val label: String,
     val keep: Boolean,
+    val docId: String,
     val fetch: suspend (Core, String) -> FileLink,
 )
+
+/** Busy key for a lecture material, namespaced away from the fixed file-tile keys. */
+internal fun materialBusyKey(path: String): String = "material:$path"
+
+/** The material paths currently downloading, decoded from this section's busy keys. */
+internal fun busyMaterialPaths(busyHere: Set<String>): Set<String> =
+    busyHere.mapNotNull { it.removePrefix("material:").takeIf { path -> path != it } }.toSet()

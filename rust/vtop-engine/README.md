@@ -1,10 +1,20 @@
 # vtop-engine (the engine)
 
+> **LEGACY / REFERENCE ONLY — not MITAOE Mate.** This crate and this README
+> are copied Vitap Mate (VIT-AP/VTOP) scaffold. The routes, hosts, deploy
+> names and environment variables below describe the upstream VIT-AP
+> server deployment; none of them is a MITAOE Mate endpoint, host or
+> instruction. Do not deploy, run, connect to, or send any credential to
+> anything named here. MITAOE Mate is phone-only with demo-only login
+> (see ../../README.md); this crate's fate is the open D1
+> delete-vs-freeze decision (docs/COORDINATION.md), and the P0 purge
+> gates any build leaving the team.
+
 The VTOP work behind the Convex backend (`backend/`) for **MCP (`/mcp`) and
 Connected Apps / Server vault only**, run on `hawk` in
 `deploy/hawk/compose.yaml` (built on `nest` from `rust/Dockerfile.engine` and
-pushed to GHCR). Convex reaches it on `hawk`'s NetBird address (`ENGINE_URL`,
-`http://100.126.178.2:8090`). Phone VTOP fetches never go through the engine
+pushed to GHCR). Convex reaches it on `hawk`'s NetBird address (`ENGINE_URL`; the
+upstream address is deliberately not reproduced here). Phone VTOP fetches never go through the engine
 (phones fetch VTOP directly or through the `proxy/` Worker).
 
 It stores nothing: accounts, keys, devices, mailboxes and pending requests live
@@ -16,10 +26,9 @@ in Convex. The engine exposes:
 - `POST /engine/login` — signs in with saved credentials one step per call: whole with the OTP read from the student's Gmail (`vtop-client`'s `GmailClient`), or stopping at VTOP's OTP and returning the sealed half-done sign-in to resume when Convex sends the forwarded code;
 - `POST /engine/mcp/evict` — evicts in-memory MCP session and key-check cache entries by SHA-256 hex key hash (called when keys are revoked or storage settings change);
 - `POST /engine/owner-hash` — derives a proved registration number's mailbox owner hash under `VAULT_KEY` (called by Convex on `/internal/proof-done`);
-- `POST /internal/mail-otp/owner` — resolves a live VTOP session's mailbox owner hash and registration number;
 - `/mcp` and `/mcp/<key>` — serves the MCP tools (`vtop-mcp`) behind Convex's `/mcp` proxy, authenticated with the caller's `vtm_…` access key (`Authorization: Bearer` wins over `/mcp/<key>`).
 
-Every `/engine/*` and `/internal/*` route requires the secret shared with Convex
+Every `/engine/*` route requires the secret shared with Convex
 (`Authorization: Bearer $INTERNAL_TOKEN`). Passwords, cookies, OTPs and keys are
 never logged.
 
@@ -54,10 +63,10 @@ writes) hold each value.
 
 | Variable | Notes |
 | --- | --- |
-| `VAULT_KEY` | base64 of 32 bytes |
-| `CONVEX_URL` | Convex's HTTP actions origin (also used by `vtop-mcp`) |
+| `VAULT_KEY` | base64 of 32 generated random bytes (a patterned test key — repeated, sequential or constant-step — is refused) |
+| `CONVEX_URL` | Convex's HTTP actions origin (also used by `vtop-mcp`); https, or http to loopback only, no userinfo |
 | `INTERNAL_TOKEN` | shared with Convex (bearer, both ways), 32+ characters |
-| `OTP_WAIT_SECS` | wait for the OTP mail (forwarded or Gmail) on sign-in, e.g. `45` |
+| `OTP_WAIT_SECS` | wait for the OTP mail (forwarded or Gmail) on sign-in, 1–300, e.g. `45` |
 | `PORT` | listens on `[::]`, IPv4 where that fails, e.g. `8080` |
 
 Do not rotate `VAULT_KEY` casually: sealed credentials become unreadable, are

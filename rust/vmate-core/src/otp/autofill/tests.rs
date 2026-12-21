@@ -288,6 +288,7 @@ impl Lab {
 #[test]
 fn a_solve_without_autofill_set_up_stops_at_once() {
     let dir = std::env::temp_dir().join(format!("vmate-core-solve-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     let core = Core::for_test(&dir).into_arc();
     assert_eq!(

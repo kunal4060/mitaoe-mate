@@ -36,11 +36,19 @@ impl Core {
             let data = self
                 .fetch_in(PageId::Marks, &vtop_client::spec::MARKS, &semester_id)
                 .await?;
-            let path = format!("{PAGES}/{}/{SEEN}", data.semester_id);
-            let mut seen = self.read_kept(&path).unwrap_or_default();
-            if note_posted(&data, &mut seen) {
-                self.write(&path, &seen);
-            }
+            // `data.semester_id` is server text naming a folder: only a
+            // semester VTOP lists may name it, never a path of its own.
+            let seen = match self.semester_of(&data.semester_id) {
+                Ok(semester) => {
+                    let path = format!("{PAGES}/{semester}/{SEEN}");
+                    let mut seen = self.read_kept(&path).unwrap_or_default();
+                    if note_posted(&data, &mut seen) {
+                        self.write(&path, &seen);
+                    }
+                    seen
+                }
+                Err(_) => Default::default(),
+            };
             Ok(logged(Marks::new(data, &seen)))
         })
         .await

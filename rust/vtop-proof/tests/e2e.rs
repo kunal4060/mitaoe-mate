@@ -423,10 +423,16 @@ fn statement_policy_rejects_forged_regno_extra_header_smuggled_crlf_and_bad_page
     pipelined.extend_from_slice(b"GET /other HTTP/1.1\r\n\r\n");
     assert!(s.check_plain(&pipelined, &resp).is_err());
 
-    // Smuggled CR/LF inside the 32-byte JSESSIONID hole is rejected.
+    // Smuggled CR/LF inside the 32-byte JSESSIONID hole is rejected: render
+    // refuses to emit it, and a hand-built request carrying it fails the
+    // verifier's own check too.
     let smuggled = "x\r\nX-Original-URL: /vtop/ab\r\nX:0";
     assert_eq!(smuggled.len(), 32);
-    let smuggled_req = s.render(&[("JSESSIONID", smuggled)].into()).unwrap();
+    assert!(s.render(&[("JSESSIONID", smuggled)].into()).is_err());
+    let smuggled_req = String::from_utf8(req.clone())
+        .unwrap()
+        .replacen(SID, smuggled, 1)
+        .into_bytes();
     assert!(s.check_plain(&smuggled_req, &resp).is_err());
 
     // Forged page with non-matching template (just authorizedIDX snippet) is rejected.
@@ -487,7 +493,46 @@ fn protocol_and_binding_helpers() {
     );
     assert!(session_id("a=1").is_err());
     assert!(session_id("JSESSIONID=short").is_err());
+    // Cookie names are case-insensitive, as `cookie_pairs` already treats them.
+    assert_eq!(session_id(&format!("jsessionid={SID}")).unwrap(), SID);
+
+    // The reveal is exactly one field; anything else is not protocol v2.
+    assert!(
+        RevealMessage::from_json(
+            r#"{"reveal":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","regno":"22BCE0001"}"#
+        )
+        .is_err()
+    );
+
+    // A host that is not a plain DNS name / IP literal never reaches the
+    // request's Host line (CR/LF would be header injection).
+    for bad_host in ["evil.example\r\nX-Evil: 1", "evil.example:443", "evil example", ""] {
+        assert!(
+            Content {
+                host: bad_host.into(),
+                binding: binding(CHALLENGE, DEVICE),
+            }
+            .statement()
+            .is_err(),
+            "{bad_host:?}"
+        );
+    }
     assert_eq!(HOST, "test-server.io");
+
+    // An IPv6 literal host is bracketed in the request's Host line.
+    let v6_stmt = Content {
+        host: "::1".into(),
+        binding: binding(CHALLENGE, DEVICE),
+    }
+    .statement()
+    .unwrap();
+    let v6_req = v6_stmt.render(&[("JSESSIONID", SID)].into()).unwrap();
+    assert!(
+        String::from_utf8(v6_req)
+            .unwrap()
+            .contains("\r\nHost: [::1]\r\n"),
+        "IPv6 Host line must be bracketed"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -560,8 +605,9 @@ async fn prover_rejects_untrusted_server_certificate() {
         .await
         .unwrap_err();
     assert!(
-        matches!(err, ProofError::Prover(_)),
-        "expected Prover TLS handshake failure with empty roots, got {err:?}"
+        matches!(err, ProofError::Certificate(_))
+            && err.to_string().contains("no usable trust roots"),
+        "expected fail-fast Certificate error with empty roots, got {err:?}"
     );
 }
 
@@ -600,6 +646,48 @@ fn http_frame_rejects_status_line_bare_lf_cr_chunk_extensions_and_trailers() {
         err.to_string().contains("chunk trailers"),
         "expected chunk trailers error, got {err}"
     );
+
+    // Content-Encoding tokens are case-insensitive, like Transfer-Encoding.
+    let identity =
+        b"HTTP/1.1 200 OK\r\nContent-Encoding: Identity\r\nContent-Length: 4\r\n\r\nbody";
+    assert_eq!(http::frame(identity).unwrap().body.as_slice(), b"body");
+
+    // Control characters have no place in a response head.
+    let control = b"HTTP/1.1 200 OK\r\nX-Test: a\x01b\r\nContent-Length: 0\r\n\r\n";
+    let err = http::frame(control).unwrap_err();
+    assert!(
+        err.to_string().contains("control character"),
+        "expected control character error, got {err}"
+    );
+}
+
+#[test]
+fn pattern_validate_rejects_duplicate_content_length_and_zero_claim() {
+    use vtop_proof::pattern::{self, Seg};
+
+    let lit = |s: &str| Seg::Lit(s.as_bytes().to_vec());
+    // Two Content-Lengths: only the last was checked against the body, so a
+    // server reading the first would frame a different request.
+    let dup_cl = vec![
+        lit("POST / HTTP/1.1\r\nContent-Length: "),
+        Seg::ContentLength,
+        lit("\r\nContent-Length: "),
+        Seg::ContentLength,
+        lit("\r\n\r\n"),
+        Seg::BodyStart,
+    ];
+    assert!(pattern::validate(&dup_cl).is_err());
+
+    let zero_claim = vec![
+        Seg::Claim {
+            name: "regno",
+            max: 0,
+            byte_ok: |b| b.is_ascii_alphanumeric(),
+            ok: |_| true,
+        },
+        lit("\""),
+    ];
+    assert!(pattern::validate(&zero_claim).is_err());
 }
 
 #[test]
@@ -607,10 +695,17 @@ fn jsessionid_hole_rejects_cookie_injection_and_non_hex() {
     let s = stmt();
     let resp = chunked(&content_page(Page::Honest), 4000);
 
-    // 32-byte cookie injection with `; ` and another cookie pair.
+    // 32-byte cookie injection with `; ` and another cookie pair. Render
+    // refuses to emit it; a hand-built request carrying it fails the
+    // verifier's own check too.
+    let honest_req = s.render(&[("JSESSIONID", SID)].into()).unwrap();
     let injected = "0123456789ABCDEF; EVIL=123456789";
     assert_eq!(injected.len(), 32);
-    let injected_req = s.render(&[("JSESSIONID", injected)].into()).unwrap();
+    assert!(s.render(&[("JSESSIONID", injected)].into()).is_err());
+    let injected_req = String::from_utf8(honest_req.clone())
+        .unwrap()
+        .replacen(SID, injected, 1)
+        .into_bytes();
     let err = s.check_plain(&injected_req, &resp).unwrap_err();
     assert!(
         err.to_string().contains("disallowed bytes"),
@@ -619,7 +714,11 @@ fn jsessionid_hole_rejects_cookie_injection_and_non_hex() {
 
     // Non-hex ASCII letters in 32-byte JSESSIONID hole.
     let non_hex = "ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ";
-    let non_hex_req = s.render(&[("JSESSIONID", non_hex)].into()).unwrap();
+    assert!(s.render(&[("JSESSIONID", non_hex)].into()).is_err());
+    let non_hex_req = String::from_utf8(honest_req)
+        .unwrap()
+        .replacen(SID, non_hex, 1)
+        .into_bytes();
     assert!(s.check_plain(&non_hex_req, &resp).is_err());
 }
 

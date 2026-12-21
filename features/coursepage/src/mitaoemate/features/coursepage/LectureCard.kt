@@ -34,19 +34,20 @@ internal fun LectureCard(
     val faded = planned && !next
     val strong = if (faded) scheme.onSurfaceVariant else scheme.onSurface
     val day = lecture.day
+    val materials = lecture.materials.filter { it.path.isNotBlank() }
     Card(
         modifier.fillMaxWidth(),
         shape = shape,
         colors = CardDefaults.cardColors(containerColor = if (next) accent.subtle else AppTheme.colors.card),
     ) {
-        Row(Modifier.padding(start = Space.md, top = Space.md, end = Space.lg, bottom = if (lecture.materials.isEmpty()) Space.md else Space.sm), verticalAlignment = Alignment.Top) {
+        Row(Modifier.padding(start = Space.md, top = Space.md, end = Space.lg, bottom = if (materials.isEmpty()) Space.md else Space.sm), verticalAlignment = Alignment.Top) {
             Column(
                 Modifier.size(44.dp, 48.dp).background(if (next) AppTheme.colors.card else scheme.surfaceContainerHigh, AppTheme.shapes.large),
                 Arrangement.Center,
                 Alignment.CenterHorizontally,
             ) {
                 Text(
-                    (day?.let { formatDay(it, "MMM") } ?: lecture.weekday).uppercase(),
+                    (day?.let { formatDay(it, "MMM") } ?: lecture.weekday.ifBlank { "—" }).uppercase(),
                     style = MaterialTheme.typography.labelSmall,
                     color = scheme.onSurfaceVariant,
                 )
@@ -56,7 +57,7 @@ internal fun LectureCard(
             Column(Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        listOf("#${lecture.serial}", lecture.weekday).filter { it.isNotBlank() }.joinToString(" · "),
+                        listOf(lecture.serial.takeIf { it.isNotBlank() }?.let { "#$it" }.orEmpty(), lecture.weekday).filter { it.isNotBlank() }.joinToString(" · ").ifBlank { "Lecture" },
                         style = MaterialTheme.typography.labelMedium.nums(),
                         color = scheme.onSurfaceVariant,
                     )
@@ -73,16 +74,16 @@ internal fun LectureCard(
                 }
                 Spacer(Modifier.height(2.dp))
                 Text(lecture.topic.ifBlank { "No topic given" }, style = MaterialTheme.typography.bodyLarge, color = strong)
-                if (lecture.materials.isNotEmpty()) {
+                if (materials.isNotEmpty()) {
                     // Chips keep 48dp touch targets: 8dp above and below each is already gap.
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.xs + 2.dp)) {
-                        lecture.materials.forEach { material ->
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.xs + 2.dp), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
+                        materials.forEachIndexed { index, material ->
                             FileChip(
                                 Lucide.Paperclip,
-                                material.label,
+                                material.label.ifBlank { "Material" },
                                 material.path in busy,
                                 { onMaterial(material.path) },
-                                Modifier.testTag("coursepage.material.${lecture.serial}"),
+                                Modifier.testTag("coursepage.material.${lecture.serial}.$index"),
                                 tonal = true,
                                 solid = next,
                             )

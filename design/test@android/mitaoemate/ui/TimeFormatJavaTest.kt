@@ -45,7 +45,7 @@ class TimeFormatJavaTest {
         val fmtShort = SimpleDateFormat("d MMM", Locale.US).apply { timeZone = tz }
         val fmtYear = SimpleDateFormat("d MMM y", Locale.US).apply { timeZone = tz }
 
-        // 15 hours earlier might be today or yesterday depending on local timezone; verify against SimpleDateFormat.
+        // 13 hours earlier might be today or yesterday depending on local timezone; verify against SimpleDateFormat.
         val nowLocalDay = (now + tz.getOffset(now)).floorDiv(DAY_MS)
         val earlyLocalDay = (sameDayEarly + tz.getOffset(sameDayEarly)).floorDiv(DAY_MS)
         val expectedPrefix = if (nowLocalDay == earlyLocalDay) "today " else "yesterday "

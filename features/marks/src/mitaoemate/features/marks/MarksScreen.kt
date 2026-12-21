@@ -16,6 +16,7 @@ import kotlinx.coroutines.launch
 import mitaoemate.core.Marks
 import mitaoemate.core.MarksCourse
 import mitaoemate.core.PageId
+import mitaoemate.data.AppStore
 import mitaoemate.data.Settings
 import mitaoemate.data.rememberPage
 import mitaoemate.observability.Log
@@ -46,10 +47,19 @@ fun MarksScreen() {
     var viewed by remember(SemesterChoice.selected) { mutableStateOf("") }
     val page = rememberPage<Marks>(PageId.Marks, item = viewed)
     val scope = rememberCoroutineScope()
-    var filter by rememberSaveable { mutableStateOf(Kind.All) }
-    var expanded by rememberSaveable { mutableStateOf(listOf<String>()) }
+    // Saveable state is keyed to the account (the saveable-state holder
+    // outlives sign-out, so unkeyed state would restore the previous
+    // account's filter/expanded course keys under the next sign-in, as
+    // GradesScreen already guards), and expansion also to the semester
+    // being viewed: a same-keyed course in another semester must not
+    // arrive pre-expanded (as ExamsScreen already guards).
+    val account = AppStore.view.account.username
+    val semester = viewed.ifEmpty { SemesterChoice.selected.orEmpty() }
+    var filter by rememberSaveable(account) { mutableStateOf(Kind.All) }
+    var expanded by rememberSaveable(account, semester) { mutableStateOf(listOf<String>()) }
     Column(Modifier.fillMaxSize()) {
-        SemesterPicker(viewed.ifEmpty { SemesterChoice.selected.orEmpty() }, "marks") { id ->
+        DemoDataLabel(Modifier.padding(start = Space.sm, end = Space.sm, top = Space.xs, bottom = Space.xs))
+        SemesterPicker(semester, "marks") { id ->
             viewed = id.takeIf { it != SemesterChoice.selected }.orEmpty()
         }
         PageScaffold(
@@ -61,6 +71,12 @@ fun MarksScreen() {
         ) { data ->
             val labs = data.courses.count { it.isLab }
             val pages = if (labs in 1..<data.courses.size) Kind.entries else listOf(Kind.All)
+            // A saved Theory/Lab filter outlives a semester (or refresh)
+            // with only one kind: the pager then shows All while the
+            // filter/report still claim the stale kind. Fall back to All.
+            LaunchedEffect(pages) {
+                if (filter !in pages) filter = Kind.All
+            }
             val pager = rememberSyncedPager(pages, filter) { kind ->
                 filter = kind
                 flow("marks.filter") { id -> Log.info("ui.marks", "filter ${kind.name.lowercase()} (swipe)", id, mapOf("filter" to kind.name.lowercase(), "by" to "swipe")) }
@@ -75,7 +91,7 @@ fun MarksScreen() {
                         "shown" to data.courses.of(filter).size,
                         "courses" to data.courses.size,
                         "assessments" to data.courses.sumOf { it.assessments.size },
-                        "assessed" to data.courses.count { it.maxWeighted > 0 },
+                        "assessed" to data.courses.count { it.totals.posted > 0 || it.totals.absent > 0 },
                         "expanded" to expanded,
                     ),
                 )
@@ -113,7 +129,7 @@ fun MarksScreen() {
                             scope.launch {
                                 val what = if (open) "expand" else "collapse"
                                 flow("marks.$what") { id ->
-                                    Log.info("ui.marks", "$what ${course.key}", id, mapOf("course" to course.key, "assessments" to "${course.assessments.size}", "band" to course.band.name))
+                                    Log.info("ui.marks", "$what ${course.key}", id, mapOf("course" to course.key, "assessments" to "${course.assessments.size}", "band" to course.displayBand.name))
                                 }
                             }
                         },

@@ -11,9 +11,10 @@ import androidx.compose.ui.geometry.*
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.*
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.*
 import mitaoemate.ui.Feature
-import mitaoemate.ui.FloatingNavBarHeight
+import mitaoemate.ui.floatingNavBarHeight
 import mitaoemate.ui.FloatingNavBarPad
 import mitaoemate.ui.system.LocalDesign
 import mitaoemate.ui.system.NavBarRenderer
@@ -59,7 +60,8 @@ object NotebookTabsNavBarRenderer : NavBarRenderer {
         val latestPosition by rememberUpdatedState(position)
         val latestLift by rememberUpdatedState(lift)
         val latestVelocity by rememberUpdatedState(dragVelocity)
-        val elevation = (8f * design.config.shadowScale).coerceAtLeast(0f).dp
+        val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+        val elevation = (8f * design.config.shadowScaleSafe).coerceAtLeast(0f).dp
         val shadowTint = if (dark) Color.Black else InkNavy
 
         Box(
@@ -67,11 +69,19 @@ object NotebookTabsNavBarRenderer : NavBarRenderer {
                 .padding(horizontal = 12.dp)
                 .widthIn(max = maxWidth)
                 .fillMaxWidth()
-                .height(FloatingNavBarHeight)
+                .height(floatingNavBarHeight())
                 .drawWithCache {
                     val outline = shape.createOutline(size, layoutDirection, this)
                     val offset = 3.dp.toPx()
-                    onDrawBehind { translate(offset * 0.6f, offset) { drawOutline(outline, sheet) } }
+                    // The peeking sheet is this bar's shadow: honour shadowScale 0 (flat).
+                    val sheetAlpha = design.config.shadowScaleSafe.coerceIn(0f, 1f)
+                    onDrawBehind {
+                        if (sheetAlpha > 0.02f) {
+                            translate(offset * 0.6f, offset) {
+                                drawOutline(outline, sheet.copy(alpha = sheet.alpha * sheetAlpha))
+                            }
+                        }
+                    }
                 }
                 .shadow(elevation, shape, clip = false, ambientColor = shadowTint, spotColor = shadowTint)
                 .clip(shape)
@@ -85,11 +95,11 @@ object NotebookTabsNavBarRenderer : NavBarRenderer {
                     .drawBehind {
                         val count = tabs.size
                         val seam = 4.dp.toPx()
-                        val corner = (16.dp.toPx() * design.config.cornerScale - seam).coerceAtLeast(0f)
+                        val corner = (16.dp.toPx() * design.config.cornerScaleSafe - seam).coerceAtLeast(0f)
                         drawRoundRect(
                             color = stitch,
                             topLeft = Offset(seam, seam),
-                            size = Size(size.width - seam * 2f, size.height - seam * 2f),
+                            size = Size((size.width - seam * 2f).coerceAtLeast(0f), (size.height - seam * 2f).coerceAtLeast(0f)),
                             cornerRadius = CornerRadius(corner, corner),
                             style = Stroke(
                                 width = 0.9.dp.toPx(),
@@ -100,19 +110,22 @@ object NotebookTabsNavBarRenderer : NavBarRenderer {
                         val pad = FloatingNavBarPad.toPx()
                         val trackW = (size.width - pad * 2f).coerceAtLeast(1f)
                         val slotW = trackW / count
-                        val pos = latestPosition().coerceIn(0f, (count - 1).toFloat())
-                        val liftNow = latestLift()
+                        // NaN position would throw in roundToInt below; NaN/overshoot
+                        // lift would push the marker height/stroke negative.
+                        val pos = latestPosition().takeIf { it.isFinite() }?.coerceIn(0f, (count - 1).toFloat()) ?: 0f
+                        val liftNow = latestLift().takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0f
                         val frac = abs(pos - pos.roundToInt()) * 2f
-                        val stretch = maxOf(frac * 0.14f, (abs(latestVelocity()) * 2.6f).coerceIn(0f, 1f) * 0.16f)
+                        val stretch = maxOf(frac * 0.14f, (abs(latestVelocity().takeIf { it.isFinite() } ?: 0f) * 2.6f).coerceIn(0f, 1f) * 0.16f)
                         val markW = (slotW * (0.84f + stretch)).coerceAtMost(trackW)
-                        val centerX = pad + (pos + 0.5f) * slotW
+                        // Row lays tabs out right-to-left in RTL; the indicator follows (position is a logical index).
+                        val centerX = if (rtl) size.width - pad - (pos + 0.5f) * slotW else pad + (pos + 0.5f) * slotW
                         val left = (centerX - markW / 2f).coerceIn(pad, (size.width - pad - markW).coerceAtLeast(pad))
                         val top = pad + 2.dp.toPx() - liftNow * 1.5.dp.toPx()
-                        val markH = size.height - top - pad - 2.dp.toPx()
-                        val r = 10.dp.toPx() * design.config.cornerScale
+                        val markH = (size.height - top - pad - 2.dp.toPx()).coerceAtLeast(0f)
+                        val r = 10.dp.toPx() * design.config.cornerScaleSafe
 
                         // Marker swipe behind the active tab, slanted like a hand-drawn highlight.
-                        rotate(-2.5f, pivot = Offset(centerX, size.height / 2f)) {
+                        rotate(if (rtl) 2.5f else -2.5f, pivot = Offset(centerX, size.height / 2f)) {
                             drawRoundRect(
                                 color = wash,
                                 topLeft = Offset(left, top),

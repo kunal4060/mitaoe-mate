@@ -3,5 +3,9 @@
   <!-- As values/themes.xml, with Graphite's dark background. -->
   <style name="AppTheme" parent="android:Theme.Material.NoActionBar">
     <item name="android:windowBackground">#FF121414</item>
+    <item name="android:statusBarColor">#FF121414</item>
+    <item name="android:navigationBarColor">#FF121414</item>
+    <item name="android:windowLightStatusBar">false</item>
+    <item name="android:windowLightNavigationBar">false</item>
   </style>
 </resources>

@@ -9,6 +9,9 @@
 //!    `SecretPort`, `SystemPort`, `AppEvents`, `ShellListener`, `PageListener`, `LiveListener`,
 //!    `OtpEntryListener`, `BiometricProgress`). Extract/clone what is needed under the lock, drop
 //!    the guard, and then invoke the host call (wrapped in `catch_unwind` for listener callbacks).
+//!    The one exception is the cookie store's dedicated gate (`store::cookies`), an `RwLock`
+//!    held across `CookiePort` mutations so a clear/sign-out cannot interleave with an
+//!    in-flight set and let it resurrect cookies; the platform ports never call back into it.
 //! 2. **Never hold a hot state `Mutex` across blocking disk I/O (`write_atomic`/`fsync`)** when
 //!    readers contend on the same state. File read-modify-writes serialize through dedicated file
 //!    locks (`store::Locks` or `SettingsStore::write_lock`) so readers (`SettingsStore::get`,
@@ -16,8 +19,16 @@
 //!
 //! When locks must nest, acquire them strictly from outer to inner (never in reverse):
 //!
-//! 1. **Async serializers** (`Shared::identity_turn`, `Shared::regno_ask`, `Shared::gmail_lock`,
-//!    `store::Locks::vitian`, `Slot` `RwLock`) — may be held across `.await`; never acquired while holding a sync `Mutex`.
+//! 1. **Async serializers** (`Shared::session_turn`, `Shared::identity_turn`, `Shared::regno_ask`,
+//!    `Shared::gmail_lock`, `store::Locks::vitian`, `Slot` `RwLock`) — may be held across `.await`; never acquired while holding a sync `Mutex`.
+//!    `session_turn` serializes every async session transition (sign-in/out, the OTP
+//!    submit/resend/cancel paths, Developer set-credentials/clear-session, entering demo
+//!    preview) so cookie activation and slot install/uninstall never interleave with a
+//!    sign-out's uninstall and cookie clear. The one synchronous transition,
+//!    [`Core::current`]'s `Locked` → `In` restore, cannot wait on it (it runs under
+//!    callers that already hold the turn, and under slot read locks): it instead
+//!    captures `Shared::session_epoch` at install and activates cookies conditionally
+//!    under the cookie gate (see [`Core::current`]).
 //! 2. **Session slot** (`Core::slot`) — dropped before calling `account_changed()`,
 //!    `identity_may_have_changed()`, or `otp::Board::close_all()`.
 //! 3. **File locks** (`store::Locks`: `account` → `forwarding`; `changes`; `device`; `demo`;
@@ -26,18 +37,21 @@
 //!    (`Core::forget_held`); `SettingsStore::write_lock` may nest `SettingsStore::state`;
 //!    `consent_write` may nest `Shared::consent`; `docs_write` may nest `Shared::docs`; `config`
 //!    may nest `Shared::client_config`.
-//! 4. **Cookie stores** (`store::cookies::Shared::active` → `SessionCookies`) — `active` is
-//!    dropped before locking `SessionCookies`; neither is held across `CookiePort` JNI calls.
+//! 4. **Cookie stores** (the shared store's gate → `store::cookies::Shared::active` →
+//!    `SessionCookies`) — `active` and the session lock are never held across `CookiePort`
+//!    JNI calls; only the gate is (see rule 1), and a mutation never holds the session
+//!    lock while acquiring the gate.
 //! 5. **Subsystem state locks** (`Shared::backend`, `Shared::route`, `Shared::consent`,
 //!    `Shared::handover`, `Shared::docs`, `Shared::gmail`, `Shared::vitian`,
 //!    `Shared::client_config` (may nest `ShellHub` so its pushes stay in order), `Core::phase`,
 //!    `SettingsStore::state`, `otp::Board`, `sync::watch::PageWatch::state`, `sync::flight::Inner::state`,
 //!    `sync::activity::Activity::state`, `host::WsHub::listeners`) — independent siblings; never
 //!    acquire two subsystem locks at once.
-//! 6. **Leaf locks** (`ShellHub`, `store::decoded::Decoded`, `obs::LOG`, `obs::REGNO`,
-//!    `events::Shown`, `events::unattended`, `events::resumed`, `sync::Schedule::fetched`) —
-//!    never acquire any other lock, never perform blocking I/O (except `obs::LOG`), and never call
-//!    out over JNI.
+//! 6. **Leaf locks** (`ShellHub`, `ShellWatch`'s gate, `store::decoded::Decoded`, `obs::LOG`,
+//!    `obs::REGNO`, `events::Shown`, `events::unattended`, `events::resumed`,
+//!    `sync::Schedule::fetched`) — never acquire any other lock, never perform blocking I/O
+//!    (except `obs::LOG`), and never call out over JNI. `ShellWatch::stop` waits on the gate's
+//!    condvar (releasing it) for a push in flight, then takes the watch's task handle.
 
 // Deep async futures (fetch_pages through traced and with_flow) nest
 // deeper than the default 128 when the compiler proves them Send.
@@ -153,6 +167,21 @@ const SEMESTERS: &str = spec::SEMESTERS.file;
 const SELECTED: &str = "semester.json";
 /// Pages are cached per semester: `pages/<semester id>/<page>.json`.
 const PAGES: &str = "pages";
+
+/// A semester id that is exactly one plain folder name: no separators, no
+/// `.`/`..`, no NUL. Ids are server-supplied and name cache folders on
+/// every page read/write, so a traversal id (`../outside`) must never be
+/// picked, selected or resolved — membership in the semester list alone
+/// does not make it a safe path component.
+pub(crate) fn plain_semester_id(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 128
+        && name != "."
+        && name != ".."
+        && !name
+            .chars()
+            .any(|ch| ch.is_control() || matches!(ch, '/' | '\\'))
+}
 /// The signed-in student's own files, forgotten (with every cached page) on sign-out and when
 /// another account signs in over the saved one.
 const STUDENT_FILES: [&str; 9] = [
@@ -337,11 +366,24 @@ impl Session {
         self.otp.close(self.otp_session);
     }
 
-    /// Starts over on a fresh client with no cookies (the shared store's go too): no
-    /// half-finished login, cookies, CSRF token or OTP wait. A rejected password stays rejected.
+    /// Starts over on a fresh client with no cookies: no half-finished login, cookies,
+    /// CSRF token or OTP wait. A rejected password stays rejected. The cookie place is
+    /// preserved: a session that had the shared store activates its fresh (empty)
+    /// cookies there (the store's go too), while one still on its own jar — a sign-in
+    /// as another student waiting on its OTP, not yet saved — stays on its own jar, so
+    /// cancelling or restarting that challenge never clears or replaces the saved
+    /// student's shared cookies before the switch is saved. Activating is a session
+    /// transition: callers hold `Shared::session_turn` (the OTP paths, Developer
+    /// clear-session), so a sign-out cannot uninstall and clear between this
+    /// activation and the swap below and leave the fresh cookies active signed-out.
+    /// The epoch bump also invalidates a synchronous [`Core::current`] restore still
+    /// waiting to activate.
     fn restart(&mut self, shared: &Arc<Shared>) -> Result<(), CoreError> {
         let fresh = Self::new(self.account.clone(), shared)?.rejected(self.is_password_rejected());
-        fresh.cookies.activate(&shared.cookies, true);
+        shared.session_epoch.fetch_add(1, Ordering::Release);
+        if self.cookies.is_shared() {
+            fresh.cookies.activate(&shared.cookies, true);
+        }
         self.client = fresh.client;
         self.cookies = fresh.cookies;
         self.phase = fresh.phase;
@@ -417,6 +459,23 @@ struct Shared {
     /// Pure-RAM temporary demo preview: zero disk writes, leaves real
     /// credentials and cached files untouched.
     demo_preview: Mutex<Option<demo::DemoPreview>>,
+    /// One session transition at a time: sign-in/out, the OTP submit/resend/cancel
+    /// paths (their `Session::restart` activates fresh cookies), Developer
+    /// set-credentials/clear-session and entering demo preview. Cookie activation and
+    /// session install (and, signing out, uninstall and the cookie clear) are separate
+    /// steps, so overlapping transitions could leave the installed session's cookies
+    /// `Gone`, the shared store holding a session that is not installed, or cookies
+    /// active after a sign-out. Not re-entrant: a transition already holding it calls
+    /// the `*_in_turn` variant of anything it needs (see [`Core::sign_out`]).
+    session_turn: futures::lock::Mutex<()>,
+    /// Bumped by every session transition that installs, uninstalls, replaces or
+    /// restarts the session in place ([`Core::put`], [`Core::current`]'s restore,
+    /// demo-preview exit, Developer set-credentials in place, `Session::restart`).
+    /// The synchronous [`Core::current`] restore captures it at install and activates
+    /// its cookies only if it is unchanged under the cookie gate, which makes that
+    /// activation atomic against a sign-out (whose uninstall bumps it before the
+    /// cookie clear) without waiting on `session_turn`.
+    session_epoch: AtomicU64,
     /// One identity fetch at a time ([`remote::backend`]): a refresh token works once.
     #[cfg_attr(
         not(feature = "remote-server"),
@@ -539,6 +598,19 @@ type TestPages = Arc<
 >;
 
 impl Shared {
+    /// This `Shared` as a debuggable build's: the `dev_*` surface and
+    /// `saved_password` are debuggable-only (see `dev::require_debuggable`),
+    /// so tests exercising them opt in explicitly; every other test core
+    /// stays release-like (`dev: None`, gate closed).
+    #[cfg(test)]
+    fn debuggable_for_test(mut self) -> Self {
+        self.dev = Some(vmate_domain::dev::DevConfig {
+            debuggable: true,
+            ..Default::default()
+        });
+        self
+    }
+
     /// Constructs a `Shared` with zero spawned runtime threads, wired directly to `fs` and
     /// `runtime` for deterministic single-threaded tests.
     #[cfg(test)]
@@ -551,6 +623,8 @@ impl Shared {
             client_config: Mutex::default(),
             client_runtime: vmate_domain::client_config::ClientRuntimeInfo::default(),
             demo_preview: Mutex::default(),
+            session_turn: futures::lock::Mutex::default(),
+            session_epoch: AtomicU64::new(0),
             identity_turn: futures::lock::Mutex::default(),
             consent_write: Mutex::default(),
             consent: Mutex::default(),
@@ -708,9 +782,10 @@ impl Core {
     /// student picks another. It must be in the cached list.
     pub fn select_semester(&self, flow: String, id: String) -> Result<(), CoreError> {
         traced_sync("select_semester", &flow, || {
-            if !self
-                .read_kept_arc::<SemesterData>(SEMESTERS)
-                .is_some_and(|list| list.semesters.iter().any(|semester| semester.id == id))
+            if !plain_semester_id(&id)
+                || !self
+                    .read_kept_arc::<SemesterData>(SEMESTERS)
+                    .is_some_and(|list| list.semesters.iter().any(|semester| semester.id == id))
             {
                 return Err(CoreError::Other {
                     reason:
@@ -738,7 +813,7 @@ impl Core {
         let shift_ms = shared
             .dev
             .as_ref()
-            .map_or(0, |dev| dev.clock_shift_min * 60_000);
+            .map_or(0, |dev| dev.clock_shift_min.saturating_mul(60_000));
         let runtime = Arc::new(runtime::Runtime::new(Arc::new(runtime::SystemClock(
             shift_ms,
         ))));
@@ -825,9 +900,16 @@ impl Core {
                 .filter(|saved| saved.username.eq_ignore_ascii_case(&account.username))
                 .and_then(|saved| saved.registration_number);
         }
+        let username = account.username.clone();
         let session = Session::new(account, &self.shared)?.rejected(rejected);
+        // Only this student's saved session: a `session.json` naming another (a kill
+        // mid-save during an account switch, a partial restore) must not lend its
+        // cookies, CSRF token or regno to this account. Dropped, the restore carries
+        // its own empty jar over the shared store, clearing whatever the other
+        // student's session left there, and the next fetch signs in afresh.
         let saved = self
             .read::<PersistedVtopSession>(SESSION)
+            .filter(|saved| saved.username.eq_ignore_ascii_case(&username))
             .filter(|saved| dev::reusable(&self.shared, saved));
         let pending = self.restore_client_only(&session, saved);
         Ok((
@@ -840,7 +922,11 @@ impl Core {
     }
 
     /// The saved account's session, restored at startup; no password (another phone's, or the key
-    /// is gone): signed out.
+    /// is gone): signed out. Activates the restored cookies before the caller installs
+    /// the session, so callers must be pre-publication (startup, the core not yet
+    /// shared) or hold `Shared::session_turn` (demo-preview exit, reached only from
+    /// [`Core::sign_out`]); the synchronous [`Core::current`] restore, which can hold
+    /// neither, uses the epoch-conditional activation instead.
     fn restore_saved(&self) -> Result<Signed, CoreError> {
         let (signed, pending) = self.prepare_restore_saved()?;
         if let Some(pending) = pending {
@@ -1013,7 +1099,10 @@ impl Core {
         self.apply_feature_flags(flags);
     }
 
-    /// Makes `session` the signed-in one, in its own slot.
+    /// Makes `session` the signed-in one, in its own slot. Callers hold
+    /// `Shared::session_turn` (or are pre-publication/tests): installing is half of a
+    /// transition whose other half is cookie activation, and a sign-out landing
+    /// between the two must not leave either half behind.
     fn install(&self, session: Session) -> Arc<Slot> {
         let username = session.account.username.clone();
         let slot = Arc::new(RwLock::new(session));
@@ -1030,8 +1119,15 @@ impl Core {
     }
 
     fn put(&self, signed: Signed) {
-        *self.slot.lock().unwrap_or_else(PoisonError::into_inner) = signed;
-        self.shared.account_epoch.fetch_add(1, Ordering::Release);
+        {
+            let mut slot = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
+            *slot = signed;
+            // Under the slot lock with the assignment, so a [`Core::current`] restore
+            // capturing the epoch at its own install either sees this transition
+            // whole (and does not install) or is invalidated by the bump.
+            self.shared.session_epoch.fetch_add(1, Ordering::Release);
+            self.shared.account_epoch.fetch_add(1, Ordering::Release);
+        }
         // The last session's prompt (and the calls waiting on it) end with it.
         self.shared.otp.close_all();
         self.shared.identity_may_have_changed();
@@ -1049,6 +1145,21 @@ impl Core {
     /// The signed-in session. A password the Keystore didn't open at start is opened again here
     /// outside `self.slot` (never holding a mutex across Keystore or CookiePort JNI calls); when
     /// it turns out gone, the student hears they are signed out.
+    ///
+    /// This restore is synchronous and runs under callers that may already hold
+    /// `Shared::session_turn` (the OTP/Developer paths) or a slot read lock
+    /// ([`Core::is_current`] from a wait), so it cannot take the turn. Instead the
+    /// install captures `Shared::session_epoch` (bumped by every transition, under
+    /// `self.slot` where the assignment happens) and the cookie activation that
+    /// follows is conditional on the epoch being unchanged, checked under the cookie
+    /// gate. That makes install+activate atomic against a sign-out: either the
+    /// activation lands first and the sign-out's clear (which waits on the gate, its
+    /// uninstall having already bumped the epoch) wipes it, or the uninstall lands
+    /// first and the epoch check skips the activation — the restored cookies never
+    /// become active signed-out, and a session installed meanwhile is never
+    /// overwritten in the shared store. The returned slot may still be one a
+    /// sign-out has since uninstalled; callers that act on it recheck
+    /// ([`Core::is_current`], `lock_account_if_current`) as before.
     fn current(&self) -> Result<Arc<Slot>, CoreError> {
         let locked_user = {
             let signed = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1069,25 +1180,32 @@ impl Core {
             Signed::Locked { .. } | Signed::Out => None,
         };
         let hold = new_slot.as_ref().and_then(|slot| slot.try_write());
-        let (current, installed, changed) = {
+        let (current, installed_epoch, changed) = {
             let mut signed = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
             let still_locked = matches!(
                 &*signed,
                 Signed::Locked { username } if username == &locked_user
             );
-            let mut installed = false;
+            // The epoch this install leaves behind, when it installs a session: the
+            // cookie activation below runs only while no other transition has
+            // bumped it since (see the doc above).
+            let mut installed_epoch = None;
             let mut changed = false;
             if still_locked {
                 if matches!(restored, Signed::In { .. }) {
                     info!("saved password opened on a later try");
-                    installed = true;
                     changed = true;
                 } else if matches!(restored, Signed::Out) {
                     changed = true;
                 }
+                let installs = matches!(restored, Signed::In { .. });
                 *signed = restored;
                 if changed {
+                    self.shared.session_epoch.fetch_add(1, Ordering::Release);
                     self.shared.account_epoch.fetch_add(1, Ordering::Release);
+                    if installs {
+                        installed_epoch = Some(self.shared.session_epoch.load(Ordering::Acquire));
+                    }
                 }
             }
             let current = match &*signed {
@@ -1095,10 +1213,10 @@ impl Core {
                 Signed::Locked { .. } => Err(CoreError::PasswordLocked),
                 Signed::Out => Err(CoreError::NotSignedIn),
             };
-            (current, installed, changed)
+            (current, installed_epoch, changed)
         };
-        if installed && let Some(pending) = pending {
-            self.finish_restore_cookies(pending);
+        if let (Some(epoch), Some(pending)) = (installed_epoch, pending) {
+            self.finish_restore_cookies_if(pending, epoch);
         }
         drop(hold);
         // Outside the slot's lock: the status reads it.
@@ -1228,10 +1346,11 @@ impl Core {
         if requested.is_empty() {
             return self.pick(&list).ok_or(CoreError::SemesterNeeded);
         }
-        if list
-            .semesters
-            .iter()
-            .any(|semester| semester.id == requested)
+        if plain_semester_id(requested)
+            && list
+                .semesters
+                .iter()
+                .any(|semester| semester.id == requested)
         {
             Ok(requested.to_owned())
         } else {
@@ -1346,9 +1465,13 @@ impl Core {
             },
             _ => RunKey::Spec {
                 name,
+                // Length-prefixed name=value pairs: joining values with ","
+                // collided distinct argument lists (`a="x,y",b="z"` vs
+                // `a="x",b="y,z"`, or the same values under other names),
+                // so the queue could hand one caller another request's page.
                 args: args
                     .iter()
-                    .map(|(_, value)| *value)
+                    .map(|(arg, value)| format!("{}:{arg}={}:{value}", arg.len(), value.len()))
                     .collect::<Vec<_>>()
                     .join(","),
                 semester,
@@ -1467,16 +1590,21 @@ impl Core {
     /// The student's pick, if `list` still has it.
     fn pick(&self, list: &SemesterData) -> Option<String> {
         let selected = self.read_kept::<String>(SELECTED)?;
-        list.semesters
-            .iter()
-            .any(|semester| semester.id == selected)
-            .then_some(selected)
+        (plain_semester_id(&selected)
+            && list
+                .semesters
+                .iter()
+                .any(|semester| semester.id == selected))
+        .then_some(selected)
     }
 
     fn semesters(&self, list: SemesterData) -> Semesters {
         Semesters {
             selected: self.pick(&list),
-            updated_at: list.update_time as i64,
+            // Saturate, never wrap: a corrupt/huge u64 cast `as i64` went
+            // negative, so every later list looked older than the one shown
+            // and refresh/cache updates were suppressed as stale.
+            updated_at: i64::try_from(list.update_time).unwrap_or(i64::MAX),
             items: list
                 .semesters
                 .into_iter()

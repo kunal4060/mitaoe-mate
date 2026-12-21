@@ -306,6 +306,12 @@ impl Core {
         #[cfg(feature = "remote-server")]
         return traced("set_push_token", &flow, async {
             self.device();
+            // An empty token is FCM saying there is none: clear the kept
+            // one instead of storing/sending "" as a live token.
+            if token.trim().is_empty() {
+                self.update_device(|d| d.push_token = None);
+                return Ok(());
+            }
             self.update_device(|d| d.push_token = Some(SecretString::from(token.clone())));
             if !self.feature_flags().connected_apps || !self.has_convex_backend() {
                 return Ok(());

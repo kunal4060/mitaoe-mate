@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -36,16 +37,27 @@ fun ListGroup(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val shapes = AppTheme.shapes
+    // Blank is no heading/footer (a remote section title can arrive empty): it
+    // still forced the padded heading row and an empty TalkBack heading. The
+    // end note is independent of the title — it was dropped with a null title.
+    val headingText = title?.takeIf { it.isNotBlank() }
+    val end = titleEnd?.takeIf { it.isNotBlank() }
     Column(modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
-        title?.let {
+        if (headingText != null || end != null) {
             Row(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    it,
-                    Modifier.weight(1f).semantics { heading() },
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-                titleEnd?.let { end -> Text(end, style = MaterialTheme.typography.labelMedium.nums(), color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                // No title, no Text: an empty one is a blank TalkBack stop
+                // next to the end note it was only spacing for.
+                if (headingText != null) {
+                    Text(
+                        headingText,
+                        Modifier.weight(1f).semantics { heading() },
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                } else {
+                    Spacer(Modifier.weight(1f))
+                }
+                end?.let { Text(it, style = MaterialTheme.typography.labelMedium.nums(), color = MaterialTheme.colorScheme.onSurfaceVariant) }
             }
         }
         belowTitle?.let { Box(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 10.dp)) { it() } }
@@ -56,7 +68,7 @@ fun ListGroup(
         Column(groupMod, verticalArrangement = Arrangement.spacedBy(gap)) {
             CompositionLocalProvider(LocalInGroup provides true) { content() }
         }
-        footer?.let {
+        footer?.takeIf { it.isNotBlank() }?.let {
             Text(
                 it,
                 Modifier.padding(start = 16.dp, top = 8.dp, end = 16.dp),

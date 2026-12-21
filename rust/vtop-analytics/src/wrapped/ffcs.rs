@@ -45,7 +45,9 @@ pub(super) fn ffcs(slots: &[ClassSlot]) -> Option<WrappedFfcs> {
             )
         })
         .collect();
-    week.sort_by_key(|&(day, start, end, _, _)| (day, start, end));
+    // Same day and start (parallel options): keep the longest, so the week
+    // is busy until the latest of them, not free from the shortest's end.
+    week.sort_by_key(|&(day, start, end, _, _)| (day, start, std::cmp::Reverse(end)));
     week.dedup_by_key(|(day, start, _, _, _)| (*day, *start));
     if week.is_empty() {
         return None;
@@ -65,17 +67,31 @@ pub(super) fn ffcs(slots: &[ClassSlot]) -> Option<WrappedFfcs> {
                 .iter()
                 .any(|slot| slot.1 < LUNCH_TO && slot.2 > LUNCH_FROM),
         );
-        for pair in today.windows(2) {
-            let [from, to] = pair else {
-                continue;
-            };
-            let gap = to.1 - from.2;
-            if gap > WALK {
-                let lunch = (to.1.min(LUNCH_TO) - from.2.max(LUNCH_FROM)).max(0);
-                gap_minutes += gap - lunch;
-            } else if !from.4.is_empty() && !to.4.is_empty() && from.4 != to.4 {
-                sprints += 1;
-                pairs.push((format!("{}\u{1}{}", from.4, to.4), 1));
+        // Waiting is measured from the furthest end so far: a long class
+        // overlapping a short one leaves no wait inside itself, and an
+        // overlap is not a back-to-back sprint either. The sprint's origin
+        // is the class that actually ends then (the long one), not the
+        // short class nested inside it.
+        let mut busy: Option<(i32, &str)> = None;
+        for to in &today {
+            if let Some((busy_until, from_block)) = busy {
+                let gap = to.1 - busy_until;
+                if gap > WALK {
+                    let lunch = (to.1.min(LUNCH_TO) - busy_until.max(LUNCH_FROM)).max(0);
+                    gap_minutes += gap - lunch;
+                } else if gap >= 0
+                    && !from_block.is_empty()
+                    && !to.4.is_empty()
+                    && from_block != to.4
+                {
+                    sprints += 1;
+                    pairs.push((format!("{from_block}\u{1}{}", to.4), 1));
+                }
+            }
+            // Strictly later: a short class nested in a long one and ending
+            // with it must not steal the sprint's origin block.
+            if busy.is_none_or(|(busy_until, _)| to.2 > busy_until) {
+                busy = Some((to.2, to.4.as_str()));
             }
         }
     }

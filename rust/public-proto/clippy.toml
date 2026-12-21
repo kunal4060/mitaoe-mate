@@ -9,8 +9,10 @@ disallowed-types = [
     { path = "std::fs::File", reason = "public-proto has no filesystem I/O" },
     { path = "std::fs::OpenOptions", reason = "public-proto has no filesystem I/O" },
     { path = "std::net::TcpStream", reason = "public-proto has no network I/O" },
+    { path = "std::net::TcpListener", reason = "public-proto has no network I/O" },
     { path = "std::net::UdpSocket", reason = "public-proto has no network I/O" },
     { path = "std::process::Command", reason = "public-proto spawns no processes" },
+    { path = "std::thread::Builder", reason = "public-proto spawns no threads" },
 ]
 
 disallowed-methods = [
@@ -27,4 +29,18 @@ disallowed-methods = [
     { path = "std::env::var", reason = "public-proto reads no environment variables" },
     { path = "std::env::var_os", reason = "public-proto reads no environment variables" },
     { path = "std::thread::spawn", reason = "public-proto spawns no threads" },
+    { path = "std::fs::create_dir", reason = "public-proto has no filesystem I/O" },
+    { path = "std::fs::create_dir_all", reason = "public-proto has no filesystem I/O" },
+    { path = "std::fs::copy", reason = "public-proto has no filesystem I/O" },
+    { path = "std::fs::metadata", reason = "public-proto has no filesystem I/O" },
+    { path = "std::fs::symlink_metadata", reason = "public-proto has no filesystem I/O" },
+    { path = "std::fs::canonicalize", reason = "public-proto has no filesystem I/O" },
+    { path = "std::fs::read_link", reason = "public-proto has no filesystem I/O" },
+    { path = "std::fs::hard_link", reason = "public-proto has no filesystem I/O" },
+    { path = "std::fs::set_permissions", reason = "public-proto has no filesystem I/O" },
+    { path = "std::env::current_dir", reason = "public-proto has no environment reads" },
+    { path = "std::env::temp_dir", reason = "public-proto has no environment reads" },
+    { path = "std::env::current_exe", reason = "public-proto has no environment reads" },
+    { path = "std::process::exit", reason = "public-proto has no process control" },
+    { path = "std::process::abort", reason = "public-proto has no process control" },
 ]

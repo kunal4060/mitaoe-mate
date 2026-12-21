@@ -22,14 +22,14 @@ const SECONDS_BELOW: i64 = 10_000_000_000;
 
 /// Kind of connected app access key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "ffi", boltffi::data)]
+#[cfg_attr(all(feature = "ffi", feature = "remote-server"), boltffi::data)]
 pub enum KeyKind {
     Mcp,
     Browser,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "ffi", boltffi::data)]
+#[cfg_attr(all(feature = "ffi", feature = "remote-server"), boltffi::data)]
 pub struct AskerIp {
     pub address: String,
     /// The key used this address before (one of its last two).
@@ -39,7 +39,7 @@ pub struct AskerIp {
 /// The key that asked for a session, and from where: the approve sheet and the notification
 /// show it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "ffi", boltffi::data)]
+#[cfg_attr(all(feature = "ffi", feature = "remote-server"), boltffi::data)]
 pub struct HandoverAsker {
     /// The key's name ("Chrome on MacBook", "Claude").
     pub key_label: String,
@@ -51,7 +51,7 @@ pub struct HandoverAsker {
 
 /// What the approve sheet asks about: a connected app's request for this phone's session.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "ffi", boltffi::data)]
+#[cfg_attr(all(feature = "ffi", feature = "remote-server"), boltffi::data)]
 pub struct HandoverAsk {
     pub request_id: String,
     /// None when the server no longer lists the request or didn't say.
@@ -66,7 +66,7 @@ pub struct HandoverAsk {
 
 /// How an approved answer is going, for its notification and the sheet.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "ffi", boltffi::data)]
+#[cfg_attr(all(feature = "ffi", feature = "remote-server"), boltffi::data)]
 pub enum HandoverStatus {
     /// The student said yes (or ticked "don't ask again" in Connected apps): checking the VTOP
     /// session, signing in again if it expired, and sending it.
@@ -79,7 +79,7 @@ pub enum HandoverStatus {
 
 /// What reached the phone about connected apps' session requests.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "ffi", boltffi::data)]
+#[cfg_attr(all(feature = "ffi", feature = "remote-server"), boltffi::data)]
 pub enum HandoverEvent {
     /// FCM's `vtop_cookie_request`, its `data` as sent; `foreground` while the app is on screen.
     Pushed {
@@ -104,7 +104,7 @@ pub enum HandoverEvent {
 
 /// What the platform does next, in order.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "ffi", boltffi::data)]
+#[cfg_attr(all(feature = "ffi", feature = "remote-server"), boltffi::data)]
 pub enum HandoverEffect {
     /// Post the request's notification (its tap brings [`HandoverEvent::Tapped`]); it times out
     /// after `timeout_ms` (by `expires_at`, unix ms, within a minute) and names `asker` when known.
@@ -239,12 +239,28 @@ impl Board {
         wake: Wake,
         now: i64,
     ) -> Vec<HandoverEffect> {
+        // One canonical spelling: a padded duplicate (`" req-1 "`) is the
+        // same request, not a second board entry with its own notification
+        // that could be answered twice.
+        let id = id.trim();
+        if id.is_empty() {
+            // As in the pushed path: a blank id is no request, never a
+            // board entry every blank duplicate then collides on.
+            return Vec::new();
+        }
         // Read before pruning, so a late tap with no expiry on a pruned request still knows it.
         let before = self.requests.get(id).copied();
         let mut effects = self.prune(now);
         let expiry = expires_at
             .or(before.map(Request::expires_at))
             .unwrap_or_else(|| now.saturating_add(TTL_MS));
+        // A duplicate arrival may shorten a notified request's life, never
+        // extend it: otherwise a replayed listing with a far-future expiry
+        // keeps an old request answerable long past the server's deadline.
+        let expiry = match before {
+            Some(Request::Notified { expires_at }) => expiry.min(expires_at),
+            _ => expiry,
+        };
         let cancel = HandoverEffect::Cancel {
             notification_id: notification_id(id),
         };
@@ -315,6 +331,7 @@ impl Board {
     /// Attempt `attempt` of `id` is about to send: only while it holds the request, and before
     /// it expired.
     pub fn start(&mut self, id: &str, attempt: u64, now: i64) -> Start {
+        let id = id.trim();
         match self.requests.get(id) {
             Some(&Request::Answering {
                 expires_at,
@@ -337,6 +354,7 @@ impl Board {
     /// Attempt `attempt` of `id` sent its answer (the session, why not, or that it timed out):
     /// done. False when it no longer held the request.
     pub fn finish(&mut self, id: &str, attempt: u64, now: i64) -> bool {
+        let id = id.trim();
         let held = self.held(id, attempt);
         if let Some(expires_at) = held {
             self.expire(id, expires_at, now);
@@ -348,6 +366,7 @@ impl Board {
     /// Attempt `attempt` of `id` was dropped before it answered (the app cancelled it): a request
     /// still live can be answered again; an expired one is done.
     pub fn abandon(&mut self, id: &str, attempt: u64, now: i64) {
+        let id = id.trim();
         if let Some(expires_at) = self.held(id, attempt) {
             if now >= expires_at {
                 self.expire(id, expires_at, now);
@@ -359,7 +378,7 @@ impl Board {
     }
 
     pub fn get(&self, id: &str) -> Option<Request> {
-        self.requests.get(id).copied()
+        self.requests.get(id.trim()).copied()
     }
 
     pub fn len(&self) -> usize {
@@ -453,7 +472,12 @@ pub fn notification_id(id: &str) -> i32 {
 /// lifetime for a request; either in seconds or ms. None without either.
 pub fn push_expiry(data: &HashMap<String, String>) -> Option<i64> {
     let time = |key: &str| {
-        let raw = data.get(key)?.parse::<i64>().ok().filter(|raw| *raw > 0)?;
+        let raw = data
+            .get(key)?
+            .trim()
+            .parse::<i64>()
+            .ok()
+            .filter(|raw| *raw > 0)?;
         Some(if raw < SECONDS_BELOW {
             raw.saturating_mul(1000)
         } else {
@@ -466,21 +490,48 @@ pub fn push_expiry(data: &HashMap<String, String>) -> Option<i64> {
 /// Who asked, from FCM's `data` (strings only): `keyLabel` and `keyVia`, then `ip` and `ipSeen`.
 /// None without a label.
 pub fn push_asker(data: &HashMap<String, String>) -> Option<HandoverAsker> {
-    let key_label = data
-        .get("keyLabel")
-        .map(|label| label.trim())
-        .filter(|label| !label.is_empty())?;
-    let via = match data.get("keyVia").map(String::as_str) {
-        Some("mcp") => KeyKind::Mcp,
+    // The label is server-supplied text shown on the approve sheet and the
+    // notification: strip control/bidi-format characters (as consent
+    // actions are cleaned) so it cannot break the layout or visually
+    // reorder/spoof who is asking, and cap its length.
+    let key_label: String = data
+        .get("keyLabel")?
+        .trim()
+        .chars()
+        .filter(|c| {
+            !c.is_control()
+                && !matches!(
+                    c,
+                    '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+                        | '\u{feff}'
+                )
+        })
+        .take(128)
+        .collect();
+    let key_label = key_label.trim();
+    if key_label.is_empty() {
+        return None;
+    }
+    let via = match data
+        .get("keyVia")
+        .map(|via| via.trim().to_ascii_lowercase())
+    {
+        // The sheet names who is asking: "MCP" must not read as a browser.
+        Some(via) if via == "mcp" => KeyKind::Mcp,
         _ => KeyKind::Browser,
     };
+    // Only an IP-shaped address is shown as one: anything else (a hostname,
+    // a sentence, control characters) is not evidence about where the ask
+    // came from and must not ride onto the sheet as if it were.
     let ip = data
         .get("ip")
         .map(|ip| ip.trim())
-        .filter(|ip| !ip.is_empty())
+        .filter(|ip| ip.len() <= 45 && ip.parse::<std::net::IpAddr>().is_ok())
         .map(|address| AskerIp {
             address: address.into(),
-            seen: data.get("ipSeen").is_some_and(|seen| seen == "1"),
+            seen: data
+                .get("ipSeen")
+                .is_some_and(|seen| seen.trim() == "1"),
         });
     Some(HandoverAsker {
         key_label: key_label.into(),

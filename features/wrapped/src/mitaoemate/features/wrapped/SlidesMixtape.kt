@@ -17,6 +17,7 @@ import mitaoemate.core.WrappedMixtape
 import mitaoemate.core.WrappedMixtapeTone
 import mitaoemate.core.WrappedReport
 import mitaoemate.ui.AppTheme
+import mitaoemate.ui.system.isReducedMotion
 
 private fun WrappedMixtapeTone.ink() = when (this) {
     WrappedMixtapeTone.WARNING -> Ink.Warning
@@ -27,18 +28,27 @@ private fun WrappedMixtapeTone.ink() = when (this) {
 }
 
 internal fun mixtapeSlide(r: WrappedReport): Slide? {
-    val tape = r.mixtape?.takeIf { it.tracks.isNotEmpty() } ?: return null
-    fun of(p: Privacy) = if (p.grades) r.mixtapeWithoutGrades else tape
-    val grades = tape != r.mixtapeWithoutGrades
+    // Hostel/outing tracks are not MITAOE facts (no such ERP module), and GPA/CGPA
+    // tracks stay out while GPA semantics are unsourced: always the without-hostel
+    // tape, and the without-either tape whenever grades are hidden or unsourced.
+    fun of(p: Privacy) = if (p.grades || !GPA_SEMANTICS_SOURCED) r.mixtapeWithoutEither else r.mixtapeWithoutHostel
+    val tape = of(Privacy())?.takeIf { it.tracks.isNotEmpty() } ?: return null
+    val hidden = of(Privacy(grades = true))
+    val grades = tape != hidden
     val opener = tape.tracks.first()
     val tiles = listOf(
         Tile(
-            Ink.Warning, opener.title, "your opening track", span = 3, small = true,
-            grades = grades && r.mixtapeWithoutGrades?.tracks?.firstOrNull()?.title != opener.title,
+            Ink.Warning, genericExamLabel(opener.title), "your opening track", span = 3, small = true,
+            grades = grades && hidden?.tracks?.firstOrNull()?.title != opener.title,
         ),
     )
-    return Slide("mixtape", Ink.Warning, grades = grades, tiles = tiles, shareable = { of(it) != null }, fixed = false) { c ->
-        val t = of(c.privacy) ?: tape
+    return Slide("mixtape", Ink.Warning, grades = grades, tiles = tiles, shareable = { of(it)?.tracks?.isNotEmpty() == true }, fixed = false) { c ->
+        // No fallback to the full tape: a share preview with grades hidden must
+        // not render the grades tape it is about to refuse to share.
+        val t = of(c.privacy)?.takeIf { it.tracks.isNotEmpty() } ?: run {
+            Flow { H("Nothing left to show", fits(28f, 24f)) }
+            return@Slide
+        }
         val ink = LocalInks.current
         Flow {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -46,8 +56,8 @@ internal fun mixtapeSlide(r: WrappedReport): Slide? {
                 Cover(t, cover, Modifier.padding(top = 4.dp))
                 Column(Modifier.weight(1f)) {
                     Label("Your semester mixtape", 13f)
-                    H(t.albumTitle, fits(24f, 21f), Modifier.padding(top = 4.dp))
-                    P(t.genre, 13f, top = 4)
+                    H(genericExamLabel(t.albumTitle), fits(24f, 21f), Modifier.padding(top = 4.dp))
+                    P(genericExamLabel(t.genre), 13f, top = 4)
                     Row(Modifier.padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Box(Modifier.size(44.dp).background(ink.shape, CircleShape), Alignment.Center) {
                             Icon(Lucide.Play, null, Modifier.size(18.dp), tint = ink.onShape)
@@ -69,12 +79,12 @@ internal fun mixtapeSlide(r: WrappedReport): Slide? {
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Box(Modifier.width(26.dp).padding(top = 2.dp), Alignment.Center) {
-                            if (now) Equalizer(animate = !c.share, color = ink.shape)
+                            if (now) Equalizer(animate = !c.share && !isReducedMotion(), color = ink.shape)
                             else Text("${track.number}", color = ink.text.copy(alpha = 0.8f), style = type(15f, 700, 0f, 1.1f))
                         }
                         Column(Modifier.weight(1f)) {
-                            Text(track.title, color = if (now) ink.shape else ink.text, style = type(15.5f, 800, -0.025f, 1.12f), maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            Text(track.statLine, Modifier.padding(top = 1.dp), color = ink.text.copy(alpha = 0.78f), style = type(12f, 600, 0f, 1.25f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text(genericExamLabel(track.title), color = if (now) ink.shape else ink.text, style = type(15.5f, 800, -0.025f, 1.12f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text(genericExamLabel(track.statLine), Modifier.padding(top = 1.dp), color = ink.text.copy(alpha = 0.78f), style = type(12f, 600, 0f, 1.25f), maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
                         Text(track.duration, Modifier.padding(top = 1.dp), color = ink.text.copy(alpha = 0.85f), style = type(13f, 700, 0f, 1.2f), maxLines = 1)
                     }
@@ -112,6 +122,6 @@ private fun Cover(t: WrappedMixtape, size: Dp, modifier: Modifier) {
         Box(Modifier.offset(-size * (0.2f - 0.1f * part(24)), size * (0.45f + 0.1f * part(32))).size(size * 0.62f).background(others[0].tone().base, MaterialShapes.Clover8Leaf.toShape()))
         Box(Modifier.offset(size * (0.38f + 0.08f * part(40)), size * 0.6f).rotate(-10f - 20f * part(48)).size(size * 0.62f, size * 0.24f).background(others[1].tone().base, CircleShape))
         Box(Modifier.offset(size * (0.66f + 0.08f * part(56)), size * 0.64f).size(size * 0.24f).background(others[2].tone().base, MaterialShapes.SoftBurst.toShape()))
-        Text(t.stamp, Modifier.padding(start = 14.dp, top = 14.dp), color = onSurface, style = type(14f, 800, -0.02f, 1f))
+        Text(genericExamLabel(t.stamp), Modifier.padding(start = 14.dp, top = 14.dp), color = onSurface, style = type(14f, 800, -0.02f, 1f))
     }
 }

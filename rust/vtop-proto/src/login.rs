@@ -104,7 +104,7 @@ impl Login {
 
     fn prelogin(&mut self) -> Step<SignIn> {
         self.stage = Stage::Prelogin;
-        let body = format!("_csrf={}&flag=VTOP", self.csrf);
+        let body = format!("_csrf={}&flag=VTOP", url_encode(&self.csrf));
         Step::Send(Request::post(self.url("/vtop/prelogin/setup"), body).once())
     }
 
@@ -130,6 +130,10 @@ impl Login {
                     "VTOP isn't responding right now. Please try again.",
                 )?;
                 let text = response.text();
+                // VTOP may rotate the token on each prelogin answer.
+                if let Some(csrf) = page::extract_csrf_token(&text) {
+                    self.csrf = csrf;
+                }
                 if !text.contains("base64,") {
                     self.reloads += 1;
                     if self.reloads >= MAX_PRELOGIN_RELOADS {
@@ -147,18 +151,34 @@ impl Login {
                 self.issued_at = response.server_time(self.now_unix);
                 let body = format!(
                     "_csrf={}&username={}&password={}&captchaStr={}",
-                    self.csrf,
+                    url_encode(&self.csrf),
                     url_encode(&self.username),
                     url_encode(&self.password),
-                    answer
+                    url_encode(&answer)
                 );
                 Ok(Step::Send(
                     Request::post(self.url("/vtop/login"), body).once(),
                 ))
             }
             Stage::Credentials => {
+                // A gateway outage is not a verdict on the credentials,
+                // whatever its error page happens to contain.
+                if let Some(error) = vtop_outage_error(response.status) {
+                    return Err(error);
+                }
                 let text = response.text();
-                if !response.url.contains("error") {
+                // Success is a 2xx answer that is not the error page. A
+                // 4xx/5xx (or a redirect the transport handed back) whose
+                // body happens to carry session fields is not a sign-in,
+                // and "error" must be a whole path segment: a query like
+                // `?error=none` on the content page is not a failure, and
+                // `/vtop/login/ERROR` is not a success.
+                let error_page = crate::http::url_parts(&response.url)
+                    .map(|(_, _, path)| path.to_string())
+                    .unwrap_or_else(|| response.url.clone())
+                    .split('/')
+                    .any(|segment| segment.eq_ignore_ascii_case("error"));
+                if (200..=299).contains(&response.status) && !error_page {
                     let (csrf, registration_number) = page::extract_session_fields(&text);
                     let csrf = csrf.ok_or_else(|| {
                         VtopError::ParseError(
@@ -173,7 +193,15 @@ impl Login {
                         registration_number,
                     })));
                 }
-                if text.contains("Invalid Captcha") {
+                // The alert VTOP rendered decides, when there is one: a
+                // raw substring search would also match "Invalid Captcha"
+                // sitting in a script/comment on a wrong-password page and
+                // resend the password up to the attempt cap.
+                let captcha_rejected = match page::login_alert_message(&text) {
+                    Some(message) => message.to_ascii_lowercase().contains("invalid captcha"),
+                    None => text.contains("Invalid Captcha"),
+                };
+                if captcha_rejected {
                     if self.attempts >= MAX_CAPTCHA_ATTEMPTS {
                         return Err(VtopError::AuthenticationFailed(
                             "Couldn't complete VTOP sign-in right now. Please try again."
@@ -181,6 +209,9 @@ impl Login {
                         ));
                     }
                     self.reloads = 0;
+                    if let Some(csrf) = page::extract_csrf_token(&text) {
+                        self.csrf = csrf;
+                    }
                     return Ok(self.prelogin());
                 }
                 if page::is_invalid_credentials_response(&text) {
@@ -372,6 +403,35 @@ mod tests {
             Step::Done(Err(VtopError::AuthenticationFailed(_)))
         ));
         assert_eq!(machine.attempts, MAX_CAPTCHA_ATTEMPTS);
+    }
+
+    #[test]
+    fn a_failure_status_with_session_fields_is_not_a_sign_in() {
+        let mut machine = login();
+        machine.start();
+        machine.feed(answer("https://vtop.example/vtop/open/page", LANDING));
+        machine.feed(answer("https://vtop.example/vtop/prelogin/setup", CAPTCHA));
+        let failed = Response {
+            status: 500,
+            ..answer("https://vtop.example/vtop/content", CONTENT)
+        };
+        assert!(matches!(
+            machine.feed(failed),
+            Step::Done(Err(VtopError::AuthenticationFailed(_)))
+        ));
+        // An uppercase error segment is still the error page, and a
+        // wrong-password alert is not retried as a captcha failure just
+        // because a script mentions one.
+        let mut machine = login();
+        machine.start();
+        machine.feed(answer("https://vtop.example/vtop/open/page", LANDING));
+        machine.feed(answer("https://vtop.example/vtop/prelogin/setup", CAPTCHA));
+        let wrong = "<script>var m = 'Invalid Captcha';</script>\
+                     <div class=\"alert alert-danger\" role=\"alert\">Invalid Username/Password</div>";
+        assert!(matches!(
+            machine.feed(answer("https://vtop.example/vtop/login/ERROR", wrong)),
+            Step::Done(Err(VtopError::InvalidCredentials))
+        ));
     }
 
     #[test]

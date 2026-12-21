@@ -7,6 +7,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.*
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import mitaoemate.core.CalendarDay
 import mitaoemate.ui.AppTheme
@@ -20,10 +21,12 @@ import mitaoemate.ui.nums
 fun DayLine(day: CalendarDay, today: Int, modifier: Modifier = Modifier) {
     val scheme = MaterialTheme.colorScheme
     val tone = day.mark?.let { markTone(it) }
-    val away = when (val d = day.day - today) {
-        0 -> "Today"
-        1 -> "Tomorrow"
-        -1 -> "1 day ago"
+    // Long diff: Int subtraction wraps for corrupt extreme days, and
+    // -Int.MIN_VALUE is still negative ("-2147483648 days ago").
+    val away = when (val d = day.day.toLong() - today.toLong()) {
+        0L -> "Today"
+        1L -> "Tomorrow"
+        -1L -> "1 day ago"
         else -> if (d > 0) "In $d days" else "${-d} days ago"
     }
     Row(
@@ -35,7 +38,18 @@ fun DayLine(day: CalendarDay, today: Int, modifier: Modifier = Modifier) {
         if (tone != null) Dot(size = 8.dp, color = if (hollow) Color.Transparent else tone.base, ring = if (hollow) tone.base else null)
         Column(Modifier.weight(1f)) {
             Text(formatDay(day.day, "EEE d MMM"), style = MaterialTheme.typography.labelLarge.nums(color = scheme.onSurface))
-            Text(day.label.ifBlank { "Not on the calendar" }, style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
+            // A marked day with a blank label is still on the calendar;
+            // name its mark (as MonthGrid's TalkBack label does) instead
+            // of claiming it isn't listed.
+            // Capped: an ERP label of paragraph length must not push
+            // the away chip off the card or stretch it down the screen.
+            Text(
+                day.label.ifBlank { day.mark?.let { markLabel(it) } ?: "Not on the calendar" }.let { displayTitle(it) },
+                style = MaterialTheme.typography.bodyMedium,
+                color = scheme.onSurfaceVariant,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
         StatusChip(away, (tone ?: neutralTone).copy(subtle = AppTheme.colors.card), Modifier.testTag("calendar.selected.away"))
     }

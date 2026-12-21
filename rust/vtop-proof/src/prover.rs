@@ -38,7 +38,9 @@ use crate::{
 
 /// Maximum rejection-sampling iterations for P-256 scalar generation.
 const MAX_KEYGEN_ATTEMPTS: usize = 16;
-/// Maximum consecutive empty binary chunks accepted from the relay before aborting.
+/// Maximum empty binary chunks accepted from the relay in one fetch before
+/// aborting. Counted in total, not consecutively, so interleaving one real
+/// byte between empty chunks cannot keep a fetch looping forever.
 const MAX_EMPTY_CHUNKS: usize = 16;
 
 /// Certificate verifier that trusts only `anchors` (the phone's OS trust roots or test roots)
@@ -59,6 +61,11 @@ impl IntermediateCertVerifier {
             .iter()
             .filter_map(|cert| anchor_from_trusted_cert(cert).ok().map(|a| a.to_owned()))
             .collect();
+        if anchors.is_empty() {
+            return Err(ProofError::Certificate(
+                "no usable trust roots for the proof".into(),
+            ));
+        }
         let bundled_intermediate = CertificateDer::from_pem_slice(SECTIGO_DV_R36.as_bytes())
             .map_err(|e| ProofError::Certificate(format!("bad bundled intermediate PEM: {e}")))?;
         Ok(Self {
@@ -78,6 +85,11 @@ impl ServerCertVerifier for IntermediateCertVerifier {
         _ocsp_response: &[u8],
         now: UnixTime,
     ) -> Result<ServerCertVerified, rustls::Error> {
+        if intermediates.len() > 7 {
+            return Err(rustls::Error::InvalidCertificate(
+                rustls::CertificateError::UnknownIssuer,
+            ));
+        }
         let cert = EndEntityCert::try_from(end_entity).map_err(|_| {
             rustls::Error::InvalidCertificate(rustls::CertificateError::BadEncoding)
         })?;
@@ -316,7 +328,6 @@ pub async fn fetch_over_relay<R: RelayTransport>(
             }
             continue;
         }
-        empty_chunks = 0;
         if s2c_hs_wire.len().saturating_add(chunk.len()) > MAX_SERVER_BYTES {
             return Err(ProofError::Oversized {
                 direction: "server",
@@ -340,6 +351,11 @@ pub async fn fetch_over_relay<R: RelayTransport>(
         flush_tls(&mut conn, relay).await?;
     }
     tls12::verify_server_hello_ems(&s2c_hs_wire)?;
+    // Server wire bytes so far; the response phase keeps counting against
+    // the same cap the verifier applies to the whole s2c transcript, so a
+    // page the verifier would reject as oversized is refused here, before
+    // the caller burns the VTOP session.
+    let mut s2c_wire_len = s2c_hs_wire.len();
 
     // 2. Send the exact HTTP request.
     conn.writer()
@@ -350,7 +366,6 @@ pub async fn fetch_over_relay<R: RelayTransport>(
     // 3. Read the full HTTP response until close_notify or EOF.
     let mut response_bytes = Vec::new();
     let mut peer_closed = drain_plaintext(&mut conn, &mut response_bytes)?;
-    empty_chunks = 0;
     while !peer_closed {
         let Some(chunk) = relay.recv_bytes().await? else {
             break;
@@ -364,7 +379,14 @@ pub async fn fetch_over_relay<R: RelayTransport>(
             }
             continue;
         }
-        empty_chunks = 0;
+        if s2c_wire_len.saturating_add(chunk.len()) > MAX_SERVER_BYTES {
+            return Err(ProofError::Oversized {
+                direction: "server",
+                len: s2c_wire_len.saturating_add(chunk.len()),
+                max: MAX_SERVER_BYTES,
+            });
+        }
+        s2c_wire_len += chunk.len();
         peer_closed = feed_tls(&mut conn, &slot, &chunk, &mut response_bytes)?;
         if conn.wants_write() {
             flush_tls(&mut conn, relay).await?;

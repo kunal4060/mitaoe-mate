@@ -15,9 +15,9 @@ import mitaoemate.core.WrappedReport
 import mitaoemate.ui.AppTheme
 
 internal fun streakSlide(r: WrappedReport): Slide? {
-    val s = r.streak ?: return null
+    val s = r.streak?.takeIf { it.length > 0 } ?: return null
     val weeks = s.perfectWeeks.takeIf { it > 0 }
-    val total = s.total.takeIf { it >= s.length }
+    val total = s.total.takeIf { it > 0 && it >= s.length }
     val share = total?.let { (s.length * 100f / it).roundToInt() }
     return Slide("streak", Ink.Warning, tiles = listOf(Tile(Ink.Warning, "${s.length}", "in a row" + (share?.let { ", $it% of classes" } ?: "")))) {
         val ink = LocalInks.current
@@ -53,14 +53,14 @@ internal fun streakSlide(r: WrappedReport): Slide? {
 internal fun rhythmSlide(r: WrappedReport): Slide? {
     val d = r.dayHalf
     val h = r.habits
-    val worst = h?.worstWeekday?.takeIf { h.worstWeekdayMisses > 0 }
-    val quiet = h?.quietestWeekday
+    val worst = h?.worstWeekday?.takeIf { it in WEEKDAYS.indices && h.worstWeekdayMisses > 0 }
+    val quiet = h?.quietestWeekday?.takeIf { it in WEEKDAYS.indices }
     val early = h?.earlyPercent?.takeIf { h.earlyClasses > 0 }
     if (d == null && worst == null && quiet == null && early == null) return null
     val tile = when {
-        d != null -> Tile(Ink.Lab, "${d.percent}%", (if (d.morning) "before noon" else "after 2 PM") + (early?.let { ", 8 AM $it%" } ?: ""), span = 3)
-        worst != null -> Tile(Ink.Lab, WEEKDAYS[worst].take(3), "worst day" + (early?.let { ", 8 AM $it%" } ?: ""))
-        early != null -> Tile(Ink.Lab, "$early%", "of 8 AM classes attended")
+        d != null -> Tile(Ink.Lab, "${d.percent}%", (if (d.morning) "before noon" else "after 2 PM") + (early?.let { ", before 9: $it%" } ?: ""), span = 3)
+        worst != null -> Tile(Ink.Lab, WEEKDAYS[worst].take(3), "worst day" + (early?.let { ", before 9: $it%" } ?: ""))
+        early != null -> Tile(Ink.Lab, "$early%", "of before-9 classes attended")
         else -> Tile(Ink.Lab, WEEKDAYS[quiet ?: 0].take(3), "quietest day")
     }
     return Slide("rhythm", Ink.Lab, tiles = listOf(tile), fixed = false) {
@@ -102,7 +102,7 @@ internal fun rhythmSlide(r: WrappedReport): Slide? {
                     Column(Modifier.weight(1f).fillMaxHeight().background(ink.panel, AppTheme.shapes.panel).padding(horizontal = 14.dp, vertical = 11.dp)) {
                         Text(WEEKDAYS[day], color = pick, style = type(21f, 800, -0.04f, 1.15f), maxLines = 1, autoSize = TextAutoSize.StepBased(minFontSize = 14.sp, maxFontSize = 21.sp))
                         Text(line, color = ink.text, style = type(12f, 600, -0.01f, 1.3f), maxLines = 2)
-                        val values = (if (isWorst) h.missesByWeekday else h.classesPerDayTenths).take(6)
+                        val values = weekdayBars(if (isWorst) h.missesByWeekday else h.classesPerDayTenths, day)
                         val top = values.maxOrNull()?.coerceAtLeast(1) ?: 1
                         Row(Modifier.padding(top = 8.dp).height(22.dp), horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.Bottom) {
                             values.forEachIndexed { i, v ->
@@ -119,7 +119,7 @@ internal fun rhythmSlide(r: WrappedReport): Slide? {
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
             ) {
                 Big("$early%", fits(40f, 34f))
-                Text("of your 8 AM classes attended", color = ink.text, style = type(14f, 600, -0.01f, 1.3f))
+                Text("of your classes starting before 9 AM, attended", color = ink.text, style = type(14f, 600, -0.01f, 1.3f))
             }
         }
     }
@@ -127,10 +127,29 @@ internal fun rhythmSlide(r: WrappedReport): Slide? {
 
 private fun tenths(n: Int) = "${n / 10}.${n % 10}"
 
+/**
+ * The weekday bars to draw from a Monday-first seven-value list. Sunday
+ * joins only when it is the picked day or carries data: take(6) dropped a
+ * Sunday worst/quietest day entirely, leaving its bar unhighlighted and
+ * its value out of the chart, while always drawing seven would add an
+ * empty Sunday bar to the usual Mon–Sat chart.
+ */
+internal fun weekdayBars(all: List<Int>, day: Int): List<Int> =
+    all.take(if (day == 6 || all.getOrElse(6) { 0 } > 0) 7 else 6)
+
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 internal fun coursesSlide(r: WrappedReport): Slide? {
-    val a = r.attendance?.takeIf { it.best.isNotBlank() && it.least.isNotBlank() && it.best != it.least } ?: return null
-    val top = a.top.filter { it.name.isNotBlank() && it.name != a.least }.map { it.name to it.percent }.ifEmpty { listOf(a.best to a.bestPercent) }
+    val a = r.attendance?.takeIf { it.best.isNotBlank() && it.least.isNotBlank() } ?: return null
+    // The core already excludes the least course from the podium by code,
+    // not name: a distinct course that merely shares the least course's
+    // name is still a top course, so no name filter here. An empty podium
+    // means only the least course was held (best falls back to it), and
+    // there is no most/least contrast to show.
+    // Capped at 3: rows are placed at fixed offsets with shrinking widths, so
+    // a longer list overlapped the least-attended block and ran to a
+    // negative width.
+    val top = a.top.filter { it.name.isNotBlank() }.map { it.name to it.percent }.take(3)
+    if (top.isEmpty()) return null
     return Slide(
         "courses",
         Ink.Success,
@@ -182,59 +201,20 @@ internal fun coursesSlide(r: WrappedReport): Slide? {
 }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
-internal fun closeCallSlide(r: WrappedReport): Slide? {
-    val c = r.closeCall ?: return null
-    val course = titled(c.course)
-    val spare = c.spare
-    val tile = if (spare != null) Tile(Ink.Danger, count(spare, "class", "classes"), "to spare in $course", span = 3)
-    else Tile(Ink.Danger, "${c.percent}%", "low in $course", span = 3)
-    return Slide("close_call", Ink.Danger, tiles = listOf(tile)) {
-        val ink = LocalInks.current
-        Txt(58) { Label("Close call") }
-        Txt(84) {
-            if (spare != null) BigBeside("$spare", 150f, if (spare == 1) "class\nto spare" else "classes\nto spare")
-            else BigBeside("${c.percent}%", 120f, "your\nlowest")
-        }
-        Txt(252) {
-            P(
-                when (spare) {
-                    null -> "You dipped to ${c.percent}% in $course on ${day(c.day)}. You finished at ${c.finalPercent}%."
-                    0 -> "$course on ${day(c.day)}: any miss and it was under 75%."
-                    else -> "$course on ${day(c.day)}: you could miss just ${count(spare, "more class", "more classes")} and stay at 75%."
-                },
-                top = 0,
-            )
-        }
-        Txt(332) {
-            val at = ((c.percent - 50) / 50f).coerceIn(0f, 1f)
-            BoxWithConstraints(Modifier.fillMaxWidth().height(44.dp).background(ink.text.copy(alpha = 0.14f), AppTheme.shapes.panel)) {
-                Box(Modifier.width(maxWidth * at).fillMaxHeight().background(ink.shape, AppTheme.shapes.panel))
-                Box(Modifier.offset(maxWidth / 2 - 3.dp, (-10).dp).size(6.dp, 64.dp).background(ink.text, AppTheme.shapes.bar))
-                Box(Modifier.offset(x = (maxWidth * at - 22.dp).coerceIn(0.dp, maxWidth - 44.dp)).size(44.dp).background(ink.onShape, MaterialShapes.Cookie9Sided.toShape()))
-            }
-            Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                listOf("50%", "75%", "100%").forEach {
-                    val line = it == "75%"
-                    Text(it, color = ink.text.copy(alpha = if (line) 1f else 0.8f), style = type(12f, if (line) 800 else 600, 0f, 1.2f))
-                }
-            }
-        }
-        Minis(420, listOf("${c.percent}%" to "that day", "${c.finalPercent}%" to "where it finished"))
-    }
-}
-
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 internal fun timeSlide(r: WrappedReport): Slide? {
     val t = r.time?.takeIf { it.minutes > 0 } ?: return null
-    val hours = (t.minutes + 30) / 60
-    val labHours = (t.labMinutes + 30) / 60
-    val theoryHours = hours - labHours
+    val hours = hoursRounded(t.minutes)
+    val labHours = hoursRounded(t.labMinutes)
+    // From theory minutes themselves, not total minus lab after each was
+    // rounded: 61 minutes with 31 in labs is an hour of each, not 1 and 0.
+    val theoryMinutes = (t.minutes - t.labMinutes).coerceAtLeast(0)
+    val theoryHours = hoursRounded(theoryMinutes)
     val busiest = WEEKDAYS.getOrNull(t.busiestWeekday)
     val p = r.places
     val room = p?.room?.takeIf { it.isNotBlank() && p.roomMinutes > 0 }
     val faculty = p?.faculty?.takeIf { it.isNotBlank() && p.facultyMinutes > 0 }?.let(::titled)
-    val roomHours = (p?.roomMinutes ?: 0).plus(30) / 60
-    val facultyHours = (p?.facultyMinutes ?: 0).plus(30) / 60
+    val roomHours = hoursRounded(p?.roomMinutes ?: 0)
+    val facultyHours = hoursRounded(p?.facultyMinutes ?: 0)
     val tiles = listOfNotNull(
         Tile(Ink.Accent, "$hours h", "in class" + (busiest?.let { ", busiest ${it.take(3)}" } ?: "")),
         room?.let { Tile(Ink.Warning, it, "your room, ${count(roomHours, "hour")}", small = true) }
@@ -250,15 +230,15 @@ internal fun timeSlide(r: WrappedReport): Slide? {
                 ) { Text("$hours", color = ink.onShape, style = type(fits(if (hours >= 1000) 96f else 116f, 92f), 800, -0.05f, 1f), maxLines = 1) }
             }
             H(if (hours == 1) "hour in class" else "hours in class", fits(34f, 30f), Modifier.padding(top = fits(26f, 18f).dp))
-            P("${count(t.classes, "class", "classes")} sat through" + (busiest?.let { ", the most on ${it}s" } ?: ""), 15f, top = 6)
+            P("${count(t.classes, "class", "classes")} sat through" + (busiest?.let { ", busiest on ${it}s" } ?: ""), 15f, top = 6)
             if (labHours > 0 && theoryHours > 0) {
                 val lab = inks(Ink.Lab)
                 Box(Modifier.padding(top = 14.dp)) {
                     Split(
                         44,
                         listOf(
-                            Triple("Theory $theoryHours h", theoryHours.toFloat(), ink.shape to ink.onShape),
-                            Triple("Labs $labHours h", labHours.toFloat(), lab.shape to lab.onShape),
+                            Triple("Theory $theoryHours h", theoryMinutes.toFloat(), ink.shape to ink.onShape),
+                            Triple("Labs $labHours h", t.labMinutes.toFloat(), lab.shape to lab.onShape),
                         ),
                     )
                 }

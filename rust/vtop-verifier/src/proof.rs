@@ -41,7 +41,7 @@ use vmate_shared::account::account_id;
 use vtop_proof::content::{Content, VTOP_HOST, binding};
 use vtop_proof::protocol::{MAX_CLIENT_BYTES, MAX_SERVER_BYTES, RevealMessage};
 use vtop_proof::statement::Statement;
-use vtop_proof::{TrustAnchor, UnixTime, tls12};
+use vtop_proof::{TrustAnchor, UnixTime, Zeroizing, tls12};
 
 use crate::AppState;
 use crate::convex::{ConvexError, ProofDone};
@@ -255,8 +255,12 @@ async fn prove_ticket(state: Arc<AppState>, socket: WebSocket, ticket: String) {
     };
     let started = Instant::now();
     let dial = connect(state.proof.addr.clone(), state.timeouts.dial);
+    // `run`'s own total timer covers connect + relay + reveal and fires as
+    // an event between writes; this outer timeout is only a backstop for a
+    // write already in flight when it expires, so it allows one write
+    // timeout on top instead of cancelling that write mid-frame.
     let verdict = match tokio::time::timeout(
-        state.timeouts.total,
+        state.timeouts.total.saturating_add(state.timeouts.write),
         run(&state, &mut ws_tx, ws_rx, &stmt, dial),
     )
     .await
@@ -377,9 +381,13 @@ impl ProofGate {
     pub fn allow(&self, address: String, now: Instant) -> bool {
         const MINUTE: Duration = Duration::from_secs(60);
         let key = canonical_gate_key(&address);
+        // Saturating below: `now` is taken before this lock, so a concurrent
+        // caller that captured a later instant and locked first can leave
+        // `since`/`last_prune` ahead of this call's `now`; plain
+        // `duration_since` would panic on that ordering.
         let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some((since, count)) = state.seen.get_mut(&key) {
-            if now.duration_since(*since) >= MINUTE {
+            if now.saturating_duration_since(*since) >= MINUTE {
                 (*since, *count) = (now, 0);
             }
             *count = count.saturating_add(1);
@@ -388,11 +396,11 @@ impl ProofGate {
         if state.seen.len() >= MAX_GATE_ENTRIES {
             let should_prune = state
                 .last_prune
-                .is_none_or(|prev| now.duration_since(prev) >= PRUNE_INTERVAL);
+                .is_none_or(|prev| now.saturating_duration_since(prev) >= PRUNE_INTERVAL);
             if should_prune {
                 state
                     .seen
-                    .retain(|_, (since, _)| now.duration_since(*since) < MINUTE);
+                    .retain(|_, (since, _)| now.saturating_duration_since(*since) < MINUTE);
                 state.last_prune = Some(now);
             }
             if state.seen.len() >= MAX_GATE_ENTRIES {
@@ -452,7 +460,8 @@ fn canonical_gate_key(address: &str) -> String {
 /// The phone's address: when `hops == 0`, ignores `X-Forwarded-For` and uses the actual peer IP.
 /// When `hops > 0`, takes the `X-Forwarded-For` entry `hops` from the end, written by the first
 /// proxy we run (`Config::proxy_hops`); earlier ones came from the phone and can say anything.
-/// Invalid or absent headers fall back to the peer IP (or `"direct"` when no peer is attached).
+/// Invalid, absent, or shorter-than-`hops` headers fall back to the peer IP
+/// (or `"direct"` when no peer is attached).
 pub(crate) fn client_address(headers: &HeaderMap, hops: usize, peer: Option<SocketAddr>) -> String {
     let fallback = || {
         peer.map(|sa| normalize_ip(sa.ip()))
@@ -461,15 +470,29 @@ pub(crate) fn client_address(headers: &HeaderMap, hops: usize, peer: Option<Sock
     if hops == 0 {
         return fallback();
     }
-    let entries: Vec<&str> = headers
-        .get_all("x-forwarded-for")
-        .iter()
-        .filter_map(|value| value.to_str().ok())
-        .flat_map(|value| value.split(','))
-        .map(str::trim)
-        .filter(|part| !part.is_empty())
-        .collect();
-    let at = entries.len().saturating_sub(hops);
+    // A header value that is not valid text must not be silently dropped:
+    // dropping it shifts the hop count, so the entry `hops` from the end
+    // could become one the phone made up (e.g. when a proxy appended the
+    // real address to that same value). Fall back to the peer instead.
+    let mut entries: Vec<&str> = Vec::new();
+    for value in headers.get_all("x-forwarded-for").iter() {
+        let Ok(value) = value.to_str() else {
+            return fallback();
+        };
+        entries.extend(
+            value
+                .split(',')
+                .map(str::trim)
+                .filter(|part| !part.is_empty()),
+        );
+    }
+    // Each of our proxies appends one entry, so a chain shorter than `hops`
+    // did not come through all of them: its earliest entries are the ones a
+    // client can make up. Fall back to the peer we actually see rather
+    // than keying the rate limit on a client-supplied address.
+    let Some(at) = entries.len().checked_sub(hops) else {
+        return fallback();
+    };
     entries
         .get(at)
         .and_then(|entry| normalize_address(entry))
@@ -477,7 +500,8 @@ pub(crate) fn client_address(headers: &HeaderMap, hops: usize, peer: Option<Sock
 }
 
 enum RelayEvent {
-    Done(Result<String, String>),
+    // Zeroizing: the reveal text carries the ephemeral scalar in hex.
+    Done(Result<Zeroizing<String>, String>),
     VtopEof,
     VtopBytes(Vec<u8>),
     ClientBytes(Vec<u8>),
@@ -497,12 +521,32 @@ where
     D: Future<Output = io::Result<TcpStream>>,
 {
     let started = Instant::now();
-    let stream = match dial.await {
-        Ok(stream) => stream,
-        Err(error) => {
+    // All three timers start before the dial, so `total` really is the hard
+    // cap on connect + relay + wait-for-reveal its documentation promises,
+    // not that cap plus however long the dial took.
+    let timeouts = state.timeouts;
+    let total = tokio::time::sleep(timeouts.total);
+    let relay = tokio::time::sleep(timeouts.relay);
+    let idle = tokio::time::sleep(timeouts.idle);
+    tokio::pin!(total);
+    tokio::pin!(relay);
+    tokio::pin!(idle);
+    // The dial races `total` too: awaiting it outright would let a dial
+    // slower than the total cap (its own timeout is separate) hold the
+    // slot past the cap the timers above promise.
+    let stream = tokio::select! {
+        biased;
+        () = &mut total => {
             let ms = started.elapsed().as_millis() as u64;
-            return failed(ms, format!("could not reach VTOP: {error}"));
+            return failed(ms, "proof timed out".into());
         }
+        dialed = dial => match dialed {
+            Ok(stream) => stream,
+            Err(error) => {
+                let ms = started.elapsed().as_millis() as u64;
+                return failed(ms, format!("could not reach VTOP: {error}"));
+            }
+        },
     };
     let (mut tcp_rx, tcp_tx) = stream.into_split();
     let mut tcp_tx = Some(tcp_tx);
@@ -513,17 +557,12 @@ where
     let mut buf = [0u8; 8192];
     let mut vtop_eof = false;
 
-    let timeouts = state.timeouts;
-    let total = tokio::time::sleep(timeouts.total);
-    let relay = tokio::time::sleep(timeouts.relay);
-    let idle = tokio::time::sleep(timeouts.idle);
-    tokio::pin!(total);
-    tokio::pin!(relay);
-    tokio::pin!(idle);
-
-    let reveal_text: Result<String, String> = loop {
+    let reveal_text: Result<Zeroizing<String>, String> = loop {
         // Keep all writes outside `tokio::select!` so no write future is ever cancelled mid-flight.
+        // Biased: an expired deadline beats bytes that arrived at the same
+        // instant, so the timeouts are hard caps, not a coin flip.
         let event = tokio::select! {
+            biased;
             () = &mut total => RelayEvent::Done(Err("proof timed out".into())),
             () = &mut relay, if !vtop_eof => RelayEvent::Done(Err("VTOP relay timed out".into())),
             () = &mut idle => RelayEvent::Done(Err("timed out waiting for prover".into())),
@@ -555,7 +594,9 @@ where
                             RelayEvent::ClientBytes(bytes.to_vec())
                         }
                     }
-                    Some(Ok(Message::Text(text))) => RelayEvent::Done(Ok(text.to_string())),
+                    Some(Ok(Message::Text(text))) => {
+                        RelayEvent::Done(Ok(Zeroizing::new(text.to_string())))
+                    }
                     Some(Ok(Message::Ping(_) | Message::Pong(_))) => RelayEvent::Ignore,
                     Some(Ok(Message::Close(_))) | None => {
                         RelayEvent::Done(Err("prover closed connection before scalar reveal".into()))

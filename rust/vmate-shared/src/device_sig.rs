@@ -5,7 +5,7 @@
 //! TypeScript copy (`backend/convex/lib/signed.ts`, `crypto.ts`), against `vectors/device_sig.json`.
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
+use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use sha2::{Digest, Sha256};
 
 pub const DEVICE: &str = "x-vm-device";
@@ -31,8 +31,11 @@ pub fn generate_seed() -> String {
     generate_seed_with_rng(|buf| getrandom::fill(buf).expect("the OS random source"))
 }
 
+// Keys and signatures are trimmed ASCII-only throughout: Unicode
+// trimming would also strip U+00A0/U+FEFF, giving one key or signature
+// several spellings a string-keyed dedup/replay check could miss.
 fn signing_key(seed: &str) -> Option<SigningKey> {
-    let bytes = URL_SAFE_NO_PAD.decode(seed.trim()).ok()?;
+    let bytes = URL_SAFE_NO_PAD.decode(seed.trim_ascii()).ok()?;
     Some(SigningKey::from_bytes(&<[u8; 32]>::try_from(bytes).ok()?))
 }
 
@@ -44,13 +47,41 @@ pub fn public_key(seed: &str) -> Option<String> {
 /// The device id of `public` (a base64url key): `hex(sha256(key bytes))[..32]`, as the server
 /// derives it, so it needs no lookup.
 pub fn device_id(public: &str) -> Option<String> {
-    let key = URL_SAFE_NO_PAD.decode(public.trim()).ok()?;
+    // Only a real 32-byte key has an id: hashing a truncated or oversized
+    // blob would mint an id no registered key can ever sign for. The same
+    // holds for a blob that is not a curve point, a small-order point
+    // (`verify_strict` refuses it for every message), or a non-canonical
+    // encoding (`y >= p`, a second spelling of a point whose signatures
+    // hash the canonical bytes): none can ever verify, so none gets an
+    // id a registration could be bound to. The edge's TypeScript copy
+    // must refuse the same keys.
+    let key = URL_SAFE_NO_PAD.decode(public.trim_ascii()).ok()?;
+    let key = <[u8; 32]>::try_from(key).ok()?;
+    // Canonical `y < p = 2^255 - 19`, ignoring the x sign bit: as in
+    // `mail_seal`'s check, `y >= p` exactly when the masked top byte is
+    // 0x7f and the low bytes reach p's (`ed ff..ff`).
+    let top = key.get(31).copied().unwrap_or_default() & 0x7f;
+    let canonical = top < 0x7f
+        || !(key.first().is_some_and(|byte| *byte >= 0xed)
+            && key
+                .get(1..31)
+                .is_some_and(|bytes| bytes.iter().all(|byte| *byte == 0xff)));
+    if !canonical {
+        return None;
+    }
+    match VerifyingKey::from_bytes(&key) {
+        Ok(key) if !key.is_weak() => {}
+        _ => return None,
+    }
     let mut id = hex::encode(Sha256::digest(key));
     id.truncate(32);
     Some(id)
 }
 
 /// What is signed: `vm1\n{METHOD}\n{path with query}\n{time}\n{hex sha256(body)}`.
+/// The framing is only unambiguous when `method` and `path` carry no
+/// CR/LF: `("A\nB", "C")` and `("A", "B\nC")` would sign the same
+/// bytes. [`sign`] and [`verify`] refuse such fields.
 pub fn message(method: &str, path: &str, time: i64, body: &[u8]) -> Vec<u8> {
     format!(
         "vm1\n{}\n{path}\n{time}\n{}",
@@ -60,26 +91,44 @@ pub fn message(method: &str, path: &str, time: i64, body: &[u8]) -> Vec<u8> {
     .into_bytes()
 }
 
-/// `x-vm-sig` for a request; None for a malformed seed.
+fn framable(method: &str, path: &str) -> bool {
+    !method.contains(['\r', '\n']) && !path.contains(['\r', '\n'])
+}
+
+/// `x-vm-sig` for a request; None for a malformed seed, or a method/path
+/// carrying CR/LF (see [`message`]).
 pub fn sign(seed: &str, method: &str, path: &str, time: i64, body: &[u8]) -> Option<String> {
+    if !framable(method, path) {
+        return None;
+    }
     let key = signing_key(seed)?;
     Some(URL_SAFE_NO_PAD.encode(key.sign(&message(method, path, time, body)).to_bytes()))
 }
 
 /// Whether `sig` is `public`'s signature of the request.
 pub fn verify(public: &str, sig: &str, method: &str, path: &str, time: i64, body: &[u8]) -> bool {
+    if !framable(method, path) {
+        return false;
+    }
     let key = URL_SAFE_NO_PAD
-        .decode(public.trim())
+        .decode(public.trim_ascii())
         .ok()
         .and_then(|b| <[u8; 32]>::try_from(b).ok())
         .and_then(|b| VerifyingKey::from_bytes(&b).ok());
     let sig = URL_SAFE_NO_PAD
-        .decode(sig.trim())
+        .decode(sig.trim_ascii())
         .ok()
         .and_then(|b| <[u8; 64]>::try_from(b).ok())
         .map(|b| Signature::from_bytes(&b));
     match (key, sig) {
-        (Some(key), Some(sig)) => key.verify(&message(method, path, time, body), &sig).is_ok(),
+        // Strict, not the cofactored `verify`: a small-order public key
+        // (e.g. the identity) satisfies the plain equation for a forged
+        // `R = [S]B` under any message, and a small-order `R` is likewise
+        // malleable. Signatures from `sign`/WebCrypto are canonical and
+        // unaffected.
+        (Some(key), Some(sig)) => key
+            .verify_strict(&message(method, path, time, body), &sig)
+            .is_ok(),
         _ => false,
     }
 }
@@ -214,6 +263,80 @@ mod tests {
             &hex::encode(Sha256::digest(hex::decode(key).unwrap()))[..32]
         );
         assert_eq!(device_id("not base64!"), None);
+        // Anything but exactly 32 key bytes has no id.
+        assert_eq!(device_id(""), None);
+        assert_eq!(device_id(&URL_SAFE_NO_PAD.encode([0u8; 31])), None);
+        assert_eq!(device_id(&URL_SAFE_NO_PAD.encode([0u8; 33])), None);
+        // 32 bytes that can never verify get no id either: the identity
+        // and all-zero small-order points, a non-canonical `y = p + 2`
+        // spelling, and a `y` with no curve point at all is refused by
+        // the same path (decompression fails inside `device_id`).
+        let mut identity = [0u8; 32];
+        identity[0] = 1;
+        assert_eq!(device_id(&URL_SAFE_NO_PAD.encode(identity)), None);
+        assert_eq!(device_id(&URL_SAFE_NO_PAD.encode([0u8; 32])), None);
+        let mut non_canonical = [0xffu8; 32];
+        non_canonical[0] = 0xef; // y = p + 2
+        non_canonical[31] = 0x7f;
+        assert_eq!(device_id(&URL_SAFE_NO_PAD.encode(non_canonical)), None);
+    }
+
+    #[test]
+    fn cr_lf_in_method_or_path_is_not_signed_or_verified() {
+        // ("A\nB", "C") and ("A", "B\nC") frame to the same message;
+        // neither spelling may be signed or accepted.
+        assert_eq!(
+            message("A\nB", "C", 1, b""),
+            message("A", "B\nC", 1, b"")
+        );
+        let seed = generate_seed();
+        let public = public_key(&seed).unwrap();
+        assert_eq!(sign(&seed, "A\nB", "C", 1, b""), None);
+        assert_eq!(sign(&seed, "A", "B\nC", 1, b""), None);
+        assert_eq!(sign(&seed, "POST", "/x\r", 1, b""), None);
+        let sig = sign(&seed, "POST", "/x", 1, b"").unwrap();
+        assert!(!verify(&public, &sig, "POST\n/x", "", 1, b""));
+        assert!(!verify(&public, &sig, "POST", "/x\n", 1, b""));
+    }
+
+    /// The identity public key with `R = [S]B` (`S = 1`, `R` the basepoint)
+    /// satisfies the plain verification equation for every message; strict
+    /// verification must still refuse it.
+    #[test]
+    fn small_order_public_key_cannot_forge() {
+        let mut identity = [0u8; 32];
+        identity[0] = 1;
+        let mut sig = vec![0x66u8; 64];
+        sig[0] = 0x58; // R = basepoint, compressed
+        sig[32] = 1; // S = 1, little-endian
+        for byte in sig.iter_mut().skip(33) {
+            *byte = 0;
+        }
+        assert!(!verify(
+            &URL_SAFE_NO_PAD.encode(identity),
+            &URL_SAFE_NO_PAD.encode(sig),
+            "POST",
+            "/v1/devices/register",
+            1_800_000_000,
+            b"{}"
+        ));
+    }
+
+    #[test]
+    fn unicode_wrapped_spellings_are_not_accepted() {
+        let v = vector();
+        assert_eq!(public_key(&format!("\u{a0}{}", v.seed)), None);
+        assert_eq!(device_id(&format!("\u{feff}{}", v.public)), None);
+        assert!(!verify(
+            &v.public,
+            &format!("\u{a0}{}", v.sig),
+            &v.method,
+            &v.path,
+            v.time,
+            v.body.as_bytes()
+        ));
+        // ASCII padding around a stored value still works.
+        assert_eq!(public_key(&format!(" {} ", v.seed)).unwrap(), v.public);
     }
 
     #[test]

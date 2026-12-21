@@ -89,8 +89,12 @@ impl LogLine {
         let msg = text_of("msg").unwrap_or_default();
         let flow = text_of("flow");
         let regno = text_of("regno");
-        // Rust writes ms as a number, Kotlin's flow() as a string.
-        let ms = text_of("ms").and_then(|ms| ms.parse().ok());
+        // Rust writes ms as a number, Kotlin's flow() as a string. A span's
+        // length is never negative: a torn line's negative ms reads as none,
+        // not as a duration the Inspector's bars and totals must absorb.
+        let ms = text_of("ms")
+            .and_then(|ms| ms.parse::<i64>().ok())
+            .filter(|ms| *ms >= 0);
         let outcome = text_of("outcome");
         let origin = if text_of(KOTLIN_MARK.0).as_deref() == Some(KOTLIN_MARK.1) {
             LogOrigin::Kotlin
@@ -478,7 +482,11 @@ pub struct PageHit {
 impl PageHit {
     /// Whether an HTTP status string represents a successful/redirect response (`2xx` or `3xx`).
     pub fn is_ok_status(status: &str) -> bool {
-        status.starts_with('2') || status.starts_with('3')
+        // Exactly a 3-digit 2xx/3xx: "2", "2000" or "20x" from a torn log
+        // line is not a successful response.
+        status.len() == 3
+            && status.bytes().all(|b| b.is_ascii_digit())
+            && matches!(status.as_bytes()[0], b'2' | b'3')
     }
 }
 
@@ -550,9 +558,20 @@ impl Run {
             self.steps.iter().filter_map(|step| step.end_t).max()
         };
         let routine = |step: &RunStep| matches!(step.state, StepState::Cached | StepState::Skipped);
+        // `failed`/`waiting` read the last step only, so the "Nothing new"
+        // tail must not fold a run whose earlier step failed or still waits
+        // for the OTP: Activity would hide the failure in a quiet fold and
+        // the group header would not count it either.
+        let settled = self.steps.iter().all(|step| {
+            !matches!(
+                step.state,
+                StepState::Failed | StepState::WaitingOtp | StepState::Running
+            )
+        });
         self.quiet = !self.running
             && !self.waiting
             && !self.failed
+            && settled
             && !self.steps.is_empty()
             && (self.steps.iter().all(routine)
                 || self
@@ -644,7 +663,7 @@ impl MStep {
     }
 
     fn freeze(self) -> RunStep {
-        let tries = (self.retries > 0).then(|| format!("{} tries", self.retries + 1));
+        let tries = (self.retries > 0).then(|| format!("{} tries", self.retries.saturating_add(1)));
         RunStep {
             label: self.label,
             state: self.state,
@@ -735,7 +754,8 @@ impl MRun {
 
 /// Whether `step` is an OTP prompt a flow at `t` (shortly after) answers.
 fn waits_at(step: &MStep, t: i64) -> bool {
-    step.state == StepState::WaitingOtp && (0..=OTP_WINDOW_MS).contains(&(t - step.start_t))
+    step.state == StepState::WaitingOtp
+        && (0..=OTP_WINDOW_MS).contains(&t.saturating_sub(step.start_t))
 }
 
 /// The OTP steps a flow at `t` answers.
@@ -853,7 +873,7 @@ pub fn runs_of(flows: &[Flow], since: i64) -> Vec<Run> {
         let title = title_of(f, &steps);
         let trigger = trigger_of(f);
         let within = |at: Option<i64>, window: i64| {
-            at.is_some_and(|at| (0..=window).contains(&(f.start_t - at)))
+            at.is_some_and(|at| (0..=window).contains(&f.start_t.saturating_sub(at)))
         };
         let host = match trigger {
             RunTrigger::AfterOtp => {
@@ -928,9 +948,14 @@ pub fn runs_of(flows: &[Flow], since: i64) -> Vec<Run> {
         else {
             continue;
         };
+        // The count is a log field: only a plain number may become a step
+        // label (and, saved, a history row) — anything else is a torn line.
+        let Ok(count) = count.parse::<u32>() else {
+            continue;
+        };
         let label = match count {
-            "0" => NOTHING_NEW.to_string(),
-            "1" => "1 change notified".to_string(),
+            0 => NOTHING_NEW.to_string(),
+            1 => "1 change notified".to_string(),
             _ => format!("{count} changes notified"),
         };
         let mut step = MStep::new(&label, StepState::Done, t);
@@ -949,6 +974,10 @@ pub fn settle_otp(runs: &mut [Run], pending: bool, since: i64) {
             if step.state == StepState::WaitingOtp && (!pending || step.start_t < since) {
                 step.state = StepState::Skipped;
                 step.reason = Some("Not entered".into());
+                // A finished step needs an end: left open, the UI reads a
+                // null end as "until now" and the run's duration grows
+                // forever (and the saved history row keeps the hole).
+                step.end_t.get_or_insert(step.start_t);
                 changed = true;
             }
         }
@@ -1064,7 +1093,7 @@ fn segment(lines: &[&LogLine], call: Option<&str>, label: &str) -> Vec<MStep> {
     let close = lines.last().copied().filter(|line| is_close(line));
     let first = lines.first().map_or(0, |line| line.t);
     let start = close
-        .and_then(|close| close.ms.map(|ms| close.t - ms))
+        .and_then(|close| close.ms.map(|ms| close.t.saturating_sub(ms)))
         .map_or(first, |start| start.min(first));
     let mut done = Vec::new();
     let mut cur = MStep::new(label, StepState::Running, start);
@@ -1303,7 +1332,8 @@ fn hit_of(msg: &str) -> Option<PageHit> {
     let ms = parts
         .last()
         .and_then(|last| last.strip_suffix("ms"))
-        .and_then(|ms| ms.parse().ok());
+        .and_then(|ms| ms.parse::<i64>().ok())
+        .filter(|ms| *ms >= 0);
     Some(PageHit {
         name: vtop_page(path),
         ok: PageHit::is_ok_status(status),

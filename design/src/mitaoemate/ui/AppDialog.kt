@@ -34,6 +34,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import mitaoemate.ui.system.BadgeRole
 import mitaoemate.ui.system.SurfaceRole
@@ -49,6 +50,7 @@ fun AppDialog(
     icon: ImageVector? = null,
     danger: Boolean = false,
     confirmEnabled: Boolean = true,
+    dismissEnabled: Boolean = true,
     confirmTag: String = "dialog.confirm",
     dismiss: String = "Cancel",
     dismissTag: String = "dialog.dismiss",
@@ -90,15 +92,18 @@ fun AppDialog(
                 Row(Modifier.padding(top = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     val side = Modifier.weight(1f).heightIn(min = 48.dp)
                     Button(
-                        onPress = onDismissButton,
+                        // Disabled, not a no-op handler: an enabled-looking
+                        // Cancel that silently does nothing reads as broken
+                        // (and TalkBack announces it as actionable).
+                        onPress = if (dismissEnabled) onDismissButton else null,
                         modifier = side.testTag(dismissTag),
                         variant = ButtonVariant.Tonal,
-                    ) { Text(dismiss, maxLines = 1) }
+                    ) { Text(dismiss, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                     Button(
                         onPress = if (confirmEnabled) onConfirm else null,
                         modifier = side.testTag(confirmTag),
                         variant = if (danger) ButtonVariant.Danger else ButtonVariant.Primary,
-                    ) { Text(confirm, maxLines = 1) }
+                    ) { Text(confirm, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                 }
             }
         }
@@ -117,7 +122,7 @@ fun DialogRows(rows: List<Pair<String, String>>, modifier: Modifier = Modifier) 
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 if (label.isNotBlank()) Text(label, Modifier.width(72.dp), style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
-                Text(value, style = MaterialTheme.typography.titleSmall, color = scheme.onSurface)
+                Text(value, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, color = scheme.onSurface)
             }
         }
     }

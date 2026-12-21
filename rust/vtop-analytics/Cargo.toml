@@ -1,9 +1,9 @@
 [package]
 name = "vtop-analytics"
-version = "0.1.0"
-edition = "2024"
-license = "MIT"
-publish = false
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
 description = "Pure academic calculators, view models, diffs and wrapped analytics (zero I/O, zero async); copied from Vitap Mate, VIT-AP rules to be adapted to MITAOE"
 
 [features]
@@ -15,7 +15,7 @@ ffi = ["dep:boltffi"]
 vtop-proto = { path = "../vtop-proto" }
 serde = { workspace = true }
 serde_json = { workspace = true }
-boltffi = { version = "0.32.1", optional = true }
+boltffi = { workspace = true, optional = true }
 
 [dev-dependencies]
 proptest = { workspace = true }

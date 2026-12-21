@@ -23,8 +23,6 @@ import mitaoemate.ui.AppTheme
 import mitaoemate.ui.formatDay
 import mitaoemate.ui.monthName
 
-private fun cat(exam: String) = exam.replace("CAT-II", "CAT-2").replace("CAT-I", "CAT-1")
-
 private class DayInks(val present: Color, val od: Color, val mixed: Color, val absent: Color, val exam: Color, val faint: Color, val outside: Color, val holiday: Color, val dot: Color)
 
 @Composable
@@ -50,7 +48,7 @@ internal fun mosaicSlide(r: WrappedReport): Slide? {
             H("Your semester,\none square a day", fits(30f, 26f))
             P(count(m.classDays, "class day") + (r.attendance?.let { ", ${it.percent}% attended" } ?: ""), 14f, top = 6)
             BoxWithConstraints(Modifier.fillMaxWidth().weight(1f).padding(top = 12.dp)) {
-                val rows = m.days.size / 7
+                val rows = (m.days.size + 6) / 7 // ceil: a partial last week still draws
                 val letters = 16.dp
                 val step = minOf((maxHeight - letters) / rows, maxWidth * 0.56f / 7, 30.dp)
                 val gap = step * 0.16f
@@ -166,7 +164,7 @@ private fun Legend(modifier: Modifier, c: DayInks) {
 }
 
 private fun WrappedPhase.label(): String {
-    val (a, b) = after?.let(::cat) to before?.let(::cat)
+    val (a, b) = after?.let(::genericExamLabel) to before?.let(::genericExamLabel)
     return when {
         a != null && b != null -> "$a to $b"
         b != null -> "before $b"
@@ -229,7 +227,7 @@ private fun ArcChart(r: WrappedReport, modifier: Modifier) {
     val bold = type(12f, 800, -0.01f, 1.1f).copy(color = ink.text)
     BoxWithConstraints(modifier) {
         val span = (r.windowEnd - r.firstDay).coerceAtLeast(1).toFloat()
-        val lowest = minOf(a.low.percent, 75.0)
+        val lowest = a.low.percent
         val lo = (((lowest - 5) / 5).toInt() * 5).coerceIn(0, 70).toDouble()
         val xOf = { day: Int -> ((day - r.firstDay) / span).coerceIn(0f, 1f) }
         val yOf = { p: Double -> (1 - ((p - lo) / (100 - lo))).toFloat().coerceIn(0f, 1f) }
@@ -259,11 +257,8 @@ private fun ArcChart(r: WrappedReport, modifier: Modifier) {
                 val x0 = px(exam.firstDay)
                 val x1 = (px(exam.lastDay) + 4.dp.toPx()).coerceAtMost(w)
                 drawRoundRect(ink.text.copy(alpha = 0.1f), Offset(x0, -6.dp.toPx()), Size(x1 - x0, h + 6.dp.toPx()), CornerRadius(8.dp.toPx()))
-                text(measurer, cat(exam.name), axis, Offset((x0 + x1) / 2, -20.dp.toPx()), center = true)
+                text(measurer, genericExamLabel(exam.name), axis, Offset((x0 + x1) / 2, -20.dp.toPx()), center = true)
             }
-            val y75 = py(75.0)
-            drawLine(ink.text, Offset(0f, y75), Offset(w, y75), 2.dp.toPx(), StrokeCap.Round, PathEffect.dashPathEffect(floatArrayOf(1f, 7.dp.toPx())))
-            text(measurer, "75%", axis, Offset(w, y75 + 4.dp.toPx()), end = true)
             val points = a.points.map { Offset(px(it.day), py(it.percent)) }
             val stroke = Stroke(7.dp.toPx(), cap = StrokeCap.Round)
             if (a.shape == WrappedArcShape.COMEBACK && lowAt > 0) {
@@ -310,7 +305,12 @@ private fun ArcChart(r: WrappedReport, modifier: Modifier) {
             }
             var year = formatDay(r.firstDay, "yyyy").toInt()
             var month = formatDay(r.firstDay, "M").toInt()
-            while (true) {
+            // Bounded: a drifted window end centuries out otherwise loops
+            // (and draws) a label per month for millennia inside the draw.
+            // No semester spans 60 months; later labels are simply left out.
+            var months = 0
+            while (months < 60) {
+                months++
                 val monthStart = epochDayOfMonthStart(year, month)
                 if (monthStart > r.windowEnd) break
                 val x = px(monthStart.coerceAtLeast(r.firstDay))

@@ -36,6 +36,21 @@ fn ist_ms(year: i64, month: i64, day: i64, minute: i32) -> i64 {
 }
 
 #[test]
+fn pick_sheet_prefers_the_longest_loose_match() {
+    // A generic sheet listed first must not win over the specific one.
+    assert_eq!(
+        pick_sheet(["Mess", "Special"].into_iter(), Some("Special Mess")),
+        1
+    );
+    assert_eq!(
+        pick_sheet(["Veg", "Special Mess"].into_iter(), Some("Special")),
+        1
+    );
+    assert_eq!(pick_sheet(["Veg", "Mess"].into_iter(), Some("Mess")), 1);
+    assert_eq!(pick_sheet(["Veg", "Special"].into_iter(), Some("Gone")), 0);
+}
+
+#[test]
 fn previews_a_menu_before_it_is_saved() {
     let nov10 = ist_ms(2026, 11, 10, 720);
     let p = preview_of(Some(nov_tables()), "menu.xlsx", nov10, None, None);
@@ -121,22 +136,27 @@ fn one_menu_in_use_and_where_its_month_stands() {
     core.doc_add(
         f(),
         saved_doc("oct", "Menu October 2026.xlsx", DocKind::Spreadsheet),
-    );
+    )
+    .unwrap();
     core.doc_add(
         f(),
         saved_doc("nov", "Menu November 2026.xlsx", DocKind::Spreadsheet),
-    );
-    core.doc_add(f(), saved_doc("pdf", "Menu.pdf", DocKind::Pdf));
+    )
+    .unwrap();
+    core.doc_add(f(), saved_doc("pdf", "Menu.pdf", DocKind::Pdf))
+        .unwrap();
     // Marked before its sheets were kept here: Kotlin reads it once.
-    core.doc_set_mess_menu(f(), "oct".into(), true);
+    core.doc_set_mess_menu(f(), "oct".into(), true).unwrap();
     assert!(matches!(today(nov10), MessToday::Unread { doc } if doc.id == "oct"));
 
-    let docs = core.mess_menu_use(
-        f(),
-        "nov".into(),
-        Some(nov_tables()),
-        Some("Special".into()),
-    );
+    let docs = core
+        .mess_menu_use(
+            f(),
+            "nov".into(),
+            Some(nov_tables()),
+            Some("Special".into()),
+        )
+        .unwrap();
     let marked: Vec<&str> = docs
         .iter()
         .filter(|d| d.as_mess_menu)
@@ -178,7 +198,7 @@ fn one_menu_in_use_and_where_its_month_stands() {
     assert_eq!(phase(ist_ms(2026, 12, 3, 600)), ended(true));
 
     // A PDF shown as the menu takes over; the spreadsheet stays a plain file.
-    let docs = core.mess_menu_use(f(), "pdf".into(), None, None);
+    let docs = core.mess_menu_use(f(), "pdf".into(), None, None).unwrap();
     assert_eq!(docs.iter().filter(|d| d.as_mess_menu).count(), 1);
     assert!(matches!(
         today(nov10),

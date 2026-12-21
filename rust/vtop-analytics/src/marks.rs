@@ -1,7 +1,7 @@
 //! Marks: each course's assessments with numbers parsed, its weighted total
 //! so far, and when the app first saw each mark posted (VTOP dates none).
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 use vtop_proto::types::{MarksData, MarksRecord, MarksRecordEach};
 
@@ -103,9 +103,9 @@ pub struct Assessment {
 pub fn note_posted(data: &MarksData, seen: &mut HashMap<String, i64>) -> bool {
     let mut added = false;
     for course in Marks::new(data.clone(), seen).courses {
-        for assessment in course.assessments {
+        let ids = seen_ids(&course.key, course.assessments.iter().map(|a| a.title.as_str()));
+        for (assessment, id) in course.assessments.into_iter().zip(ids) {
             if assessment.scored.is_some() || assessment.band == ScoreBand::Absent {
-                let id = seen_id(&course.key, &assessment.title);
                 seen.entry(id).or_insert_with(|| {
                     added = true;
                     data.update_time as i64
@@ -116,8 +116,30 @@ pub fn note_posted(data: &MarksData, seen: &mut HashMap<String, i64>) -> bool {
     added
 }
 
-fn seen_id(key: &str, title: &str) -> String {
-    format!("{key}/{title}")
+/// First-seen ids for one course's assessments, in order. Two ordinary
+/// rows may share a title (two "Quiz" components both count), so a
+/// repeat title gets its occurrence appended: keyed by title alone,
+/// the second Quiz inherited the first's first-seen time, was never
+/// noted as new when it posted later, and could steal `latest`.
+/// The first occurrence keeps the historical bare id, so existing
+/// `marks_seen.json` entries still match.
+fn seen_ids<'a>(key: &str, titles: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let mut counts: HashMap<&str, usize> = HashMap::new();
+    titles
+        .into_iter()
+        .map(|title| {
+            let occurrence = counts.entry(title).or_insert(0);
+            let id = if *occurrence == 0 {
+                format!("{key}/{title}")
+            } else {
+                // Unit separator: a title cannot practically carry it,
+                // so "Quiz<US>#1" never collides with a literal title.
+                format!("{key}/{title}\u{1f}#{occurrence}")
+            };
+            *occurrence += 1;
+            id
+        })
+        .collect()
 }
 
 impl Marks {
@@ -128,9 +150,39 @@ impl Marks {
             .into_iter()
             .map(|record| {
                 let mut course = MarksCourse::new(record, seen);
-                // Two rows of one code and kind would share a key.
+                // Two rows of one code and kind would share a key; tell repeats
+                // apart by slot, then by a counter when the slot repeats too
+                // (or is blank), so keys stay unique in the list.
                 if !keys.insert(course.key.clone()) {
-                    course.key = format!("{}.{}", course.key, course.slot);
+                    let base = if course.slot.is_empty() {
+                        course.key.clone()
+                    } else {
+                        format!("{}.{}", course.key, course.slot)
+                    };
+                    let mut candidate = base.clone();
+                    let mut n = 2;
+                    while !keys.insert(candidate.clone()) {
+                        candidate = format!("{base}.{n}");
+                        n += 1;
+                    }
+                    course.key = candidate;
+                    // `note_posted` records under the deduped key, so look the
+                    // first-seen times up under it too, not the shared one.
+                    let ids = seen_ids(
+                        &course.key,
+                        course.assessments.iter().map(|a| a.title.as_str()),
+                    );
+                    for (assessment, id) in course.assessments.iter_mut().zip(ids) {
+                        assessment.posted_at = seen.get(&id).copied();
+                    }
+                    // The latest is by first-seen time, which just changed.
+                    course.latest = course
+                        .assessments
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, a)| a.scored.is_some() || a.band == ScoreBand::Absent)
+                        .max_by_key(|(_, a)| a.posted_at.unwrap_or(0))
+                        .map(|(i, _)| i as i32);
                 }
                 course
             })
@@ -151,17 +203,23 @@ impl MarksCourse {
         let lab = is_project || course_kind == vtop_proto::CourseTypeKind::Lab;
         let code = record.coursecode.trim().to_string();
         let key = crate::records::course_key(&code, &record.coursetype);
-        let assessments: Vec<Assessment> = record
-            .marks
-            .iter()
-            .map(|mark| {
-                let mut assessment = Assessment::from(mark);
-                assessment.posted_at = seen.get(&seen_id(&key, &assessment.title)).copied();
-                assessment
-            })
-            .collect();
-        let (weighted, max_weighted) = totals(&assessments);
-        let percent = (max_weighted > 0.0)
+        let mut assessments: Vec<Assessment> =
+            record.marks.iter().map(Assessment::from).collect();
+        let ids = seen_ids(&key, assessments.iter().map(|a| a.title.as_str()));
+        for (assessment, id) in assessments.iter_mut().zip(ids) {
+            assessment.posted_at = seen.get(&id).copied();
+        }
+        let (weighted, max_weighted, unknown) = totals(&assessments);
+        // A corrupt scored value (negative: present, but not a mark)
+        // poisons the course percent, as in the app's totals: printing
+        // a percent over the remaining components would hide it — unless
+        // the folded component's other attempt supersedes it (see
+        // `totals`), as a known gain supersedes an unknown one. The
+        // raw scored value stays on the assessment so the app can
+        // label it invalid instead of "not posted". A component whose
+        // weighted gain is unknown (see `totals`) poisons it the same
+        // way rather than diluting it as a fake zero.
+        let percent = (!unknown && max_weighted > 0.0)
             .then_some(weighted / max_weighted * 100.0)
             .filter(|p| p.is_finite());
         // Ties (one fetch saw them all) go to the last in order.
@@ -196,18 +254,35 @@ impl MarksCourse {
 
 impl From<&MarksRecordEach> for Assessment {
     fn from(mark: &MarksRecordEach) -> Self {
+        let absent = mark.status.trim().eq_ignore_ascii_case("absent");
         let scored = number(&mark.scoredmark);
-        let max = number(&mark.maxmarks).unwrap_or(0.0);
+        // A negative or zero Max is the omitted encoding, never a real
+        // maximum the app should print as a denominator.
+        let max = number(&mark.maxmarks).filter(|m| *m > 0.0).unwrap_or(0.0);
         let weightage = number(&mark.weightage).filter(|w| *w > 0.0);
+        // Absent is its own result: a stray scored value riding along
+        // is not a percent, and a negative scored value is corrupt,
+        // not a negative percent. Both stay raw in `scored` below.
         let percent = scored
-            .filter(|_| max > 0.0)
+            .filter(|s| !absent && *s >= 0.0 && max > 0.0)
             .map(|s| s / max * 100.0)
             .filter(|p| p.is_finite());
-        let reported_weighted = number(&mark.weightagemark).filter(|_| scored.is_some());
-        let weighted = reported_weighted
-            .or_else(|| Some(percent? / 100.0 * weightage?))
-            .filter(|w| w.is_finite());
-        let absent = mark.status.trim().eq_ignore_ascii_case("absent");
+        // Absent gains nothing (below), so a stray weighted mark printed
+        // beside it is not a reported gain either: consumers that fall
+        // back to `reported_weighted` (the assistant with insights off)
+        // would otherwise credit an absent assessment.
+        let reported_weighted = number(&mark.weightagemark)
+            .filter(|w| *w >= 0.0)
+            .filter(|_| !absent && scored.is_some_and(|s| s >= 0.0));
+        // Absent gains nothing, whatever VTOP printed beside it; its
+        // weightage still counts against the course in `totals`.
+        let weighted = if absent {
+            None
+        } else {
+            reported_weighted
+                .or_else(|| Some(percent? / 100.0 * weightage?))
+                .filter(|w| w.is_finite())
+        };
         let remark = mark.remark.trim();
         Self {
             title: mark.markstitle.trim().to_string(),
@@ -216,6 +291,12 @@ impl From<&MarksRecordEach> for Assessment {
             percent,
             band: if absent {
                 ScoreBand::Absent
+            } else if percent.is_none() && scored.is_some_and(|s| s >= 0.0) && max > 0.0 {
+                // Posted, but scored/max overflowed Double range and the
+                // finite filter dropped the percent: the strongest
+                // possible score, not "not posted" (the app's bandOf
+                // already reads an overflowing percent this way).
+                ScoreBand::Strong
             } else {
                 ScoreBand::of(percent)
             },
@@ -232,31 +313,126 @@ impl From<&MarksRecordEach> for Assessment {
 }
 
 /// Weighted scored and assessed so far. A re-evaluation counts as the
-/// assessment it re-marks, and only the better of the two is kept.
-fn totals(assessments: &[Assessment]) -> (f64, f64) {
-    let mut best: BTreeMap<String, (f64, f64)> = BTreeMap::new();
-    for assessment in assessments {
-        let assessed = assessment.scored.is_some() || assessment.band == ScoreBand::Absent;
+/// assessment it re-marks, and only the better attempt is kept — as a
+/// (gained, weightage) pair, never the max of each taken separately,
+/// which could print a ratio neither attempt scored. Two ordinary
+/// rows that merely share a title both count (as the ERP marks totals
+/// in the app do); only a re-evaluation folds, into the first
+/// ordinary row of its base title, wherever it is listed.
+///
+/// Returns weighted gained, weightage assessed, and whether the
+/// course percent must be withheld: a folded component's gain is
+/// unknown (scored with a weightage, but no reported weighted mark
+/// and no percent to derive one from — Max omitted, or scored/max
+/// overflowing), or a corrupt (negative) scored value was not
+/// superseded by its folded component's other attempt. Such a
+/// component is left out of both sums and reported so the course
+/// percent is withheld, instead of counting its weightage against a
+/// fake gained of 0 and diluting the percent.
+fn totals(assessments: &[Assessment]) -> (f64, f64, bool) {
+    // (group, gained, weightage, reevaluation); group is the base
+    // row's index for a folded re-evaluation, else the row's own.
+    // Gained is none while unknown (absent is a known 0).
+    let mut best: Vec<(usize, Option<f64>, f64, bool)> = Vec::new();
+    // Groups carrying a corrupt scored value, checked against the
+    // folded winners below.
+    let mut corrupt_groups: Vec<usize> = Vec::new();
+    for (index, assessment) in assessments.iter().enumerate() {
+        let base = normalized(&strip_reevaluation(&assessment.title));
+        let group = if assessment.reevaluation && !base.is_empty() {
+            assessments
+                .iter()
+                .position(|other| {
+                    !other.reevaluation && normalized(&other.title) == base
+                })
+                .unwrap_or(index)
+        } else {
+            index
+        };
+        // A corrupt (negative) scored value is not assessed: its
+        // weightage must not dilute the denominator as a fake zero.
+        // It poisons the course percent instead, unless the folded
+        // component's other attempt supersedes it (a posted or absent
+        // re-evaluation over a corrupt base, a posted base over a
+        // corrupt re-evaluation) — the app's fold keeps that attempt
+        // and prints the percent, so this must agree.
+        if assessment.band != ScoreBand::Absent
+            && assessment.scored.is_some_and(|s| s < 0.0)
+        {
+            corrupt_groups.push(group);
+            continue;
+        }
+        let assessed = assessment.band == ScoreBand::Absent
+            || assessment.scored.is_some_and(|s| s >= 0.0);
         let (Some(weightage), true) = (assessment.weightage.filter(|w| w.is_finite()), assessed)
         else {
             continue;
         };
-        let title = normalized(&assessment.title);
-        let base = normalized(&strip_reevaluation(&assessment.title));
-        let key = if assessment.reevaluation && !base.is_empty() {
-            base
+        let gained = if assessment.band == ScoreBand::Absent {
+            Some(0.0)
         } else {
-            title
+            assessment.weighted.filter(|w| w.is_finite()).map(|w| w.max(0.0))
         };
-        let entry = best.entry(key).or_insert((0.0, 0.0));
-        let gained = assessment.weighted.filter(|w| w.is_finite()).unwrap_or(0.0);
-        entry.0 = entry.0.max(gained);
-        entry.1 = entry.1.max(weightage);
+        let candidate = (group, gained, weightage.max(0.0), assessment.reevaluation);
+        match best.iter_mut().find(|entry| entry.0 == group) {
+            // A known gain beats an unknown one (a re-evaluation with
+            // a derivable gain supersedes a base without one, and
+            // vice versa); two known gains compare as attempts.
+            Some(entry) => {
+                let replace = match (candidate.1, entry.1) {
+                    (Some(_), None) => true,
+                    (None, Some(_)) => false,
+                    (None, None) => !candidate.3 && entry.3,
+                    (Some(g), Some(e)) => better_attempt(
+                        (group, g, candidate.2, candidate.3),
+                        (group, e, entry.2, entry.3),
+                    ),
+                };
+                if replace {
+                    *entry = candidate;
+                }
+            }
+            None => best.push(candidate),
+        }
     }
-    best.values()
-        .fold((0.0, 0.0), |(gained, possible), (g, p)| {
+    let unknown = best.iter().any(|entry| entry.1.is_none())
+        || corrupt_groups.iter().any(|group| {
+            !best
+                .iter()
+                .any(|entry| entry.0 == *group && entry.1.is_some())
+        });
+    let mut known: Vec<(f64, f64)> = best
+        .into_iter()
+        .filter_map(|(_, gained, weightage, _)| gained.map(|g| (g, weightage)))
+        .collect();
+    // Sum in a listing-independent order: float addition is not
+    // associative, so the same rows permuted must not move the total
+    // by a last bit (the old title-keyed map summed sorted).
+    known.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    let (gained, possible) = known
+        .iter()
+        .fold((0.0, 0.0), |(gained, possible), &(g, p)| {
             (gained + g, possible + p)
-        })
+        });
+    (gained, possible, unknown)
+}
+
+/// Whether attempt `a` beats `b`: the higher share of its weightage
+/// (cross-multiplied, no division), then the higher gained; on a tie
+/// the base row beats its re-evaluation, so listing order cannot
+/// change the total. A zero weightage has no share and loses to any
+/// real one.
+pub(crate) fn better_attempt(a: (usize, f64, f64, bool), b: (usize, f64, f64, bool)) -> bool {
+    let share = |(_, gained, possible, _): (usize, f64, f64, bool)| {
+        (possible > 0.0).then_some((gained, possible))
+    };
+    match (share(a), share(b)) {
+        (Some((ag, ap)), Some((bg, bp))) if ag * bp != bg * ap => ag * bp > bg * ap,
+        (Some(_), None) => true,
+        (None, Some(_)) => false,
+        _ if a.1 != b.1 => a.1 > b.1,
+        _ => !a.3 && b.3,
+    }
 }
 
 /// Where "re-evaluation", "re evaluation" or "reevaluation" stands as a
@@ -276,24 +452,39 @@ pub fn is_reevaluation(title: &str) -> bool {
     reevaluation_at(&title.to_lowercase()).is_some()
 }
 
-/// `title` lowercase, without its "re-evaluation".
+/// `title` lowercase, without its "re-evaluation" phrases. Every
+/// occurrence goes, as the app's `baseKey` strips them: stripping
+/// only the first left "Re-evaluation CAT1 re-evaluation" keyed
+/// "cat1 re evaluation", so it folded in the app's totals but
+/// counted twice here.
 pub fn strip_reevaluation(title: &str) -> String {
-    let lower = title.to_lowercase();
-    reevaluation_at(&lower).map_or_else(
-        || lower.clone(),
-        |(start, end)| match (lower.get(..start), lower.get(end..)) {
-            (Some(head), Some(tail)) => format!("{head}{tail}"),
-            _ => lower.clone(),
-        },
-    )
+    let mut lower = title.to_lowercase();
+    while let Some((start, end)) = reevaluation_at(&lower) {
+        match (lower.get(..start), lower.get(end..)) {
+            (Some(head), Some(tail)) => lower = format!("{head}{tail}"),
+            _ => break,
+        }
+    }
+    lower
 }
 
+/// Lowercase, with every run of non-alphanumerics folded to one space:
+/// "CAT-1", "CAT 1" and the "CAT-1 ()" a stripped
+/// "CAT-1 (Re-evaluation)" leaves behind are one key. Whitespace-only
+/// folding left the punctuation in, so a parenthesised or colon'd
+/// re-evaluation never matched its base and the weighted totals
+/// counted the component twice (the app's `baseKey` already folds
+/// this way; the two must agree on which rows are one component).
 pub fn normalized(title: &str) -> String {
-    title
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_lowercase()
+    let mut out = String::new();
+    for c in title.to_lowercase().chars() {
+        if c.is_alphanumeric() {
+            out.push(c);
+        } else if !out.is_empty() && !out.ends_with(' ') {
+            out.push(' ');
+        }
+    }
+    out.trim_end().to_string()
 }
 
 /// VTOP's cell as a number: "10.65", "15 %"; none when empty or not one.

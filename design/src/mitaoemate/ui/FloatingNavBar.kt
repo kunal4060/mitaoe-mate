@@ -19,8 +19,17 @@ val FloatingNavBarHeight = 62.dp
 @Composable
 @ReadOnlyComposable
 fun floatingNavBarHeight(): Dp {
-    val fontScale = LocalDensity.current.fontScale
-    return FloatingNavBarHeight + ((fontScale - 1.3f).coerceIn(0f, 0.7f) * 20f).dp
+    // coerceIn passes NaN through: a non-finite fontScale would make the bar NaN dp tall.
+    val fontScale = LocalDensity.current.fontScale.takeIf { it.isFinite() } ?: 1f
+    val grown = FloatingNavBarHeight + ((fontScale - 1.3f).coerceIn(0f, 0.7f) * 20f).dp
+    // The +20/unit slope undershot a two-line selected label ("Course page",
+    // "Admit card") between 1.3 and 1.6: SharedNavItem needs icon 21 + gap 2 +
+    // two label lines at 10.5sp capped to fontScale 1.6 with 1.15 line height
+    // (24.15dp per unit of capped scale), plus the 5dp pad each side —
+    // 64.4dp at 1.3, 69.2dp at 1.5, 71.6dp at 1.6, against grown's 62/66/68.
+    // The label overflowed the pill by up to ~3.6dp in that band.
+    val twoLine = if (fontScale >= 1.3f) (33f + 24.15f * minOf(fontScale, 1.6f)).dp else FloatingNavBarHeight
+    return maxOf(grown, twoLine)
 }
 val FloatingNavBarPad = 5.dp
 

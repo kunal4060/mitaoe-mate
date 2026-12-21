@@ -62,7 +62,7 @@ impl Core {
                 let Some(detail) = self.read_page::<CoursePageDetail>(&plan_file(selected)) else {
                     return Ok(None);
                 };
-                view.updated_at = view.updated_at.max(detail.update_time as i64);
+                view.updated_at = view.updated_at.max(i64::try_from(detail.update_time).unwrap_or(i64::MAX));
                 view.add_plan(detail);
             }
             Ok(Some(logged_view(view)))
@@ -73,7 +73,7 @@ impl Core {
 
     /// Fetches `course_id`'s sections, then the plan of `class_id` (else the
     /// student's section when `match_timetable` is true, else the only one), and caches both.
-    /// Reuses cached class sections (under 24 h old) when they already name the target class's
+    /// Reuses cached class sections (under 7 days old) when they already name the target class's
     /// `erp_id`, cutting repeat refreshes from 2 VTOP requests down to 1.
     pub async fn fetch_course_view(
         &self,
@@ -88,7 +88,13 @@ impl Core {
             let now_s = self.schedule.runtime.clock().now_ms() / 1000;
             let cached_classes = self
                 .read_page::<CoursePageClasses>(&classes_file(course_id))
-                .filter(|c| now_s.saturating_sub(c.update_time as i64) < CLASSES_CACHE_SECS);
+                // Age in [0, limit): a future-dated copy (clock moved back,
+                // corrupt stamp) has a negative age and would otherwise be
+                // reused until real time passed it plus the whole limit.
+                .filter(|c| {
+                    (0..CLASSES_CACHE_SECS)
+                        .contains(&now_s.saturating_sub(i64::try_from(c.update_time).unwrap_or(i64::MAX)))
+                });
             let classes = match cached_classes {
                 Some(cached) => {
                     let probe = self.view(
@@ -142,7 +148,7 @@ impl Core {
                         &[("erp_id", &erp_id), ("class_id", &selected)],
                     )
                     .await?;
-                view.updated_at = detail.update_time as i64;
+                view.updated_at = i64::try_from(detail.update_time).unwrap_or(i64::MAX);
                 view.add_plan(detail);
             }
             Ok(logged_view(view))
@@ -238,7 +244,7 @@ impl Core {
                 _ => None,
             });
         CourseView {
-            updated_at: classes.update_time as i64,
+            updated_at: i64::try_from(classes.update_time).unwrap_or(i64::MAX),
             course,
             sections: classes
                 .classes

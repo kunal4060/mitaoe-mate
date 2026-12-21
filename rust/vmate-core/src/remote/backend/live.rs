@@ -82,7 +82,10 @@ pub struct LiveWatch {
     pub(super) listener: Arc<dyn LiveListener>,
     pub(super) seen_jwt_epoch: Arc<AtomicU64>,
     pub(super) watch_gen: u64,
-    pub(super) stopped: AtomicBool,
+    /// Shared with the update callback, so a callback already queued when
+    /// the watch is stopped (sign-out, drop) hears nothing and touches no
+    /// identity state instead of reporting to a signed-out listener.
+    pub(super) stopped: Arc<AtomicBool>,
     pub(super) active: Mutex<Option<ActiveWatch>>,
 }
 
@@ -102,6 +105,14 @@ impl LiveWatch {
         let Ok(backend) = core.backend() else {
             return;
         };
+        // This subscription runs under the JWT now on the socket, which may
+        // be newer than the one at watch creation (renewed while paused):
+        // without this its `unauthenticated` would look stale, be ignored,
+        // and renewal would see a fresh JWT and do nothing.
+        self.seen_jwt_epoch.store(
+            core.shared.backend_state().auth.stamp().jwt_epoch,
+            Ordering::Relaxed,
+        );
         let held = Arc::new(());
         let start_run_id = {
             let mut state = core.shared.backend_state();
@@ -117,7 +128,13 @@ impl LiveWatch {
         let listener = self.listener.clone();
         let seen_jwt_epoch = self.seen_jwt_epoch.clone();
         let watch_gen = self.watch_gen;
-        let on_update = move |update: Result<Value, CallError>| match update {
+        let stopped = self.stopped.clone();
+        let on_update = move |update: Result<Value, CallError>| {
+            // Queued before stop()/sign-out unsubscribed: say nothing.
+            if stopped.load(Ordering::Acquire) {
+                return;
+            }
+            match update {
             Ok(_) => {
                 if let Some(core) = weak_core.upgrade() {
                     let mut state = core.shared.backend_state();
@@ -149,6 +166,7 @@ impl LiveWatch {
                     }
                 }
                 tell_error(listener.as_ref(), LiveError::from(error));
+            }
             }
         };
         let id = backend.watch(path, self.args.clone(), Box::new(on_update));
@@ -201,7 +219,7 @@ impl LiveWatch {
 }
 
 impl LiveWatch {
-    /// No more calls to its listener once the socket's queue drains.
+    /// No more calls to its listener: queued callbacks check `stopped` first.
     pub fn stop(&self) {
         self.stopped.store(true, Ordering::Release);
         self.pause();
@@ -564,7 +582,9 @@ pub(super) fn run_renewal_coordinator(core: Weak<Core>, shared: &Arc<Shared>, ru
 /// How long the coordinator waits before checking again, for a JWT due for renewal at `due`
 /// (none held: at once) at `now` (both unix ms); None: renew now.
 fn renew_in(due: Option<i64>, now: i64) -> Option<Duration> {
-    let left = due? - now;
+    // Saturating: the due time comes from a server/disk expiry and may be
+    // extreme (an `i64::MIN` expiry minus a real clock overflowed).
+    let left = due?.saturating_sub(now);
     (left > 0).then(|| Duration::from_millis(left.unsigned_abs()).min(KEEP_CHECK))
 }
 

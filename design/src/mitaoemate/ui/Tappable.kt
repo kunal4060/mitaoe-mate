@@ -40,12 +40,26 @@ fun Modifier.tappable(
     pressedScale: Float = 1f,
     interaction: MutableInteractionSource? = null,
 ): Modifier {
-    if (onPress == null) {
-        return clickable(interaction, null, enabled = false, onClickLabel = label, role = role) {}
-    }
-    val haptics = if (haptic) rememberHaptics() else null
+    // Hooks unconditionally, before the null branch: onPress toggling null<->non-null
+    // (an exam card finishing, a tab bar filling) must not change the slot table.
+    val allHaptics = rememberHaptics()
+    val haptics = if (haptic) allHaptics else null
     val spring = MaterialTheme.motionScheme.fastSpatialSpec<Float>()
-    return then(PressScaleElement(0.97f * pressedScale, spring, interaction))
+    // indication = null below, so keyboard/D-pad focus on every tappable card
+    // and row was invisible (the Button wrappers already ring theirs).
+    // Called before the null branch like the other hooks.
+    val ring = focusRing(MaterialTheme.shapes.large)
+    if (onPress == null) {
+        // No action, no button: a disabled clickable made purely informational
+        // surfaces (an upcoming exam card) announce as a disabled button and
+        // swallow the semantics of the content they wrap. Callers that mean
+        // "unavailable action" say so in their own semantics.
+        return this
+    }
+    // NaN/negative pressedScale would animate the layer to NaN/inverted and the
+    // content would vanish on press.
+    val target = if (pressedScale.isFinite()) (0.97f * pressedScale).coerceIn(0.8f, 1.05f) else 0.97f
+    return ring.then(PressScaleElement(target, spring, interaction))
         .clickable(interaction, null, enabled = true, onClickLabel = label, role = role) {
             haptics?.tick()
             onPress()
@@ -82,11 +96,20 @@ private class PressScaleNode(
 
     fun update(targetScale: Float, spring: FiniteAnimationSpec<Float>, interaction: MutableInteractionSource?) {
         val interactionChanged = this.interaction != interaction
+        val motionChanged = this.targetScale != targetScale || this.spring != spring
         this.targetScale = targetScale
         this.spring = spring
         this.interaction = interaction
         if (interactionChanged && isAttached) {
+            // The old source's Release/Cancel will never be seen here; without this a
+            // mid-press swap leaves the node scaled down until detach.
+            setPressed(false)
             startCollectingIfNeeded()
+        } else if (motionChanged && pressed && isAttached) {
+            // A new target/spring mid-press (theme or pressedScale change under
+            // the finger) otherwise only applied on the next press: the node
+            // stayed at the old scale until release.
+            animateToGoal()
         }
     }
 
@@ -107,7 +130,10 @@ private class PressScaleNode(
     private fun startCollectingIfNeeded() {
         collectJob?.cancel()
         collectJob = null
-        val source = interaction ?: return
+        val source = interaction ?: run {
+            setPressed(false) // swapped away mid-press: no Release will ever arrive
+            return
+        }
         collectJob = coroutineScope.launch {
             val active = mutableListOf<PressInteraction.Press>()
             source.interactions.collect { item ->
@@ -124,12 +150,16 @@ private class PressScaleNode(
     private fun setPressed(next: Boolean) {
         if (pressed == next || !isAttached) return
         pressed = next
+        animateToGoal()
+    }
+
+    private fun animateToGoal() {
         val anim = scaleAnim ?: Animatable(1f).also { scaleAnim = it }
         if (!animActive) {
             animActive = true
             invalidatePlacement()
         }
-        val goal = if (next) targetScale else 1f
+        val goal = if (pressed) targetScale else 1f
         animJob?.cancel()
         animJob = coroutineScope.launch {
             anim.animateTo(goal, spring)

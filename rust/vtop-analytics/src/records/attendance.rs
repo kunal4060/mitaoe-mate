@@ -15,7 +15,26 @@ impl Debar {
     /// "CAT - II : Debarred & Permitted" → CAT-II, permitted, next FAT.
     pub fn parse(raw: &str) -> Option<Self> {
         let lower = raw.to_lowercase();
-        if !lower.contains("debar") {
+        // Word-spaced form, so "not  debarred", "not-debarred" and
+        // "not permitted" all read as the negations they are: a status
+        // saying the student is NOT debarred must not debar them here.
+        let words = lower
+            .chars()
+            .map(|c| if c.is_alphanumeric() { c } else { ' ' })
+            .collect::<String>()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        if !words.contains("debar")
+            || words.contains("not debar")
+            || words.contains("no debar")
+            || words.contains("never debar")
+            // The same negation with a word between, or prefixed:
+            // "No longer debarred" and "Non-debarred" debarred here.
+            || words.contains("no longer debar")
+            || words.contains("not currently debar")
+            || words.contains("non debar")
+        {
             return None;
         }
         let exam = raw
@@ -29,7 +48,13 @@ impl Debar {
         };
         Some(Self {
             exam,
-            permitted: lower.contains("permit"),
+            // "Not Permitted" contains "permit" negated, however spaced.
+            permitted: words.contains("permit")
+                && !words.contains("not permit")
+                && !words.contains("non permit")
+                && !words.contains("no longer permit")
+                && !words.contains("not at all permit")
+                && !words.contains("permission denied"),
             next_exam,
         })
     }
@@ -64,43 +89,62 @@ pub fn fill_posted(
     histories: &HashMap<(String, ClassKind), Vec<AttendedClass>>,
 ) {
     for day in days {
-        let mut used: HashMap<(String, ClassKind), Vec<usize>> = HashMap::new();
+        // Start clean: a re-run with fresher histories must not leave a
+        // stale status on a class that no longer matches (or no longer
+        // meets) — the old row would read as today's posting.
         for class in &mut day.classes {
-            if class.state != ClassDay::Held {
-                continue;
-            }
-            let key = (class.slot.code.clone(), class.slot.kind);
-            let Some(rows) = histories.get(&key) else {
-                continue;
-            };
-            let used = used.entry(key).or_default();
-            let free: Vec<(usize, &AttendedClass)> = rows
-                .iter()
-                .enumerate()
-                .filter(|(i, row)| row.day == day.day && !used.contains(i))
-                .collect();
-            let pick = free
-                .iter()
-                .find(|(_, row)| row.slot == class.slot.slot)
-                .or_else(|| {
-                    free.iter()
-                        .find(|(_, row)| row.start == Some(class.slot.start))
-                })
-                .or_else(|| free.first());
-            if let Some((i, row)) = pick {
-                used.push(*i);
-                class.posted = row.status;
+            class.posted = None;
+        }
+        // Match in phases across the whole day — exact slot first, then start
+        // time, then any unused row — so an early class with no exact row
+        // cannot steal the row a later class matches exactly. A matched row
+        // whose status is not posted yet still uses the row up.
+        let mut used: HashMap<(String, ClassKind), Vec<usize>> = HashMap::new();
+        let mut matched: Vec<bool> = vec![false; day.classes.len()];
+        for phase in 0..3 {
+            for (at, class) in day.classes.iter_mut().enumerate() {
+                if class.state != ClassDay::Held || matched.get(at).copied().unwrap_or(true) {
+                    continue;
+                }
+                let key = (class.slot.code.clone(), class.slot.kind);
+                let Some(rows) = histories.get(&key) else {
+                    continue;
+                };
+                let used = used.entry(key).or_default();
+                let pick = rows
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, row)| row.day == day.day && !used.contains(i))
+                    .find(|(_, row)| match phase {
+                        0 => row.slot == class.slot.slot,
+                        1 => row.start == Some(class.slot.start),
+                        _ => true,
+                    })
+                    .map(|(i, row)| (i, row.status));
+                if let Some((i, status)) = pick {
+                    used.push(i);
+                    if let Some(flag) = matched.get_mut(at) {
+                        *flag = true;
+                    }
+                    class.posted = status;
+                }
             }
         }
     }
 }
 
 /// Whether a saved history matches `course`'s summary: as many classes
-/// attended (present or on duty) and listed (posted or not) as VTOP counts,
-/// labs twice. A history behind the summary is fetched again.
+/// attended (present or on duty) and listed (posted or not) as VTOP counts.
+/// History rows are sessions and a lab summary counts periods, so an odd
+/// lab total/attended (one period of a session posted) can never match by
+/// doubling the rows: compare in sessions instead — listed rows against
+/// the total rounded up, attended rows against the attended count rounded
+/// either way. A history behind the summary is fetched again.
 pub fn history_in_sync(course: &AttendanceCourse, classes: &[AttendedClass]) -> bool {
-    let factor = if course.kind == ClassKind::Lab { 2 } else { 1 };
-    let attended = classes
+    let factor: i64 = if course.kind == ClassKind::Lab { 2 } else { 1 };
+    // i64 throughout: a huge cached history cast to i32 wraps and could
+    // spuriously "match" a drifted summary.
+    let attended_rows = classes
         .iter()
         .filter(|class| {
             matches!(
@@ -108,8 +152,13 @@ pub fn history_in_sync(course: &AttendanceCourse, classes: &[AttendedClass]) -> 
                 Some(ClassStatus::Present | ClassStatus::OnDuty)
             )
         })
-        .count() as i32;
-    attended * factor == course.attended && classes.len() as i32 * factor == course.total
+        .count() as i64;
+    let total = i64::from(course.total.max(0));
+    // Impossible counts cap at held, as everywhere else: 50 attended of
+    // 40 held syncs with a full 40-row history, not with nothing ever.
+    let attended = i64::from(course.attended.max(0)).min(total);
+    classes.len() as i64 == (total + factor - 1) / factor
+        && (attended / factor..=(attended + factor - 1) / factor).contains(&attended_rows)
 }
 
 /// The last day VTOP's summary covers: the latest class in a history that
@@ -135,14 +184,18 @@ pub(super) struct Standing {
 /// by how much, and never contradict it.
 /// `lab` names the unit in the advice ("Attend 2 labs").
 pub(super) fn standing(attended: i32, total: i32, reported: Option<f64>, lab: bool) -> Standing {
-    let (a, t) = (i128::from(attended.max(0)), i128::from(total.max(0)));
+    // Impossible counts (attended above held) cap at held, as in
+    // `project_attendance`: 50 of 40 is not headroom to skip 26.
+    let t = i128::from(total.max(0));
+    let a = i128::from(attended.max(0)).min(t);
     let threshold = i128::from(THRESHOLD);
     let complement = 100 - threshold;
     let by_counts = t == 0 || 100 * a >= threshold * t;
-    let safe = match reported.filter(|percent| percent.is_finite()) {
-        Some(percent) if t > 0 => percent >= f64::from(THRESHOLD),
-        _ => by_counts,
-    };
+    let safe =
+        match reported.filter(|percent| percent.is_finite() && (0.0..=100.0).contains(percent)) {
+            Some(percent) if t > 0 => percent >= f64::from(THRESHOLD),
+            _ => by_counts,
+        };
     let (can_skip, must_attend) = if safe {
         let skip = if t == 0 {
             0
@@ -214,14 +267,29 @@ pub(super) fn counted_total(attended: i32, total: i32, reported: Option<f64>) ->
     else {
         return total;
     };
+    // Solved, not scanned: a drifted total near i32::MAX whose matching
+    // counted value sits near `attended` would otherwise walk billions of
+    // candidates on every attendance parse. ceil(100a/t) == p (p >= 1)
+    // exactly when p-1 < 100a/t <= p, i.e. ceil(100a/p) <= t and, for
+    // p >= 2, t <= floor((100a-1)/(p-1)); p == 1 needs t >= 100a.
+    // attended == 0 reads 0% over any total, and a percent outside
+    // 1..=100 matches nothing over t >= attended: both keep `total`.
+    if attended == 0 || !(1.0..=100.0).contains(&percent) {
+        return total;
+    }
+    let p = percent as i64;
     let a = i64::from(attended) * 100;
-    (attended.max(1)..=total)
-        .rev()
-        .find(|&t| {
-            let t = i64::from(t);
-            ((a + t - 1) / t) as f64 == percent
-        })
-        .unwrap_or(total)
+    let lo = i64::from(attended.max(1)).max((a + p - 1) / p);
+    let hi = if p == 1 {
+        i64::from(total)
+    } else {
+        i64::from(total).min((a - 1) / (p - 1))
+    };
+    if hi >= lo {
+        i32::try_from(hi).unwrap_or(total)
+    } else {
+        total
+    }
 }
 
 /// Attended, held and not-posted counts in sessions: labs meet in two-period
@@ -235,9 +303,17 @@ pub(super) fn course_sessions(
 ) -> (i32, i32, i32) {
     let attended = attended.max(0);
     let total = total.max(0);
-    let counted = counted.max(0);
-    let unposted = (total - counted).max(0);
-    if lab {
+    // Counted is the posted part of total, so outside 0..=total it is
+    // drift (a corrupt cache reaching the projection/plan maths): fall
+    // back to total, as `counted_total` does when nothing matches,
+    // rather than reading held above total or no classes at all.
+    let counted = if (0..=total).contains(&counted) {
+        counted
+    } else {
+        total
+    };
+    let unposted = total - counted;
+    let (attended, held, unposted) = if lab {
         (
             attended / 2,
             ((i64::from(counted) + 1) / 2) as i32,
@@ -245,7 +321,10 @@ pub(super) fn course_sessions(
         )
     } else {
         (attended, counted, unposted)
-    }
+    };
+    // Impossible counts cap at held, so no surface reads 50 of 40
+    // attended or a negative missed count.
+    (attended.min(held), held, unposted)
 }
 
 /// Exact attendance percentage (not VTOP's rounded figure) and 75% standing
@@ -260,21 +339,25 @@ pub fn project_attendance(
 ) -> AttendanceProjection {
     let attend = attend.max(0);
     let skip = skip.max(0);
-    let od = od.max(0);
     let (base_attended, base_held, _) = course_sessions(
         course.attended,
         course.total,
         course.counted,
         course.kind == ClassKind::Lab,
     );
+    // Impossible counts (attended above held) cap at held, and OD
+    // converts absences that exist: 30 of 40 with 20 OD pending is
+    // 40 of 40 = 100%, never 50 of 40 = 125%.
+    let base_attended = base_attended.min(base_held);
+    let od = od.max(0).min(base_held - base_attended);
     let base_percent = if base_held == 0 {
         0.0
     } else {
         f64::from(base_attended) * 100.0 / f64::from(base_held)
     };
     let total = i64::from(base_held) + i64::from(attend) + i64::from(skip);
-    let (percent, safe, attended, total) = if total <= 0 {
-        (0.0, true, 0, 0)
+    let (percent, safe, attended, total, projected_tenths) = if total <= 0 {
+        (0.0, true, 0, 0, 0)
     } else {
         let attended = i64::from(base_attended) + i64::from(attend) + i64::from(od);
         let percent = attended as f64 * 100.0 / total as f64;
@@ -283,18 +366,22 @@ pub fn project_attendance(
             i128::from(attended) * 100 >= i128::from(total) * i128::from(THRESHOLD),
             i32::try_from(attended).unwrap_or(i32::MAX),
             i32::try_from(total).unwrap_or(i32::MAX),
+            tenths_of(attended, total),
         )
     };
-    let delta = tenths(percent) - tenths(base_percent);
+    let base_tenths = tenths_of(i64::from(base_attended), i64::from(base_held));
+    // No classes held yet means no base figure to move from: attending
+    // the first class is 100%, not "+100" over an invented 0% base.
+    let delta = (base_held > 0).then(|| projected_tenths - base_tenths);
     AttendanceProjection {
         base_percent,
         percent,
         safe,
         attended,
         total,
-        base_label: tenths_text(tenths(base_percent)),
-        label: tenths_text(tenths(percent)),
-        delta_label: (delta != 0).then(|| {
+        base_label: tenths_text(base_tenths),
+        label: tenths_text(projected_tenths),
+        delta_label: delta.filter(|delta| *delta != 0).map(|delta| {
             format!(
                 "{}{}",
                 if delta > 0 { "+" } else { "−" },
@@ -304,12 +391,15 @@ pub fn project_attendance(
     }
 }
 
-/// `percent` in whole tenths, cut rather than rounded (the nudge absorbs float error: 0.7 × 100).
-fn tenths(percent: f64) -> i64 {
-    if !percent.is_finite() {
+/// `attended`/`total` in whole tenths of a percent, cut rather than
+/// rounded, in exact integer arithmetic: a float percent plus a nudge
+/// reads 749,999,999 of 1,000,000,000 (74.9999999%, below the line) as
+/// "75", contradicting the exact `safe` beside it.
+fn tenths_of(attended: i64, total: i64) -> i64 {
+    if total <= 0 || attended <= 0 {
         return 0;
     }
-    (percent * 10.0 + 1e-6).floor() as i64
+    i64::try_from(i128::from(attended) * 1000 / i128::from(total)).unwrap_or(i64::MAX)
 }
 
 /// Tenths as text, the decimal left out when it is 0: 749 → "74.9", 750 → "75".
@@ -328,10 +418,13 @@ fn tenths_text(tenths: i64) -> String {
 /// how many can be missed. Strict arithmetic at the chosen goal.
 #[cfg_attr(feature = "ffi", boltffi::export)]
 pub fn attendance_goal_split(goal: i32, attended: i32, held: i32, left: i32) -> GoalSplit {
+    let held = held.max(0);
     let (g, a, h, l) = (
         i128::from(goal.max(0)),
-        i128::from(attended.max(0)),
-        i128::from(held.max(0)),
+        // Attended above held is impossible counts, not headroom:
+        // 50 of 40 with 10 left at a 90% goal still needs 5 of them.
+        i128::from(attended.max(0).min(held)),
+        i128::from(held),
         i128::from(left.max(0)),
     );
     let total = h + l;
@@ -362,6 +455,7 @@ pub fn attendance_plans(
     let lab = course.kind == ClassKind::Lab;
     let (attended, held, unposted) =
         course_sessions(course.attended, course.total, course.counted, lab);
+    let attended = attended.min(held);
     let mine: Vec<&ClassSlot> = slots
         .iter()
         .filter(|slot| slot.code == course.code && slot.kind == course.kind)
@@ -370,6 +464,11 @@ pub fn attendance_plans(
         let weekday = calendar.weekday_of(day);
         mine.iter().filter(|slot| slot.day == weekday).collect()
     };
+    // Walk the calendar's listed class days, never the raw day range:
+    // holds_classes is false off them, and a drifted calendar (or a
+    // counted_through near i32::MIN) would otherwise iterate billions
+    // of empty days on every attendance parse.
+    let class_days = calendar.class_days();
     // With none counted, an empty history has no last day: VTOP counts
     // nothing before the first class day, so every class since is unposted.
     // Once its kind's classes are over a course VTOP never counted is not
@@ -377,17 +476,26 @@ pub fn attendance_plans(
     // shortcut: a course added in Add/Drop counts the days before it joined,
     // until VTOP posts its first class; upgrade if VTOP gives a join date.
     let counted_through = counted_through.or_else(|| {
-        (course.total == 0 && (today..=last).any(|day| calendar.holds_classes(day, lab)))
+        (course.total == 0
+            && class_days
+                .iter()
+                .any(|&day| (today..=last).contains(&day) && calendar.holds_classes(day, lab)))
             .then(|| calendar.first_class_day())
             .flatten()
-            .map(|day| day - 1)
+            .map(|day| day.saturating_sub(1))
     });
-    // Held since the summary's last day, not on VTOP yet.
-    let unposted = unposted
-        + counted_through
+    // Held since the summary's last day, not on VTOP yet. Saturating
+    // throughout: a drifted total near i32::MAX makes unposted nearly
+    // that large, and upcoming + unposted must not wrap negative and
+    // read as nothing left to attend.
+    let unposted = unposted.saturating_add(
+        counted_through
             .filter(|&through| through < today)
             .map_or(0, |through| {
-                (through + 1..=today.min(last))
+                class_days
+                    .iter()
+                    .copied()
+                    .filter(|&day| day > through && day <= today.min(last))
                     .filter(|&day| calendar.holds_classes(day, lab))
                     .map(|day| {
                         meetings(day)
@@ -395,10 +503,14 @@ pub fn attendance_plans(
                             .filter(|slot| day < today || slot.start <= minute)
                             .count() as i32
                     })
-                    .sum()
-            });
+                    .fold(0i32, i32::saturating_add)
+            }),
+    );
     let upcoming = |until_day: i32| -> Vec<PlanDay> {
-        (today..until_day.min(last + 1))
+        class_days
+            .iter()
+            .copied()
+            .filter(|&day| day >= today && day < until_day.min(last.saturating_add(1)))
             .filter(|&day| calendar.holds_classes(day, lab))
             .map(|day| {
                 let weekday = calendar.weekday_of(day);
@@ -413,8 +525,11 @@ pub fn attendance_plans(
     };
     let plan = |until: Option<String>, until_day: i32| {
         let days = upcoming(until_day);
-        let upcoming: i32 = days.iter().map(|day| day.classes).sum();
-        let left = upcoming + unposted;
+        let upcoming: i32 = days
+            .iter()
+            .map(|day| day.classes)
+            .fold(0i32, i32::saturating_add);
+        let left = upcoming.saturating_add(unposted);
         let split = attendance_goal_split(THRESHOLD, attended, held, left);
         let (a, t, l) = (i64::from(attended), i64::from(held), i64::from(left));
         let total = t + l;
@@ -443,7 +558,7 @@ pub fn attendance_plans(
     {
         plans.push(plan(Some(name), day));
     }
-    plans.push(plan(None, last + 1));
+    plans.push(plan(None, last.saturating_add(1)));
     plans
 }
 
@@ -470,7 +585,9 @@ impl From<AttendanceData> for Attendance {
                 .trim()
                 .parse::<f64>()
                 .ok()
-                .filter(|percent| percent.is_finite());
+                // A percent outside 0–100 is drift, not a standing:
+                // fall back to the counts like a missing figure.
+                .filter(|percent| percent.is_finite() && (0.0..=100.0).contains(percent));
             let counted = counted_total(attended, total, reported);
             let (sessions_attended, sessions_held, sessions_unposted) =
                 course_sessions(attended, total, counted, lab);
@@ -478,7 +595,7 @@ impl From<AttendanceData> for Attendance {
             let computed = if counted == 0 {
                 0.0
             } else {
-                f64::from(attended) / f64::from(counted) * 100.0
+                (f64::from(attended) / f64::from(counted) * 100.0).clamp(0.0, 100.0)
             };
             let (code, name) = split_course_name(&record.course_name, &record.course_code);
             let debar = Debar::parse(&record.debar_status);
@@ -518,10 +635,37 @@ impl From<AttendanceData> for Attendance {
                 course_type: record.course_type,
             }
         };
+        // Two rows of one code and kind would share a key (and one history);
+        // tell repeats apart by course id, then by a counter.
+        let mut keys = std::collections::HashSet::new();
+        let courses = data
+            .records
+            .into_iter()
+            .map(course)
+            .map(|mut course| {
+                if !keys.insert(course.key.clone()) {
+                    let base = if course.course_id.trim().is_empty() {
+                        course.key.clone()
+                    } else {
+                        format!("{}.{}", course.key, course.course_id.trim())
+                    };
+                    let mut candidate = base.clone();
+                    let mut n = 2;
+                    while !keys.insert(candidate.clone()) {
+                        candidate = format!("{base}.{n}");
+                        n += 1;
+                    }
+                    course.key = candidate;
+                }
+                course
+            })
+            .collect();
         Self {
             semester_id: data.semester_id,
-            updated_at: data.update_time as i64,
-            courses: data.records.into_iter().map(course).collect(),
+            // A corrupt update_time past i64::MAX is not the far future
+            // (never stale) nor a negative wrap: epoch, so it refetches.
+            updated_at: i64::try_from(data.update_time).unwrap_or(0),
+            courses,
         }
     }
 }
@@ -546,9 +690,14 @@ impl AttendanceDetail {
                     slot: record.slot,
                     start: start.and_then(minutes),
                     end: end.and_then(minutes),
-                    status: match record.status.to_lowercase().replace(' ', "").as_str() {
+                    status: match record
+                        .status
+                        .to_lowercase()
+                        .replace([' ', '-', '_'], "")
+                        .as_str()
+                    {
                         "present" => Some(ClassStatus::Present),
-                        "onduty" => Some(ClassStatus::OnDuty),
+                        "onduty" | "od" => Some(ClassStatus::OnDuty),
                         "absent" => Some(ClassStatus::Absent),
                         "notposted" | "" => None,
                         _ => Some(ClassStatus::Other),
@@ -562,7 +711,7 @@ impl AttendanceDetail {
         let count = |status| posted().filter(|&posted| posted == status).count() as i32;
         Self {
             course,
-            updated_at: data.update_time as i64,
+            updated_at: i64::try_from(data.update_time).unwrap_or(0),
             present: count(ClassStatus::Present),
             on_duty: count(ClassStatus::OnDuty),
             absent: count(ClassStatus::Absent),
@@ -583,13 +732,23 @@ impl AttendanceDetail {
 /// A history date, "19-11-2025" or "01-Jul-2026", as days since 1970-01-01.
 pub fn history_day(raw: &str) -> Option<i32> {
     let mut parts = raw.trim().split('-').map(str::trim);
-    let day: i64 = parts.next()?.parse().ok()?;
-    let month_part = parts.next()?;
-    let month: i64 = match month_part.parse::<u32>() {
-        Ok(month) => i64::from(month),
-        Err(_) => i64::from(vtop_proto::dates::parse_month_prefix_ci(month_part)?),
+    // Digits only, and exactly three parts: a signed field ("+19-11-2025")
+    // or a trailing part ("19-11-2025-extra") is drift, not a date.
+    let digits = |part: &str| {
+        (!part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| part.parse::<i64>().ok())
+            .flatten()
     };
-    let year: i64 = parts.next()?.parse().ok()?;
+    let day: i64 = digits(parts.next()?)?;
+    let month_part = parts.next()?;
+    let month: i64 = match digits(month_part) {
+        Some(month) => month,
+        None => i64::from(vtop_proto::dates::parse_month_prefix_ci(month_part)?),
+    };
+    let year: i64 = digits(parts.next()?)?;
+    if parts.next().is_some() {
+        return None;
+    }
     if !(-1_000_000..=1_000_000).contains(&year) {
         return None;
     }

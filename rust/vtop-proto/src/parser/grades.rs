@@ -16,25 +16,25 @@ const GRADE_LABELS: [&str; 7] = ["S", "A", "B", "C", "D", "E", "F"];
 
 #[derive(Clone, Copy)]
 struct GradeViewCols {
-    serial: usize,
+    serial: Option<usize>,
     course_code: usize,
-    course_title: usize,
-    course_type: usize,
-    grading_type: usize,
-    grand_total: usize,
-    grade: usize,
+    course_title: Option<usize>,
+    course_type: Option<usize>,
+    grading_type: Option<usize>,
+    grand_total: Option<usize>,
+    grade: Option<usize>,
 }
 
 impl Default for GradeViewCols {
     fn default() -> Self {
         Self {
-            serial: 0,
+            serial: Some(0),
             course_code: 1,
-            course_title: 2,
-            course_type: 3,
-            grading_type: 4,
-            grand_total: 5,
-            grade: 6,
+            course_title: Some(2),
+            course_type: Some(3),
+            grading_type: Some(4),
+            grand_total: Some(5),
+            grade: Some(6),
         }
     }
 }
@@ -56,54 +56,64 @@ impl GradeViewCols {
         if course_title.is_none() && grade.is_none() {
             return None;
         }
-        let defaults = Self::default();
+        let serial = find_header(
+            headers,
+            &[
+                "sl.no", "sl. no", "sl no", "s.no", "s no", "sno", "serial", "#",
+            ],
+            &["sl.no", "sl no", "serial"],
+        );
+        let course_type = find_header(headers, &["course type"], &["course type"]);
+        let grading_type = find_header(headers, &["grading type", "grading"], &["grading"]);
+        let grand_total = find_header(
+            headers,
+            &["grand total", "total", "total marks"],
+            &["grand total", "total"],
+        );
+        // A renamed column keeps its usual place, but a dropped one must
+        // not read the column that slid into it (that column is claimed).
+        let used = [
+            serial,
+            Some(course_code),
+            course_title,
+            course_type,
+            grading_type,
+            grand_total,
+            grade,
+        ];
         Some(Self {
-            serial: find_header(
-                headers,
-                &[
-                    "sl.no", "sl. no", "sl no", "s.no", "s no", "sno", "serial", "#",
-                ],
-                &["sl.no", "sl no", "serial"],
-            )
-            .unwrap_or(defaults.serial),
+            serial,
             course_code,
-            course_title: course_title.unwrap_or(defaults.course_title),
-            course_type: find_header(headers, &["course type"], &["course type"])
-                .unwrap_or(defaults.course_type),
-            grading_type: find_header(headers, &["grading type", "grading"], &["grading"])
-                .unwrap_or(defaults.grading_type),
-            grand_total: find_header(
-                headers,
-                &["grand total", "total", "total marks"],
-                &["grand total", "total"],
-            )
-            .unwrap_or(defaults.grand_total),
-            grade: grade.unwrap_or(defaults.grade),
+            course_title: or_unused(course_title, 2, &used),
+            course_type: or_unused(course_type, 3, &used),
+            grading_type: or_unused(grading_type, 4, &used),
+            grand_total: or_unused(grand_total, 5, &used),
+            grade: or_unused(grade, 6, &used),
         })
     }
 }
 
 #[derive(Clone, Copy)]
 struct DetailMarkCols {
-    serial: usize,
+    serial: Option<usize>,
     mark_title: usize,
-    max_mark: usize,
-    weightage: usize,
-    status: usize,
-    scored_mark: usize,
-    weightage_mark: usize,
+    max_mark: Option<usize>,
+    weightage: Option<usize>,
+    status: Option<usize>,
+    scored_mark: Option<usize>,
+    weightage_mark: Option<usize>,
 }
 
 impl Default for DetailMarkCols {
     fn default() -> Self {
         Self {
-            serial: 0,
+            serial: Some(0),
             mark_title: 1,
-            max_mark: 2,
-            weightage: 3,
-            status: 4,
-            scored_mark: 5,
-            weightage_mark: 6,
+            max_mark: Some(2),
+            weightage: Some(3),
+            status: Some(4),
+            scored_mark: Some(5),
+            weightage_mark: Some(6),
         }
     }
 }
@@ -173,24 +183,42 @@ impl DetailMarkCols {
         {
             return None;
         }
-        let defaults = Self::default();
+        let serial = find_header(
+            headers,
+            &[
+                "sl.no", "sl. no", "sl no", "s.no", "s no", "sno", "serial", "#",
+            ],
+            &["sl.no", "sl no", "serial"],
+        );
+        let used = [
+            serial,
+            Some(mark_title),
+            max_mark,
+            weightage,
+            status,
+            scored_mark,
+            weightage_mark,
+        ];
         Some(Self {
-            serial: find_header(
-                headers,
-                &[
-                    "sl.no", "sl. no", "sl no", "s.no", "s no", "sno", "serial", "#",
-                ],
-                &["sl.no", "sl no", "serial"],
-            )
-            .unwrap_or(defaults.serial),
+            serial,
             mark_title,
-            max_mark: max_mark.unwrap_or(defaults.max_mark),
-            weightage: weightage.unwrap_or(defaults.weightage),
-            status: status.unwrap_or(defaults.status),
-            scored_mark: scored_mark.unwrap_or(defaults.scored_mark),
-            weightage_mark: weightage_mark.unwrap_or(defaults.weightage_mark),
+            max_mark: or_unused(max_mark, 2, &used),
+            weightage: or_unused(weightage, 3, &used),
+            status: or_unused(status, 4, &used),
+            scored_mark: or_unused(scored_mark, 5, &used),
+            weightage_mark: or_unused(weightage_mark, 6, &used),
         })
     }
+}
+
+/// `found`, or its usual place when no other column claimed that place:
+/// a dropped column reads empty instead of the column that slid into it.
+fn or_unused(found: Option<usize>, fallback: usize, used: &[Option<usize>]) -> Option<usize> {
+    found.or_else(|| (!used.contains(&Some(fallback))).then_some(fallback))
+}
+
+fn opt_word_cell(cells: &[&str], index: Option<usize>) -> String {
+    word_cell(index.and_then(|i| cells.get(i)))
 }
 
 fn clean_grade_range_str(input: &str) -> String {
@@ -255,8 +283,11 @@ fn find_grade_detail_course_id(cells: &[&str]) -> Option<String> {
                     if let Some(val) = el.attrs.get(attr)
                         && let Some(args) = js_call_args(&val, "getGradeViewDetails")
                     {
-                        found = Some(args.into_iter().next().unwrap_or_default());
-                        return false;
+                        let id = args.into_iter().next().unwrap_or_default();
+                        if !id.trim().is_empty() {
+                            found = Some(id.trim().to_string());
+                            return false;
+                        }
                     }
                 }
                 true
@@ -368,7 +399,11 @@ fn extract_td_total(tds: &[&str]) -> Option<String> {
         return None;
     }
     let val = word_text(last);
-    (!val.is_empty() && val.parse::<f64>().is_ok()).then_some(val)
+    (!val.is_empty()
+        && val
+            .parse::<f64>()
+            .is_ok_and(|total| total.is_finite() && total >= 0.0))
+    .then_some(val)
 }
 
 pub fn parse_grade_view(html: &str, sem: &str, now_unix: u64) -> GradeViewData {
@@ -407,27 +442,32 @@ pub fn parse_grade_view(html: &str, sem: &str, now_unix: u64) -> GradeViewData {
             cols = detected;
             return;
         }
-        if is_th_only || cells.len() < 7 {
+        if is_th_only || cells.len() <= cols.course_code {
             return;
         }
         let Some(course_id) = find_grade_detail_course_id(cells) else {
             return;
         };
-        let serial = cells
-            .get(cols.serial)
-            .map_or(Cow::Borrowed(""), |c| word_text_cow(c));
-        if serial.parse::<u32>().is_err() {
+        let serial = cols.serial.map_or_else(
+            || Cow::Owned((courses.len() + 1).to_string()),
+            |index| {
+                cells
+                    .get(index)
+                    .map_or(Cow::Borrowed(""), |c| word_text_cow(c))
+            },
+        );
+        if cols.serial.is_some() && serial.parse::<u32>().is_err() {
             return;
         }
 
         courses.push(GradeCourseRecord {
             serial: serial.into_owned(),
             course_code: word_cell(cells.get(cols.course_code)),
-            course_title: word_cell(cells.get(cols.course_title)),
-            course_type: word_cell(cells.get(cols.course_type)),
-            grading_type: word_cell(cells.get(cols.grading_type)),
-            grand_total: word_cell(cells.get(cols.grand_total)),
-            grade: word_cell(cells.get(cols.grade)),
+            course_title: opt_word_cell(cells, cols.course_title),
+            course_type: opt_word_cell(cells, cols.course_type),
+            grading_type: opt_word_cell(cells, cols.grading_type),
+            grand_total: opt_word_cell(cells, cols.grand_total),
+            grade: opt_word_cell(cells, cols.grade),
             course_id,
         });
     });
@@ -518,35 +558,51 @@ impl<'a> ClassTableScan<'a> {
 
         if !is_header_row {
             let cols = self.mark_cols;
-            if self.outputs.len() >= 7 {
+            if self.outputs.len() >= 7
+                || (self.has_header_cols && self.outputs.len() > cols.mark_title)
+            {
                 let src: &[&str] =
                     if self.has_header_cols && self.row_tds.len() > self.outputs.len() {
                         &self.row_tds
                     } else {
                         &self.outputs
                     };
-                self.table_marks.push(GradeDetailMark {
-                    serial: word_cell(src.get(cols.serial)),
-                    mark_title: word_cell(src.get(cols.mark_title)),
-                    max_mark: word_cell(src.get(cols.max_mark)),
-                    weightage: word_cell(src.get(cols.weightage)),
-                    status: word_cell(src.get(cols.status)),
-                    scored_mark: word_cell(src.get(cols.scored_mark)),
-                    weightage_mark: word_cell(src.get(cols.weightage_mark)),
-                });
-            } else if self.outputs.is_empty() && self.row_tds.len() >= 7 && self.row_ths.is_empty()
+                if word_cell(src.get(cols.mark_title)).is_empty() {
+                    // A total/spacer row of <output>s, not a mark.
+                } else {
+                    self.table_marks.push(GradeDetailMark {
+                        serial: cols
+                            .serial
+                            .map_or_else(String::new, |i| word_cell(src.get(i))),
+                        mark_title: word_cell(src.get(cols.mark_title)),
+                        max_mark: opt_word_cell(src, cols.max_mark),
+                        weightage: opt_word_cell(src, cols.weightage),
+                        status: opt_word_cell(src, cols.status),
+                        scored_mark: opt_word_cell(src, cols.scored_mark),
+                        weightage_mark: opt_word_cell(src, cols.weightage_mark),
+                    });
+                }
+            } else if self.outputs.is_empty()
+                && self.row_ths.is_empty()
+                && (self.row_tds.len() >= 7
+                    || (self.has_header_cols && self.row_tds.len() > cols.mark_title))
             {
-                let serial = word_cell(self.row_tds.get(cols.serial));
+                let serial = cols.serial.map_or_else(
+                    || (self.table_marks.len() + 1).to_string(),
+                    |i| word_cell(self.row_tds.get(i)),
+                );
                 let mark_title = word_cell(self.row_tds.get(cols.mark_title));
-                if serial.parse::<u32>().is_ok() && !mark_title.is_empty() {
+                if (cols.serial.is_none() || serial.parse::<u32>().is_ok())
+                    && !mark_title.is_empty()
+                {
                     self.table_marks.push(GradeDetailMark {
                         serial,
                         mark_title,
-                        max_mark: word_cell(self.row_tds.get(cols.max_mark)),
-                        weightage: word_cell(self.row_tds.get(cols.weightage)),
-                        status: word_cell(self.row_tds.get(cols.status)),
-                        scored_mark: word_cell(self.row_tds.get(cols.scored_mark)),
-                        weightage_mark: word_cell(self.row_tds.get(cols.weightage_mark)),
+                        max_mark: opt_word_cell(&self.row_tds, cols.max_mark),
+                        weightage: opt_word_cell(&self.row_tds, cols.weightage),
+                        status: opt_word_cell(&self.row_tds, cols.status),
+                        scored_mark: opt_word_cell(&self.row_tds, cols.scored_mark),
+                        weightage_mark: opt_word_cell(&self.row_tds, cols.weightage_mark),
                     });
                 } else if let Some(total) = extract_td_total(&self.row_tds) {
                     self.parsed_grand_total = total;
@@ -636,8 +692,7 @@ impl<'a> ClassTableScan<'a> {
                     }
                     if name.len() == 6 && name.eq_ignore_ascii_case("output") {
                         self.close_output(table_inner, start);
-                    } else if (is_td(name) && !self.cell_is_th) || (is_th(name) && self.cell_is_th)
-                    {
+                    } else if is_td(name) || is_th(name) {
                         self.close_output(table_inner, start);
                         self.close_cell(table_inner, start);
                     } else if is_tr(name) || is_table_section_tag(name) {
@@ -707,6 +762,13 @@ pub fn parse_grade_view_details(
                                 row.inner,
                                 |tag, _| tag.len() == 4 && tag.eq_ignore_ascii_case("span"),
                                 |sp| {
+                                    if Tags::new(sp.inner).any(|tok| {
+                                        matches!(tok, Tag::Start { name, .. }
+                                            if name.len() == 4
+                                                && name.eq_ignore_ascii_case("span"))
+                                    }) {
+                                        return;
+                                    }
                                     let w = word_text_cow(sp.inner);
                                     let txt = clean_grade_range_str(&w);
                                     if !txt.is_empty() && looks_like_grade_range(&txt) {
@@ -940,6 +1002,36 @@ mod tests {
         assert_eq!(d2.grade_ranges[0].range, ">= 90");
         assert_eq!(d2.grade_ranges[6].grade, "F");
         assert_eq!(d2.grade_ranges[6].range, "< 45");
+    }
+
+    #[test]
+    fn a_dropped_column_reads_empty_not_the_column_that_slid_into_it() {
+        // No Grading Type column: Grand Total slid into its usual place.
+        let html = r#"<table>
+          <tr><th>Sl.No.</th><th>Course Code</th><th>Course Title</th>
+              <th>Course Type</th><th>Grand Total</th><th>Grade</th><th>View</th></tr>
+          <tr><td>1</td><td>CSE3002</td><td>Algorithms</td><td>Theory Only</td>
+              <td>94.5</td><td>S</td>
+              <td><a onclick="getGradeViewDetails('CID-1')">Open</a></td></tr>
+        </table>"#;
+        let data = parse_grade_view(html, "AP2026271", 0);
+        assert_eq!(data.courses.len(), 1);
+        assert_eq!(data.courses[0].grading_type, "");
+        assert_eq!(data.courses[0].grand_total, "94.5");
+        assert_eq!(data.courses[0].grade, "S");
+
+        // No Status column in the detail marks: Scored Mark slid into it.
+        let html = r#"<table>
+          <tr><th>Class Number : AP2026001</th><th>Course Type : ETH</th></tr>
+          <tr><th>Sl.No.</th><th>Mark Title</th><th>Max. Mark</th>
+              <th>Weightage %</th><th>Scored Mark</th><th>Weightage Mark</th></tr>
+          <tr><td>1</td><td>CAT-1</td><td>50</td><td>15</td><td>45</td><td>13.50</td></tr>
+        </table>"#;
+        let data = parse_grade_view_details(html, "AP2026271", "AP2026001", 0);
+        assert_eq!(data.marks.len(), 1);
+        assert_eq!(data.marks[0].status, "");
+        assert_eq!(data.marks[0].scored_mark, "45");
+        assert_eq!(data.marks[0].weightage_mark, "13.50");
     }
 
     #[test]

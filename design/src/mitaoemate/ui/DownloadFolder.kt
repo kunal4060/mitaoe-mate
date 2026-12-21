@@ -19,15 +19,25 @@ import com.composables.icons.lucide.Lucide
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun DownloadFolderDialog(onDone: () -> Unit, onDismiss: () -> Unit = onDone) {
-    val openPicker = rememberDownloadFolderPicker(onDone = onDone, onCancelled = onDismiss)
+    // Cancelling the system picker returns to these choices, it does not
+    // dismiss the dialog: onCancelled was onDismiss, and in Settings
+    // onDismiss is onDone, so backing out of the picker closed the dialog
+    // as if a folder had been chosen and the default row was unreachable
+    // without reopening it. (The prompt's onDismiss is a no-op, so it
+    // already stayed; now both do.)
+    val openPicker = rememberDownloadFolderPicker(onDone = onDone, onCancelled = {})
     AlertDialog(
         onDismissRequest = onDismiss,
         modifier = Modifier.tagsAsResourceIds().testTag("downloads.dialog"),
         title = { Text("Download folder") },
         text = {
             Column(Modifier.clip(MaterialTheme.shapes.extraLarge), verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
-                Choice(Lucide.FolderOpen, "Choose folder", "downloads.choose", primary = true) { openPicker() }
-                Choice(Lucide.Download, "Use $DOWNLOAD_DEFAULT_LABEL", "downloads.default", primary = false) { chooseDefaultDownloadFolder(); onDone() }
+                // iOS has no folder to pick: offering "Choose folder" there was a
+                // dead row that silently did nothing when tapped.
+                if (DOWNLOAD_FOLDER_CHOOSABLE) {
+                    Choice(Lucide.FolderOpen, "Choose folder", "downloads.choose", primary = true) { openPicker() }
+                }
+                Choice(Lucide.Download, "Use $DOWNLOAD_DEFAULT_LABEL", "downloads.default", primary = !DOWNLOAD_FOLDER_CHOOSABLE) { chooseDefaultDownloadFolder(); onDone() }
             }
         },
         confirmButton = {},
@@ -51,7 +61,7 @@ private fun Choice(icon: ImageVector, label: String, tag: String, primary: Boole
             Icon(icon, null, Modifier.size(20.dp), tint = if (primary) scheme.onPrimary else scheme.onSecondaryContainer)
         }
         Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, color = scheme.onSurface)
-        Icon(Lucide.ChevronRight, null, tint = scheme.onSurfaceVariant)
+        Icon(Lucide.ChevronRight.autoMirrored(), null, tint = scheme.onSurfaceVariant)
     }
 }
 
@@ -63,6 +73,9 @@ fun DownloadFolderPrompt() {
 // iOS has no folder to choose: files go to the app's Documents.
 
 internal expect val DOWNLOAD_DEFAULT_LABEL: String
+
+/** False where the platform has no folder picker (iOS: files go to Documents). */
+internal expect val DOWNLOAD_FOLDER_CHOOSABLE: Boolean
 
 @Composable
 internal expect fun rememberDownloadFolderPicker(onDone: () -> Unit, onCancelled: () -> Unit): () -> Unit

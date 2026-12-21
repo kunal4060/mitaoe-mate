@@ -159,7 +159,10 @@ class IosNetPort(private val inspectTraffic: Boolean = false) : NetPort {
 
     @Volatile private var sink: WsSink? = null
     private val lock = NSLock()
-    private val convexSockets = HashMap<ULong, Socket>()
+
+    /** The current open attempt per id, registered before its task exists so a
+     * replacement or disconnect that lands mid-open is not lost. Guarded by [lock]. */
+    private val convexSockets = HashMap<ULong, ConvexAttempt>()
     private val proofSockets = HashMap<ULong, ProofSocket>()
     private var lastProofId = 0uL
 
@@ -184,7 +187,15 @@ class IosNetPort(private val inspectTraffic: Boolean = false) : NetPort {
 
     override suspend fun httpSend(request: HttpRequest): HttpResponse {
         val exchange = Exchange(request.downloadTo)
-        val task = httpSession.dataTaskWithRequest(urlRequest(request))
+        // A bad URL/method throws before any task exists; the stale-file
+        // cleanup in answer()'s catch must cover that path too, or a retry
+        // reusing the path could adopt the previous hop's bytes.
+        val task = try {
+            httpSession.dataTaskWithRequest(urlRequest(request))
+        } catch (e: Throwable) {
+            if (request.downloadTo != null) remove(request.downloadTo)
+            throw e
+        }
         http.start(task, exchange)
         suspend fun answer(): HttpResponse = try {
             val (status, headers) = exchange.done.await()
@@ -193,7 +204,9 @@ class IosNetPort(private val inspectTraffic: Boolean = false) : NetPort {
             // Wait for the last write: a retry may use the same file.
             task.cancel()
             withContext(NonCancellable) { exchange.done.join() }
-            if (exchange.file != null) remove(request.downloadTo)
+            // Even when no response ever opened it: a stale file at the path (a retry
+            // reusing it) must not survive a failed hop as if it were this hop's body.
+            if (request.downloadTo != null) remove(request.downloadTo)
             throw e
         }
         if (request.timeoutMs == 0u) return answer()
@@ -204,8 +217,10 @@ class IosNetPort(private val inspectTraffic: Boolean = false) : NetPort {
     // shortcut: NSURLSession has no connect timeout, so connectTimeoutMs is unused and timeoutMs
     // bounds a dead network; move to Network.framework if that wait is too long.
     private fun urlRequest(request: HttpRequest): NSURLRequest {
-        val url = NSURL.URLWithString(request.url)?.takeIf { it.scheme?.lowercase() in setOf("http", "https") }
+        val url = NSURL.URLWithString(request.url)
+            ?.takeIf { it.scheme?.lowercase() in setOf("http", "https") && !it.host.isNullOrEmpty() }
             ?: throw TransportError.Other("bad URL")
+        if (!isToken(request.method)) throw TransportError.Other("bad method")
         val seconds = if (request.timeoutMs == 0u) DEFAULT_READ_TIMEOUT_S else request.timeoutMs.toDouble() / 1000
         return urlRequest(url, request.headers, seconds).apply {
             HTTPMethod = request.method
@@ -214,27 +229,75 @@ class IosNetPort(private val inspectTraffic: Boolean = false) : NetPort {
     }
 
     override fun wsOpen(id: ULong, url: String) {
+        // The attempt is registered first, atomically replacing any previous
+        // one: registering only once the task existed let two concurrent opens
+        // of one id overwrite each other (the overwritten socket leaked, still
+        // connected), let a disconnect landing mid-open vanish, and let a
+        // replaced socket's late close emit a second onClosed once its
+        // replacement had already closed and unregistered.
+        val mine = ConvexAttempt()
+        val replaced = lock.withLock {
+            convexSockets.put(id, mine)?.also { it.disconnectRequested = true }
+        }
+        replaced?.socket?.disconnect()
         val events = object : SocketEvents {
-            override fun opened() = emit { onOpen(id) }
+            // Only the attempt still registered for [id] may speak for it: a
+            // replaced socket's late open/frame would otherwise be delivered
+            // as the replacement's, and a bad-URL close queued before a
+            // reopen would close the replacement in Rust's eyes.
+            override fun opened() {
+                if (lock.withLock { convexSockets[id] === mine && !mine.disconnectRequested }) emit { onOpen(id) }
+            }
             override fun received(frame: ProofFrame) {
-                if (frame is ProofFrame.Text) emit { onText(id, frame.text) }
+                if (frame is ProofFrame.Text &&
+                    lock.withLock { convexSockets[id] === mine && !mine.disconnectRequested }
+                ) {
+                    emit { onText(id, frame.text) }
+                }
             }
             override fun closed(end: SocketEnd) {
-                lock.withLock { convexSockets.remove(id) }
-                emit { onClosed(id, end.reason) }
+                val current = lock.withLock {
+                    if (convexSockets[id] === mine) {
+                        convexSockets.remove(id)
+                        true
+                    } else {
+                        false
+                    }
+                }
+                if (current) emit { onClosed(id, end.reason) }
             }
         }
         val task = socketTask(socketSession, url, emptyList(), UPGRADE_TIMEOUT_S, MAX_MESSAGE)
             ?: return socketQueue.addOperationWithBlock { events.closed(SocketEnd("bad URL")) }
-        lock.withLock { convexSockets[id] = Socket(task) }
-        socket.start(task, events)
+        val opened = Socket(task)
+        val start = lock.withLock {
+            mine.socket = opened
+            convexSockets[id] === mine && !mine.disconnectRequested
+        }
+        if (start) {
+            socket.start(task, events)
+        } else {
+            // Replaced or disconnected before the task ever resumed: it must
+            // not connect now. A disconnect of the still-current attempt
+            // still owes Rust its onClosed; a replaced attempt stays silent.
+            opened.disconnect()
+            if (lock.withLock { convexSockets[id] === mine }) {
+                socketQueue.addOperationWithBlock { events.closed(SocketEnd("closed $CLOSE_NORMAL")) }
+            }
+        }
     }
 
     override fun wsSend(id: ULong, text: String): Boolean =
-        lock.withLock { convexSockets[id] }?.send(NSURLSessionWebSocketMessage(text)) ?: false
+        lock.withLock { convexSockets[id]?.takeUnless { it.disconnectRequested }?.socket }
+            ?.send(NSURLSessionWebSocketMessage(text)) ?: false
 
     override fun wsDisconnect(id: ULong) {
-        lock.withLock { convexSockets[id] }?.disconnect()
+        // The attempt stays registered until its close lands, so that close
+        // still emits; [ConvexAttempt.disconnectRequested] is what stops
+        // sends (and a mid-open attempt from ever starting).
+        lock.withLock {
+            convexSockets[id]?.also { it.disconnectRequested = true }?.socket
+        }?.disconnect()
     }
 
     override suspend fun proofWsOpen(url: String, headers: List<Header>, timeoutMs: UInt): ProofOpened {
@@ -279,8 +342,13 @@ class IosNetPort(private val inspectTraffic: Boolean = false) : NetPort {
     }
 
     /** Frames that arrived before the close are still read; Rust always ends with [proofWsShutdown]. */
-    override suspend fun proofWsReceive(id: ULong): ProofFrame? =
-        lock.withLock { proofSockets[id] }?.inbox?.receiveCatching()?.getOrNull()
+    override suspend fun proofWsReceive(id: ULong): ProofFrame? {
+        val frame = lock.withLock { proofSockets[id] }?.inbox?.receiveCatching()?.getOrNull()
+        // Null means the inbox is closed and drained; drop the entry here too, so a
+        // caller that never shutdowns cannot leak it (shutdown stays a no-op after).
+        if (frame == null) proofWsShutdown(id)
+        return frame
+    }
 
     override fun proofWsShutdown(id: ULong) {
         val closing = lock.withLock { proofSockets.remove(id) } ?: return
@@ -301,14 +369,39 @@ class IosNetPort(private val inspectTraffic: Boolean = false) : NetPort {
         return NSURLSession.sessionWithConfiguration(config, delegate, queue)
     }
 
+    /** One [wsOpen] attempt: [socket] once its task exists, [disconnectRequested]
+     * once replaced or disconnected. Both guarded by [lock]. */
+    private class ConvexAttempt {
+        var socket: Socket? = null
+        var disconnectRequested = false
+    }
+
     private class ProofSocket(val socket: Socket, val inbox: Channel<ProofFrame>)
 }
+
+private val FRAMING_HEADERS = setOf("content-length", "transfer-encoding")
+
+/** RFC 9110 token: a header name or method Foundation would reject with an ObjC exception. */
+private fun isToken(value: String): Boolean =
+    value.isNotEmpty() && value.all { it in "!#$%&'*+-.^_`|~" || it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' }
 
 private fun urlRequest(url: NSURL, headers: List<Header>, timeoutS: Double) = NSMutableURLRequest(url).apply {
     setTimeoutInterval(timeoutS)
     HTTPShouldHandleCookies = false
-    headers.forEach { addValue(it.value, forHTTPHeaderField = it.name) }
-    if (headers.none { it.name.equals("user-agent", ignoreCase = true) }) setValue(DEFAULT_USER_AGENT, forHTTPHeaderField = "User-Agent")
+    // A malformed header (bad name, a control character in the value) is dropped, never
+    // handed to Foundation: it raises an Objective-C exception there, which ends the
+    // process, and a value with a line break in it is a header-injection attempt, not a
+    // header. Framing is the transport's too (as on Android): a caller Content-Length or
+    // Transfer-Encoding disagreeing with the body Foundation actually sends would desync
+    // the pooled connection, so both are dropped and Foundation frames the request.
+    val valid = headers.filter {
+        isToken(it.name) && it.name.lowercase() !in FRAMING_HEADERS &&
+            it.value.none { c -> (c < ' ' && c != '\t') || c == '\u007f' }
+    }
+    valid.forEach { addValue(it.value, forHTTPHeaderField = it.name) }
+    // Judged on the headers actually sent: a dropped malformed User-Agent
+    // must not suppress the default, or CFNetwork sends the app's own.
+    if (valid.none { it.name.equals("user-agent", ignoreCase = true) }) setValue(DEFAULT_USER_AGENT, forHTTPHeaderField = "User-Agent")
 }
 
 // --- HTTP -----------------------------------------------------------------------------------------
@@ -319,6 +412,24 @@ private class Exchange(val downloadTo: String?) {
     var file: CPointer<FILE>? = null
     var saved = 0uL
     var failure: TransportError? = null
+}
+
+/**
+ * A server-trust challenge on either delegate: complete the chain with ERP's intermediate
+ * when that verifies ([completedTrust]), else the system's usual check. Sockets need it
+ * too — a wss host whose chain the phone can't finish otherwise fails the upgrade where
+ * the same host over HTTPS would have connected.
+ */
+private fun answerChallenge(
+    challenge: NSURLAuthenticationChallenge,
+    completionHandler: (NSURLSessionAuthChallengeDisposition, NSURLCredential?) -> Unit,
+) {
+    val space = challenge.protectionSpace
+    val trust = space.serverTrust.takeIf { space.authenticationMethod == NSURLAuthenticationMethodServerTrust }
+    val completed = trust?.let { completedTrust(it, space.host) }
+        ?: return completionHandler(NSURLSessionAuthChallengePerformDefaultHandling, null)
+    completionHandler(NSURLSessionAuthChallengeUseCredential, NSURLCredential.credentialForTrust(completed))
+    CFRelease(completed)
 }
 
 /** One hop per task, on the session's serial queue: follows no redirect, writes downloads straight to disk. */
@@ -346,14 +457,7 @@ private class HttpDelegate : NSObject(), NSURLSessionDataDelegateProtocol {
         task: NSURLSessionTask,
         didReceiveChallenge: NSURLAuthenticationChallenge,
         completionHandler: (NSURLSessionAuthChallengeDisposition, NSURLCredential?) -> Unit,
-    ) {
-        val space = didReceiveChallenge.protectionSpace
-        val trust = space.serverTrust.takeIf { space.authenticationMethod == NSURLAuthenticationMethodServerTrust }
-        val completed = trust?.let { completedTrust(it, space.host) }
-            ?: return completionHandler(NSURLSessionAuthChallengePerformDefaultHandling, null)
-        completionHandler(NSURLSessionAuthChallengeUseCredential, NSURLCredential.credentialForTrust(completed))
-        CFRelease(completed)
-    }
+    ) = answerChallenge(didReceiveChallenge, completionHandler)
 
     override fun URLSession(
         session: NSURLSession,
@@ -361,13 +465,19 @@ private class HttpDelegate : NSObject(), NSURLSessionDataDelegateProtocol {
         didReceiveResponse: NSURLResponse,
         completionHandler: (NSURLSessionResponseDisposition) -> Unit,
     ) {
-        val exchange = exchange(dataTask)
-        if (exchange?.downloadTo != null) {
+        val exchange = exchange(dataTask) ?: return completionHandler(NSURLSessionResponseCancel)
+        if (exchange.downloadTo != null) {
+            // A second response for one task (an auth retry) restarts the body: close
+            // the previous file instead of leaking it, and recount from zero.
+            exchange.file?.let(::fclose)
             exchange.file = fopen(exchange.downloadTo, "wb")
+            exchange.saved = 0uL
             if (exchange.file == null) {
                 exchange.failure = TransportError.Other("download file not opened")
                 return completionHandler(NSURLSessionResponseCancel)
             }
+        } else {
+            exchange.body.length = 0uL
         }
         completionHandler(NSURLSessionResponseAllow)
     }
@@ -472,10 +582,15 @@ internal fun completedTrust(trust: SecTrustRef, host: String): SecTrustRef? {
     if (complete) return null
     val intermediate = vtopIntermediate ?: return null
     val chain = CFArrayCreateMutable(null, 0, kCFTypeArrayCallBacks.ptr)
-    (sent + intermediate).forEach { CFArrayAppendValue(chain, it) }
+    (sent.filterNotNull() + intermediate).forEach { CFArrayAppendValue(chain, it) }
     val name = CFBridgingRetain(host)
     @Suppress("UNCHECKED_CAST")
-    val policy = SecPolicyCreateSSL(true, name as CFStringRef?)
+    val policy = SecPolicyCreateSSL(true, name as CFStringRef?) ?: run {
+        // CFRelease(null) crashes; a policy that could not be created leaves the
+        // server to the system's usual check, like every other null here.
+        listOf(chain, name).forEach { CFRelease(it) }
+        return null
+    }
     return memScoped {
         val out = alloc<SecTrustRefVar>()
         SecTrustCreateWithCertificates(chain, policy, out.ptr)
@@ -524,7 +639,7 @@ private class Socket(private val task: NSURLSessionWebSocketTask) {
 
 /** Null for a URL NSURLSession would throw an Objective-C exception at. */
 private fun socketTask(session: NSURLSession, url: String, headers: List<Header>, timeoutS: Double, maxMessage: Int): NSURLSessionWebSocketTask? {
-    val parsed = NSURL.URLWithString(url)?.takeIf { it.scheme?.lowercase() in setOf("ws", "wss") && it.host != null } ?: return null
+    val parsed = NSURL.URLWithString(url)?.takeIf { it.scheme?.lowercase() in setOf("ws", "wss") && !it.host.isNullOrEmpty() } ?: return null
     return session.webSocketTaskWithRequest(urlRequest(parsed, headers, timeoutS)).apply { maximumMessageSize = maxMessage.convert() }
 }
 
@@ -552,6 +667,13 @@ private class SocketDelegate : NSObject(), NSURLSessionWebSocketDelegateProtocol
     override fun URLSession(session: NSURLSession, webSocketTask: NSURLSessionWebSocketTask, didOpenWithProtocol: String?) {
         lock.withLock { sockets[webSocketTask.taskIdentifier] }?.opened()
     }
+
+    override fun URLSession(
+        session: NSURLSession,
+        task: NSURLSessionTask,
+        didReceiveChallenge: NSURLAuthenticationChallenge,
+        completionHandler: (NSURLSessionAuthChallengeDisposition, NSURLCredential?) -> Unit,
+    ) = answerChallenge(didReceiveChallenge, completionHandler)
 
     override fun URLSession(
         session: NSURLSession,

@@ -33,9 +33,20 @@ class BackdropState(val layer: GraphicsLayer) {
     var size by mutableStateOf(IntSize.Zero)
         internal set
     var frame by mutableLongStateOf(0L)
-        internal set
+        private set
     var ready by mutableStateOf(false)
         internal set
+
+    // Plain counter behind [frame]: the recording draw must not READ the snapshot
+    // state it writes (`frame = frame + 1` in drawWithContent subscribed that very
+    // draw scope to frame, so every write invalidated it again — a self-sustaining
+    // redraw loop re-recording the whole screen forever while a backdrop pack was
+    // on). Writing a fresh value still invalidates overlay readers each record.
+    private var frameCount = 0L
+
+    internal fun nextFrame() {
+        frame = ++frameCount
+    }
 }
 
 val LocalBackdrop = staticCompositionLocalOf<BackdropState?> { null }
@@ -43,7 +54,14 @@ val LocalBackdrop = staticCompositionLocalOf<BackdropState?> { null }
 /**
  * Records [content] into a [GraphicsLayer] when [enabled] is true and exposes it via
  * [LocalBackdrop] to sibling [overlay] chrome (nav bar, toasts, floating controls).
- * When [enabled] is false, renders plain [Box] with zero offscreen allocation or extra pass.
+ * When [enabled] is false, no recording pass runs and [LocalBackdrop] is null.
+ *
+ * The composition structure is identical either way: branching the whole subtree
+ * on [enabled] (the old shape) disposed and recreated everything under it when a
+ * theme switch crossed the needsBackdrop line — switching to/from a glass pack
+ * in Theme Studio threw away the shell's plain-`remember` state (dialogs, text
+ * fields, expanded rows, in-flight animations) even though only the recording
+ * modifier needed to appear. Only the modifier and the provided state toggle.
  */
 @Composable
 fun BackdropHost(
@@ -52,38 +70,42 @@ fun BackdropHost(
     content: @Composable BoxScope.() -> Unit,
     overlay: @Composable BoxScope.() -> Unit,
 ) {
-    if (!enabled) {
-        CompositionLocalProvider(LocalBackdrop provides null) {
-            Box(modifier) {
-                content()
-                overlay()
-            }
-        }
-        return
-    }
     val layer = rememberGraphicsLayer()
     val state = remember(layer) { BackdropState(layer) }
     Box(modifier) {
         Box(
-            Modifier
-                .fillMaxSize()
-                .onGloballyPositioned { coords ->
-                    state.rootPosition = coords.positionInRoot()
-                    state.size = coords.size
-                }
-                .drawWithContent {
-                    if (size.width > 0f && size.height > 0f) {
-                        layer.record { this@drawWithContent.drawContent() }
-                        state.ready = true
-                        state.frame = state.frame + 1L
-                        drawLayer(layer)
-                    } else {
-                        drawContent()
+            if (enabled) {
+                Modifier
+                    .fillMaxSize()
+                    .onGloballyPositioned { coords ->
+                        state.rootPosition = coords.positionInRoot()
+                        state.size = coords.size
                     }
-                },
+                    .drawWithContent {
+                        if (size.width > 0f && size.height > 0f) {
+                            layer.record { this@drawWithContent.drawContent() }
+                            state.ready = true
+                            state.nextFrame()
+                            drawLayer(layer)
+                        } else {
+                            // No pixels recorded at this size: overlay must not keep
+                            // sampling the stale layer from before the shrink to zero.
+                            state.ready = false
+                            drawContent()
+                        }
+                    }
+            } else {
+                // No stale sampling on the next enable: the first enabled draw
+                // re-records before the overlay draws, but layout-phase readers
+                // of `ready` must not see the pre-disable frame as current.
+                state.ready = false
+                // Match the host box without influencing its measurement, so
+                // align() inside content resolves as it did in the plain Box.
+                Modifier.matchParentSize()
+            },
             content = content,
         )
-        CompositionLocalProvider(LocalBackdrop provides state) {
+        CompositionLocalProvider(LocalBackdrop provides if (enabled) state else null) {
             overlay()
         }
     }

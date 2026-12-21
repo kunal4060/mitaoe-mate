@@ -42,6 +42,12 @@ impl VtopClient {
                 csrf,
                 registration_number,
             }) => {
+                if csrf.trim().is_empty()
+                    || csrf.bytes().any(|byte| byte <= b' ' || byte == 0x7f)
+                {
+                    self.reset_auth_state();
+                    return Err(VtopError::SessionExpired);
+                }
                 let mut state = self.state();
                 state.session.set_csrf_token(csrf);
                 state.session.set_registration_number(registration_number);
@@ -49,9 +55,21 @@ impl VtopClient {
                 self.finish_otp("OTP verified and session confirmed");
                 Ok(())
             }
-            Ok(SignIn::OtpRequired { .. }) => Err(VtopError::AuthenticationFailed(
-                "We could not verify that OTP. Please try again.".to_string(),
-            )),
+            Ok(SignIn::OtpRequired { csrf, issued_at }) => {
+                // VTOP may rotate the OTP page's CSRF token (and re-issue
+                // the code) on a rejected submit; keep both, or the next
+                // attempt posts a stale token.
+                let mut state = self.state();
+                if let Some(csrf) = csrf {
+                    state.session.set_csrf_token(csrf);
+                }
+                state.auth_stage = AuthStage::AwaitingOtp {
+                    issued_at_unix_seconds: issued_at,
+                };
+                Err(VtopError::AuthenticationFailed(
+                    "We could not verify that OTP. Please try again.".to_string(),
+                ))
+            }
             Err(error) => {
                 self.auth_log(
                     Level::Warn,

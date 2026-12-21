@@ -27,6 +27,7 @@ use vmate_domain::pages::mess_menu::MessReplaces;
 use vmate_domain::pages::mess_menu::MessSheetPreview;
 use vmate_domain::pages::mess_menu::MessSource;
 use vmate_domain::pages::mess_menu::MessToday;
+use vmate_domain::policy::problem::CoreError;
 use vmate_domain::policy::settings_rows::SettingChange;
 
 const FILE: &str = "docs/mess.json";
@@ -110,16 +111,20 @@ fn pick_sheet<'a>(names: impl Iterator<Item = &'a str> + Clone, saved: Option<&s
             .to_lowercase()
     };
     let wanted = squash(saved);
+    if let Some(exact) = names.clone().position(|n| n == saved) {
+        return exact;
+    }
+    // Longest loose match wins, so a generic sheet ("Mess") listed first does
+    // not beat the specific one ("Special") for a saved "Special Mess".
     names
-        .clone()
-        .position(|n| n == saved)
-        .or_else(|| {
-            names.clone().position(|n| {
-                let n = squash(n);
-                !n.is_empty() && !wanted.is_empty() && (n.contains(&wanted) || wanted.contains(&n))
-            })
+        .enumerate()
+        .filter_map(|(index, n)| {
+            let n = squash(n);
+            (!n.is_empty() && !wanted.is_empty() && (n.contains(&wanted) || wanted.contains(&n)))
+                .then_some((n.len(), index))
         })
-        .unwrap_or(0)
+        .max_by_key(|&(len, index)| (len, std::cmp::Reverse(index)))
+        .map_or(0, |(_, index)| index)
 }
 
 /// Reads `tables` (None: the file has no readable sheets) of file `file_name` as the menu it
@@ -308,19 +313,33 @@ impl Core {
         doc_id: String,
         tables: Option<Vec<MessTable>>,
         sheet: Option<String>,
-    ) -> Vec<Doc> {
-        let docs = self.doc_set_mess_menu(flow.clone(), doc_id.clone(), true);
+    ) -> Result<Vec<Doc>, CoreError> {
+        // Index first: on a persist failure nothing below runs, so the mess table
+        // never points at a document the index does not mark as the menu.
+        // The previous menu is remembered so a table-write failure below
+        // can put the index back instead of leaving the new document
+        // marked as the menu with the old (or no) table under it.
+        let previous = self.docs_active_mess_menu(flow.clone()).map(|doc| doc.id);
+        let docs = self.doc_set_mess_menu(flow.clone(), doc_id.clone(), true)?;
         let name = docs
             .iter()
             .find(|d| d.id == doc_id)
             .map(|d| d.name.clone())
             .unwrap_or_default();
         let (now_year, now_month, _) = ymd(self.schedule.runtime.clock().now_ms());
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "traced_sync already logs the error"
-        )]
-        let _ = traced_sync("mess_menu_use", &flow, || {
+        // The table write is part of the result: swallowing its failure
+        // reported success while the Mess screen read the previous (or no)
+        // table for the document the index now marks as the menu.
+        let written = traced_sync("mess_menu_use", &flow, || {
+            // `docs/mess.json` read-modify-write under the docs file lock, like
+            // every other `docs/` write: an unserialised snooze landing between
+            // this read and write resurrected the previous menu's table (and
+            // vice versa). `doc_set_mess_menu` above already released it.
+            let _write = self
+                .shared
+                .docs_write
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let mut stored: StoredMess = self.read(FILE).unwrap_or_default();
             stored.table = tables.map(|tables| StoredTable {
                 doc: doc_id.clone(),
@@ -329,14 +348,28 @@ impl Core {
             });
             stored.snoozed_on = None;
             self.shared.fs.create_dir_all(&self.at("docs"))?;
-            self.write_plain(FILE, &stored);
+            self.try_write_plain(FILE, &stored)?;
             info!(table = stored.table.is_some(), "mess menu set");
             Ok(())
         });
+        if written.is_err() {
+            // Best-effort rollback of the index mark above.
+            // Same document as before: its old table is still under it,
+            // so the mark stays exactly as it was.
+            let rollback = match &previous {
+                Some(id) if id == &doc_id => Ok(Vec::new()),
+                Some(id) => self.doc_set_mess_menu(flow.clone(), id.clone(), true),
+                None => self.doc_set_mess_menu(flow.clone(), doc_id.clone(), false),
+            };
+            if rollback.is_err() {
+                tracing::warn!("mess menu index rollback failed");
+            }
+        }
+        written?;
         if sheet.is_some() {
             self.settings.set(SettingChange::MessSheet { value: sheet });
         }
-        docs
+        Ok(docs)
     }
 
     /// The mess menu at `at_ms` (unix ms).
@@ -358,6 +391,11 @@ impl Core {
             reason = "traced_sync already logs the error"
         )]
         let _ = traced_sync("mess_snooze", &flow, || {
+            let _write = self
+                .shared
+                .docs_write
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let mut stored: StoredMess = self.read(FILE).unwrap_or_default();
             stored.snoozed_on = Some(ist(at_ms).0);
             self.shared.fs.create_dir_all(&self.at("docs"))?;

@@ -8,6 +8,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.*
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
 import com.composables.icons.lucide.Ban
 import com.composables.icons.lucide.CalendarClock
@@ -46,7 +47,9 @@ fun AttendanceGuide() {
                     Text("Estimates only, not official", style = MaterialTheme.typography.titleMedium, color = tones.warning.onSubtle)
                     Text(
                         "The app works these numbers out from ERP's attendance, your timetable and the academic " +
-                            "calendar. They can be wrong. Check ERP before you skip a class. The app isn't " +
+                            "calendar, planning against a 75% target. That target and the counting rules below are " +
+                            "the app's assumptions, not confirmed MITAOE rules, and the numbers can be wrong. " +
+                            "Check ERP and official notices before you skip a class. The app isn't " +
                             "responsible for attendance you lose by relying on them.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = tones.warning.onSubtle,
@@ -58,24 +61,32 @@ fun AttendanceGuide() {
         item("numbers") {
             SectionCard(title = "What each number means") {
                 Column(verticalArrangement = Arrangement.spacedBy(Space.lg)) {
-                    Explained(1, "92%", "ERP's own percentage. ERP rounds up, so 74.5% shows as 75%. The app checks 75% against the exact figure, so a course showing 75% can still say Attend 1.")
-                    Explained(2, "22/24", "Classes ERP has posted, attended out of held. On duty counts as attended.")
-                    Explained(3, "1 not posted", "Classes already held that ERP hasn't posted yet. The app can't know whether you went, so it still counts them as open.")
+                    Explained(1, "92%", "The percentage ERP reports, shown rounded to a whole number. When ERP reports a percentage, Safe or Below follows that reported figure itself, not the rounded label and not attended ÷ held: a reported 75% or more never says Attend (it may say Don't skip when the counts leave no margin), while a reported figure just under 75% can still label as 75% and say Attend. Treat a borderline 75% as no margin.")
+                    Explained(2, "22/24", "Attended out of held, for classes ERP has posted. The app counts on duty as attended. For labs both numbers are sessions, not periods (see Labs).")
+                    Explained(3, "1 not posted", "Classes already held that ERP hasn't posted yet. They are not counted as left, but the app can't know whether you went, so it counts them as open, together with the classes left, for to spare, needed and max.")
                     Explained(
                         4,
                         "Can skip 5",
-                        "Classes you can miss in a row and stay at 75% or above. Below 75% it reads Attend 2, the classes in a row you need to get back. Don't skip means the next miss takes you below 75%.",
+                        "Classes you can miss in a row and keep attended ÷ held at 75% or above. A course below the target instead reads something like Attend 2: the classes in a row you need to get back. Don't skip means the counts leave no margin for a miss.",
                         math = "22 ÷ 29 = 75.9%     22 ÷ 30 = 73.3%",
                     ) { SkipStrip() }
-                    Explained(5, "16 left", "Classes still to come, from your timetable and the academic calendar. Holidays, exam days and Sundays don't count. Today's classes count until they start.")
+                    Explained(5, "16 left", "Classes still to come, estimated from your timetable and the academic calendar the app has. Days that calendar marks as no-class or exam days aren't counted, and today's classes count until their timetable start time. Not-posted classes are never part of left. On the course card, left, to spare and max run only till the next exam when one is coming (the card says left till Exam); the calculator's goal card lets you switch between till the exam and the semester end.")
                     Explained(
                         6,
                         "8 to spare",
-                        "How many of the 17 open classes you can miss and still finish at 75% or above. Below 75% it reads 3 needed. Short of 75% means attending every open class won't get you there.",
+                        "How many of the 17 open classes (16 left + 1 not posted) you can miss and still finish at 75% or above, so to spare and needed add up to open, not left. A course below the target usually reads something like 3 needed instead; the exception is a course ERP reports below 75% whose counts already finish at the target, which still reads to spare. Short of 75% means attending every open class won't get you there. If you did attend a not-posted class, your real position is better than this estimate.",
                         math = "(22 + 9) ÷ (24 + 17) = 75.6%",
                     )
-                    Explained(7, "95% max", "Where you finish if you attend every open class.", math = "(22 + 17) ÷ (24 + 17) = 95.1%")
+                    Explained(7, "95% max", "Where you finish if every open class counts as attended, including the not-posted ones.", math = "(22 + 17) ÷ (24 + 17) = 95.1%")
                 }
+            }
+        }
+        item("calculator") {
+            SectionCard(title = "Calculator") {
+                Text(
+                    "What if adds everything together: the Attend and Skip steppers, the days you mark, and OD pending turning posted absences into attended. Marking a day and also counting it in a stepper counts it twice. The goal card below it is separate — it splits the open classes from where you stand now, ignoring your What if — and Try it loads that split into the steppers and clears the marked days and OD pending. Plan days on the attendance list works the same way across every course at once, but only shows class days till the next exam when one is coming.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
             }
         }
         item("labs") {
@@ -83,7 +94,7 @@ fun AttendanceGuide() {
                 Row(horizontalArrangement = Arrangement.spacedBy(Space.md)) {
                     Icon(Lucide.FlaskConical, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text(
-                        "ERP counts each two-period lab session as 2 classes. The percentage and Can skip use ERP's count. Left and to spare count whole sessions. Labs stop at the lab FAT.",
+                        "The app counts a lab session as one unit everywhere here: attended/held, Can skip, left and to spare are all sessions. If ERP lists a two-period lab as 2 classes, the app halves ERP's attended and held counts into sessions before working out Can skip (an odd held count rounds up, an odd attended count rounds down); the percentage shown is still ERP's reported figure. The app also stops counting labs at the lab-exam days on its calendar. Whether MITAOE's ERP counts labs either way is unverified, so check ERP.",
                         style = MaterialTheme.typography.bodyMedium,
                     )
                 }
@@ -144,7 +155,9 @@ private fun ExampleCourse() {
 @Composable
 private fun Mark(n: Int) {
     val scheme = MaterialTheme.colorScheme
-    Box(Modifier.size(20.dp).background(scheme.primaryContainer, AppTheme.shapes.pill), Alignment.Center) {
+    // A visual cross-reference only; TalkBack reads the explanations in
+    // order without stray numbers between them.
+    Box(Modifier.size(20.dp).background(scheme.primaryContainer, AppTheme.shapes.pill).clearAndSetSemantics { }, Alignment.Center) {
         Text("$n", style = MaterialTheme.typography.labelSmall, color = scheme.onPrimaryContainer)
     }
 }
@@ -172,7 +185,8 @@ private fun Explained(n: Int, title: String, body: String, math: String? = null,
 private fun SkipStrip() {
     val tones = AppTheme.tones
     Column(verticalArrangement = Arrangement.spacedBy(Space.xs)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
+        // The caption below says what the dots show.
+        Row(Modifier.clearAndSetSemantics { }, horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
             repeat(8) { Dot(tones.success) }
             Text("…", style = MaterialTheme.typography.labelSmall)
             repeat(2) { Dot(tones.danger) }

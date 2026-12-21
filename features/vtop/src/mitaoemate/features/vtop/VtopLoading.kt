@@ -32,7 +32,7 @@ internal fun VtopLoading(reconnecting: Boolean) {
                 modifier = Modifier.padding(top = Space.md),
             )
             Text(
-                if (slow) "ERP is taking longer than usual. Please keep waiting." else "Signing you in to VTOP…",
+                if (slow) "ERP is taking longer than usual. Please keep waiting." else "Signing you in to ERP…",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,

@@ -15,6 +15,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import mitaoemate.ui.system.BadgeRole
@@ -37,8 +39,12 @@ fun EmptyView(
             Icon(icon, null, Modifier.size(32.dp), tint = scheme.onSurfaceVariant)
         }
         Spacer(Modifier.height(Space.xl))
-        Text(title, style = MaterialTheme.typography.titleLargeEmphasized, textAlign = TextAlign.Center)
-        message?.let {
+        // Heading, as ListGroup/SectionCard/AppDialog titles are: an empty
+        // screen's title is the landmark TalkBack heading navigation lands on.
+        // A blank title is no heading: it left an empty landmark (and its line
+        // height) for TalkBack heading navigation to land on.
+        if (title.isNotBlank()) Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLargeEmphasized, textAlign = TextAlign.Center)
+        message?.takeIf { it.isNotBlank() }?.let {
             Spacer(Modifier.height(Space.xs))
             Text(it, style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant, textAlign = TextAlign.Center)
         }

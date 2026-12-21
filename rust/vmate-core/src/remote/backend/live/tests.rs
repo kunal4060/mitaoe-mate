@@ -27,6 +27,9 @@ fn held_watches_renew_the_jwt_a_minute_early() {
     assert_eq!(renew_in(due, expires - RENEW_AHEAD_MS), None);
     assert_eq!(renew_in(due, expires), None);
     assert_eq!(renew_in(None, 0), None);
+    // Extreme server/disk expiries saturate instead of overflowing.
+    assert_eq!(renew_in(Some(i64::MIN), 1), None);
+    assert_eq!(renew_in(Some(i64::MAX), i64::MIN), Some(KEEP_CHECK));
 }
 
 #[test]

@@ -190,6 +190,15 @@ struct Phone {
 impl Phone {
     /// The app opened on `fs` at build `build`, with Convex `backend` (none: HTTP only).
     fn boot(fs: Arc<InMemoryFs>, backend: Option<Arc<ConfigBackend>>, build: u64) -> Self {
+        Self::boot_debuggable(fs, backend, build, false)
+    }
+
+    fn boot_debuggable(
+        fs: Arc<InMemoryFs>,
+        backend: Option<Arc<ConfigBackend>>,
+        build: u64,
+        debuggable: bool,
+    ) -> Self {
         fs.write_raw(
             PathBuf::from("data").join(crate::remote::edge::SERVER_FILE),
             format!("{SERVER}\n").as_bytes(),
@@ -197,6 +206,9 @@ impl Phone {
         let clock = Arc::new(ManualClock::at(NOW_MS));
         let runtime = Arc::new(Runtime::simulated(clock.clone()));
         let mut shared = Shared::for_sim(fs.clone(), runtime.clone());
+        if debuggable {
+            shared = shared.debuggable_for_test();
+        }
         if let Some(backend) = backend {
             shared.backend.lock().unwrap().set_backend_for_sim(backend);
         }
@@ -531,7 +543,8 @@ fn background_sync_keeps_its_cooldown_revalidates_and_fails_open() {
 
 #[test]
 fn a_developer_preview_is_enforced_until_turned_off() {
-    let phone = Phone::boot(Arc::new(InMemoryFs::new()), None, BUILD);
+    // The preview is debuggable-only in core, like every `dev_*` surface.
+    let phone = Phone::boot_debuggable(Arc::new(InMemoryFs::new()), None, BUILD, true);
     assert!(phone.core.check_scope("vtop_login").is_ok());
     phone
         .core

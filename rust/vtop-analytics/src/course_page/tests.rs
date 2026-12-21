@@ -79,6 +79,13 @@ fn courses_group_by_code_in_vtop_order() {
     );
     assert!(page.groups[0].parts[1].lab && !page.groups[0].parts[0].lab);
     assert_eq!(page.updated_at, 9);
+    // Blank codes do not merge unrelated courses into one group.
+    let page = CoursePage::from(CoursePageCourses {
+        semester_id: "AP1".into(),
+        courses: vec![course("1", "", "ETH"), course("2", " ", "ELA")],
+        update_time: 9,
+    });
+    assert_eq!(page.groups.len(), 2);
 }
 
 #[test]
@@ -107,6 +114,22 @@ fn my_class_by_faculty_then_slot() {
     let tt = timetable(&[("MAT1001", "Dr. Rao", "B1")]);
     assert!(my_class(&classes, Some(&tt)).is_none());
     assert!(my_class(&classes, None).is_none());
+    // A unique slot does not settle it when the faculty differs:
+    // that is another teacher's section sharing the slot.
+    let tt = timetable(&[("CSE2001", "Dr. Nobody", "B1")]);
+    assert!(my_class(&classes, Some(&tt)).is_none());
+    // A blank course code matches nothing, however the faculty reads.
+    let mut blank = class("C0", "Dr. Rao", "A1");
+    blank.course_code = String::new();
+    let tt = timetable(&[("", "Dr. Rao", "A1")]);
+    assert!(my_class(&[blank], Some(&tt)).is_none());
+    // The " - SCHOOL" suffix may sit on either side.
+    let classes = vec![class("C9", "Dr. Rao - SCOPE", "A1")];
+    let tt = timetable(&[("cse2001", "Dr. Rao", "A1")]);
+    assert_eq!(
+        my_class(&classes, Some(&tt)).map(|c| c.class_id.as_str()),
+        Some("C9")
+    );
 }
 
 #[test]
@@ -128,4 +151,43 @@ fn file_link_redacts_url_and_cookie_in_debug() {
     let link_dbg = format!("{file_link:?}");
     assert!(!link_dbg.contains("csrf-secret-999"));
     assert!(!link_dbg.contains("cookie-secret-999"));
+}
+
+#[test]
+fn a_plan_for_another_class_is_not_attached() {
+    let mut view = CourseView {
+        updated_at: 100,
+        course: CoursePart {
+            id: "1".into(),
+            code: "CSE2001".into(),
+            title: "Data Structures".into(),
+            label: "Theory".into(),
+            lab: false,
+        },
+        sections: Vec::new(),
+        selected: Some("C1".into()),
+        plan: None,
+    };
+    let detail = |class_id: &str| CoursePageDetail {
+        semester_id: "AP1".into(),
+        class: class(class_id, "Dr. Rao", "A1"),
+        course_id: String::new(),
+        all_materials_path: String::new(),
+        general_materials_path: String::new(),
+        syllabus_path: String::new(),
+        has_course_plan: true,
+        lectures: Vec::new(),
+        update_time: 50,
+    };
+    view.add_plan(detail("C2"));
+    assert!(view.plan.is_none());
+    assert_eq!(view.updated_at, 100);
+    view.add_plan(detail("C1"));
+    assert_eq!(view.plan.map(|plan| plan.class_id), Some("C1".to_string()));
+    assert_eq!(view.updated_at, 50);
+    // Nothing selected: a named plan belongs to no shown section.
+    view.selected = None;
+    view.plan = None;
+    view.add_plan(detail("C1"));
+    assert!(view.plan.is_none());
 }

@@ -9,6 +9,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -20,6 +21,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
+import mitaoemate.ui.ToastTone
+import mitaoemate.ui.showToast
 
 @Composable
 internal actual fun rememberVtopBrowserController(
@@ -32,8 +35,24 @@ internal actual fun rememberVtopBrowserController(
     val currentOnLost by rememberUpdatedState(onLost)
     var fileCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
     val files = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        fileCallback?.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(result.resultCode, result.data))
+        // Clear first, and never let a malformed picker result (or a callback
+        // into a WebView that has since been destroyed) throw here: either
+        // would leave the callback stored and the file input wedged.
+        val callback = fileCallback
         fileCallback = null
+        val value = runCatching {
+            WebChromeClient.FileChooserParams.parseResult(result.resultCode, result.data)
+        }.getOrNull()
+        callback?.let { runCatching { it.onReceiveValue(value) } }
+    }
+    // Leaving the screen with the picker open must still answer the WebView,
+    // or its file input stays wedged for the next visit.
+    DisposableEffect(Unit) {
+        onDispose {
+            val callback = fileCallback
+            fileCallback = null
+            callback?.let { runCatching { it.onReceiveValue(null) } }
+        }
     }
     return remember {
         lateinit var browser: VtopBrowser
@@ -42,14 +61,24 @@ internal actual fun rememberVtopBrowserController(
             onAuthenticated = { currentOnAuthenticated() },
             onLost = { currentOnLost(browser.flow.orEmpty()) },
             onChooseFile = { callback, params ->
-                fileCallback?.onReceiveValue(null)
+                fileCallback?.let { runCatching { it.onReceiveValue(null) } }
                 fileCallback = callback
                 runCatching { files.launch(params.createIntent()) }
                     .onFailure {
-                        fileCallback = null
-                        callback.onReceiveValue(null)
+                        if (fileCallback === callback) fileCallback = null
+                        runCatching { callback.onReceiveValue(null) }
+                        // Answered, but not silently: without this the upload
+                        // tap simply does nothing and the student retries it.
+                        showToast(
+                            "Couldn't open the file picker",
+                            "Please try choosing the file again.",
+                            tone = ToastTone.Error,
+                        )
                     }
-                    .isSuccess
+                // Handled either way: the callback has been answered above
+                // on failure, so returning false would let the WebView
+                // cancel a chooser that is already answered.
+                true
             },
         )
         browser
@@ -75,6 +104,7 @@ internal actual fun rememberVtopBackHandler(
 ): () -> Unit {
     val dispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
     val currentOnStepBack by rememberUpdatedState(onStepBack)
+    val currentEnabled by rememberUpdatedState(enabled)
     val callback = remember(dispatcher) {
         object : OnBackPressedCallback(false) {
             override fun handleOnBackPressed() = currentOnStepBack { close() }
@@ -82,10 +112,14 @@ internal actual fun rememberVtopBackHandler(
             fun close() {
                 isEnabled = false
                 dispatcher?.onBackPressed()
+                // If another callback consumed that press and this screen is
+                // still here, restore the enabled state instead of staying
+                // disabled until some unrelated recomposition.
+                isEnabled = currentEnabled
             }
         }
     }
-    callback.isEnabled = enabled
+    SideEffect { callback.isEnabled = enabled }
     DisposableEffect(dispatcher, callback) {
         dispatcher?.addCallback(callback)
         onDispose { callback.remove() }
@@ -113,6 +147,7 @@ internal actual fun VtopWebSurface(
                     }
                 }
             },
+            update = { it.setBackgroundColor(background.toArgb()) },
             modifier = modifier,
         )
     }

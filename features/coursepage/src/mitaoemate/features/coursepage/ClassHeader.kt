@@ -7,6 +7,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.composables.icons.lucide.ArrowLeftRight
@@ -36,20 +37,20 @@ internal fun ClassHeader(view: CourseView, today: Int, onSwitch: (() -> Unit)?, 
         modifier.fillMaxWidth().clip(AppTheme.shapes.extraLarge).background(tones.accentTone.subtle).heroCookie()
             .testTag("coursepage.header").padding(18.dp),
     ) {
-        Text(
-            listOf(view.course.code, view.course.label).filter { it.isNotBlank() }.joinToString(" · "),
-            style = MaterialTheme.typography.labelMedium,
-            color = tones.accentTone.onSubtle,
-        )
-        Text(view.course.title, style = MaterialTheme.typography.headlineSmallEmphasized, color = scheme.onSurface)
+        val codeLine = listOf(view.course.code, view.course.label).filter { it.isNotBlank() }.joinToString(" · ")
+        if (codeLine.isNotBlank()) {
+            Text(codeLine, style = MaterialTheme.typography.labelMedium, color = tones.accentTone.onSubtle)
+        }
+        Text(view.course.title.ifBlank { view.course.code.ifBlank { "Course" } }, style = MaterialTheme.typography.headlineSmallEmphasized, color = scheme.onSurface)
         Spacer(Modifier.height(Space.md))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(42.dp).background(AppTheme.colors.card, AppTheme.shapes.pill), Alignment.Center) {
+            // Decorative: the faculty name beside it is what a screen reader reads.
+            Box(Modifier.size(42.dp).background(AppTheme.colors.card, AppTheme.shapes.pill).clearAndSetSemantics {}, Alignment.Center) {
                 Text(initials(section.faculty), style = MaterialTheme.typography.titleSmall, color = scheme.onSurface)
             }
             Spacer(Modifier.width(Space.md))
             Column(Modifier.weight(1f)) {
-                Text(section.faculty, style = MaterialTheme.typography.titleSmall, color = scheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(section.faculty.ifBlank { "Faculty not listed" }, style = MaterialTheme.typography.titleSmall, color = scheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (section.school.isNotBlank()) {
                     Text(section.school, style = MaterialTheme.typography.bodyMedium, color = tones.accentTone.onSubtle, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
@@ -57,24 +58,29 @@ internal fun ClassHeader(view: CourseView, today: Int, onSwitch: (() -> Unit)?, 
         }
         Spacer(Modifier.height(Space.md))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Row(
-                Modifier.weight(1f, fill = false).background(AppTheme.colors.card, AppTheme.shapes.pill).padding(horizontal = 10.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(Lucide.Clock, null, Modifier.size(14.dp), tint = scheme.onSurfaceVariant)
-                Spacer(Modifier.width(6.dp))
-                Text("Slot ${section.slot}", style = MaterialTheme.typography.labelLarge, color = scheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (section.slot.isNotBlank()) {
+                Row(
+                    Modifier.weight(1f, fill = false).background(AppTheme.colors.card, AppTheme.shapes.pill).padding(horizontal = 10.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Lucide.Clock, null, Modifier.size(14.dp), tint = scheme.onSurfaceVariant)
+                    Spacer(Modifier.width(6.dp))
+                    Text("Slot ${section.slot}", style = MaterialTheme.typography.labelLarge, color = scheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
             }
             if (insights) {
-                Spacer(Modifier.width(Space.sm))
+                if (section.slot.isNotBlank()) Spacer(Modifier.width(Space.sm))
                 if (section.mine) ToneBadge("YOUR SECTION", tone = tones.accentTone, solid = true) else ToneBadge("OTHER SECTION")
             }
         }
-        if (insights && lectures.isNotEmpty()) {
-            val covered = lectures.count { (it.day ?: Int.MIN_VALUE) < today }
-            ProgressBar(covered.toFloat() / lectures.size, tones.accent, Modifier.padding(top = Space.md))
+        // Undated lectures count neither way: ERP gave no date, so they are not
+        // evidence of coverage and must not cap the bar below full either.
+        val dated = lectures.count { it.day != null }
+        if (insights && dated > 0) {
+            val covered = lectures.count { (it.day ?: Int.MAX_VALUE) < today }
+            ProgressBar(covered.toFloat() / dated, tones.accent, Modifier.padding(top = Space.md))
             Text(
-                "$covered of ${lectures.size} lectures covered",
+                "$covered of $dated lectures covered",
                 Modifier.padding(top = 6.dp),
                 style = MaterialTheme.typography.labelMedium.nums(),
                 color = tones.accentTone.onSubtle,
@@ -89,8 +95,13 @@ internal fun ClassHeader(view: CourseView, today: Int, onSwitch: (() -> Unit)?, 
 }
 
 internal fun initials(name: String): String {
-    val words = name.split(' ', '.').filter { it.isNotBlank() && it.lowercase() !in TITLES }
-    return listOfNotNull(words.firstOrNull(), words.drop(1).lastOrNull()).joinToString("") { it.take(1).uppercase() }.ifEmpty { "•" }
+    val words = name.split(' ', '.').map { it.trim { c -> !c.isLetterOrDigit() } }
+        .filter { it.isNotBlank() && it.lowercase() !in TITLES }
+    return listOfNotNull(words.firstOrNull(), words.drop(1).lastOrNull()).joinToString("") { it.firstGlyph().uppercase() }.ifEmpty { "•" }
 }
 
 private val TITLES = setOf("dr", "prof", "mr", "mrs", "ms")
+
+/** First code point as a string: take(1) would halve a surrogate pair (e.g. Deseret). */
+internal fun String.firstGlyph(): String =
+    if (length >= 2 && this[0].isHighSurrogate() && this[1].isLowSurrogate()) substring(0, 2) else take(1)

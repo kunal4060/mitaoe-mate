@@ -8,6 +8,8 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -17,16 +19,17 @@ import com.composables.icons.lucide.ChevronRight
 import com.composables.icons.lucide.Lucide
 import mitaoemate.core.AttendedClass
 import mitaoemate.core.ClassStatus
-import mitaoemate.data.clockMs
-import mitaoemate.data.epochDayOf
+import mitaoemate.data.istDay
 import mitaoemate.ui.AppTheme
 import mitaoemate.ui.SectionCard
 import mitaoemate.ui.Space
 import mitaoemate.ui.Tone
+import mitaoemate.ui.autoMirrored
 import mitaoemate.ui.connected
 import mitaoemate.ui.formatDay
 import mitaoemate.ui.isoWeekday
 import mitaoemate.ui.nums
+import mitaoemate.ui.rememberNow
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -36,8 +39,11 @@ internal fun ClassCalendar(classes: List<AttendedClass>, showTally: Boolean = tr
     }
     val months = remember(byDay) { byDay.keys.map { firstOfMonth(it) }.distinct().sorted() }
     if (months.isEmpty()) return
-    var index by rememberSaveable(months.size) { mutableIntStateOf(months.lastIndex) }
-    val i = index.coerceIn(0, months.lastIndex)
+    // Remember the month itself, not its index: a refresh that adds a month
+    // must not yank a student browsing an older month to the newest one
+    // (keying the index by months.size reset it on every growth).
+    var shownMonth by rememberSaveable { mutableStateOf<Int?>(null) }
+    val i = shownMonth?.let { months.indexOf(it) }?.takeIf { it >= 0 } ?: months.lastIndex
     val scheme = MaterialTheme.colorScheme
     SectionCard(Modifier.fillMaxWidth().testTag("attendance.detail.calendar"), shape = AppTheme.shapes.extraLargeIncreased) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -52,15 +58,17 @@ internal fun ClassCalendar(classes: List<AttendedClass>, showTally: Boolean = tr
             val outer = AppTheme.shapes.cornerRadius(20.dp)
             val inner = AppTheme.shapes.cornerRadius(8.dp)
             Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                FilledTonalIconButton({ index = i - 1 }, Modifier.size(44.dp, 40.dp).testTag("attendance.detail.calendar.prev"), enabled = i > 0, shape = connected(0, 2, outer, inner)) {
-                    Icon(Lucide.ChevronLeft, "Previous month", Modifier.size(20.dp))
+                FilledTonalIconButton({ shownMonth = months[i - 1] }, Modifier.size(48.dp).testTag("attendance.detail.calendar.prev"), enabled = i > 0, shapes = IconButtonDefaults.shapes(shape = connected(0, 2, outer, inner), pressedShape = connected(0, 2, outer, inner))) {
+                    Icon(Lucide.ChevronLeft.autoMirrored(), "Previous month", Modifier.size(20.dp))
                 }
-                FilledTonalIconButton({ index = i + 1 }, Modifier.size(44.dp, 40.dp).testTag("attendance.detail.calendar.next"), enabled = i < months.lastIndex, shape = connected(1, 2, outer, inner)) {
-                    Icon(Lucide.ChevronRight, "Next month", Modifier.size(20.dp))
+                FilledTonalIconButton({ shownMonth = months[i + 1] }, Modifier.size(48.dp).testTag("attendance.detail.calendar.next"), enabled = i < months.lastIndex, shapes = IconButtonDefaults.shapes(shape = connected(1, 2, outer, inner), pressedShape = connected(1, 2, outer, inner))) {
+                    Icon(Lucide.ChevronRight.autoMirrored(), "Next month", Modifier.size(20.dp))
                 }
             }
         }
-        Row(Modifier.fillMaxWidth().padding(top = Space.md, bottom = Space.xs)) {
+        // Single-letter weekday heads are visual only; TalkBack gets the full
+        // date from each day cell instead of a stray "M T W T F S S".
+        Row(Modifier.fillMaxWidth().padding(top = Space.md, bottom = Space.xs).clearAndSetSemantics { }) {
             listOf("M", "T", "W", "T", "F", "S", "S").forEachIndexed { col, d ->
                 Text(
                     d,
@@ -84,7 +92,12 @@ internal fun ClassCalendar(classes: List<AttendedClass>, showTally: Boolean = tr
             Month(first, byDay)
         }
         FlowRow(Modifier.padding(top = Space.md), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
-            for (status in listOf(ClassStatus.PRESENT, ClassStatus.ON_DUTY, ClassStatus.ABSENT, null)) {
+            // OTHER ("Marked") shares the neutral tone with not-posted; when it
+            // actually occurs it needs its own legend entry, or its days read
+            // as not posted.
+            val legend: List<ClassStatus?> = listOf<ClassStatus?>(ClassStatus.PRESENT, ClassStatus.ON_DUTY, ClassStatus.ABSENT) +
+                listOfNotNull(ClassStatus.OTHER.takeIf { s -> byDay.values.any { s in it } }) + listOf(null)
+            for (status in legend) {
                 val (label, tone) = status.look()
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.size(10.dp).background(tone.base, AppTheme.shapes.pill))
@@ -122,21 +135,45 @@ private fun Month(first: Int, byDay: Map<Int, List<ClassStatus?>>) {
     val scheme = MaterialTheme.colorScheme
     val leading = isoWeekday(first) - 1
     val length = daysInMonth(first)
-    val today = remember { epochDayOf(clockMs()) }
+    // Class days are ERP (IST) civil dates, so "today" is the IST epoch
+    // day, not the phone-local day (off by one near midnight on a phone
+    // set to another zone); rememberNow ticks so a sheet left open
+    // across IST midnight moves the ring without a recomposition.
+    val now by rememberNow()
+    val today = istDay(now)
     val tile = AppTheme.shapes.pill
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         for (week in 0 until (leading + length + 6) / 7) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 for (col in 0 until 7) {
                     val n = week * 7 + col - leading
-                    val day = first + n
+                    // Long: first + n wraps past Int.MAX_VALUE for a
+                    // corrupt extreme month, landing on a real day at
+                    // the other end of the range.
+                    val day = (first.toLong() + n)
+                        .takeIf { it in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong() }?.toInt()
                     val inMonth = n in 0 until length
-                    val statuses = if (inMonth) byDay[day] else null
+                    val statuses = if (inMonth && day != null) byDay[day] else null
                     val tone: Tone? = statuses?.first()?.look()?.second
                     val pips = statuses?.takeIf { it.size > 1 }
+                    // Status is colour-only visually; name it for TalkBack
+                    // ("Monday 12 January, today, 2 classes: Absent, Present")
+                    // instead of leaving a bare day number.
+                    val statusLabels = statuses?.let { list ->
+                        buildList { for (s in list) add(s.look().first) }
+                    }
+                    val said = if (!inMonth || day == null) null else buildString {
+                        append(formatDay(day, "EEEE d MMMM"))
+                        if (day == today) append(", today")
+                        statusLabels?.let { list ->
+                            append(", ${list.size} ${if (list.size == 1) "class" else "classes"}: ")
+                            append(list.joinToString(", "))
+                        }
+                    }
                     Box(
                         Modifier.weight(1f).height(42.dp)
-                            .then(if (inMonth) Modifier.testTag("attendance.detail.calendar.$day") else Modifier)
+                            .then(if (inMonth && day != null) Modifier.testTag("attendance.detail.calendar.$day") else Modifier)
+                            .then(if (said != null) Modifier.clearAndSetSemantics { contentDescription = said } else Modifier.clearAndSetSemantics { })
                             .then(if (tone != null) Modifier.background(tone.subtle, tile) else Modifier)
                             .then(if (inMonth && day == today) Modifier.border(2.dp, scheme.primary, tile) else Modifier),
                         Alignment.Center,
@@ -161,9 +198,19 @@ private fun Month(first: Int, byDay: Map<Int, List<ClassStatus?>>) {
                             Row(
                                 Modifier.align(Alignment.BottomCenter).padding(bottom = 7.dp),
                                 horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                for (s in pips.take(4)) {
+                                // More than four classes: three pips plus a
+                                // count, never a silent truncation to four.
+                                for (s in pips.take(if (pips.size > 4) 3 else 4)) {
                                     Box(Modifier.size(width = 6.dp, height = 3.dp).background(s.look().second.base, tile))
+                                }
+                                if (pips.size > 4) {
+                                    Text(
+                                        "+${pips.size - 3}",
+                                        style = MaterialTheme.typography.labelSmall.nums(fontSize = 9.sp, fontWeight = FontWeight.Bold),
+                                        color = scheme.onSurfaceVariant,
+                                    )
                                 }
                             }
                         }
@@ -200,7 +247,11 @@ private fun civilFromEpochDay(day: Int): Triple<Int, Int, Int> {
 
 internal fun firstOfMonth(day: Int): Int {
     val (_, _, dom) = civilFromEpochDay(day)
-    return day - dom + 1
+    // Long, clamped: the first of Int.MIN_VALUE's month is below the
+    // representable range, and Int subtraction wrapped it to a month
+    // near Int.MAX_VALUE instead.
+    return (day.toLong() - dom + 1)
+        .coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong()).toInt()
 }
 
 internal fun daysInMonth(first: Int): Int {

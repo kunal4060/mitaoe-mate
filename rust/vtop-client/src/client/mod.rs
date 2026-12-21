@@ -24,7 +24,8 @@ use crate::config::VtopConfig;
 use crate::error::{VtopError, VtopResult};
 use crate::inputs::{Password, RegistrationNumber, Username};
 use crate::session::{
-    CookieStore, ResettableJar, SessionManager, SessionState, parse_cookie_pairs,
+    CookieStore, ResettableJar, SessionManager, SessionState, deleted_cookie_name,
+    parse_cookie_pairs,
 };
 use crate::types::PersistedVtopSession;
 use vtop_proto::http::{Method, Request, join_url, url_parts};
@@ -55,6 +56,14 @@ const MAX_REDIRECTS: usize = 10;
 
 /// Pause before the single retry of a failed VTOP request.
 const RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(400);
+
+/// Requests one machine run may make, and the largest page body it may read.
+/// A machine/server loop or an endless body must end as an error, not as a
+/// hung client holding a session.
+const MAX_MACHINE_REQUESTS: usize = 64;
+const MAX_PAGE_BYTES: usize = 16 * 1024 * 1024;
+/// Largest download written to a file (an outing pass is a small PDF).
+const MAX_DOWNLOAD_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AuthStage {
@@ -169,6 +178,10 @@ impl VtopClientBuilder {
     }
 
     fn build(self, credentials: Option<Credentials>) -> VtopResult<VtopClient> {
+        let config = self
+            .config
+            .validated()
+            .map_err(VtopError::ConfigurationError)?;
         let clock: Arc<dyn VtopClock> = self.clock.unwrap_or_else(|| Arc::new(SystemClock));
         let jar = match self.cookies {
             Some(store) => Jar::Custom(store),
@@ -176,11 +189,11 @@ impl VtopClientBuilder {
         };
         let transport = match self.transport {
             Some(transport) => transport,
-            None => default_transport(&self.config)?,
+            None => default_transport(&config)?,
         };
         Ok(VtopClient {
             transport,
-            config: Arc::new(self.config),
+            config: Arc::new(config),
             jar,
             clock,
             credentials,
@@ -268,7 +281,7 @@ impl VtopClient {
     /// Logs a request's method and URL without its query: download URLs
     /// carry the CSRF token there.
     fn log_request(context: &str, method: &str, url: &str) {
-        let url = url.split_once('?').map_or(url, |(path, _)| path);
+        let url = strip_query(url);
         info!(target: NETWORK, "request {context} {method} {url}");
     }
 
@@ -438,6 +451,7 @@ impl VtopClient {
         // not.
         let mut last_status = 0;
         let mut max_body_bytes = 0usize;
+        let mut requests = 0usize;
         loop {
             let request = match step {
                 Step::Send(request) => request,
@@ -453,6 +467,10 @@ impl VtopClient {
                     return Err(error);
                 }
             };
+            requests += 1;
+            if requests > MAX_MACHINE_REQUESTS {
+                return Err(unavailable(context, "VTOP request loop"));
+            }
             let method = match request.method {
                 Method::Get => "GET",
                 Method::Post => "POST",
@@ -468,7 +486,7 @@ impl VtopClient {
             };
             last_status = response.status;
             let response = response
-                .read()
+                .read_limited(MAX_PAGE_BYTES)
                 .await
                 .map_err(|error| send_error(&format!("{context}.body"), error))?;
             if response.status == 200 {
@@ -508,6 +526,11 @@ impl VtopClient {
             Method::Head => "HEAD",
         };
         let (url, mut headers, body) = (request.url, request.headers, request.body);
+        if !same_origin(&self.config.base_url, &url) {
+            return Err(TransportError::Other(
+                "refusing cross-origin VTOP request".to_string(),
+            ));
+        }
         if !headers
             .iter()
             .any(|(name, _)| name.eq_ignore_ascii_case("cookie"))
@@ -528,6 +551,13 @@ impl VtopClient {
                 return Err(error);
             }
         };
+        // A transport that followed a redirect itself (the app's) must not
+        // hand back another origin's page as VTOP's answer.
+        if !same_origin(&self.config.base_url, &response.url) {
+            return Err(TransportError::Other(
+                "refusing cross-origin VTOP response".to_string(),
+            ));
+        }
         let size = response
             .content_length()
             .map_or(String::new(), |bytes| format!(" {bytes}B"));
@@ -558,14 +588,31 @@ impl VtopClient {
             Method::Head => "HEAD",
         };
         let (mut url, mut headers, mut body) = (request.url, request.headers, request.body);
+        // An explicit Cookie header (a restored/external session) is kept
+        // across redirects unless the jar has since learned a cookie of the
+        // same name (a rotation), which then wins, or a hop deletes that
+        // name, which retires the explicit copy below.
+        let mut explicit_cookie = headers
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("cookie"))
+            .map(|(_, value)| value.clone());
         let mut hops = 0;
         loop {
+            if !same_origin(&self.config.base_url, &url) {
+                return Err(TransportError::Other(
+                    "refusing cross-origin VTOP request".to_string(),
+                ));
+            }
             if !headers
                 .iter()
                 .any(|(name, _)| name.eq_ignore_ascii_case("cookie"))
-                && let Some(cookies) = self.jar.as_store().header_for(&url)
             {
-                headers.push(("cookie".to_string(), cookies));
+                let jar_cookies = self.jar.as_store().header_for(&url);
+                if let Some(cookies) =
+                    merge_cookie_headers(explicit_cookie.as_deref(), jar_cookies.as_deref())
+                {
+                    headers.push(("cookie".to_string(), cookies));
+                }
             }
             let mut hop = self.hop(method, url.clone(), headers, body);
             hop.download_to = download_to.map(std::path::Path::to_path_buf);
@@ -581,6 +628,13 @@ impl VtopClient {
                     return Err(error);
                 }
             };
+            // As in `send_single_hop`: a redirect-following transport's
+            // cross-origin answer (and its `Set-Cookie`s) is not VTOP's.
+            if !same_origin(&self.config.base_url, &response.url) {
+                return Err(TransportError::Other(
+                    "refusing cross-origin VTOP response".to_string(),
+                ));
+            }
             let set_cookies: Vec<&str> = response
                 .headers
                 .iter()
@@ -588,7 +642,21 @@ impl VtopClient {
                 .map(|(_, value)| value.as_str())
                 .collect();
             if !set_cookies.is_empty() {
-                self.jar.as_store().set_cookies(&url, &set_cookies);
+                // Scoped to the URL that answered, not the one asked for:
+                // a redirect-following transport may have landed on
+                // another path, whose default cookie path is its own.
+                self.jar
+                    .as_store()
+                    .set_cookies(&response.url, &set_cookies);
+                // A deletion removes the cookie from the jar, so the merge
+                // above would keep the explicit copy riding on the next hop
+                // — resurrecting exactly what the server just ended (a
+                // logout/session-expiry redirect). Retire those names.
+                explicit_cookie = explicit_after_set_cookies(
+                    explicit_cookie,
+                    &set_cookies,
+                    self.clock.now_unix(),
+                );
             }
 
             // 307/308 would need the original body again; VTOP only uses
@@ -596,7 +664,11 @@ impl VtopClient {
             let next = (matches!(response.status, 301..=303) && hops < MAX_REDIRECTS)
                 .then(|| response.header("location"))
                 .flatten()
-                .and_then(|location| join_url(&url, location));
+                .and_then(|location| join_url(&url, location))
+                // A cross-origin (or downgrading) redirect is handed back
+                // unfollowed: following it would send this session's
+                // request to a server-chosen target.
+                .filter(|next| same_origin(&self.config.base_url, next));
             let Some(next) = next else {
                 let size = response
                     .content_length()
@@ -619,10 +691,23 @@ impl VtopClient {
     /// One [`Hop`]: `headers` (names in lower case), then the default
     /// headers they lack.
     fn hop(&self, method: &str, url: String, headers: Vec<(String, String)>, body: Vec<u8>) -> Hop {
-        let mut headers: Vec<(String, String)> = headers
-            .into_iter()
-            .map(|(name, value)| (name.to_ascii_lowercase(), value))
-            .collect();
+        // First value per name wins, and framing/host headers never come
+        // from a request: a stray `Host` or `Content-Length` (a machine
+        // echoing a server-supplied value, say) would desync the shared
+        // connection pool or send the session to a virtual host the TLS
+        // certificate never vouched for. The transport frames the body.
+        let mut headers: Vec<(String, String)> = Vec::new();
+        for (name, value) in headers {
+            let name = name.to_ascii_lowercase();
+            if matches!(
+                name.as_str(),
+                "host" | "content-length" | "transfer-encoding" | "connection"
+            ) || headers.iter().any(|(present, _)| *present == name)
+            {
+                continue;
+            }
+            headers.push((name, value));
+        }
         for (name, value) in http::DEFAULT_HEADERS {
             if !headers.iter().any(|(present, _)| present == name) {
                 headers.push((name.to_string(), value.to_string()));
@@ -650,7 +735,17 @@ impl VtopClient {
         request: Request,
         to: &std::path::Path,
     ) -> VtopResult<(vtop_proto::http::Response, u64)> {
-        Self::log_request(context, "GET", &request.url);
+        let method = match request.method {
+            Method::Get => "GET",
+            Method::Post => "POST",
+            Method::Head => "HEAD",
+        };
+        Self::log_request(context, method, &request.url);
+        // Never write through a symlink: the download would land wherever
+        // it points, outside the path the caller chose.
+        if std::fs::symlink_metadata(to).is_ok_and(|meta| meta.file_type().is_symlink()) {
+            return Err(unavailable(context, "download path is a symlink"));
+        }
         let result = async {
             let mut response = self
                 .send_to(request, Some(to))
@@ -658,7 +753,18 @@ impl VtopClient {
                 .map_err(|error| send_error(&format!("{context}.send"), error))?;
             let mut head = response.head();
             let size = match response.saved_size() {
-                Some(size) => size,
+                Some(size) => {
+                    // The transport's word is checked against the file: a
+                    // short/missing/oversized file is not the download.
+                    let actual = std::fs::metadata(to).map(|meta| meta.len()).ok();
+                    if size > MAX_DOWNLOAD_BYTES || actual != Some(size) {
+                        Err::<(), _>(unavailable(
+                            context,
+                            "downloaded file does not match its reported size",
+                        ))?;
+                    }
+                    size
+                }
                 None => {
                     use std::io::Write;
                     let io =
@@ -670,8 +776,11 @@ impl VtopClient {
                         .await
                         .map_err(|error| send_error(&format!("{context}.chunk"), error))?
                     {
+                        size = size.saturating_add(chunk.len() as u64);
+                        if size > MAX_DOWNLOAD_BYTES {
+                            Err::<(), _>(unavailable(context, "download too large"))?;
+                        }
                         file.write_all(&chunk).map_err(io)?;
-                        size += chunk.len() as u64;
                     }
                     file.sync_all().map_err(io)?;
                     size
@@ -700,21 +809,16 @@ impl VtopClient {
             return Ok(());
         }
         let url = self.vtop_url()?;
-        let pairs = parse_cookie_pairs(cookie);
-        if pairs.is_empty() {
-            self.jar.as_store().set_cookies(&url, &[cookie]);
-        } else {
-            let lines: Vec<String> = pairs
-                .into_iter()
-                .map(|(name, value)| format!("{name}={value}"))
-                .collect();
-            self.jar
-                .as_store()
-                .set_cookies(&url, &lines.iter().map(String::as_str).collect::<Vec<_>>());
-        }
+        let lines = cookie_lines(cookie)?;
+        self.jar
+            .as_store()
+            .set_cookies(&url, &lines.iter().map(String::as_str).collect::<Vec<_>>());
+        // Remember the normalised pairs, not the raw header: attributes
+        // (`Domain=…`, `Path=…`), duplicates and stray spacing in the raw
+        // text must not ride along when this header is sent explicitly.
         self.state()
             .session
-            .set_external_cookie_header(cookie.to_string());
+            .set_external_cookie_header(lines.join("; "));
         Ok(())
     }
 
@@ -807,26 +911,35 @@ impl VtopClient {
         if keep_cookies {
             self.reset_auth_state();
         } else {
+            // Validate before resetting: a malformed snapshot must not
+            // destroy the session this client already holds.
+            if !snapshot.cookies.trim().is_empty() {
+                cookie_lines(&snapshot.cookies)?;
+            }
             self.reset_session_state();
             self.import_cookie_header(&snapshot.cookies)?;
         }
         let mut state = self.state();
         state.logged_in_at = snapshot.logged_in_at;
-        if let Some(csrf) = snapshot.csrf_token.clone() {
+        let csrf = snapshot
+            .csrf_token
+            .clone()
+            .filter(|token| !token.trim().is_empty());
+        if let Some(csrf) = csrf.clone() {
             state.session.set_csrf_token(csrf);
+        }
+        if let Some(registration_number) = registration_number {
+            state.session.set_registration_number(registration_number);
         }
         if let Some(issued_at_unix_seconds) = snapshot.otp_issued_at {
             state.session.set_cookie_external(false);
             state.auth_stage = AuthStage::AwaitingOtp {
                 issued_at_unix_seconds,
             };
-        } else if let Some(registration_number) = registration_number {
-            state.session.set_registration_number(registration_number);
-            // Without a CSRF token the cookies are checked with VTOP before use; the regno
-            // stays known either way.
-            if snapshot.csrf_token.is_some() {
-                state.session.set_authenticated(true);
-            }
+        } else if csrf.is_some() && state.session.registration_number().is_some() {
+            // Without a CSRF token the cookies are checked with VTOP before
+            // use; the regno stays known either way.
+            state.session.set_authenticated(true);
         }
         Ok(())
     }
@@ -875,6 +988,232 @@ impl VtopClient {
         if let Ok(number) = RegistrationNumber::parse(value) {
             self.state().session.set_registration_number(number);
         }
+    }
+}
+
+/// An imported `Cookie` header as normalised `name=value` lines: the same
+/// token rule and caps the jar applies to `Set-Cookie` (128 cookies,
+/// 4096 name+value bytes), because the external header is sent explicitly
+/// and would otherwise bypass both. A repeated name keeps its last value,
+/// as the jar's replacement does; keeping both would let the server read
+/// the stale first one while the jar holds the fresh last one.
+fn cookie_lines(cookie: &str) -> VtopResult<Vec<String>> {
+    let invalid = || {
+        VtopError::ConfigurationError("invalid cookie header".to_string())
+    };
+    if cookie.len() > 512 * 1024 {
+        return Err(invalid());
+    }
+    let pairs = parse_cookie_pairs(cookie);
+    if pairs.is_empty()
+        || pairs.iter().any(|(name, value)| {
+            name.len() + value.len() > 4096
+                || !name.bytes().all(|byte| {
+                    byte.is_ascii_alphanumeric()
+                        || matches!(
+                            byte,
+                            b'!' | b'#'
+                                | b'$'
+                                | b'%'
+                                | b'&'
+                                | b'\''
+                                | b'*'
+                                | b'+'
+                                | b'-'
+                                | b'.'
+                                | b'^'
+                                | b'_'
+                                | b'`'
+                                | b'|'
+                                | b'~'
+                        )
+                })
+                || value.bytes().any(|byte| byte < 0x20 || byte == 0x7f)
+        })
+    {
+        // Never hand the raw header to the jar as a `Set-Cookie`: its
+        // `Domain=`/`Path=` attributes would be honoured, letting an
+        // imported header plant cookies for other hosts/paths.
+        return Err(invalid());
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut lines: Vec<String> = pairs
+        .into_iter()
+        .rev()
+        .filter(|(name, _)| seen.insert(name.clone()))
+        .map(|(name, value)| format!("{name}={value}"))
+        .collect();
+    if lines.len() > 128 {
+        return Err(invalid());
+    }
+    lines.reverse();
+    Ok(lines)
+}
+
+/// The `Cookie` header for one hop: the request's explicit cookies, minus
+/// any the jar has since learned under the same name (a rotation wins, for
+/// every cookie in the header, not just the first), then the jar's.
+fn merge_cookie_headers(explicit: Option<&str>, jar: Option<&str>) -> Option<String> {
+    let Some(explicit) = explicit else {
+        return jar.map(str::to_string);
+    };
+    let Some(jar) = jar else {
+        return Some(explicit.to_string());
+    };
+    let jar_names: Vec<String> = parse_cookie_pairs(jar)
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect();
+    let kept: Vec<String> = parse_cookie_pairs(explicit)
+        .into_iter()
+        .filter(|(name, _)| !jar_names.contains(name))
+        .map(|(name, value)| format!("{name}={value}"))
+        .collect();
+    if kept.is_empty() {
+        Some(jar.to_string())
+    } else {
+        Some(format!("{}; {jar}", kept.join("; ")))
+    }
+}
+
+/// The explicit header after a hop's `Set-Cookie`s: names the hop deleted
+/// are retired from it, so the next hop's merge cannot resurrect them from
+/// the explicit copy now that the jar no longer holds them. A live re-set
+/// of the same name in the same hop is the jar's to supply, as a rotation.
+fn explicit_after_set_cookies(
+    explicit: Option<String>,
+    set_cookies: &[&str],
+    now: u64,
+) -> Option<String> {
+    let explicit = explicit?;
+    let deleted: Vec<&str> = set_cookies
+        .iter()
+        .filter_map(|line| deleted_cookie_name(line, now))
+        .collect();
+    if deleted.is_empty() {
+        return Some(explicit);
+    }
+    let kept: Vec<String> = parse_cookie_pairs(&explicit)
+        .into_iter()
+        .filter(|(name, _)| !deleted.contains(&name.as_str()))
+        .map(|(name, value)| format!("{name}={value}"))
+        .collect();
+    (!kept.is_empty()).then(|| kept.join("; "))
+}
+
+/// `url` without its userinfo, query or fragment (download URLs carry the
+/// CSRF token in the query; a redirect target could carry one in the
+/// fragment, or a password in the userinfo), for logs and `Debug`.
+pub(super) fn strip_query(url: &str) -> String {
+    let bare = url.split(['?', '#']).next().unwrap_or(url);
+    match bare.split_once("://") {
+        Some((scheme, rest)) => match rest.split_once('/') {
+            Some((authority, path)) => {
+                let host = authority
+                    .rsplit_once('@')
+                    .map_or(authority, |(_, host)| host);
+                format!("{scheme}://{host}/{path}")
+            }
+            None => {
+                let host = rest.rsplit_once('@').map_or(rest, |(_, host)| host);
+                format!("{scheme}://{host}")
+            }
+        },
+        None => bare.to_string(),
+    }
+}
+
+/// The origin of `url` as `(scheme, authority)`, default ports removed.
+/// Strict on purpose: a WHATWG transport reads `\` as a path separator and
+/// strips tabs/newlines, so `https://evil.example\@portal.example/` dials
+/// `evil.example` while a lenient split sees `portal.example` as the host
+/// after the `@`. Userinfo, backslashes, whitespace/controls and a
+/// non-numeric or out-of-range port are refused outright, so the authority
+/// compared here is the one the transport will dial.
+fn origin(url: &str) -> Option<(String, String)> {
+    let (scheme, rest) = url.split_once("://")?;
+    let scheme = scheme.to_ascii_lowercase();
+    if !matches!(scheme.as_str(), "http" | "https") {
+        return None;
+    }
+    let authority = rest.split(['/', '?', '#']).next()?;
+    if authority.is_empty()
+        || authority.contains('@')
+        || authority
+            .bytes()
+            .any(|byte| byte <= b' ' || byte == 0x7f || byte == b'\\')
+    {
+        return None;
+    }
+    let (host, port) = match authority.strip_prefix('[') {
+        Some(v6) => {
+            let (host, after) = v6.split_once(']')?;
+            if host.is_empty()
+                || !host
+                    .bytes()
+                    .all(|byte| byte.is_ascii_hexdigit() || matches!(byte, b':' | b'.'))
+            {
+                return None;
+            }
+            let port = match after {
+                "" => None,
+                _ => Some(after.strip_prefix(':')?),
+            };
+            (format!("[{}]", host.to_ascii_lowercase()), port)
+        }
+        None => {
+            if !authority
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b':'))
+            {
+                return None;
+            }
+            match authority.rsplit_once(':') {
+                Some((host, port)) => {
+                    if host.contains(':') {
+                        return None;
+                    }
+                    (host.to_ascii_lowercase(), Some(port))
+                }
+                None => (authority.to_ascii_lowercase(), None),
+            }
+        }
+    };
+    if host.is_empty() || host.starts_with(['.', '-']) || host.ends_with(['.', '-']) {
+        return None;
+    }
+    let port = match port {
+        None => None,
+        Some(port) => {
+            if port.is_empty() || !port.bytes().all(|byte| byte.is_ascii_digit()) {
+                return None;
+            }
+            let port: u32 = port.parse().ok()?;
+            if !(1..=65_535).contains(&port) {
+                return None;
+            }
+            // A default port (however zero-padded) is no port.
+            let default = if scheme == "https" { 443 } else { 80 };
+            (port != default).then_some(port)
+        }
+    };
+    let authority = match port {
+        Some(port) => format!("{host}:{port}"),
+        None => host,
+    };
+    Some((scheme, authority))
+}
+
+/// Whether `url` may be requested with this session: the configured origin,
+/// or its HTTPS upgrade. Anything else is a server-chosen redirect target
+/// (SSRF / cookie leak) and is never followed.
+fn same_origin(base: &str, url: &str) -> bool {
+    match (origin(base), origin(url)) {
+        (Some((base_scheme, base_authority)), Some((scheme, authority))) => {
+            authority == base_authority
+                && (scheme == base_scheme || (base_scheme == "http" && scheme == "https"))
+        }
+        _ => false,
     }
 }
 
@@ -1069,6 +1408,195 @@ mod clock_tests {
         // Advancing the fake clock expires the cookie without real waiting.
         clock.advance_secs(60);
         assert!(!client.cookie_header().unwrap().contains("SHORT=v1"));
+    }
+
+    #[test]
+    fn imported_cookie_header_dedupes_and_is_capped() {
+        assert_eq!(
+            cookie_lines("JSESSIONID=stale; A=1; JSESSIONID=fresh").unwrap(),
+            vec!["A=1".to_string(), "JSESSIONID=fresh".to_string()]
+        );
+        let many = (0..129)
+            .map(|n| format!("C{n}=v"))
+            .collect::<Vec<_>>()
+            .join("; ");
+        assert!(cookie_lines(&many).is_err());
+        assert!(cookie_lines(&format!("A={}", "x".repeat(4096))).is_err());
+    }
+
+    #[test]
+    fn a_rotated_cookie_wins_wherever_it_sits_in_the_explicit_header() {
+        // The rotated name is second in the explicit header: the stale
+        // copy must not be sent alongside the jar's fresh one.
+        assert_eq!(
+            merge_cookie_headers(
+                Some("SERVERID=s1; JSESSIONID=stale"),
+                Some("JSESSIONID=fresh"),
+            )
+            .as_deref(),
+            Some("SERVERID=s1; JSESSIONID=fresh")
+        );
+        assert_eq!(
+            merge_cookie_headers(Some("JSESSIONID=stale"), Some("JSESSIONID=fresh")).as_deref(),
+            Some("JSESSIONID=fresh")
+        );
+        assert_eq!(
+            merge_cookie_headers(Some("A=1"), None).as_deref(),
+            Some("A=1")
+        );
+        assert_eq!(
+            merge_cookie_headers(None, Some("A=1")).as_deref(),
+            Some("A=1")
+        );
+        assert_eq!(
+            strip_query("https://portal.example/vtop/x?a=1#tok"),
+            "https://portal.example/vtop/x"
+        );
+        assert_eq!(
+            strip_query("https://portal.example/vtop/x#tok"),
+            "https://portal.example/vtop/x"
+        );
+        // Userinfo (a password) never reaches a log or `Debug` either.
+        assert_eq!(
+            strip_query("https://user:pw@portal.example/vtop/x?a=1"),
+            "https://portal.example/vtop/x"
+        );
+    }
+
+    #[test]
+    fn a_deleted_cookie_is_retired_from_the_explicit_header() {
+        let now = 1_800_000_000;
+        // Max-Age=0 and a past Expires both retire the explicit copy, so
+        // the redirect hop after a logout/session-expiry deletion cannot
+        // resurrect it now that the jar no longer holds the name.
+        assert_eq!(
+            explicit_after_set_cookies(
+                Some("SERVERID=s1; JSESSIONID=stale".into()),
+                &["JSESSIONID=; Path=/vtop; Max-Age=0"],
+                now,
+            )
+            .as_deref(),
+            Some("SERVERID=s1")
+        );
+        assert_eq!(
+            explicit_after_set_cookies(
+                Some("JSESSIONID=stale".into()),
+                &["JSESSIONID=; Path=/vtop; Expires=Thu, 01 Jan 1970 00:00:00 GMT"],
+                now,
+            ),
+            None
+        );
+        // A live re-set (Max-Age wins over a past Expires) retires nothing:
+        // the jar's fresh value wins the merge by name as before.
+        assert_eq!(
+            explicit_after_set_cookies(
+                Some("JSESSIONID=stale".into()),
+                &["JSESSIONID=fresh; Path=/vtop; Max-Age=60; Expires=Thu, 01 Jan 1970 00:00:00 GMT"],
+                now,
+            )
+            .as_deref(),
+            Some("JSESSIONID=stale")
+        );
+        assert_eq!(
+            merge_cookie_headers(
+                explicit_after_set_cookies(
+                    Some("JSESSIONID=stale".into()),
+                    &["JSESSIONID=; Path=/vtop; Max-Age=0"],
+                    now,
+                )
+                .as_deref(),
+                None,
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn origin_refuses_what_a_whatwg_transport_would_read_differently() {
+        let base = "https://portal.example";
+        assert!(same_origin(base, "https://portal.example/vtop/content"));
+        assert!(same_origin(base, "https://portal.example:0443/vtop"));
+        // Backslash is a path separator to the transport: this dials
+        // evil.example, whatever the `@` suggests.
+        assert!(!same_origin(
+            base,
+            "https://evil.example\\@portal.example/vtop"
+        ));
+        assert!(!same_origin(base, "https://user@portal.example/vtop"));
+        assert!(!same_origin(base, "https://portal.example:99999/vtop"));
+        assert!(!same_origin(base, "https://portal.example:abc/vtop"));
+        assert!(!same_origin(base, "https://portal.example\t/vtop"));
+        assert!(!same_origin(base, "http://portal.example/vtop"));
+        assert!(same_origin(
+            "http://portal.example",
+            "https://portal.example/vtop"
+        ));
+    }
+
+    #[tokio::test]
+    async fn cross_origin_redirect_is_returned_unfollowed() {
+        let transport = QueueTransport::new(vec![HopResponse::whole(
+            302,
+            vec![(
+                "Location".into(),
+                "https://evil.example/vtop/content".into(),
+            )],
+            "https://portal.example/vtop/content".into(),
+            Vec::new(),
+        )]);
+        let client = VtopClient::builder()
+            .config(VtopConfig {
+                base_url: "https://portal.example/".into(),
+                ..VtopConfig::default()
+            })
+            .transport(transport)
+            .with_session(&SessionState {
+                cookies: "JSESSIONID=abc".into(),
+                csrf_token: Some("csrf".into()),
+                registration_number: Some("22BCE0001".into()),
+                otp_issued_at: None,
+                logged_in_at: None,
+            })
+            .unwrap();
+        let response = client
+            .send_request(Request::get("https://portal.example/vtop/content"))
+            .await
+            .unwrap();
+        assert_eq!(response.status, 302);
+        // A direct cross-origin request is refused outright.
+        assert!(
+            client
+                .send_request(Request::get("http://127.0.0.1/admin"))
+                .await
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn resume_keeps_regno_while_otp_pending_and_ignores_empty_csrf() {
+        let client = VtopClient::builder()
+            .config(VtopConfig {
+                base_url: "https://portal.example".into(),
+                ..VtopConfig::default()
+            })
+            .transport(QueueTransport::new(Vec::new()))
+            .with_session(&SessionState {
+                cookies: "JSESSIONID=abc".into(),
+                csrf_token: Some(String::new()),
+                registration_number: Some("22BCE0001".into()),
+                otp_issued_at: Some(42),
+                logged_in_at: None,
+            })
+            .unwrap();
+        assert_eq!(client.registration_number().unwrap(), "22BCE0001");
+        assert_eq!(client.otp_issued_at(), Some(42));
+        assert!(!client.is_authenticated());
+        // An imported header may not plant cookies via Set-Cookie attributes.
+        assert!(
+            client
+                .import_cookie_header("JSESSIONID=; Domain=evil.example; Path=/")
+                .is_err()
+        );
     }
 
     #[tokio::test]

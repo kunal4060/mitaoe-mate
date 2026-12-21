@@ -34,18 +34,21 @@ internal fun GradeCard(
     onRefresh: () -> Unit,
     modifier: Modifier = Modifier,
     shape: Shape = AppTheme.shapes.large,
+    unavailable: Boolean = false,
 ) {
     val scheme = MaterialTheme.colorScheme
     val motion = MaterialTheme.motionScheme
     val chevron by animateFloatAsState(if (expanded) 180f else 0f, motion.defaultSpatialSpec())
-    val title = course.title.ifBlank { course.code }
+    val title = course.title.ifBlank { course.code }.ifBlank { "Course" }
+    val gradeLabel = course.grade.trim().takeIf { it.isNotEmpty() && it != "-" } ?: "none"
+    val subtitle = listOf(course.code, course.courseType).map { it.trim() }.filter { it.isNotEmpty() }.joinToString(" · ")
     SectionCard(
         modifier.fillMaxWidth()
             .tappable(onToggle, title, Role.Button, pressedScale = 0.99f)
             .testTag("grades.course.${course.courseId}")
             .semantics {
                 stateDescription = if (expanded) "expanded" else "collapsed"
-                contentDescription = "$title, grade ${course.grade.ifEmpty { "none" }}, total ${course.total}"
+                contentDescription = "$title, grade $gradeLabel, total ${course.total.trim().takeIf { it.isNotEmpty() && it != "-" } ?: "none"}"
             },
         shape = shape,
     ) {
@@ -54,17 +57,21 @@ internal fun GradeCard(
             Spacer(Modifier.width(Space.md))
             Column(Modifier.weight(1f)) {
                 Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Text(
-                    listOf(course.code, course.courseType).filter { it.isNotBlank() }.joinToString(" · "),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = scheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                if (subtitle.isNotEmpty()) {
+                    Text(
+                        subtitle,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = scheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
             Spacer(Modifier.width(Space.md))
             Column(horizontalAlignment = Alignment.End) {
-                Text(course.total.ifEmpty { "–" }, style = MaterialTheme.typography.titleLargeEmphasized.nums(), maxLines = 1)
+                // Width-capped: a drift-length total must ellipsise
+                // instead of squeezing the title column to nothing.
+                Text(course.total.trim().takeIf { it.isNotEmpty() && it != "-" } ?: "–", Modifier.widthIn(max = 96.dp), style = MaterialTheme.typography.titleLargeEmphasized.nums(), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text("total", style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
             }
             Spacer(Modifier.width(Space.xs))
@@ -75,7 +82,7 @@ internal fun GradeCard(
             enter = expandVertically(motion.defaultSpatialSpec()) + fadeIn(motion.defaultEffectsSpec()),
             exit = shrinkVertically(motion.fastSpatialSpec()) + fadeOut(motion.fastEffectsSpec()),
         ) {
-            GradeDetailsPanel(course, details, loading, failed, onRefresh)
+            GradeDetailsPanel(course, details, loading, failed, onRefresh, unavailable)
         }
     }
 }

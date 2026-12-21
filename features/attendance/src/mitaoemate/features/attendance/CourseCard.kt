@@ -47,30 +47,42 @@ internal fun CourseCard(
     modifier: Modifier = Modifier,
 ) {
     val scheme = MaterialTheme.colorScheme
+    // Calculated surfaces read no-counted-class as no classes yet (incl. a
+    // corrupt total > 0 with nothing counted); insights off shows ERP's own
+    // counts, so only ERP's total decides there.
+    val noClasses = if (insights) course.noClassesYet else course.total <= 0
     val standing = when {
         insights -> course.standing
         course.debarred -> Standing.Debarred
-        course.total == 0 -> Standing.NoClasses
+        noClasses -> Standing.NoClasses
         else -> Standing.Safe
     }
     val tone = when {
         insights -> standing.tone()
         course.debarred -> AppTheme.tones.danger
-        course.total == 0 -> Standing.NoClasses.tone()
+        noClasses -> Standing.NoClasses.tone()
         else -> AppTheme.tones.accentTone
     }
     val danger = course.debarred
     // The chip is what ERP's count allows right now; the outlook counts till the exam or the end.
     // With no classes left this semester there is nothing to skip or attend, so no chip.
     val advice = if (insights && plan?.semesterOver != true) course.advice(showSkipAdvice) else null
-    val name = course.name.ifBlank { course.code }
-    val attended = if (insights) course.sessionsAttended else course.attended
-    val held = if (insights) course.sessionsHeld else course.total
+    val name = course.displayName
+    val attended = if (insights) course.countedAttended else course.attended.coerceAtLeast(0)
+    val held = if (insights) course.countedHeld else course.total.coerceAtLeast(0)
     // The plan also counts classes held since ERP's last update; ERP's own gap until it loads.
-    val unposted = if (insights) plan?.unposted ?: course.sessionsUnposted else 0
+    val unposted = if (insights) (plan?.unposted ?: course.sessionsUnposted).coerceAtLeast(0) else 0
     val percentLabel = if (insights) course.percentLabel else course.reportedPercentLabel
-    val barPercent = if (insights) course.percent else (course.reportedPercent ?: 0.0)
-    val debarLine = if (insights) course.debarLine else course.verbatimDebar
+    // No counted class: an empty bar under the "–", never a partial fill
+    // from a corrupt nonzero percent (the ring's rule, AttendancePill).
+    val barPercent = if (insights) (if (noClasses) 0.0 else course.percent) else (course.reportedPercent ?: 0.0)
+    // The core's debar line names legacy exams ("Debarred for CAT-II");
+    // map those names, but leave ERP's verbatim status exactly as printed.
+    val debarLine = if (insights) course.debarLine?.let { examDisplayName(it) } else course.verbatimDebar
+    // The Debarred pill replaces the advice pill below; the TalkBack
+    // description must mirror that, not announce skip/attend advice
+    // the card itself is not showing.
+    val debarPill = danger && (insights || !debarLine.equals("Debarred", ignoreCase = true))
     val shape = AppTheme.shapes.extraLargeIncreased
     SectionCard(
         modifier.fillMaxWidth()
@@ -80,10 +92,18 @@ internal fun CourseCard(
             .semantics {
                 contentDescription = listOfNotNull(
                     name,
-                    if (course.total == 0) "no classes yet".takeIf { unposted == 0 } else "$percentLabel, $attended of $held attended",
+                    // Insights off, ERP can still report a percent beside
+                    // a zero total: the badge shows it, so say it too
+                    // instead of only "no classes yet".
+                    when {
+                        !noClasses -> "$percentLabel, $attended of $held attended"
+                        percentLabel != "–" -> percentLabel
+                        unposted == 0 -> "no classes yet"
+                        else -> null
+                    },
                     "$unposted not posted".takeIf { unposted > 0 },
                     debarLine,
-                    advice,
+                    advice.takeUnless { debarPill },
                 ).joinToString(", ")
             },
         shape = shape,
@@ -94,14 +114,17 @@ internal fun CourseCard(
                 Text(name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Row(horizontalArrangement = Arrangement.spacedBy(Space.sm), verticalAlignment = Alignment.CenterVertically) {
                     KindChip(course.isLab)
-                    Text(course.code, style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant, maxLines = 1)
+                    // When the name join missed, the heading already is the code; don't repeat it.
+                    course.code.trim().takeIf { it.isNotEmpty() && it != name }?.let {
+                        Text(it, style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant, maxLines = 1)
+                    }
                 }
             }
         }
         AttendanceLine(barPercent, tone.base, Modifier.padding(top = Space.md, bottom = Space.sm), showThreshold = insights)
         Row(verticalAlignment = Alignment.CenterVertically) {
             val countStyle = MaterialTheme.typography.bodyMedium.nums()
-            if (course.total == 0) {
+            if (noClasses) {
                 Text(if (unposted > 0) "$unposted not posted" else "No classes yet", Modifier.weight(1f), style = countStyle, color = scheme.onSurfaceVariant)
             } else {
                 Row(Modifier.weight(1f)) {
@@ -112,7 +135,7 @@ internal fun CourseCard(
                     if (rest.isNotEmpty()) Text(rest, style = countStyle, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
-            if (danger && (insights || !debarLine.equals("Debarred", ignoreCase = true))) AdvicePill("Debarred", tone, solid = true)
+            if (debarPill) AdvicePill("Debarred", tone, solid = true)
             // "Don't skip" on a safe course is a nudge, not an alarm: only the chip goes neutral.
             else advice?.let { AdvicePill(it, if (standing == Standing.Edge) Standing.NoClasses.tone() else tone) }
         }

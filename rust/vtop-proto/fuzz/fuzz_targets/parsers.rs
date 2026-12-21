@@ -13,6 +13,11 @@ use vtop_proto::parser::{
     attendance, biometric, calendar, course_page, exam_schedule, grade_history, grades, hostel,
     marks, mentor, page, profile, timetable,
 };
+use vtop_proto::outing::{
+    GeneralRules, OutingKind, WeekendRules, check_general, check_weekend, offered, weekend_dates,
+    weekend_days,
+};
+use vtop_proto::types::MarksRecordEach;
 use vtop_proto::{captcha, gmail};
 
 const SEM: &str = "AP2026271";
@@ -94,6 +99,69 @@ const PARSERS: &[fn(&[u8])] = &[
     },
     // 25: the vacation request page.
     |b| keep(hostel::parse_vacation_outing(&text(b), NOW)),
+    // 26: the marks ordering on arbitrary titles (the comparator must stay
+    // a total order: an inconsistent one makes `sort_by` panic).
+    |b| {
+        let rows = b
+            .split(|&c| c == 0)
+            .map(|chunk| MarksRecordEach {
+                serial: String::new(),
+                markstitle: text(chunk),
+                maxmarks: text(chunk.get(..chunk.len() / 2).unwrap_or_default()),
+                weightage: String::new(),
+                status: String::new(),
+                scoredmark: String::new(),
+                weightagemark: text(chunk),
+                remark: String::new(),
+            })
+            .collect();
+        keep(marks::in_fixed_order(rows));
+    },
+    // 27: calendar dates as the page supplies them, not just valid ones.
+    |b| {
+        let page = text(b);
+        let (html, cal_date) = page.split_once('\0').unwrap_or((page.as_str(), ""));
+        keep(calendar::month_of(cal_date));
+        keep(calendar::parse_calendar_month(html, cal_date));
+    },
+    // 28: the outing rules on arbitrary day/minute numbers and limits
+    // (the page supplies the limits; the clock supplies the rest). No
+    // overflow, and `check_weekend` must not build a huge date list.
+    |b| {
+        let (a, c, d, e) = (word(b, 0), word(b, 8), word(b, 16), word(b, 24));
+        let hours: Vec<u8> = b.iter().take(8).map(|x| x % 32).collect();
+        let weekdays: Vec<u8> = b.iter().skip(8).take(8).map(|x| x % 9).collect();
+        let rules = GeneralRules {
+            kind: match a.rem_euclid(3) {
+                0 => OutingKind::General,
+                1 => OutingKind::Vacation,
+                _ => OutingKind::Weekend,
+            },
+            out_hours: &hours,
+            in_hours: &hours,
+            place_max_length: c as u32,
+            purpose_max_length: d as u32,
+            max_days_ahead: e as u32,
+            max_days_away: a as u32,
+        };
+        keep(check_general(&rules, &text(b), "x", a, c, d));
+        keep(offered(&hours, (a % 3000) as i32));
+        keep(rules.last_leaving_day(a));
+        keep(rules.last_return_day(a));
+        let weekend = WeekendRules {
+            purpose_max_length: c as u32,
+            max_days_ahead: e as u32,
+            weekdays: &weekdays,
+        };
+        keep(weekend_days(&weekdays, a));
+        keep(check_weekend(&weekend, "x", Some(c), "9876543210", a));
+        // The list itself is bounded here: its size is the caller's ask.
+        let bounded = WeekendRules {
+            max_days_ahead: (e as u32) % 4000,
+            ..weekend
+        };
+        keep(weekend_dates(&bounded, a));
+    },
 ];
 
 fuzz_target!(|data: &[u8]| {
@@ -105,6 +173,18 @@ fuzz_target!(|data: &[u8]| {
 
 fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
+}
+
+/// Eight input bytes at `at` as a little-endian i64 (zero-padded).
+fn word(bytes: &[u8], at: usize) -> i64 {
+    let mut buf = [0_u8; 8];
+    if let Some(chunk) = bytes.get(at..) {
+        let take = chunk.len().min(8);
+        if let (Some(dst), Some(src)) = (buf.get_mut(..take), chunk.get(..take)) {
+            dst.copy_from_slice(src);
+        }
+    }
+    i64::from_le_bytes(buf)
 }
 
 /// Standard base64 with padding.

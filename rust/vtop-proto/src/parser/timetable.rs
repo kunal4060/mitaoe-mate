@@ -107,47 +107,78 @@ impl Registration {
     /// (defaulting to cells 2, 3, and 8 when no header row is present).
     fn add_row(&mut self, cells: &[&str]) {
         let cols = self.columns;
-        let (Some(course), Some(credits), Some(faculty)) = (
-            cells.get(cols.course),
-            cells.get(cols.credits),
-            cells.get(cols.faculty),
-        ) else {
+        // Only the course cell is required: a row missing its trailing
+        // credits/faculty cells still names a registered course.
+        let Some(course) = cells.get(cols.course) else {
             return;
         };
+        let credits = cells.get(cols.credits).copied().unwrap_or("");
+        let faculty = cells.get(cols.faculty).copied().unwrap_or("");
         let course = compact_text_cow(course);
-        let Some((code, rest)) = course.split_once('-') else {
+        // "CSE-1001 - Name (Type)": the separator is the spaced hyphen, so
+        // a hyphen inside the code does not split it.
+        let Some((code, rest)) = course
+            .split_once(" - ")
+            .or_else(|| course.split_once('-'))
+        else {
             return;
         };
-        if code.is_empty() || rest.is_empty() {
+        let code_str = code.trim();
+        if code_str.is_empty() || rest.trim().is_empty() {
             return;
         }
-        let code_str = code.trim();
-        let (name_raw, type_raw) = rest.rsplit_once('(').unwrap_or(("", ""));
+        // Only a trailing parenthetical that names a course type is the
+        // type; "(Python)" in a title, or no parenthetical at all, is
+        // part of the name.
+        let (name_raw, type_raw) = match rest.rsplit_once('(') {
+            Some((name, candidate))
+                if candidate.trim_end().ends_with(')')
+                    && candidate
+                        .split(|c: char| !c.is_ascii_alphanumeric())
+                        .any(|token| {
+                            matches!(
+                                token.to_ascii_uppercase().as_str(),
+                                "THEORY"
+                                    | "LAB"
+                                    | "LABORATORY"
+                                    | "PROJECT"
+                                    | "ETH"
+                                    | "ELA"
+                                    | "EPJ"
+                                    | "PJT"
+                                    | "TH"
+                                    | "LO"
+                                    | "SS"
+                                    | "SOFT"
+                                    | "SKILLS"
+                            )
+                        }) =>
+            {
+                (name, candidate)
+            }
+            _ => (rest, ""),
+        };
         let name_str = name_raw.trim();
         let type_str = type_raw.trim().trim_end_matches(')').trim();
         let course_kind = crate::classify_course_type(type_str);
         let credits = last_word(credits);
 
         if let Some(entry) = self.by_code.iter_mut().find(|e| e.code == code_str) {
-            match course_kind {
-                crate::CourseTypeKind::Lab => {
-                    entry.lab_credits.clone_from(&credits);
-                    if entry.lab_faculty.is_none() {
-                        entry.lab_faculty = Some(compact_text(faculty));
-                    }
-                }
+            let (slot_credits, slot_faculty) = match course_kind {
+                crate::CourseTypeKind::Lab => (&mut entry.lab_credits, &mut entry.lab_faculty),
                 crate::CourseTypeKind::Project => {
-                    entry.project_credits.clone_from(&credits);
-                    if entry.project_faculty.is_none() {
-                        entry.project_faculty = Some(compact_text(faculty));
-                    }
+                    (&mut entry.project_credits, &mut entry.project_faculty)
                 }
                 crate::CourseTypeKind::Theory => {
-                    entry.theory_credits.clone_from(&credits);
-                    if entry.theory_faculty.is_none() {
-                        entry.theory_faculty = Some(compact_text(faculty));
-                    }
+                    (&mut entry.theory_credits, &mut entry.theory_faculty)
                 }
+            };
+            if !credits.is_empty() {
+                slot_credits.clone_from(&credits);
+            }
+            let faculty = compact_text(faculty);
+            if slot_faculty.as_deref().is_none_or(str::is_empty) && !faculty.is_empty() {
+                *slot_faculty = Some(faculty);
             }
         } else {
             let fac = compact_text(faculty);
@@ -266,6 +297,9 @@ fn grid_slot(
     }
     let slot = p0.unwrap_or("").trim().to_owned();
     let course_code_raw = p1.unwrap_or("").trim();
+    if slot.is_empty() || course_code_raw.is_empty() {
+        return None;
+    }
     let course_type = p2.unwrap_or("").trim().to_owned();
     let room_no = p3.unwrap_or("").trim().to_owned();
     let block = match (p4, p5) {
@@ -480,7 +514,6 @@ enum TableKind {
 struct RowBuf<'a> {
     in_row: bool,
     cell_start: Option<usize>,
-    cell_is_th: bool,
     has_th: bool,
     has_td: bool,
     cells: [&'a str; 16],
@@ -492,7 +525,6 @@ impl<'a> RowBuf<'a> {
     fn reset(&mut self, in_row: bool) {
         self.in_row = in_row;
         self.cell_start = None;
-        self.cell_is_th = false;
         self.has_th = false;
         self.has_td = false;
         self.len = 0;
@@ -542,7 +574,7 @@ impl<'a> RowBuf<'a> {
                 }
             }
             TableKind::Grid => {
-                if self.has_td {
+                if self.has_td || self.has_th {
                     grid.add_row(slice, registration);
                 }
             }
@@ -551,16 +583,39 @@ impl<'a> RowBuf<'a> {
     }
 }
 
-/// Single-pass streaming parse of the registration and weekly grid `<table>`
+/// Streaming parse of the registration and weekly grid `<table>`
 /// elements, independent of whether `<thead>`/`<tbody>` wrappers are present.
 pub fn parse_timetable(html: &str, sem: &str, now_unix: u64) -> TimetableData {
     let mut registration = Registration::default();
     let mut grid = GridBuilder::default();
 
-    let has_grid_id = html.contains("timeTableStyle");
+    // A real top-level grid table, not the string anywhere: a comment,
+    // script or notice mentioning `timeTableStyle` must not disable the
+    // first-table/second-table fallback below and lose the grid.
+    let has_grid_id = {
+        let mut depth = 0usize;
+        let mut found = false;
+        for tok in Tags::new(html) {
+            match tok {
+                Tag::Start { name, attrs, .. } if is_table(name) => {
+                    if depth == 0 && attrs.eq_attr("id", "timeTableStyle") {
+                        found = true;
+                        break;
+                    }
+                    depth += 1;
+                }
+                Tag::End { name, .. } if is_table(name) => {
+                    depth = depth.saturating_sub(1);
+                }
+                _ => {}
+            }
+        }
+        found
+    };
     let mut table_depth = 0usize;
     let mut table_index = 0usize;
     let mut current_kind: Option<TableKind> = None;
+    let mut grid_done = false;
     let mut row = RowBuf::default();
 
     for tok in Tags::new(html) {
@@ -575,7 +630,8 @@ pub fn parse_timetable(html: &str, sem: &str, now_unix: u64) -> TimetableData {
                     if table_depth == 0 {
                         table_index += 1;
                         current_kind = if attrs.eq_attr("id", "timeTableStyle") {
-                            Some(TableKind::Grid)
+                            // A second grid table would only duplicate slots.
+                            (!grid_done).then_some(TableKind::Grid)
                         } else if has_grid_id {
                             if registration.courses.is_empty() {
                                 registration.columns = RegColumns::default();
@@ -605,15 +661,11 @@ pub fn parse_timetable(html: &str, sem: &str, now_unix: u64) -> TimetableData {
                     if is_td(name) {
                         row.close_cell(html, start);
                         row.cell_start = Some(after);
-                        row.cell_is_th = false;
                         row.has_td = true;
                     } else if is_th(name) {
                         row.close_cell(html, start);
-                        if kind == TableKind::Registration {
-                            row.cell_start = Some(after);
-                            row.cell_is_th = true;
-                            row.has_th = true;
-                        }
+                        row.cell_start = Some(after);
+                        row.has_th = true;
                     } else if is_table_section_tag(name) {
                         row.flush(html, start, kind, &mut registration, &mut grid);
                     }
@@ -625,8 +677,13 @@ pub fn parse_timetable(html: &str, sem: &str, now_unix: u64) -> TimetableData {
                         && let Some(kind) = current_kind.take()
                     {
                         row.flush(html, start, kind, &mut registration, &mut grid);
-                        if kind == TableKind::Grid && !grid.slots.is_empty() {
-                            break;
+                        if kind == TableKind::Grid {
+                            grid_done = true;
+                            // Stop only once both tables are read: the
+                            // registration table may follow the grid.
+                            if !grid.slots.is_empty() && !registration.courses.is_empty() {
+                                break;
+                            }
                         }
                     }
                     table_depth = table_depth.saturating_sub(1);
@@ -636,7 +693,7 @@ pub fn parse_timetable(html: &str, sem: &str, now_unix: u64) -> TimetableData {
                     continue;
                 };
                 if row.in_row {
-                    if (is_td(name) && !row.cell_is_th) || (is_th(name) && row.cell_is_th) {
+                    if is_td(name) || is_th(name) {
                         row.close_cell(html, start);
                     } else if is_tr(name) || is_table_section_tag(name) {
                         row.flush(html, start, kind, &mut registration, &mut grid);
@@ -650,6 +707,26 @@ pub fn parse_timetable(html: &str, sem: &str, now_unix: u64) -> TimetableData {
         && let Some(kind) = current_kind
     {
         row.flush(html, html.len(), kind, &mut registration, &mut grid);
+    }
+
+    // Slots read before the registration table carry no name/faculty/
+    // credits yet; fill what is still empty from it now.
+    for slot in &mut grid.slots {
+        let kind = if slot.kind == ClassKind::Lab {
+            crate::CourseTypeKind::Lab
+        } else {
+            crate::classify_course_type(&slot.course_type)
+        };
+        let (name, faculty, credits) = registration.lookup(&slot.course_code, kind);
+        if slot.name.is_empty() {
+            slot.name = name.to_owned();
+        }
+        if slot.faculty.is_empty() {
+            slot.faculty = faculty.to_owned();
+        }
+        if slot.credits.is_empty() {
+            slot.credits = credits.to_owned();
+        }
     }
 
     TimetableData {
@@ -929,6 +1006,14 @@ mod tests {
         assert_eq!(timetable.courses.len(), 1);
         assert_eq!(timetable.courses[0].name, "Programming (Python)");
         assert_eq!(timetable.courses[0].course_type, "Embedded Theory");
+
+        // A hyphenated code, and a name with no type parenthetical.
+        let html = "<table><tbody><tr><td>1</td><td>General</td><td>CSE-1001 - Programming (Python)</td><td>3.0</td><td>-</td><td>Regular</td><td>1</td><td>A1</td><td>Faculty</td><td>Active</td></tr></tbody></table><table><tbody></tbody></table>";
+        let timetable = parse_timetable(html, "AP2026", 0);
+        assert_eq!(timetable.courses.len(), 1);
+        assert_eq!(timetable.courses[0].course_code, "CSE-1001");
+        assert_eq!(timetable.courses[0].name, "Programming (Python)");
+        assert_eq!(timetable.courses[0].course_type, "");
     }
 
     #[test]
@@ -1023,5 +1108,49 @@ mod tests {
         assert_eq!(timetable.slots[0].name, "Machine Learning");
         assert_eq!(timetable.slots[0].faculty, "Dr. ML - SCOPE");
         assert_eq!(timetable.slots[0].credits, "3.0");
+    }
+
+    #[test]
+    fn registration_after_the_grid_and_missing_trailing_cells() {
+        // Grid first, registration second: slots still get name/faculty.
+        let html = format!(
+            "<table id=\"timeTableStyle\">{}</table>             <table><tbody><tr><td>1</td><td>General</td>             <td>CSE1001 - Intro to CS (Embedded Theory)</td><td>3 0 0 0 3.0</td><td>-</td>             <td>Regular</td><td>1</td><td>A1</td><td>Dr. Alpha - SCOPE</td></tr></tbody></table>",
+            GRID.concat()
+        );
+        let timetable = parse_timetable(&html, "AP2026", 0);
+        assert_eq!(timetable.courses.len(), 1);
+        let slot = timetable
+            .slots
+            .iter()
+            .find(|s| s.slot == "A1")
+            .expect("A1 slot");
+        assert_eq!(slot.name, "Intro to CS");
+        assert_eq!(slot.faculty, "Dr. Alpha - SCOPE");
+        assert_eq!(slot.credits, "3.0");
+
+        // A registration row cut off after the course cell still counts.
+        let html = "<table><tbody><tr><td>1</td><td>General</td>            <td>CSE1002 - Circuits (Theory Only)</td></tr></tbody></table>            <table><tbody></tbody></table>";
+        let timetable = parse_timetable(html, "AP2026", 0);
+        assert_eq!(timetable.courses.len(), 1);
+        assert_eq!(timetable.courses[0].course_code, "CSE1002");
+        assert_eq!(timetable.courses[0].credits, "");
+    }
+
+    #[test]
+    fn mentioning_the_grid_id_is_not_the_grid_table() {
+        // The fallback (registration first, grid second) still applies when
+        // `timeTableStyle` only appears in a comment/script, with no such
+        // table on the page.
+        let html = format!(
+            "<!-- timeTableStyle --><script>var grid = 'timeTableStyle';</script>\
+             <table><tr><td>1</td><td>General</td>\
+             <td>CSE1001 - Programming (Embedded Theory)</td><td>3.0</td><td>-</td>\
+             <td>Regular</td><td>1</td><td>A1</td><td>Dr. P - SCOPE</td></tr></table>\
+             <table>{}</table>",
+            GRID.concat()
+        );
+        let timetable = parse_timetable(&html, "AP2026", 0);
+        assert_eq!(timetable.courses.len(), 1);
+        assert_eq!(timetable.slots.len(), GRID_CLASSES.len());
     }
 }

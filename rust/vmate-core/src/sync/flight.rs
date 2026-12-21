@@ -73,10 +73,13 @@ type Values = Arc<Mutex<Vec<Arc<dyn Any + Send + Sync>>>>;
 
 type Outcome = Shared<BoxFuture<'static, Result<Values, FlightError>>>;
 
-/// The first value of type `T` in `values`.
+/// The newest value of type `T` in `values`: a run that requested its key
+/// twice (a re-login retry inside it) brought the second answer last, and a
+/// joiner must not be handed the superseded first one.
 fn value<T: Clone + 'static>(values: &Values) -> Option<T> {
     lock(values)
         .iter()
+        .rev()
         .find_map(|value| value.downcast_ref::<T>().cloned())
 }
 
@@ -203,6 +206,9 @@ struct Handle {
 #[derive(Default)]
 struct State {
     queue: FetchQueue,
+    /// How many watches show each page: the queue hears shown/hidden only on the
+    /// first/last, so one screen going away cannot hide a page another still shows.
+    shown: HashMap<String, usize>,
     /// Told when the pages holding a lane change ([`Flight::watch_running`]).
     watchers: Vec<async_channel::Sender<()>>,
     /// The runs by ticket id, until they end.
@@ -214,6 +220,9 @@ struct State {
 
 struct Inner {
     state: Mutex<State>,
+    /// Serialises shown-count transitions with their queue dispatch, so a show and a
+    /// hide racing on two threads cannot reach the queue in the opposite order.
+    shown_lock: Mutex<()>,
     runtime: Arc<Runtime>,
     config: Arc<dyn Fn() -> QueueConfig + Send + Sync>,
     log: QueueLog,
@@ -249,6 +258,7 @@ impl Flight {
         Self {
             inner: Arc::new(Inner {
                 state: Mutex::default(),
+                shown_lock: Mutex::default(),
                 runtime,
                 config,
                 log,
@@ -358,8 +368,10 @@ impl Flight {
             return Ok(value);
         }
         // A run of `key` that brought no `T` (a page watch's whose page made other requests)
-        // ended: this one runs next.
-        for _ in 0..2 {
+        // ended: this one runs next. Keep queueing for it rather than falling back to a
+        // direct call, which would break one-run-per-key and the lane limit if another
+        // such run had already started in the meantime.
+        loop {
             match self
                 .start(key.clone(), flow, ctx.opts, make())
                 .result
@@ -377,7 +389,6 @@ impl Flight {
                 }
             }
         }
-        Box::pin(make()).await
     }
 
     fn enqueue<T: Clone + Send + Sync + 'static>(
@@ -432,18 +443,34 @@ impl Flight {
             async move {
                 // A cancel can land while this poll runs, so it is told apart from a drop.
                 let outcome = match go_rx.await {
-                    Some(true) => crate::runtime::scoped(&CTX, ctx, work)
-                        .await
-                        .map(|value| {
-                            // `()` too: a caller that only waits for the run (a page watch that
-                            // joined a request) is told it ran.
-                            lock(&held.values).extend([
-                                Arc::new(value) as Arc<dyn Any + Send + Sync>,
-                                Arc::new(()),
-                            ]);
-                            held.values
-                        })
-                        .map_err(FlightError::Failed),
+                    // A panicking run must still reach `finished` below:
+                    // unwinding past it would leave the ticket active and
+                    // its lane held, so every later caller for the key
+                    // joins a dead run until sign-out.
+                    Some(true) => {
+                        match std::panic::AssertUnwindSafe(crate::runtime::scoped(&CTX, ctx, work))
+                            .catch_unwind()
+                            .await
+                        {
+                            Ok(result) => result
+                                .map(|value| {
+                                    // `()` too: a caller that only waits for the run (a page watch that
+                                    // joined a request) is told it ran.
+                                    lock(&held.values).extend([
+                                        Arc::new(value) as Arc<dyn Any + Send + Sync>,
+                                        Arc::new(()),
+                                    ]);
+                                    held.values
+                                })
+                                .map_err(FlightError::Failed),
+                            Err(_) => {
+                                tracing::warn!(flow, "flight run panicked");
+                                Err(FlightError::Failed(CoreError::Other {
+                                    reason: "fetch panicked".into(),
+                                }))
+                            }
+                        }
+                    }
                     Some(false) => Err(FlightError::Dropped),
                     None => Err(FlightError::Cancelled),
                 };
@@ -478,10 +505,33 @@ impl Flight {
 
     /// A screen showing `page` came (`on`) or went; its waiting runs move up or down.
     pub(crate) fn shown(&self, page: &str, on: bool) {
-        self.inner.dispatch(QueueEvent::Shown {
-            page: page.into(),
-            on,
-        });
+        let _serial = self
+            .inner
+            .shown_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let transition = {
+            let mut state = self.inner.lock();
+            let count = state.shown.get(page).copied().unwrap_or(0);
+            if on {
+                state.shown.insert(page.to_owned(), count.saturating_add(1));
+                count == 0
+            } else if count > 1 {
+                state.shown.insert(page.to_owned(), count - 1);
+                false
+            } else if count == 1 {
+                state.shown.remove(page);
+                true
+            } else {
+                false
+            }
+        };
+        if transition {
+            self.inner.dispatch(QueueEvent::Shown {
+                page: page.into(),
+                on,
+            });
+        }
     }
 
     /// A page fetch in `flow` took `ms`: sets the lanes.
@@ -497,9 +547,12 @@ impl Flight {
         self.inner.lock().queue.active(key).is_some()
     }
 
-    /// Whether a screen shows `page`.
+    /// Whether a screen shows `page`. The count map, not the queue: a
+    /// show/hide updates the map first and dispatches to the queue after,
+    /// so the queue's copy can still say the opposite in between (the
+    /// sweep would fetch a page just shown, or skip one just hidden).
     pub(crate) fn is_shown(&self, page: &str) -> bool {
-        self.inner.lock().queue.is_shown(page)
+        self.inner.lock().shown.contains_key(page)
     }
 
     /// Whether `key`'s last run succeeded at most `ms` ago.
@@ -522,7 +575,10 @@ impl Flight {
     /// Told (with nothing) each time [`Flight::running_pages`] changes, until dropped.
     pub(crate) fn watch_running(&self) -> async_channel::Receiver<()> {
         let (watcher, changes) = async_channel::bounded(1);
-        self.inner.lock().watchers.push(watcher);
+        let mut state = self.inner.lock();
+        // Closed receivers otherwise linger until the next running-pages change.
+        state.watchers.retain(|watcher| !watcher.is_closed());
+        state.watchers.push(watcher);
         changes
     }
 

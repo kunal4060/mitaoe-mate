@@ -5,6 +5,24 @@ use vtop_client::client::HopResponse;
 use super::*;
 use crate::transport;
 
+/// A core on a directory no parallel test shares. Bare
+/// `std::env::temp_dir()` shares one process-wide `SettingsStore` (cached
+/// by directory) and `<temp>/settings.json` across every such core —
+/// `three_hops` alone runs under four tests at once.
+fn test_core(tag: &str) -> Core {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "vmate-core-route-{tag}-{}-{}",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    Core::for_test(dir)
+}
+
 #[test]
 fn route_and_proxy_files_keep_their_format() {
     for (route, file) in [
@@ -19,6 +37,96 @@ fn route_and_proxy_files_keep_their_format() {
     let proxy = r#"{"server":"https://","url":"https://proxy.example","fetched":5}"#;
     let read: ProxyUrl = serde_json::from_str(proxy).unwrap();
     assert_eq!(serde_json::to_string(&read).unwrap(), proxy);
+}
+
+#[test]
+fn only_read_only_pages_are_optimizable() {
+    let url = |path: &str| format!("{DEFAULT_BASE_URL}{path}");
+    for read in [
+        "/vtop/processViewStudentAttendance",
+        "/vtop/examinations/doStudentMarkView?x=1",
+        "/vtop/hostel/StudentGeneralOuting",
+    ] {
+        assert!(is_optimizable_vtop_url(&url(read)), "{read}");
+    }
+    // Mutations and sign-in steps must never be answered from the ETag cache.
+    for write in [
+        "/vtop/hostel/saveGeneralOutingForm",
+        "/vtop/hostel/saveOutingForm",
+        "/vtop/hostel/saveVacationForm",
+        "/vtop/hostel/deleteBookingInfo",
+        "/vtop/hostel/deleteGeneralOutingInfo",
+        "/vtop/hostel/deleteVacationInfo",
+        "/vtop/validateSecurityOtp",
+        "/vtop/resendSecurityOtp",
+        "/vtop/login",
+        "/vtop/content",
+        "/vtop/logout",
+        "/vtop/end",
+        "/vtop/file",
+        "/vtop/processViewStudentAttendance/extra",
+        "/vtop/unknownPage",
+    ] {
+        assert!(!is_optimizable_vtop_url(&url(write)), "{write}");
+    }
+}
+
+#[test]
+fn proxy_url_must_be_https_without_credentials() {
+    assert!(valid_proxy_url("https://proxy.example"));
+    assert!(valid_proxy_url("https://proxy.example:8443/worker"));
+    for bad in [
+        "http://proxy.example",
+        "https://user:pass@proxy.example",
+        "https://proxy.example?x=1",
+        "https://proxy.example#frag",
+        "https://",
+        "https://proxy .example",
+        "javascript:alert(1)",
+    ] {
+        assert!(!valid_proxy_url(bad), "{bad}");
+    }
+}
+
+#[test]
+fn proxy_cache_key_separates_queries_but_not_volatile_params() {
+    let hop = |url: &str| Hop {
+        method: "GET".into(),
+        url: url.into(),
+        headers: Vec::new(),
+        body: Vec::new(),
+        timeout: std::time::Duration::from_secs(1),
+        connect_timeout: std::time::Duration::from_secs(1),
+        download_to: None,
+    };
+    let a = proxy_cache_key(&hop(&format!("{DEFAULT_BASE_URL}/vtop/page?sem=AP1")));
+    let b = proxy_cache_key(&hop(&format!("{DEFAULT_BASE_URL}/vtop/page?sem=AP2")));
+    assert_ne!(a, b, "different queries must not share an ETag entry");
+    let volatile = proxy_cache_key(&hop(&format!(
+        "{DEFAULT_BASE_URL}/vtop/page?sem=AP1&_csrf=zzz&nocache=9"
+    )));
+    assert_eq!(a, volatile, "volatile params stay out of the key");
+    // One field whose value contains `&` must not collide with two fields,
+    // and a body field must not collide with the same query pair.
+    let post = |url: &str, body: &str| Hop {
+        method: "POST".into(),
+        body: body.as_bytes().to_vec(),
+        ..hop(url)
+    };
+    let page = format!("{DEFAULT_BASE_URL}/vtop/page");
+    let field = |name: &str, value: &str| {
+        format!("--x\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n--x--")
+    };
+    assert_ne!(
+        proxy_cache_key(&post(&page, &field("a", "b&c=d"))),
+        proxy_cache_key(&post(&page, &format!("{}{}", field("a", "b"), field("c", "d")))),
+        "a multipart value containing separators is not two fields"
+    );
+    assert_ne!(
+        proxy_cache_key(&post(&page, "?sem=AP1")),
+        proxy_cache_key(&post(&format!("{page}?sem=AP1"), "")),
+        "a body field spelled like a query pair is not the query"
+    );
 }
 
 /// Answers every hop with 200, or the proxy's JSON 502 when it is down, and keeps its URL.
@@ -49,7 +157,7 @@ const PROXY: &str = "https://proxy.test";
 /// Three VTOP hops in one flow on `route`; the URLs they went to. `proxy` is the URL the server
 /// gave; the core is returned for its state.
 async fn three_hops(route: Route, proxy: Option<&str>, proxy_down: bool) -> (Vec<String>, Core) {
-    let core = Core::for_test(std::env::temp_dir());
+    let core = test_core("three-hops");
     {
         let mut state = core.shared.routes();
         state.plan.choose(route);
@@ -141,6 +249,17 @@ fn origins_swap_only_at_the_start() {
         reorigin("/vtop/content", PROXY, DEFAULT_BASE_URL),
         "/vtop/content"
     );
+    // A look-alike host sharing the origin as a bare prefix is a different
+    // host: swapping it would mint `vtop.vitap.ac.in.evil.example`.
+    assert_eq!(
+        reorigin(
+            "https://proxy.test.evil.example/vtop/login",
+            PROXY,
+            DEFAULT_BASE_URL
+        ),
+        "https://proxy.test.evil.example/vtop/login"
+    );
+    assert_eq!(reorigin(PROXY, PROXY, DEFAULT_BASE_URL), DEFAULT_BASE_URL);
 }
 
 #[derive(Debug)]
@@ -181,7 +300,7 @@ fn content_hop() -> Hop {
 
 #[tokio::test]
 async fn proxy_outage_is_preserved_when_direct_cannot_connect() {
-    let core = Core::for_test(std::env::temp_dir());
+    let core = test_core("outage-connect");
     core.shared
         .set_proxy_for_test(PROXY, core.shared.unix_now());
     let hops = Arc::new(OutageHops {
@@ -206,7 +325,7 @@ async fn proxy_outage_is_preserved_when_direct_cannot_connect() {
 
 #[tokio::test]
 async fn proxy_outage_keeps_direct_timeout_error() {
-    let core = Core::for_test(std::env::temp_dir());
+    let core = test_core("outage-timeout");
     core.shared
         .set_proxy_for_test(PROXY, core.shared.unix_now());
     let hops = Arc::new(OutageHops {

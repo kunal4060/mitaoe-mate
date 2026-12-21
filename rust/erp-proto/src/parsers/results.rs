@@ -4,14 +4,15 @@
 //! `parsers::mod` docs.
 
 use crate::error::ErpResult;
-use crate::parsers::mock_html::{mock_page_attr, mock_page_f32, mock_rows};
+use crate::parsers::mock_html::{PageBudget, mock_page_attr, mock_page_f32, mock_rows};
 use crate::types::{ResultCourse, ResultData};
 
 pub const PAGE: &str = "results";
 
 pub fn parse_results(html: &str, fetched_at_unix: u64) -> ErpResult<ResultData> {
+    let mut budget = PageBudget::new();
     let mut courses = Vec::new();
-    for row in mock_rows(PAGE, html, "results")? {
+    for row in mock_rows(PAGE, html, "results", &mut budget)? {
         courses.push(ResultCourse {
             course_code: row.require(PAGE, "code")?.to_string(),
             course_name: row.opt_string("name"),

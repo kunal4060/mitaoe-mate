@@ -15,6 +15,7 @@ import kotlinx.cinterop.ObjCAction
 import kotlinx.cinterop.ObjCSignatureOverride
 import kotlinx.cinterop.useContents
 import platform.CoreGraphics.CGRectMake
+import platform.Foundation.HTTPMethod
 import platform.Foundation.NSError
 import platform.Foundation.NSHTTPURLResponse
 import platform.Foundation.NSNumber
@@ -32,6 +33,7 @@ import platform.UIKit.UIAlertActionStyleCancel
 import platform.UIKit.UIAlertActionStyleDefault
 import platform.UIKit.UIAlertController
 import platform.UIKit.UIAlertControllerStyleAlert
+import platform.UIKit.UIApplication
 import platform.UIKit.UIColor
 import platform.UIKit.UIGestureRecognizer
 import platform.UIKit.UIGestureRecognizerDelegateProtocol
@@ -49,6 +51,7 @@ import platform.WebKit.WKNavigation
 import platform.WebKit.WKNavigationAction
 import platform.WebKit.WKNavigationActionPolicy
 import platform.WebKit.WKNavigationDelegateProtocol
+import platform.WebKit.WKNavigationType
 import platform.WebKit.WKNavigationResponse
 import platform.WebKit.WKNavigationResponsePolicy
 import platform.WebKit.WKScriptMessage
@@ -70,6 +73,9 @@ import mitaoemate.core.WebSession
 import mitaoemate.host.IosCookiePort
 import mitaoemate.observability.Log
 import mitaoemate.platform.Platform
+import mitaoemate.platform.isPaymentLikeExternalUrl
+import mitaoemate.platform.isSafeContactUrl
+import mitaoemate.platform.isSafeExternalUrl
 import mitaoemate.platform.nanoTime
 import mitaoemate.platform.topViewController
 import mitaoemate.ui.ToastTone
@@ -77,16 +83,24 @@ import mitaoemate.ui.showToast
 
 private const val BRIDGE_NAME = "mitaoemate"
 
-/** `window.mitaoemate.call`, which [VtopScripts.BRIDGE] expects, over WebKit's message handler. */
+/**
+ * `window.mitaoemate.call`, which [VtopScripts.BRIDGE] expects, over WebKit's message handler.
+ * ERP's origin only, as Android injects its bridge object into ERP frames only: a main frame
+ * that commits off ERP (or a `data:`/`blob:` page) must not even find the handler to call —
+ * the native frame check dropping its messages is the second gate, not the only one.
+ */
 private const val HANDLER = """
-window.mitaoemate = {
-  call: function(name, json) { window.webkit.messageHandlers.mitaoemate.postMessage([name, JSON.parse(json)]); }
-};
+if (location.origin === 'https://mitaoe.mastersofterp.in') {
+  window.mitaoemate = {
+    call: function(name, json) { window.webkit.messageHandlers.mitaoemate.postMessage([name, JSON.parse(json)]); }
+  };
+}
 """
 
 /** There is one window, as on Android. A form is turned here, since a new window's request comes to the app without its body. */
 private const val SAME_WINDOW = """
 (function() {
+  if (location.origin !== 'https://mitaoe.mastersofterp.in') return;
   function own(form) { if (form.getAttribute('target') === '_blank') form.removeAttribute('target'); }
   document.addEventListener('submit', function(e) { own(e.target); }, true);
   const submit = HTMLFormElement.prototype.submit;
@@ -96,8 +110,6 @@ private const val SAME_WINDOW = """
 
 private const val DESKTOP_USER_AGENT =
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
-
-private val SAFE_SCHEMES = setOf("https", "http", "mailto", "tel")
 
 /** Owns the ERP `WKWebView` and its in-page navigation history. Main thread only. */
 @Stable
@@ -119,6 +131,8 @@ internal class VtopIosBrowser(
     override var error by mutableStateOf<String?>(null)
         private set
     override var page by mutableStateOf<VtopPage?>(null)
+        private set
+    override var address by mutableStateOf<VtopAddress?>(null)
         private set
     override var canStepBack by mutableStateOf(false)
         private set
@@ -145,10 +159,47 @@ internal class VtopIosBrowser(
     private var pageStart = 0L
     private var reopen: VtopPage? = null
     private var navigation: WKNavigation? = null
-    private var trackingProgress = false
+    // The view whose progress loop is running, not a boolean: a loop left over
+    // from a destroyed view must not suppress (or stop) a recreated view's loop.
+    private var trackingProgress: WKWebView? = null
+    // A reopen armed for the Home load open()/reload() is about to make; a
+    // manual Home instead clears the reopen, so a stale target from a failed
+    // reload cannot yank the student off the Home they just asked for.
+    private var reopenArmedHome = false
+    // open() is syncing cookies into the web view's store: nothing may load,
+    // step back or open a menu on the previous session meanwhile.
+    private var opening = false
+    // A payment refusal whose notice must survive the step back (or Home) that follows it:
+    // that navigation's start would otherwise clear the error before it is read.
+    private var blockedNotice: String? = null
+    // The off-ERP URL a recovery step back (or Home) was last taken for, so a page that
+    // redirects away again and again stops with the notice instead of looping.
+    private var blockedRecoveryUrl: String? = null
+    private var menuTarget: String? = null
+    private var navEpoch = 0
+    private var backPending = false
+    // Token for one Back press: a late script callback or timer from an
+    // earlier press (or from before destroy()) must not clear a later
+    // press's pending flag, or pop the screen that replaced this one.
+    private var backSequence = 0
+    private var openSequence = 0
+    private var pendingOpenReady = false
 
     /** The one web view, made on first use: a host recreated around it gets the same view and page back. */
-    fun create(background: UIColor): WKWebView = view?.also { it.removeFromSuperview() } ?: make(background)
+    fun create(background: UIColor): WKWebView = (view?.also {
+        it.removeFromSuperview()
+        // A recreated host may carry the other theme: the kept view must not keep the old
+        // background behind the page (loading, overscroll) while the screen around it changed.
+        it.backgroundColor = background
+        it.scrollView.backgroundColor = background
+    } ?: make(background)).also {
+        // open() finished syncing cookies before any view existed: load now,
+        // instead of leaving a blank view nothing will ever navigate.
+        if (pendingOpenReady) {
+            pendingOpenReady = false
+            home(reload = true)
+        }
+    }
 
     private fun make(background: UIColor): WKWebView {
         val configuration = WKWebViewConfiguration().apply {
@@ -163,6 +214,9 @@ internal class VtopIosBrowser(
             // The screen already keeps clear of the bars, and has its own pull to refresh.
             scrollView.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentBehavior.UIScrollViewContentInsetAdjustmentNever
             scrollView.bounces = false
+            // A long-press preview loads the link outside the navigation policy (and offers
+            // share/open on it): ERP links are judged by allows() or not opened at all.
+            allowsLinkPreview = false
             navigationDelegate = delegate
             UIDelegate = delegate
             addGestureRecognizer(UIPanGestureRecognizer(delegate, NSSelectorFromString("pulled:")).also { it.delegate = delegate })
@@ -175,6 +229,18 @@ internal class VtopIosBrowser(
 
     override fun destroy() {
         startUrl?.let(IosCookiePort::syncFromWebView)
+        // The old session must not be loadable again by a later home()/create()
+        // on this controller; open() installs the next one.
+        startUrl = null
+        pendingOpenReady = false
+        opening = false
+        reopenArmedHome = false
+        openSequence++
+        navEpoch++
+        backPending = false
+        backSequence++
+        trackingProgress = null
+        restoring = null
         view?.apply {
             stopLoading()
             navigationDelegate = null
@@ -191,27 +257,123 @@ internal class VtopIosBrowser(
         reloading = false
         error = null
         menuRequest = null
+        menuTarget = null
         sidebar = null
         canStepBack = false
+        address = null
+        blockedNotice = null
+        blockedRecoveryUrl = null
+        purgeBlockedPages()
+    }
+
+    /**
+     * Drops any payment page from the in-memory history, current page and reopen slot, so one
+     * recorded before the exclusion can never be stepped back to or reopened. Stored recents
+     * are purged in Rust (`vtop_recent`) and filtered again where they are shown.
+     */
+    private fun purgeBlockedPages() {
+        history.removeAll(::isBlockedPage)
+        if (page?.let(::isBlockedPage) == true) page = null
+        if (reopen?.let(::isBlockedPage) == true) reopen = null
+    }
+
+    /**
+     * A menu page is blocked by its title or by its route: a payment endpoint
+     * behind an innocuous label ("Fees") is still a payment page. Menu urls are
+     * data-url values, usually relative, so resolve them against ERP first.
+     */
+    // The common guard's route check, not a copy: the copy here did not trim,
+    // so a padded menu url was judged by a different route than search/recents.
+    private fun paymentLikeMenuUrl(url: String): Boolean = isPaymentLikeVtopMenuUrl(url)
+
+    private fun isBlockedPage(page: VtopPage): Boolean =
+        isBlockedVtopPage(page) || paymentLikeMenuUrl(page.url)
+
+    /** Refuses a payment route: the notice shows and the student stays where they are. */
+    private fun paymentBlocked(what: String) {
+        Log.warn(VTOP_LOG_SRC, "payment blocked", flow, mapOf("route" to what))
+        error = VTOP_PAYMENT_NOTICE
     }
 
     override fun open(session: WebSession) {
-        val web = view
+        // The session producer is trusted, but the start page is still checked
+        // before cookies are synced or anything loads: ERP https only, never a
+        // payment route, never a userinfo-disguised host.
+        val start = NSURL.URLWithString(session.startUrl)
+        if (start == null || !isVtop(start) || isPaymentLikeVtopUrl(session.startUrl)) {
+            pendingOpenReady = false
+            opening = false
+            reopenArmedHome = false
+            // The refused session installs nothing: the previous session's
+            // start page must not stay loadable from the notice's Home button.
+            startUrl = null
+            openSequence++
+            Log.warn(VTOP_LOG_SRC, "refused start url", flow, mapOf("host" to start?.host.orEmpty()))
+            pageLoading = false
+            reloading = false
+            error = "ERP couldn't be opened. Go back and try again."
+            return
+        }
         startUrl = session.startUrl
+        // Signed in again: back to the page shown, not Home — never a payment
+        // page. Armed now, not in the sync callback: when no view exists yet,
+        // create() makes the Home load and the reopen must already be set.
+        purgeBlockedPages()
+        reopen = page
+        reopenArmedHome = true
+        opening = true
+        val sequence = ++openSequence
         IosCookiePort.syncToWebView {
-            if (web == null || view != web) return@syncToWebView
-            // Signed in again: back to the page shown, not Home.
-            reopen = page
+            // A newer open() or a destroy() supersedes this sync's load.
+            if (sequence != openSequence) return@syncToWebView
+            opening = false
+            if (view == null) {
+                pendingOpenReady = true
+                return@syncToWebView
+            }
             home(reload = true)
+        }
+        // The sync's callback is dropped if a sign-out clear lands meanwhile;
+        // the guard above must not then lock navigation for the screen's life.
+        later(15_000) {
+            if (sequence == openSequence && opening) {
+                opening = false
+                pageLoading = false
+                reloading = false
+                error = "ERP couldn't be opened. Go back and try again."
+            }
         }
     }
 
     override fun home(reload: Boolean) {
+        // The sync callback makes this load once the new session's cookies are
+        // in; a Home tap before that would load ERP as the previous session.
+        if (opening) return
         val web = view ?: return
-        val start = startUrl ?: return
+        val start = startUrl
+        if (start == null || NSURL.URLWithString(start)?.let(::isVtop) != true || isPaymentLikeVtopUrl(start)) {
+            pageLoading = false
+            reloading = false
+            error = "ERP couldn't be opened. Go back and try again."
+            return
+        }
+        cancelMenu()
+        restoring = null
+        // Only the Home load open()/reload() armed may reopen the page shown;
+        // every other Home is the student asking for Home itself.
+        if (reload && reopenArmedHome) reopenArmedHome = false else reopen = null
+        val epoch = ++navEpoch
+        // blockedNotice is not cleared here: a caller that just refused a
+        // payment page sets it so it survives this load's start.
         error = null
         if (!reload) {
-            web.ask(VtopScripts.HOME) { opened -> if (opened) visited("", "") else home(reload = true) }
+            val askedUrl = web.URL?.absoluteString
+            web.ask(VtopScripts.HOME) { opened ->
+                // A menu visit (epoch) or a full-document move (URL) in between
+                // wins over this stale Home result.
+                if (view != web || epoch != navEpoch || web.URL?.absoluteString != askedUrl) return@ask
+                if (opened) visited("", "") else home(reload = true)
+            }
             return
         }
         page = null
@@ -224,13 +386,27 @@ internal class VtopIosBrowser(
      * opens again once it is back, and the title stays meanwhile.
      */
     override fun reload() {
+        if (opening) return
         val web = view ?: return
+        cancelMenu()
+        restoring = null
+        navEpoch++
         error = null
         reloading = true
+        purgeBlockedPages()
         reopen = page
         startOver()
-        // With no page yet (the first load failed), reload() does nothing.
-        if (web.URL != null) web.reload() else startUrl?.let { web.load(it) }
+        // Reloading re-sends the current request — a POST included. Only an ERP
+        // page may be re-sent; anything else (a stopped departure, a payment
+        // route, about:blank) goes Home instead of being requested again.
+        val current = web.URL
+        if (current == null || !isVtop(current) || isPaymentLikeVtopUrl(current.absoluteString.orEmpty())) {
+            reopenArmedHome = true
+            home(reload = true)
+        } else {
+            reopenArmedHome = false
+            web.reload()
+        }
     }
 
     private fun startOver() {
@@ -268,35 +444,101 @@ internal class VtopIosBrowser(
      */
     private fun previousDocument(): WKBackForwardListItem? {
         val list = view?.backForwardList ?: return null
-        val current = list.currentItem?.URL?.path
-        return list.backList.filterIsInstance<WKBackForwardListItem>().lastOrNull { it.URL.path != current }
-            ?.takeIf { isVtop(it.URL) && !isLogin(it.URL) }
+        val current = list.currentItem?.URL
+        // Skip login, payment and off-ERP entries entirely: stepping back must
+        // never land on any of them, even one recorded before the exclusion —
+        // and an ineligible newest entry must not hide an eligible older one.
+        // Same-path duplicates of the current ERP page don't count either; from
+        // off ERP, the first ERP page back counts whatever its path.
+        return list.backList.filterIsInstance<WKBackForwardListItem>().lastOrNull { item ->
+            val url = item.URL
+            isVtop(url) && !isPaymentLikeVtopUrl(url.absoluteString.orEmpty()) && !isLogin(url) &&
+                (current == null || !isVtop(current) || url.path != current.path)
+        }
     }
 
     override fun pages(done: (List<VtopPage>) -> Unit) {
-        sidebar?.takeIf { it.isNotEmpty() }?.let { return done(it) }
+        // Payment pages are never listed, from the cache or the page: the script excludes
+        // them and this filter refuses them again if one slips through. The
+        // cache may answer while open() syncs; the page itself may not be read.
+        sidebar?.filter { vtopMenuUrlAllowed(it.url) }?.filterNot(::isBlockedPage)?.takeIf { it.isNotEmpty() }?.let {
+            sidebar = it
+            return done(it)
+        }
+        if (opening) return done(emptyList())
         val web = view ?: return done(emptyList())
+        // Off ERP there is no sidebar to read, and no script of ours runs there.
+        if (web.URL?.let(::isVtop) != true) return done(emptyList())
+        val epoch = navEpoch
+        val requestedUrl = web.URL?.absoluteString
         web.evaluateJavaScript(VtopScripts.PAGES) { result, _ ->
-            val pages = (result as? List<*>).orEmpty().mapNotNull { item ->
+            // A result from a document the student has already left (an
+            // ordinary link tap bumps no epoch) is not this page's sidebar.
+            if (view != web || web.URL?.absoluteString != requestedUrl) return@evaluateJavaScript done(emptyList())
+            val pages = (result as? List<*>).orEmpty().take(500).mapNotNull { item ->
                 val link = item as? Map<*, *> ?: return@mapNotNull null
-                VtopPage(link.text("url"), link.text("title"), link.text("section")).takeIf { it.url.isNotEmpty() && it.title.isNotEmpty() }
-            }
-            if (pages.isNotEmpty()) sidebar = pages
+                // Bounded before judging: a planted huge url/title is cut to
+                // the cap first, never scanned or stored whole.
+                VtopPage(link.text("url").take(2049), link.text("title").take(200), link.text("section").take(200))
+                    .takeIf { vtopMenuUrlAllowed(it.url) && it.title.isNotEmpty() }
+            }.filterNot(::isBlockedPage)
+            // Cache only if the student is still on the page this was read from.
+            if (pages.isNotEmpty() && epoch == navEpoch) sidebar = pages
             done(pages)
         }
     }
 
     /** Opens sidebar page [url], showing a notice if ERP no longer exposes it. */
     override fun openMenu(url: String) {
+        if (opening) return
         val web = view ?: return
+        // A payment page is never opened, however it was asked for: search, a recent page
+        // recorded before the exclusion, or reopening. The script refuses it by title too.
+        if (paymentLikeMenuUrl(url)) {
+            cancelMenu()
+            return paymentBlocked("openMenu")
+        }
+        val known = sidebar.orEmpty() + history + listOfNotNull(page, reopen)
+        if (known.any { it.url == url && isBlockedPage(it) }) {
+            cancelMenu()
+            return paymentBlocked("openMenu")
+        }
+        // Bounded and ERP-relative (or ERP https) like every other menu url:
+        // a stored recent must not hand the page an unbounded script string,
+        // and a `javascript:`/`//evil` data-url is never a menu page.
+        if (!vtopMenuUrlAllowed(url)) return menuFailed()
+        if (web.URL?.let(::isVtop) != true) return menuFailed()
+        navEpoch++
         val request = "${++menuSequence}"
         menuRequest = request
+        menuTarget = url
         web.evaluateJavaScript(VtopScripts.waitForMenu(url, request), null)
         later(11_000) { if (view == web && menuRequest == request) menuFailed() }
     }
 
-    private fun menuFailed() {
+    /**
+     * Drops a pending menu open: its in-page observer would otherwise click the target after
+     * Home/reload, and its 11-second timer would error over the page the student chose instead.
+     */
+    private fun cancelMenu() {
+        menuTarget = null
+        if (menuRequest == null) return
         menuRequest = null
+        cancelMenuObserver()
+    }
+
+    private fun cancelMenuObserver() {
+        view?.evaluateJavaScript("window.__mateMenuObserver && window.__mateMenuObserver();", null)
+    }
+
+    private fun menuFailed() {
+        // However the open failed, its in-page observer must not click later:
+        // the 11-second timer can fire while a hung observer is still armed.
+        cancelMenuObserver()
+        menuRequest = null
+        menuTarget = null
+        // A failed restore must not swallow the next genuine visit to that page.
+        restoring = null
         error = "Couldn't open that ERP page. Try going back to Home."
     }
 
@@ -305,18 +547,46 @@ internal class VtopIosBrowser(
      * view's own history. [done] gets false when there was nothing to go back to.
      */
     override fun back(done: (Boolean) -> Unit) {
+        if (opening) return done(true)
         val web = view ?: return done(false)
+        if (web.URL?.let(::isVtop) != true) {
+            val target = previousDocument()
+            if (target != null) web.goToBackForwardListItem(target)
+            return done(target != null)
+        }
+        // A second Back while the overlay check is in flight is swallowed, not
+        // queued: two checks would pop two history entries for one press each
+        // the student may not have meant as two steps.
+        if (backPending) return done(true)
+        backPending = true
+        val epoch = navEpoch
+        val askedUrl = web.URL?.absoluteString
+        // Token, not just epoch: a late callback/timer from this press must
+        // not clear a later press's flag, and destroy() bumps the token so a
+        // timer left behind cannot pop whatever screen replaced this one.
+        val sequence = ++backSequence
         var answered = false
+        fun settle(handled: Boolean) {
+            if (answered) return
+            answered = true
+            if (sequence == backSequence) backPending = false
+            done(handled)
+        }
         web.ask(VtopScripts.CLOSE_OVERLAY) { closed ->
             if (answered) return@ask
-            answered = true
-            done(closed || previousPage(web))
+            // The student (or a redirect) moved on while the check ran: this
+            // press is spent, it must not pop history over the new page.
+            if (view != web || epoch != navEpoch || web.URL?.absoluteString != askedUrl) return@ask settle(true)
+            // Back never lands on a payment page, even one recorded before the exclusion.
+            purgeBlockedPages()
+            settle(closed || previousPage(web))
         }
         // The arrow is the only way out of the screen, so a stuck page mustn't hold it.
         later(2_000) {
-            if (answered) return@later
-            answered = true
-            done(false)
+            if (answered || sequence != backSequence) return@later
+            // Moved on meanwhile: spent, not a close. Only a press still on
+            // the page it was asked on may fall through to closing the screen.
+            settle(view != web || epoch != navEpoch || web.URL?.absoluteString != askedUrl)
         }
     }
 
@@ -339,18 +609,53 @@ internal class VtopIosBrowser(
     }
 
     private fun visited(url: String, title: String) {
+        // Any explicit tap elsewhere — a download, an over-long or off-ERP
+        // menu url included — cancels a pending menu wait and a pending
+        // reopen, so neither can yank the student to a page they have
+        // already moved on from. This runs before the early returns below.
+        if (menuTarget != null) {
+            if (url != menuTarget) cancelMenuObserver()
+            menuRequest = null
+            menuTarget = null
+        }
+        if (reopen != null && reopen?.url != url) reopen = null
         if (url.contains("/download", ignoreCase = true)) return
+        // Menu urls are ERP-relative ('' is Home). An absolute off-ERP,
+        // protocol-relative, backslash/control-carrying or non-web url is not
+        // a menu page and is never recorded, reopened or offered as a recent.
+        if (url.isNotEmpty() && !vtopMenuUrlAllowed(url)) return
+        navEpoch++
+        // A payment page is never recorded — not in history, not as the current page, not in
+        // recents — so it can never be stepped back to, reopened or offered again. The click
+        // is refused in the page first; this is the native refusal if one slips through.
+        val sidebarTitle = sidebar?.firstOrNull { it.url == url }?.title.orEmpty()
+        if (url.isNotEmpty() &&
+            (isBlockedVtopTitle(title) || isBlockedVtopTitle(sidebarTitle) || paymentLikeMenuUrl(url))
+        ) {
+            purgeBlockedPages()
+            // The payment content may already be on screen (loaded in place):
+            // a notice over it is not enough, so go Home and let the notice
+            // survive that load instead.
+            blockedNotice = VTOP_PAYMENT_NOTICE
+            Log.warn(VTOP_LOG_SRC, "payment blocked", flow, mapOf("route" to "visited"))
+            return home(reload = true)
+        }
+        purgeBlockedPages()
         val restored = restoring
         restoring = null
         if (restored != null && restored == url) return
-        val visit = VtopPage(url, title.ifEmpty { "ERP" }, sidebar?.firstOrNull { it.url == url }?.section.orEmpty())
+        val visit = VtopPage(url, title.take(200).ifEmpty { "ERP" }, sidebar?.firstOrNull { it.url == url }?.section.orEmpty().take(200))
         when {
             // Home is the root; nothing before it is worth returning to.
             url.isEmpty() -> history.clear().also { history += visit }
             history.lastOrNull()?.url == url -> history[history.lastIndex] = visit
             else -> {
                 history += visit
-                if (history.size > 30) history.removeAt(0)
+                // Cap the chain without evicting the Home root at index 0:
+                // Back must still be able to unwind to Home after 30 pages.
+                if (history.size > 30) {
+                    history.removeAt(if (history.firstOrNull()?.url.isNullOrEmpty()) 1 else 0)
+                }
             }
         }
         page = visit.takeIf { url.isNotEmpty() }
@@ -361,11 +666,24 @@ internal class VtopIosBrowser(
     }
 
     private fun handle(name: String, args: List<*>) {
+        // Bridge messages are a short name plus small args; anything larger
+        // is not ours, and a huge title/url must not be scanned whole below.
+        if (name.length > 64 || args.size > 2) return
         when (name) {
             "vtopScroll" -> innerAtTop = args.getOrNull(0).isTrue()
-            "vtopMenuChanged" -> visited(args.getOrNull(0) as? String ?: "", args.getOrNull(1) as? String ?: "")
+            // The page refused a payment click, pay action or off-ERP form submit.
+            "vtopPaymentBlocked" -> paymentBlocked("click")
+            "vtopMenuChanged" -> visited(
+                (args.getOrNull(0) as? String ?: "").take(2049),
+                (args.getOrNull(1) as? String ?: "").take(500),
+            )
             "vtopMenuResult" -> if (args.getOrNull(0) == menuRequest) {
-                if (args.getOrNull(1).isTrue()) menuRequest = null else menuFailed()
+                if (args.getOrNull(1).isTrue()) {
+                    menuRequest = null
+                    menuTarget = null
+                } else {
+                    menuFailed()
+                }
             }
             "vtopActivity" -> activity(args.getOrNull(0) as? Map<*, *> ?: return)
         }
@@ -373,8 +691,8 @@ internal class VtopIosBrowser(
 
     private fun activity(event: Map<*, *>) {
         when (event["type"]) {
-            "activity" -> requests = event.number("active").toInt()
-            "ready" -> whenSignedIn(onAuthenticated)
+            "activity" -> requests = event.number("active").coerceIn(0L, 999L).toInt()
+            "ready" -> whenSignedIn(then = onAuthenticated)
             // A request inside the page landed on the login page: the session ran out while browsing.
             "login" -> {
                 Log.info(VTOP_LOG_SRC, "login page in request", flow)
@@ -385,16 +703,33 @@ internal class VtopIosBrowser(
         }
     }
 
-    private fun whenSignedIn(then: () -> Unit) {
+    /**
+     * [then] only for the document the check was asked on: a move to the login
+     * page (or anywhere else) in between must not be read as signed-in, and a
+     * reopen armed for that document must not yank the student later ([stale]).
+     */
+    private fun whenSignedIn(stale: () -> Unit = {}, then: () -> Unit) {
         val web = view ?: return
-        web.ask(VtopScripts.AUTHENTICATED) { signedIn -> if (signedIn && view == web) then() }
+        val askedUrl = web.URL
+        web.ask(VtopScripts.AUTHENTICATED) { signedIn ->
+            val bound = view == web && web.URL?.absoluteString == askedUrl?.absoluteString &&
+                askedUrl?.let(::isVtop) == true && askedUrl?.let(::isLogin) != true
+            when {
+                signedIn && bound -> then()
+                !bound && view == web -> stale()
+                else -> {}
+            }
+        }
     }
 
     /** Kotlin can't observe `estimatedProgress` (KVO needs an Objective-C override), so it is read while a page loads. */
     private fun trackProgress(web: WKWebView) {
-        trackingProgress = view == web && pageLoading
-        if (!trackingProgress) return
-        progress = (web.estimatedProgress * 100).toInt()
+        if (view != web || !pageLoading) {
+            if (trackingProgress == web) trackingProgress = null
+            return
+        }
+        trackingProgress = web
+        progress = (web.estimatedProgress * 100).toInt().coerceIn(0, 100)
         later(100) { trackProgress(web) }
     }
 
@@ -405,20 +740,33 @@ internal class VtopIosBrowser(
 
     private fun started(web: WKWebView, started: WKNavigation?) {
         navigation = started
+        // A full-document navigation replaces the document a pending menu
+        // wait was observing; its script is gone, so the native wait must go
+        // too or its 11s timer fails over this new page. (A menu click that
+        // navigates in place starts no document, and one that navigates
+        // fully already reported via visited.)
+        menuRequest = null
+        menuTarget = null
+        restoring = null
         pageStart = nanoTime()
         pageLoading = true
         requests = 0
         progress = 0
-        error = null
+        // A payment notice pending from a stopped departure shows over this ERP page.
+        error = blockedNotice
+        blockedNotice = null
         innerAtTop = true
-        if (!trackingProgress) trackProgress(web)
+        if (trackingProgress != web) trackProgress(web)
     }
 
     private fun finished(web: WKWebView) {
+        if (stopOffErp(web)) return
         loadEnded()
         hasContent = true
+        address = vtopAddress(web.URL?.absoluteString)
         stepBack()
         val url = web.URL?.takeIf(::isVtop) ?: return
+        blockedRecoveryUrl = null
         IosCookiePort.syncFromWebView(url.absoluteString.orEmpty())
         val path = url.path.orEmpty()
         if (isLogin(url)) {
@@ -428,20 +776,66 @@ internal class VtopIosBrowser(
         Log.info(VTOP_LOG_SRC, "page loaded", flow, mapOf("path" to path, "ms" to ((nanoTime() - pageStart) / 1_000_000).toString()))
         // The header's height is known only now.
         web.evaluateJavaScript(VtopScripts.preferences(dark, compact, desktop), null)
-        whenSignedIn {
+        whenSignedIn(stale = { reopen = null }) {
             onAuthenticated()
-            reopen?.takeIf { it.url.isNotEmpty() }?.let {
-                Log.info(VTOP_LOG_SRC, "reopen page", flow, mapOf("menu" to vtopUrlPath(it.url)))
-                openMenu(it.url)
-            }
+            // Reopening after sign-in or a reload never reopens a payment page.
+            val target = reopen?.takeIf { it.url.isNotEmpty() }
             reopen = null
+            when {
+                target == null -> {}
+                isBlockedPage(target) -> paymentBlocked("reopen")
+                else -> {
+                    Log.info(VTOP_LOG_SRC, "reopen page", flow, mapOf("menu" to vtopUrlPath(target.url)))
+                    openMenu(target.url)
+                }
+            }
         }
+    }
+
+    /**
+     * Stops a main-frame page that committed off ERP — a gateway POST or redirect chain that
+     * slipped past the navigation-action policy (WebKit does not re-ask it for every redirect
+     * hop). The load stops, the notice shows, and the student steps back to the ERP page they
+     * were on (or Home): never an external hand-off, never a payment WebView. Returns true
+     * when the page was stopped; the toolbar keeps showing the ERP address meanwhile.
+     */
+    private fun stopOffErp(web: WKWebView): Boolean {
+        val url = web.URL?.absoluteString ?: return false
+        if (!vtopMainFramePageBlocked(url)) return false
+        web.stopLoading()
+        loadEnded()
+        requests = 0
+        progress = 0
+        Log.warn(VTOP_LOG_SRC, "payment blocked", flow, mapOf("route" to "page started off ERP", "host" to vtopAddress(url)?.host.orEmpty()))
+        val target = previousDocument()
+        when {
+            // Already recovered from this exact departure once without an ERP page
+            // finishing since: stay stopped rather than bounce back and forth.
+            blockedRecoveryUrl == url -> error = VTOP_PAYMENT_NOTICE
+            target != null -> {
+                blockedRecoveryUrl = url
+                web.goToBackForwardListItem(target)
+                blockedNotice = VTOP_PAYMENT_NOTICE
+            }
+            startUrl?.let { vtopAddress(it)?.erp } == true -> {
+                blockedRecoveryUrl = url
+                // Recovery Home shows the notice there; a reopen armed for an
+                // earlier load must not yank the student off it afterwards.
+                reopenArmedHome = false
+                home(reload = true)
+                blockedNotice = VTOP_PAYMENT_NOTICE
+            }
+            else -> error = VTOP_PAYMENT_NOTICE
+        }
+        return true
     }
 
     private fun failed(failed: WKNavigation?, why: NSError) {
         // Another load took its place.
         if (failed != null && failed != navigation) return
         loadEnded()
+        progress = 0
+        requests = 0
         // Stopped by the app or turned into a download: the page before it is still there.
         if (why.domain == "WebKitErrorDomain" || (why.domain == NSURLErrorDomain && why.code == NSURLErrorCancelled)) return
         Log.warn(VTOP_LOG_SRC, "load failed", flow, mapOf("domain" to why.domain.orEmpty(), "code" to why.code.toString()))
@@ -450,34 +844,104 @@ internal class VtopIosBrowser(
         error = vtopLoadErrorMessage(timedOut = timedOut, online = hostFailed)
     }
 
-    /** True when the web view may load [action] itself; a link out of ERP opens in the browser. */
+    /**
+     * True when the web view may load [action] itself. Everything leaving ERP goes
+     * through the same policy Android uses ([vtopNavigation]): only a tapped ordinary
+     * https link opens in the browser (through the confined generic opener), a tapped
+     * mail/phone link opens its app, and a pay link, a form POST or redirect off ERP,
+     * a script navigation, an http link and every other scheme are stopped — never
+     * handed off. WebKit has no redirect flag; a redirect is not a link activation,
+     * so it arrives with no gesture and is stopped the same way.
+     */
     private fun allows(action: WKNavigationAction): Boolean {
         val url = action.request.URL ?: return false
         val scheme = url.scheme?.lowercase()
-        // No target frame: a new window.
+        // No target frame: a new window, judged as the main frame.
         val main = action.targetFrame?.mainFrame ?: true
-        val fields = mapOf("main" to main.toString())
-        return when {
-            isVtop(url) || scheme == "about" || scheme == "blob" -> true
-            scheme !in SAFE_SCHEMES -> {
-                Log.warn(VTOP_LOG_SRC, "blocked scheme", flow, fields + ("scheme" to scheme.orEmpty()))
+        // A userinfo-disguised host is never ERP, and a payment route is refused
+        // on ERP's own host too — before the request is sent, not when its
+        // response lands: a POST to a pay endpoint must never be made at all.
+        if (url.user != null || url.password != null) {
+            Log.warn(VTOP_LOG_SRC, "blocked userinfo url", flow, mapOf("host" to url.host.orEmpty()))
+            return false
+        }
+        if (isPaymentLikeVtopUrl(url.absoluteString.orEmpty())) {
+            if (main) paymentBlocked("pay link") else Log.warn(VTOP_LOG_SRC, "payment blocked", flow, mapOf("route" to "frame link"))
+            return false
+        }
+        if (isVtop(url)) return true
+        // about:/blob: are not a blanket pass (Android blocks both as schemes): a main-frame
+        // about:blank would blank ERP, and a foreign blob: would render another origin's page
+        // in ERP's place. Only a subframe's about:, ERP's own blob:, and a main-frame blob:
+        // download (judged again by the download gate) load here.
+        if (scheme == "about" || scheme == "blob") {
+            val allowed = vtopInViewSchemeAllowed(url, main, action.shouldPerformDownload)
+            if (!allowed) Log.warn(VTOP_LOG_SRC, "blocked scheme", flow, mapOf("scheme" to scheme.orEmpty(), "main" to main.toString()))
+            return allowed
+        }
+        val raw = url.absoluteString.orEmpty()
+        return when (
+            vtopNavigation(
+                url = raw,
+                isMainFrame = main,
+                hasGesture = action.navigationType == WKNavigationType.WKNavigationTypeLinkActivated,
+                isRedirect = false,
+                method = action.request.HTTPMethod.orEmpty(),
+            )
+        ) {
+            VtopNavigation.LoadInWebView -> true
+            VtopNavigation.OpenExternal -> {
+                Log.info(VTOP_LOG_SRC, "left ERP", flow, mapOf("host" to url.host.orEmpty(), "main" to main.toString()))
+                val opened = if (scheme == "mailto" || scheme == "tel") {
+                    // The generic opener is https-only; a tapped contact link the
+                    // policy already strictly parsed goes to its app directly.
+                    isSafeContactUrl(raw) && run {
+                        // The result is async: claiming success here would
+                        // swallow the no-app case (a tel: link on iPad, say)
+                        // with no toast and nothing opened.
+                        UIApplication.sharedApplication.openURL(url, emptyMap<Any?, Any>()) { opened ->
+                            if (!opened) showToast("Can't open link", "No app on this phone opens it.", tone = ToastTone.Error)
+                        }
+                        true
+                    }
+                } else {
+                    Platform.actions.openUrl(raw)
+                }
+                if (!opened) showToast("Can't open link", "No app on this phone opens it.", tone = ToastTone.Error)
                 false
             }
-            // As on Android, where only a frame's other schemes are blocked (ERP's login shows a CAPTCHA in one).
-            !main -> scheme == "https" || scheme == "http"
-            else -> {
-                Log.info(VTOP_LOG_SRC, "left ERP", flow, fields + ("host" to url.host.orEmpty()))
-                if (!Platform.actions.openUrl(url.absoluteString.orEmpty())) showToast("Can't open link", "No app on this phone opens it.", tone = ToastTone.Error)
+            VtopNavigation.BlockPayment -> {
+                Log.warn(VTOP_LOG_SRC, "payment blocked", flow, mapOf("route" to "pay link"))
+                error = VTOP_PAYMENT_NOTICE
+                false
+            }
+            VtopNavigation.BlockOffErp -> {
+                if (main) {
+                    Log.warn(VTOP_LOG_SRC, "payment blocked", flow, mapOf("route" to "off-ERP navigation", "host" to url.host.orEmpty()))
+                    error = VTOP_PAYMENT_NOTICE
+                }
+                false
+            }
+            VtopNavigation.BlockScheme -> {
+                Log.warn(VTOP_LOG_SRC, "blocked scheme", flow, mapOf("scheme" to scheme.orEmpty(), "main" to main.toString()))
                 false
             }
         }
     }
 
-    /** Attachments, and what Android's web view can't show either: PDFs go to Docs, not over ERP. */
+    /**
+     * Attachments, and what Android's web view can't show either: PDFs go to Docs, not over ERP.
+     * Only the main frame's, or ERP's own: a cross-origin frame must not drop files into Docs
+     * unasked. WebKit scopes the download's cookies and referer to its origin itself.
+     */
     private fun downloads(answer: WKNavigationResponse): Boolean {
+        if (!vtopDownloadAllowed(answer.forMainFrame, answer.response.URL)) return false
         val http = answer.response as? NSHTTPURLResponse
         val attached = http?.valueForHTTPHeaderField("Content-Disposition")?.trim()?.startsWith("attachment", ignoreCase = true) == true
-        return attached || !answer.canShowMIMEType || answer.response.MIMEType == "application/pdf"
+        // MIME types are case-insensitive and may carry parameters; a PDF in any spelling
+        // goes to Docs, never rendered over ERP.
+        val mime = answer.response.MIMEType?.substringBefore(';')?.trim()?.lowercase()
+        return attached || !answer.canShowMIMEType || mime == "application/pdf" || mime == "application/x-pdf"
     }
 
     private fun checkStatus(answer: WKNavigationResponse) {
@@ -506,34 +970,82 @@ internal class VtopIosBrowser(
 
         override fun userContentController(userContentController: WKUserContentController, didReceiveScriptMessage: WKScriptMessage) {
             val frame = didReceiveScriptMessage.frameInfo
-            if (didReceiveScriptMessage.webView != view || !frame.mainFrame || frame.securityOrigin.run { "$protocol://$host" } != VtopScripts.ORIGIN) return
+            if (didReceiveScriptMessage.webView != view || !frame.mainFrame || !isErpFrame(frame)) return
             val (name, args) = (didReceiveScriptMessage.body as? List<*>)?.takeIf { it.size == 2 } ?: return
             handle(name as? String ?: return, args as? List<*> ?: return)
         }
 
         override fun webView(webView: WKWebView, decidePolicyForNavigationAction: WKNavigationAction, decisionHandler: (WKNavigationActionPolicy) -> Unit) = decisionHandler(
             when {
+                // No gateway is ever reached from here, not even as a download: a payment-like
+                // download from the main frame or ERP itself is refused with the notice,
+                // before allows() could hand a tapped one to the browser. A cross-origin
+                // frame's is refused silently by the download gate below.
+                decidePolicyForNavigationAction.shouldPerformDownload &&
+                    isPaymentLikeVtopUrl(decidePolicyForNavigationAction.request.URL?.absoluteString.orEmpty()) &&
+                    (decidePolicyForNavigationAction.sourceFrame.mainFrame ||
+                        decidePolicyForNavigationAction.request.URL?.let(::isVtop) == true) -> {
+                    paymentBlocked("download")
+                    WKNavigationActionPolicy.WKNavigationActionPolicyCancel
+                }
+                // A main-frame link out of ERP was already opened in the browser by allows().
                 !allows(decidePolicyForNavigationAction) -> WKNavigationActionPolicy.WKNavigationActionPolicyCancel
-                decidePolicyForNavigationAction.shouldPerformDownload -> WKNavigationActionPolicy.WKNavigationActionPolicyDownload
-                else -> WKNavigationActionPolicy.WKNavigationActionPolicyAllow
+                !decidePolicyForNavigationAction.shouldPerformDownload -> WKNavigationActionPolicy.WKNavigationActionPolicyAllow
+                // The same gate as downloads(response): the initiating frame decides, so a
+                // cross-origin frame can't drop a file into Docs through a download link
+                // (target=_blank included) that the response path would have refused.
+                vtopDownloadAllowed(decidePolicyForNavigationAction.sourceFrame.mainFrame, decidePolicyForNavigationAction.request.URL) ->
+                    WKNavigationActionPolicy.WKNavigationActionPolicyDownload
+                else -> {
+                    Log.warn(VTOP_LOG_SRC, "blocked frame download", flow, mapOf("host" to decidePolicyForNavigationAction.request.URL?.host.orEmpty()))
+                    WKNavigationActionPolicy.WKNavigationActionPolicyCancel
+                }
             },
         )
 
         override fun webView(webView: WKWebView, decidePolicyForNavigationResponse: WKNavigationResponse, decisionHandler: (WKNavigationResponsePolicy) -> Unit) {
-            checkStatus(decidePolicyForNavigationResponse)
-            decisionHandler(if (downloads(decidePolicyForNavigationResponse)) WKNavigationResponsePolicy.WKNavigationResponsePolicyDownload else WKNavigationResponsePolicy.WKNavigationResponsePolicyAllow)
+            val answer = decidePolicyForNavigationResponse
+            val url = answer.response.URL
+            // The response is where a redirect chain or gateway POST lands when WebKit did
+            // not re-ask the action policy for the hop: a payment-like response is never
+            // rendered or downloaded, and the main frame never renders off ERP. An ordinary
+            // attachment off ERP still becomes a download, as on Android; a cross-origin
+            // frame's payment response is refused silently.
+            if (isPaymentLikeVtopUrl(url?.absoluteString.orEmpty())) {
+                if (answer.forMainFrame || url?.let(::isVtop) == true) {
+                    paymentBlocked("off-ERP response")
+                } else {
+                    Log.warn(VTOP_LOG_SRC, "payment blocked", flow, mapOf("route" to "frame response", "host" to url?.host.orEmpty()))
+                }
+                return decisionHandler(WKNavigationResponsePolicy.WKNavigationResponsePolicyCancel)
+            }
+            if (answer.forMainFrame && vtopMainFramePageBlocked(url?.absoluteString.orEmpty()) && !downloads(answer)) {
+                paymentBlocked("off-ERP response")
+                return decisionHandler(WKNavigationResponsePolicy.WKNavigationResponsePolicyCancel)
+            }
+            val download = downloads(answer)
+            // A download's error status is refused (with its own toast) at its
+            // destination; it must not also banner the page behind it.
+            if (!download) checkStatus(answer)
+            decisionHandler(if (download) WKNavigationResponsePolicy.WKNavigationResponsePolicyDownload else WKNavigationResponsePolicy.WKNavigationResponsePolicyAllow)
         }
 
-        override fun webView(webView: WKWebView, navigationAction: WKNavigationAction, didBecomeDownload: WKDownload) = download(didBecomeDownload)
+        override fun webView(webView: WKWebView, navigationAction: WKNavigationAction, didBecomeDownload: WKDownload) {
+            if (webView == view) download(didBecomeDownload)
+        }
 
-        override fun webView(webView: WKWebView, navigationResponse: WKNavigationResponse, didBecomeDownload: WKDownload) = download(didBecomeDownload)
+        override fun webView(webView: WKWebView, navigationResponse: WKNavigationResponse, didBecomeDownload: WKDownload) {
+            if (webView == view) download(didBecomeDownload)
+        }
 
         @ObjCSignatureOverride
         override fun webView(webView: WKWebView, didStartProvisionalNavigation: WKNavigation?) = started(webView, didStartProvisionalNavigation)
 
         @ObjCSignatureOverride
         override fun webView(webView: WKWebView, didCommitNavigation: WKNavigation?) {
+            if (stopOffErp(webView)) return
             hasContent = true
+            address = vtopAddress(webView.URL?.absoluteString)
             stepBack()
         }
 
@@ -547,23 +1059,37 @@ internal class VtopIosBrowser(
         override fun webView(webView: WKWebView, didFailNavigation: WKNavigation?, withError: NSError) = failed(didFailNavigation, withError)
 
         override fun webViewWebContentProcessDidTerminate(webView: WKWebView) {
+            if (webView != view) return
             Log.warn(VTOP_LOG_SRC, "render process gone", flow)
             onLost(flow.orEmpty())
         }
 
         override fun webView(webView: WKWebView, createWebViewWithConfiguration: WKWebViewConfiguration, forNavigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures): WKWebView? {
-            webView.loadRequest(forNavigationAction.request)
+            if (webView != view) return null
+            // Only ERP's own frames may open the one window: a cross-origin
+            // frame's new-window navigation, judged as the main frame, would
+            // otherwise replace ERP (or start its download) unasked.
+            val source = forNavigationAction.sourceFrame
+            if (!source.mainFrame && !isErpFrame(source)) {
+                Log.warn(VTOP_LOG_SRC, "blocked frame window", flow, mapOf("host" to forNavigationAction.request.URL?.host.orEmpty()))
+                return null
+            }
+            // One window, judged by the same policy: a new-window pay link, gateway form or
+            // script navigation is refused (or handed off) by allows(), never loaded here.
+            if (allows(forNavigationAction)) webView.loadRequest(forNavigationAction.request)
             return null
         }
 
+        // Only ERP's own frames may put a dialog over the app: a cross-origin frame's alert,
+        // confirm or prompt is answered as cancelled at once, never shown as ERP's.
         override fun webView(webView: WKWebView, runJavaScriptAlertPanelWithMessage: String, initiatedByFrame: WKFrameInfo, completionHandler: () -> Unit) =
-            ask(runJavaScriptAlertPanelWithMessage, cancel = false) { completionHandler() }
+            if (isErpFrame(initiatedByFrame)) ask(runJavaScriptAlertPanelWithMessage, cancel = false) { completionHandler() } else completionHandler()
 
         override fun webView(webView: WKWebView, runJavaScriptConfirmPanelWithMessage: String, initiatedByFrame: WKFrameInfo, completionHandler: (Boolean) -> Unit) =
-            ask(runJavaScriptConfirmPanelWithMessage) { completionHandler(it != null) }
+            if (isErpFrame(initiatedByFrame)) ask(runJavaScriptConfirmPanelWithMessage) { completionHandler(it != null) } else completionHandler(false)
 
         override fun webView(webView: WKWebView, runJavaScriptTextInputPanelWithPrompt: String, defaultText: String?, initiatedByFrame: WKFrameInfo, completionHandler: (String?) -> Unit) =
-            ask(runJavaScriptTextInputPanelWithPrompt, input = defaultText.orEmpty(), answer = completionHandler)
+            if (isErpFrame(initiatedByFrame)) ask(runJavaScriptTextInputPanelWithPrompt, input = defaultText.orEmpty(), answer = completionHandler) else completionHandler(null)
 
         // Taps and scrolls still reach the page.
         override fun gestureRecognizer(gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWithGestureRecognizer: UIGestureRecognizer): Boolean = true
@@ -586,21 +1112,122 @@ internal class VtopIosBrowser(
     }
 }
 
-/** A page's alert, confirm or prompt ([input]); [answer] gets null when cancelled, and is always called (WebKit stops the app otherwise). */
+/**
+ * A page's alert, confirm or prompt ([input]); [answer] gets null when cancelled, and is called
+ * exactly once (WebKit stops the app if it is never called, and if it is called twice). A screen
+ * that cannot present right now — none, off-window, mid-transition — answers as cancelled
+ * instead of leaving the page (and the handler) hanging.
+ */
 private fun ask(message: String, cancel: Boolean = true, input: String? = null, answer: (String?) -> Unit) {
-    val alert = UIAlertController.alertControllerWithTitle(null, message, UIAlertControllerStyleAlert)
-    input?.let { text -> alert.addTextFieldWithConfigurationHandler { it?.text = text } }
-    if (cancel) alert.addAction(UIAlertAction.actionWithTitle("Cancel", UIAlertActionStyleCancel) { answer(null) })
-    alert.addAction(UIAlertAction.actionWithTitle("OK", UIAlertActionStyleDefault) { answer((alert.textFields?.firstOrNull() as? UITextField)?.text.orEmpty()) })
-    topViewController()?.presentViewController(alert, animated = true, completion = null)
-    if (alert.presentingViewController == null) answer(null)
+    var answered = false
+    fun answerOnce(value: String?) {
+        if (answered) return
+        answered = true
+        answer(value)
+    }
+    val top = topViewController()
+    if (top == null || top.view.window == null || top.isBeingPresented || top.isBeingDismissed) return answerOnce(null)
+    val alert = UIAlertController.alertControllerWithTitle(
+        null,
+        message.take(2000).dropLastWhile { it.isHighSurrogate() },
+        UIAlertControllerStyleAlert,
+    )
+    input?.let { text ->
+        alert.addTextFieldWithConfigurationHandler {
+            it?.text = text.take(2000).dropLastWhile { ch -> ch.isHighSurrogate() }
+        }
+    }
+    if (cancel) alert.addAction(UIAlertAction.actionWithTitle("Cancel", UIAlertActionStyleCancel) { answerOnce(null) })
+    alert.addAction(UIAlertAction.actionWithTitle("OK", UIAlertActionStyleDefault) { answerOnce((alert.textFields?.firstOrNull() as? UITextField)?.text.orEmpty()) })
+    top.presentViewController(alert, animated = true) {
+        if (alert.presentingViewController == null) answerOnce(null)
+    }
+    if (alert.presentingViewController == null) answerOnce(null)
 }
 
 private fun WKWebView.ask(script: String, done: (Boolean) -> Unit) = evaluateJavaScript(script) { result, _ -> done(result.isTrue()) }
 
 private fun later(ms: Long, block: () -> Unit) = dispatch_after(dispatch_time(DISPATCH_TIME_NOW, ms * NSEC_PER_MSEC.toLong()), dispatch_get_main_queue(), block)
 
-private fun isVtop(url: NSURL) = "${url.scheme}://${url.host}" == VtopScripts.ORIGIN
+/** NSURL.port is null when no port is written; an explicit non-default port is another origin, not ERP. */
+private fun isVtop(url: NSURL) =
+    url.user == null && url.password == null &&
+        "${url.scheme?.lowercase()}://${url.host?.lowercase()}" == VtopScripts.ORIGIN && url.port?.intValue in setOf(null, 443)
+
+/**
+ * A menu url is ERP-relative or an ERP https url, bounded like every other
+ * menu url here. Anything else (`javascript:`, an off-ERP https link planted
+ * in a data-url) is never listed, recorded or opened.
+ */
+internal fun vtopMenuUrlAllowed(url: String): Boolean {
+    if (url.isEmpty() || url.length > 2048) return false
+    // Protocol-relative and backslash forms resolve off ERP in a browser
+    // even though they carry no scheme to check.
+    if (url.startsWith("//") || url.any { it == '\\' || it.code <= 0x20 || it.code == 0x7f }) return false
+    val colon = url.indexOf(':')
+    val scheme = if (colon > 0 && url.take(colon).none { it == '/' || it == '?' || it == '#' }) {
+        url.take(colon).lowercase()
+    } else {
+        ""
+    }
+    if (scheme.isEmpty()) return true
+    return scheme in setOf("http", "https") && NSURL.URLWithString(url)?.let(::isVtop) == true
+}
+
+/**
+ * True when a main-frame page that committed at [url] must be stopped: the
+ * shared http(s) rule ([vtopPageStartedBlocked]), plus every non-web scheme
+ * a redirect chain could land on (`data:`, `about:blank`, `file:`) — the
+ * shared rule returns false for those, so a committed `data:` page would
+ * render over ERP with the ERP title still in the toolbar. ERP's own
+ * `blob:` page is the one non-web page allowed in view.
+ */
+internal fun vtopMainFramePageBlocked(url: String): Boolean {
+    if (url.isEmpty()) return false
+    if (vtopPageStartedBlocked(url)) return true
+    val scheme = url.substringBefore(':', "").lowercase()
+    if (scheme == "http" || scheme == "https") return false
+    if (scheme == "blob") {
+        return NSURL.URLWithString(url.drop("blob:".length))?.let(::isVtop) != true
+    }
+    return true
+}
+
+/**
+ * Whether a download's final URL may be saved to Docs, judged again at its
+ * destination because WebKit follows redirects the navigation policy is not
+ * re-asked about: ERP itself, an ordinary safe https file, or a `blob:` the
+ * initiation gate already judged. Plain http, a userinfo/IP/intranet host, a
+ * non-443 port and every payment-like route are refused, as on Android.
+ */
+internal fun vtopDownloadFinalAllowed(url: NSURL?): Boolean {
+    val raw = url?.absoluteString.orEmpty()
+    if (raw.isEmpty() || isPaymentLikeVtopUrl(raw) || isPaymentLikeExternalUrl(raw)) return false
+    if (url?.scheme?.lowercase() == "blob") return true
+    return (url?.let(::isVtop) == true) || isSafeExternalUrl(raw)
+}
+
+/** Whether [frame] is ERP's own (any frame of it). WKSecurityOrigin.port is 0 when the default port is used. */
+private fun isErpFrame(frame: WKFrameInfo): Boolean =
+    frame.securityOrigin.run { "${protocol.lowercase()}://${host.lowercase()}" } == VtopScripts.ORIGIN &&
+        frame.securityOrigin.port.toInt() in setOf(0, 443)
+
+/**
+ * Whether an `about:`/`blob:` navigation may load in the web view: a subframe's `about:`
+ * (ERP's blank frames), ERP's own `blob:` page, or a main-frame `blob:` download. A main-frame
+ * `about:` or a foreign `blob:` page never replaces ERP.
+ */
+internal fun vtopInViewSchemeAllowed(url: NSURL, mainFrame: Boolean, download: Boolean): Boolean =
+    when (url.scheme?.lowercase()) {
+        "about" -> !mainFrame
+        "blob" -> (download && mainFrame) ||
+            url.absoluteString?.drop("blob:".length)?.let { NSURL.URLWithString(it) }?.let(::isVtop) == true
+        else -> false
+    }
+
+/** Only the main frame's downloads, or ERP's own, reach Docs; a cross-origin frame's never do, and a payment-like one never does. */
+internal fun vtopDownloadAllowed(mainFrame: Boolean, url: NSURL?): Boolean =
+    (mainFrame || url?.let(::isVtop) == true) && !isPaymentLikeVtopUrl(url?.absoluteString.orEmpty())
 
 private fun isLogin(url: NSURL) = url.path.orEmpty().startsWith("/vtop/login")
 

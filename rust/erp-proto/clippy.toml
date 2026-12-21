@@ -9,8 +9,10 @@ disallowed-types = [
     { path = "std::fs::File", reason = "erp-proto has no filesystem I/O" },
     { path = "std::fs::OpenOptions", reason = "erp-proto has no filesystem I/O" },
     { path = "std::net::TcpStream", reason = "erp-proto has no network I/O" },
+    { path = "std::net::TcpListener", reason = "erp-proto has no network I/O" },
     { path = "std::net::UdpSocket", reason = "erp-proto has no network I/O" },
     { path = "std::process::Command", reason = "erp-proto spawns no processes" },
+    { path = "std::thread::Builder", reason = "erp-proto spawns no threads" },
 ]
 
 disallowed-methods = [
@@ -27,4 +29,18 @@ disallowed-methods = [
     { path = "std::env::var", reason = "erp-proto reads no environment variables" },
     { path = "std::env::var_os", reason = "erp-proto reads no environment variables" },
     { path = "std::thread::spawn", reason = "erp-proto spawns no threads" },
+    { path = "std::fs::create_dir", reason = "erp-proto has no filesystem I/O" },
+    { path = "std::fs::create_dir_all", reason = "erp-proto has no filesystem I/O" },
+    { path = "std::fs::copy", reason = "erp-proto has no filesystem I/O" },
+    { path = "std::fs::metadata", reason = "erp-proto has no filesystem I/O" },
+    { path = "std::fs::symlink_metadata", reason = "erp-proto has no filesystem I/O" },
+    { path = "std::fs::canonicalize", reason = "erp-proto has no filesystem I/O" },
+    { path = "std::fs::read_link", reason = "erp-proto has no filesystem I/O" },
+    { path = "std::fs::hard_link", reason = "erp-proto has no filesystem I/O" },
+    { path = "std::fs::set_permissions", reason = "erp-proto has no filesystem I/O" },
+    { path = "std::env::current_dir", reason = "erp-proto has no environment reads" },
+    { path = "std::env::temp_dir", reason = "erp-proto has no environment reads" },
+    { path = "std::env::current_exe", reason = "erp-proto has no environment reads" },
+    { path = "std::process::exit", reason = "erp-proto has no process control" },
+    { path = "std::process::abort", reason = "erp-proto has no process control" },
 ]

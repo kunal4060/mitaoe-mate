@@ -11,7 +11,7 @@ use tracing::{info, warn};
 use vtop_client::types::AcademicCalendarData;
 
 use crate::sync::{RunOpts, asking};
-use crate::{CALENDAR, Core, PAGES, traced};
+use crate::{CALENDAR, Core, PAGES, plain_semester_id, traced};
 use vmate_domain::biometric_job::BiometricRun;
 use vmate_domain::biometric_job::BiometricRunEnd;
 use vmate_domain::biometric_job::BiometricStep;
@@ -39,6 +39,18 @@ const BACKOFF_SECS: u64 = 30;
 /// Told `done` of `total` days as they come in, for the worker's progress and notification.
 pub trait BiometricProgress: Send + Sync {
     fn on_progress(&self, done: u32, total: u32);
+}
+
+/// `progress.on_progress`, panic-contained: a Kotlin throw across FFI must
+/// not unwind the worker run (the lock-hierarchy rule for foreign callbacks).
+fn tell(progress: &Arc<dyn BiometricProgress>, done: u32, total: u32) {
+    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        progress.on_progress(done, total);
+    }))
+    .is_err()
+    {
+        warn!("biometric progress listener failed");
+    }
 }
 
 /// WorkManager's backoff for [`BiometricRun::Retry`], in seconds.
@@ -95,7 +107,7 @@ fn windows(days: &[i32]) -> Vec<(i32, i32)> {
 pub fn biometric_after_stall(fetched: u32, attempt: u32) -> BiometricStallNext {
     if fetched > 0 {
         BiometricStallNext::Rerun
-    } else if attempt + 1 >= MAX_STALLS {
+    } else if attempt.saturating_add(1) >= MAX_STALLS {
         BiometricStallNext::GiveUp
     } else {
         BiometricStallNext::Retry
@@ -164,7 +176,7 @@ impl Core {
         };
         let total = if total == 0 { missing() } else { total };
         let mut done = total.saturating_sub(missing());
-        progress.on_progress(done, total);
+        tell(&progress, done, total);
         let mut fetched = 0;
         let outcome = loop {
             let elapsed = clock.now_ms() - started;
@@ -180,13 +192,13 @@ impl Core {
                 BiometricStep::Done { fetched: more } => {
                     fetched += more;
                     done = total;
-                    progress.on_progress(done, total);
+                    tell(&progress, done, total);
                     break BiometricRun::Done;
                 }
                 BiometricStep::More { fetched: more } => {
                     fetched += more;
                     done = total.saturating_sub(missing());
-                    progress.on_progress(done, total);
+                    tell(&progress, done, total);
                     let now = clock.now_ms();
                     if now - started >= RUN_LIMIT_MS {
                         break BiometricRun::Rerun { delay_secs: 0 };
@@ -238,10 +250,19 @@ impl Core {
         today_ist: i32,
         skipped: &HashSet<i32>,
     ) -> Vec<i32> {
+        // The semester names a cache folder: a traversal id must not aim
+        // the calendar read outside `pages/`.
+        if !plain_semester_id(semester) {
+            return Vec::new();
+        }
         let path = format!("{PAGES}/{semester}/{CALENDAR}");
-        let class_days = self
+        let mut class_days = self
             .read_kept::<AcademicCalendarData>(&path)
             .map_or_default(|data| SemesterCalendar::of(&data).class_days());
+        // A calendar listing a day twice fetched it twice in one chunk and
+        // counted it twice towards the job's progress.
+        class_days.sort_unstable();
+        class_days.dedup();
         class_days
             .into_iter()
             .filter(|&day| day <= today_ist && !skipped.contains(&day))
@@ -260,6 +281,7 @@ impl Core {
     ) -> BiometricStep {
         let clock = self.shared.runtime.clock().clone();
         let started_ms = clock.now_ms();
+        let budget_ms = i64::try_from(budget_ms).unwrap_or(i64::MAX);
         let today = records::ist_day(started_ms);
         let student = self.student().unwrap_or_default();
         let skip_key = (student, semester.to_owned());
@@ -298,7 +320,7 @@ impl Core {
         let last_idx = chunks.len().saturating_sub(1);
 
         for (idx, chunk) in chunks.into_iter().enumerate() {
-            if fetched > 0 && clock.now_ms().saturating_sub(started_ms) >= budget_ms as i64 {
+            if fetched > 0 && clock.now_ms().saturating_sub(started_ms) >= budget_ms {
                 info!(fetched, "biometric step budget reached");
                 return BiometricStep::More { fetched };
             }
@@ -366,14 +388,18 @@ impl Core {
             }
 
             if idx < last_idx {
-                if clock.now_ms().saturating_sub(started_ms) >= budget_ms as i64 {
+                if clock.now_ms().saturating_sub(started_ms) >= budget_ms {
                     info!(fetched, "biometric step budget reached");
                     return BiometricStep::More { fetched };
                 }
                 if gap_ms > 0 {
-                    clock.sleep(gap_ms).await;
+                    // Never sleep past the budget (and so past the worker's
+                    // run limit) for a gap between batches.
+                    let elapsed = clock.now_ms().saturating_sub(started_ms);
+                    let left = u64::try_from(budget_ms.saturating_sub(elapsed)).unwrap_or(0);
+                    clock.sleep(gap_ms.min(left)).await;
                 }
-                if clock.now_ms().saturating_sub(started_ms) >= budget_ms as i64 {
+                if clock.now_ms().saturating_sub(started_ms) >= budget_ms {
                     info!(fetched, "biometric step budget reached");
                     return BiometricStep::More { fetched };
                 }

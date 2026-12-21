@@ -74,8 +74,18 @@ object IosSecretPort : SecretPort {
 
     private class KeyError(val reason: String) : Exception(reason)
 
+    /**
+     * Aliases are fixed tokens ("account.password", "cookies", "gmail"), as
+     * on Android. The alias also becomes a simulator key filename, so a
+     * derived alias with '/' would write outside the support folder there.
+     */
+    private fun usableAlias(alias: String): Boolean =
+        alias.length in 1..64 && !alias.startsWith('.') && !alias.endsWith('.') &&
+            ".." !in alias && alias.all { (it.isLetterOrDigit() && it.code < 128) || it in "._-" }
+
     @Suppress("SwallowedException") // SecretError takes only the reason.
     override fun seal(alias: String, plain: ByteArray): ByteArray = try {
+        if (!usableAlias(alias)) throw KeyError("bad alias")
         val key = key(alias, create = true) ?: throw KeyError("no key")
         try {
             encrypt(key, plain)
@@ -84,9 +94,14 @@ object IosSecretPort : SecretPort {
         }
     } catch (e: KeyError) {
         throw SecretError.Unavailable(e.reason)
+    } catch (e: Exception) {
+        // As on Android: any other failure is Unavailable (sealed data kept),
+        // never an exception escaping into Rust as a crash.
+        throw SecretError.Unavailable(e::class.simpleName ?: "Exception")
     }
 
     override fun open(alias: String, sealed: ByteArray): SecretOpen = try {
+        if (!usableAlias(alias)) throw KeyError("bad alias")
         // No key: sealed on another phone, or by an install whose key is gone.
         key(alias, create = false)?.let { key ->
             try {
@@ -97,6 +112,8 @@ object IosSecretPort : SecretPort {
         } ?: SecretOpen.WrongKey
     } catch (e: KeyError) {
         SecretOpen.Unavailable(e.reason)
+    } catch (e: Exception) {
+        SecretOpen.Unavailable(e::class.simpleName ?: "Exception")
     }
 
     private fun decrypt(key: SecKeyRef, sealed: ByteArray): SecretOpen = try {
@@ -157,8 +174,16 @@ object IosSecretPort : SecretPort {
         val path = supportFile("mitaoemate.$alias.simulator-key")
         val saved = NSData.dataWithContentsOfFile(path)
         if (saved != null) {
-            return checked { error ->
-                SecKeyCreateWithData(cf(saved) as CFDataRef?, dictionary(p256() + (kSecAttrKeyClass to kSecAttrKeyClassPrivate)), error.ptr)
+            try {
+                return checked { error ->
+                    SecKeyCreateWithData(cf(saved) as CFDataRef?, dictionary(p256() + (kSecAttrKeyClass to kSecAttrKeyClassPrivate)), error.ptr)
+                }
+            } catch (e: KeyError) {
+                // A corrupt key file opens nothing sealed under it either
+                // way; on a create, mint over it instead of failing every
+                // seal forever. An open keeps the error (Unavailable), so
+                // sealed data is kept, not dropped as WrongKey.
+                if (!create) throw e
             }
         }
         if (!create) return null

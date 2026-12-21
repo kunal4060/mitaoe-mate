@@ -404,8 +404,9 @@ pub(super) const RULES: &[Rule] = &[
             let t = r
                 .time
                 .as_ref()
-                .filter(|t| t.minutes > 0 && t.lab_minutes * 100 >= t.minutes * 35)?;
-            let share = t.lab_minutes * 100 / t.minutes;
+                .filter(|t| t.minutes > 0 && i64::from(t.lab_minutes) * 100 >= i64::from(t.minutes) * 35)?;
+            // i64: a saturated minutes total overflowed i32 here.
+            let share = (i64::from(t.lab_minutes) * 100 / i64::from(t.minutes)) as i32;
             some(
                 "Lab Rat Anthem",
                 format!("{} h in labs ({share}%)", hours(t.lab_minutes)),
@@ -454,9 +455,16 @@ pub(super) const RULES: &[Rule] = &[
         key: K::BusiestDay,
         track: |r| {
             let t = r.time.as_ref()?;
-            let n = *t.classes_by_weekday.get(t.busiest_weekday as usize)?;
+            // The weekday with the most classes (the earliest of equals):
+            // `busiest_weekday` is by attended minutes, which a long lab
+            // day can win with fewer classes than another weekday.
+            let (at, &n) = t
+                .classes_by_weekday
+                .iter()
+                .enumerate()
+                .max_by_key(|&(at, &n)| (n, std::cmp::Reverse(at)))?;
             (n >= 40).then_some(())?;
-            let day = weekday(t.busiest_weekday)?;
+            let day = weekday(at as i32)?;
             some(
                 &format!("{day} Heavy Rotation"),
                 format!("Busiest day · {n} classes"),
@@ -1177,7 +1185,7 @@ fn genre(r: &WrappedReport, grades: bool, hostel: bool) -> &'static str {
         (
             r.time
                 .as_ref()
-                .is_some_and(|t| t.minutes > 0 && t.lab_minutes * 100 >= t.minutes * 35),
+                .is_some_and(|t| t.minutes > 0 && i64::from(t.lab_minutes) * 100 >= i64::from(t.minutes) * 35),
             "Lab-Coat Ambient",
         ),
         (early(r).is_some_and(|p| p < 70), "8 AM FFCS-Regret Lo-Fi"),
@@ -1333,7 +1341,9 @@ pub(super) fn fnv1a(basis: u64, bytes: &[u8]) -> u64 {
 // Words.
 
 fn hours(minutes: i32) -> i32 {
-    (minutes + 30) / 60
+    // Saturating: a saturated minutes total (places sums saturate) plus
+    // 30 wrapped the hours negative.
+    minutes.saturating_add(30) / 60
 }
 
 fn weekday(day: i32) -> Option<&'static str> {
@@ -1348,9 +1358,15 @@ fn plural(n: i32, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
-/// 24.0 as "24", 24.5 as "24.5".
-fn credits(value: f64) -> String {
-    if value.fract() == 0.0 {
+/// 24.0 as "24", 24.5 as "24.5". Drift-scale credits stay scientific, as
+/// the slides' `credits` holds them: the saturated semester total
+/// otherwise printed as a 309-digit stat line.
+pub(super) fn credits(value: f64) -> String {
+    if !value.is_finite() {
+        "—".to_string()
+    } else if value.abs() >= 1e15 {
+        format!("{value:e}")
+    } else if value.fract() == 0.0 {
         format!("{value:.0}")
     } else {
         format!("{value:.1}")

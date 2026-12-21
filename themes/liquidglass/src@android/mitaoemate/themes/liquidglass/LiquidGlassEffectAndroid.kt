@@ -1,12 +1,15 @@
 package mitaoemate.themes.liquidglass
 
+import android.app.ActivityManager
 import android.graphics.RenderEffect as AndroidRenderEffect
 import android.graphics.RuntimeShader
 import android.graphics.Shader
 import android.os.Build
+import android.os.PowerManager
 import androidx.annotation.RequiresApi
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RenderEffect
 import androidx.compose.ui.graphics.asComposeRenderEffect
@@ -114,7 +117,22 @@ half4 main(float2 fragCoord) {
 }
 """
 
-internal actual fun supportsLiveGlassBackdrop(): Boolean = Build.VERSION.SDK_INT >= 31
+internal actual val liveGlassPlatformCapable: Boolean
+    get() = Build.VERSION.SDK_INT >= 31
+
+@Composable
+internal actual fun supportsLiveGlassBackdrop(): Boolean {
+    if (!liveGlassPlatformCapable) return false
+    val context = LocalContext.current
+    // Live backdrop records the whole screen per draw; low-RAM devices and
+    // battery-saver get the static frosted overlay instead (P1 #15). Read in
+    // composition, so toggling battery-saver applies on the next recomposition.
+    val lowRam = remember(context) {
+        context.getSystemService(ActivityManager::class.java)?.isLowRamDevice == true
+    }
+    val powerSave = context.getSystemService(PowerManager::class.java)?.isPowerSaveMode == true
+    return !lowRam && !powerSave
+}
 
 @Composable
 internal actual fun rememberPlatformGlassEffect(
@@ -194,26 +212,27 @@ private fun createAgslGlassEffect(
     tintAlpha: Float,
     dark: Boolean,
 ): RenderEffect? {
-    if (width <= 2f || height <= 2f) return null
+    if (!width.isFinite() || !height.isFinite() || width <= 2f || height <= 2f) return null
     val maxCorner = min(width, height) * 0.5f
     shader.setFloatUniform("resolution", width, height)
-    shader.setFloatUniform("cornerRadius", cornerRadiusPx.coerceIn(0f, maxCorner))
-    shader.setFloatUniform("refraction", refraction.coerceIn(0f, 1.5f))
-    shader.setFloatUniform("dispersion", dispersion.coerceIn(0f, 1.5f))
-    shader.setFloatUniform("lensBoost", lensBoost.coerceIn(0f, 0.25f))
-    shader.setFloatUniform("rimStrength", rimStrength.coerceIn(0f, 1.5f))
+    shader.setFloatUniform("cornerRadius", cornerRadiusPx.finiteOr(0f).coerceIn(0f, maxCorner))
+    shader.setFloatUniform("refraction", refraction.finiteOr(0f).coerceIn(0f, 1.5f))
+    shader.setFloatUniform("dispersion", dispersion.finiteOr(0f).coerceIn(0f, 1.5f))
+    shader.setFloatUniform("lensBoost", lensBoost.finiteOr(0f).coerceIn(0f, 0.25f))
+    shader.setFloatUniform("rimStrength", rimStrength.finiteOr(0f).coerceIn(0f, 1.5f))
     shader.setFloatUniform(
         "tintColor",
-        tintColor.red,
-        tintColor.green,
-        tintColor.blue,
-        tintAlpha.coerceIn(0f, 0.94f),
+        tintColor.red.finiteOr(0f).coerceIn(0f, 1f),
+        tintColor.green.finiteOr(0f).coerceIn(0f, 1f),
+        tintColor.blue.finiteOr(0f).coerceIn(0f, 1f),
+        tintAlpha.finiteOr(0f).coerceIn(0f, 0.94f),
     )
     shader.setFloatUniform("darkMode", if (dark) 1f else 0f)
 
     val refractEffect = AndroidRenderEffect.createRuntimeShaderEffect(shader, "content")
-    val chained = if (blurRadiusPx >= 0.5f) {
-        val blurEffect = AndroidRenderEffect.createBlurEffect(blurRadiusPx, blurRadiusPx, Shader.TileMode.CLAMP)
+    val safeBlur = blurRadiusPx.finiteOr(0f).coerceIn(0f, 28f)
+    val chained = if (safeBlur >= 0.5f) {
+        val blurEffect = AndroidRenderEffect.createBlurEffect(safeBlur, safeBlur, Shader.TileMode.CLAMP)
         AndroidRenderEffect.createChainEffect(refractEffect, blurEffect)
     } else {
         refractEffect
@@ -223,7 +242,9 @@ private fun createAgslGlassEffect(
 
 @RequiresApi(31)
 private fun createBlurGlassEffect(blurRadiusPx: Float): RenderEffect? {
-    if (blurRadiusPx < 0.5f) return null
-    return AndroidRenderEffect.createBlurEffect(blurRadiusPx, blurRadiusPx, Shader.TileMode.CLAMP)
+    // NaN fails the < 0.5 check and createBlurEffect throws on a NaN radius.
+    val safeBlur = blurRadiusPx.finiteOr(0f).coerceIn(0f, 28f)
+    if (safeBlur < 0.5f) return null
+    return AndroidRenderEffect.createBlurEffect(safeBlur, safeBlur, Shader.TileMode.CLAMP)
         .asComposeRenderEffect()
 }

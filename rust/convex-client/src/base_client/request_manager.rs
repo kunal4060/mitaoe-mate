@@ -100,13 +100,23 @@ impl RequestManager {
         ts: Option<Timestamp>,
     ) -> Result<(), ReconnectProtocolReason> {
         let Some((request, _)) = self.ongoing_requests.get_mut(request_id) else {
-            return Err("Invalid request id from server".to_string());
+            // A late answer for a request this client already gave up on: a sent
+            // action failed on reconnect, or a caller-timed-out call dropped at
+            // restart. Request ids are never reused, so it can only be that
+            // call's own answer; ignoring it keeps the socket instead of
+            // restarting the protocol (which could loop if the server replays
+            // the answer on each new socket).
+            tracing::info!("Ignoring response for untracked request {request_id:?}");
+            return Ok(());
         };
         if request.typ != request_type {
             return Err("Mismatched request type from server".to_string());
         }
         if request.status == RequestStatus::Completed {
-            return Err("Duplicate response for completed request".to_string());
+            // The same mutation answer replayed (e.g. across a reconnect while
+            // it waits on its timestamp fence): the first copy already counts.
+            tracing::info!("Ignoring duplicate response for request {request_id:?}");
+            return Ok(());
         }
         // mitaoemate: a `ConvexError` completes at once too; upstream waits for the next
         // transition, which may not come for a long time.
@@ -176,6 +186,14 @@ impl RequestManager {
     pub fn mark_sent(&mut self, request_id: RequestId) {
         if let Some((request, _)) = self.ongoing_requests.get_mut(&request_id) {
             request.sent = true;
+        }
+    }
+
+    /// The frame definitively never reached the socket (queue shed it, or the
+    /// socket refused it), so a reconnect may send the action after all.
+    pub fn mark_unsent(&mut self, request_id: RequestId) {
+        if let Some((request, _)) = self.ongoing_requests.get_mut(&request_id) {
+            request.sent = false;
         }
     }
 

@@ -38,10 +38,22 @@ pub fn aes_encrypt(plain: &str) -> Result<String, VitianError> {
     Ok(STANDARD.encode(sealed))
 }
 
-/// Undoes [`aes_encrypt`]; spaces around the Base64 are ignored.
+/// The largest answer worth decrypting: a student's pages are far smaller,
+/// and an unbounded body must not be copied and decoded whole.
+const MAX_CIPHERTEXT_CHARS: usize = 16 * 1024 * 1024;
+
+/// Undoes [`aes_encrypt`]; whitespace in the Base64 (around it, or wrapped
+/// lines) is ignored.
 pub fn aes_decrypt(b64_ct: &str) -> Result<String, VitianError> {
+    if b64_ct.len() > MAX_CIPHERTEXT_CHARS {
+        return Err(VitianError::Decrypt);
+    }
+    let compact: String = b64_ct
+        .chars()
+        .filter(|c| !c.is_ascii_whitespace())
+        .collect();
     let sealed = STANDARD
-        .decode(b64_ct.trim())
+        .decode(&compact)
         .map_err(|_| VitianError::Decrypt)?;
     let plain = cbc::Decryptor::<Aes128>::new(AES_KEY.into(), AES_IV.into())
         .decrypt_padded_vec::<Pkcs7>(&sealed)
@@ -107,8 +119,15 @@ pub fn rsa_encrypt_pkcs1v15_with_rng(
         + 8;
     let mut padding = vec![0; pad];
     fill(&mut padding)?;
+    // Bounded: a broken/hostile fill that keeps returning zero must error,
+    // not spin forever. Real randomness needs a handful of retries.
+    let mut retries = 0usize;
     for byte in &mut padding {
         while *byte == 0 {
+            retries += 1;
+            if retries > 4096 {
+                return Err(VitianError::Random);
+            }
             fill(std::slice::from_mut(byte))?;
         }
     }
@@ -232,6 +251,17 @@ mod tests {
         assert_eq!(rsa_encrypt_pkcs1v15(&[7; 118]), Err(VitianError::TooLong));
     }
 
+    #[test]
+    fn rsa_zero_padding_source_errors_instead_of_spinning() {
+        assert_eq!(
+            rsa_encrypt_pkcs1v15_with_rng(b"x", |bytes| {
+                bytes.fill(0);
+                Ok(())
+            }),
+            Err(VitianError::Random)
+        );
+    }
+
     /// The sealed texts are from `openssl enc -aes-128-cbc`.
     #[test]
     fn aes_matches_openssl_and_round_trips() {
@@ -251,6 +281,14 @@ mod tests {
                 Ok(plain)
             );
         }
+        assert_eq!(
+            aes_decrypt("v2BT\nCNrPzbhMN1l+YP1ag==\r\n").as_deref(),
+            Ok(r#"{"result":"1"}"#)
+        );
+        assert_eq!(
+            aes_decrypt(&"A".repeat(MAX_CIPHERTEXT_CHARS + 1)),
+            Err(VitianError::Decrypt)
+        );
         for bad in ["", "<html>", "AAAA", "AAAAAAAAAAAAAAAAAAAAAA=="] {
             assert_eq!(aes_decrypt(bad), Err(VitianError::Decrypt), "{bad}");
         }

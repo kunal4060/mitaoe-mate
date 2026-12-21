@@ -188,7 +188,7 @@ pub const TIMETABLE: PageSpec<TimetableData> = PageSpec {
             timetable::parse_timetable(page, sem.as_str(), now)
         }))
     },
-    is_empty: |d| d.slots.is_empty(),
+    is_empty: |d| d.slots.is_empty() && d.courses.is_empty(),
 };
 
 pub const MARKS: PageSpec<MarksData> = PageSpec {
@@ -214,7 +214,7 @@ pub const EXAM_SCHEDULE: PageSpec<ExamScheduleData> = PageSpec {
             |page, sem, now| exam_schedule::parse_schedule(page, sem.as_str(), now),
         ))
     },
-    is_empty: |d| d.exams.is_empty(),
+    is_empty: |d| d.exams.iter().all(|exam| exam.records.is_empty()),
 };
 
 pub const GRADES: PageSpec<GradeViewData> = PageSpec {
@@ -443,6 +443,7 @@ struct Pages<T> {
     requests: std::vec::IntoIter<Request>,
     found: Vec<String>,
     parse: Option<Box<dyn FnOnce(Vec<String>) -> T + Send>>,
+    started: bool,
 }
 
 impl<T: 'static> Pages<T> {
@@ -454,14 +455,14 @@ impl<T: 'static> Pages<T> {
             requests: requests.into_iter(),
             found: Vec::new(),
             parse: Some(Box::new(parse)),
+            started: false,
         })
     }
 }
 
-impl<T> Machine for Pages<T> {
-    type Output = T;
-
-    fn start(&mut self) -> Step<T> {
+impl<T> Pages<T> {
+    /// The next request, or the parsed pages once they have all arrived.
+    fn advance(&mut self) -> Step<T> {
         match (self.requests.next(), self.parse.take()) {
             (Some(request), parse) => {
                 self.parse = parse;
@@ -469,16 +470,37 @@ impl<T> Machine for Pages<T> {
             }
             (None, Some(parse)) => Step::Done(Ok(parse(std::mem::take(&mut self.found)))),
             (None, None) => Step::Done(Err(crate::VtopError::ConfigurationError(
-                "machine started twice".into(),
+                "machine already finished".into(),
             ))),
         }
     }
+}
+
+impl<T> Machine for Pages<T> {
+    type Output = T;
+
+    fn start(&mut self) -> Step<T> {
+        // A second start must not silently drop the first request and
+        // send the next one in its place.
+        if self.started {
+            return Step::Done(Err(crate::VtopError::ConfigurationError(
+                "machine started twice".into(),
+            )));
+        }
+        self.started = true;
+        self.advance()
+    }
 
     fn feed(&mut self, response: Response) -> Step<T> {
+        if !self.started {
+            return Step::Done(Err(crate::VtopError::ConfigurationError(
+                "machine fed before start".into(),
+            )));
+        }
         match signed_page(&response) {
             Ok(page) => {
                 self.found.push(page);
-                self.start()
+                self.advance()
             }
             Err(error) => Step::Done(Err(error)),
         }
@@ -586,6 +608,14 @@ mod tests {
             machine.feed(page("<table></table>")),
             Step::Done(Ok(data)) if data.update_time == 1_700_000_000
         ));
+
+        // Starting twice, or feeding before starting, is an error rather
+        // than a silently skipped or shifted request.
+        let mut machine = (MENTOR.build)(&Query::NONE).unwrap()(signed(), 0);
+        assert!(matches!(machine.feed(page("")), Step::Done(Err(_))));
+        let mut machine = (MENTOR.build)(&Query::NONE).unwrap()(signed(), 0);
+        assert!(matches!(machine.start(), Step::Send(_)));
+        assert!(matches!(machine.start(), Step::Done(Err(_))));
     }
 
     #[test]

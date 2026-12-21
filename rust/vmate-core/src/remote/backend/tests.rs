@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
 
-use super::auth::GrantKind;
+use super::auth::{Effect, GrantKind};
 use super::identity::{KEPT_SIGN_OUT, KeptAfter, Refresh, StoredKeptSignOut, StoredRefresh};
 use super::live::LiveListener;
 use super::*;
@@ -335,6 +335,35 @@ async fn sign_out_everywhere_sent_offline_stays_everywhere() {
 }
 
 #[tokio::test]
+async fn sign_out_refused_unauthenticated_keeps_the_sign_out_aside() {
+    let (core, edge, server) = setup("signout-unauthenticated").await;
+    keep_token(&core, &server);
+    // Renewed once, still unauthenticated: the sign-out never landed, so
+    // the refresh token is kept aside (with `everywhere`) for a later
+    // send, not forgotten as if already signed out. The same answer is
+    // synthesised locally when no identity may be taken unasked.
+    can(
+        &edge,
+        "auth:signOut",
+        401,
+        json!({ "code": "unauthenticated" }),
+    );
+    can(
+        &edge,
+        "auth:signOut",
+        401,
+        json!({ "code": "unauthenticated" }),
+    );
+    core.sign_out_of_server("f".into(), true).await.unwrap();
+    assert!(core.device().refresh.is_none());
+    assert!(
+        core.read::<StoredKeptSignOut>(KEPT_SIGN_OUT)
+            .unwrap()
+            .everywhere
+    );
+}
+
+#[tokio::test]
 async fn sign_out_stops_live_watches_first() {
     let (core, edge, server) = setup("signout-watches").await;
     let core = core.into_arc();
@@ -440,6 +469,19 @@ async fn send_kept_sign_out_renews_for_the_last_student_and_restores_current_jwt
             regno: "22BCE9999".into(),
         },
     );
+    // The server answers the renew for the last student it was asked for.
+    for _ in 0..2 {
+        can(
+            &edge,
+            "auth:token",
+            200,
+            json!({
+                "jwt": "jwt-kept",
+                "jwtExpiresAt": (crate::test_edge::now() + 900) * 1000,
+                "regno": "22BCE9999",
+            }),
+        );
+    }
     can(&edge, "auth:signOut", 503, json!({ "code": "unavailable" }));
     core.send_kept_sign_out("f-so1").await;
     // Renewed for the last student, not the current one; kept for the next try, and the current
@@ -493,4 +535,96 @@ async fn trailing_slash_on_saved_server_still_uses_kept_refresh_token() {
     can(&edge, "account:view", 200, json!({ "thisPhone": true }));
     view(&core, "f", false).await.unwrap().unwrap();
     assert_eq!(paths(&edge), ["auth:token", "account:view"]);
+}
+
+#[tokio::test]
+async fn an_identity_issued_for_another_student_is_never_adopted() {
+    let (core, edge, server) = setup("issued-other").await;
+    keep_token(&core, &server);
+    can(
+        &edge,
+        "auth:token",
+        200,
+        json!({
+            "jwt": "jwt-other",
+            "jwtExpiresAt": (crate::test_edge::now() + 900) * 1000,
+            "regno": "22BCE9999",
+        }),
+    );
+    assert!(view(&core, "f", false).await.is_err());
+    // Nothing saved or set on the socket for the other student; the kept
+    // refresh marker still names this student.
+    assert!(core.device().jwt.is_none());
+    assert_eq!(core.device().refresh.unwrap().regno, "22BCE0001");
+    assert!(edge.lock().unwrap().auth.is_none());
+    assert_eq!(paths(&edge), ["auth:token"]);
+}
+
+#[tokio::test]
+async fn a_jwt_refused_twice_is_dropped_not_kept_for_the_next_call() {
+    let (core, edge, server) = setup("refused-twice").await;
+    keep_token(&core, &server);
+    for _ in 0..2 {
+        can(
+            &edge,
+            "account:view",
+            401,
+            json!({ "code": "unauthenticated" }),
+        );
+    }
+    let answer = view(&core, "f", false).await.unwrap();
+    assert!(answer.is_err());
+    assert!(core.device().jwt.is_none());
+    assert!(edge.lock().unwrap().auth.is_none());
+}
+
+#[tokio::test]
+async fn stale_effects_do_not_resurrect_a_signed_out_identity() {
+    let (core, edge, server) = setup("stale-effects").await;
+    keep_token(&core, &server);
+    can(&edge, "account:view", 200, json!({ "thisPhone": true }));
+    view(&core, "f1", false).await.unwrap().unwrap();
+    assert!(edge.lock().unwrap().auth.is_some());
+    // The sign-out lands first; the identity's own save/set effects, delayed
+    // behind it on another thread, must not bring it back on disk or socket.
+    core.forget_identity();
+    assert!(core.device().refresh.is_none());
+    core.run_effects(vec![
+        Effect::SaveRefresh(Some(Refresh {
+            server: server.clone(),
+            token: REFRESH.into(),
+            regno: "22BCE0001".into(),
+        })),
+        Effect::SaveJwt(Some(Jwt {
+            server,
+            regno: "22BCE0001".into(),
+            token: "jwt-old".into(),
+            expires_at_ms: i64::MAX,
+        })),
+        Effect::SetSocketAuth(Some("jwt-old".into())),
+    ]);
+    assert!(core.device().refresh.is_none());
+    assert!(core.device().jwt.is_none());
+    assert!(edge.lock().unwrap().auth.is_none());
+}
+
+#[tokio::test]
+async fn stale_clear_effects_do_not_wipe_a_newer_identity() {
+    let (core, edge, server) = setup("stale-clears").await;
+    keep_token(&core, &server);
+    can(&edge, "account:view", 200, json!({ "thisPhone": true }));
+    view(&core, "f1", false).await.unwrap().unwrap();
+    let jwt = core.device().jwt.clone().unwrap();
+    let auth = edge.lock().unwrap().auth.clone();
+    assert!(auth.is_some());
+    // A clear emitted for the previous identity, delayed until this one is
+    // ready, must not wipe its disk record or socket auth.
+    core.run_effects(vec![
+        Effect::SetSocketAuth(None),
+        Effect::SaveRefresh(None),
+        Effect::SaveJwt(None),
+    ]);
+    assert_eq!(core.device().jwt, Some(jwt));
+    assert_eq!(core.device().refresh.unwrap().regno, "22BCE0001");
+    assert_eq!(edge.lock().unwrap().auth, auth);
 }

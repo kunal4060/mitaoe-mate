@@ -67,8 +67,26 @@ fn hh_mm(minutes: i32) -> String {
 
 /// "88.0" as "88"; text that is no number as it is.
 fn short_number(raw: &str) -> String {
-    raw.parse::<f64>()
-        .map_or_else(|_| raw.to_string(), |n| n.to_string())
+    // An integer keeps every digit: through f64 a long count would come
+    // back rounded (99999999999999999999 as 100000000000000000000).
+    let digits = raw.strip_prefix(['+', '-']).unwrap_or(raw);
+    if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+        let trimmed = digits.trim_start_matches('0');
+        if trimmed.is_empty() {
+            return "0".into();
+        }
+        return if raw.starts_with('-') {
+            format!("-{trimmed}")
+        } else {
+            trimmed.to_string()
+        };
+    }
+    // Finite only: "NaN"/"inf" parse as f64 but are not counts or percents,
+    // and must stay as the raw text rather than become a number.
+    match raw.parse::<f64>() {
+        Ok(n) if n.is_finite() => n.to_string(),
+        _ => raw.to_string(),
+    }
 }
 
 /// [`short_number`], a missing count as 0.
@@ -95,7 +113,9 @@ fn same_person(a: &str, b: &str) -> bool {
         words.sort();
         words
     };
-    words(a) == words(b)
+    // Two title-only/empty names are not the same person.
+    let (a, b) = (words(a), words(b));
+    !a.is_empty() && a == b
 }
 
 /// The faculty as VTOP writes them, "Name - SCHOOL". VITian has the name only: the same person
@@ -140,10 +160,19 @@ fn registered_in<'a>(
 }
 
 pub fn map_semesters(resp: &SemesterListResponse, now_unix: u64) -> Option<SemesterData> {
+    let mut seen: Vec<String> = Vec::new();
     let semesters: Vec<SemesterInfo> = resp
         .semester_list
         .iter()
         .filter(|s| !s.semester_sub_id.is_empty())
+        // A duplicated id would mark two semesters current downstream.
+        .filter(|s| {
+            let fresh = !seen.iter().any(|id| id == &*s.semester_sub_id);
+            if fresh {
+                seen.push(s.semester_sub_id.to_string());
+            }
+            fresh
+        })
         .map(|s| SemesterInfo {
             id: s.semester_sub_id.to_string(),
             // As VTOP's parser does.
@@ -171,7 +200,7 @@ pub fn map_attendance(
         .filter(|e| e.semester_id == requested_semester)
         .map_or(&[][..], |e| &e.records);
     let registered = registered_in(registered_courses, requested_semester);
-    let (mut records, mut metas) = (Vec::new(), Vec::new());
+    let mut paired: Vec<(AttendanceRecord, VitianAttendanceMeta)> = Vec::new();
     for row in &resp.view_attendance_cal {
         if &*row.semester_sub_id != requested_semester {
             continue;
@@ -179,17 +208,29 @@ pub fn map_attendance(
         let was = saved
             .iter()
             .find(|r| r.course_id == *row.course_id && r.course_type == *row.course_type);
-        let course = registered.iter().find(|c| c.class_id == row.class_id);
+        let course = registered
+            .iter()
+            .find(|c| c.class_id == row.class_id && c.course_type == row.course_type)
+            .or_else(|| registered.iter().find(|c| c.class_id == row.class_id));
         let room = course.map_or("", |c| block_and_room(&c.room_number).1);
         // "AP2026272000055 - B2+TB2 - 315".
-        let course_code = match was {
-            Some(was) if room.is_empty() && was.course_code.starts_with(&*row.class_id) => {
-                was.course_code.clone()
-            }
-            _ => format!("{} - {} - {}", row.class_id, row.slot_name, or_dash(room)),
-        };
+        // Only the saved room is kept when VITian names none: keeping the
+        // whole saved code would also keep its old slot after a slot change.
+        let saved_room = was
+            .filter(|_| room.is_empty())
+            .and_then(|was| was.course_code.strip_prefix(&*row.class_id))
+            .and_then(|rest| rest.strip_prefix(" - "))
+            .and_then(|rest| rest.rsplit_once(" - "))
+            .map(|(_, room)| room)
+            .filter(|room| !room.is_empty());
+        let course_code = format!(
+            "{} - {} - {}",
+            row.class_id,
+            row.slot_name,
+            saved_room.map_or_else(|| or_dash(room), str::to_string)
+        );
         let percent = short_number(&row.attendance_percentage);
-        records.push(AttendanceRecord {
+        let record = AttendanceRecord {
             serial: String::new(),
             category: was.map_or_default(|r| r.category.clone()),
             course_name: format!(
@@ -214,23 +255,29 @@ pub fn map_attendance(
             attendence_fat_cat: was.map_or_else(|| "-".into(), |r| r.attendence_fat_cat.clone()),
             debar_status: was.map_or_else(|| "-".into(), |r| r.debar_status.clone()),
             course_id: row.course_id.to_string(),
-        });
-        metas.push(VitianAttendanceMeta {
-            course_id: row.course_id.to_string(),
-            course_type: row.course_type.to_string(),
-            semester_sub_id: row.semester_sub_id.to_string(),
-            class_id: row.class_id.to_string(),
-            attendance_slot: row.attendance_slot.to_string(),
-            pattern_id: row.pattern_id,
-            class_group_id: row.class_group_id.to_string(),
-        });
+        };
+        paired.push((
+            record,
+            VitianAttendanceMeta {
+                course_id: row.course_id.to_string(),
+                course_type: row.course_type.to_string(),
+                semester_sub_id: row.semester_sub_id.to_string(),
+                class_id: row.class_id.to_string(),
+                attendance_slot: row.attendance_slot.to_string(),
+                pattern_id: row.pattern_id,
+                class_group_id: row.class_group_id.to_string(),
+            },
+        ));
     }
-    if records.is_empty() {
+    if paired.is_empty() {
         return None;
     }
-    in_saved_order(&mut records, saved, |r, s| {
+    // Records and their calculator metas move together, so a caller
+    // zipping the two lists cannot pair a course with another's ids.
+    in_saved_order(&mut paired, saved, |(r, _), s| {
         r.course_id == s.course_id && r.course_type == s.course_type
     });
+    let (mut records, metas): (Vec<_>, Vec<_>) = paired.into_iter().unzip();
     for (n, record) in (1..).zip(&mut records) {
         record.serial = format!("{n}");
     }
@@ -253,7 +300,11 @@ pub fn map_full_attendance(
     existing: Option<&FullAttendanceData>,
     now_unix: u64,
 ) -> Option<FullAttendanceData> {
-    if requested_semester.is_empty() || resp.attendance_detail.is_empty() {
+    if requested_semester.is_empty()
+        || course_id.is_empty()
+        || course_type.is_empty()
+        || resp.attendance_detail.is_empty()
+    {
         return None;
     }
     let saved = existing
@@ -311,7 +362,13 @@ fn class_status(description: &str, code: &str) -> String {
     } else {
         description
     };
-    match said.replace(' ', "").to_lowercase().as_str() {
+    // "On-Duty", "on_duty" and "O.D." are the same status as "On Duty".
+    let key: String = said
+        .chars()
+        .filter(|c| !matches!(c, ' ' | '-' | '_' | '.'))
+        .collect::<String>()
+        .to_lowercase();
+    match key.as_str() {
         "p" | "present" => "Present",
         "a" | "absent" => "Absent",
         "o" | "od" | "onduty" => "On Duty",
@@ -347,7 +404,10 @@ pub fn map_timetable(
             let weekday = Weekday::parse_word_ascii_ci(weekday.trim())?;
             let start = minutes(&row.class_start_time)?;
             let end = minutes(&row.class_end_time).filter(|&end| end > start)?;
-            let course = registered.iter().find(|c| c.class_id == row.class_id);
+            let course = registered
+                .iter()
+                .find(|c| c.class_id == row.class_id && c.course_type == row.course_type)
+                .or_else(|| registered.iter().find(|c| c.class_id == row.class_id));
             let code = [Some(&row.course_code), course.map(|c| &c.course_code)]
                 .into_iter()
                 .flatten()
@@ -420,12 +480,31 @@ pub fn map_timetable(
     }
     // VTOP lists a day's theory, then its labs.
     slots.sort_by_key(|(day, start, slot)| (*day, slot.kind == ClassKind::Lab, *start));
+    // A new slot's serial must not collide with a preserved VTOP serial,
+    // and two preserved slots must not share one either (the same saved
+    // slot matched twice): later duplicates are renumbered below.
+    let mut used_serials: Vec<String> = Vec::new();
+    for (_, _, slot) in &mut slots {
+        if slot.serial.is_empty() {
+            continue;
+        }
+        if used_serials.contains(&slot.serial) {
+            slot.serial.clear();
+        } else {
+            used_serials.push(slot.serial.clone());
+        }
+    }
     Some(TimetableData {
-        slots: (1..)
-            .zip(slots)
-            .map(|(n, (_, _, mut slot))| {
+        slots: slots
+            .into_iter()
+            .map(|(_, _, mut slot)| {
                 if slot.serial.is_empty() {
-                    slot.serial = format!("{n}");
+                    let mut n = 1usize;
+                    while used_serials.iter().any(|used| *used == n.to_string()) {
+                        n += 1;
+                    }
+                    slot.serial = n.to_string();
+                    used_serials.push(slot.serial.clone());
                 }
                 slot
             })
@@ -494,11 +573,21 @@ fn saved_periods<'a>(
                 saved: Some(s),
             })
         })
-        .filter(|p| p.start >= start - SAME_CLASS && p.end <= end + SAME_CLASS)
+        .filter(|p| p.end > p.start && p.start >= start - SAME_CLASS && p.end <= end + SAME_CLASS)
         .collect();
     periods.sort_by_key(|p| p.start);
-    let fills =
-        periods.first()?.start <= start + SAME_CLASS && periods.last()?.end >= end - SAME_CLASS;
+    // The periods must tile the class: a gap (or an overlap) between two
+    // saved slots of the course that day is two classes, not this one,
+    // even when the first start and last end line up.
+    let tiles = periods.windows(2).all(|pair| match pair {
+        [before, after] => {
+            (before.end - SAME_CLASS..=before.end + SAME_CLASS).contains(&after.start)
+        }
+        _ => true,
+    });
+    let fills = tiles
+        && periods.first()?.start <= start + SAME_CLASS
+        && periods.last()?.end >= end - SAME_CLASS;
     fills.then_some(periods)
 }
 
@@ -507,7 +596,11 @@ fn saved_periods<'a>(
 fn split_periods(slot_name: &str, kind: ClassKind, start: i32, end: i32) -> Vec<Period<'static>> {
     let labels: Vec<&str> = slot_name.split('+').map(str::trim).collect();
     let periods = (end - start + PERIOD / 2) / PERIOD;
-    let labels = if kind == ClassKind::Lab && i32::try_from(labels.len()) == Ok(periods) {
+    // "L37+" would split into a period with no label: keep it whole.
+    let labels = if kind == ClassKind::Lab
+        && labels.iter().all(|label| !label.is_empty())
+        && i32::try_from(labels.len()) == Ok(periods)
+    {
         labels
     } else {
         vec![slot_name]
@@ -571,23 +664,24 @@ pub fn map_marks(
                 c.student_mark_list
                     .iter()
                     .map(|m| {
-                        let scored = m.marks_given.parse::<f64>();
+                        // Finite only: "NaN"/"inf" are not marks.
+                        let scored = m.marks_given.parse::<f64>().ok().filter(|n| n.is_finite());
                         // VITian repeats the mark as its remark.
                         let echo = m.remark == m.marks_given
-                            || scored.is_ok() && m.remark.parse::<f64>() == scored;
+                            || scored.is_some_and(|n| m.remark.parse::<f64>() == Ok(n));
                         MarksRecordEach {
                             serial: String::new(),
                             markstitle: m.mark_title.to_string(),
                             maxmarks: short_number(&m.max_mark),
                             weightage: short_number(&m.weightage_percent),
-                            status: match &*m.student_status {
-                                "P" => "Present".into(),
-                                "A" => "Absent".into(),
-                                other => other.into(),
+                            status: match m.student_status.to_ascii_uppercase().as_str() {
+                                "P" | "PRESENT" => "Present".into(),
+                                "A" | "ABSENT" => "Absent".into(),
+                                _ => m.student_status.to_string(),
                             },
                             // VTOP's "17.0", unlike its other numbers.
                             scoredmark: scored
-                                .map_or_else(|_| m.marks_given.to_string(), |n| format!("{n:?}")),
+                                .map_or_else(|| m.marks_given.to_string(), |n| format!("{n:?}")),
                             weightagemark: short_number(&m.weightage_mark_view),
                             remark: if echo {
                                 String::new()
@@ -704,7 +798,10 @@ fn seat(raw: &str) -> (&str, &str, &str) {
         [time] if minutes(time).is_some() => ("", "", time),
         [seat] => (seat, "", ""),
         [seat, place] => (seat, place, ""),
-        [seat, place, time, ..] => (seat, place, time),
+        // A third part that is no time is not a reporting time: leave it
+        // blank so the saved one (or "-") stands instead.
+        [seat, place, time, ..] if minutes(time).is_some() => (seat, place, time),
+        [seat, place, ..] => (seat, place, ""),
         [] => ("", "", ""),
     }
 }
@@ -800,6 +897,21 @@ mod tests {
     }
 
     #[test]
+    fn non_finite_numbers_stay_raw() {
+        assert_eq!(short_number("88.0"), "88");
+        assert_eq!(short_number("00042"), "42");
+        assert_eq!(short_number("-0"), "0");
+        assert_eq!(
+            short_number("99999999999999999999"),
+            "99999999999999999999"
+        );
+        assert_eq!(short_number("NaN"), "NaN");
+        assert_eq!(short_number("inf"), "inf");
+        assert!(!same_person("Dr.", ""));
+        assert!(same_person("Dr. Asha Rao", "Rao Asha"));
+    }
+
+    #[test]
     fn faculty_keeps_vtops_spelling() {
         for (name, saved, kept) in [
             ("ASHA K RAO", "Asha K Rao - SENSE", "Asha K Rao - SENSE"),
@@ -822,6 +934,8 @@ mod tests {
             ("Present", "P", "Present"),
             ("ON DUTY", "O", "On Duty"),
             ("OnDuty", "O", "On Duty"),
+            ("On-Duty", "O", "On Duty"),
+            ("O.D.", "", "On Duty"),
             ("", "A", "Absent"),
             ("", "O", "On Duty"),
             ("Not Posted", "N", "Not Posted"),
@@ -837,6 +951,7 @@ mod tests {
             ("//09:30 AM", ("", "", "09:30 AM")),
             ("09:30 AM", ("", "", "09:30 AM")),
             ("30", ("30", "", "")),
+            ("30/R1C6/not-a-time", ("30", "R1C6", "")),
             ("", ("", "", "")),
         ] {
             assert_eq!(seat(raw), parts, "{raw}");
@@ -864,6 +979,37 @@ mod tests {
             split("A1+TA1", ClassKind::Theory, 480, 530),
             ["A1+TA1 08:00-08:50"]
         );
+        // An empty label is not a period.
+        assert_eq!(
+            split("L37+", ClassKind::Lab, 840, 940),
+            ["L37+ 14:00-15:40"]
+        );
+    }
+
+    #[test]
+    fn saved_periods_must_tile_the_class() {
+        let slot = |start: &str, end: &str| -> TimetableSlot {
+            serde_json::from_value(serde_json::json!({
+                "serial": "", "day": "MON", "slot": "L1", "course_code": "",
+                "course_type": "", "room_no": "", "block": "",
+                "start_time": start, "end_time": end, "name": "",
+                "kind": "Lab", "faculty": ""
+            }))
+            .unwrap()
+        };
+        let monday = Weekday::parse_word_ascii_ci("MON").unwrap();
+        // Back-to-back lab periods tile 14:00-15:40.
+        let lab = [slot("14:00", "14:50"), slot("14:50", "15:40")];
+        let refs: Vec<&TimetableSlot> = lab.iter().collect();
+        assert_eq!(
+            saved_periods(&refs, monday, 840, 940).map(|p| p.len()),
+            Some(2)
+        );
+        // The same first start and last end with a gap between is two
+        // classes, not one.
+        let gapped = [slot("14:00", "14:50"), slot("15:10", "15:40")];
+        let refs: Vec<&TimetableSlot> = gapped.iter().collect();
+        assert!(saved_periods(&refs, monday, 840, 940).is_none());
     }
 
     #[test]

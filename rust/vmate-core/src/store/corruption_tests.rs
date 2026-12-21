@@ -33,7 +33,7 @@ const VALID_ACCOUNT: &str =
 const VALID_SESSION: &str = r#"{"username":"22BCE0001","saved_at_epoch_ms":1700000000000,"cookies":"JSESSIONID=abc","csrf_token":"csrf-1","registration_number":"22BCE0001"}"#;
 const VALID_SETTINGS: &str = r#"{"theme_mode":"Dark","display_size":110,"pure_black":true}"#;
 const VALID_DEVICE: &str = r#"{"seed":"0000000000000000000000000000000000000000000000000000000000000001","seal_secret":"0000000000000000000000000000000000000000000000000000000000000002","seal_key":"0000000000000000000000000000000000000000000000000000000000000003","clock_offset":0}"#;
-const VALID_CONSENT: &str = r#"{"remembered":["account"]}"#;
+const VALID_CONSENT: &str = r#"{"grants":[{"kind":"account","payload":"cookie","action":"Send your VTOP session cookie to the server","server":"vmate.example"}]}"#;
 const VALID_FORWARDING: &str =
     r#"{"server":"https://","id":"mbx-1","address":"otp+mbx-1@","joined":true,"ready":true}"#;
 const VALID_ROUTE: &str = r#"{"route":"proxy"}"#;
@@ -414,7 +414,8 @@ const MATRIX: &[PersistedFileCase] = &[
             assert_eq!(core.docs_sort("f".into()), DocSort::default(), "{ctx}");
         },
         assert_subsequent_write: |core, harness, ctx| {
-            core.docs_sort_set("f".into(), DocSort::NameAscending);
+            core.docs_sort_set("f".into(), DocSort::NameAscending)
+                .unwrap();
             let reopened = harness.boot();
             assert_eq!(
                 reopened.docs_sort("f".into()),

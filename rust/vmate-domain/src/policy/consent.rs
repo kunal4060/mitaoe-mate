@@ -1,6 +1,8 @@
 //! The consent and sharing types and pure state machine: which cookie a server feature asks for,
-//! what the student answered, prompt queuing/coalescing, flow-grant expiry, remembered kinds,
-//! handover sheet phases and the decision a send was made under.
+//! what the student answered, prompt queuing/coalescing, flow-grant expiry, remembered grants,
+//! handover sheet phases and the decision a send was made under. Every grant (remembered,
+//! flow, in-flight coalescing) is scoped to the exact [`ConsentScope`] the student approved:
+//! a cookie-only yes never authorises sending the password, another action, or another server.
 
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
@@ -10,15 +12,15 @@ use serde::{Deserialize, Serialize};
 
 use super::handover_board::{HandoverAsk, HandoverStatus, KeyKind};
 
-/// How long an answer covers the rest of its flow (one screen's pages, `sync.all`).
+/// How long an answer covers its exact scope in the rest of its flow (one screen's pages).
 pub const FLOW_GRANT_S: i64 = 120;
 /// Default consent prompt timeout in seconds when no tunable is configured.
 pub const DEFAULT_WAIT_SECS: i32 = 60;
 
-/// Why the VTOP session would leave the phone; each kind is remembered independently.
+/// Why the VTOP session would leave the phone; part of a grant's [`ConsentScope`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-#[cfg_attr(feature = "ffi", boltffi::data)]
+#[cfg_attr(all(feature = "ffi", feature = "remote-server"), boltffi::data)]
 pub enum CookieKind {
     /// The server checking who the student is (Server page, Connected apps, forwarding).
     Account,
@@ -35,16 +37,25 @@ impl CookieKind {
     }
 }
 
-/// On-disk format for `consent.json`: `{"remembered":["account","handover"]}`.
+/// On-disk format for `consent.json`: `{"grants":[{kind,payload,action,server}, ...]}`.
+///
+/// Legacy files held kind-only ticks (`{"remembered":["account"]}`) that named no payload,
+/// action or server; they are parsed only so the file still opens, never honoured (the student
+/// is asked again, and the next write drops them). Honouring one would let a cookie-only yes
+/// authorise a later cookie+password send.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoredConsent {
     #[serde(default)]
-    pub remembered: BTreeSet<CookieKind>,
+    pub grants: BTreeSet<ConsentScope>,
+    /// Pre-scoping kind-only ticks: read-and-drop, never a grant.
+    #[serde(default, rename = "remembered", skip_serializing)]
+    pub legacy_remembered: Vec<CookieKind>,
 }
 
 /// What leaves the phone when cookie consent is granted.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "ffi", boltffi::data)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(all(feature = "ffi", feature = "remote-server"), boltffi::data)]
 pub enum CookiePayload {
     /// Only the VTOP session cookie.
     Cookie,
@@ -52,9 +63,133 @@ pub enum CookiePayload {
     CookieAndPassword,
 }
 
+/// The exact send a consent grant covers. Grants match on the whole scope, never on the kind
+/// alone: approving `Cookie` for one action on one server authorises neither
+/// `CookieAndPassword`, nor another action, nor another server.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct ConsentScope {
+    pub kind: CookieKind,
+    pub payload: CookiePayload,
+    /// The action as shown on the prompt (e.g. "Save your VTOP password for offline sign-in").
+    pub action: String,
+    /// The server host as shown on the prompt.
+    pub server: String,
+}
+
+/// Canonical action for the settings "send my cookie to the server" tick ([`CookieKind::Account`]).
+pub const ACCOUNT_COOKIE_ACTION: &str = "Send your VTOP session cookie to the server";
+/// Canonical action for a connected-app handover ([`CookieKind::Handover`]).
+pub const HANDOVER_COOKIE_ACTION: &str = "Give a connected app your VTOP session";
+
+/// The action as the student reads it: trimmed, with control, bidi-format and
+/// other invisible format characters removed, so a caller-supplied action can
+/// neither break the prompt layout (line/paragraph separators) nor visually
+/// reorder/spoof its own wording (zero-width and word-joiner characters made
+/// two differently-scoped actions read identically, and an action of nothing
+/// but them read as blank while still naming a grantable purpose). Applied
+/// identically to the prompt and the grant scope, so the two can never differ
+/// by invisible spelling.
+fn clean_action(action: &str) -> String {
+    action
+        .trim()
+        .chars()
+        .filter(|c| {
+            !c.is_control()
+                && !matches!(
+                    c,
+                    '\u{00ad}'
+                        | '\u{061c}'
+                        | '\u{180e}'
+                        | '\u{200b}'..='\u{200f}'
+                        | '\u{2028}'..='\u{202e}'
+                        | '\u{2060}'..='\u{206f}'
+                        | '\u{feff}'
+                        | '\u{fff9}'..='\u{fffb}'
+                )
+        })
+        .collect::<String>()
+        .trim()
+        .to_owned()
+}
+
+/// Whether a canonical server identity actually names a server. An empty identity,
+/// a scheme with no host (`"https:"`, `"https://"`, `"https://:8443"`, `"https://.."`),
+/// a malformed bracketed host (`"https://[]:8443"`, `"https://[::1"`) or one carrying
+/// whitespace/control characters names nothing the student could recognise on a prompt,
+/// so a grant for it must never be honoured: every differently-broken server spelling
+/// would otherwise collapse onto the same identity and share one remembered yes.
+fn server_identity_ok(server: &str) -> bool {
+    if server.is_empty()
+        || server.ends_with(':')
+        || server.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return false;
+    }
+    let authority = server.rsplit("://").next().unwrap_or(server);
+    let authority = authority.rsplit('@').next().unwrap_or(authority);
+    let name = if let Some(rest) = authority.strip_prefix('[') {
+        match rest.split_once(']') {
+            Some((inside, "")) => inside,
+            Some((inside, after)) if after.starts_with(':') && after.len() > 1 => inside,
+            _ => return false,
+        }
+    } else if authority.contains(['[', ']']) {
+        return false;
+    } else {
+        match authority.split_once(':') {
+            // A bare IPv6 literal (`"::1"`): the whole authority is the name.
+            Some(("", rest)) if rest.contains(':') => authority,
+            Some((name, _)) => name,
+            None => authority,
+        }
+    };
+    !name.is_empty() && !name.chars().all(|c| c == '.')
+}
+
+/// Whether a canonical scope names both a server and an action. An empty action
+/// (blank, or only control/bidi characters `clean_action` removed) distinguishes
+/// no purpose from any other, so a grant for it must never be honoured either:
+/// two different sends that both forgot their action would share one yes, and
+/// the prompt would not say what the student was approving.
+fn scope_ok(scope: &ConsentScope) -> bool {
+    server_identity_ok(&scope.server) && !scope.action.is_empty()
+}
+
+impl ConsentScope {
+    pub fn new(kind: CookieKind, payload: CookiePayload, action: &str, server: &str) -> Self {
+        Self {
+            kind,
+            payload,
+            action: clean_action(action),
+            // Server identity is the canonical origin/host (see [`host`]), whatever
+            // spelling the caller passed: userinfo, path, query and fragment never
+            // ride into a persisted grant or onto the prompt, and case/default-port
+            // spellings of one server are one scope — never two, and never a
+            // credential-bearing string stored in `consent.json`.
+            server: host(server),
+        }
+    }
+
+    /// This scope in canonical form, for scopes that bypassed [`ConsentScope::new`]
+    /// (deserialised from `consent.json`, or built as a struct literal).
+    fn canonical(&self) -> Self {
+        Self::new(self.kind, self.payload, &self.action, &self.server)
+    }
+
+    /// The cookie-only scope a kind-only settings tick stands for, on `server`: the tick says
+    /// the cookie may go to that server, and nothing about the password or any other action.
+    pub fn settings_cookie(kind: CookieKind, server: &str) -> Self {
+        let action = match kind {
+            CookieKind::Account => ACCOUNT_COOKIE_ACTION,
+            CookieKind::Handover => HANDOVER_COOKIE_ACTION,
+        };
+        Self::new(kind, CookiePayload::Cookie, action, server)
+    }
+}
+
 /// The student's answer to a cookie dialog. Denials are never remembered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "ffi", boltffi::data)]
+#[cfg_attr(all(feature = "ffi", feature = "remote-server"), boltffi::data)]
 pub enum CookieAnswer {
     Deny,
     Allow { remember: bool },
@@ -62,7 +197,7 @@ pub enum CookieAnswer {
 
 /// The phase of a connected app's approve sheet.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "ffi", boltffi::data)]
+#[cfg_attr(all(feature = "ffi", feature = "remote-server"), boltffi::data)]
 pub enum HandoverSheetPhase {
     Asking,
     Sending,
@@ -73,7 +208,7 @@ pub enum HandoverSheetPhase {
 
 /// The consent prompt to show now, in the shell.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "ffi", boltffi::data)]
+#[cfg_attr(all(feature = "ffi", feature = "remote-server"), boltffi::data)]
 pub enum ConsentAsk {
     #[default]
     None,
@@ -99,7 +234,7 @@ pub enum ConsentAsk {
 
 /// The student's answer to a connected-app handover sheet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "ffi", boltffi::data)]
+#[cfg_attr(all(feature = "ffi", feature = "remote-server"), boltffi::data)]
 pub enum HandoverAnswer {
     Approve,
     Deny,
@@ -110,7 +245,7 @@ pub enum HandoverAnswer {
 /// The student's typed answer to a [`ConsentAsk`], sent to `Core::consent_answer`.
 /// Each variant carries only the answers valid for its prompt kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "ffi", boltffi::data)]
+#[cfg_attr(all(feature = "ffi", feature = "remote-server"), boltffi::data)]
 pub enum ConsentAnswer {
     Cookie { answer: CookieAnswer },
     Regno { answer: RegnoAnswer },
@@ -119,7 +254,7 @@ pub enum ConsentAnswer {
 
 /// Whether this install may share the signed-in student's registration number with our server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "ffi", boltffi::data)]
+#[cfg_attr(all(feature = "ffi", feature = "remote-server"), boltffi::data)]
 pub enum RegnoSharing {
     /// Never asked (fresh sign-in): the first use asks.
     Unasked,
@@ -130,7 +265,7 @@ pub enum RegnoSharing {
 
 /// What the registration-number sheet produced.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "ffi", boltffi::data)]
+#[cfg_attr(all(feature = "ffi", feature = "remote-server"), boltffi::data)]
 pub enum RegnoAnswer {
     Share,
     NotNow,
@@ -140,7 +275,7 @@ pub enum RegnoAnswer {
 
 /// When to show the registration-number sharing sheet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "ffi", boltffi::data)]
+#[cfg_attr(all(feature = "ffi", feature = "remote-server"), boltffi::data)]
 pub enum RegnoAsk {
     /// After a sign-in or at open: only while never asked.
     FirstTime,
@@ -224,19 +359,128 @@ impl fmt::Display for ConsentDecision {
     }
 }
 
-/// The host of `url`, for the consent dialog ("").
+/// The canonical server identity of `url`, for the consent dialog and grant scope (""
+/// when there is none). The scheme is part of the identity: dropping it (the old
+/// host-only form) meant a remembered yes for `https://host` also authorised sending
+/// the cookie — or cookie and password — to `http://host` if the configured server was
+/// ever downgraded, and the prompt could not show the difference. The port stays (a
+/// different port is a different server); userinfo goes, so credentials in a server or
+/// proxy URL are never shown on the prompt or written to a log, and
+/// `https://trusted.example@evil.example` reads as the `evil.example` it really is.
+/// Scheme/host case and a trailing DNS dot are canonicalised away.
 pub fn host(url: &str) -> String {
-    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
-    rest.split(['/', '?']).next().unwrap_or(rest).to_owned()
+    let trimmed = url.trim();
+    let (scheme, rest) = match trimmed.split_once("://") {
+        Some((scheme, rest)) => {
+            // A `://` with no valid scheme before it (`"://host"`, `"foo_bar://host"`,
+            // `"123://host"`) names no server this build can recognise. Dropping the
+            // broken scheme and keeping the bare host would collapse it onto a
+            // bare-host grant the student gave for a different spelling entirely.
+            let valid = scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+                && scheme
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
+            if !valid {
+                return String::new();
+            }
+            (Some(scheme.to_ascii_lowercase()), rest)
+        }
+        None => (None, trimmed),
+    };
+    let authority = rest
+        .split(['/', '?', '#', '\\'])
+        .next()
+        .unwrap_or(rest);
+    let authority = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host)
+        .trim()
+        .to_ascii_lowercase();
+    // `host.example.` is `host.example` (also before a port: `host.example.:8443`).
+    // Every trailing dot goes, not one: stripping a single dot left
+    // `host.example..` as `host.example.`, a second identity for one server that
+    // a reload then dropped as non-canonical, and `..` as the nameless `.`.
+    let authority = if authority.starts_with('[') {
+        authority
+    } else {
+        match authority.rsplit_once(':') {
+            Some((name, port)) if !name.contains(':') => {
+                format!("{}:{port}", name.trim_end_matches('.'))
+            }
+            _ => authority.trim_end_matches('.').to_owned(),
+        }
+    };
+    // A numeric port is canonicalised (`:0443` is `:443`) and the scheme's default
+    // port dropped, so `https://host:443` and `https://host` are one server identity
+    // instead of two scopes that re-ask — or, worse, a remembered yes that silently
+    // does not cover the spelling the next call happens to use.
+    let authority = canonical_port(&authority, scheme.as_deref());
+    let identity = match scheme {
+        Some(scheme) if !authority.is_empty() => format!("{scheme}://{authority}"),
+        _ => authority,
+    };
+    // An authority that names no host (`https://:8443`, `https://[]:8443`, a host
+    // carrying whitespace) is no identity at all, never a promptable server.
+    if server_identity_ok(&identity) {
+        identity
+    } else {
+        String::new()
+    }
 }
 
-/// Converts the `CookieAsk` tunable (seconds) into a bounded wait duration in milliseconds.
+/// `authority` with a numeric port normalised and the scheme's default port removed.
+/// A non-numeric or out-of-range port is left verbatim: it is not a server a client
+/// could reach, and merging it into a reachable identity would widen a grant.
+fn canonical_port(authority: &str, scheme: Option<&str>) -> String {
+    let (name, port) = if let Some(rest) = authority.strip_prefix('[') {
+        match rest.split_once(']') {
+            Some((inside, "")) => return authority.to_owned(),
+            Some((inside, after)) => match after.strip_prefix(':') {
+                Some(port) => (format!("[{inside}]"), port),
+                None => return authority.to_owned(),
+            },
+            None => return authority.to_owned(),
+        }
+    } else {
+        match authority.rsplit_once(':') {
+            Some((name, port)) if !name.contains(':') => (name.to_owned(), port),
+            _ => return authority.to_owned(),
+        }
+    };
+    if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+        return authority.to_owned();
+    }
+    let Ok(port) = port.parse::<u32>() else {
+        return authority.to_owned();
+    };
+    if port > 65_535 {
+        return authority.to_owned();
+    }
+    let is_default = matches!(
+        (scheme, port),
+        (Some("https" | "wss"), 443) | (Some("http" | "ws"), 80)
+    );
+    if is_default {
+        name
+    } else {
+        format!("{name}:{port}")
+    }
+}
+
+/// Longest a consent prompt may wait: the `CookieAsk` tunable's maximum (300 s).
+const MAX_WAIT_MS: u64 = 300_000;
+
+/// Converts the `CookieAsk` tunable (seconds) into a bounded wait duration in
+/// milliseconds, clamped to `1..=300` s so a corrupt/out-of-range value can neither
+/// dismiss the prompt instantly nor park it (and its waiters) for years.
 pub fn wait_ms(tunable_secs: i32) -> u64 {
-    u64::try_from(tunable_secs.max(1)).unwrap_or(60) * 1000
+    (u64::try_from(tunable_secs.clamp(1, 300)).unwrap_or(60) * 1000).min(MAX_WAIT_MS)
 }
 
-/// Caps the handover sheet wait time against the request's `expires_at` (unix ms).
+/// Caps the handover sheet wait time against the request's `expires_at` (unix ms) and
+/// the same maximum as [`wait_ms`], whatever wait the caller computed.
 pub fn handover_timeout_ms(wait_ms: u64, expires_at: Option<i64>, now_ms: i64) -> u64 {
+    let wait_ms = wait_ms.min(MAX_WAIT_MS);
     expires_at.map_or(wait_ms, |exp| {
         wait_ms.min(u64::try_from(exp.saturating_sub(now_ms).max(0)).unwrap_or(0))
     })
@@ -394,15 +638,17 @@ struct PendingHandoverPrompt {
     awaiting_answer: bool,
 }
 
-/// Pure consent state machine: prompt queue, coalescing, waiter bookkeeping, flow grants,
-/// remembered kinds and `ConsentAsk` projection. Zero I/O, zero locks, zero clocks.
+/// Pure consent state machine: prompt queue, coalescing, waiter bookkeeping, scope-exact
+/// flow/remembered grants and `ConsentAsk` projection. Zero I/O, zero locks, zero clocks.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct ConsentMachine {
-    remembered: BTreeSet<CookieKind>,
-    /// The answer in a flow, and when (unix seconds).
-    answered: BTreeMap<(String, CookieKind), (i64, bool)>,
-    /// Waiter ids for an in-flight `ask_cookie` of `(flow, kind)`, so concurrent calls share one prompt.
-    in_flight: BTreeMap<(String, CookieKind), Vec<u64>>,
+    /// Remembered ("don't ask again") grants, each for one exact scope.
+    remembered: BTreeSet<ConsentScope>,
+    /// The answer in a flow for one exact scope, and when (unix seconds).
+    answered: BTreeMap<(String, ConsentScope), (i64, bool)>,
+    /// Waiter ids for an in-flight `ask_cookie` of `(flow, scope)`, so concurrent calls for the
+    /// same scope share one prompt (a different payload/action/server asks separately).
+    in_flight: BTreeMap<(String, ConsentScope), Vec<u64>>,
     /// Rust-marked unattended flows (background sync, sweep, tests).
     unattended: BTreeSet<String>,
     next_id: u64,
@@ -424,33 +670,54 @@ impl ConsentMachine {
         self.next_waiter
     }
 
-    /// Replaces the remembered set loaded from disk (`consent.json`).
-    pub fn load_remembered(&mut self, remembered: BTreeSet<CookieKind>) {
-        self.remembered = remembered;
+    /// Replaces the remembered grants loaded from disk (`consent.json`), canonicalised
+    /// so a spelling variant in the file matches the scope a prompt would build.
+    /// (Pre-origin grants stored as a bare host stop matching an `https://…` scope and
+    /// are simply asked again — fail-closed, never widened to the new identity.)
+    pub fn load_remembered(&mut self, remembered: BTreeSet<ConsentScope>) {
+        self.remembered = remembered
+            .into_iter()
+            .map(|scope| scope.canonical())
+            .filter(scope_ok)
+            .collect();
     }
 
-    /// Snapshot of the remembered kinds for persisting to `consent.json`.
+    /// Snapshot of the remembered grants for persisting to `consent.json`.
     pub fn stored(&self) -> StoredConsent {
         StoredConsent {
-            remembered: self.remembered.clone(),
+            grants: self.remembered.clone(),
+            legacy_remembered: Vec::new(),
         }
     }
 
-    pub fn remembered(&self) -> Vec<CookieKind> {
-        self.remembered.iter().copied().collect()
+    /// The kinds with at least one remembered grant (the shell's tick projection; a kind here
+    /// authorises nothing by itself — only its exact scopes do).
+    pub fn remembered_kinds(&self) -> Vec<CookieKind> {
+        let mut kinds: Vec<CookieKind> = Vec::new();
+        for scope in &self.remembered {
+            if !kinds.contains(&scope.kind) {
+                kinds.push(scope.kind);
+            }
+        }
+        kinds
     }
 
-    pub fn is_remembered(&self, kind: CookieKind) -> bool {
-        self.remembered.contains(&kind)
+    pub fn is_remembered(&self, scope: &ConsentScope) -> bool {
+        let scope = scope.canonical();
+        scope_ok(&scope) && self.remembered.contains(&scope)
     }
 
-    pub fn remember(&mut self, kind: CookieKind) {
-        self.remembered.insert(kind);
+    pub fn remember(&mut self, scope: ConsentScope) {
+        let scope = scope.canonical();
+        if scope_ok(&scope) {
+            self.remembered.insert(scope);
+        }
     }
 
+    /// Revokes every grant and flow answer of `kind` (revocation may be broader than a grant).
     pub fn forget_kind(&mut self, kind: CookieKind) {
-        self.remembered.remove(&kind);
-        self.answered.retain(|(_, answered), _| *answered != kind);
+        self.remembered.retain(|scope| scope.kind != kind);
+        self.answered.retain(|(_, scope), _| scope.kind != kind);
     }
 
     pub fn forget_all(&mut self) {
@@ -541,33 +808,41 @@ impl ConsentMachine {
         }
     }
 
-    /// Evaluates whether a cookie send for `(flow, kind)` is decided immediately, should wait on
-    /// an in-flight leader for the same `(flow, kind)`, or becomes the leader that asks.
+    /// Evaluates whether a cookie send for `(flow, scope)` is decided immediately, should wait
+    /// on an in-flight leader for the same `(flow, scope)`, or becomes the leader that asks.
+    /// A remembered/flow yes for any other scope (payload, action or server) decides nothing.
     pub fn begin_cookie_check(
         &mut self,
         flow: &str,
-        kind: CookieKind,
+        scope: &ConsentScope,
         ask: bool,
         shell_watching: bool,
         is_attended: bool,
         now_s: i64,
     ) -> CookieGateCheck {
         use ConsentDecision::{Denied, Sent};
+        let scope = scope.canonical();
+        let scope = &scope;
         self.answered
             .retain(|_, (at, _)| now_s >= *at && now_s.saturating_sub(*at) < FLOW_GRANT_S);
         if flow.is_empty() || !shell_watching {
             return CookieGateCheck::Decided(Denied(DeniedWhy::NoGate));
         }
+        if !scope_ok(scope) {
+            // No recognisable server (or no action) to name on a prompt: never ask,
+            // never send.
+            return CookieGateCheck::Decided(Denied(DeniedWhy::Error));
+        }
         if !is_attended {
             // Account checks and handovers always require the student watching.
             return CookieGateCheck::Decided(Denied(DeniedWhy::Unattended));
         }
-        if self.remembered.contains(&kind) {
+        if self.remembered.contains(scope) {
             return CookieGateCheck::Decided(Sent(SentWhy::Remembered));
         }
-        let key = (flow.to_owned(), kind);
-        // Checked before `!ask`: a quiet call rides on a yes earlier in its flow. That holds
-        // while one flow sends for one action only.
+        let key = (flow.to_owned(), scope.clone());
+        // Checked before `!ask`: a quiet call rides on a yes earlier in its flow, for the
+        // exact scope that was approved.
         match self.answered.get(&key) {
             Some((_, true)) => return CookieGateCheck::Decided(Sent(SentWhy::Flow)),
             Some((_, false)) => return CookieGateCheck::Decided(Denied(DeniedWhy::Flow)),
@@ -594,21 +869,36 @@ impl ConsentMachine {
     pub fn finish_cookie_check(
         &mut self,
         flow: &str,
-        kind: CookieKind,
+        scope: &ConsentScope,
         answer: CookieAnswer,
         now_s: i64,
     ) -> CookieCheckFinished {
         use ConsentDecision::{Denied, Sent};
-        let key = (flow.to_owned(), kind);
+        let scope = scope.canonical();
+        let scope = &scope;
+        let key = (flow.to_owned(), scope.clone());
+        // Only a leader `begin_cookie_check` actually opened may record an answer:
+        // a finish with no in-flight entry (cancelled leader, double finish, or a
+        // caller that never asked) records no flow/remembered grant and sends
+        // nothing, so a late yes cannot resurrect a grant a revocation just cleared.
+        let Some(waiter_ids) = self.in_flight.remove(&key) else {
+            return CookieCheckFinished {
+                leader_decision: Denied(DeniedWhy::Error),
+                waiter_decision: Denied(DeniedWhy::Error),
+                waiter_ids: Vec::new(),
+                save_remembered: false,
+            };
+        };
         let send = matches!(answer, CookieAnswer::Allow { .. });
         self.answered.insert(key.clone(), (now_s, send));
-        let save_remembered = if let CookieAnswer::Allow { remember: true } = answer {
-            self.remembered.insert(kind);
+        let save_remembered = if let CookieAnswer::Allow { remember: true } = answer
+            && scope_ok(scope)
+        {
+            self.remembered.insert(scope.clone());
             true
         } else {
             false
         };
-        let waiter_ids = self.in_flight.remove(&key).unwrap_or_default();
         let (leader_decision, waiter_decision) = if send {
             (Sent(SentWhy::Asked), Sent(SentWhy::Flow))
         } else {
@@ -624,25 +914,33 @@ impl ConsentMachine {
 
     /// Frees the in-flight leader slot after the leader was cancelled before answering; returns
     /// any queued follower waiter ids so their channels drop and they re-evaluate.
-    pub fn cancel_cookie_check(&mut self, flow: &str, kind: CookieKind) -> Vec<u64> {
+    pub fn cancel_cookie_check(&mut self, flow: &str, scope: &ConsentScope) -> Vec<u64> {
         self.in_flight
-            .remove(&(flow.to_owned(), kind))
+            .remove(&(flow.to_owned(), scope.canonical()))
             .unwrap_or_default()
     }
 
-    /// Evaluates whether a connected-app handover is already decided or needs the approve sheet.
+    /// Evaluates whether a connected-app handover to `server` is already decided or needs the
+    /// approve sheet. Only a remembered cookie-only handover grant for that exact server
+    /// decides it; a tick for another server (or kind) asks again.
     pub fn check_handover(
         &self,
         flow: &str,
+        server: &str,
         shell_watching: bool,
         is_attended: bool,
     ) -> HandoverGateCheck {
         use ConsentDecision::{Denied, Sent};
         if flow.is_empty() || !shell_watching {
             HandoverGateCheck::Decided(Denied(DeniedWhy::NoGate))
+        } else if !server_identity_ok(&host(server)) {
+            HandoverGateCheck::Decided(Denied(DeniedWhy::Error))
         } else if !is_attended {
             HandoverGateCheck::Decided(Denied(DeniedWhy::Unattended))
-        } else if self.remembered.contains(&CookieKind::Handover) {
+        } else if self
+            .remembered
+            .contains(&ConsentScope::settings_cookie(CookieKind::Handover, server))
+        {
             HandoverGateCheck::Decided(Sent(SentWhy::Remembered))
         } else {
             HandoverGateCheck::Ask
@@ -658,6 +956,12 @@ impl ConsentMachine {
         action: &str,
         server: &str,
     ) -> OpenedCookiePrompt {
+        // Same canonicalisation as the grant scope, so the prompt the student reads
+        // and the scope their answer covers cannot differ by spelling alone, and
+        // identical asks coalesce instead of stacking duplicate dialogs.
+        let action = clean_action(action);
+        let action = action.as_str();
+        let server = host(server);
         let waiter_id = self.alloc_waiter();
         let mut effects = Vec::new();
         let prompt_id = if let Some(existing) = self.cookie_prompts.iter_mut().find(|p| {
@@ -673,7 +977,7 @@ impl ConsentMachine {
                 kind,
                 payload,
                 action: action.to_owned(),
-                server: server.to_owned(),
+                server,
                 waiters: vec![waiter_id],
             });
             effects.push(ConsentEffect::Log(ConsentUiLog::CookieShown {
@@ -828,8 +1132,12 @@ impl ConsentMachine {
             flow: flow.to_owned(),
             status: status_name,
         })];
+        // Only a sheet still sending may move: `Sent`/`Failed`/`Expired` are
+        // terminal, so a late or replayed status for the same request id can
+        // neither resurrect an expired sheet as sending/sent nor rewrite a
+        // finished outcome.
         if let Some(prompt) = self.handover_prompt.as_mut()
-            && prompt.phase != HandoverSheetPhase::Asking
+            && prompt.phase == HandoverSheetPhase::Sending
             && prompt.ask.request_id == request_id
         {
             prompt.phase = match status {
@@ -847,6 +1155,36 @@ impl ConsentMachine {
     /// Delivers the student's answer to prompt `id` (or closes a finished handover sheet).
     pub fn answer(&mut self, id: u64, answer: ConsentAnswer) -> Vec<ConsentEffect> {
         let mut effects = Vec::new();
+        // An affirmative answer (allow/share/approve) only counts for the
+        // prompt actually on screen: ids are sequential, and a queued prompt
+        // behind another sheet must not be approved unseen by a replayed or
+        // guessed id. Denials/dismissals still reach any prompt, so
+        // revocation and app-left cancellation keep working.
+        let affirmative = matches!(
+            answer,
+            ConsentAnswer::Cookie {
+                answer: CookieAnswer::Allow { .. }
+            } | ConsentAnswer::Regno {
+                answer: RegnoAnswer::Share
+            } | ConsentAnswer::Handover {
+                answer: HandoverAnswer::Approve
+            }
+        );
+        let current_id = match self.current_ask() {
+            ConsentAsk::Cookie { id, .. }
+            | ConsentAsk::Regno { id, .. }
+            | ConsentAsk::Handover { id, .. } => Some(id),
+            ConsentAsk::None => None,
+        };
+        if affirmative && current_id != Some(id) {
+            effects.push(ConsentEffect::Log(ConsentUiLog::UnexpectedAnswer {
+                id,
+                prompt: "not_shown",
+                answer,
+            }));
+            self.push_if_changed(&mut effects);
+            return effects;
+        }
         if let Some(pos) = self.cookie_prompts.iter().position(|p| p.id == id) {
             let prompt = self.cookie_prompts.remove(pos);
             let (mapped, unexpected) = map_cookie_answer(answer);

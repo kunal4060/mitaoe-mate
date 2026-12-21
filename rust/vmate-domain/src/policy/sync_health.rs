@@ -23,9 +23,23 @@ const GMAIL_REFUSED: &str = "gmail_refused";
 const FORWARDING_OFF: &str = "forwarding_off";
 
 impl PauseReason {
-    /// The refusal's code, trimmed; None when blank.
+    /// The refusal's code, trimmed; None when blank or not token-shaped.
+    /// The code can come from Google's OAuth error parameter and is persisted
+    /// in the saved id (and logged from there), so — like `ServerCode` — only
+    /// a short token is kept: newlines or a huge string must not forge log
+    /// lines, bloat the settings value, or smuggle a second `:` segment.
     fn clean(code: Option<&str>) -> Option<&str> {
-        code.map(str::trim).filter(|code| !code.is_empty())
+        code.map(str::trim).filter(|code| {
+            !code.is_empty()
+                && code.len() <= 64
+                && code
+                    .bytes()
+                    .next()
+                    .is_some_and(|first| first.is_ascii_alphanumeric())
+                && code.bytes().all(|byte| {
+                    byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.')
+                })
+        })
     }
 
     pub fn id(&self) -> String {
@@ -88,6 +102,10 @@ impl PauseReason {
 
     /// Reads a saved canonical id; unknown values fall back to [`Self::OtpFailed`].
     pub fn parse(saved: &str) -> Self {
+        // Canonicalise as `id()` writes: surrounding whitespace is not a
+        // different reason (a padded `" no_code "` must not read as the
+        // unknown-value fallback).
+        let saved = saved.trim();
         let simple = [
             Self::NotSetUp,
             Self::GmailReconnect,
@@ -103,8 +121,10 @@ impl PauseReason {
             return Self::GmailRefused { code: None };
         }
         if let Some(code) = saved.strip_prefix(&format!("{GMAIL_REFUSED}:")) {
+            // Canonicalise as `id()` does: a blank/space-padded saved code is
+            // the same reason as no code / the trimmed code, not a distinct one.
             return Self::GmailRefused {
-                code: Some(code.into()),
+                code: Self::clean(Some(code)).map(str::to_owned),
             };
         }
         if saved == FORWARDING_OFF {
@@ -129,6 +149,7 @@ fn kind_id(kind: ForwardingOffKind) -> &'static str {
 }
 
 fn parse_kind(raw: &str) -> Option<ForwardingOffKind> {
+    let raw = raw.trim();
     [
         ForwardingOffKind::NotSetUp,
         ForwardingOffKind::NeedsSignIn,
@@ -163,9 +184,11 @@ impl SyncHealth {
             return Self::Paused { reason };
         }
         match self {
-            Self::Active { otp_misses } if otp_misses + 1 < MISSES_TO_PAUSE => Self::Active {
-                otp_misses: otp_misses + 1,
-            },
+            Self::Active { otp_misses } if otp_misses.saturating_add(1) < MISSES_TO_PAUSE => {
+                Self::Active {
+                    otp_misses: otp_misses.saturating_add(1),
+                }
+            }
             _ => Self::Paused {
                 reason: PauseReason::NoCode,
             },
@@ -182,12 +205,18 @@ impl SyncHealth {
 
     /// From the saved values: `paused` (None or empty when not), `misses` the count.
     pub fn parse(paused: Option<&str>, misses: i32) -> Self {
-        match paused.filter(|paused| !paused.is_empty()) {
+        match paused.map(str::trim).filter(|paused| !paused.is_empty()) {
             Some(saved) => Self::Paused {
                 reason: PauseReason::parse(saved),
             },
+            // An active count at/over the pause threshold is unreachable
+            // (that many misses pause): clamp to one short of pausing, as
+            // settings validation does, so a tampered count cannot sit
+            // active forever or overflow the next increment's meaning.
             None => Self::Active {
-                otp_misses: u32::try_from(misses).unwrap_or(0),
+                otp_misses: u32::try_from(misses)
+                    .unwrap_or(0)
+                    .min(MISSES_TO_PAUSE - 1),
             },
         }
     }

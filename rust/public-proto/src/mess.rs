@@ -18,7 +18,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::common::{
-    SourceStamp, Weekday, academic_year_start, opt_cell, require_cell, source_stamp, split_feed,
+    SourceStamp, Weekday, academic_year_start, check_row_width, opt_cell, require_cell,
+    source_stamp, split_feed,
 };
 use crate::error::{PublicError, PublicResult};
 
@@ -167,7 +168,7 @@ impl MessMenu {
 /// `Academic-Year:` headers are all mandatory: without the year the
 /// stale guard cannot run, so an undated menu is refused outright.
 pub fn parse_mess_menu(text: &str, fetched_at_unix: u64) -> PublicResult<MessMenu> {
-    let (headers, rows) = split_feed(text);
+    let (headers, rows) = split_feed(FEED, text)?;
     let source = source_stamp(FEED, &headers, fetched_at_unix, true)?;
     let academic_year = headers.require(FEED, "academic-year")?.to_string();
     if academic_year_start(&academic_year).is_none() {
@@ -183,7 +184,22 @@ pub fn parse_mess_menu(text: &str, fetched_at_unix: u64) -> PublicResult<MessMen
     }
     let mut days: Vec<MessDay> = Vec::new();
     for row in &rows {
+        check_row_width(FEED, row, 5)?;
         let weekday = Weekday::parse(require_cell(FEED, row, 0, "weekday")?);
+        if let Weekday::Other(label) = &weekday {
+            // An unrecognised day label is layout drift, not an eighth
+            // day of the week to render beside the real seven.
+            return Err(PublicError::layout(
+                FEED,
+                format!("mess-menu weekday is not a weekday: {label:?}"),
+            ));
+        }
+        if (1..=4).all(|index| opt_cell(row, index).is_none()) {
+            return Err(PublicError::validation(
+                FEED,
+                format!("mess-menu day {} prints no meals at all", weekday.label()),
+            ));
+        }
         if days.iter().any(|d: &MessDay| {
             d.weekday == weekday || d.weekday.label().eq_ignore_ascii_case(weekday.label())
         }) {

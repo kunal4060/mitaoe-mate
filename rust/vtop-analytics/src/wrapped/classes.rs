@@ -40,6 +40,11 @@ pub(super) fn attendance(
     classes: &[Taken],
 ) -> Option<WrappedAttendance> {
     let (percent, attended, counted) = pooled(courses)?;
+    // As the arc's shown percent: a computed 11/20 is 55.00000000000001 in
+    // f64, and a bare ceil would show 56 beside the receipt line's 55.
+    let shown = |course: &AttendanceCourse| {
+        ((course.percent - 1e-9).ceil() as i32).clamp(0, 100)
+    };
     let held = || courses.iter().filter(|course| course.counted > 0);
     let least = held().min_by(|a, b| a.percent.total_cmp(&b.percent))?;
     // Best first, more attended classes first among equals; a course's other part (theory,
@@ -50,20 +55,30 @@ pub(super) fn attendance(
             .total_cmp(&a.percent)
             .then(b.attended.cmp(&a.attended))
     });
+    // Exclude by code, not name: the least course's other part shares
+    // its code, but a distinct course that merely shares its name is
+    // still a top course (excluding by name also emptied the podium
+    // and made `best` fall back to the least course itself).
     let mut top: Vec<WrappedCourse> = Vec::new();
+    let mut top_codes: Vec<&str> = Vec::new();
     for course in ranked {
+        // The least course itself by identity too: with a blank code
+        // `same_code` no longer excludes it, and it must not podium
+        // beside itself as the best course.
         if top.len() < TOP_COURSES
-            && course.name != least.name
-            && !top.iter().any(|c| c.name == course.name)
+            && !std::ptr::eq(course, least)
+            && !same_code(&course.code, &least.code)
+            && !top_codes.iter().any(|code| same_code(code, &course.code))
         {
+            top_codes.push(course.code.as_str());
             top.push(WrappedCourse {
                 name: course.name.clone(),
-                percent: course.percent.ceil() as i32,
+                percent: shown(course),
             });
         }
     }
     let (best, best_percent) = top.first().map_or_else(
-        || (least.name.clone(), least.percent.ceil() as i32),
+        || (least.name.clone(), shown(least)),
         |c| (c.name.clone(), c.percent),
     );
     Some(WrappedAttendance {
@@ -78,14 +93,14 @@ pub(super) fn attendance(
         best,
         best_percent,
         least: least.name.clone(),
-        least_percent: least.percent.ceil() as i32,
+        least_percent: shown(least),
         top,
         guesses: guesses(percent),
         lines: held()
             .map(|course| WrappedCourseLine {
                 name: course.name.clone(),
                 lab: course.kind == ClassKind::Lab,
-                attended: course.attended,
+                attended: super::capped_attended(course),
                 percent: super::percent(course.attended, course.counted).unwrap_or(0),
             })
             .collect(),
@@ -179,13 +194,21 @@ pub(super) fn streak(classes: &[Taken]) -> Option<WrappedStreak> {
     // Each week (by its Monday) with a posted class: whether it had no absence.
     let mut weeks: HashMap<i32, bool> = HashMap::new();
     for (_, class) in classes {
-        let Some(status) = class.status else {
+        // Counted classes only, as `total` counts them: a week whose
+        // only rows are cancelled/other is not a perfect week.
+        if !is_counted(class) {
             continue;
-        };
+        }
         let perfect = weeks
-            .entry(class.day - i32::from(vtop_proto::dates::weekday(i64::from(class.day)).mon0()))
+            .entry(
+                class
+                    .day
+                    .saturating_sub(i32::from(
+                        vtop_proto::dates::weekday(i64::from(class.day)).mon0(),
+                    )),
+            )
             .or_insert(true);
-        *perfect &= status != ClassStatus::Absent;
+        *perfect &= class.status != Some(ClassStatus::Absent);
     }
     Some(WrappedStreak {
         length,
@@ -200,8 +223,15 @@ pub(super) fn streak(classes: &[Taken]) -> Option<WrappedStreak> {
 /// Courses with a counted class and no absence in any part (theory, lab) of the same code.
 pub(super) fn never_missed(courses: &[AttendanceCourse]) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
-    for course in courses {
-        let mut parts = courses.iter().filter(|part| part.code == course.code);
+    for (at, course) in courses.iter().enumerate() {
+        // Itself, plus its other part under the same code: a blank-code
+        // course is judged on its own row, not pooled with every other
+        // blank-code course's absences.
+        let mut parts = courses
+            .iter()
+            .enumerate()
+            .filter(|&(part_at, part)| part_at == at || same_code(&part.code, &course.code))
+            .map(|(_, part)| part);
         if parts.clone().any(|part| part.counted > 0)
             && parts.all(|part| part.attended >= part.counted)
             && !names.contains(&course.name)
@@ -267,13 +297,20 @@ pub(super) fn close_call(classes: &[Taken]) -> Option<WrappedCloseCall> {
             else {
                 continue;
             };
-            let spare = (now >= records::THRESHOLD).then(|| {
-                (1..)
-                    .take_while(|k| {
-                        percent(attended, counted + k * unit)
-                            .is_some_and(|p| p >= records::THRESHOLD)
-                    })
-                    .count() as i32
+            // Exact, not the rounded-up display percent: 149/200 shows 75% but is
+            // already under the line, so it has no spare class (as records.rs counts).
+            let at_line = |counted: i32| {
+                i64::from(attended) * 100 >= i64::from(counted) * i64::from(records::THRESHOLD)
+            };
+            // Solved, not walked: spare k keeps 100a >= T(c + k·unit),
+            // i.e. k <= (100a − Tc)/(T·unit). The walk was O(spare) per
+            // class — quadratic over a history — and k·unit overflowed
+            // for a drifted counted near i32::MAX.
+            let spare = at_line(counted).then(|| {
+                let headroom =
+                    i128::from(attended) * 100 - i128::from(records::THRESHOLD) * i128::from(counted);
+                let per = i128::from(records::THRESHOLD) * i128::from(unit);
+                i32::try_from(headroom / per).unwrap_or(i32::MAX)
             });
             let rank = (spare.is_some(), spare.unwrap_or(now), class.day);
             if low.as_ref().is_none_or(|(lowest, _)| rank < *lowest) {
@@ -403,27 +440,27 @@ pub(super) fn habits(classes: &[Taken], slots: &[ClassSlot]) -> Option<WrappedHa
     })
 }
 
-/// Attended classes (a lab session once) on an average class day of each weekday in tenths,
+/// Counted classes (a lab session once, attended or not) on an average class day of each
+/// weekday in tenths,
 /// Monday first, and the weekday with the fewest (the earliest of equals); weekdays with fewer
 /// than [`QUIET_MIN_DAYS`] class days are 0 and left out.
 fn quietest(posted: &[&AttendedClass]) -> (Vec<i32>, Option<i32>) {
-    // Each weekday's class days and attended classes.
+    // Each weekday's class days and counted classes: an absent-heavy weekday is not
+    // a quiet timetable day, so attendance must not lighten it.
     let mut weekdays: [(HashSet<i32>, i32); 7] = Default::default();
     for class in posted {
-        let Some((days, attended)) = usize::try_from(class.weekday)
+        let Some((days, counted)) = usize::try_from(class.weekday)
             .ok()
             .and_then(|at| weekdays.get_mut(at))
         else {
             continue;
         };
         days.insert(class.day);
-        if is_attended(class) {
-            *attended += 1;
-        }
+        *counted += 1;
     }
-    let average = |(days, attended): &(HashSet<i32>, i32)| {
+    let average = |(days, counted): &(HashSet<i32>, i32)| {
         let n = days.len() as i32;
-        (n >= QUIET_MIN_DAYS).then(|| (attended * 10 + n / 2) / n)
+        (n >= QUIET_MIN_DAYS).then(|| (counted * 10 + n / 2) / n)
     };
     let averages: Vec<Option<i32>> = weekdays.iter().map(average).collect();
     let held: Vec<(usize, i32)> = averages
@@ -478,17 +515,25 @@ pub(super) fn time(classes: &[Taken]) -> Option<WrappedTime> {
     let (mut count, mut minutes, mut lab_minutes) = (0, 0, 0);
     let (mut by_weekday, mut classes_by_weekday) = ([0; 7], [0; 7]);
     for (course, class) in classes.iter().filter(|(_, class)| is_attended(class)) {
-        let length = periods(course) * PERIOD_MINUTES;
+        // The class's own length when timed (a 60-minute period is not 50, a lab is
+        // not assumed 100); the period fallback only for untimed history rows.
+        // Saturating throughout: a drifted history row's start/end
+        // are plain i32s, so end - start (and the sums over rows)
+        // could overflow-panic in debug or wrap minutes negative.
+        let length = match (class.start, class.end) {
+            (Some(start), Some(end)) if end > start => end.saturating_sub(start),
+            _ => periods(course) * PERIOD_MINUTES,
+        };
         count += 1;
-        minutes += length;
+        minutes = minutes.saturating_add(length);
         if course.kind == ClassKind::Lab {
-            lab_minutes += length;
+            lab_minutes = lab_minutes.saturating_add(length);
         }
         if let Some(day) = by_weekday.get_mut(class.weekday as usize) {
-            *day += length;
+            *day = day.saturating_add(length);
         }
         if let Some(day) = classes_by_weekday.get_mut(class.weekday as usize) {
-            *day += periods(course);
+            *day = day.saturating_add(periods(course));
         }
     }
     (count > 0).then(|| WrappedTime {
@@ -520,16 +565,39 @@ pub(super) fn places(classes: &[Taken], slots: &[ClassSlot]) -> Option<WrappedPl
         let mine = || {
             slots
                 .iter()
-                .filter(|slot| slot.code == course.code && slot.kind == course.kind)
+                .filter(|slot| same_code(&slot.code, &course.code) && slot.kind == course.kind)
         };
-        let Some(slot) = mine().find(|slot| slot.slot == class.slot).or_else(|| {
-            mine().find(|slot| slot.day == class.weekday && Some(slot.start) == class.start)
-        }) else {
+        // The same slot code meets on several weekdays, possibly in other
+        // rooms: the class's own weekday (and start) wins over a bare
+        // slot-code match on another day. A blank course code matches a
+        // blank slot code only on that exact slot, day and start: the
+        // looser fallbacks below would hand it another blank-code
+        // course's room and faculty.
+        let Some(slot) = slots
+            .iter()
+            .filter(|slot| {
+                slot.kind == course.kind
+                    && (same_code(&slot.code, &course.code)
+                        || (slot.code.trim().is_empty() && course.code.trim().is_empty()))
+            })
+            .find(|slot| {
+                slot.slot == class.slot
+                    && slot.day == class.weekday
+                    && Some(slot.start) == class.start
+            })
+            .or_else(|| {
+                mine().find(|slot| slot.slot == class.slot && slot.day == class.weekday)
+            })
+            .or_else(|| {
+                mine().find(|slot| slot.day == class.weekday && Some(slot.start) == class.start)
+            })
+            .or_else(|| mine().find(|slot| slot.slot == class.slot))
+        else {
             continue;
         };
         let room = room_label(slot);
         if !room.is_empty() {
-            rooms.push((room, slot.end - slot.start));
+            rooms.push((room, (slot.end - slot.start).max(0)));
         }
         let name = if slot.faculty.is_empty() {
             &course.faculty
@@ -537,7 +605,7 @@ pub(super) fn places(classes: &[Taken], slots: &[ClassSlot]) -> Option<WrappedPl
             &slot.faculty
         };
         if !name.is_empty() {
-            faculty.push((name.clone(), slot.end - slot.start));
+            faculty.push((name.clone(), (slot.end - slot.start).max(0)));
         }
     }
     let (room, room_minutes) = most(rooms).unzip();

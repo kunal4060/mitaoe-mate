@@ -15,6 +15,7 @@ import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.*
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalAccessibilityManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.style.TextOverflow
@@ -25,10 +26,10 @@ import com.composables.icons.lucide.Info
 import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.TriangleAlert
 import kotlin.math.abs
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import mitaoemate.data.BackgroundProblems
 import mitaoemate.data.Problem
@@ -53,7 +54,7 @@ class ToastVisuals(
 
 private val SnackbarVisuals.lifetime get() = if (duration == SnackbarDuration.Long) 8_000 else 4_000
 
-private val toasts = MutableSharedFlow<ToastVisuals>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+private val toasts = MutableSharedFlow<ToastVisuals>(extraBufferCapacity = 8, onBufferOverflow = BufferOverflow.DROP_OLDEST)
 
 fun showToast(
     title: String,
@@ -62,7 +63,9 @@ fun showToast(
     tone: ToastTone = ToastTone.Neutral,
     icon: ImageVector? = null,
 ) {
-    Log.info("ui.toast", title, fields = mapOf("tone" to tone.name))
+    // Never the title itself: callers interpolate user text into it (a saved
+    // preset's name, a downloaded file's name) and the log is shareable.
+    Log.info("ui.toast", "toast shown", fields = mapOf("tone" to tone.name))
     toasts.tryEmit(ToastVisuals(title, description, action, tone, icon))
 }
 
@@ -75,16 +78,31 @@ fun showToast(problem: Problem, action: Pair<String, () -> Unit>? = null) {
 @Composable
 fun ToastHost() {
     val host = LocalSnackbar.current
-    LaunchedEffect(host) { toasts.collectLatest { host.showSnackbar(it) } }
+    // collect, not collectLatest: a new toast must queue behind the showing one,
+    // not cancel it (and its Retry/Sign-in action) mid-read.
+    LaunchedEffect(host) { toasts.collect { host.showSnackbar(it) } }
     LaunchedEffect(Unit) { BackgroundProblems.shown.collect { showToast(it) } }
     val current = host.currentSnackbarData
     DisposableEffect(current) {
         BottomDockState.toastVisible = current != null
         onDispose { BottomDockState.toastVisible = false }
     }
+    // The hand-rolled timer must honour the system's accessibility timeout:
+    // SnackbarHostState would, but this timer dismisses first, so a TalkBack
+    // user got 4s/8s flat to hear the toast and reach its action.
+    val accessibility = LocalAccessibilityManager.current
+    fun lifetimeMs(data: SnackbarData): Long {
+        val base = data.visuals.lifetime.toLong()
+        val hasAction = (data.visuals as? ToastVisuals)?.action != null
+        // Clamp into Int range: an accessibility "no timeout" answer can exceed
+        // it, and the ring's lifetimeMs.toInt() then wrapped negative, which
+        // tween() rejects with a crash. Never below the base lifetime either.
+        return (accessibility?.calculateRecommendedTimeoutMillis(base, true, true, hasAction) ?: base)
+            .coerceIn(base, Int.MAX_VALUE.toLong())
+    }
     LaunchedEffect(current) {
         val data = current ?: return@LaunchedEffect
-        delay(data.visuals.lifetime.toLong())
+        delay(lifetimeMs(data))
         data.dismiss()
     }
     val insets = WindowInsets.safeDrawing
@@ -107,13 +125,16 @@ fun ToastHost() {
             contentAlignment = Alignment.BottomCenter,
             contentKey = { it?.visuals },
             label = "toast",
-        ) { data -> if (data != null) ToastCard(data) }
+        // The exiting card stays composed through the transition: it must not
+        // stay operable or announced (its action could still fire after the
+        // timer dismissed it, and two live regions overlapped the next toast).
+        ) { data -> if (data != null) ToastCard(data, lifetimeMs(data).toInt(), active = data === current) }
     }
 }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun ToastCard(data: SnackbarData) {
+private fun ToastCard(data: SnackbarData, lifetimeMs: Int, active: Boolean) {
     val scheme = MaterialTheme.colorScheme
     val toast = data.visuals as? ToastVisuals
     val tones = AppTheme.tones
@@ -130,14 +151,27 @@ private fun ToastCard(data: SnackbarData) {
         ToastTone.Warning -> Lucide.TriangleAlert
         ToastTone.Error -> Lucide.CircleAlert
     }
-    val drag = remember { Animatable(0f) }
+    // Synchronous drag state, keyed by toast so a swipe-dismissed one cannot
+    // offset the next. The old Animatable + scope.launch { snapTo } per move
+    // queued snaps that could land after onDragEnd had already decided from a
+    // stale offset (fast flick springs back, then jumps), or cancel the settle.
+    var dragX by remember(data) { mutableFloatStateOf(0f) }
+    var settleJob by remember(data) { mutableStateOf<Job?>(null) }
+    // A double-tap before the dismiss recomposes must not run the action twice
+    // (Undo restored, then ran again against the restored state).
+    var actionRan by remember(data) { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val spring = MaterialTheme.motionScheme.fastSpatialSpec<Float>()
+    fun settleDrag() {
+        settleJob?.cancel()
+        settleJob = scope.launch { Animatable(dragX).animateTo(0f, spring) { dragX = value } }
+    }
     val pop = remember(data) { Animatable(0f) }
     val left = remember(data) { Animatable(1f) }
     LaunchedEffect(data) {
         launch { pop.animateTo(1f, spring) }
-        left.animateTo(0f, tween(data.visuals.lifetime, easing = LinearEasing))
+        // Ring tracks the real (possibly accessibility-extended) lifetime.
+        left.animateTo(0f, tween(lifetimeMs, easing = LinearEasing))
     }
     val design = AppTheme.design
     val shape = design.surface.badgeShape(
@@ -153,16 +187,32 @@ private fun ToastCard(data: SnackbarData) {
         role = SurfaceRole.Toast,
         modifier = Modifier.padding(horizontal = Space.page).widthIn(max = 560.dp).testTag("toast")
             .graphicsLayer {
-                translationX = drag.value
-                alpha = 1f - (abs(drag.value) / size.width).coerceIn(0f, 1f)
+                translationX = dragX
+                // size.width 0 would make alpha NaN (coerceIn passes NaN through).
+                alpha = if (size.width > 0f) 1f - (abs(dragX) / size.width).coerceIn(0f, 1f) else 1f
             }
-            .pointerInput(data) {
+            .pointerInput(data, spring, active) {
+                if (!active) return@pointerInput
                 detectHorizontalDragGestures(
-                    onDragEnd = { scope.launch { if (abs(drag.value) > size.width / 3f) data.dismiss() else drag.animateTo(0f, spring) } },
-                    onDragCancel = { scope.launch { drag.animateTo(0f, spring) } },
-                ) { _, dx -> scope.launch { drag.snapTo(drag.value + dx) } }
+                    onDragStart = { settleJob?.cancel() },
+                    onDragEnd = { if (abs(dragX) > size.width / 3f) data.dismiss() else settleDrag() },
+                    onDragCancel = { settleDrag() },
+                ) { _, dx -> dragX += dx }
             }
-            .semantics { liveRegion = LiveRegionMode.Polite },
+            .then(
+                if (!active) Modifier.clearAndSetSemantics {}
+                else Modifier.semantics {
+                    // The live-region node itself must carry the words: title/message
+                    // are unmerged descendants, so a bare liveRegion announced nothing.
+                    val spoken = listOfNotNull(toast?.title?.takeIf { it.isNotBlank() }, data.visuals.message.takeIf { it.isNotBlank() })
+                        .joinToString(". ")
+                    if (spoken.isNotBlank()) contentDescription = spoken
+                    liveRegion = if (kind == ToastTone.Error) LiveRegionMode.Assertive else LiveRegionMode.Polite
+                    // Swipe is the only other dismiss path, and it is not available
+                    // to TalkBack/switch users.
+                    customActions = listOf(CustomAccessibilityAction("Dismiss") { data.dismiss(); true })
+                },
+            ),
         shape = design.surface.containerShape(SurfaceRole.Toast, design.shapes.extraLargeIncreased),
         fill = scheme.surfaceContainerHighest,
         borderColor = null,
@@ -225,8 +275,17 @@ private fun ToastCard(data: SnackbarData) {
             }
             toast?.action?.let { (label, run) ->
                 FilledTonalButton(
-                    { data.dismiss(); run() },
+                    {
+                        if (!actionRan) {
+                            actionRan = true
+                            data.dismiss()
+                            run()
+                        }
+                    },
                     Modifier.heightIn(min = 48.dp).testTag("toast.action"), // was 40dp (P1 #10)
+                    // Disabled while exiting, so keyboard focus cannot land on
+                    // (or Enter) a toast that has already been dismissed.
+                    enabled = active,
                     shape = CircleShape,
                     colors = ButtonDefaults.filledTonalButtonColors(containerColor = tone.subtle, contentColor = tone.onSubtle),
                     contentPadding = PaddingValues(horizontal = 18.dp),

@@ -339,39 +339,65 @@ async fn find_otp_skips_tried_and_older_than_since() {
 }
 
 #[tokio::test]
-async fn redirect_with_wrong_state_is_rejected() {
-    let (core, _clock, _secrets, _http, urls) = setup("wrong-state");
+async fn stray_redirect_with_wrong_state_does_not_end_sign_in() {
+    let (core, _clock, _secrets, http, urls) = setup("wrong-state");
     *urls.on_open.lock().unwrap() = Some(Box::new(|url: &str| {
-        // Parse redirect_uri=http://127.0.0.1:<port> from the auth URL and send wrong state.
+        // Parse redirect_uri and state from the auth URL; a stray request
+        // with a wrong state arrives before Google's real redirect.
         let query = url.split_once('?').unwrap().1;
         let redirect = query
             .split('&')
             .find_map(|p| p.strip_prefix("redirect_uri="))
             .unwrap();
-        let decoded = percent_decode(redirect);
-        let addr = decoded.strip_prefix("http://").unwrap().to_owned();
+        let state = query
+            .split('&')
+            .find_map(|p| p.strip_prefix("state="))
+            .unwrap();
+        let addr = percent_decode(redirect)
+            .strip_prefix("http://")
+            .unwrap()
+            .to_owned();
+        let state = percent_decode(state);
         std::thread::spawn(move || {
-            let mut stream = TcpStream::connect(&addr).unwrap();
-            stream
-                .write_all(
-                    b"GET /?code=abc123&state=wrong-state HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
-                )
-                .unwrap();
-            let mut buf = String::new();
-            let _ = stream.read_to_string(&mut buf);
+            for req in [
+                "GET /?code=abc123&state=wrong-state HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
+                    .to_owned(),
+                format!(
+                    "GET /?code=real-code&state={state} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
+                ),
+            ] {
+                let mut stream = TcpStream::connect(&addr).unwrap();
+                stream.write_all(req.as_bytes()).unwrap();
+                let mut buf = String::new();
+                let _ = stream.read_to_string(&mut buf);
+            }
         });
     }));
+    http.push_json(
+        200,
+        json!({
+            "access_token": "access",
+            "refresh_token": "refresh",
+            "expires_in": 3600,
+            "scope": format!("openid email {SCOPE}"),
+            "id_token": fake_id_token("student.22bce0001@vitapstudent.ac.in"),
+        }),
+    );
+    http.push_json(
+        200,
+        json!({ "emailAddress": "student.22bce0001@vitapstudent.ac.in" }),
+    );
 
     let client = GmailClient {
         id: "1234567890-abcd.apps.googleusercontent.com".into(),
-        secret: Some("sec".into()),
+        secret: None,
         project: "proj".into(),
     };
-    let err = core
+    let connected = core
         .gmail_connect("f".into(), client, "22BCE0001".into())
         .await
-        .unwrap_err();
-    assert!(matches!(err, GmailError::BadState { .. }), "{err:?}");
+        .unwrap();
+    assert_eq!(connected.email, "student.22bce0001@vitapstudent.ac.in");
 }
 
 #[tokio::test]

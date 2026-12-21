@@ -16,6 +16,9 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.*
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -72,7 +75,7 @@ fun ActivitySheet(onDismiss: () -> Unit) {
 
 @Composable
 fun ActivityScreen(showOlder: Boolean = false) {
-    var older by remember { mutableStateOf(showOlder) }
+    var older by remember(showOlder) { mutableStateOf(showOlder) }
     var filter by rememberSaveable { mutableStateOf(RunFilter.ALL) }
     val unfolded = remember { mutableStateListOf<String>() }
     val runs = rememberAllRuns(older)
@@ -87,8 +90,11 @@ fun ActivityScreen(showOlder: Boolean = false) {
             live?.let { run ->
                 item(key = "live", contentType = "live") { LiveRunHero(run, Modifier.then(quickItem()).padding(top = 4.dp, bottom = 6.dp)) }
             }
-            if (!rest.isNullOrEmpty()) {
-                item(key = "filters", contentType = "filters") { Filters(rest, filter, { filter = it }, Modifier.then(quickItem())) }
+            // Chips stay while a non-All filter is picked even if the rest empties out
+            // (a restored filter, only the live run left): hiding them would strand the
+            // pick with no way back to All.
+            if (!rest.isNullOrEmpty() || (rest != null && filter != RunFilter.ALL)) {
+                item(key = "filters", contentType = "filters") { Filters(rest.orEmpty(), filter, { filter = it }, Modifier.then(quickItem())) }
             }
             runItems(
                 rest?.filter(filter.test),
@@ -120,8 +126,14 @@ internal fun rememberAllRuns(older: Boolean): List<Run>? {
     return Inspector.allRuns.collectAsState().value ?: recent
 }
 
+/**
+ * Still going or waiting in this process. A saved run from before it (legacy history
+ * can carry a running or waiting step) is not live now, however its steps read.
+ */
+private fun isLive(run: Run): Boolean = (run.running || run.waiting) && run.startT >= Inspector.startedAt
+
 /** The run pinned on top: the newest still going, or waiting. */
-private fun liveOf(runs: List<Run>): Run? = runs.firstOrNull { it.running || it.waiting }
+private fun liveOf(runs: List<Run>): Run? = runs.firstOrNull(::isLive)
 
 private const val SHEET_RUNS = 5
 
@@ -176,13 +188,31 @@ internal fun LazyListScope.runItems(
         return
     }
     val now = nowMs()
-    val shown = runs.filter { it.running } + runs.filterNot { it.running }.take(limit)
+    // Runs arrive newest-started first, but the groups are by when they ended: a
+    // long run that started yesterday and ended a minute ago would otherwise sit
+    // below today's earlier groups, and the sheet's limit could cut it for runs
+    // that ended long before it. Sort by end (stable, so equal ends keep log
+    // order) before capping. Running runs always show, and running/waiting runs
+    // first: groupBy keeps first-encounter order, so an older waiting run would
+    // otherwise put its "Now" group below today's finished groups.
+    val byEnd = runs.sortedByDescending { it.endT ?: it.startT }
+    // Live waiting runs are protected like running ones: a waiting run is
+    // not `running`, its endT is null so it sorts by its (old) start, and
+    // the sheet's limit cut it for five newer finished runs — the OTP wait
+    // the sheet exists to surface, gone.
+    // Pick who survives the cap by index, then keep byEnd order: concatenating
+    // protected-first moved a legacy (not live) running run from days ago above
+    // today's groups under its old date header.
+    val protected = byEnd.indices.filter { byEnd[it].running || isLive(byEnd[it]) }.toSet()
+    val kept = protected + byEnd.indices.filterNot { it in protected }.take(limit.coerceAtLeast(0))
+    val capped = byEnd.filterIndexed { i, _ -> i in kept }
+    val shown = capped.filter(::isLive) + capped.filterNot(::isLive)
     shown.groupBy { groupOf(it, now) }.entries.forEachIndexed { gi, (g, members) ->
-        item(key = "group.$g", contentType = "group") { GroupHeader(g, members, gi == 0, inset) }
+        item(key = "group.${g.first}", contentType = "group") { GroupHeader(g.second, members, gi == 0, inset) }
         val entries = entriesOf(members, unfolded)
         entries.forEachIndexed { i, entry ->
             when (entry) {
-                is Entry.Card -> item(key = entry.run.id, contentType = "run") {
+                is Entry.Card -> item(key = "run.${entry.run.id}", contentType = "run") {
                     RunCard(entry.run, container, flowSegment(i, entries.lastIndex), Modifier.then(quickItem()).padding(horizontal = inset))
                 }
                 is Entry.Fold -> item(key = entry.id, contentType = "fold") {
@@ -205,7 +235,9 @@ private fun entriesOf(members: List<Run>, unfolded: SnapshotStateList<String>?):
     return streaks.flatMap { streak ->
         if (streak.size < 2) streak.map(Entry::Card)
         else {
-            val id = "fold.${streak.first().id}"
+            // Anchored on the oldest run: a new quiet run joining the top of the streak
+            // (the live case) must not change the fold's identity and snap it shut.
+            val id = "fold.${streak.last().id}"
             val open = id in unfolded
             listOf(Entry.Fold(id, streak, open)) + if (open) streak.map(Entry::Card) else emptyList()
         }
@@ -228,7 +260,7 @@ private fun LazyItemScope.GroupHeader(group: String, members: List<Run>, first: 
                 }
             }
         },
-        Modifier.then(quickItem()).padding(start = inset + 10.dp, top = if (first) 6.dp else 14.dp, bottom = 6.dp),
+        Modifier.then(quickItem()).padding(start = inset + 10.dp, top = if (first) 6.dp else 14.dp, bottom = 6.dp).semantics { heading() },
         style = MaterialTheme.typography.titleSmall.nums(),
         color = scheme.onSurface,
     )
@@ -238,7 +270,7 @@ private fun LazyItemScope.GroupHeader(group: String, members: List<Run>, first: 
 private fun QuietFold(fold: Entry.Fold, container: Color, shape: Shape, modifier: Modifier, onToggle: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     val turn by animateFloatAsState(if (fold.open) 180f else 0f, MaterialTheme.motionScheme.fastSpatialSpec(), label = "fold-chevron")
-    Surface(onToggle, modifier.fillMaxWidth().testTag("activity.fold"), shape = shape, color = container) {
+    Surface(onToggle, modifier.fillMaxWidth().testTag("activity.fold").semantics { stateDescription = if (fold.open) "expanded" else "collapsed" }, shape = shape, color = container) {
         Row(Modifier.padding(start = 12.dp, end = 14.dp, top = 10.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Box(Modifier.width(38.dp), Alignment.Center) {
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -263,17 +295,20 @@ private fun QuietFold(fold: Entry.Fold, container: Color, shape: Shape, modifier
 
 private const val NOW = "Now"
 
-private fun groupOf(run: Run, now: Long): String {
-    if (run.running || run.waiting) return NOW
+/** Group identity to its label: the label alone ("Wed 1 Jan") merges the same
+ *  month-day from different years (saved history, a torn clock) into one group. */
+private fun groupOf(run: Run, now: Long): Pair<String, String> {
+    if (isLive(run)) return "now" to NOW
     // A time ahead of the clock (it was set back since) counts as now.
     val end = minOf(run.endT ?: run.startT, now)
     val day = epochDayOf(end)
-    return when (epochDayOf(now) - day) {
-        0 -> if (now - end < 15 * 60_000) "Just now" else "Earlier today"
-        1 -> "Yesterday"
-        in 2..6 -> formatDay(day, "EEEE")
+    val label = when (epochDayOf(now).toLong() - day) {
+        0L -> if (now - end < 15 * 60_000) "Just now" else "Earlier today"
+        1L -> "Yesterday"
+        in 2L..6L -> formatDay(day, "EEEE")
         else -> formatDay(day, "EEE d MMM")
     }
+    return "$day:$label" to label
 }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)

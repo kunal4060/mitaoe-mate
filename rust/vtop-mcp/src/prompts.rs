@@ -37,10 +37,21 @@ fn user(text: impl Into<String>) -> Vec<PromptMessage> {
     vec![PromptMessage::new_text(Role::User, text.into())]
 }
 
-/// `value`, or `fallback` when it is missing or blank.
+/// `value`, or `fallback` when it is missing or blank. Whitespace is
+/// collapsed and the length capped: the value is interpolated into prompt
+/// text, so newlines in it must not become new instructions.
 fn or(value: Option<String>, fallback: &str) -> String {
     value
-        .map(|value| value.trim().to_string())
+        .map(|value| {
+            value
+                .replace('`', "")
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .chars()
+                .take(200)
+                .collect::<String>()
+        })
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| fallback.to_string())
 }
@@ -82,11 +93,13 @@ with nothing in it.",
 
 1. Work out the date in India time, then check get_academic_calendar: if it is a \
 holiday or there are no classes, say so and stop.
-2. List that day's classes from get_timetable. A lab session (two L slots) counts as \
-one class.
-3. For each of those courses, from get_attendance, take attended and total classes \
-and work out the percentage after missing that day's classes (total goes up, attended \
-does not). VTOP usually rounds up, so 74.5% \
+2. List that day's classes from get_timetable. A lab session (two L slots) is one \
+session, but VTOP's raw attended/total for a lab count each period, so missing it adds \
+2 to the raw total, not 1.
+3. For each of those courses, from get_attendance, prefer the analytics \
+sessions_attended and sessions_held (a lab session is one there; if_skip_next is the \
+one-session projection) and work out the percentage after missing that day's classes \
+(total goes up, attended does not). VTOP usually rounds up, so 74.5% \
 may show as 75%: give the exact figure, and mention the rounding when it is near 75%.
 4. Answer per course: safe to miss, or not, with the percentage before and after and \
 how many classes of margin are left. Warn if the next CAT or FAT is close, since \

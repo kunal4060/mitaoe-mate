@@ -49,6 +49,12 @@ pub fn frame(bytes: &[u8]) -> ProofResult<Framed> {
     let blank = find(bytes, b"\r\n\r\n", 0).ok_or_else(|| err("no end of response head"))?;
     let head_end = blank + 4;
     let head = ascii_text(bytes, 0..head_end).ok_or_else(|| err("response head is not ASCII"))?;
+    if head
+        .bytes()
+        .any(|b| (b < 0x20 && !matches!(b, b'\r' | b'\n' | b'\t')) || b == 0x7f)
+    {
+        return Err(err("control character in the response head"));
+    }
     let head_lines = head.get(..blank).unwrap_or_default();
     if head_lines
         .split("\r\n")
@@ -88,7 +94,8 @@ pub fn frame(bytes: &[u8]) -> ProofResult<Framed> {
             .collect()
     };
     match header("content-encoding").as_slice() {
-        [] | ["identity"] => {}
+        [] => {}
+        [ce] if ce.eq_ignore_ascii_case("identity") => {}
         _ => return Err(err("response body is encoded; it must be identity")),
     }
     let chunked = match header("transfer-encoding").as_slice() {

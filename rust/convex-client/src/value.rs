@@ -11,8 +11,17 @@ use serde_json::Value;
 use super::wire::WireError;
 
 /// A Convex value in Convex's JSON format.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ConvexValue(pub Value);
+
+/// Never the value: results can carry a regno, a sealed body or a token, so
+/// a `ServerMessage`/`FunctionResult` in a log line or panic must not carry
+/// them with it (as `SerializedArgs` in `wire`).
+impl std::fmt::Debug for ConvexValue {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("ConvexValue(<redacted>)")
+    }
+}
 
 impl ConvexValue {
     pub fn array(items: Vec<ConvexValue>) -> Self {
@@ -61,6 +70,8 @@ fn whole_numbers(value: &mut Value, depth: usize) {
             if let Some(float) = number.as_f64()
                 && float.fract() == 0.0
                 && float.abs() <= EXACT
+                // Convex float64 keeps -0.0 distinct from 0; don't collapse it.
+                && !(float == 0.0 && float.is_sign_negative())
             {
                 #[expect(clippy::cast_possible_truncation, reason = "whole and within 2^53")]
                 let whole = float as i64;
@@ -86,12 +97,22 @@ fn check(value: &Value, depth: usize) -> Result<(), WireError> {
     match value {
         Value::Array(items) => items.iter().try_for_each(|item| check(item, depth + 1)),
         Value::Object(fields) => {
-            if fields.len() == 1
-                && let Some(key) = fields.keys().next()
-                && key.starts_with('$')
-                && key != "$bytes"
-            {
-                return Err(WireError::from(format!("unsupported Convex value {key}")));
+            // `$`-prefixed keys are Convex's tagged forms, never plain fields: the only
+            // one passed on is a lone `$bytes` holding base64. Anything else (a lone
+            // `$integer`, `$bytes` beside other fields, `$bytes` of a non-string or of
+            // invalid base64) is refused here instead of reaching the server as a
+            // malformed argument or the app as a plain object it can't read as bytes.
+            if let Some(key) = fields.keys().find(|key| key.starts_with('$')) {
+                let valid_bytes = fields.len() == 1
+                    && key == "$bytes"
+                    && fields
+                        .get("$bytes")
+                        .and_then(Value::as_str)
+                        .is_some_and(|text| STANDARD.decode(text).is_ok());
+                if !valid_bytes {
+                    return Err(WireError::from(format!("unsupported Convex value {key}")));
+                }
+                return Ok(());
             }
             fields.values().try_for_each(|item| check(item, depth + 1))
         }
@@ -118,8 +139,11 @@ pub struct ConvexError {
     pub data: ConvexValue,
 }
 
+/// Never the message or data: both are server text that can quote student
+/// data, so a `FunctionResult`/`QueryResults` in a log line or panic must
+/// not carry them (as `CallError` and `ErrorPayload`).
 impl std::fmt::Debug for ConvexError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(formatter, "{:#?}", self.message)
+        formatter.write_str("ConvexError(<redacted>)")
     }
 }

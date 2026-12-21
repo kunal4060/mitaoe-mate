@@ -20,6 +20,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -92,24 +93,38 @@ fun ThemeEffectsOverlay(modifier: Modifier = Modifier) {
     val scheme = MaterialTheme.colorScheme
 
     LaunchedEffect(reduced) {
+        // Flipping reduced on mid-burst cancels the collect below; without this
+        // the active burst stayed frozen at its last progress frame forever.
+        if (reduced) {
+            active = null
+            progress.snapTo(0f)
+        }
         ThemeEffects.bursts.collectLatest { burst ->
             if (reduced) return@collectLatest
             active = burst
-            progress.snapTo(0f)
-            val duration = when (burst.kind) {
-                ThemeEffectKind.PrismSweep -> 760
-                ThemeEffectKind.PixelOneUp -> 920
-                ThemeEffectKind.NewYearFireworks -> 1250
-                ThemeEffectKind.NotebookDoodle -> 950
-                ThemeEffectKind.GlyphPulse -> 860
-                ThemeEffectKind.CyberGlitch -> 780
-                ThemeEffectKind.SoftRipple -> 560
-                ThemeEffectKind.None -> 0
+            try {
+                progress.snapTo(0f)
+                val duration = when (burst.kind) {
+                    ThemeEffectKind.PrismSweep -> 760
+                    ThemeEffectKind.PixelOneUp -> 920
+                    ThemeEffectKind.NewYearFireworks -> 1250
+                    ThemeEffectKind.NotebookDoodle -> 950
+                    ThemeEffectKind.GlyphPulse -> 860
+                    ThemeEffectKind.CyberGlitch -> 780
+                    ThemeEffectKind.SoftRipple -> 560
+                    ThemeEffectKind.None -> 0
+                }
+                if (duration > 0) {
+                    progress.animateTo(1f, tween(duration, easing = SweepEase))
+                }
+            } finally {
+                // Cancellation (reduced-motion toggled mid-burst restarts this
+                // effect, a newer burst supersedes via collectLatest) skipped the
+                // old `active = null`, leaving a frozen mid-animation overlay on
+                // screen for good. Identity guard: a superseded burst's finally
+                // must not clear the newer burst that replaced it.
+                if (active === burst) active = null
             }
-            if (duration > 0) {
-                progress.animateTo(1f, tween(duration, easing = SweepEase))
-            }
-            active = null
         }
     }
 
@@ -137,7 +152,11 @@ fun ThemeEffectsOverlay(modifier: Modifier = Modifier) {
 private fun DrawScope.drawPrismSweep(p: Float, primary: Color, tertiary: Color) {
     val fade = sin(p * PI.toFloat()).coerceIn(0f, 1f)
     val bandWidth = size.width * 0.42f
-    val cx = -bandWidth + (size.width + bandWidth * 2f) * p
+    // The wave crosses from the start edge: in RTL it enters from the right,
+    // with the gradient's trailing-to-leading order and the ribbon slant mirrored.
+    val dir = if (layoutDirection == LayoutDirection.Rtl) -1f else 1f
+    val cx = if (dir > 0f) -bandWidth + (size.width + bandWidth * 2f) * p
+        else size.width + bandWidth - (size.width + bandWidth * 2f) * p
     val colors = listOf(
         Color.Transparent,
         Color(0xFF38BDF8).copy(alpha = 0.22f * fade),
@@ -149,15 +168,15 @@ private fun DrawScope.drawPrismSweep(p: Float, primary: Color, tertiary: Color) 
     drawRect(
         brush = Brush.linearGradient(
             colors = colors,
-            start = Offset(cx - bandWidth, 0f),
-            end = Offset(cx + bandWidth, size.height * 0.35f),
+            start = Offset(cx - dir * bandWidth, 0f),
+            end = Offset(cx + dir * bandWidth, size.height * 0.35f),
         ),
     )
     // Specular caustic ribbon leading edge
     drawLine(
         color = Color.White.copy(alpha = 0.55f * fade),
-        start = Offset(cx + bandWidth * 0.18f, 0f),
-        end = Offset(cx - bandWidth * 0.18f, size.height),
+        start = Offset(cx + dir * bandWidth * 0.18f, 0f),
+        end = Offset(cx - dir * bandWidth * 0.18f, size.height),
         strokeWidth = 3.dp.toPx(),
     )
 }
@@ -275,10 +294,12 @@ private fun DrawScope.drawNotebookDoodle(p: Float, primary: Color, tertiary: Col
     val yellow = Color(0xFFFDE047)
     val coral = Color(0xFFFB7185)
     val mint = Color(0xFF34D399)
-    // Diagonal marker swipe across upper third
+    // Diagonal marker swipe across upper third, from the start edge: a
+    // highlighter stroke runs right-to-left under an RTL layout.
     val swipeP = (p / 0.55f).coerceIn(0f, 1f)
-    val startX = size.width * 0.08f
-    val endX = startX + size.width * 0.84f * swipeP
+    val rtl = layoutDirection == LayoutDirection.Rtl
+    val startX = size.width * if (rtl) 0.92f else 0.08f
+    val endX = startX + (if (rtl) -1f else 1f) * size.width * 0.84f * swipeP
     val y = size.height * 0.20f
     drawLine(
         color = yellow.copy(alpha = 0.34f * fade),

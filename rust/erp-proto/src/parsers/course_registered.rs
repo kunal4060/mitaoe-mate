@@ -3,7 +3,7 @@
 //! Registration Slip affordance. Mock extraction: see `parsers::mod` docs.
 
 use crate::error::ErpResult;
-use crate::parsers::mock_html::{mock_page_attr, mock_page_bool, mock_rows};
+use crate::parsers::mock_html::{PageBudget, mock_page_attr, mock_page_bool, mock_rows};
 use crate::types::{CourseRegisteredData, CourseType, RegisteredCourse};
 
 pub const PAGE: &str = "course_registered";
@@ -12,8 +12,9 @@ pub fn parse_course_registered(
     html: &str,
     fetched_at_unix: u64,
 ) -> ErpResult<CourseRegisteredData> {
+    let mut budget = PageBudget::new();
     let mut courses = Vec::new();
-    for row in mock_rows(PAGE, html, "registered-course")? {
+    for row in mock_rows(PAGE, html, "registered-course", &mut budget)? {
         courses.push(RegisteredCourse {
             course_code: row.require(PAGE, "code")?.to_string(),
             course_name: row.require(PAGE, "name")?.to_string(),

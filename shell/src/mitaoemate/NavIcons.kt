@@ -13,6 +13,11 @@ private val Black = SolidColor(Color.Black)
  * Core tabs have bespoke solid-filled vectors matching Lucide's exact 24×24 silhouettes;
  * any other pinned feature derives a bold duotone-filled variant automatically from its paths.
  */
+// Auto-filled variants are rebuilt from paths; cache per (feature, icon) so a theme
+// renderer that calls this every composition does not reallocate the vector each frame.
+// Composition is main-thread, and the key set is bounded by the tab choices.
+private val autoFilledCache = mutableMapOf<Pair<String, ImageVector>, ImageVector>()
+
 internal fun navFilledIcon(featureId: String, icon: ImageVector): ImageVector = when (featureId) {
     "timetable", "calendar" -> FilledCalendarDays
     "attendance" -> FilledUserCheck
@@ -21,7 +26,9 @@ internal fun navFilledIcon(featureId: String, icon: ImageVector): ImageVector = 
     "grades" -> FilledGraduationCap
     "coursepage" -> FilledBookOpen
     "exams" -> FilledCalendarClock
-    else -> autoFilledIcon(icon)
+        // Keyed by the icon itself, not its hashCode: a hash collision between two
+        // pinned features' glyphs would serve the wrong filled icon for one of them.
+        else -> autoFilledCache.getOrPut(featureId to icon) { autoFilledIcon(icon) }
 }
 
 private fun icon24(name: String, block: ImageVector.Builder.() -> Unit): ImageVector =
@@ -223,8 +230,25 @@ private fun autoFilledIcon(icon: ImageVector): ImageVector {
         defaultHeight = icon.defaultHeight,
         viewportWidth = icon.viewportWidth,
         viewportHeight = icon.viewportHeight,
+        // Preserve tint/mirroring: an auto-mirrored icon must not un-mirror when selected.
+        tintColor = icon.tintColor,
+        tintBlendMode = icon.tintBlendMode,
+        autoMirror = icon.autoMirror,
     )
     fun addGroup(group: VectorGroup) {
+        // Copy the tree as-is (DirectionalIcon's rule): flattening silently un-rotates,
+        // un-scales and un-clips any glyph that is not flat paths under the root.
+        builder.addGroup(
+            group = group.name,
+            rotate = group.rotation,
+            pivotX = group.pivotX,
+            pivotY = group.pivotY,
+            scaleX = group.scaleX,
+            scaleY = group.scaleY,
+            translationX = group.translationX,
+            translationY = group.translationY,
+            clipPathData = group.clipPathData,
+        )
         for (i in 0 until group.size) {
             when (val node = group[i]) {
                 is VectorGroup -> addGroup(node)
@@ -242,10 +266,14 @@ private fun autoFilledIcon(icon: ImageVector): ImageVector {
                         strokeLineCap = node.strokeLineCap,
                         strokeLineJoin = node.strokeLineJoin,
                         strokeLineMiter = node.strokeLineMiter,
+                        trimPathStart = node.trimPathStart,
+                        trimPathEnd = node.trimPathEnd,
+                        trimPathOffset = node.trimPathOffset,
                     )
                 }
             }
         }
+        builder.clearGroup()
     }
     addGroup(icon.root)
     return builder.build()

@@ -48,12 +48,16 @@ pub enum CourseTypeKind {
 /// Classifies a VTOP course type string into [`CourseTypeKind`].
 pub fn classify_course_type(raw: &str) -> CourseTypeKind {
     let upper = raw.trim().to_ascii_uppercase();
-    if matches!(upper.as_str(), "EPJ" | "PJT") || upper.contains("PROJECT") {
+    // Whole words/codes only: a substring match would call "Collaborative"
+    // a lab (it contains LAB) and anything ending in LA (e.g. "MLA") one too.
+    let word = |wanted: &str| {
+        upper
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|token| token == wanted)
+    };
+    if matches!(upper.as_str(), "EPJ" | "PJT") || word("PROJECT") {
         CourseTypeKind::Project
-    } else if matches!(upper.as_str(), "ELA" | "LO")
-        || upper.ends_with("LA")
-        || upper.contains("LAB")
-    {
+    } else if matches!(upper.as_str(), "ELA" | "LO") || word("LAB") || word("LABORATORY") {
         CourseTypeKind::Lab
     } else {
         CourseTypeKind::Theory
@@ -83,3 +87,27 @@ pub const VTOP_OTP_SENDER: &str = "noreply.sdc@vitap.ac.in";
 
 /// Intermediate CA VTOP sometimes fails to send in its chain.
 pub const VITAP_INTERMEDIATE_CA_PEM: &str = include_str!("../assets/sectigo_dv_r36.pem");
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn course_types_classify_by_whole_words() {
+        assert_eq!(classify_course_type("ELA"), CourseTypeKind::Lab);
+        assert_eq!(classify_course_type("Embedded Lab"), CourseTypeKind::Lab);
+        assert_eq!(classify_course_type("Lab Only"), CourseTypeKind::Lab);
+        assert_eq!(classify_course_type("EPJ"), CourseTypeKind::Project);
+        assert_eq!(
+            classify_course_type("Embedded Project"),
+            CourseTypeKind::Project
+        );
+        assert_eq!(classify_course_type("ETH"), CourseTypeKind::Theory);
+        // Substrings are not types: Collaborative contains LAB, MLA ends LA.
+        assert_eq!(
+            classify_course_type("Collaborative Learning"),
+            CourseTypeKind::Theory
+        );
+        assert_eq!(classify_course_type("MLA"), CourseTypeKind::Theory);
+    }
+}

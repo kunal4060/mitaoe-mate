@@ -33,8 +33,22 @@ fun ProfileScreen() {
     PageScaffold(
         page.state,
         { page.refresh("pull") },
-        isEmpty = { it.name.isBlank() && it.registrationNumber.isBlank() },
-        empty = { EmptyView(Lucide.CircleUser, "No profile yet", Modifier.testTag("profile.empty")) },
+        // Only a profile with nothing at all is empty: a partial ERP response
+        // (contacts/details/mentor present, name and registration blank) must
+        // still show what arrived instead of hiding it behind "No profile yet".
+        isEmpty = {
+            it.name.isBlank() && it.registrationNumber.isBlank() && it.program.isBlank() &&
+                it.school.isBlank() && it.hostel == null && it.contacts.isEmpty() &&
+                it.addresses.isEmpty() && it.parents.isEmpty() && it.details.isEmpty() &&
+                it.mentor == null && it.photo.isNullOrBlank()
+        },
+        empty = {
+            Column {
+                // Demo mode is labelled on every screen, empty state included.
+                DemoDataLabel(Modifier.padding(start = Space.sm, end = Space.sm, top = Space.xs, bottom = Space.xs))
+                EmptyView(Lucide.CircleUser, "No profile yet", Modifier.testTag("profile.empty"))
+            }
+        },
     ) { profile ->
         val pager = rememberSyncedPager(Tab.entries, tab) { landed ->
             tab = landed
@@ -55,6 +69,7 @@ fun ProfileScreen() {
             )
         }
         Column(Modifier.fillMaxSize()) {
+            DemoDataLabel(Modifier.padding(start = Space.sm, end = Space.sm, top = Space.xs, bottom = Space.xs))
             ConnectedChoice(
                 Tab.entries,
                 Tab.entries[pager.targetPage],

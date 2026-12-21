@@ -17,6 +17,7 @@ import mitaoemate.ui.Button
 import mitaoemate.ui.ButtonSize
 import mitaoemate.ui.ButtonVariant
 import mitaoemate.ui.StatusChip
+import mitaoemate.ui.autoMirrored
 import mitaoemate.ui.clock
 import mitaoemate.ui.formatDay
 import mitaoemate.ui.nums
@@ -64,7 +65,7 @@ fun DayHeading(day: Int, isToday: Boolean, slots: List<DayClass>, note: String?,
                     Modifier.testTag("timetable.today"),
                     variant = ButtonVariant.Tonal,
                     size = ButtonSize.Sm,
-                    prefix = Lucide.Undo2,
+                    prefix = Lucide.Undo2.autoMirrored(),
                 ) {
                     Text("Today")
                 }

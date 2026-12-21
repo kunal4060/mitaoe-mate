@@ -1,6 +1,6 @@
 use std::sync::{Arc, Mutex};
 
-use super::{OtpChallenge, OtpListener};
+use super::{Board, OtpChallenge, OtpListener};
 use crate::remote::consent;
 use crate::{Account, Core, Session, Slot};
 use vmate_domain::policy::problem::CoreError;
@@ -29,7 +29,17 @@ const ASKED: &str = "Additional verification is required.";
 /// A signed-in core whose session waits for the OTP, with a gate saying whether flows are
 /// watched and a listener for the prompt.
 fn awaiting(name: &str, attended: bool) -> (Core, Arc<Slot>, Arc<Told>) {
-    let dir = std::env::temp_dir().join(format!("vmate-core-otp-{name}-{}", std::process::id()));
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    // Sequence number + pre-clean: a rerun at the same pid must not
+    // inherit a crashed run's directory (or its cached settings).
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "vmate-core-otp-{name}-{}-{}",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
     let core = Core::for_test(dir);
     let account = Account {
         username: "21BCE0001".into(),
@@ -157,6 +167,7 @@ async fn a_rejected_password_never_signs_in_afresh_for_a_code() {
         "vmate-core-otp-rejected-fresh-{}",
         std::process::id()
     ));
+    let _ = std::fs::remove_dir_all(&dir);
     let core = Core::for_test(dir);
     let account = Account {
         username: "21BCE0001".into(),
@@ -271,9 +282,9 @@ async fn a_resent_code_shows_on_the_open_prompt() {
         password: "pw".into(),
         registration_number: None,
     };
-    let core = Core::for_test(
-        std::env::temp_dir().join(format!("vmate-core-otp-resent-{}", std::process::id())),
-    );
+    let dir = std::env::temp_dir().join(format!("vmate-core-otp-resent-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let core = Core::for_test(dir);
     let slot = core.install(Session::for_test(client, account));
     let told = Arc::new(Told::default());
     {
@@ -295,4 +306,39 @@ async fn a_resent_code_shows_on_the_open_prompt() {
     assert_eq!(shown.id, opened.id, "the same prompt");
     assert_eq!(shown.issued_at, 1_795_600_800, "the new code's time");
     assert_eq!(slot.read().await.otp_sent_at(), Some(1_795_600_800));
+}
+
+#[test]
+fn panicking_board_listener_does_not_poison_or_stick_the_board() {
+    let board = Board::default();
+    let session = board.session();
+    board.set_listener(std::sync::Arc::new(|_| panic!("shell listener threw")));
+    board.prompt(session, "code?", 7);
+    assert!(board.is_shown(session));
+    board.close(session);
+    assert!(!board.is_shown(session));
+    board.close_all();
+}
+
+#[tokio::test]
+async fn await_otp_after_the_code_was_accepted_elsewhere_is_ok() {
+    let (core, slot, told) = awaiting("already-in", true);
+    // Auto-fill got in before this call waited: no prompt opens, and the
+    // completed sign-in is not answered with `OtpRequired`.
+    {
+        let mut session = slot.write().await;
+        session
+            .client
+            .resume_session(&vtop_client::SessionState {
+                cookies: "JSESSIONID=in".into(),
+                csrf_token: Some("csrf".into()),
+                registration_number: Some("21BCE0001".into()),
+                otp_issued_at: None,
+                logged_in_at: None,
+            })
+            .unwrap();
+        session.mark_signed_in();
+    }
+    assert_eq!(core.await_otp("account.save".into()).await, Ok(()));
+    assert_eq!(told.last(), None, "no prompt for a completed sign-in");
 }

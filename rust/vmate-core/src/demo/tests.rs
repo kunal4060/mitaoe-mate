@@ -25,7 +25,8 @@ async fn demo_reads_sample_pages_and_never_calls_vtop() {
     fs::create_dir_all(&dir).unwrap();
     let bundle = r#"{"schema":1,"pages":{
         "semesters":{"semesters":[{"id":"AP1","name":"Fall 2026"}],"update_time":1},
-        "biometric?date=01-Jul-2026":[]
+        "biometric?date=01-Jul-2026":[],
+        "full_attendance@AP1?course_id=C1&course_type=Theory":{"records":[]}
     }}"#;
     fs::write(dir.join(FILE), bundle).unwrap();
     // Signed in without the sign-in, so the bundle written above stays (see embedded_demo_signs_in_fresh_and_every_page_reads for Core::open).
@@ -54,6 +55,28 @@ async fn demo_reads_sample_pages_and_never_calls_vtop() {
             .await
             .is_some_and(|page| page.is_ok())
     );
+    // Identity arguments never fall back: C1's recorded history must not be
+    // served as C2's (or as C1's lab), only a date may differ.
+    assert!(
+        core.demo_page::<Value>(
+            "full_attendance",
+            Some("AP1"),
+            &[("course_id", "C1"), ("course_type", "Theory")],
+        )
+        .await
+        .is_some_and(|page| page.is_ok())
+    );
+    for args in [
+        [("course_id", "C2"), ("course_type", "Theory")],
+        [("course_id", "C1"), ("course_type", "Lab")],
+    ] {
+        assert!(
+            core.demo_page::<Value>("full_attendance", Some("AP1"), &args)
+                .await
+                .is_some_and(|page| page.is_err()),
+            "identity fallback served another course's page for {args:?}"
+        );
+    }
     // Not recorded at all, and anything that needs a real session: never VTOP.
     assert_eq!(
         core.fetch_profile("demo-profile".into()).await.err(),
@@ -385,6 +408,9 @@ fn demo_rejects_malformed_or_missing_required_bundle_fields() {
         // The old empty bundle: parses, but signs in onto an empty picker.
         r#"{"schema":1,"pages":{}}"#,
         r#"{"schema":1,"pages":{"semesters":{"semesters":[],"update_time":1}}}"#,
+        // Schema 0 is not a readable bundle (demo_page's disk filter is 1..=SCHEMA),
+        // even with a valid semesters page.
+        r#"{"schema":0,"pages":{"semesters":{"semesters":[{"id":"AP1","name":"Fall 2026"}],"update_time":1}}}"#,
         r#"{"error":"bad"}"#,
         "not json",
     ] {
@@ -401,4 +427,182 @@ fn demo_rejects_malformed_or_missing_required_bundle_fields() {
             "open_demo should reject {bad}"
         );
     }
+}
+
+#[test]
+fn keys_encode_delimiters_so_arguments_cannot_collide() {
+    assert_ne!(
+        key("full_attendance", Some("AP1"), &[("course_id", "C1&type=TH")]),
+        key(
+            "full_attendance",
+            Some("AP1"),
+            &[("course_id", "C1"), ("type", "TH")]
+        )
+    );
+    assert_ne!(
+        key("grades", Some("AP1?x=1"), &[]),
+        key("grades", Some("AP1"), &[("x", "1")])
+    );
+    // Ordinary bundle keys are unchanged.
+    assert_eq!(
+        key("biometric", None, &[("date", "01-Jul-2026")]),
+        "biometric?date=01-Jul-2026"
+    );
+}
+
+#[tokio::test]
+async fn demo_page_falls_back_to_embedded_bundle_when_disk_bundle_is_unusable() {
+    for (name, disk) in [
+        ("missing", None),
+        ("corrupt", Some("not json")),
+        ("future", Some(r#"{"schema":99,"pages":{}}"#)),
+    ] {
+        let dir = std::env::temp_dir().join(format!("vmate-core-demo-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        if let Some(disk) = disk {
+            fs::write(dir.join(FILE), disk).unwrap();
+        }
+        let account = Account {
+            username: USERNAME.into(),
+            password: vmate_domain::foundations::secret::SecretString::from(PASSWORD.to_owned()),
+            registration_number: None,
+        };
+        let core = Core::for_test(&dir);
+        let session = crate::Session::new(account, &core.shared).unwrap();
+        core.install(session);
+        let page = core.demo_page::<Value>("profile", None, &[]).await;
+        assert!(
+            page.is_some_and(|page| page.is_ok()),
+            "{name}: embedded bundle should serve the profile page"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn record_demo_never_overwrites_a_corrupt_recording() {
+    let dir = std::env::temp_dir().join(format!("vmate-core-demo-record-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join(RECORD), "not json").unwrap();
+    let core = Core::for_test_on(&dir, crate::Shared::default().debuggable_for_test());
+    core.record_demo("profile", None, &[], &serde_json::json!({"name": "x"}));
+    assert_eq!(fs::read_to_string(dir.join(RECORD)).unwrap(), "not json");
+    // A newer app's recording is not stamped back to this schema and rewritten.
+    let future = format!(r#"{{"schema":{},"pages":{{}}}}"#, SCHEMA + 1);
+    fs::write(dir.join(RECORD), &future).unwrap();
+    core.record_demo("profile", None, &[], &serde_json::json!({"name": "x"}));
+    assert_eq!(fs::read_to_string(dir.join(RECORD)).unwrap(), future);
+    // An empty file is how a recording starts.
+    fs::write(dir.join(RECORD), "").unwrap();
+    core.record_demo("profile", None, &[], &serde_json::json!({"name": "x"}));
+    assert!(fs::read_to_string(dir.join(RECORD)).unwrap().contains("profile"));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn demo_identity_is_case_insensitive_like_the_kotlin_gates() {
+    // A restored saved account is not normalised to upper case; the Kotlin
+    // boot/shell gates pass `demo2026`, so Rust must treat it as demo too,
+    // not as a real account on the fetch/re-login path.
+    assert!(is_username(USERNAME));
+    assert!(is_username("demo2026"));
+    assert!(is_username("Demo2026"));
+    assert!(!is_username("DEMO2027"));
+    assert!(!is_username(" DEMO2026"));
+    assert!(!is_username(""));
+}
+
+#[test]
+fn exiting_preview_drives_the_phase_off_the_demo_at_once() {
+    // No follow task running: exit must not leave the shell in
+    // `Ready { DEMO }` after the saved account (here: none) is restored.
+    let fs = Arc::new(crate::store::fs::InMemoryFs::new());
+    let clock = Arc::new(crate::runtime::ManualClock::at(1_750_000_000_000));
+    let runtime = Arc::new(crate::runtime::Runtime::simulated(clock));
+    let fs_dyn: Arc<dyn crate::store::fs::FileSystem> = fs;
+    let shared = crate::Shared::for_sim(fs_dyn.clone(), runtime.clone());
+    let core = Core::open_with_fs_and_runtime("/sim/data", "/sim/cache", fs_dyn, runtime, shared)
+        .unwrap();
+    futures_lite::future::block_on(core.open_demo_preview("f", BUNDLE.as_bytes().to_vec()))
+        .unwrap();
+    assert_eq!(
+        core.current_phase(),
+        AppPhase::Ready {
+            user: USERNAME.into()
+        }
+    );
+    futures_lite::future::block_on(core.sign_out("f".into(), false));
+    assert!(!core.is_demo_preview());
+    assert_eq!(core.current_phase(), AppPhase::SignedOut);
+}
+
+#[test]
+fn persistent_demo_sign_in_reads_back_the_pick_it_saved() {
+    // The follow task admitted the demo before `open_demo`'s writes landed
+    // and left the phase on the picker; the saved pick must move it on
+    // instead of sitting under a picker nobody re-reads.
+    let dir = std::env::temp_dir().join(format!("vmate-core-demo-pick-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let core = Core::for_test(&dir);
+    core.step_phase(SessionEvent::Account {
+        user: Some(USERNAME.into()),
+    });
+    core.step_phase(SessionEvent::AccountRead {
+        picked: false,
+        setup: Setup::Done,
+    });
+    assert!(matches!(
+        core.current_phase(),
+        AppPhase::PickingSemester { .. }
+    ));
+    let account = Account {
+        username: USERNAME.into(),
+        password: vmate_domain::foundations::secret::SecretString::from(PASSWORD.to_owned()),
+        registration_number: Some(USERNAME.into()),
+    };
+    futures_lite::future::block_on(core.open_demo(account, BUNDLE.as_bytes().to_vec())).unwrap();
+    assert_eq!(
+        core.current_phase(),
+        AppPhase::Ready {
+            user: USERNAME.into()
+        }
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+#[allow(clippy::await_holding_lock, reason = "the held write guard is what parks demo_page")]
+async fn demo_page_refuses_a_slot_replaced_while_it_was_reading() {
+    // The demo session ends (preview exit / sign-out) while `demo_page`
+    // waits on the slot read: the old slot still says demo, and serving
+    // the page would let the caller cache fictional data under the
+    // restored student's pages.
+    let dir = std::env::temp_dir().join(format!("vmate-core-demo-stale-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let core = Arc::new(Core::for_test(&dir));
+    let account = Account {
+        username: USERNAME.into(),
+        password: PASSWORD.into(),
+        registration_number: None,
+    };
+    let session = crate::Session::new(account, &core.shared).unwrap();
+    core.install(session);
+    let slot = core.current().unwrap();
+    let guard = slot.write().await;
+    let task = {
+        let core = core.clone();
+        tokio::spawn(async move { core.demo_page::<Value>("profile", None, &[]).await })
+    };
+    // Let the task reach the slot read and park on the write guard.
+    for _ in 0..3 {
+        tokio::task::yield_now().await;
+    }
+    core.uninstall();
+    drop(guard);
+    assert_eq!(task.await.unwrap(), Some(Err(CoreError::NotSignedIn)));
+    let _ = fs::remove_dir_all(&dir);
 }

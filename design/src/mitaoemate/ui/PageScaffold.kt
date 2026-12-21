@@ -13,6 +13,10 @@ import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.*
 import androidx.compose.ui.*
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import kotlinx.coroutines.launch
 import mitaoemate.core.PageActivity
 import mitaoemate.core.PausedScope
@@ -44,14 +48,21 @@ fun <T> PageScaffold(
     var busy by remember { mutableStateOf(false) }
     val haptics = rememberHaptics()
     val latest by rememberUpdatedState(state)
+    // A toast's Try again holds this refresh lambda for seconds: it must call the
+    // current onRefresh, not the one captured when the failure arrived.
+    val latestOnRefresh by rememberUpdatedState(onRefresh)
     val routeId = (LocalRoute.current as? Route.Screen)?.id
     val config = AppStore.view.clientConfig
     val paused = remember(config, routeId) { routeId?.let(config::pausedForRoute) }
     val pageScope = paused?.scope
     val refresh: () -> Unit = {
-        if (!busy) scope.launch {
+        // busy flips synchronously, not inside the launched coroutine: two pulls (or a
+        // pull and a toast Retry) in the same frame both saw !busy before either launch
+        // ran, and refreshed twice.
+        if (!busy) {
             busy = true
-            try { onRefresh() } finally { busy = false }
+            scope.launch {
+            try { latestOnRefresh() } finally { busy = false }
             // Pulls and retries only: the student asked, so the result is felt.
             when (val now = latest) {
                 is PageState.Ready -> when (val a = now.activity) {
@@ -60,6 +71,7 @@ fun <T> PageScaffold(
                 }
                 is PageState.Failed -> if (now.problem.toasts) haptics.reject()
                 is PageState.Loading -> {}
+            }
             }
         }
     }
@@ -121,6 +133,7 @@ fun <T> PageScaffold(
         readyContent(state, modifier.fillMaxSize())
         return
     }
+    val loadingLabel = appStrings.loading
     AnimatedContent(
         state,
         modifier.fillMaxSize(),
@@ -131,7 +144,14 @@ fun <T> PageScaffold(
         contentKey = { it::class },
     ) { s ->
         when (s) {
-            is PageState.Loading -> Column(Modifier.fillMaxSize().testTag("page.loading")) {
+            // Skeletons carry no semantics: without this a screen reader sat in
+            // silence for the whole load, then content appeared unannounced.
+            is PageState.Loading -> Column(
+                Modifier.fillMaxSize().testTag("page.loading").semantics {
+                    contentDescription = loadingLabel
+                    liveRegion = LiveRegionMode.Polite
+                },
+            ) {
                 Waiting(s.waiting)
                 AnimatedVisibility(settled, enter = fadeIn(effects), exit = ExitTransition.None) { loading() }
             }
@@ -162,12 +182,20 @@ private fun PausedBanner(paused: PausedScope, savedAt: Long, check: ConfigCheckH
     )
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun Waiting(text: String?) {
     // The last text stays while the line folds away.
     var last by remember { mutableStateOf(text) }
     if (text != null) last = text
-    AnimatedVisibility(text != null, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
+    // Motion-scheme specs, not the default tweens: reduced motion collapses the fold.
+    val spatial = MaterialTheme.motionScheme.fastSpatialSpec<androidx.compose.ui.unit.IntSize>()
+    val effects = MaterialTheme.motionScheme.fastEffectsSpec<Float>()
+    AnimatedVisibility(
+        text != null,
+        enter = expandVertically(spatial, Alignment.Top) + fadeIn(effects),
+        exit = shrinkVertically(spatial, Alignment.Top) + fadeOut(effects),
+    ) {
         Box(Modifier.fillMaxWidth().padding(vertical = Space.sm), Alignment.Center) { UpdatedLine(0, refreshing = true, busy = last.orEmpty()) }
     }
 }

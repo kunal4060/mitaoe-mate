@@ -12,9 +12,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.composables.icons.lucide.ChevronDown
 import com.composables.icons.lucide.Lucide
+import mitaoemate.data.AppScope
 import mitaoemate.data.SemesterChoice
 import mitaoemate.data.Settings
 import mitaoemate.observability.logAction
@@ -29,21 +32,22 @@ fun SemesterPicker(selected: String, feature: String, onSelect: (String) -> Unit
     val strings = appStrings
     var open by remember { mutableStateOf(false) }
     val haptics = rememberHaptics()
-    val scope = rememberCoroutineScope()
-    val label = listOf(shortSemesterName(shown), shown.note).filter { it.isNotBlank() }.joinToString(" ")
-    val color = if (shown == picked) MaterialTheme.colorScheme.onSurfaceVariant else AppTheme.tones.accentTone.base
+    val label = listOf(shortSemesterName(shown), shown.note.trim()).filter { it.isNotBlank() }.joinToString(" ")
+    // By id, not whole-row equality: a refresh that only rewords the note
+    // must not paint the current semester as "another" one.
+    val color = if (shown.id == picked?.id) MaterialTheme.colorScheme.onSurfaceVariant else AppTheme.tones.accentTone.base
     Row(
         Modifier
             .minimumInteractiveComponentSize() // row was ~37dp tall (P1 #10)
             .padding(horizontal = Space.sm)
             .clip(MaterialTheme.shapes.small)
-            .clickable(onClickLabel = strings.showAnotherSemester) { haptics.tick(); open = true }
+            .clickable(onClickLabel = strings.showAnotherSemester, role = Role.Button) { haptics.tick(); open = true }
             .padding(horizontal = Space.sm, vertical = 6.dp)
             .testTag("$feature.semester"),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(Space.xs),
     ) {
-        Text(label, style = MaterialTheme.typography.titleMedium, color = color, maxLines = 1)
+        Text(label, style = MaterialTheme.typography.titleMedium, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Icon(Lucide.ChevronDown, null, Modifier.size(18.dp), tint = color)
     }
     if (!open) return
@@ -56,6 +60,15 @@ fun SemesterPicker(selected: String, feature: String, onSelect: (String) -> Unit
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
+        if (semesters.isEmpty()) {
+            // The list emptied under the open sheet (a refresh): say so,
+            // not a header over blank space (SemesterSheet already does).
+            Text(
+                "No semesters available.",
+                Modifier.padding(horizontal = 24.dp, vertical = 16.dp).testTag("$feature.semester.empty"),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
         SemesterList(
             semesters,
             selected,
@@ -63,7 +76,9 @@ fun SemesterPicker(selected: String, feature: String, onSelect: (String) -> Unit
                 open = false
                 if (id != selected) {
                     onSelect(id)
-                    scope.logAction("$feature.semester", "ui.$feature", "semester $id", mapOf("semester" to id))
+                    // AppScope: onSelect can dispose this composition before a
+                    // composition-scope launch ever runs, dropping the log line.
+                    AppScope.logAction("$feature.semester", "ui.$feature", "semester $id", mapOf("semester" to id))
                 }
             },
             // Full height, as in SemesterSheet: a shorter list left the sheet settling and eating taps.

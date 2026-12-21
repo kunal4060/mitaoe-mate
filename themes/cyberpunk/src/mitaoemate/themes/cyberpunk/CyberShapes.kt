@@ -32,10 +32,15 @@ private const val DIAG = 0.7071f
 
 internal const val ALPHA_EPS = 0.005f
 
-internal fun majorCut(width: Float, height: Float, cutPx: Float): Float =
-    cutPx.coerceIn(0f, (minOf(width, height) * 0.5f).coerceAtLeast(0f))
+internal fun majorCut(width: Float, height: Float, cutPx: Float): Float {
+    // coerceIn passes NaN through (every comparison is false), so non-finite inputs
+    // must fall back explicitly or the path is built from NaN coordinates.
+    val maxCut = (minOf(width, height) * 0.5f).takeIf { it.isFinite() }?.coerceAtLeast(0f) ?: 0f
+    return if (cutPx.isFinite()) cutPx.coerceIn(0f, maxCut) else 0f
+}
 
-internal fun minorCut(major: Float, asymmetric: Boolean): Float = if (asymmetric) major * ASYM_MINOR else major
+internal fun minorCut(major: Float, asymmetric: Boolean): Float =
+    if (!major.isFinite()) 0f else if (asymmetric) major * ASYM_MINOR else major
 
 /**
  * Eight-point 45° chamfered rectangle. Asymmetric frames cut the top-right and bottom-left corners
@@ -49,16 +54,18 @@ fun cyberChamferPath(
     asymmetric: Boolean = false,
     inset: Float = 0f,
 ): Path {
-    val w = width.coerceAtLeast(0f)
-    val h = height.coerceAtLeast(0f)
+    val w = if (width.isFinite()) width.coerceAtLeast(0f) else 0f
+    val h = if (height.isFinite()) height.coerceAtLeast(0f) else 0f
     val major = majorCut(w, h, cutPx)
     val minor = minorCut(major, asymmetric)
-    val big = (major - inset * CHAMFER_INSET).coerceAtLeast(0f)
-    val small = (minor - inset * CHAMFER_INSET).coerceAtLeast(0f)
-    val l = inset
-    val t = inset
-    val r = w - inset
-    val b = h - inset
+    // An inset past half the short side would invert the path (r < l); clamp it.
+    val safeInset = if (inset.isFinite()) inset.coerceIn(0f, minOf(w, h) * 0.5f) else 0f
+    val big = (major - safeInset * CHAMFER_INSET).coerceAtLeast(0f)
+    val small = (minor - safeInset * CHAMFER_INSET).coerceAtLeast(0f)
+    val l = safeInset
+    val t = safeInset
+    val r = w - safeInset
+    val b = h - safeInset
     return Path().apply {
         moveTo(l + small, t)
         lineTo(r - big, t)

@@ -118,6 +118,25 @@ fn an_exam_takes_over_from_an_hour_before_and_in_class_from_reporting() {
 }
 
 #[test]
+fn an_exam_whose_end_equals_its_start_still_silences() {
+    // VTOP noise the parser keeps (end == start): In class must not switch off
+    // at the start minute; the sitting fallback applies as for a missing end.
+    let mut zero = paper("Chem", D, Some(840));
+    zero.end = Some(840);
+    let inputs = Inputs {
+        exams: Some(vec![ExamGroup {
+            name: "CAT-I".into(),
+            papers: vec![zero],
+        }]),
+        ..inputs()
+    };
+    assert_eq!(
+        now_of(at(D, 870), &inputs).quiet.as_deref(),
+        Some("CAT-I, Chem")
+    );
+}
+
+#[test]
 fn after_the_last_class_the_next_day_is_up_and_breakfast_is_tomorrow() {
     let now = now_of(at(D, 1300), &inputs());
     let ClassUp::Up { day, on_now, .. } = now.class_up else {
@@ -281,6 +300,72 @@ fn every_kind_off_wakes_only_for_in_class() {
 }
 
 #[test]
+fn in_class_wakes_at_midnight_to_roll_its_window_over_a_long_break() {
+    // Nothing inside the AHEAD window: without a wake, no alarm is armed
+    // and the first class after a >8-day break silences only if the app
+    // happens to open. Midnight rolls the window a day at a time.
+    let on_break = Inputs {
+        days: Some(vec![(D, vec![]), (D + 1, vec![])]),
+        exams: None,
+        ..with_live_off(&LiveUpdateKind::ALL)
+    };
+    let now = now_of(at(D, 600), &on_break);
+    assert_eq!(now.quiet, None);
+    assert_eq!(now.wake_at_ms, Some(at(D, DAY)));
+    // An exam beyond the window rolls the same way.
+    let exam_far = Inputs {
+        days: None,
+        exams: Some(vec![ExamGroup {
+            name: "FAT".into(),
+            papers: vec![paper("Chem", D + 20, Some(840))],
+        }]),
+        ..with_live_off(&LiveUpdateKind::ALL)
+    };
+    assert_eq!(now_of(at(D, 600), &exam_far).wake_at_ms, Some(at(D, DAY)));
+    // No saved timetable and no papers: nothing to roll towards, no wake.
+    let no_data = Inputs {
+        days: None,
+        exams: None,
+        ..with_live_off(&LiveUpdateKind::ALL)
+    };
+    assert_eq!(now_of(at(D, 600), &no_data).wake_at_ms, None);
+}
+
+#[test]
+fn corrupt_spans_never_silence_all_day_or_wake_in_the_past() {
+    // A cache slot with an unbounded end, and a paper whose reporting
+    // time is negative: the class is dropped and reporting counts as the
+    // start, so In class wakes at the paper, not in the past.
+    let mut bad = class(540, "Maths");
+    bad.end = i32::MAX;
+    let mut neg = paper("Chem", D, Some(840));
+    neg.reporting = Some(-600);
+    let inputs = Inputs {
+        days: Some(vec![(D, vec![bad])]),
+        exams: Some(vec![ExamGroup {
+            name: "CAT-I".into(),
+            papers: vec![neg],
+        }]),
+        ..with_live_off(&LiveUpdateKind::ALL)
+    };
+    let now = now_of(at(D, 600), &inputs);
+    assert_eq!(now.quiet, None);
+    assert_eq!(now.wake_at_ms, Some(at(D, 840)));
+    // A late paper's end caps at midnight instead of waking past it.
+    let late = Inputs {
+        days: None,
+        exams: Some(vec![ExamGroup {
+            name: "FAT".into(),
+            papers: vec![paper("Chem", D, Some(1380))],
+        }]),
+        ..with_live_off(&LiveUpdateKind::ALL)
+    };
+    let now = now_of(at(D, 1430), &late);
+    assert_eq!(now.quiet.as_deref(), Some("FAT, Chem"));
+    assert_eq!(now.wake_at_ms, Some(at(D, DAY)));
+}
+
+#[test]
 fn calendar_events_join_runs_of_marked_days() {
     let marked = vec![
         (
@@ -303,7 +388,7 @@ fn calendar_events_join_runs_of_marked_days() {
         ),
         (D + 4, CalendarMark::Classes, String::new(), String::new()),
     ];
-    let events = calendar_events(&inputs().days.unwrap(), &inputs().exams.unwrap(), marked);
+    let events = calendar_events(D, &inputs().days.unwrap(), &inputs().exams.unwrap(), marked);
     let keys: Vec<&str> = events.iter().map(|e| e.key.as_str()).collect();
     assert_eq!(
         keys,
@@ -321,4 +406,101 @@ fn calendar_events_join_runs_of_marked_days() {
     assert!(events[4].all_day);
     assert_eq!((events[5].end - events[5].start) / DAY_MS, 2);
     assert_eq!(events[6].title, "Holiday");
+}
+
+#[test]
+fn calendar_events_keep_parallel_classes_zero_end_exams_and_drop_far_future() {
+    // Two parallel slots of one code at one start share the class key:
+    // both must reach the calendar, the second suffixed, or the diff
+    // keeps only the last and one class silently never appears.
+    let mut lab = class(540, "Maths");
+    lab.kind = ClassKind::Lab;
+    lab.room = "Lab 2".into();
+    let days = vec![(D, vec![class(540, "Maths"), lab])];
+    // An exam end equal to its start is VTOP noise, not a zero-length
+    // sitting; a paper/marked day past the horizon is corrupt data.
+    let mut zero = paper("Chem", D, Some(840));
+    zero.end = Some(840);
+    let far = paper("Art", D + CALENDAR_HORIZON_DAYS + 1, Some(840));
+    let groups = vec![ExamGroup {
+        name: "CAT-I".into(),
+        papers: vec![zero, far],
+    }];
+    let marked = vec![(
+        D + CALENDAR_HORIZON_DAYS + 1,
+        CalendarMark::Holiday,
+        "Holiday".to_owned(),
+        "Holiday".to_owned(),
+    )];
+    let events = calendar_events(D, &days, &groups, marked);
+    let keys: Vec<&str> = events.iter().map(|e| e.key.as_str()).collect();
+    assert_eq!(
+        keys,
+        [
+            "class.20727.540.MATHS",
+            "class.20727.540.MATHS.2",
+            "exam.CAT-I.Chem.theory",
+        ]
+    );
+    assert_eq!(
+        (events[2].start, events[2].end),
+        (at(D, 840), at(D, 840 + EXAM_SITTING))
+    );
+}
+
+#[test]
+fn no_counted_class_shows_no_advice() {
+    // A corrupt cache (positive total, nothing counted) must not surface
+    // drifted advice on the live update, however alarming safe/can_skip
+    // read; neither may a drifted can_skip of 1–2 at total 0. A counted
+    // course keeps its advice.
+    let settings = Settings {
+        calculated_insights: true,
+        show_skip_advice: true,
+        ..Settings::default()
+    };
+    let course = |total: i32, sessions_held: i32, safe: bool, can_skip: i32, advice: &str| {
+        AttendanceCourse {
+            key: "CSE1001.theory".into(),
+            course_id: String::new(),
+            course_type: String::new(),
+            code: "CSE1001".into(),
+            name: "Course".into(),
+            kind: ClassKind::Theory,
+            category: String::new(),
+            faculty: String::new(),
+            attended: 0,
+            total,
+            counted: total,
+            sessions_attended: 0,
+            sessions_held,
+            sessions_unposted: 0,
+            percent: 75.0,
+            reported_percent: None,
+            safe,
+            can_skip,
+            must_attend: 0,
+            advice: advice.into(),
+            debarred: false,
+            debar: None,
+            debar_line: None,
+            raw_debar_status: String::new(),
+        }
+    };
+    for corrupt in [
+        course(4, 0, false, 0, "Attend 2"),
+        course(4, 0, true, 0, "Don't skip"),
+        course(4, 0, true, 2, "Can skip 2"),
+        course(0, 0, true, 1, "Can skip 1"),
+    ] {
+        assert_eq!(advice(&settings, Some(&corrupt)), None);
+    }
+    let counted = course(4, 4, true, 0, "Don't skip");
+    assert_eq!(
+        advice(&settings, Some(&counted)),
+        Some(ClassAdvice {
+            text: "Don't skip".into(),
+            danger: true,
+        })
+    );
 }

@@ -14,6 +14,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import javax.net.ssl.SSLException
 import javax.net.ssl.SSLHandshakeException
+import javax.net.ssl.SSLPeerUnverifiedException
 import javax.net.ssl.SSLSocketFactory
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -64,6 +65,10 @@ class AndroidNetPort internal constructor(
     private var wsSink: WsSink? = null
     private var drainingWs = false
 
+    /** Identifies the current drainer, so a finishing drain's cleanup cannot clear
+     * [drainingWs] out from under a successor that already took over (see drainPendingWs). */
+    private var wsDrainToken = 0L
+
     private val nextProofId = AtomicLong(0L)
     private val proofSockets = ConcurrentHashMap<ULong, ProofSocketState>()
 
@@ -97,17 +102,19 @@ class AndroidNetPort internal constructor(
     )
 
     internal fun attach(sink: WsSink) {
-        synchronized(wsLock) {
+        val token = synchronized(wsLock) {
             wsSink = sink
             if (drainingWs || pendingWsEvents.isEmpty()) return
             drainingWs = true
+            ++wsDrainToken
         }
-        drainPendingWs(sink)
+        drainPendingWs(sink, token)
     }
 
     private fun emitWs(event: WsEvent) {
         var overflow: WebSocket? = null
         var shouldDrain = false
+        var drainToken = 0L
         val sink = synchronized(wsLock) {
             val current = wsSink
             if (current == null || drainingWs) {
@@ -116,6 +123,7 @@ class AndroidNetPort internal constructor(
             } else if (pendingWsEvents.isNotEmpty()) {
                 overflow = enqueuePendingWs(event)
                 drainingWs = true
+                drainToken = ++wsDrainToken
                 shouldDrain = true
                 current
             } else {
@@ -124,7 +132,7 @@ class AndroidNetPort internal constructor(
         }
         overflow?.disconnect()
         if (sink == null) return
-        if (shouldDrain) drainPendingWs(sink) else deliverWs(sink, event)
+        if (shouldDrain) drainPendingWs(sink, drainToken) else deliverWs(sink, event)
     }
 
     private fun enqueuePendingWs(event: WsEvent): WebSocket? {
@@ -137,7 +145,7 @@ class AndroidNetPort internal constructor(
         return if (event !is WsEvent.Closed) wsSockets[event.id] else null
     }
 
-    private fun drainPendingWs(sink: WsSink) {
+    private fun drainPendingWs(sink: WsSink, token: Long) {
         try {
             while (true) {
                 val next = synchronized(wsLock) {
@@ -151,7 +159,12 @@ class AndroidNetPort internal constructor(
                 deliverWs(sink, next)
             }
         } finally {
-            synchronized(wsLock) { drainingWs = false }
+            // Only the current drainer disarms the flag. The empty-queue exit above
+            // already cleared it, so a successor may have started (new token) before
+            // this finally runs; clearing unconditionally would let a third event
+            // deliver directly, out of order with the successor's queue. On a
+            // deliverWs throw the token still matches, so draining never wedges.
+            synchronized(wsLock) { if (wsDrainToken == token) drainingWs = false }
         }
     }
 
@@ -166,15 +179,26 @@ class AndroidNetPort internal constructor(
     override fun wsOpen(id: ULong, url: String) {
         lateinit var socket: WebSocket
         val events = object : SocketEvents {
-            override fun opened() = emitWs(WsEvent.Open(id))
-            override fun text(text: String) = emitWs(WsEvent.Text(id, text))
+            // Events carry only the id, so a socket superseded by a reused id
+            // must not report at all: its async close (disconnect below) or a
+            // late text would otherwise land after the successor's open and
+            // read as the successor closing / speaking.
+            override fun opened() {
+                if (wsSockets[id] === socket) emitWs(WsEvent.Open(id))
+            }
+            override fun text(text: String) {
+                if (wsSockets[id] === socket) emitWs(WsEvent.Text(id, text))
+            }
             override fun closed(reason: String, refused: Refused?) {
+                val current = wsSockets[id]
                 wsSockets.remove(id, socket)
-                emitWs(WsEvent.Closed(id, reason))
+                if (current == null || current === socket) emitWs(WsEvent.Closed(id, reason))
             }
         }
         socket = WebSocket(url, events, scope, tls, cleartext)
-        wsSockets[id] = socket
+        // A reused live id must not leak the previous socket (its events carry
+        // the same id, so it is disconnected before the new one starts).
+        wsSockets.put(id, socket)?.disconnect()
         socket.start()
     }
 
@@ -276,6 +300,7 @@ class AndroidNetPort internal constructor(
         val UNREACHABLE = setOf(
             ConnectException::class, UnknownHostException::class, NoRouteToHostException::class, SocketException::class,
             SocketTimeoutException::class, EOFException::class, SSLException::class, SSLHandshakeException::class,
+            SSLPeerUnverifiedException::class,
         ).map { it.java.simpleName }.toSet()
     }
 }

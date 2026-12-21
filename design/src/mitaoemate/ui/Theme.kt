@@ -10,6 +10,9 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import mitaoemate.ui.system.DesignConfig
 import mitaoemate.ui.system.LocalDesign
+import mitaoemate.ui.system.MOTION_REDUCED
+import mitaoemate.ui.system.StyleMotion
+import mitaoemate.ui.system.rememberSystemReducedMotion
 import mitaoemate.ui.system.LocalThemeRegistry
 import mitaoemate.ui.system.ResolvedDesign
 import mitaoemate.ui.system.StyleShapes
@@ -138,7 +141,16 @@ fun AppTheme(
     val typography = remember(resolved.fontFamily, language) { appTypography(resolved.fontFamily, language.complexScript) }
     val shapes = remember(resolved.shapes) { resolved.shapes.toMaterialShapes() }
     val snackbar = remember { SnackbarHostState() }
-    MaterialExpressiveTheme(scheme, resolved.motion, shapes, typography) {
+    // System reduced-motion must govern the scheme itself, not only the places that
+    // gate on isReducedMotion() by hand (shell transitions, pill, slide): every
+    // motionScheme consumer in design (press bounce, rolling digits, toast, choice
+    // weight, group-item corners) and Material's own component animation otherwise
+    // kept springing with the animator scale at 0 / Reduce Motion on.
+    val systemReduced = rememberSystemReducedMotion()
+    val motion = remember(systemReduced, clean.motionId, resolved.motion) {
+        if (systemReduced && clean.motionId != MOTION_REDUCED) StyleMotion(MOTION_REDUCED) else resolved.motion
+    }
+    MaterialExpressiveTheme(scheme, motion, shapes, typography) {
         CompositionLocalProvider(
             LocalThemeRegistry provides registry,
             LocalDesign provides resolved,

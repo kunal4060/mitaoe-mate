@@ -75,16 +75,23 @@ pub enum Weekday {
 
 impl Weekday {
     pub fn parse(raw: &str) -> Self {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "mon" | "monday" => Weekday::Mon,
-            "tue" | "tues" | "tuesday" => Weekday::Tue,
-            "wed" | "wednesday" => Weekday::Wed,
-            "thu" | "thur" | "thurs" | "thursday" => Weekday::Thu,
-            "fri" | "friday" => Weekday::Fri,
-            "sat" | "saturday" => Weekday::Sat,
-            "sun" | "sunday" => Weekday::Sun,
-            _ => Weekday::Other(raw.trim().to_string()),
+        // Case-insensitive compare without lower-casing a copy: the
+        // label is feed-controlled and may be far longer than a weekday.
+        let text = raw.trim();
+        for (names, day) in [
+            (&["mon", "monday"][..], Weekday::Mon),
+            (&["tue", "tues", "tuesday"][..], Weekday::Tue),
+            (&["wed", "wednesday"][..], Weekday::Wed),
+            (&["thu", "thur", "thurs", "thursday"][..], Weekday::Thu),
+            (&["fri", "friday"][..], Weekday::Fri),
+            (&["sat", "saturday"][..], Weekday::Sat),
+            (&["sun", "sunday"][..], Weekday::Sun),
+        ] {
+            if names.iter().any(|name| text.eq_ignore_ascii_case(name)) {
+                return day;
+            }
         }
+        Weekday::Other(text.to_string())
     }
 
     pub fn label(&self) -> &str {
@@ -138,21 +145,24 @@ pub fn is_iso_date(raw: &str) -> bool {
 }
 
 fn month_from_name(raw: &str) -> Option<u32> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "jan" | "january" => Some(1),
-        "feb" | "february" => Some(2),
-        "mar" | "march" => Some(3),
-        "apr" | "april" => Some(4),
-        "may" => Some(5),
-        "jun" | "june" => Some(6),
-        "jul" | "july" => Some(7),
-        "aug" | "august" => Some(8),
-        "sep" | "sept" | "september" => Some(9),
-        "oct" | "october" => Some(10),
-        "nov" | "november" => Some(11),
-        "dec" | "december" => Some(12),
-        _ => None,
-    }
+    let text = raw.trim();
+    [
+        (&["jan", "january"][..], 1),
+        (&["feb", "february"][..], 2),
+        (&["mar", "march"][..], 3),
+        (&["apr", "april"][..], 4),
+        (&["may"][..], 5),
+        (&["jun", "june"][..], 6),
+        (&["jul", "july"][..], 7),
+        (&["aug", "august"][..], 8),
+        (&["sep", "sept", "september"][..], 9),
+        (&["oct", "october"][..], 10),
+        (&["nov", "november"][..], 11),
+        (&["dec", "december"][..], 12),
+    ]
+    .into_iter()
+    .find(|(names, _)| names.iter().any(|name| text.eq_ignore_ascii_case(name)))
+    .map(|(_, month)| month)
 }
 
 /// Parses a printed date into ISO. Accepted shapes (the ones Indian
@@ -162,24 +172,43 @@ fn month_from_name(raw: &str) -> Option<u32> {
 /// Returns `None` for anything else or an impossible date.
 pub fn parse_flexible_date(raw: &str) -> Option<String> {
     let text = raw.trim().trim_end_matches(',');
-    if text.is_empty() {
+    // A printed date is short. Refusing long input up front keeps the
+    // splits below from materialising a vector per separator in a
+    // hostile cell (e.g. megabytes of '-').
+    if text.is_empty() || text.len() > 64 {
         return None;
     }
-    // Numeric: split on '-' or '/'.
+    // Numeric: split on '-' or '/'. Printed shape only, as
+    // `parse_time_of_day` already requires: a bare integer parse
+    // accepted `02026-10-05`, `2026-010-05` and (via the named
+    // path below) `+5 Oct 2026` / `5 Oct +2026`, quietly inventing
+    // a date shape the source never printed. The year field is
+    // exactly four digits; day/month fields are one or two.
     let numeric: Vec<&str> = text.split(['-', '/']).map(str::trim).collect();
     if numeric.len() == 3
         && numeric
             .iter()
-            .all(|p| p.chars().all(|c| c.is_ascii_digit()))
+            .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
     {
-        let a: i32 = numeric.first()?.parse().ok()?;
-        let b: u32 = numeric.get(1)?.parse().ok()?;
-        let c: i32 = numeric.get(2)?.parse().ok()?;
+        let first = numeric.first()?;
+        let second = numeric.get(1)?;
+        let third = numeric.get(2)?;
+        let short = |field: &str| (1..=2).contains(&field.len());
         // YYYY-MM-DD when the first field is a year, else DD-MM-YYYY.
-        return if a >= 1900 {
-            iso_date(a, b, u32::try_from(c).ok()?)
+        return if first.len() == 4 && short(second) && short(third) {
+            iso_date(
+                first.parse().ok()?,
+                second.parse().ok()?,
+                third.parse().ok()?,
+            )
+        } else if short(first) && short(second) && third.len() == 4 {
+            iso_date(
+                third.parse().ok()?,
+                second.parse().ok()?,
+                first.parse().ok()?,
+            )
         } else {
-            iso_date(c, b, u32::try_from(a).ok()?)
+            None
         };
     }
     // Named month: "5 Oct 2026", "05-Oct-2026", "Oct 5, 2026".
@@ -191,11 +220,20 @@ pub fn parse_flexible_date(raw: &str) -> Option<String> {
     let first = parts.first()?;
     let second = parts.get(1)?;
     let third = parts.get(2)?;
+    if third.len() != 4 || !third.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
     let year: i32 = third.parse().ok()?;
-    if let (Ok(day), Some(month)) = (first.parse::<u32>(), month_from_name(second)) {
+    let printed_day = |field: &str| -> Option<u32> {
+        ((1..=2).contains(&field.len())
+            && field.chars().all(|c| c.is_ascii_digit()))
+        .then(|| field.parse().ok())
+        .flatten()
+    };
+    if let (Some(day), Some(month)) = (printed_day(first), month_from_name(second)) {
         return iso_date(year, month, day);
     }
-    if let (Some(month), Ok(day)) = (month_from_name(first), second.parse::<u32>()) {
+    if let (Some(month), Some(day)) = (month_from_name(first), printed_day(second)) {
         return iso_date(year, month, day);
     }
     None
@@ -204,6 +242,9 @@ pub fn parse_flexible_date(raw: &str) -> Option<String> {
 /// Start year of an academic-year label (`2026-27` / `2026-2027` /
 /// `2026–27` → 2026). `None` when the label carries no 4-digit year.
 pub fn academic_year_start(label: &str) -> Option<i32> {
+    if label.trim().len() > 16 {
+        return None;
+    }
     // Exact shapes only: `2026`, `2026-27`, `2026-2027` (en-dash allowed),
     // with the second year the start year + 1. `2026abc` or `2026-99`
     // must not pass a currency guard.
@@ -216,6 +257,9 @@ pub fn academic_year_start(label: &str) -> Option<i32> {
         return None;
     }
     let start: i32 = start_raw.parse().ok()?;
+    if !(1900..=2200).contains(&start) {
+        return None;
+    }
     match end_raw {
         None => Some(start),
         Some(end) if end.len() == 2 && end.chars().all(|c| c.is_ascii_digit()) => {
@@ -228,36 +272,306 @@ pub fn academic_year_start(label: &str) -> Option<i32> {
     }
 }
 
+/// True when `host` + `path` (or the query/fragment `tail`) names a payment
+/// gateway or pay route. Payment is permanently out of the app (fees
+/// read-only, no gateway, no hand-off), so a payment URL must not survive
+/// a retained feed URL either — the Kotlin opener refuses it, but a
+/// stored pay link (source stamp, scholarships link-out, study/club/job/
+/// contact link) is one future caller away from a hand-off. Mirrors Kotlin's `isPaymentLikeHostAndPath` + `isPaymentLikeUrlTail`:
+/// percent-decoded (bounded), segment-exact short words, long gateway names
+/// anywhere in the squashed host+path, short ones only at a segment
+/// start/end, and the tail segment-scanned only so an opaque token there
+/// does not trip it.
+fn is_payment_like_url(host: &str, path: &str, tail: &str) -> bool {
+    fn percent_decoded(text: &str) -> String {
+        fn once(text: &str) -> String {
+            let bytes = text.as_bytes();
+            let mut out = String::with_capacity(text.len());
+            let mut i = 0;
+            while i < bytes.len() {
+                // `get`, never indexing: this crate denies
+                // `clippy::indexing_slicing` / `string_slice`
+                // outside tests, and the bounds proof above does
+                // not exempt a site from that lint.
+                let hex = match (bytes.get(i), bytes.get(i + 1), bytes.get(i + 2)) {
+                    (Some(b'%'), Some(&hi), Some(&lo)) => {
+                        let digit = |byte: u8| (byte as char).to_digit(16);
+                        match (digit(hi), digit(lo)) {
+                            (Some(hi), Some(lo)) => u8::try_from(hi * 16 + lo).ok(),
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                }
+                .filter(|byte| (0x20..=0x7e).contains(byte));
+                match hex {
+                    Some(byte) => {
+                        out.push(byte as char);
+                        i += 3;
+                    }
+                    None => {
+                        let ch = text
+                            .get(i..)
+                            .and_then(|rest| rest.chars().next())
+                            .unwrap_or_default();
+                        out.push(ch);
+                        i += ch.len_utf8().max(1);
+                    }
+                }
+            }
+            out
+        }
+        let mut current = text.to_owned();
+        for _ in 0..3 {
+            let next = once(&current);
+            if next == current {
+                break;
+            }
+            current = next;
+        }
+        current
+    }
+    const SEGMENTS: &[&str] = &[
+        "pay", "payment", "payments", "checkout", "gateway", "upi", "gpay", "stripe",
+        "paypal", "adyen", "bharatpe", "mobikwik",
+    ];
+    const TOKENS: &[&str] = &[
+        "onlinepayment", "paynow", "hdfc", "billdesk", "razorpay", "payu", "ccavenue",
+        "easebuzz", "sabpaisa", "eazypay", "cashfree", "juspay", "paytm", "phonepe",
+        "instamojo", "worldline", "pinelabs", "payment", "checkout", "googlepay",
+        "billpay", "paybill", "paylink", "feepay", "payfee", "payonline", "payfees",
+        "proceedtopay", "freecharge", "sbiepay",
+    ];
+    let host_and_path = format!("{host}{}", percent_decoded(path)).to_ascii_lowercase();
+    let segments: Vec<&str> = host_and_path
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|segment| !segment.is_empty())
+        .collect();
+    // A compound segment ending in "pay" (`amazonpay`, `autopay`,
+    // `jiopay`) is the pay-brand/route shape no token list can
+    // enumerate — Kotlin's `isPayCompoundSegment`, which this
+    // mirror was missing, so `/amazonpay` persisted as a "safe"
+    // stored link the opener would have refused. No ordinary word
+    // ends that way (`display`/`gateway` end in lay/way, `company`
+    // in pany, `payroll` not in pay at all).
+    let pay_compound = |segment: &str| segment.len() > 3 && segment.ends_with("pay");
+    if segments
+        .iter()
+        .any(|segment| SEGMENTS.contains(segment) || pay_compound(segment))
+    {
+        return true;
+    }
+    let squashed: String = host_and_path
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect();
+    if TOKENS.iter().any(|token| {
+        if token.len() >= 6 {
+            squashed.contains(token)
+        } else {
+            segments
+                .iter()
+                .any(|segment| segment.starts_with(token) || segment.ends_with(token))
+        }
+    }) {
+        return true;
+    }
+    let decoded_tail = percent_decoded(tail).to_ascii_lowercase();
+    decoded_tail
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|segment| !segment.is_empty())
+        .any(|segment| {
+            SEGMENTS.contains(&segment)
+                || pay_compound(segment)
+                || TOKENS.contains(&segment)
+                || segment.contains("payment")
+                || segment.contains("checkout")
+                || segment.contains("payonline")
+                || segment.contains("payfees")
+                || segment.contains("proceedtopay")
+                || ["paynow", "payonline", "payfees", "proceedtopay", "makepayment"]
+                    .iter()
+                    .any(|prefix| segment.starts_with(prefix))
+        })
+}
+
 /// True for a well-formed https URL with a real host: no whitespace or
 /// control characters, no embedded credentials, host contains a dot or
 /// is a plain hostname label. Prefix-only checks let `https://`,
 /// `https://user:pw@host` and `https://exa mple` through.
 pub fn is_safe_https_url(url: &str) -> bool {
-    if url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+    // Stored, rendered and opened later: cap the length a feed can
+    // make the app carry around as a "link".
+    if url.len() > 2048 {
         return false;
     }
-    let Some(rest) = url
-        .strip_prefix("https://")
-        .or_else(|| url.strip_prefix("HTTPS://"))
-    else {
+    // Characters no well-formed URL carries unescaped. Quotes/angle
+    // brackets in particular must not ride into a rendered `href`
+    // just because the authority happened to parse. Bidi/format
+    // characters are not `is_control`, but in a displayed URL they
+    // can visually reorder or hide parts of the real destination —
+    // the same spoof the source-label stamp already refuses.
+    if url.chars().any(|c| {
+        c.is_whitespace()
+            || c.is_control()
+            || matches!(c, '\\' | '"' | '<' | '>' | '^' | '`' | '{' | '|' | '}')
+            || matches!(
+                c,
+                '\u{061c}'
+                    | '\u{180e}'
+                    | '\u{200b}'..='\u{200f}'
+                    | '\u{202a}'..='\u{202e}'
+                    | '\u{2060}'..='\u{2064}'
+                    | '\u{2066}'..='\u{2069}'
+                    | '\u{feff}'
+            )
+    }) {
+        return false;
+    }
+    // Scheme is case-insensitive; anything else (`http:`, `javascript:`,
+    // protocol-relative `//host`) is refused.
+    let Some((scheme, rest)) = url.split_once("://") else {
         return false;
     };
+    if !scheme.eq_ignore_ascii_case("https") {
+        return false;
+    }
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
     if authority.is_empty() || authority.contains('@') {
         return false;
     }
-    let host = authority.split(':').next().unwrap_or_default();
+    // Optional port must be a real port: `host:abc`, `host:`, `host:0`
+    // and `host:99999` are not URLs a browser would open as printed.
+    let host = match authority.split_once(':') {
+        Some((host, port)) => {
+            if port.is_empty()
+                || !port.chars().all(|c| c.is_ascii_digit())
+                || port.parse::<u32>().map_or(true, |p| p == 0 || p > 65_535)
+            {
+                return false;
+            }
+            host
+        }
+        None => authority,
+    };
+    // Percent-encoding must be real hex (`%zz`, a trailing `%`):
+    // a browser would open a different URL than the one printed.
+    let bytes = url.as_bytes();
+    if bytes.iter().enumerate().any(|(index, byte)| {
+        *byte == b'%'
+            && !matches!(
+                (bytes.get(index + 1), bytes.get(index + 2)),
+                (Some(a), Some(b)) if a.is_ascii_hexdigit() && b.is_ascii_hexdigit()
+            )
+    }) {
+        return false;
+    }
+    // A numeric/hex host is an IPv4 address in one of the shapes a
+    // WHATWG URL parser reads, not a hostname: `999.999.999.999`
+    // and `123.456` pass plain-label checks but no browser
+    // resolves them as printed, and `0177.0.0.1` (octal),
+    // `0x7f.0.0.1` / `0x7f000001` (hex) resolve to loopback while
+    // reading as ordinary labels. Only a plain dotted quad with
+    // no leading-zero octets is an address here, and never a
+    // loopback/unspecified/link-local/documentation/multicast/
+    // reserved one: a public feed's stored link has no business
+    // pointing at the student's own device or network segment.
+    // (RFC1918 private addresses stay allowed for now — the
+    // contacts OPAC link-out may be a campus address; see the
+    // shard report's decision flag.)
+    let labels: Vec<&str> = host.split('.').collect();
+    let numeric = |label: &str| {
+        !label.is_empty() && label.chars().all(|c| c.is_ascii_digit())
+    };
+    let numeric_or_hex = |label: &str| {
+        numeric(label)
+            || label
+                .strip_prefix("0x")
+                .or_else(|| label.strip_prefix("0X"))
+                .is_some_and(|hex| {
+                    !hex.is_empty() && hex.chars().all(|c| c.is_ascii_hexdigit())
+                })
+    };
+    let host_lower = host.to_ascii_lowercase();
+    if host_lower == "localhost" || host_lower.ends_with(".localhost") {
+        return false;
+    }
+    if labels.iter().all(|label| numeric_or_hex(label)) {
+        let octets: Option<Vec<u32>> = (labels.len() == 4)
+            .then(|| {
+                labels
+                    .iter()
+                    .map(|label| {
+                        // Decimal only, no leading zeros: `0177`
+                        // is octal 127 to a browser, not 177.
+                        if !numeric(label)
+                            || (label.len() > 1 && label.starts_with('0'))
+                        {
+                            return None;
+                        }
+                        label.parse::<u32>().ok().filter(|octet| *octet <= 255)
+                    })
+                    .collect()
+            })
+            .flatten();
+        let Some(octets) = octets else {
+            return false;
+        };
+        let (a, b, c) = (
+            octets.first().copied().unwrap_or_default(),
+            octets.get(1).copied().unwrap_or_default(),
+            octets.get(2).copied().unwrap_or_default(),
+        );
+        if a == 0
+            || a == 127
+            || (a == 169 && b == 254)
+            || (a == 192 && b == 0 && (c == 0 || c == 2))
+            || (a == 198 && b == 51 && c == 100)
+            || (a == 203 && b == 0 && c == 113)
+            || (a == 198 && (b == 18 || b == 19))
+            || a >= 224
+        {
+            return false;
+        }
+    } else if labels.last().is_some_and(|label| numeric_or_hex(label))
+        // A numeric/hex TLD makes a browser try (and fail) an IPv4
+        // parse; an embedded dotted quad under a wildcard-DNS
+        // suffix (`127.0.0.1.nip.io`, `127-0-0-1.sslip.io`)
+        // resolves to that address, not to a public site — the
+        // same shapes Kotlin's `isPublicDnsHost` refuses.
+        || labels
+            .windows(4)
+            .any(|quad| quad.iter().all(|label| numeric_or_hex(label)))
+        || labels.iter().any(|label| {
+            let parts: Vec<&str> = label.split('-').collect();
+            parts.len() == 4 && parts.iter().all(|part| numeric_or_hex(part))
+        })
+    {
+        return false;
+    }
+    // Every label a plain hostname label: no empty labels (`a..b`), no
+    // label starting/ending with a hyphen. And never payment-like (see
+    // `is_payment_like_url`): a feed URL is stored and opened later, so a
+    // gateway/pay route must not persist as a "safe" link.
+    let tail = rest.get(authority.len()..).unwrap_or_default();
+    let path = tail.split(['?', '#']).next().unwrap_or_default();
     !host.is_empty()
-        && host
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'))
-        && !host.starts_with(['.', '-'])
-        && !host.ends_with(['.', '-'])
-        && !host.contains("..")
+        && host.len() <= 253
+        && labels.iter().all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        })
+        && !is_payment_like_url(host, path, tail.strip_prefix(path).unwrap_or(tail))
 }
 
 /// `HH:MM` (24h) or `H:MM AM/PM` to minutes since midnight.
 pub fn parse_time_of_day(raw: &str) -> Option<u16> {
+    if raw.trim().len() > 32 {
+        return None;
+    }
     let text = raw.trim().to_ascii_uppercase();
     let (body, meridiem) = if let Some(stripped) = text.strip_suffix("AM") {
         (stripped.trim(), Some(false))
@@ -267,8 +581,19 @@ pub fn parse_time_of_day(raw: &str) -> Option<u16> {
         (text.as_str(), None)
     };
     let (hours_raw, mins_raw) = body.split_once(':')?;
-    let mut hours: u16 = hours_raw.trim().parse().ok()?;
-    let mins: u16 = mins_raw.trim().parse().ok()?;
+    let (hours_raw, mins_raw) = (hours_raw.trim(), mins_raw.trim());
+    // Printed shape only (`H:MM`/`HH:MM`): a bare integer parse also
+    // accepted `+10:00`, `010:00` and `10:005` (minutes `005` = 5),
+    // quietly inventing a time the source never printed.
+    if !(1..=2).contains(&hours_raw.len())
+        || !hours_raw.chars().all(|c| c.is_ascii_digit())
+        || mins_raw.len() != 2
+        || !mins_raw.chars().all(|c| c.is_ascii_digit())
+    {
+        return None;
+    }
+    let mut hours: u16 = hours_raw.parse().ok()?;
+    let mins: u16 = mins_raw.parse().ok()?;
     if mins > 59 {
         return None;
     }
@@ -298,19 +623,42 @@ pub fn parse_time_of_day(raw: &str) -> Option<u16> {
 /// `(None, None)` when either end is unparseable — the verbatim label is
 /// always kept by the caller.
 pub fn parse_time_range(label: &str) -> (Option<u16>, Option<u16>) {
-    let normalised = label.replace(['–', '—'], "-");
-    let parts: Vec<&str> = if normalised.contains(" to ") {
-        normalised.splitn(2, " to ").collect()
-    } else {
-        normalised.splitn(2, '-').collect()
+    if label.trim().len() > 64 {
+        return (None, None);
+    }
+    // En/em dash and the U+2212 minus PDF extraction emits are range
+    // separators like the hyphen (the salary parser already reads
+    // U+2212 that way); NBSP/tab around `to` is extraction whitespace,
+    // not part of either time.
+    let normalised = label
+        .replace(['\u{2013}', '\u{2014}', '\u{2212}'], "-")
+        .replace(['\u{a0}', '\t'], " ");
+    // `to` separator in any case, as the exam parser already accepts
+    // (`10:00 AM TO 12:00 PM`); ASCII lower-casing keeps byte offsets
+    // aligned with `normalised`.
+    let parts: Vec<&str> = match normalised.to_ascii_lowercase().find(" to ") {
+        Some(index) => match (
+            normalised.get(..index),
+            normalised.get(index + " to ".len()..),
+        ) {
+            (Some(start), Some(end)) => vec![start, end],
+            _ => return (None, None),
+        },
+        None => normalised.splitn(2, '-').collect(),
     };
     if parts.len() != 2 {
         return (None, None);
     }
-    (
+    // Both ends or neither, per the contract above: a half-parsed
+    // range (`10:00-banana` → `(Some(600), None)`) reads as a real
+    // start time with a merely missing end.
+    match (
         parts.first().and_then(|p| parse_time_of_day(p)),
         parts.get(1).and_then(|p| parse_time_of_day(p)),
-    )
+    ) {
+        (Some(start), Some(end)) => (Some(start), Some(end)),
+        _ => (None, None),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -319,9 +667,13 @@ pub fn parse_time_range(label: &str) -> (Option<u16>, Option<u16>) {
 
 /// Parses a printed rupee amount into paise: `₹2,12,737`, `Rs. 212737`,
 /// `212737.50`, `INR 1,000`. Indian or western comma grouping both
-/// accepted (commas are stripped, digits are what matter). `None` for
-/// anything that is not a plain non-negative amount.
+/// accepted in the integer part. A fractional comma (`6,5`, `100.5,5`)
+/// is not grouping and is rejected, never stripped into a larger
+/// amount. `None` for anything that is not a plain non-negative amount.
 pub fn parse_rupees_to_paise(raw: &str) -> Option<i64> {
+    if raw.trim().len() > 64 {
+        return None;
+    }
     let mut text = raw.trim().to_string();
     for prefix in ["₹", "Rs.", "Rs", "INR", "inr", "rs.", "rs"] {
         if let Some(stripped) = text.strip_prefix(prefix) {
@@ -329,12 +681,35 @@ pub fn parse_rupees_to_paise(raw: &str) -> Option<i64> {
             break;
         }
     }
-    let text = text.replace([',', ' '], "");
-    if text.is_empty() || text.starts_with('-') {
+    // Internal spaces are not grouping (`1 000` is two numbers, not an
+    // amount), and commas must form a real Indian or western grouping:
+    // `1,,0,0` silently becoming 100 is how a drifted cell turns into
+    // a plausible wrong fee.
+    if text.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let integer_part = text.split('.').next().unwrap_or_default();
+    if integer_part.contains(',') && !valid_comma_grouping(integer_part) {
+        return None;
+    }
+    // Grouping commas live in the integer part only: a comma after the
+    // decimal point (`100.5,5`) must not be stripped into `100.55`.
+    if text
+        .split_once('.')
+        .is_some_and(|(_, fraction)| fraction.contains(','))
+    {
+        return None;
+    }
+    let text = text.replace(',', "");
+    if text.is_empty() || text.starts_with('-') || text.starts_with('+') {
         return None;
     }
     let (rupees_raw, paise_raw) = match text.split_once('.') {
-        Some((r, p)) => (r, p),
+        // A printed decimal point needs digits after it: `500.` is a
+        // malformed print, not ₹500 — the same rule the fee
+        // concession percent parser already applies to `50.`.
+        Some((r, p)) if !p.is_empty() => (r, p),
+        Some(_) => return None,
         None => (text.as_str(), ""),
     };
     if rupees_raw.is_empty() || !rupees_raw.chars().all(|c| c.is_ascii_digit()) {
@@ -350,6 +725,30 @@ pub fn parse_rupees_to_paise(raw: &str) -> Option<i64> {
         _ => paise_raw.parse().ok()?,
     };
     rupees.checked_mul(100)?.checked_add(paise)
+}
+
+/// True for Indian (`2,12,737`) or western (`212,737`) comma grouping.
+pub(crate) fn valid_comma_grouping(text: &str) -> bool {
+    if text.len() > 64 {
+        return false;
+    }
+    let groups: Vec<&str> = text.split(',').collect();
+    if groups
+        .iter()
+        .any(|g| g.is_empty() || !g.chars().all(|c| c.is_ascii_digit()))
+    {
+        return false;
+    }
+    let western =
+        groups.first().is_some_and(|g| g.len() <= 3) && groups.iter().skip(1).all(|g| g.len() == 3);
+    let indian = groups.last().is_some_and(|g| g.len() == 3)
+        && groups.first().is_some_and(|g| g.len() <= 2)
+        && groups
+            .iter()
+            .skip(1)
+            .take(groups.len().saturating_sub(2))
+            .all(|g| g.len() == 2);
+    western || indian
 }
 
 /// Renders paise the Indian way: `21273700` → `₹2,12,737`,
@@ -409,20 +808,25 @@ impl Headers {
     pub fn get(&self, key: &str) -> Option<&str> {
         self.entries
             .iter()
-            .find(|(k, _)| k == &key.to_ascii_lowercase())
+            .find(|(k, _)| k.eq_ignore_ascii_case(key))
             .map(|(_, v)| v.as_str())
             .filter(|v| !v.is_empty())
     }
 
     /// Keys printed more than once (first value would silently win).
+    /// Sorted scan, not pairwise: header count is feed-controlled, so
+    /// this must stay O(n log n) even if the header cap ever rises.
     pub fn duplicate_keys(&self) -> Vec<&str> {
-        let mut seen: Vec<&str> = Vec::new();
+        let mut keys: Vec<&str> = self.entries.iter().map(|(k, _)| k.as_str()).collect();
+        keys.sort_unstable();
         let mut duplicates: Vec<&str> = Vec::new();
-        for (key, _) in &self.entries {
-            if seen.contains(&key.as_str()) && !duplicates.contains(&key.as_str()) {
-                duplicates.push(key);
+        for pair in keys.windows(2) {
+            if let [a, b] = pair
+                && a == b
+                && duplicates.last() != Some(a)
+            {
+                duplicates.push(*a);
             }
-            seen.push(key);
         }
         duplicates
     }
@@ -433,12 +837,44 @@ impl Headers {
     }
 }
 
+/// Largest feed body a parser will split. Public pages/PDF text are
+/// far smaller; a hostile/broken source must not force unbounded
+/// allocation in row/cell vectors. The fetching transport must apply
+/// the same cap *while streaming* (abort past the cap), not buffer an
+/// unbounded body and hand it here.
+pub const MAX_FEED_BYTES: usize = 4 * 1024 * 1024;
+/// Largest source document (public PDF/page) the fetching adapter may
+/// buffer before text extraction, under the same streaming-abort
+/// rule. The extracted text then still has to fit [`MAX_FEED_BYTES`].
+pub const MAX_FEED_SOURCE_BYTES: usize = 16 * 1024 * 1024;
+/// Most data rows one feed may carry.
+pub const MAX_FEED_ROWS: usize = 10_000;
+/// Most header lines one feed may carry (a feed prints a handful).
+pub const MAX_FEED_HEADERS: usize = 64;
+/// Most pipe-separated cells in one row (feeds print at most 6).
+pub const MAX_FEED_CELLS_PER_ROW: usize = 16;
+/// Longest single cell / header value, in bytes. Bounds what one
+/// field can make the app store and render; real descriptions and
+/// menu paragraphs are far shorter.
+pub const MAX_FEED_CELL_BYTES: usize = 8 * 1024;
+
 /// Splits a feed body into headers and data rows. A line is a header when
 /// it matches `Key: value` with a known-shape key (letters, `-`, spaces)
 /// and appears before any data row; every other non-comment line is a
 /// data row. Row columns are pipe-separated and trimmed; a trailing
 /// empty column is kept as `""` so column counts stay honest.
-pub fn split_feed(text: &str) -> (Headers, Vec<Vec<String>>) {
+///
+/// Every cap above is enforced *during* the scan, before the
+/// allocation it bounds: checking the row count after splitting would
+/// already have materialised millions of row/cell `String`s from a
+/// 4 MiB body of `a\n` or `||||…` lines.
+pub fn split_feed(feed: &str, text: &str) -> PublicResult<(Headers, Vec<Vec<String>>)> {
+    check_feed_size(feed, text)?;
+    // A UTF-8 BOM from the extraction adapter is not part of the
+    // first header key: left in, `\u{feff}Source:` failed the header
+    // shape, became a data row, and the whole feed was refused as
+    // unstamped.
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut headers = Headers::default();
     let mut rows: Vec<Vec<String>> = Vec::new();
     for line in text.lines() {
@@ -446,17 +882,80 @@ pub fn split_feed(text: &str) -> (Headers, Vec<Vec<String>>) {
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
+        // Bidi-override/isolate and control characters in a header
+        // value or cell can visually reorder or hide parts of the
+        // rendered text (a course/club/job name, a credit note) —
+        // the same spoof the source-label and URL guards refuse,
+        // applied to every field that reaches the screen. Tab
+        // stays (extraction whitespace), as do the joiners
+        // Devanagari/emoji text needs (`\u{200c}`/`\u{200d}`).
+        if line.chars().any(|c| {
+            (c.is_control() && c != '\t')
+                || matches!(
+                    c,
+                    '\u{061c}'
+                        | '\u{180e}'
+                        | '\u{202a}'..='\u{202e}'
+                        | '\u{2066}'..='\u{2069}'
+                        | '\u{feff}'
+                )
+        }) {
+            return Err(PublicError::layout(
+                feed,
+                "feed line carries bidi/control characters — refusing to render it"
+                    .to_string(),
+            ));
+        }
         if rows.is_empty()
             && let Some((key, value)) = split_header(line)
         {
+            if headers.entries.len() >= MAX_FEED_HEADERS {
+                return Err(PublicError::layout(
+                    feed,
+                    format!("more than {MAX_FEED_HEADERS} header lines — refusing unbounded parse"),
+                ));
+            }
+            if value.len() > MAX_FEED_CELL_BYTES {
+                return Err(PublicError::layout(
+                    feed,
+                    format!("header value exceeds {MAX_FEED_CELL_BYTES} byte parser cap"),
+                ));
+            }
             headers
                 .entries
                 .push((key.to_ascii_lowercase(), value.to_string()));
             continue;
         }
-        rows.push(line.split('|').map(|c| c.trim().to_string()).collect());
+        if rows.len() >= MAX_FEED_ROWS {
+            return Err(PublicError::layout(
+                feed,
+                format!("more than {MAX_FEED_ROWS} rows — refusing unbounded parse"),
+            ));
+        }
+        // Count separators before allocating any cell: a single line
+        // of `|`s must fail here, not after millions of `String`s.
+        if line.bytes().filter(|b| *b == b'|').count() >= MAX_FEED_CELLS_PER_ROW {
+            return Err(PublicError::layout(
+                feed,
+                format!(
+                    "row has more than {MAX_FEED_CELLS_PER_ROW} columns — refusing unbounded parse"
+                ),
+            ));
+        }
+        let mut row: Vec<String> = Vec::new();
+        for cell in line.split('|') {
+            let cell = cell.trim();
+            if cell.len() > MAX_FEED_CELL_BYTES {
+                return Err(PublicError::layout(
+                    feed,
+                    format!("cell exceeds {MAX_FEED_CELL_BYTES} byte parser cap"),
+                ));
+            }
+            row.push(cell.to_string());
+        }
+        rows.push(row);
     }
-    (headers, rows)
+    Ok((headers, rows))
 }
 
 fn split_header(line: &str) -> Option<(&str, &str)> {
@@ -509,12 +1008,113 @@ pub fn source_stamp(
         }
         None => None,
     };
+    // Format/bidi-override characters are not `is_control`, but in
+    // the on-screen stamp they can visually reorder or hide parts
+    // of the source name — the one field whose job is provenance.
+    if source_label.chars().count() > 256
+        || source_label.chars().any(|c| {
+            c.is_control()
+                || matches!(
+                    c,
+                    '\u{061c}'
+                        | '\u{180e}'
+                        | '\u{200b}'..='\u{200f}'
+                        | '\u{202a}'..='\u{202e}'
+                        | '\u{2060}'..='\u{2064}'
+                        | '\u{2066}'..='\u{2069}'
+                        | '\u{feff}'
+                )
+        })
+    {
+        return Err(PublicError::missing_stamp(
+            feed,
+            "source label is malformed".to_string(),
+        ));
+    }
+    // The stamp URL is rendered and opened: an unvalidated
+    // `Source-Url: javascript:…` (or credential-bearing URL) must
+    // never ride into the cache as the feed's canonical link.
+    let source_url = match headers.get("source-url") {
+        Some(url) if is_safe_https_url(url) => Some(url.to_string()),
+        Some(_) => {
+            return Err(PublicError::validation(
+                feed,
+                "`Source-Url:` is not a safe https URL".to_string(),
+            ));
+        }
+        None => None,
+    };
     Ok(SourceStamp {
         source_label,
-        source_url: headers.get("source-url").map(str::to_string),
+        source_url,
         published_on,
         fetched_at_unix,
     })
+}
+
+pub fn check_feed_size(feed: &str, text: &str) -> PublicResult<()> {
+    if text.len() > MAX_FEED_BYTES {
+        return Err(PublicError::layout(
+            feed,
+            format!("feed exceeds {MAX_FEED_BYTES} byte parser cap"),
+        ));
+    }
+    Ok(())
+}
+
+pub fn check_row_count(feed: &str, rows: &[Vec<String>]) -> PublicResult<()> {
+    if rows.len() > MAX_FEED_ROWS {
+        return Err(PublicError::layout(
+            feed,
+            format!("more than {MAX_FEED_ROWS} rows — refusing unbounded parse"),
+        ));
+    }
+    Ok(())
+}
+
+/// Refuses a row wider than the feed's column shape: extra columns are
+/// layout drift (a shifted/new column), and silently dropping them
+/// loses data the source printed.
+pub fn check_row_width(feed: &str, row: &[String], max_cells: usize) -> PublicResult<()> {
+    if row.len() > max_cells {
+        return Err(PublicError::layout(
+            feed,
+            format!(
+                "row has {} columns, expected at most {max_cells}: {}",
+                row.len(),
+                short_row(row)
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// A row shortened for an error message (errors are displayed/logged;
+/// a drifted feed must not pour an unbounded row into them).
+pub fn short_row(row: &[String]) -> String {
+    // Build only the head that will be shown: joining first would
+    // allocate the whole (feed-controlled) row to print 128 chars.
+    let mut out = String::new();
+    let mut taken = 0usize;
+    for (index, cell) in row.iter().enumerate() {
+        if index > 0 {
+            for ch in " | ".chars() {
+                if taken >= 128 {
+                    return format!("{out}…");
+                }
+                out.push(ch);
+                taken += 1;
+            }
+        }
+        for ch in cell.chars() {
+            if taken >= 128 {
+                return format!("{out}…");
+            }
+            out.push(ch);
+            taken += 1;
+        }
+    }
+    out
 }
 
 /// Column `index` of a row, or a layout error naming the column. An empty
@@ -529,7 +1129,7 @@ pub fn require_cell<'a>(
         Some(value) if !value.is_empty() => Ok(value),
         _ => Err(PublicError::layout(
             feed,
-            format!("row is missing the {column} column: {}", row.join(" | ")),
+            format!("row is missing the {column} column: {}", short_row(row)),
         )),
     }
 }
@@ -544,14 +1144,24 @@ pub fn opt_cell(row: &[String], index: usize) -> Option<String> {
 pub fn bool_cell(feed: &str, row: &[String], index: usize, column: &str) -> PublicResult<bool> {
     match opt_cell(row, index).as_deref() {
         None => Ok(false),
-        Some(raw) => match raw.to_ascii_lowercase().as_str() {
-            "true" | "yes" | "1" => Ok(true),
-            "false" | "no" | "0" => Ok(false),
-            _ => Err(PublicError::layout(
-                feed,
-                format!("{column} is not a boolean: {raw:?}"),
-            )),
-        },
+        Some(raw)
+            if ["true", "yes", "1"]
+                .iter()
+                .any(|v| raw.eq_ignore_ascii_case(v)) =>
+        {
+            Ok(true)
+        }
+        Some(raw)
+            if ["false", "no", "0"]
+                .iter()
+                .any(|v| raw.eq_ignore_ascii_case(v)) =>
+        {
+            Ok(false)
+        }
+        Some(raw) => Err(PublicError::layout(
+            feed,
+            format!("{column} is not a boolean: {raw:?}"),
+        )),
     }
 }
 
@@ -596,6 +1206,31 @@ mod tests {
         assert_eq!(parse_flexible_date("29/02/2026"), None);
         assert_eq!(parse_flexible_date("31/04/2026"), None);
         assert_eq!(parse_flexible_date("someday"), None);
+    }
+
+    #[test]
+    fn split_feed_caps_are_enforced_during_the_scan() {
+        // Row cap: the (MAX+1)th row fails, it is not split first and
+        // counted afterwards.
+        let many_rows = "a\n".repeat(MAX_FEED_ROWS + 1);
+        assert!(split_feed("test", &many_rows).is_err());
+        // Cell-count cap on a single separator-stuffed line.
+        let wide = "|".repeat(MAX_FEED_CELLS_PER_ROW);
+        assert!(split_feed("test", &wide).is_err());
+        // Header cap.
+        let many_headers = "Key: value\n".repeat(MAX_FEED_HEADERS + 1);
+        assert!(split_feed("test", &many_headers).is_err());
+        // Cell-length cap.
+        let long_cell = "x".repeat(MAX_FEED_CELL_BYTES + 1);
+        assert!(split_feed("test", &long_cell).is_err());
+        // Body cap.
+        let huge = "x".repeat(MAX_FEED_BYTES + 1);
+        assert!(split_feed("test", &huge).is_err());
+        // A normal feed still splits.
+        let (headers, rows) =
+            split_feed("test", "Source: MOCK\nA | B\nC | D\n").expect("small feed");
+        assert_eq!(headers.get("source"), Some("MOCK"));
+        assert_eq!(rows.len(), 2);
     }
 
     #[test]

@@ -18,7 +18,7 @@ use vmate_domain::policy::sync_health::{PauseReason, SyncHealth};
 
 use crate::{
     Core, android_log, catch_async_default, catch_async_or, catch_async_result,
-    catch_async_result_with, catch_async_unit,
+    catch_async_result_with, catch_async_unit, debuggable, dir_is_usable, require_debuggable,
 };
 
 /// Mutations on the Docs index and pending DownloadManager bookkeeping.
@@ -88,7 +88,14 @@ pub enum DownloadAction {
 }
 
 /// Developer actions from Settings -> Developer and debug broadcasts.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Debuggable-only: the core refuses every variant in a non-debuggable
+/// (release) build (`dev::require_debuggable` in vmate-core), so exporting
+/// this enum in release does not expose cookie export, set-credentials or
+/// the clears to a release caller. `Debug` is manual: it hides the
+/// `SetAccount` password and the `SetForwardingServer` URL (which could
+/// embed credentials), mirroring [`DevOutcome`]. `CookieEditorJson` carries
+/// no payload; the cookie JSON itself only appears in `DevOutcome::Text`.
+#[derive(Clone, PartialEq, Eq)]
 #[boltffi::data]
 pub enum DevAction {
     ClearSession,
@@ -102,14 +109,54 @@ pub enum DevAction {
     SetForwardingServer { url: Option<String> },
 }
 
-/// Result of [`Core::dev_action`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+impl std::fmt::Debug for DevAction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ClearSession => f.write_str("ClearSession"),
+            Self::SetAccount { username, .. } => f
+                .debug_struct("SetAccount")
+                .field("username", username)
+                .field("password", &"[REDACTED]")
+                .finish(),
+            Self::ClearCache { scope } => {
+                f.debug_struct("ClearCache").field("scope", scope).finish()
+            }
+            Self::ResetSemester => f.write_str("ResetSemester"),
+            Self::ClearAttendance => f.write_str("ClearAttendance"),
+            Self::DropLatestHistory => f.write_str("DropLatestHistory"),
+            Self::SimulateChanges => f.write_str("SimulateChanges"),
+            Self::CookieEditorJson => f.write_str("CookieEditorJson"),
+            Self::SetForwardingServer { url } => f
+                .debug_struct("SetForwardingServer")
+                .field("url", &url.as_ref().map(|_| "[REDACTED]"))
+                .finish(),
+        }
+    }
+}
+
+/// Result of [`Core::dev_action`]. `Debug` hides `Text`: it carries the
+/// cookie-editor JSON, cookie values included.
+#[derive(Clone, PartialEq, Eq)]
 #[boltffi::data]
 pub enum DevOutcome {
     Done,
     Flag { value: bool },
     Count { value: u32 },
     Text { value: Option<String> },
+}
+
+impl std::fmt::Debug for DevOutcome {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Done => f.write_str("Done"),
+            Self::Flag { value } => f.debug_struct("Flag").field("value", value).finish(),
+            Self::Count { value } => f.debug_struct("Count").field("value", value).finish(),
+            Self::Text { value } => f
+                .debug_struct("Text")
+                .field("value", &value.as_ref().map(|_| "[REDACTED]"))
+                .finish(),
+        }
+    }
 }
 
 #[boltffi::export]
@@ -202,42 +249,38 @@ impl Core {
         self.0.docs_sort(flow)
     }
 
-    pub fn doc_action(&self, flow: String, action: DocAction) {
+    /// Applies a Docs index mutation. `Err` (a thrown `CoreError` in Kotlin) means the
+    /// index was not persisted and in-memory state is unchanged, so the caller must not
+    /// delete the file the index still points at (`Add` replacing a doc, `Remove`).
+    /// `DownloadStarted`/`DownloadFinished` are best-effort pending-download bookkeeping
+    /// with no file deletion gated on them, and always return `Ok`.
+    pub fn doc_action(&self, flow: String, action: DocAction) -> Result<(), CoreError> {
         match action {
             DocAction::SetSort { sort } => self.0.docs_sort_set(flow, sort),
-            DocAction::Add { doc } => {
-                self.0.doc_add(flow, doc);
-            }
-            DocAction::Rename { id, name } => {
-                self.0.doc_rename(flow, id, name);
-            }
-            DocAction::SetMessMenu { id, on } => {
-                self.0.doc_set_mess_menu(flow, id, on);
-            }
+            DocAction::Add { doc } => self.0.doc_add(flow, doc).map(|_| ()),
+            DocAction::Rename { id, name } => self.0.doc_rename(flow, id, name).map(|_| ()),
+            DocAction::SetMessMenu { id, on } => self.0.doc_set_mess_menu(flow, id, on).map(|_| ()),
             DocAction::UseMessMenu {
                 doc_id,
                 tables,
                 sheet,
-            } => {
-                self.0.mess_menu_use(flow, doc_id, tables, sheet);
-            }
-            DocAction::Opened { id, now_ms } => {
-                self.0.doc_opened(flow, id, now_ms);
-            }
+            } => self
+                .0
+                .mess_menu_use(flow, doc_id, tables, sheet)
+                .map(|_| ()),
+            DocAction::Opened { id, now_ms } => self.0.doc_opened(flow, id, now_ms).map(|_| ()),
             DocAction::SaveView { id, page, zoom } => {
-                self.0.doc_save_view(flow, id, page, zoom);
+                self.0.doc_save_view(flow, id, page, zoom).map(|_| ())
             }
-            DocAction::Remove { id } => {
-                self.0.doc_remove(flow, id);
-            }
-            DocAction::Remap { moves } => {
-                self.0.docs_remap(flow, moves);
-            }
+            DocAction::Remove { id } => self.0.doc_remove(flow, id).map(|_| ()),
+            DocAction::Remap { moves } => self.0.docs_remap(flow, moves).map(|_| ()),
             DocAction::DownloadStarted { id, source, name } => {
                 self.0.docs_download_started(flow, id, source, name);
+                Ok(())
             }
             DocAction::DownloadFinished { id } => {
                 self.0.docs_download_finished(flow, id);
+                Ok(())
             }
         }
     }
@@ -255,20 +298,20 @@ impl Core {
         self.0.docs_downloads_pending(flow)
     }
 
+    /// Applies a saved-files bookkeeping mutation. `Err` (a thrown `CoreError` in Kotlin)
+    /// means `downloads.json` was not persisted and in-memory state is unchanged, so the
+    /// caller must not proceed as if it landed: `Saved`'s file is untracked, `Moved`'s
+    /// entry still points at the old URI (keep that file), `Forget`'s entry is still
+    /// tracked (do not delete its file yet).
     pub fn download_action(&self, flow: String, action: DownloadAction) -> Result<(), CoreError> {
         match action {
             DownloadAction::Saved { name, uri, mime } => {
-                self.0.downloads_saved(flow, name, uri, mime);
-                Ok(())
+                self.0.downloads_saved(flow, name, uri, mime)
             }
             DownloadAction::Moved { old_uri, new_uri } => {
-                self.0.downloads_moved(flow, old_uri, new_uri);
-                Ok(())
+                self.0.downloads_moved(flow, old_uri, new_uri)
             }
-            DownloadAction::Forget { uri } => {
-                self.0.downloads_forget(flow, uri);
-                Ok(())
-            }
+            DownloadAction::Forget { uri } => self.0.downloads_forget(flow, uri),
         }
     }
 
@@ -371,6 +414,9 @@ impl Core {
     // --- Developer Tools ---
 
     pub fn dev_forwarding_server(&self, flow: String) -> String {
+        if !debuggable() {
+            return String::new();
+        }
         self.0.dev_forwarding_server(flow)
     }
 
@@ -379,6 +425,9 @@ impl Core {
         flow: String,
         action: DevAction,
     ) -> Result<DevOutcome, CoreError> {
+        // Bindings-side gate first; the core re-checks its own flag on every
+        // variant, so a release core is refused even if this flag were set.
+        require_debuggable()?;
         catch_async_result(async move {
             match action {
                 DevAction::ClearSession => {
@@ -423,7 +472,11 @@ impl Core {
 
 #[boltffi::export]
 pub fn obs_init(data_dir: String) {
-    debug_assert!(!data_dir.is_empty(), "obs_init requires non-empty data_dir");
+    // A blank dir would latch the log file under the working directory and
+    // make the later, real init a no-op; refuse it so that call can land.
+    if !dir_is_usable(&data_dir) {
+        return;
+    }
     android_log::ensure_sink();
     vmate_core::obs::obs_init(data_dir);
 }
@@ -445,6 +498,9 @@ pub fn log_event(
 
 #[boltffi::export]
 pub fn activity_save(cache_dir: String, since: i64) {
+    if !dir_is_usable(&cache_dir) {
+        return;
+    }
     vmate_core::activity_save(cache_dir, since);
 }
 
@@ -496,4 +552,34 @@ pub fn pair_code(text: String) -> Option<String> {
 #[boltffi::export]
 pub fn vtop_intermediate_ca() -> String {
     vmate_core::vtop_intermediate_ca()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::DevAction;
+
+    #[test]
+    fn dev_action_debug_redacts_password() {
+        let action = DevAction::SetAccount {
+            username: "25BCE0000".into(),
+            password: "hunter2-secret".into(),
+        };
+        let debug = format!("{action:?}");
+        assert!(
+            !debug.contains("hunter2-secret"),
+            "password leaked: {debug}"
+        );
+        assert!(debug.contains("[REDACTED]"), "no redaction marker: {debug}");
+        assert!(debug.contains("25BCE0000"), "username lost: {debug}");
+    }
+
+    #[test]
+    fn dev_action_debug_redacts_forwarding_url() {
+        let action = DevAction::SetForwardingServer {
+            url: Some("https://user:token-secret@example.com".into()),
+        };
+        let debug = format!("{action:?}");
+        assert!(!debug.contains("token-secret"), "url leaked: {debug}");
+        assert!(debug.contains("[REDACTED]"), "no redaction marker: {debug}");
+    }
 }

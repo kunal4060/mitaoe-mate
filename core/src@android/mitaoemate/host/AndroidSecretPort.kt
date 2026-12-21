@@ -29,19 +29,40 @@ object AndroidSecretPort : SecretPort {
     private val keyLock = Any()
     private var cachedStore: KeyStore? = null
 
-    override fun seal(alias: String, plain: ByteArray): ByteArray = try {
-        val cipher = Cipher.getInstance(CIPHER).apply { init(Cipher.ENCRYPT_MODE, key(alias)) }
-        cipher.iv + cipher.doFinal(plain)
-    } catch (e: Exception) {
-        Log.warn("secrets", "secret not sealed: ${e::class.simpleName}")
-        throw SecretError.Unavailable(e::class.simpleName ?: "Exception")
+    /**
+     * Aliases are fixed tokens ("account.password", "cookies", "gmail"):
+     * anything else is a caller bug, and minting a Keystore key under an
+     * arbitrary derived string is how a future caller turns into a key
+     * oracle. Refused as Unavailable, so sealed data is kept, not dropped.
+     */
+    private fun usableAlias(alias: String): Boolean =
+        alias.length in 1..64 && !alias.startsWith('.') && !alias.endsWith('.') &&
+            ".." !in alias && alias.all { (it.isLetterOrDigit() && it.code < 128) || it in "._-" }
+
+    override fun seal(alias: String, plain: ByteArray): ByteArray {
+        if (!usableAlias(alias)) throw SecretError.Unavailable("bad alias")
+        return try {
+            val cipher = Cipher.getInstance(CIPHER).apply {
+                init(Cipher.ENCRYPT_MODE, key(alias, create = true) ?: error("no key"))
+            }
+            cipher.iv + cipher.doFinal(plain)
+        } catch (e: Exception) {
+            Log.warn("secrets", "secret not sealed: ${e::class.simpleName}")
+            throw SecretError.Unavailable(e::class.simpleName ?: "Exception")
+        }
     }
 
     override fun open(alias: String, sealed: ByteArray): SecretOpen {
+        if (!usableAlias(alias)) return SecretOpen.Unavailable("bad alias")
         if (sealed.size <= IV) return SecretOpen.WrongKey
         return try {
+            // No key, no minting (as on iOS): opening a foreign/restored
+            // blob used to create a fresh key first, so the alias existed
+            // from then on and a later seal silently used a key no other
+            // install's data was sealed under.
+            val existing = key(alias, create = false) ?: return SecretOpen.WrongKey
             val plain = Cipher.getInstance(CIPHER).run {
-                init(Cipher.DECRYPT_MODE, key(alias), GCMParameterSpec(128, sealed, 0, IV))
+                init(Cipher.DECRYPT_MODE, existing, GCMParameterSpec(128, sealed, 0, IV))
                 doFinal(sealed, IV, sealed.size - IV)
             }
             SecretOpen.Opened(plain)
@@ -58,11 +79,19 @@ object AndroidSecretPort : SecretPort {
         }
     }
 
-    private fun key(alias: String): SecretKey = synchronized(keyLock) {
+    /** The alias's key, minting it only when [create]; null when there is none and [create] is false. */
+    private fun key(alias: String, create: Boolean): SecretKey? = synchronized(keyLock) {
         val keyAlias = "mitaoemate.$alias"
         val store = cachedStore ?: KeyStore.getInstance(STORE).apply { load(null) }.also { cachedStore = it }
         (store.getKey(keyAlias, null) as? SecretKey)?.let { return it }
+        // The alias is taken by something that is not a secret key (another
+        // key type under the same name): minting would silently overwrite
+        // that entry, so refuse — seal reports Unavailable, open WrongKey.
+        if (!create || store.containsAlias(keyAlias)) return null
         val spec = KeyGenParameterSpec.Builder(keyAlias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+            // Explicit 256-bit: without it the provider default (128) decided.
+            // Existing keys keep their size; only newly minted ones change.
+            .setKeySize(256)
             .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
             .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
             .build()

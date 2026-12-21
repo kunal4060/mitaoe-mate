@@ -13,9 +13,14 @@
 //! (status: `active`, `dormant`, `dormant-since:2023`, `fest`;
 //! url/description optional).
 
+use std::collections::HashSet;
+
 use serde::{Deserialize, Serialize};
 
-use crate::common::{SourceStamp, opt_cell, require_cell, source_stamp, split_feed};
+use crate::common::{
+    SourceStamp, check_row_width, is_safe_https_url, opt_cell, require_cell, source_stamp,
+    split_feed,
+};
 use crate::error::{PublicError, PublicResult};
 
 pub const FEED: &str = "clubs";
@@ -129,13 +134,17 @@ impl ClubsFeed {
 /// Parses a clubs feed. Duplicate names (case-insensitive) are refused:
 /// a card list with the same club twice is a scrape/layout bug.
 pub fn parse_clubs(text: &str, fetched_at_unix: u64) -> PublicResult<ClubsFeed> {
-    let (headers, rows) = split_feed(text);
+    let (headers, rows) = split_feed(FEED, text)?;
     let source = source_stamp(FEED, &headers, fetched_at_unix, false)?;
     if rows.is_empty() {
         return Err(PublicError::layout(FEED, "no club rows found"));
     }
     let mut clubs: Vec<Club> = Vec::new();
+    // Duplicate check via a set: pairwise compares are O(rows^2) on
+    // feed-controlled names (10k rows of long common-prefix names).
+    let mut seen_names: HashSet<String> = HashSet::new();
     for row in &rows {
+        check_row_width(FEED, row, 5)?;
         let club = Club {
             name: require_cell(FEED, row, 0, "name")?.to_string(),
             category: opt_cell(row, 1),
@@ -143,10 +152,29 @@ pub fn parse_clubs(text: &str, fetched_at_unix: u64) -> PublicResult<ClubsFeed> 
             url: opt_cell(row, 3),
             description: opt_cell(row, 4),
         };
-        if clubs
-            .iter()
-            .any(|c: &Club| c.name.eq_ignore_ascii_case(&club.name))
+        if let Some(url) = &club.url
+            && !is_safe_https_url(url)
         {
+            return Err(PublicError::validation(
+                FEED,
+                format!("club {:?} URL is not a safe https URL", club.name),
+            ));
+        }
+        // `dormant-since:<garbage>` must not silently become plain
+        // dormant: the year is the label that keeps TEDx honest.
+        let status_raw = require_cell(FEED, row, 2, "status")?;
+        if let Some(year) = status_raw
+            .trim()
+            .to_ascii_lowercase()
+            .strip_prefix("dormant-since:")
+            && !matches!(year.trim().parse::<i32>(), Ok(y) if (1900..=2200).contains(&y))
+        {
+            return Err(PublicError::layout(
+                FEED,
+                format!("club {:?} dormant-since year is not a year", club.name),
+            ));
+        }
+        if !seen_names.insert(club.name.to_ascii_lowercase()) {
             return Err(PublicError::validation(
                 FEED,
                 format!("duplicate club card: {:?}", club.name),

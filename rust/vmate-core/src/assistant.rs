@@ -26,7 +26,8 @@ impl Core {
                 ClassUp::NoTimetable | ClassUp::NoneAhead => Value::Null,
             },
             AssistantAsk::Classes { days_from_today } => {
-                let day = today + days_from_today;
+                // Clamped: an absurd offset must not overflow the day maths.
+                let day = today.saturating_add(days_from_today.clamp(-3660, 3660));
                 let slots = self
                     .scheduled_days(&flow, day, 1)
                     .and_then(|days| days.into_iter().next())
@@ -40,11 +41,13 @@ impl Core {
                 .unwrap_or_default()
                 .into_iter()
                 .map(|c| {
-                    let percent = if insights {
-                        c.percent
-                    } else {
-                        c.reported_percent.unwrap_or(0.0)
-                    };
+                    let percent = attendance_percent(
+                        c.total,
+                        c.sessions_held,
+                        c.percent,
+                        c.reported_percent,
+                        insights,
+                    );
                     json!({
                         "course": c.name, "code": c.code, "lab": c.kind == ClassKind::Lab,
                         "attended": c.attended, "total": c.total, "percent": percent,
@@ -169,13 +172,14 @@ impl Core {
                 from_days_from_today,
                 days,
             } => {
-                let from = today + from_days_from_today;
+                let from = today.saturating_add(from_days_from_today.clamp(-3660, 3660));
+                let days = days.clamp(0, 3660);
                 self.cached_calendar(flow, String::new())
                     .map(|c| c.months)
                     .unwrap_or_default()
                     .into_iter()
                     .flat_map(|m| m.days)
-                    .filter(|d| (from..from + days).contains(&d.day))
+                    .filter(|d| (from..from.saturating_add(days)).contains(&d.day))
                     .filter_map(|d| {
                         let mark = snake(&format!("{:?}", d.mark?));
                         Some(json!({ "date": d.date, "mark": mark, "title": d.title }))
@@ -187,7 +191,7 @@ impl Core {
                 name,
                 days_from_today,
             } => {
-                let day = today + days_from_today;
+                let day = today.saturating_add(days_from_today.clamp(-3660, 3660));
                 let (year, month, _) = civil_date(i64::from(day));
                 let settings = self.settings();
                 read_mess_menu(tables, name, year as i32, month as i32).map_or(
@@ -218,9 +222,19 @@ impl Core {
             .map(|o| {
                 let a = courses.iter().find(|c| c.key == o.key);
                 let p = o.plan;
+                // No counted class yet (incl. a corrupt total > 0 with
+                // nothing counted) has no skip advice: say so, as the
+                // producer does at total 0, never relay a drifted
+                // "Don't skip" / "Attend N".
                 let advice = a
                     .filter(|a| !a.safe || skips)
-                    .map(|a| a.advice.clone())
+                    .map(|a| {
+                        if a.total <= 0 || a.sessions_held <= 0 {
+                            "No classes yet".to_string()
+                        } else {
+                            a.advice.clone()
+                        }
+                    })
                     .unwrap_or_default();
                 let code = a.map_or_else(
                     || o.key.split('.').next().unwrap_or_default().to_owned(),
@@ -228,10 +242,19 @@ impl Core {
                 );
                 json!({
                     "course": a.map(|a| a.name.clone()).unwrap_or_default(), "code": code,
-                    "lab": o.key.ends_with(".lab"), "until": p.until.unwrap_or_default(),
+                    // From the course, not the key: a duplicate lab row's
+                    // key carries a course-id suffix after ".lab", so a
+                    // suffix check would call its sessions classes.
+                    "lab": a.map_or_else(
+                        || o.key.split('.').any(|part| part == "lab"),
+                        |a| a.kind == ClassKind::Lab,
+                    ),
+                    "until": p.until.unwrap_or_default(),
                     "untilDate": iso_date(i64::from(p.until_day)), "attended": p.attended, "held": p.held,
                     "upcoming": p.upcoming, "unposted": p.unposted,
-                    "canMiss": if skips { p.can_miss } else { 0 },
+                    // Withheld is null, never 0: "can miss 0" is a real
+                    // verdict (don't skip), not the skip-advice-off state.
+                    "canMiss": skips.then(|| p.can_miss.max(0)),
                     "mustAttend": p.must_attend, "bestPercent": p.best_percent,
                     "advice": advice, "debarred": a.is_some_and(|a| a.debarred),
                 })
@@ -284,8 +307,11 @@ fn class_json(s: &ClassSlot, day: i32) -> Value {
     })
 }
 
-/// HH:MM on a 24-hour clock.
+/// HH:MM on a 24-hour clock. A corrupt cached minute outside the day is
+/// clamped to it: `-30` formatted as `00:-30` and `1500` as `25:00`, neither
+/// of which the assistant's schema can read as a time.
 fn hhmm(minutes: i32) -> String {
+    let minutes = minutes.clamp(0, 1440);
     format!("{:02}:{:02}", minutes / 60, minutes % 60)
 }
 
@@ -299,6 +325,33 @@ fn snake(name: &str) -> String {
         out.push(c.to_ascii_lowercase());
     }
     out
+}
+
+/// The attendance percent the assistant may relay. No figure is null,
+/// never 0: a course with nothing held, or no ERP-reported percent with
+/// insights off, must not read as 0% attendance. With insights on the
+/// producer's `percent` is the reported figure or the computed one, and
+/// the computed one is a 0.0 placeholder until a class is counted — so
+/// a course whose total is all not-posted (sessions_held 0) and which
+/// ERP printed no percent for has no figure either, while a reported
+/// figure still relays as ERP showed it.
+fn attendance_percent(
+    total: i32,
+    sessions_held: i32,
+    percent: f64,
+    reported_percent: Option<f64>,
+    insights: bool,
+) -> Option<f64> {
+    if total <= 0 {
+        return None;
+    }
+    // The reported figure is the producer's `percent` whenever ERP
+    // printed one; the computed figure only fills in under insights.
+    let figure = reported_percent
+        .or_else(|| (insights && sessions_held > 0).then_some(percent));
+    figure
+        .filter(|p| p.is_finite())
+        .map(|p| p.clamp(0.0, 100.0))
 }
 
 #[cfg(test)]

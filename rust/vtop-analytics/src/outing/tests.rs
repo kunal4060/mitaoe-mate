@@ -484,3 +484,25 @@ fn slots_clocks_and_dates() {
     assert_eq!(outing_time(9 * 60 + 5).unwrap().minute_field(), "05");
     assert_eq!(trip_length(0), "");
 }
+
+#[test]
+fn negated_statuses_and_single_digit_minutes() {
+    assert_eq!(view::standing("Not Approved"), OutingStanding::Other);
+    assert_eq!(view::standing("Not Accepted"), OutingStanding::Other);
+    assert_eq!(view::standing("Approved"), OutingStanding::Approved);
+    // Prefixed / "not yet" negations are not approvals either.
+    for status in [
+        "Unapproved",
+        "Disapproved",
+        "Not yet approved",
+        "Non-Approved",
+    ] {
+        assert_eq!(view::standing(status), OutingStanding::Other, "{status}");
+    }
+    // A drifted minute wraps into the day.
+    assert_eq!(clock(24 * 60), "12:00 AM");
+    assert_eq!(clock(-30), "11:30 PM");
+    // "9:5 AM" is 9:05, not 5 AM; three minute digits are not a time.
+    assert_eq!(time_slot("9:5 AM - 3:30 PM"), Some((545, 930)));
+    assert_eq!(time_slot("9:300 AM - 3:30 PM"), None);
+}

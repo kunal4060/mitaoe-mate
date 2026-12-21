@@ -19,6 +19,7 @@ pub use entry::{
 };
 
 use std::future::poll_fn;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Poll, Waker};
 use std::time::Duration;
@@ -59,6 +60,12 @@ struct Shown {
     challenge: OtpChallenge,
 }
 
+fn tell(listener: &OtpListener, challenge: Option<OtpChallenge>) {
+    if catch_unwind(AssertUnwindSafe(|| listener(challenge))).is_err() {
+        warn!(event = "otp_board", "otp listener failed");
+    }
+}
+
 impl Board {
     fn state(&self) -> MutexGuard<'_, State> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
@@ -71,11 +78,14 @@ impl Board {
         state.next_session
     }
 
-    /// Tells `listener` the prompt now and on every change.
+    /// Tells `listener` the prompt now and on every change. A panicking
+    /// listener is caught (as in `otp::entry`): it must neither poison the
+    /// board nor leave waiting calls unwoken, and it stays installed.
     pub(crate) fn set_listener(&self, listener: OtpListener) {
         let mut state = self.state();
-        listener(state.challenge());
-        state.listener = Some(listener);
+        let challenge = state.challenge();
+        state.listener = Some(listener.clone());
+        tell(&listener, challenge);
     }
 
     /// `change`d, the version bumped and waiting calls woken; the listener told when the
@@ -90,7 +100,7 @@ impl Board {
             if before != after
                 && let Some(listener) = &state.listener
             {
-                listener(after);
+                tell(listener, after);
             }
             std::mem::take(&mut state.wakers)
         };
@@ -204,7 +214,7 @@ impl Core {
     pub async fn await_otp(&self, flow: String) -> Result<(), CoreError> {
         traced("await_otp", &flow, async {
             let slot = self.current()?;
-            let (logins, failed) = {
+            let (logins, failed, signed_in) = {
                 let session = slot.read().await;
                 let failed = CoreError::OtpRequired {
                     reason: session
@@ -213,8 +223,18 @@ impl Core {
                         .into(),
                     issued_at: session.otp_sent_at(),
                 };
-                (session.logins, failed)
+                // A code accepted before this call (auto-fill, another
+                // route) already signed the session in: there is no prompt
+                // to open, and answering `OtpRequired` would fail a call
+                // whose sign-in in fact completed.
+                let signed_in = !session.is_awaiting_otp()
+                    && !session.is_password_rejected()
+                    && session.client.is_authenticated();
+                (session.logins, failed, signed_in)
             };
+            if signed_in {
+                return Ok(());
+            }
             self.wait_for_otp(&slot, &flow, logins, failed).await
         })
         .await

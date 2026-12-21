@@ -66,7 +66,7 @@ private const val OUTBOX_CAPACITY = 256
 /** Maximum number of status + header lines accepted in an HTTP upgrade response. */
 private const val MAX_HEADER_LINES = 128
 
-internal class Frame(val fin: Boolean, val opcode: Int, val payload: ByteArray)
+internal class Frame(val fin: Boolean, val opcode: Int, val payload: ByteArray, val masked: Boolean = false)
 
 internal class Refused(val code: Int, val body: ByteArray = ByteArray(0)) : ProtocolException("HTTP $code")
 
@@ -100,16 +100,23 @@ internal class WebSocket(
     private val outbox = Channel<ByteArray>(OUTBOX_CAPACITY)
     private val closing = AtomicBoolean()
     private val upgraded = AtomicBoolean()
+    private val started = AtomicBoolean()
     private val socket = Socket()
     private var writer: Job? = null
 
     fun start() {
-        scope.launch { run() }
+        // A second start would run two readers over one socket and report
+        // closed twice; only the first counts.
+        if (started.compareAndSet(false, true)) scope.launch { run() }
     }
 
-    fun send(text: String): Boolean = !closing.get() && outbox.trySend(masked(OP_TEXT, text.encodeToByteArray())).isSuccess
+    fun send(text: String): Boolean {
+        val bytes = text.encodeToByteArray()
+        return bytes.size <= maxMessage && !closing.get() && outbox.trySend(masked(OP_TEXT, bytes)).isSuccess
+    }
 
-    fun sendBinary(data: ByteArray): Boolean = !closing.get() && outbox.trySend(masked(OP_BINARY, data)).isSuccess
+    fun sendBinary(data: ByteArray): Boolean =
+        data.size <= maxMessage && !closing.get() && outbox.trySend(masked(OP_BINARY, data)).isSuccess
 
     fun disconnect() {
         if (!startClose()) return
@@ -136,9 +143,14 @@ internal class WebSocket(
         var refused: Refused? = null
         val reason = try {
             val uri = URI(url)
-            val secure = uri.scheme == "wss"
+            // Only ws/wss, any case: anything else (https:, a typo) must not
+            // fall through to a cleartext upgrade carrying the caller's headers.
+            val scheme = uri.scheme?.lowercase()
+            if (scheme != "ws" && scheme != "wss") throw ProtocolException("scheme")
+            val secure = scheme == "wss"
             val host = uri.host ?: throw ProtocolException("no host")
             val port = uri.port.takeIf { it != -1 } ?: if (secure) 443 else 80
+            if (port !in 1..65535) throw ProtocolException("port")
             if (!secure && !cleartext(host)) throw UnknownServiceException("cleartext not permitted")
             if (closing.get()) throw SocketException("closed")
             socket.connect(InetSocketAddress(host, port), CONNECT_MS)
@@ -194,14 +206,19 @@ internal class WebSocket(
         var type: Int? = null
         while (true) {
             val frame = readFrame(input, maxMessage)
+            // RFC 6455 §5.1: a server must not mask; a masked frame is a
+            // protocol failure, not something to silently unmask.
+            if (frame.masked) throw ProtocolException("masked server frame")
             when (frame.opcode) {
                 OP_TEXT, OP_BINARY, OP_CONTINUATION -> {
                     if ((frame.opcode == OP_CONTINUATION) != (type != null)) throw ProtocolException("bad fragment")
                     if (type == null) type = frame.opcode
+                    // Checked before the write, so fragments cannot allocate
+                    // past the cap on their way to being refused.
+                    if (message.size() + frame.payload.size > maxMessage) throw ProtocolException("message too big")
                     message.write(frame.payload)
-                    if (message.size() > maxMessage) throw ProtocolException("message too big")
                     if (frame.fin) {
-                        if (type == OP_TEXT) events.text(String(message.toByteArray(), Charsets.UTF_8)) else events.binary(message.toByteArray())
+                        if (type == OP_TEXT) events.text(decodeUtf8(message.toByteArray())) else events.binary(message.toByteArray())
                         message.reset()
                         type = null
                     }
@@ -210,7 +227,11 @@ internal class WebSocket(
                 OP_PONG -> Unit
                 OP_CLOSE -> {
                     val p = frame.payload
+                    if (p.size == 1) throw ProtocolException("bad close frame")
                     val code = if (p.size >= 2) ((p[0].toInt() and 0xff) shl 8) or (p[1].toInt() and 0xff) else 1005
+                    if (p.size >= 2 && code !in 3000..4999 &&
+                        (code !in 1000..1014 || code == 1004 || code == 1005 || code == 1006)
+                    ) throw ProtocolException("bad close code")
                     startClose()
                     withTimeoutOrNull(CLOSE_WAIT_MS) { writer?.join() }
                     return "closed $code"
@@ -256,27 +277,59 @@ internal fun readFrame(input: InputStream, maxMessage: Int = MAX_MESSAGE): Frame
     val opcode = b0 and 0x0f
     val fin = b0 and 0x80 != 0
     val length = when (val n = b1 and 0x7f) {
-        126 -> data.readUnsignedShort().toLong()
-        127 -> data.readLong()
+        // RFC 6455 §5.2: the minimal length encoding must be used.
+        126 -> data.readUnsignedShort().toLong().also {
+            if (it < 126) throw ProtocolException("non-minimal length")
+        }
+        127 -> data.readLong().also {
+            if (it in 0..0xffff) throw ProtocolException("non-minimal length")
+        }
         else -> n.toLong()
     }
     if (opcode >= OP_CLOSE && (length > 125 || !fin)) throw ProtocolException("bad control frame")
     if (length !in 0..maxMessage.toLong()) throw ProtocolException("frame too big")
     val mask = if (b1 and 0x80 != 0) ByteArray(4).also(data::readFully) else null
     val payload = ByteArray(length.toInt()).also(data::readFully)
-    return Frame(fin, opcode, mask?.let(payload::xor) ?: payload)
+    return Frame(fin, opcode, mask?.let(payload::xor) ?: payload, masked = mask != null)
 }
 
 private fun ByteArray.xor(mask: ByteArray) = ByteArray(size) { (this[it].toInt() xor mask[it % 4].toInt()).toByte() }
 
+private val RESERVED_HEADERS = setOf(
+    "host", "upgrade", "connection", "sec-websocket-key", "sec-websocket-version",
+    "content-length", "transfer-encoding",
+)
+
+/** Strict UTF-8 for a text message: malformed input fails the socket (RFC 6455
+ * §8.1) instead of reaching the caller with replacement characters. */
+internal fun decodeUtf8(bytes: ByteArray): String = try {
+    Charsets.UTF_8.newDecoder()
+        .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+        .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+        .decode(java.nio.ByteBuffer.wrap(bytes)).toString()
+} catch (e: java.nio.charset.CharacterCodingException) {
+    throw ProtocolException("invalid UTF-8")
+}
+
 internal fun upgradeRequest(url: URI, key: String, headers: List<Pair<String, String>> = emptyList()): String {
     for ((name, value) in headers) {
-        if (name.isEmpty() || ':' in name || '\r' in name || '\n' in name || '\r' in value || '\n' in value) {
+        // ASCII token names only (Char.isLetterOrDigit also admits Unicode
+        // letters, which are not RFC 7230 token characters and would go out
+        // as raw UTF-8 in the request head), ASCII values with no controls,
+        // and none of the headers this request sets itself — a duplicate
+        // Host/Key/Upgrade would smuggle a second, conflicting handshake
+        // past the peer.
+        if (name.isEmpty() ||
+            name.any { it !in 'a'..'z' && it !in 'A'..'Z' && it !in '0'..'9' && it !in "!#$%&'*+-.^_`|~" } ||
+            value.any { it.code < 0x20 || it.code >= 0x7f } ||
+            name.lowercase() in RESERVED_HEADERS
+        ) {
             throw ProtocolException("invalid header")
         }
     }
     val path = url.rawPath.ifEmpty { "/" } + (url.rawQuery?.let { "?$it" } ?: "")
-    val host = if (url.port == -1) url.host else "${url.host}:${url.port}"
+    val hostName = url.host?.let { if (':' in it && !it.startsWith("[")) "[$it]" else it }
+    val host = if (url.port == -1) hostName else "$hostName:${url.port}"
     val extra = headers.joinToString("") { (name, value) -> "$name: $value\r\n" }
     return "GET $path HTTP/1.1\r\nHost: $host\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
         "Sec-WebSocket-Key: $key\r\nSec-WebSocket-Version: 13\r\n$extra\r\n"
@@ -309,6 +362,10 @@ internal fun readHead(input: InputStream): List<String> {
 
 internal fun checkUpgrade(head: List<String>, key: String, input: InputStream? = null) {
     val code = head.firstOrNull()?.split(' ')?.getOrNull(1)?.toIntOrNull() ?: throw ProtocolException("bad status line")
+    // A status is three digits: anything else is a malformed status line, not a
+    // refusal — carrying it on would wrap it in the proof port's UShort code
+    // (99999 -> 34463, -1 -> 65535) and report a refusal that never happened.
+    if (code !in 100..999) throw ProtocolException("bad status line")
     if (code != 101) throw Refused(code, input?.let { readBody(head, it) } ?: ByteArray(0))
     val headers = head.drop(1).associate { it.substringBefore(':').trim().lowercase() to it.substringAfter(':').trim() }
     if (!headers["upgrade"].equals("websocket", ignoreCase = true) || headers["connection"]?.contains("upgrade", ignoreCase = true) != true) {

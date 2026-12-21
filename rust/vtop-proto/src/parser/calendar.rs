@@ -8,6 +8,9 @@ use crate::types::CalendarEntry;
 /// (`getDateForSemesterPreview`), e.g. `01-JUL-2026`, in page order.
 pub fn parse_calendar_months(html: &str) -> Vec<String> {
     let mut months = Vec::new();
+    // Dedup by (year, month), not the raw string: `1-oct-2026` and
+    // `01-OCT-2026` are the same month and must not be fetched twice.
+    let mut seen: Vec<(u32, u32)> = Vec::new();
     for tok in Tags::new(html) {
         if let Tag::Start { name, attrs, .. } = tok
             && (name.eq_ignore_ascii_case("a") || name.eq_ignore_ascii_case("button"))
@@ -15,8 +18,10 @@ pub fn parse_calendar_months(html: &str) -> Vec<String> {
             && onclick.contains("processViewCalendar(")
             && let Some(args) = js_call_args(onclick, "processViewCalendar")
             && let Some(date) = args.into_iter().next()
-            && month_of(&date).is_some()
+            && let Some(ym) = month_of(&date)
+            && !seen.contains(&ym)
         {
+            seen.push(ym);
             months.push(date);
         }
     }
@@ -62,6 +67,13 @@ pub fn parse_calendar_month(html: &str, cal_date: &str) -> Vec<CalendarEntry> {
                 cell.inner,
                 |tag, _| tag.eq_ignore_ascii_case("span"),
                 |span| {
+                    // A wrapping span's text repeats its children's; only
+                    // leaf spans are the day / event / note lines.
+                    if Tags::new(span.inner).any(|tok| {
+                        matches!(tok, Tag::Start { name, .. } if name.eq_ignore_ascii_case("span"))
+                    }) {
+                        return;
+                    }
                     let text = word_text(span.inner);
                     if !text.is_empty() {
                         spans.push(text);
@@ -71,7 +83,8 @@ pub fn parse_calendar_month(html: &str, cal_date: &str) -> Vec<CalendarEntry> {
             let Some(day) = spans.first().and_then(|day| day.parse::<u32>().ok()) else {
                 return;
             };
-            if !(1..=31).contains(&day) {
+            let days = crate::dates::days_in_month(i64::from(year), i64::from(month)).unwrap_or(31);
+            if day == 0 || i64::from(day) > days {
                 return;
             }
             let date = format!("{year:04}-{month:02}-{day:02}");
@@ -103,10 +116,22 @@ pub fn parse_calendar_month(html: &str, cal_date: &str) -> Vec<CalendarEntry> {
 /// (year, month 1-12) of a `01-OCT-2026` calendar date.
 pub fn month_of(cal_date: &str) -> Option<(u32, u32)> {
     let mut parts = cal_date.split('-');
-    let _day = parts.next()?;
+    // Digits only: `+1-OCT-+202` parses as numbers but is no VTOP date,
+    // and its year would silently become 202.
+    let digits = |text: &str| {
+        (!text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| text.parse::<u32>().ok())
+            .flatten()
+    };
+    let day = digits(parts.next()?)?;
     let month = crate::dates::parse_month_ascii_ci(parts.next()?)?;
-    let year = parts.next()?.parse().ok()?;
-    Some((year, month))
+    let year_text = parts.next()?;
+    if parts.next().is_some() || year_text.len() != 4 {
+        return None;
+    }
+    let year = digits(year_text)?;
+    let days = crate::dates::days_in_month(i64::from(year), i64::from(month))?;
+    (day >= 1 && i64::from(day) <= days).then_some((year, month))
 }
 
 #[cfg(test)]
@@ -119,6 +144,12 @@ mod tests {
         assert_eq!(month_of("01-oct-2026"), Some((2026, 10)));
         assert_eq!(month_of("01-XYZ-2026"), None);
         assert_eq!(month_of(""), None);
+        assert_eq!(month_of("99-OCT-2026"), None);
+        assert_eq!(month_of("31-FEB-2026"), None);
+        assert_eq!(month_of("29-FEB-2028"), Some((2028, 2)));
+        assert_eq!(month_of("01-OCT-2026-extra"), None);
+        assert_eq!(month_of("xx-OCT-2026"), None);
+        assert_eq!(month_of("+1-OCT-+202"), None);
     }
 
     #[test]
@@ -129,6 +160,8 @@ mod tests {
             <button onclick="processViewCalendar(&quot;01-SEP-2026&quot;)">SEP</button>
             <button onclick="processViewCalendar('not-a-date')">BAD</button>
             <div onclick="processViewCalendar('01-OCT-2026')">DIV</div>
+            <button onclick="processViewCalendar('1-jul-2026')">JUL again</button>
+            <button onclick="processViewCalendar('15-AUG-2026')">AUG again</button>
         "#;
         assert_eq!(
             parse_calendar_months(html),

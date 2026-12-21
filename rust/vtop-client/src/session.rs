@@ -10,8 +10,47 @@ use crate::types::CookieNames;
 pub(crate) use vtop_proto::http::cookie_pairs as parse_cookie_pairs;
 use vtop_proto::http::url_parts;
 
-/// One stored cookie.
-#[derive(Debug, Clone)]
+/// Longest cookie lifetime kept: 400 days, the RFC 6265bis / browser cap.
+/// Without it a huge Max-Age saturates the expiry to `u64::MAX` (never
+/// expires, and `set_cookie_lines` re-emits it as an overflowing Max-Age),
+/// and one past `i64` range fails to parse and is ignored altogether,
+/// leaving a session cookie.
+const MAX_COOKIE_AGE_SECS: u64 = 400 * 86_400;
+
+/// Most cookies kept, and the largest name+value kept (the browser caps).
+/// Without them a server can grow the jar (and every `Cookie` header) without
+/// bound by setting endless distinct cookies.
+const MAX_COOKIES: usize = 128;
+const MAX_COOKIE_BYTES: usize = 4096;
+
+/// A Max-Age value in seconds, clamped to `0..=MAX_COOKIE_AGE_SECS`.
+/// `None` when it is not a number, so the attribute is ignored as before.
+fn parse_max_age(value: &str) -> Option<u64> {
+    let (negative, digits) = match value.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, value.strip_prefix('+').unwrap_or(value)),
+    };
+    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let digits = digits.trim_start_matches('0');
+    // MAX_COOKIE_AGE_SECS has 8 digits; anything longer is past the cap
+    // however many leading zeros the sender padded it with. An all-zeros
+    // value trims to "" and parses as the 0 it is.
+    let seconds = if digits.len() > 8 {
+        u64::MAX
+    } else {
+        digits.parse().unwrap_or(0)
+    };
+    Some(if negative {
+        0
+    } else {
+        seconds.min(MAX_COOKIE_AGE_SECS)
+    })
+}
+
+/// One stored cookie. `Debug` hides the value, so the jar's `Debug` is safe too.
+#[derive(Clone)]
 struct Cookie {
     name: String,
     value: String,
@@ -25,19 +64,60 @@ struct Cookie {
     expires: Option<u64>,
 }
 
+impl std::fmt::Debug for Cookie {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Cookie")
+            .field("name", &self.name)
+            .field("value", &"<redacted>")
+            .field("domain", &self.domain)
+            .field("host_only", &self.host_only)
+            .field("path", &self.path)
+            .field("secure", &self.secure)
+            .field("expires", &self.expires)
+            .finish()
+    }
+}
+
 impl Cookie {
     /// A `Set-Cookie` value received from `host` at `path`, as RFC 6265
     /// reads it. `None` when it is malformed or names another domain.
-    fn parse(set_cookie: &str, host: &str, path: &str, now: u64) -> Option<Self> {
+    fn parse(set_cookie: &str, host: &str, path: &str, now: u64, https: bool) -> Option<Self> {
         let mut parts = set_cookie.split(';');
         let (name, value) = parts.next()?.split_once('=')?;
         let name = name.trim();
-        if name.is_empty() {
+        // A token name and a value free of controls: anything else could
+        // smuggle a second header/cookie into the `Cookie` header we build.
+        let value = value.trim();
+        if name.is_empty()
+            || name.len() + value.len() > MAX_COOKIE_BYTES
+            || !name.bytes().all(|byte| {
+                byte.is_ascii_alphanumeric()
+                    || matches!(
+                        byte,
+                        b'!' | b'#'
+                            | b'$'
+                            | b'%'
+                            | b'&'
+                            | b'\''
+                            | b'*'
+                            | b'+'
+                            | b'-'
+                            | b'.'
+                            | b'^'
+                            | b'_'
+                            | b'`'
+                            | b'|'
+                            | b'~'
+                    )
+            })
+            || value.bytes().any(|byte| byte < 0x20 || byte == 0x7f)
+        {
             return None;
         }
         let mut cookie = Self {
             name: name.to_string(),
-            value: value.trim().to_string(),
+            value: value.to_string(),
             domain: host.to_string(),
             host_only: true,
             path: default_path(path).to_string(),
@@ -50,20 +130,44 @@ impl Cookie {
             let value = value.trim();
             match key.trim().to_ascii_lowercase().as_str() {
                 "domain" if !value.is_empty() => {
-                    let domain = value.trim_start_matches('.').to_ascii_lowercase();
-                    if host != domain && !host.ends_with(&format!(".{domain}")) {
+                    let domain = value
+                        .trim_start_matches('.')
+                        .trim_end_matches('.')
+                        .to_ascii_lowercase();
+                    // A single-label domain (`Domain=in`, `Domain=ac`) is a
+                    // public suffix: accepting it would send this cookie to
+                    // every host under it. The host itself may be one label
+                    // (a local test server), which stays allowed.
+                    if domain.is_empty()
+                        || (domain != host && !domain.contains('.'))
+                        || (host != domain && !host.ends_with(&format!(".{domain}")))
+                        // India's second-level public suffixes: `Domain=ac.in`
+                        // from `vtop.vitap.ac.in` would otherwise be sent to
+                        // every institution under ac.in once the jar is
+                        // exported (a full public-suffix list is the wider
+                        // fix; this covers the suffix this client lives on).
+                        || (domain != host
+                            && matches!(
+                                domain.as_str(),
+                                "ac.in" | "co.in" | "edu.in" | "firm.in" | "gen.in"
+                                    | "gov.in" | "ind.in" | "mil.in" | "net.in"
+                                    | "nic.in" | "org.in" | "res.in"
+                            ))
+                    {
                         return None;
                     }
                     cookie.domain = domain;
                     cookie.host_only = false;
                 }
-                "path" if value.starts_with('/') => cookie.path = value.to_string(),
+                "path"
+                    if value.starts_with('/')
+                        && !value.bytes().any(|byte| byte < 0x20 || byte == 0x7f) =>
+                {
+                    cookie.path = value.to_string()
+                }
                 "secure" => cookie.secure = true,
                 "max-age" => {
-                    max_age = value
-                        .parse::<i64>()
-                        .ok()
-                        .map(|seconds| now.saturating_add_signed(seconds.max(0)))
+                    max_age = parse_max_age(value).map(|seconds| now.saturating_add(seconds))
                 }
                 "expires" => {
                     if let Some(at) = parse_cookie_date(value) {
@@ -73,8 +177,35 @@ impl Cookie {
                 _ => {}
             }
         }
-        // Max-Age wins over Expires.
-        cookie.expires = max_age.or(cookie.expires);
+        // Max-Age wins over Expires; either way the lifetime is capped, so a
+        // far-future Expires cannot outlive the cap either.
+        cookie.expires = max_age
+            .or(cookie.expires)
+            .map(|at| at.min(now.saturating_add(MAX_COOKIE_AGE_SECS)));
+        // A plain-HTTP answer may not plant a `Secure` cookie (session
+        // fixation on the later HTTPS origin; loopback is a secure
+        // context, as in browsers), and the `__Secure-`/`__Host-` prefixes
+        // keep their RFC 6265bis meaning instead of being mere names.
+        let loopback = matches!(host, "localhost" | "127.0.0.1" | "::1");
+        if cookie.secure && !https && !loopback {
+            return None;
+        }
+        // Prefixes match case-insensitively (RFC 6265bis): `__host-sid`
+        // planted over HTTP must not slip past as a mere name.
+        let lower_name = cookie.name.to_ascii_lowercase();
+        if lower_name.starts_with("__secure-") && !(cookie.secure && (https || loopback)) {
+            return None;
+        }
+        if lower_name.starts_with("__host-")
+            && !(cookie.secure && (https || loopback) && cookie.host_only && cookie.path == "/")
+        {
+            return None;
+        }
+        // The path is stored and re-emitted verbatim; cap it like the
+        // name+value, or one `Set-Cookie` grows the jar without bound.
+        if cookie.path.len() > MAX_COOKIE_BYTES {
+            return None;
+        }
         Some(cookie)
     }
 
@@ -124,9 +255,52 @@ fn parse_cookie_date(text: &str) -> Option<u64> {
         }
     }
     let (day, month, year, (hours, minutes, seconds)) = (day?, month?, year?, time?);
+    // Range-check before any arithmetic: a hostile `Expires` with a huge
+    // hour must be ignored, not overflow (a panic in debug builds), and an
+    // impossible day must not roll over into the next month.
+    if !(1601..=9999).contains(&year)
+        || hours > 23
+        || minutes > 59
+        || seconds > 60
+        || !(1..=vtop_proto::dates::days_in_month(year, month)?).contains(&day)
+    {
+        return None;
+    }
     let days = vtop_proto::dates::day_number(day, month, year);
-    let seconds = days * 86_400 + (hours * 3600 + minutes * 60 + seconds) as i64;
+    let seconds = days
+        .checked_mul(86_400)?
+        .checked_add(i64::try_from(hours * 3600 + minutes * 60 + seconds).ok()?)?;
     Some(seconds.max(0) as u64)
+}
+
+/// The cookie name a `Set-Cookie` value deletes at `now` (`Max-Age` at or
+/// below zero, or an `Expires` already past; `Max-Age` wins, as in
+/// [`Cookie::parse`]), or `None` when it stores a live cookie. Name-only,
+/// like the explicit-header merge it feeds: a deletion scoped to another
+/// path still retires the explicit copy, and the jar supplies whatever
+/// live cookie actually applies to the next hop.
+pub(crate) fn deleted_cookie_name(set_cookie: &str, now: u64) -> Option<&str> {
+    let mut parts = set_cookie.split(';');
+    let (name, _) = parts.next()?.split_once('=')?;
+    let name = name.trim();
+    if name.is_empty() {
+        return None;
+    }
+    let mut max_age = None;
+    let mut expires = None;
+    for attribute in parts {
+        let (key, value) = attribute.split_once('=').unwrap_or((attribute, ""));
+        match key.trim().to_ascii_lowercase().as_str() {
+            "max-age" => max_age = parse_max_age(value.trim()),
+            "expires" => expires = parse_cookie_date(value.trim()),
+            _ => {}
+        }
+    }
+    let deleted = match max_age {
+        Some(seconds) => seconds == 0,
+        None => expires.is_some_and(|at| at <= now),
+    };
+    deleted.then_some(name)
 }
 
 /// Where a client keeps its session's cookies: a [`ResettableJar`] unless
@@ -219,18 +393,32 @@ impl ResettableJar {
     /// the same name, domain and path is replaced in place; an expired one
     /// removes it.
     pub fn set_cookies<'a>(&self, set_cookies: impl IntoIterator<Item = &'a str>, url: &str) {
-        let Some((_, host, path)) = url_parts(url) else {
+        let Some((scheme, host, path)) = url_parts(url) else {
             return;
         };
+        let https = scheme.eq_ignore_ascii_case("https");
         let now = self.now_unix();
         let mut cookies = self.cookies();
+        cookies.retain(|cookie| !cookie.expired(now));
         for cookie in set_cookies
             .into_iter()
-            .filter_map(|set_cookie| Cookie::parse(set_cookie, &host, path, now))
+            .filter_map(|set_cookie| Cookie::parse(set_cookie, &host, path, now, https))
         {
             let same = cookies.iter().position(|old| {
                 old.name == cookie.name && old.domain == cookie.domain && old.path == cookie.path
             });
+            // A plain-HTTP answer must not overwrite (or delete) a `Secure`
+            // cookie: that is how a downgrade would fixate the session.
+            // Nor may it plant a same-named cookie at a longer path: the
+            // jar sends longer paths first, so the insecure cookie would
+            // shadow the secure one at the server.
+            if !https
+                && cookies
+                    .iter()
+                    .any(|old| old.secure && old.name == cookie.name && old.domain == cookie.domain)
+            {
+                continue;
+            }
             match (same, cookie.expired(now)) {
                 (Some(at), true) => {
                     cookies.remove(at);
@@ -241,7 +429,12 @@ impl ResettableJar {
                     }
                 }
                 (None, true) => {}
-                (None, false) => cookies.push(cookie),
+                (None, false) => {
+                    if cookies.len() >= MAX_COOKIES {
+                        cookies.remove(0);
+                    }
+                    cookies.push(cookie);
+                }
             }
         }
     }
@@ -251,10 +444,17 @@ impl ResettableJar {
         let (scheme, host, path) = url_parts(url)?;
         let https = scheme.eq_ignore_ascii_case("https");
         let now = self.now_unix();
-        let header = self
-            .cookies()
+        let mut jar = self.cookies();
+        jar.retain(|cookie| !cookie.expired(now));
+        let mut matching: Vec<&Cookie> = jar
             .iter()
             .filter(|cookie| cookie.matches(https, &host, path, now))
+            .collect();
+        // RFC 6265: longer paths first, so a `/vtop` cookie wins over a
+        // same-named `/` one at the server, which takes the first it sees.
+        matching.sort_by_key(|cookie| std::cmp::Reverse(cookie.path.len()));
+        let header = matching
+            .iter()
             .map(|cookie| format!("{}={}", cookie.name, cookie.value))
             .collect::<Vec<_>>()
             .join("; ");
@@ -279,13 +479,21 @@ impl ResettableJar {
                 if let Some(at) = cookie.expires {
                     line.push_str(&format!("; Max-Age={}", at.saturating_sub(now)));
                 }
-                (format!("https://{}{}", cookie.domain, cookie.path), line)
+                // An IPv6 domain needs its brackets back, or the URL the
+                // receiving store parses names no host at all.
+                let host = if cookie.domain.contains(':') {
+                    format!("[{}]", cookie.domain)
+                } else {
+                    cookie.domain.clone()
+                };
+                (format!("https://{host}{}", cookie.path), line)
             })
             .collect()
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// `Debug` shows only whether a CSRF token is held, never the token.
+#[derive(Clone, PartialEq, Eq)]
 enum AuthState {
     Anonymous {
         csrf_token: Option<String>,
@@ -300,6 +508,20 @@ enum AuthState {
     },
 }
 
+impl std::fmt::Debug for AuthState {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (name, has_csrf_token) = match self {
+            Self::Anonymous { csrf_token } => ("Anonymous", csrf_token.is_some()),
+            Self::Restored { csrf_token } => ("Restored", csrf_token.is_some()),
+            Self::Authenticated { .. } => ("Authenticated", true),
+        };
+        formatter
+            .debug_struct(name)
+            .field("csrf_token", &has_csrf_token)
+            .finish()
+    }
+}
+
 impl AuthState {
     fn csrf_token(&self) -> Option<&str> {
         match self {
@@ -310,12 +532,26 @@ impl AuthState {
 }
 
 /// Auth state, CSRF token and registration number for one VTOP session.
-/// The cookies themselves live in the shared [`ResettableJar`].
-#[derive(Debug)]
+/// The cookies themselves live in the shared [`ResettableJar`]. `Debug`
+/// hides the external cookie values and the registration number.
 pub struct SessionManager {
     state: AuthState,
     external_cookie_header: Option<String>,
     registration_number: Option<RegistrationNumber>,
+}
+
+impl std::fmt::Debug for SessionManager {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("SessionManager")
+            .field("state", &self.state)
+            .field(
+                "external_cookie_header",
+                &self.external_cookie_header.as_deref().map(CookieNames),
+            )
+            .field("registration_number", &self.registration_number.is_some())
+            .finish()
+    }
 }
 
 impl Default for SessionManager {
@@ -334,6 +570,17 @@ impl SessionManager {
     }
 
     pub fn set_csrf_token(&mut self, token: String) {
+        // A token is one opaque value: surrounding whitespace is page
+        // noise, and whitespace/controls inside it could smuggle a second
+        // field/header wherever the token is later interpolated.
+        let token = token.trim().to_string();
+        if token.is_empty()
+            || token
+                .bytes()
+                .any(|byte| byte <= b' ' || byte == 0x7f)
+        {
+            return;
+        }
         self.state =
             match std::mem::replace(&mut self.state, AuthState::Anonymous { csrf_token: None }) {
                 AuthState::Anonymous { .. } => AuthState::Anonymous {
@@ -476,6 +723,17 @@ mod tests {
     }
 
     #[test]
+    fn csrf_token_is_trimmed_and_controls_are_refused() {
+        let mut session = SessionManager::new();
+        session.set_csrf_token("  csrf-1  ".to_string());
+        assert_eq!(session.csrf_token().as_deref(), Some("csrf-1"));
+        session.set_csrf_token("csrf-2\r\nX-Injected: 1".to_string());
+        assert_eq!(session.csrf_token().as_deref(), Some("csrf-1"));
+        session.set_csrf_token("two words".to_string());
+        assert_eq!(session.csrf_token().as_deref(), Some("csrf-1"));
+    }
+
+    #[test]
     fn restored_and_authenticated_are_distinct_states() {
         let mut session = SessionManager::new();
         session.set_cookie_external(true);
@@ -529,11 +787,11 @@ mod tests {
         assert_eq!(
             jar.header_for("https://vtop.example.in/vtop/content?x=1")
                 .as_deref(),
-            Some("JSESSIONID=a; SERVERID=s1; WIDE=w; LATER=l")
+            Some("JSESSIONID=a; LATER=l; SERVERID=s1; WIDE=w")
         );
         assert_eq!(
             jar.header_for("http://vtop.example.in/vtop").as_deref(),
-            Some("SERVERID=s1; WIDE=w; LATER=l")
+            Some("LATER=l; SERVERID=s1; WIDE=w")
         );
         assert_eq!(
             jar.header_for("https://vtop.example.in/vtopx").as_deref(),
@@ -601,6 +859,23 @@ mod tests {
     }
 
     #[test]
+    fn huge_max_age_is_capped_instead_of_never_expiring() {
+        let now = 1_800_000_000;
+        let cap = now + MAX_COOKIE_AGE_SECS;
+        for (header, expires) in [
+            ("a=1; Max-Age=60", Some(now + 60)),
+            ("a=1; Max-Age=9223372036854775807", Some(cap)),
+            ("a=1; Max-Age=99999999999999999999999999", Some(cap)),
+            ("a=1; Max-Age=-99999999999999999999999999", Some(now)),
+            ("a=1; Expires=Fri, 31 Dec 2100 23:59:59 GMT", Some(cap)),
+            ("a=1; Max-Age=soon", None),
+        ] {
+            let cookie = Cookie::parse(header, "vtop.example.in", "/vtop", now, true).unwrap();
+            assert_eq!(cookie.expires, expires, "{header}");
+        }
+    }
+
+    #[test]
     fn session_state_display_hides_secrets() {
         let state = SessionState {
             cookies: "JSESSIONID=secret".into(),
@@ -644,6 +919,68 @@ mod tests {
         for secret in ["secret", "s9", "22BCE0001"] {
             assert!(!shown.contains(secret), "{secret} in {shown}");
         }
+    }
+
+    #[test]
+    fn hostile_cookie_headers_are_ignored_not_fatal() {
+        // Huge hour: must not overflow; impossible day: must not roll over.
+        assert_eq!(
+            parse_cookie_date("Wed, 21 Oct 2015 18446744073709551615:28:00 GMT"),
+            None
+        );
+        assert_eq!(parse_cookie_date("Mon, 31 Feb 2026 01:02:03 GMT"), None);
+        let jar = ResettableJar::default();
+        jar.set_cookies(
+            [
+                // Public-suffix domain: would leak to every .in host.
+                "LEAK=x; Domain=in; Path=/",
+                // Control character in the value.
+                "BAD=a\u{7f}b; Path=/",
+                "OK=1; Path=/",
+            ],
+            "https://vtop.example.in/vtop/login",
+        );
+        assert_eq!(jar.header_for("https://other.in/"), None);
+        // `ac.in` is a public suffix too, not just `in`.
+        jar.add_cookie_str(
+            "LEAK2=x; Domain=ac.in; Path=/",
+            "https://vtop.vitap.ac.in/vtop/login",
+        );
+        assert_eq!(jar.header_for("https://other.ac.in/"), None);
+        // Plain HTTP cannot plant a Secure (or prefixed) cookie for the
+        // HTTPS origin to pick up later.
+        jar.add_cookie_str("FIXED=f; Path=/; Secure", "http://vtop.example.in/");
+        jar.add_cookie_str("__Host-SID=f; Path=/; Secure", "http://vtop.example.in/");
+        jar.add_cookie_str(
+            "__Host-SID=real; Path=/; Secure",
+            "https://vtop.example.in/",
+        );
+        let header = jar.header_for("https://vtop.example.in/").unwrap();
+        assert!(!header.contains("FIXED="), "{header}");
+        assert!(header.contains("__Host-SID=real"), "{header}");
+        assert_eq!(
+            jar.header_for("https://vtop.example.in/").as_deref(),
+            Some("OK=1; __Host-SID=real")
+        );
+        // Plain HTTP cannot overwrite or delete a Secure cookie.
+        jar.add_cookie_str(
+            "JSESSIONID=real; Path=/; Secure",
+            "https://vtop.example.in/",
+        );
+        jar.add_cookie_str("JSESSIONID=fixed; Path=/", "http://vtop.example.in/");
+        jar.add_cookie_str(
+            "JSESSIONID=gone; Path=/; Max-Age=0",
+            "http://vtop.example.in/",
+        );
+        jar.add_cookie_str(
+            "JSESSIONID=shadow; Path=/vtop",
+            "http://vtop.example.in/vtop/login",
+        );
+        assert!(
+            jar.header_for("https://vtop.example.in/vtop")
+                .is_some_and(|header| header.contains("JSESSIONID=real")
+                    && !header.contains("shadow"))
+        );
     }
 
     #[test]

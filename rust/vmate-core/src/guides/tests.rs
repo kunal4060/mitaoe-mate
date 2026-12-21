@@ -50,7 +50,19 @@ fn forwarding_picks_the_step_or_every_untagged_screen() {
 #[test]
 fn an_image_path_stays_in_the_guides_folder() {
     assert_eq!(safe("shots/1.webp"), Some("shots/1.webp"));
-    for bad in ["", "/etc/x", "../x", "a//b", "a/../../b"] {
+    for bad in [
+        "",
+        "/etc/x",
+        "../x",
+        "a//b",
+        "a/../../b",
+        "./x",
+        "a/./b",
+        "a\\b",
+        "x?y=1",
+        "x#frag",
+        "%2e%2e/x",
+    ] {
         assert_eq!(safe(bad), None);
     }
 }
@@ -92,4 +104,12 @@ async fn oversized_guide_response_is_rejected_without_saving() {
     assert_eq!(err, GuideError::Unreachable);
     assert!(core.cached_updates_guide(3_000_000).is_none());
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn etags_must_be_short_and_header_safe() {
+    assert!(usable_etag("\"abc123\""));
+    assert!(!usable_etag(""));
+    assert!(!usable_etag("abc\r\nX-Injected: 1"));
+    assert!(!usable_etag(&"a".repeat(MAX_ETAG_BYTES + 1)));
 }

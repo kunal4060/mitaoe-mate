@@ -43,13 +43,30 @@ impl Endpoint {
         }
     }
 
-    /// Where to post it, under the `url_path` that `submitOtp` gave.
+    /// Where to post it, under the `url_path` that `submitOtp` gave. The
+    /// path is server-supplied and the request carries the session key, so
+    /// anything that is not plain path segments (traversal, query, fragment,
+    /// empty) falls back to the default instead of being followed.
     pub fn url(self, url_path: &str) -> String {
-        format!(
-            "{VITIAN_ORIGIN}{}/{}",
-            url_path.trim_matches('/'),
-            self.name()
-        )
+        let trimmed = url_path.trim().trim_matches('/');
+        // A real path is short; a server-supplied one of any length must not
+        // become a request URL of any length.
+        let plain = trimmed.len() <= 128
+            && !trimmed.is_empty()
+            && trimmed.split('/').all(|segment| {
+                !segment.is_empty()
+                    && segment != "."
+                    && segment != ".."
+                    && segment.bytes().all(|b| {
+                        b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~')
+                    })
+            });
+        let base = if plain {
+            trimmed
+        } else {
+            DEFAULT_URL_PATH.trim_matches('/')
+        };
+        format!("{VITIAN_ORIGIN}{base}/{}", self.name())
     }
 }
 
@@ -249,8 +266,18 @@ impl<'de, T: DeserializeOwned> Deserialize<'de> for Groups<T> {
                 let mut groups = Vec::new();
                 while let Some((name, value)) = map.next_entry::<String, Value>()? {
                     if value.is_array() {
-                        let rows = serde_json::from_value(value).map_err(A::Error::custom)?;
-                        groups.push((name, rows));
+                        let rows: Vec<T> =
+                            serde_json::from_value(value).map_err(A::Error::custom)?;
+                        // A repeated key ("FAT" twice) is one group split
+                        // in two, not two groups: keeping both would
+                        // publish the exam/semester/weekday twice.
+                        if let Some((_, existing)) =
+                            groups.iter_mut().find(|(known, _)| *known == name)
+                        {
+                            existing.extend(rows);
+                        } else {
+                            groups.push((name, rows));
+                        }
                     }
                 }
                 Ok(Groups(groups))
@@ -289,10 +316,13 @@ fn truthy(value: &Value) -> bool {
         Value::Null => false,
         Value::Bool(b) => *b,
         Value::Number(n) => n.as_f64() != Some(0.0),
-        Value::String(s) => !matches!(
-            s.trim().to_ascii_lowercase().as_str(),
-            "" | "0" | "false" | "n" | "no" | "null"
-        ),
+        Value::String(s) => {
+            let s = s.trim().to_ascii_lowercase();
+            // "0.0"/"00"/"0e0" are the numeric zero a flag can arrive as,
+            // not a set flag: expireFlag "0.0" must not read as expired.
+            !matches!(s.as_str(), "" | "false" | "n" | "no" | "null" | "off" | "f")
+                && s.parse::<f64>() != Ok(0.0)
+        }
         Value::Array(list) => !list.is_empty(),
         Value::Object(map) => !map.is_empty(),
     }
@@ -307,6 +337,29 @@ fn scalar(value: &Value) -> String {
     }
 }
 
+/// The server's words for a refusal, bounded and without control or
+/// bidi-format characters: they reach logs and the screen verbatim, and
+/// a broken or hostile answer must not flood or reorder either. Empty
+/// stays empty (a wrong OTP).
+fn refusal(text: &str) -> String {
+    text.chars()
+        .filter(|c| {
+            !c.is_control()
+                && !matches!(
+                    c,
+                    '\u{200e}'
+                        | '\u{200f}'
+                        | '\u{202a}'..='\u{202e}'
+                        | '\u{2066}'..='\u{2069}'
+                        | '\u{feff}'
+                )
+        })
+        .take(500)
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
 /// Decrypts an answer and checks its status; what it decrypted to, and whether it says success.
 fn open(status: u16, body: &str) -> Result<(String, bool), VitianError> {
     if status != 200 {
@@ -317,19 +370,33 @@ fn open(status: u16, body: &str) -> Result<(String, bool), VitianError> {
     if truthy(&envelope.expired) {
         return Err(VitianError::SessionExpired);
     }
-    let result = scalar(&envelope.result);
+    // A boolean false is a refusal, not a missing result.
+    let result = if envelope.result == Value::Bool(false) {
+        "0".to_string()
+    } else {
+        scalar(&envelope.result)
+    };
     if truthy(&envelope.service_issue)
         || truthy(&envelope.service_issue_camel)
         || result.to_ascii_lowercase().contains("service unavailable")
     {
         return Err(VitianError::ServiceUnavailable);
     }
-    let success = result == "1" || result.eq_ignore_ascii_case("success");
+    // VITian spells success as "1", 1, 1.0 or "success" depending on the
+    // endpoint; a boolean true is the same statement.
+    let success = result == "1"
+        || result.eq_ignore_ascii_case("success")
+        || envelope.result == Value::Bool(true)
+        || result.parse::<f64>() == Ok(1.0);
     if !success && !result.is_empty() {
         let message = scalar(&envelope.message);
         // A bare code says less than the message beside it.
-        let coded = result.parse::<i64>().is_ok() && !message.is_empty();
-        return Err(VitianError::Rejected(if coded { message } else { result }));
+        let coded = result.parse::<f64>().is_ok() && !message.is_empty();
+        return Err(VitianError::Rejected(refusal(if coded {
+            &message
+        } else {
+            &result
+        })));
     }
     Ok((json, success))
 }
@@ -345,7 +412,7 @@ fn decode_success<T: DeserializeOwned>(status: u16, body: &str) -> Result<T, Vit
     let (json, success) = open(status, body)?;
     if !success {
         let message = serde_json::from_str::<Envelope>(&json)?.message;
-        return Err(VitianError::Rejected(scalar(&message)));
+        return Err(VitianError::Rejected(refusal(&scalar(&message))));
     }
     Ok(serde_json::from_str(&json)?)
 }
@@ -367,10 +434,18 @@ pub struct LoginResponse {
     pub otp_msg: Text,
 }
 
+/// A server-supplied sign-in field worth using: present, short enough
+/// for the header/request it lands in, and free of control characters.
+/// The body cap alone would let a broken/hostile answer hand back a
+/// megabyte `S-API-KEY` to be sent on every later request.
+fn usable(value: &Text, max_len: usize) -> bool {
+    !value.is_empty() && value.len() <= max_len && !value.chars().any(char::is_control)
+}
+
 impl LoginResponse {
     pub fn decode(status: u16, body: &str) -> Result<Self, VitianError> {
         let login: Self = decode_success(status, body)?;
-        if login.reg_no.is_empty() || login.student_application_number.is_empty() {
+        if !usable(&login.reg_no, 128) || !usable(&login.student_application_number, 128) {
             return Err(VitianError::Parse("sign-in without a student".into()));
         }
         Ok(login)
@@ -393,7 +468,7 @@ pub struct SubmitOtpResponse {
 impl SubmitOtpResponse {
     pub fn decode(status: u16, body: &str) -> Result<Self, VitianError> {
         let mut signed_in: Self = decode_success(status, body)?;
-        if signed_in.api_key.is_empty() || signed_in.reg_no.is_empty() {
+        if !usable(&signed_in.api_key, 4096) || !usable(&signed_in.reg_no, 128) {
             return Err(VitianError::Parse("sign-in without a key".into()));
         }
         if signed_in.url_path.is_empty() {
@@ -658,12 +733,26 @@ mod tests {
 
     #[test]
     fn signed_in_requests() {
-        for path in [DEFAULT_URL_PATH, "/api/vitian"] {
+        for path in [
+            DEFAULT_URL_PATH,
+            "/api/vitian",
+            "",
+            "../login/vitian",
+            "api/vitian?x=1",
+            "api//vitian",
+            "api/vitian#frag",
+        ] {
             assert_eq!(
                 Endpoint::LogOut.url(path),
-                "https://mobileapp.vitap.ac.in/api/vitian/logOut"
+                "https://mobileapp.vitap.ac.in/api/vitian/logOut",
+                "{path}"
             );
         }
+        // An over-long server-supplied path falls back too.
+        assert_eq!(
+            Endpoint::LogOut.url(&"a/".repeat(100)),
+            "https://mobileapp.vitap.ac.in/api/vitian/logOut"
+        );
         assert_eq!(
             plain_body(&StudentRequest { appl_no: "77" }).as_deref(),
             Ok(r#"{"applNo":"77"}"#)
@@ -696,6 +785,7 @@ mod tests {
             json!({"semesterList": null, "expireFlag": null, "result": null}),
             json!({"expireFlag": false, "serviceIssue": "", "service_issue": 0, "result": 1}),
             json!({"expireFlag": "N", "result": "success"}),
+            json!({"expireFlag": "0.0", "serviceIssue": "off", "result": "1"}),
         ] {
             assert_eq!(read(fine), Ok(0));
         }
@@ -716,6 +806,24 @@ mod tests {
             read(json!({"result": "Invalid Parameter"})),
             Err(VitianError::Rejected("Invalid Parameter".into()))
         );
+        assert_eq!(
+            read(json!({"result": false, "message": "Nope"})),
+            Err(VitianError::Rejected("Nope".into()))
+        );
+        // A refusal's words are capped and stripped of control and
+        // bidi-format characters.
+        assert_eq!(
+            read(json!({"result": "no\u{202e}pe"})),
+            Err(VitianError::Rejected("nope".into()))
+        );
+        let long = format!("no\u{7}{}", "x".repeat(600));
+        match read(json!({"result": long})) {
+            Err(VitianError::Rejected(words)) => {
+                assert_eq!(words.chars().count(), 500);
+                assert!(!words.contains('\u{7}'));
+            }
+            other => panic!("expected a capped refusal, got {other:?}"),
+        }
         assert_eq!(
             decode::<SemesterListResponse>(502, "").unwrap_err(),
             VitianError::Status(502)
@@ -762,6 +870,23 @@ mod tests {
         assert_eq!(&*signed_in.api_key, "key");
         assert_eq!(&*signed_in.url_path, DEFAULT_URL_PATH);
         assert!(!format!("{signed_in:?}{login:?}").contains("key"));
+        // An oversized or control-carrying key/reg-no is not a sign-in.
+        assert!(
+            SubmitOtpResponse::decode(
+                200,
+                &sealed(json!({"result": "1", "regNo": "23BCE0000",
+                               "data": "k".repeat(4097)})),
+            )
+            .is_err()
+        );
+        assert!(
+            LoginResponse::decode(
+                200,
+                &sealed(json!({"result": "1", "regNo": "23BCE\u{7}0000",
+                               "studentApplicationNumber": "1"})),
+            )
+            .is_err()
+        );
         // A wrong OTP.
         assert_eq!(
             SubmitOtpResponse::decode(200, &sealed(json!({"result": ""}))).unwrap_err(),
@@ -772,6 +897,12 @@ mod tests {
             Err(VitianError::Rejected("Too many".into()))
         );
         assert_eq!(decode_ack(200, &sealed(json!({"result": "1"}))), Ok(()));
+        assert_eq!(decode_ack(200, &sealed(json!({"result": 1.0}))), Ok(()));
+        assert_eq!(decode_ack(200, &sealed(json!({"result": true}))), Ok(()));
+        assert_eq!(
+            decode_ack(200, &sealed(json!({"result": 0.0, "message": "Too many"}))),
+            Err(VitianError::Rejected("Too many".into()))
+        );
     }
 
     #[test]
@@ -783,6 +914,16 @@ mod tests {
             [
                 ("FAT".into(), vec![Text("a".into())]),
                 ("CAT1".into(), vec![Text("1".into()), Text::default()])
+            ]
+        );
+        // A repeated key merges into its first group, in place.
+        let split: Groups<Text> =
+            serde_json::from_str(r#"{"FAT": ["a"], "CAT1": ["b"], "FAT": ["c"]}"#).unwrap();
+        assert_eq!(
+            split.0,
+            [
+                ("FAT".into(), vec![Text("a".into()), Text("c".into())]),
+                ("CAT1".into(), vec![Text("b".into())])
             ]
         );
     }

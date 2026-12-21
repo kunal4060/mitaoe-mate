@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use futures::{Sink, SinkExt};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
-use tokio::time::Instant;
+use tokio::time::{Instant, MissedTickBehavior};
 
 /// How often a waiting socket is pinged, so neither the phone nor a proxy takes it for dead.
 pub const PING_EVERY: Duration = Duration::from_secs(10);
@@ -86,16 +86,32 @@ impl Queue {
         let mut slot = pin!(self.slots.clone().acquire_owned());
         let mut deadline = pin!(tokio::time::sleep(self.wait));
         let mut pings = tokio::time::interval_at(started + PING_EVERY, PING_EVERY);
+        // A stalled runtime must not burst catch-up pings at the phone.
+        pings.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let outcome = loop {
+            // Biased: a slot that freed at the deadline is handed over, and
+            // the deadline beats a ping, instead of a coin flip.
             let should_ping = tokio::select! {
+                biased;
                 slot = &mut slot => break slot.map_err(|_| NoSlot::Gone),
                 () = &mut deadline => break Err(NoSlot::TimedOut),
                 _ = pings.tick() => true,
             };
             if should_ping {
-                match tokio::time::timeout(PING_WRITE_TIMEOUT, peer.send(ping())).await {
+                // Bound the ping by the wait left as well as the write
+                // timeout: a ping stalled for the full write timeout must
+                // not hold the socket past `wait`, nor let a slot that
+                // freed during it beat the deadline on the next pass.
+                let left = (started + self.wait).saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    break Err(NoSlot::TimedOut);
+                }
+                match tokio::time::timeout(left.min(PING_WRITE_TIMEOUT), peer.send(ping())).await
+                {
                     Ok(Ok(())) => {}
-                    Ok(Err(_)) | Err(_) => break Err(NoSlot::Gone),
+                    Ok(Err(_)) => break Err(NoSlot::Gone),
+                    Err(_) if left <= PING_WRITE_TIMEOUT => break Err(NoSlot::TimedOut),
+                    Err(_) => break Err(NoSlot::Gone),
                 }
             }
         };

@@ -19,13 +19,14 @@ private fun node(x: Float, y: Float): String = "M${x - 1f} ${y - 1f}h2v2h-2z"
  * 24×24 wireframe HUD glyph: square-capped, mitred technical strokes over 45° chamfers, plus
  * filled circuit nodes so the tint covers them as solid pixels.
  */
-private fun hudIcon(name: String, strokes: List<String>, nodes: List<String> = emptyList()): ImageVector =
+private fun hudIcon(name: String, strokes: List<String>, nodes: List<String> = emptyList(), autoMirror: Boolean = false): ImageVector =
     ImageVector.Builder(
         name = "Cyber.$name",
         defaultWidth = 24.dp,
         defaultHeight = 24.dp,
         viewportWidth = 24f,
         viewportHeight = 24f,
+        autoMirror = autoMirror,
     ).apply {
         strokes.forEach {
             addPath(
@@ -110,12 +111,16 @@ private val Profile: ImageVector by lazy {
     hudIcon("Profile", listOf("M10 3H14L16 5V9L14 11H10L8 9V5Z", "M4 21V17.5L7 14.5H17L20 17.5V21"))
 }
 
-private val Vtop: ImageVector by lazy {
+private val Portal: ImageVector by lazy {
     hudIcon(
-        "Vtop",
+        "Portal",
         listOf("M12 2L20.5 7V17L12 22L3.5 17V7Z", "M12 7.5V12", "M12 12L8 14.5", "M12 12L16 14.5"),
         listOf(node(12f, 7.5f), node(8f, 14.5f), node(16f, 14.5f)),
     )
+}
+
+private val Inspector: ImageVector by lazy {
+    hudIcon("Inspector", listOf(PANEL, "M6 15H9L11 10L13.5 17L15.5 13H18"), listOf(node(11f, 10f)))
 }
 
 private val CoursePage: ImageVector by lazy {
@@ -127,7 +132,7 @@ private val CoursePage: ImageVector by lazy {
 
 /** Bespoke angular HUD glyphs for feature and nav ids; each builds once on first use. */
 internal object CyberpunkIcons {
-    val Arrow: ImageVector by lazy { hudIcon("Arrow", listOf("M4 12H19", "M13 6L19 12L13 18")) }
+    val Arrow: ImageVector by lazy { hudIcon("Arrow", listOf("M4 12H19", "M13 6L19 12L13 18"), autoMirror = true) }
     val Check: ImageVector by lazy { hudIcon("Check", listOf("M4.5 12.5L9.5 17.5L19.5 7")) }
 
     fun forId(featureId: String): ImageVector? = when (featureId) {
@@ -141,8 +146,9 @@ internal object CyberpunkIcons {
         "calendar" -> Calendar
         "docs" -> Docs
         "profile" -> Profile
-        "vtop" -> Vtop
+        "erp", "vtop" -> Portal
         "coursepage" -> CoursePage
+        "inspector" -> Inspector
         else -> null
     }
 }

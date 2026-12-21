@@ -1,12 +1,39 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Android 12+: only the settings go to Google Drive or a new phone. Keys,
-     any ERP session/password and cached pages stay on this phone; this is a
-     phone-only build with no server account to rejoin after a reinstall. -->
+<!-- Android 12+ (and only when targetSdk >= 31, which app/module.yaml does not state - see
+     docs/COORDINATION.md "targetSdk"): in the two modes below, only files/settings.json
+     (the real settings store) goes to Google Drive or a new Android phone
+     (an <include> makes the list a whitelist: nothing else is backed up by default). Keys,
+     any ERP session/password and cached pages stay on this phone in those two modes; this is a
+     phone-only build with no server account to rejoin after a reinstall.
+     Cross-platform (Android 16 QPR2+ Android-to-iOS) transfer is opt-in: it needs a
+     <cross-platform-transfer> section with <platform-specific-params> (the iOS bundle/team
+     ids) to match this app to its iOS counterpart. There is no such section, so this app
+     does not participate and no app data moves to iOS through that API - the generic
+     "a mode with no rules is fully enabled" default is about cloud-backup/device-transfer
+     sections, not a substitute for that opt-in. If iOS transfer is ever enabled (Kunal's
+     iOS-enablement + backup decisions; do not invent the ids), the new section must carry
+     its own include/exclude rules: params alone, with no <include>, would leave that mode
+     on the fully-enabled default. Likewise <cloud-backup> sets no
+     disableIfNoEncryptionCapabilities, so the Drive copy is not conditioned on the
+     device being able to encrypt it (e.g. a lock screen) - also part of that decision.
+     WARNING: settings.json is not pure preferences. StoredSettings also carries the student
+     id, the last outing contact number, the avatar file name, Wrapped seen/hidden id lists
+     and hide-name/hostel flags, the sync course, a chosen download-folder (SAF tree) URI and
+     legacy sync/OTP state (otp_source, sync_paused, sync_otp_misses), plus the
+     developer/inspect-traffic/http-engine and
+     background-sync/live-updates/class-mode/calendar-sync/assistant toggles, so those
+     identity/contact/URI fields and toggles ride along to Drive / the new phone as-is (the
+     toggles restore even though their permissions do not — including Assistant, whose
+     on-state is the consent AssistantFunctions checks before answering, carried to a phone
+     where it was never switched on). Whether that is
+     acceptable, or backup should be narrowed/disabled, is UNDECIDED (Kunal's call, see
+     docs/COORDINATION.md "Backup / data extraction") - do not change this file's policy
+     without that decision. -->
 <data-extraction-rules>
   <cloud-backup>
-    <include domain="sharedpref" path="settings.xml" />
+    <include domain="file" path="settings.json" />
   </cloud-backup>
   <device-transfer>
-    <include domain="sharedpref" path="settings.xml" />
+    <include domain="file" path="settings.json" />
   </device-transfer>
 </data-extraction-rules>

@@ -72,8 +72,12 @@ impl std::error::Error for TransportError {}
 
 #[cfg(feature = "ffi")]
 impl From<boltffi::UnexpectedFfiCallbackError> for TransportError {
-    fn from(error: boltffi::UnexpectedFfiCallbackError) -> Self {
-        Self::Other { reason: error.0 }
+    fn from(_error: boltffi::UnexpectedFfiCallbackError) -> Self {
+        // The callback's message is platform exception text and can embed the
+        // request URL (host, path, query); `reason` must never hold it.
+        Self::Other {
+            reason: "transport callback failed".into(),
+        }
     }
 }
 
@@ -96,8 +100,12 @@ impl std::error::Error for SecretError {}
 
 #[cfg(feature = "ffi")]
 impl From<boltffi::UnexpectedFfiCallbackError> for SecretError {
-    fn from(error: boltffi::UnexpectedFfiCallbackError) -> Self {
-        Self::Unavailable { reason: error.0 }
+    fn from(_error: boltffi::UnexpectedFfiCallbackError) -> Self {
+        // Platform exception text must not ride into logs: `reason` never
+        // holds the secret, and the callback message is not ours to vouch for.
+        Self::Unavailable {
+            reason: "secret callback failed".into(),
+        }
     }
 }
 
@@ -143,7 +151,9 @@ pub enum PlatformCleanup {
 }
 
 /// One message on the account-proof WebSocket.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Manual `Debug`: frames carry the tlsn session / reveal, which may hold
+/// cookies, a password or an OTP — length only, never content.
+#[derive(Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", boltffi::data)]
 pub enum ProofFrame {
     /// The tlsn session, either way.
@@ -152,8 +162,27 @@ pub enum ProofFrame {
     Text { text: String },
 }
 
+impl fmt::Debug for ProofFrame {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Binary { data } => f
+                .debug_struct("Binary")
+                .field("data", &REDACTED)
+                .field("data_len", &data.len())
+                .finish(),
+            Self::Text { text } => f
+                .debug_struct("Text")
+                .field("text", &REDACTED)
+                .field("text_len", &text.len())
+                .finish(),
+        }
+    }
+}
+
 /// What opening the account-proof WebSocket gave.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Manual `Debug`: the refusal body is server-controlled and may echo
+/// credentials — status and body length only, never content.
+#[derive(Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", boltffi::data)]
 pub enum ProofOpened {
     Open {
@@ -166,6 +195,20 @@ pub enum ProofOpened {
     },
 }
 
+impl fmt::Debug for ProofOpened {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Open { id } => f.debug_struct("Open").field("id", id).finish(),
+            Self::Refused { status, body } => f
+                .debug_struct("Refused")
+                .field("status", status)
+                .field("body", &REDACTED)
+                .field("body_len", &body.len())
+                .finish(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -176,5 +219,51 @@ mod tests {
             plain: b"top-secret-password".to_vec(),
         };
         assert!(!format!("{opened:?}").contains("top-secret-password"));
+    }
+
+    #[test]
+    fn proof_frame_and_opened_redact_content_in_debug() {
+        let secret = "session=abc123; password=hunter2; otp=123456";
+        let frames = [
+            ProofFrame::Binary {
+                data: secret.as_bytes().to_vec(),
+            },
+            ProofFrame::Text {
+                text: secret.to_string(),
+            },
+        ];
+        for frame in &frames {
+            let debug = format!("{frame:?}");
+            assert!(!debug.contains(secret), "{debug}");
+            // Derived `Debug` on `Vec<u8>` leaks the content as a byte list.
+            assert!(
+                !debug.contains(&format!("{:?}", secret.as_bytes())),
+                "{debug}"
+            );
+            assert!(!debug.contains("hunter2"), "{debug}");
+            assert!(debug.contains(REDACTED), "{debug}");
+            assert!(debug.contains(&secret.len().to_string()), "{debug}");
+        }
+
+        let refused = ProofOpened::Refused {
+            status: 401,
+            body: secret.as_bytes().to_vec(),
+        };
+        let debug = format!("{refused:?}");
+        assert!(!debug.contains(secret), "{debug}");
+        assert!(
+            !debug.contains(&format!("{:?}", secret.as_bytes())),
+            "{debug}"
+        );
+        assert!(!debug.contains("hunter2"), "{debug}");
+        assert!(debug.contains("401"), "{debug}");
+        assert!(debug.contains(REDACTED), "{debug}");
+        assert!(debug.contains(&secret.len().to_string()), "{debug}");
+
+        // Non-secret variant stays fully visible.
+        assert_eq!(
+            format!("{:?}", ProofOpened::Open { id: 42 }),
+            "Open { id: 42 }"
+        );
     }
 }

@@ -81,9 +81,13 @@ actual fun platformLogFallback(level: String, src: String, msg: String) = NSLog(
 
 actual fun installUncaughtHandler(onCrash: (threadName: String, error: Throwable) -> Unit) {
     setUnhandledExceptionHook { error ->
-        onCrash(if (NSThread.isMainThread) "main" else NSThread.currentThread.name.orEmpty(), error)
-        // A hook that returns leaves the app running after a coroutine's uncaught error.
-        terminateWithUnhandledException(error)
+        try {
+            onCrash(if (NSThread.isMainThread) "main" else NSThread.currentThread.name.orEmpty(), error)
+        } finally {
+            // A hook that returns (or throws) leaves the app running after
+            // a coroutine's uncaught error; termination is not optional.
+            terminateWithUnhandledException(error)
+        }
     }
 }
 
@@ -117,6 +121,16 @@ private class LockedSet<T> : AbstractMutableSet<T>() {
     override fun remove(element: T): Boolean = withPlatformLock(lock) { raw.remove(element) }
     override fun clear() = withPlatformLock(lock) { raw.clear() }
     override fun iterator(): MutableIterator<T> = withPlatformLock(lock) { raw.toMutableList() }.iterator()
+
+    // The defaults run through iterator(), i.e. over the copy: they reported
+    // success while removing nothing, unlike Android's ConcurrentHashMap set.
+    // (Unattended.ids is one of these sets; a removeAll that silently kept its
+    // markers would leave flows marked unattended after they ended.)
+    override fun removeAll(elements: Collection<T>): Boolean =
+        withPlatformLock(lock) { raw.removeAll(elements.toSet()) }
+
+    override fun retainAll(elements: Collection<T>): Boolean =
+        withPlatformLock(lock) { raw.retainAll(elements.toSet()) }
 }
 
 /** [entries], [keys] and [values] are copies: changing them changes nothing. */
@@ -134,6 +148,8 @@ private class LockedMap<K, V> : AbstractMutableMap<K, V>() {
     override fun remove(key: K): V? = withPlatformLock(lock) { raw.remove(key) }
     override fun clear() = withPlatformLock(lock) { raw.clear() }
 }
+
+actual fun filesDirPath(): String? = filesDir
 
 actual fun deleteFileIfExists(path: String): Boolean = NSFileManager.defaultManager.removeItemAtPath(absolutePath(path), error = null)
 

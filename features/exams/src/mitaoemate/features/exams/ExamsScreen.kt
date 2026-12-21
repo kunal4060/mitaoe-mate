@@ -41,16 +41,21 @@ fun ExamsScreen() {
     val page = rememberPage<Exams>(PageId.Exams, item = viewed)
     val scope = rememberCoroutineScope()
     // The exam picked by name, so a refresh that adds one keeps the pick; null = Rust's `opens`.
-    var picked by rememberSaveable { mutableStateOf<String?>(null) }
-    var expanded by rememberSaveable { mutableStateOf(listOf<String>()) }
+    // Keyed by viewed semester: a pick/expansion from another semester must not
+    // silently apply to a same-named group/paper in this one.
+    // Selected too: viewed is "" for the default semester, so a default
+    // change alone must not carry a same-named pick into the new semester.
+    var picked by rememberSaveable(viewed, SemesterChoice.selected) { mutableStateOf<String?>(null) }
+    var expanded by rememberSaveable(viewed, SemesterChoice.selected) { mutableStateOf(listOf<String>()) }
     Column(Modifier.fillMaxSize()) {
+        DemoDataLabel(Modifier.padding(start = Space.sm, end = Space.sm, top = Space.xs, bottom = Space.xs))
         SemesterPicker(viewed.ifEmpty { SemesterChoice.selected.orEmpty() }, "exams") { id ->
             viewed = id.takeIf { it != SemesterChoice.selected }.orEmpty()
         }
         PageScaffold(
             page.state,
             { page.refresh("pull") },
-            isEmpty = { it.groups.isEmpty() },
+            isEmpty = { data -> data.groups.all { it.papers.isEmpty() } },
             empty = { EmptyView(Lucide.CalendarX, "No exam schedule yet", Modifier.testTag("exams.empty")) },
             modifier = Modifier.weight(1f),
         ) { data ->
@@ -87,13 +92,21 @@ fun ExamsScreen() {
                         "shown" to group.papers.size,
                         "ahead" to group.papers.count { it !in done },
                         "undated" to group.papers.count { it.day == null },
-                        "next" to group.papers.firstOrNull { it !in done }?.key,
+                        "next" to group.papers.filter { it.day != null && it !in done }
+                            .minWithOrNull(compareBy({ it.day }, { it.start ?: Int.MAX_VALUE }))?.key,
                         "expanded" to expanded,
                     ),
                 )
             }
             Column(Modifier.fillMaxSize()) {
-                if (groups.size > 1) {
+                // Duplicate group names (bad parse) would collide ConnectedChoice keys and
+                // make selection ambiguous; swipe still reaches every group.
+                // tagKeys too: "CAT 1" / "CAT-1" / "cat 1" are distinct
+                // names with one tagKey, which would collide the choice
+                // keys and test tags just like duplicate names would.
+                if (groups.size > 1 && groupNames.distinct().size == groupNames.size &&
+                    groupNames.map { it.tagKey() }.distinct().size == groupNames.size
+                ) {
                     ConnectedChoice(
                         groupNames,
                         groups[pager.targetPage.coerceIn(0, groups.lastIndex)].name,
@@ -110,7 +123,10 @@ fun ExamsScreen() {
                     )
                 }
                 val insights = Settings.current.calculatedInsights
-                val shown = groups[pager.targetPage.coerceIn(0, groups.lastIndex)].papers.filter { it.day != null }
+                // Undated papers are still to go (done() is false without
+                // a day): filtering them out claimed "0 to go" beside a
+                // "Date not announced" section.
+                val shown = groups[pager.targetPage.coerceIn(0, groups.lastIndex)].papers
                 if (insights && shown.isNotEmpty()) {
                     val written = shown.count { it in done }
                     Column(Modifier.padding(start = Space.lg, end = Space.lg, bottom = Space.sm).testTag("exams.progress")) {
@@ -122,8 +138,15 @@ fun ExamsScreen() {
                         Pips(written, shown.size, Modifier.padding(top = Space.xs))
                     }
                 }
-                HorizontalPager(pager, Modifier.weight(1f).testTag("exams.pager"), key = { groups[it].name }) { i ->
-                    val g = groups[i]
+                HorizontalPager(
+                    pager,
+                    Modifier.weight(1f).testTag("exams.pager"),
+                    // getOrNull: a refresh that shrank the groups must not
+                    // crash on a stale page index (calendar's pager guards
+                    // this the same way).
+                    key = { "$it.${groups.getOrNull(it)?.name}" },
+                ) { i ->
+                    val g = groups.getOrNull(i) ?: return@HorizontalPager
                     ExamTimeline(
                         g,
                         lists[i],
@@ -132,8 +155,10 @@ fun ExamsScreen() {
                         done,
                         expanded,
                         showGaps = insights,
-                        onToggle = { paper ->
-                            val id = "${g.name}/${paper.key}"
+                        onToggle = { paper, occurrence ->
+                            // Occurrence included: duplicated rows sharing a
+                            // key (regular + backlog) must not expand together.
+                            val id = "${g.name}/$occurrence/${paper.key}"
                             val open = id !in expanded
                             expanded = if (open) expanded + id else expanded - id
                             scope.launch {

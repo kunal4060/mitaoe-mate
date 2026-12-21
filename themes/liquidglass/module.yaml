@@ -8,6 +8,11 @@ apply:
 dependencies:
   - //design
 
+dependencies@android:
+  # LiquidGlassEffectAndroid.kt imports androidx.annotation.RequiresApi
+  # directly; it previously arrived only transitively. Same 1.11.0 core declares.
+  - androidx.annotation:annotation:1.11.0
+
 settings:
   android:
     namespace: mitaoemate.themes.liquidglass

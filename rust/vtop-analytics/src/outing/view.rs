@@ -91,7 +91,7 @@ impl GeneralOuting {
             first_day: today,
             last_day: shared
                 .last_leaving_day(i64::from(today))
-                .map_or(today + OPEN_PICKER_DAYS, |day| day as i32),
+                .map_or(today.saturating_add(OPEN_PICKER_DAYS), |day| day as i32),
             rules,
             requests: requests.into_iter().map(|(_, r)| r).collect(),
         }
@@ -188,12 +188,23 @@ fn content_key(kind: &str, parts: &[&str]) -> String {
 
 /// Tells repeats of one request apart (`.2`, `.3`, ...), so keys stay unique in the list.
 fn unique_keys(requests: &mut [(i64, OutingRequest)]) {
+    // A suffixed key can itself collide with a later request's own key
+    // ("a", "a", "a.2"), so keep counting until the candidate is unused.
     let mut seen: HashMap<String, u32> = HashMap::new();
+    let mut used: std::collections::HashSet<String> = std::collections::HashSet::new();
     for (_, request) in requests {
-        let count = seen.entry(request.key.clone()).or_default();
-        *count += 1;
-        if *count > 1 {
-            request.key = format!("{}.{count}", request.key);
+        if used.insert(request.key.clone()) {
+            continue;
+        }
+        let base = request.key.clone();
+        let count = seen.entry(base.clone()).or_insert(1);
+        loop {
+            *count += 1;
+            let candidate = format!("{base}.{count}");
+            if used.insert(candidate.clone()) {
+                request.key = candidate;
+                break;
+            }
         }
     }
 }
@@ -359,7 +370,27 @@ fn weekend_request(record: &WeekendOutingRecord, now: (i32, i32)) -> (i64, Outin
 
 pub fn standing(status: &str) -> OutingStanding {
     let t = status.to_lowercase();
-    if t.contains("accepted") || t.contains("approved") {
+    // "Not Approved" / "Not Accepted" contain the approved words negated,
+    // as do "Unapproved", "Disapproved" and "Not yet approved": none of
+    // them is an approval (a wrapped leave counted one as approved).
+    let negated = [
+        "not approved",
+        "not accepted",
+        "not approve",
+        "not accept",
+        "not yet approved",
+        "not yet accepted",
+        "unapproved",
+        "unaccepted",
+        "disapproved",
+        "non-approved",
+        "non approved",
+        "non-accepted",
+        "non accepted",
+    ]
+    .iter()
+    .any(|phrase| t.contains(phrase));
+    if !negated && (t.contains("accepted") || t.contains("approved")) {
         OutingStanding::Approved
     } else if t.contains("waiting") || t.contains("pending") {
         OutingStanding::Pending

@@ -1,10 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Long-press the launcher icon: open a feature directly (MainActivity reads the "open" extra). -->
+<!-- Long-press the launcher icon: open a feature directly (MainActivity reads the "open" extra).
+     The disabled message covers a pinned shortcut whose launcher-icon alias was switched off
+     (Settings -> Appearance -> App icon) or a shortcut retired in a later version. -->
 <shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
   <shortcut
       android:shortcutId="timetable"
       android:icon="@drawable/shortcut_timetable"
-      android:shortcutShortLabel="@string/shortcut_timetable">
+      android:shortcutShortLabel="@string/shortcut_timetable"
+      android:shortcutLongLabel="@string/shortcut_timetable_long"
+      android:shortcutDisabledMessage="@string/shortcut_disabled">
     <intent
         android:action="android.intent.action.VIEW"
         android:targetPackage="com.mitaoe.mate"
@@ -15,7 +19,9 @@
   <shortcut
       android:shortcutId="attendance"
       android:icon="@drawable/shortcut_attendance"
-      android:shortcutShortLabel="@string/shortcut_attendance">
+      android:shortcutShortLabel="@string/shortcut_attendance"
+      android:shortcutLongLabel="@string/shortcut_attendance_long"
+      android:shortcutDisabledMessage="@string/shortcut_disabled">
     <intent
         android:action="android.intent.action.VIEW"
         android:targetPackage="com.mitaoe.mate"
@@ -26,7 +32,9 @@
   <shortcut
       android:shortcutId="exams"
       android:icon="@drawable/shortcut_exams"
-      android:shortcutShortLabel="@string/shortcut_exams">
+      android:shortcutShortLabel="@string/shortcut_exams"
+      android:shortcutLongLabel="@string/shortcut_exams_long"
+      android:shortcutDisabledMessage="@string/shortcut_disabled">
     <intent
         android:action="android.intent.action.VIEW"
         android:targetPackage="com.mitaoe.mate"

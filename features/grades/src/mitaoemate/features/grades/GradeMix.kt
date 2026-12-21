@@ -9,45 +9,68 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.*
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.*
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import mitaoemate.core.GradeCount
 import mitaoemate.ui.AppTheme
 import mitaoemate.ui.Space
+import mitaoemate.ui.system.isReducedMotion
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun GradeMix(counts: List<GradeCount>, modifier: Modifier = Modifier) {
-    if (counts.isEmpty()) return
-    val tones = counts.map { gradeTone(it.grade).base }
+    // Only positive counts can be drawn: a zero/negative count (the history
+    // mix keeps any non-zero parse) would make the total zero or negative
+    // and every segment width NaN or backwards.
+    val positive = counts.filter { it.count > 0 }
+    if (positive.isEmpty()) return
+    val tones = positive.map { gradeTone(it.grade).base }
     val letter = MaterialTheme.typography.labelLargeEmphasized.copy(color = AppTheme.colors.background)
     val measurer = rememberTextMeasurer()
-    var shown by remember { mutableStateOf(false) }
+    var shown by remember { mutableStateOf(isReducedMotion()) }
     LaunchedEffect(Unit) { shown = true }
     val grow by animateFloatAsState(if (shown) 1f else 0f, MaterialTheme.motionScheme.slowSpatialSpec())
     val outerDp = AppTheme.shapes.cornerRadius(15.dp)
     val innerDp = AppTheme.shapes.cornerRadius(9.dp)
-    Column(modifier.fillMaxWidth().testTag("grades.mix")) {
+    Column(
+        // Merged: one TalkBack stop reading the mix, instead of the legend's
+        // fragments with the bar itself silent.
+        modifier.fillMaxWidth().testTag("grades.mix").semantics(mergeDescendants = true) {
+            contentDescription = positive.joinToString(", ") { "${it.grade} ${it.count}" }
+        },
+    ) {
         Canvas(Modifier.fillMaxWidth().height(30.dp)) {
             val gap = 3.dp.toPx()
             val outer = CornerRadius(outerDp.toPx())
             val inner = CornerRadius(innerDp.toPx())
-            val total = counts.sumOf { it.count }.toFloat()
-            val room = (size.width - gap * (counts.size - 1)) * grow.coerceIn(0f, 1f)
+            // Long total: each count is an i32 parse, so an Int sum of
+            // drift-scale counts overflows negative and every segment
+            // width goes backwards.
+            val total = positive.sumOf { it.count.toLong() }.toFloat()
+            // Gaps alone can exceed a narrow width; never draw backwards.
+            val room = maxOf(0f, size.width - gap * (positive.size - 1)) * grow.coerceIn(0f, 1f)
+            // Legend is a Row (reversed in RTL); mirror segments to match it.
+            val rtl = layoutDirection == LayoutDirection.Rtl
             var x = 0f
-            counts.forEachIndexed { i, count ->
+            positive.forEachIndexed { i, count ->
                 val w = room * count.count / total
                 val start = if (i == 0) outer else inner
-                val end = if (i == counts.lastIndex) outer else inner
-                drawPath(Path().apply { addRoundRect(RoundRect(x, 0f, x + w, size.height, start, end, end, start)) }, tones[i])
+                val end = if (i == positive.lastIndex) outer else inner
+                val left = if (rtl) size.width - x - w else x
+                val tl = if (rtl) end else start
+                val tr = if (rtl) start else end
+                drawPath(Path().apply { addRoundRect(RoundRect(left, 0f, left + w, size.height, tl, tr, tr, tl)) }, tones[i])
                 val text = measurer.measure(count.grade, letter)
                 if (text.size.width + 8.dp.toPx() <= w) {
-                    drawText(text, topLeft = Offset(x + (w - text.size.width) / 2f, (size.height - text.size.height) / 2f))
+                    drawText(text, topLeft = Offset(left + (w - text.size.width) / 2f, (size.height - text.size.height) / 2f))
                 }
                 x += w + gap
             }
         }
         Spacer(Modifier.height(Space.sm))
-        GradeLegend(counts)
+        GradeLegend(positive)
     }
 }

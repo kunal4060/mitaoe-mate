@@ -80,6 +80,9 @@ fun rememberLiquidGlassParams(): LiquidGlassParams {
     )
 }
 
+/** coerceIn passes NaN through; every glass float crosses into alpha/shader/blur math. */
+internal fun Float.finiteOr(fallback: Float): Float = if (isFinite()) this else fallback
+
 @Immutable
 internal data class PlatformGlassEffect(
     val renderEffect: RenderEffect?,
@@ -117,11 +120,13 @@ internal fun DrawScope.drawGlassOverlay(
 ) {
     if (size.width <= 2f || size.height <= 2f) return
     val outline = shape.createOutline(size, layoutDirection, this)
-    val rim = rimStrength.coerceIn(0f, 1.5f)
+    val rim = rimStrength.finiteOr(0f).coerceIn(0f, 1.5f)
+    val safeTintAlpha = tintAlpha.finiteOr(0f)
+    val safeBorderScale = borderScale.finiteOr(1f)
 
     if (drawBaseFill) {
-        val topAlpha = (tintAlpha + if (dark) 0.06f else 0.08f).coerceIn(0f, 0.96f)
-        val bottomAlpha = tintAlpha.coerceIn(0f, 0.94f)
+        val topAlpha = (safeTintAlpha + if (dark) 0.06f else 0.08f).coerceIn(0f, 0.96f)
+        val bottomAlpha = safeTintAlpha.coerceIn(0f, 0.94f)
         val topTint = if (dark) Color.White.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.22f)
         drawOutline(
             outline = outline,
@@ -148,7 +153,7 @@ internal fun DrawScope.drawGlassOverlay(
     } else {
         Color.Black.copy(alpha = 0.09f * (0.4f + 0.6f * rim))
     }
-    val baseStrokePx = (1.dp.toPx() * borderScale.coerceIn(0.5f, 2f)).coerceAtLeast(0.75f)
+    val baseStrokePx = (1.dp.toPx() * safeBorderScale.coerceIn(0.5f, 2f)).coerceAtLeast(0.75f)
     if (definitionColor.alpha > 0.005f) {
         drawOutline(outline = outline, color = definitionColor, style = Stroke(width = baseStrokePx))
     }
@@ -159,7 +164,7 @@ internal fun DrawScope.drawGlassOverlay(
         val tlAlpha = ((if (dark) 0.44f else 0.86f) * rim).coerceIn(0f, 0.95f)
         val midAlpha = ((if (dark) 0.05f else 0.12f) * rim).coerceIn(0f, 0.5f)
         val brAlpha = ((if (dark) 0.22f else 0.44f) * rim).coerceIn(0f, 0.7f)
-        val strokePx = (1.15.dp.toPx() * borderScale.coerceIn(0.6f, 1.8f)).coerceAtLeast(1f)
+        val strokePx = (1.15.dp.toPx() * safeBorderScale.coerceIn(0.6f, 1.8f)).coerceAtLeast(1f)
         drawOutline(
             outline = outline,
             brush = Brush.linearGradient(
@@ -232,6 +237,10 @@ fun GlassLensBackdrop(
     dark: Boolean = MaterialTheme.colorScheme.surface.luminance() < 0.5f,
     backdrop: BackdropState? = LocalBackdrop.current,
     rootPositionOverride: (() -> Offset)? = null,
+    // Clear lenses (nav lens, segmented track, watermark) carry no text of their own and
+    // must stay translucent in the static fallback: the 0.72 tint floor below would turn
+    // the dark nav lens into a near-white pill under its near-white active label.
+    clearLens: Boolean = false,
     content: @Composable BoxScope.() -> Unit,
 ) {
     val density = LocalDensity.current
@@ -243,8 +252,20 @@ fun GlassLensBackdrop(
 
     val hasValidSize = boxSize.width > 2 && boxSize.height > 2
     val useLiveBackdrop = backdrop != null && backdrop.ready && hasValidSize && supportsLiveGlassBackdrop()
-    val blurRadiusPx = (params.blur * blurScale * 18f * density.density * 0.5f).coerceIn(0f, 28f)
-    val effectiveRim = (params.rim * rimScale).coerceIn(0f, 1.4f)
+    // Public params/scales can carry NaN/∞ (coerceIn passes NaN through):
+    // a NaN blur radius reaches RenderEffect.createBlurEffect, which throws,
+    // and NaN refraction/tint reaches the AGSL uniforms and Canvas alphas.
+    val safeParams = LiquidGlassParams(
+        blur = params.blur.finiteOr(0.55f).coerceIn(0f, 1f),
+        refraction = params.refraction.finiteOr(0.65f).coerceIn(0f, 1f),
+        dispersion = params.dispersion.finiteOr(0.45f).coerceIn(0f, 1f),
+        tint = params.tint.finiteOr(0.28f).coerceIn(0f, 1f),
+        rim = params.rim.finiteOr(0.75f).coerceIn(0f, 1f),
+    )
+    val safeTintAlpha = tintAlpha.finiteOr(0f)
+    val blurRadiusPx = (safeParams.blur * blurScale.finiteOr(1f) * 18f * density.density.finiteOr(1f) * 0.5f)
+        .finiteOr(0f).coerceIn(0f, 28f)
+    val effectiveRim = (safeParams.rim * rimScale.finiteOr(1f)).finiteOr(0f).coerceIn(0f, 1.4f)
     val w = boxSize.width.toFloat()
     val h = boxSize.height.toFloat()
     val cornerPx = remember(useLiveBackdrop, boxSize, shape, layoutDirection, density) {
@@ -256,12 +277,12 @@ fun GlassLensBackdrop(
         height = h,
         cornerRadiusPx = cornerPx,
         blurRadiusPx = blurRadiusPx,
-        refraction = params.refraction * refractionScale,
-        dispersion = params.dispersion * refractionScale,
-        lensBoost = lensBoost,
+        refraction = (safeParams.refraction * refractionScale.finiteOr(1f)).finiteOr(0f),
+        dispersion = (safeParams.dispersion * refractionScale.finiteOr(1f)).finiteOr(0f),
+        lensBoost = lensBoost.finiteOr(0f),
         rimStrength = effectiveRim,
         tintColor = tintColor,
-        tintAlpha = tintAlpha,
+        tintAlpha = safeTintAlpha,
         dark = dark,
     )
     val renderEffect = platformEffect.renderEffect
@@ -270,8 +291,13 @@ fun GlassLensBackdrop(
         modifier = modifier
             .clip(shape)
             .onGloballyPositioned { coords ->
-                val nextPos = coords.positionInRoot()
-                if (nextPos != myRootPos) myRootPos = nextPos
+                // Position only matters when sampling a live backdrop. Tracking it
+                // unconditionally wrote state on every scroll frame for every glass
+                // surface in the content tree, recomposing each one per frame.
+                if (backdrop != null && rootPositionOverride == null) {
+                    val nextPos = coords.positionInRoot()
+                    if (nextPos != myRootPos) myRootPos = nextPos
+                }
                 if (coords.size != boxSize) boxSize = coords.size
             },
         contentAlignment = contentAlignment,
@@ -289,9 +315,11 @@ fun GlassLensBackdrop(
                     }
                     .drawBehind {
                         if (activeBackdrop.frame >= 0L) {
-                            val pos = rootPositionOverride?.invoke() ?: myRootPos
-                            val dx = -(pos.x - activeBackdrop.rootPosition.x)
-                            val dy = -(pos.y - activeBackdrop.rootPosition.y)
+                            val rawPos = rootPositionOverride?.invoke() ?: myRootPos
+                            val pos = if (rawPos.x.isFinite() && rawPos.y.isFinite()) rawPos else Offset.Zero
+                            val root = activeBackdrop.rootPosition
+                            val dx = -(pos.x - root.x.finiteOr(0f))
+                            val dy = -(pos.y - root.y.finiteOr(0f))
                             translate(left = dx, top = dy) {
                                 drawLayer(activeBackdrop.layer)
                             }
@@ -308,7 +336,7 @@ fun GlassLensBackdrop(
                         drawGlassOverlay(
                             shape = shape,
                             tintColor = tintColor,
-                            tintAlpha = tintAlpha,
+                            tintAlpha = safeTintAlpha,
                             rimStrength = if (isAgslActive) effectiveRim * 0.32f else effectiveRim,
                             dark = dark,
                             drawBaseFill = !isAgslActive,
@@ -318,8 +346,14 @@ fun GlassLensBackdrop(
                     },
             )
         } else {
-            // Fallback frosted glass (API 28-30 or controls inside panels where LocalBackdrop is null)
-            val fallbackAlpha = (tintAlpha + if (dark) 0.44f else 0.50f).coerceIn(0.52f, 0.92f)
+            // Fallback frosted glass (API 28-30, low-end gate, or no live backdrop).
+            // 0.72 floor: text on a static tint must not depend on what is behind it (P1 #9).
+            // Clear lenses keep their live alpha instead (see [clearLens]).
+            val fallbackAlpha = if (clearLens) {
+                safeTintAlpha.coerceIn(0f, 0.92f)
+            } else {
+                (safeTintAlpha + if (dark) 0.44f else 0.50f).coerceIn(0.72f, 0.92f)
+            }
             Box(
                 Modifier
                     .matchParentSize()
@@ -346,7 +380,22 @@ fun GlassLensBackdrop(
     }
 }
 
-/** Whether the glass can bend and blur the live backdrop behind it; without, it draws its own fill and rim. */
+/**
+ * Static half of [supportsLiveGlassBackdrop]: whether this platform can ever run the
+ * live backdrop (Android API 31+; never iOS). The renderers expose it as
+ * `needsBackdrop`, which is read outside composition, so on incapable platforms the
+ * shell never records the whole screen into a backdrop layer nobody samples.
+ * The dynamic half (low-RAM / battery-saver) still gates blur + shader per
+ * composition in [supportsLiveGlassBackdrop]; recording itself is not gated there.
+ */
+internal expect val liveGlassPlatformCapable: Boolean
+
+/**
+ * Whether the glass can bend and blur the live backdrop behind it; without, it draws
+ * its own fill and rim. Composable so Android can gate on device tier (low-RAM /
+ * battery-saver -> static overlay, DESIGN-REVIEW P1 #15).
+ */
+@Composable
 internal expect fun supportsLiveGlassBackdrop(): Boolean
 
 @Composable

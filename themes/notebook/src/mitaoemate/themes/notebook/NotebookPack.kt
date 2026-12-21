@@ -234,26 +234,46 @@ internal fun inkLine(scheme: ColorScheme, dark: Boolean, ink: Float): Color = if
     lerp(scheme.outlineVariant, InkNavy, 0.32f + 0.5f * ink)
 }
 
+/**
+ * Config scales with a finite fallback: resolveDesign normalizes them, but a manually
+ * constructed ResolvedDesign can carry NaN, and coerceIn/coerceAtLeast pass NaN through
+ * into border widths, shadow elevations and corner radii (NaN Dp / CornerRadius).
+ */
+internal val DesignConfig.borderScaleSafe: Float get() = if (borderScale.isFinite()) borderScale else 1f
+// Clamp to the normalized ranges too: a finite-but-negative cornerScale made a
+// negative CornerRadius (nav marker) and a huge shadowScale a huge elevation.
+internal val DesignConfig.shadowScaleSafe: Float get() = if (shadowScale.isFinite()) shadowScale.coerceIn(0f, 2f) else 1f
+internal val DesignConfig.cornerScaleSafe: Float get() = if (cornerScale.isFinite()) cornerScale.coerceIn(0f, 1.5f) else 1f
+
 /** Ink border width for [base] dp, following `notebook.ink` and the global border scale. */
 internal fun inkWidth(design: ResolvedDesign, base: Float): Dp {
-    val scale = design.config.borderScale
+    val scale = design.config.borderScaleSafe
     if (scale <= 0.02f) return 0.dp
     val ink = design.param(PARAM_INK, DEFAULT_INK)
-    return (base * (0.7f + 0.6f * ink) * scale).coerceIn(0.5f, 2.6f).dp
+    val safeBase = if (base.isFinite()) base else 1f
+    return (safeBase * (0.7f + 0.6f * ink) * scale).coerceIn(0.5f, 2.6f).dp
 }
 
 object NotebookPaperSurfaceRenderer : SurfaceRenderer {
     override val id = NOTEBOOK_PAPER_SURFACE_ID
     override val label = "Campus Paper"
-    override val params = listOf(ParamLines, ParamInk, ParamWarmth)
+    // Highlighter too: StampBadgeImpl's icon swipe reads it, so mix-and-match
+    // (this surface without notebook controls/atmosphere) must keep its slider.
+    override val params = listOf(ParamLines, ParamInk, ParamWarmth, ParamHighlighter)
 
     @Composable
     override fun containerShape(role: SurfaceRole, fallback: Shape): Shape {
         val shapes = LocalDesign.current.shapes
-        if (shapes.scale <= 0.02f) return fallback
+        // StyleShapes.scale stays raw (cornerRadius cleans it internally): a NaN
+        // scale slipped past the <= 0.02 check and made a NaN dog-ear, a huge one
+        // an ear clamped only by the outline. Mirror cleanScale (0..1.5, NaN -> 1).
+        val cleanScale = if (shapes.scale.isFinite()) shapes.scale.coerceIn(0f, 1.5f) else 1f
+        if (cleanScale <= 0.02f) return fallback
         return when (role) {
             SurfaceRole.Card, SurfaceRole.Dialog, SurfaceRole.TilePrimary ->
-                NotebookPaperShape(corner = shapes.cornerRadius(8.dp), dogEar = 14.dp)
+                // Dog-ear scales with the corners: a fixed 14dp fold dwarfed the
+                // near-square corners at low cornerScale.
+                NotebookPaperShape(corner = shapes.cornerRadius(8.dp), dogEar = (14f * cleanScale).dp)
             SurfaceRole.Tile, SurfaceRole.Toast -> NotebookPaperShape(corner = shapes.cornerRadius(8.dp))
             SurfaceRole.Panel, SurfaceRole.Chip -> NotebookPaperShape(corner = shapes.cornerRadius(6.dp))
             else -> fallback
@@ -295,7 +315,8 @@ object NotebookPaperSurfaceRenderer : SurfaceRenderer {
 object NotebookInkControlRenderer : ControlRenderer {
     override val id = NOTEBOOK_INK_CONTROLS_ID
     override val label = "Fountain Ink"
-    override val params = listOf(ParamInk, ParamHighlighter)
+    // Lines too: IndexTabChromeImpl's ruled strip reads it (see surface note above).
+    override val params = listOf(ParamInk, ParamHighlighter, ParamLines)
 
     @Composable
     override fun Button(

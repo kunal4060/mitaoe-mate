@@ -15,6 +15,8 @@ import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.composables.icons.lucide.Check
@@ -25,7 +27,7 @@ import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.Mail
 import com.composables.icons.lucide.X
 import com.composables.icons.lucide.Zap
-import mitaoemate.core.Route as VtopRoute
+import mitaoemate.core.Route as ErpRoute
 import mitaoemate.core.Run
 import mitaoemate.core.RunStep
 import mitaoemate.core.RunTrigger
@@ -33,6 +35,7 @@ import mitaoemate.core.StepState
 import mitaoemate.data.minuteOf
 import mitaoemate.ui.AppTheme
 import mitaoemate.ui.Tone
+import mitaoemate.ui.autoMirrored
 import mitaoemate.ui.clock
 import mitaoemate.ui.durationText
 import mitaoemate.ui.is24Hour
@@ -48,7 +51,7 @@ internal fun RunCard(run: Run, container: Color, shape: Shape, modifier: Modifie
     val scheme = MaterialTheme.colorScheme
     Surface(
         { open = !open },
-        modifier.fillMaxWidth().testTag("activity.${run.id}"),
+        modifier.fillMaxWidth().testTag("activity.${run.id}").semantics { stateDescription = if (open) "expanded" else "collapsed" },
         shape = shape,
         color = if (run.running) AppTheme.tones.accentTone.subtle else container,
     ) {
@@ -109,7 +112,7 @@ private fun lookOf(run: Run): Look {
         run.failed -> Look(Lucide.X, tones.danger, cookie = true)
         run.waiting -> Look(Lucide.Mail, tones.accentTone, cookie = true)
         run.steps.all { it.state == StepState.SKIPPED } -> Look(Lucide.CircleMinus, neutralTone, cookie = false)
-        run.steps.all { it.state == StepState.CACHED } -> Look(Lucide.History, neutralTone, cookie = false)
+        run.steps.all { it.state == StepState.CACHED } -> Look(Lucide.History.autoMirrored(), neutralTone, cookie = false)
         run.quiet -> Look(Lucide.Check, neutralTone, cookie = false)
         else -> Look(Lucide.Check, tones.success, cookie = true)
     }
@@ -130,7 +133,7 @@ private fun MiniTrack(run: Run, now: Long) {
 
 /** Zap for Direct, leaf for Data saver; a warning dot after a fallback. */
 @Composable
-private fun RouteGlyph(route: String?, routeKind: VtopRoute?, fallback: String?, ring: Color) {
+private fun RouteGlyph(route: String?, routeKind: ErpRoute?, fallback: String?, ring: Color) {
     if (route == null && fallback == null) return
     val label = listOfNotNull(route, fallback).joinToString(". ")
     val tint = MaterialTheme.colorScheme.onSurfaceVariant
@@ -142,8 +145,8 @@ private fun RouteGlyph(route: String?, routeKind: VtopRoute?, fallback: String?,
     }
 }
 
-internal fun routeIcon(route: VtopRoute?): ImageVector = when (route) {
-    VtopRoute.PROXY -> Lucide.Leaf
+internal fun routeIcon(route: ErpRoute?): ImageVector = when (route) {
+    ErpRoute.PROXY -> Lucide.Leaf
     else -> Lucide.Zap
 }
 
@@ -172,13 +175,15 @@ private fun summaryOf(run: Run, now: Long): Pair<String, Color> {
 /** Steps with time on the axis: not the zero-length "2 changes notified" note a sync ends with. */
 internal fun Run.realSteps(): List<RunStep> = steps.filterNot { it.state == StepState.DONE && it.pages.isEmpty() && it.endT == it.startT }
 
-internal fun RunStep.msOf(now: Long): Long = ((endT ?: now) - startT).coerceAtLeast(0)
+// Saturating (diffMs): torn-log clocks at opposite Long extremes wrapped
+// these subtractions negative, and the coerce then read a huge span as 0.
+internal fun RunStep.msOf(now: Long): Long = diffMs(endT ?: now, startT).coerceAtLeast(0)
 
 /** The run's time axis: its first step's start and how long until its last one ended (or now). */
 internal fun Run.spanOf(now: Long): Pair<Long, Long> {
     val from = minOf(startT, steps.minOfOrNull { it.startT } ?: startT)
     val to = maxOf(endT ?: now, steps.maxOfOrNull { it.endT ?: now } ?: from)
-    return from to (to - from).coerceAtLeast(0)
+    return from to diffMs(to, from).coerceAtLeast(0)
 }
 
 @Composable
@@ -245,7 +250,7 @@ internal fun triggerText(trigger: RunTrigger) = when (trigger) {
 
 @Composable
 private fun whenText(t: Long, now: Long): String {
-    val ms = now - t
+    val ms = diffMs(now, t)
     return when {
         ms < 60_000 -> "now"
         ms < 3_600_000 -> "${ms / 60_000} min"

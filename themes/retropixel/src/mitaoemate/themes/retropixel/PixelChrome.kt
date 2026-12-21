@@ -32,16 +32,19 @@ internal fun PixelShadowIcon(icon: ImageVector, contentDescription: String?, mod
     val scheme = MaterialTheme.colorScheme
     val ink = if (scheme.surface.luminance() < 0.5f) Color.Black else scheme.onSurface
     Box(modifier, propagateMinConstraints = true) {
-        Icon(
-            icon,
-            contentDescription = null,
-            modifier = Modifier.matchParentSize().offset {
-                val px = 1.dp.roundToPx().coerceAtLeast(1)
-                IntOffset(px, px)
-            },
-            tint = ink.copy(alpha = ICON_SHADOW_ALPHA),
-        )
-        Icon(icon, contentDescription, Modifier, tint = tint)
+        // Shadow follows the tint's alpha: a faded/hidden icon must not leave a solid shadow.
+        if (tint.alpha > 0.01f) {
+            Icon(
+                icon,
+                contentDescription = null,
+                modifier = Modifier.matchParentSize().offset {
+                    val px = 1.dp.roundToPx().coerceAtLeast(1)
+                    IntOffset(px, px)
+                },
+                tint = ink.copy(alpha = ICON_SHADOW_ALPHA * tint.alpha.coerceIn(0f, 1f)),
+            )
+        }
+        Icon(icon, contentDescription, Modifier.matchParentSize(), tint = tint)
     }
 }
 

@@ -35,6 +35,9 @@ struct KeyEntry {
 struct KeyCacheState {
     known: HashMap<String, KeyEntry>,
     clock: u64,
+    /// Bumped on every eviction, so a check that was in flight while its key
+    /// was revoked cannot re-cache the revoked key when it answers.
+    epoch: u64,
 }
 
 /// Key checks answered by the bridge, kept for a while so each tool call
@@ -59,22 +62,30 @@ impl KeyCache {
     async fn check(&self, key: &str) -> Result<bool, String> {
         let hash = hex_sha256(key);
         let now = Instant::now();
-        {
+        let epoch = {
             let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            // Saturating: a concurrent insert can carry a checked_at after
+            // `now` was taken, and duration_since would panic on it.
             state
                 .known
-                .retain(|_, entry| now.duration_since(entry.checked_at) < self.ttl);
+                .retain(|_, entry| now.saturating_duration_since(entry.checked_at) < self.ttl);
             if state.known.contains_key(&hash) {
                 return Ok(true);
             }
-        }
+            state.epoch
+        };
         let valid = self.source.whoami(key).await?.is_some();
         if valid && self.max_entries > 0 {
             let checked_at = Instant::now();
             let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-            state
-                .known
-                .retain(|_, entry| checked_at.duration_since(entry.checked_at) < self.ttl);
+            if state.epoch != epoch {
+                // Evicted (revoked) while whoami was in flight: answer this
+                // call, but do not re-cache the key.
+                return Ok(valid);
+            }
+            state.known.retain(|_, entry| {
+                checked_at.saturating_duration_since(entry.checked_at) < self.ttl
+            });
             if !state.known.contains_key(&hash) {
                 while state.known.len() >= self.max_entries {
                     let Some(oldest) = state
@@ -97,7 +108,11 @@ impl KeyCache {
     }
 
     fn evict_hashes(&self, key_hashes: &[String]) -> usize {
+        if key_hashes.is_empty() {
+            return 0;
+        }
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.epoch = state.epoch.wrapping_add(1);
         let mut removed = 0;
         for hash in key_hashes {
             if state.known.remove(hash).is_some() {
@@ -158,7 +173,10 @@ async fn require_bearer(
         )
             .into_response()
     };
-    if presented.is_empty() {
+    // A real key is short; an over-long one is not checked against the
+    // bridge at all, so it cannot be used to make the bridge hash or
+    // look up arbitrarily large strings.
+    if presented.is_empty() || presented.len() > 512 {
         return unauthorized();
     }
     match cache.check(&presented).await {
@@ -178,7 +196,9 @@ async fn require_bearer(
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.split(',').next())
         .map(str::trim)
-        .filter(|ip| !ip.is_empty())
+        // Only a real address is shown on the approve sheet / forwarded;
+        // anything else in the header is dropped, not displayed as fact.
+        .filter(|ip| ip.parse::<std::net::IpAddr>().is_ok())
         .map(String::from);
     request
         .extensions_mut()

@@ -236,8 +236,8 @@ pub(crate) trait PageFetcher: Send + Sync {
         Vec::new()
     }
 
-    /// Whether the cached exam schedule has any paper scheduled on `day` (IST epoch day).
-    fn has_exam_on(&self, _flow: &str, _day: i32) -> bool {
+    /// Whether `semester`'s cached exam schedule has any paper on `day` (IST epoch day).
+    fn has_exam_on(&self, _flow: &str, _semester: &str, _day: i32) -> bool {
         false
     }
 
@@ -357,8 +357,8 @@ impl PageFetcher for Core {
         Core::mismatched_attendance_details(self, flow.to_owned())
     }
 
-    fn has_exam_on(&self, flow: &str, day: i32) -> bool {
-        self.cached_exams(flow.to_owned(), String::new())
+    fn has_exam_on(&self, flow: &str, semester: &str, day: i32) -> bool {
+        self.cached_exams(flow.to_owned(), semester.to_owned())
             .is_some_and(|exams| {
                 exams
                     .groups
@@ -575,10 +575,11 @@ impl SyncSource for CoreSource {
             .cached_exams(flow.into(), String::new())
             .is_some_and(|exams| {
                 exams.groups.iter().any(|group| {
-                    group
-                        .papers
-                        .iter()
-                        .any(|paper| paper.day.is_some_and(|d| d >= today && d <= today + 1))
+                    group.papers.iter().any(|paper| {
+                        paper
+                            .day
+                            .is_some_and(|d| d >= today && d <= today.saturating_add(1))
+                    })
                 })
             })
     }
@@ -622,7 +623,7 @@ impl SyncSource for CoreSource {
 /// The newest `n` of the 14 days to `today` not in `complete`, newest first; today always
 /// counts.
 pub(crate) fn biometric_days(today: i32, complete: &HashSet<i32>, n: usize) -> Vec<i32> {
-    (today - 13..=today)
+    (today.saturating_sub(13)..=today)
         .rev()
         .filter(|day| *day == today || !complete.contains(day))
         .take(n)
@@ -630,14 +631,20 @@ pub(crate) fn biometric_days(today: i32, complete: &HashSet<i32>, n: usize) -> V
 }
 
 /// The id after `last` in `ids`, wrapping round; the first when `last` is gone.
+/// A duplicated id (the same course part under two groups) is skipped over:
+/// landing on it again would re-check that course every run and starve the
+/// rest of the rotation, since `last` would never move past it.
 pub(crate) fn next_after(ids: &[String], last: Option<&str>) -> Option<String> {
-    if ids.is_empty() {
-        return None;
-    }
-    let at = last
-        .and_then(|last| ids.iter().position(|id| id == last))
-        .map_or(0, |at| (at + 1) % ids.len());
-    ids.get(at).cloned()
+    let first = ids.first()?;
+    let Some(last) = last.filter(|last| ids.iter().any(|id| id == last)) else {
+        return Some(first.clone());
+    };
+    let at = ids.iter().position(|id| id == last).unwrap_or(0);
+    (1..=ids.len())
+        .map(|step| &ids[(at + step) % ids.len()])
+        .find(|id| id.as_str() != last)
+        .cloned()
+        .or_else(|| Some(first.clone()))
 }
 
 /// Why a run stopped before its end.
@@ -699,9 +706,13 @@ impl Run {
         ]
     }
 
-    /// `page` through the queue; one OTP round at most, after which it is fetched again.
+    /// `page` through the queue; this page asks for one OTP round at most, after which it is
+    /// fetched again. An attempt that joined a run started before another page's round was
+    /// solved retries without asking again: that run failed on the old, unauthenticated
+    /// session, not on the code just accepted.
     async fn page(&self, page: SyncPage) -> Result<(), Stop> {
-        for attempt in 0..2 {
+        let mut asked = false;
+        loop {
             let round = self.rounds.lock().await.rounds;
             match self.queued(&page).await {
                 Ok(Fetched::Ok) => {
@@ -723,14 +734,15 @@ impl Run {
                     return Err(Stop::Rejected);
                 }
                 Err(FlightError::Failed(CoreError::OtpRequired { issued_at, .. })) => {
-                    if attempt > 0 {
-                        return Err(Stop::Otp);
-                    }
                     let mut rounds = self.rounds.lock().await;
                     if rounds.stopped {
                         return Err(Stop::Otp);
                     }
                     if rounds.rounds == round {
+                        if asked {
+                            return Err(Stop::Otp);
+                        }
+                        asked = true;
                         let solved = self.source.otp(self.flow.clone(), self.kind, issued_at);
                         if !solved.await {
                             rounds.stopped = true;
@@ -758,7 +770,6 @@ impl Run {
                 }
             }
         }
-        Ok(())
     }
 
     /// One try of `page` once it has a lane, tracked as `<label> <page>`, within the page
@@ -837,7 +848,12 @@ impl Run {
         }
         match self.source.cached_at(&self.flow, page) {
             None => true,
-            Some(updated_at) => now_s.saturating_sub(updated_at) >= max_age_s,
+            Some(updated_at) => {
+                let max_age_s = max_age_s.max(0);
+                let age_s = now_s.saturating_sub(updated_at);
+                // Far-future copy (clock set back): due, else it stalls until catch-up.
+                age_s >= max_age_s || age_s < -max_age_s
+            }
         }
     }
 
@@ -864,10 +880,13 @@ impl Run {
             self.page(SyncPage::of(PageId::Attendance)).await?;
         }
         let flow = self.flow.as_str();
+        // A duplicated course key would join its own run and count one fetch twice.
+        let mut seen_histories = HashSet::new();
         let mut pages: Vec<SyncPage> = self
             .source
             .mismatched(flow)
             .into_iter()
+            .filter(|key| seen_histories.insert(key.clone()))
             .map(|key| SyncPage::Page(PageId::AttendanceDetail, key))
             .collect();
 
@@ -919,7 +938,7 @@ impl Run {
         }
         // Recent biometric days not final yet, so campus times build up over the semester.
         // Today refreshes at most every 6h in background; older incomplete days once per 12h.
-        let complete = self.source.complete_days(flow, today - 13, today);
+        let complete = self.source.complete_days(flow, today.saturating_sub(13), today);
         let days = settings.tunable(TunableKey::SyncBiometricDays);
         let days = biometric_days(today, &complete, usize::try_from(days).unwrap_or(0));
         for day in days {
@@ -958,13 +977,31 @@ impl Run {
                 }
             }
         }
-        // The rest at once; the lanes keep them in this order.
-        futures::future::try_join_all(pages.into_iter().map(|page| self.page(page))).await?;
+        // The rest at once; the lanes keep them in this order. Every page settles
+        // before a stop is reported: dropping the other futures would not cancel
+        // their queued runs, which would keep fetching (and could re-ask the OTP)
+        // after the run had already reported its outcome and counts.
+        let results =
+            futures::future::join_all(pages.into_iter().map(|page| self.page(page))).await;
+        for stop in [Stop::Rejected, Stop::Cancelled, Stop::Otp] {
+            if results.iter().any(|result| *result == Err(stop)) {
+                return Err(stop);
+            }
+        }
         Ok(())
     }
 
     /// The course part after the one checked last ([`vmate_domain::policy::settings_rows::Settings::sync_course`]).
     fn next_course(&self) -> Option<String> {
+        // Read-pick-save as one step: two overlapping background runs would
+        // otherwise both read the same `sync_course`, check the same course
+        // and advance the rotation only once between them.
+        let _rotating = self
+            .core
+            .sync
+            .course_rotation
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let ids = self.source.course_ids(&self.flow);
         let last = self.core.settings().sync_course;
         let next = next_after(&ids, last.as_deref())?;
@@ -1014,45 +1051,55 @@ impl Core {
                 has_cache: false,
                 priority: None,
             };
-            let run = self
-                .schedule
-                .flight
-                .start(RunKey::FetchAll, &flow, opts, async move {
-                    let counts = Arc::new(SyncCounts::default());
-                    *core
-                        .sync
-                        .fetch_all_counts
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner) = counts.clone();
-                    core.events.shell.update(|view| {
-                        view.fetch_all_running = true;
-                        view.fetch_all_status = Some("Starting…".into());
-                    });
-                    let _done = FetchAllEvent(&core);
-                    Ok(core
-                        .clone()
-                        .run_sync_now(flow_run, kind, page_timeout_ms, source, counts)
-                        .await)
-                });
+            // Register this run's counters before it can be cancelled: a run dropped
+            // before it gets a lane never executes its work, and must not report the
+            // previous FetchAll's counts. The slot lock is held across `prepare` so a
+            // joining caller cannot overwrite (or read) them mid-registration. The
+            // counters this caller reports are captured here too: re-reading the slot
+            // after a cancellation could pick up the next FetchAll's counters if it
+            // registered before this caller woke.
+            let counts = Arc::new(SyncCounts::default());
+            let counts_run = counts.clone();
+            let (run, acts, counts) = {
+                let mut slot = self
+                    .sync
+                    .fetch_all_counts
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                let (run, acts) =
+                    self.schedule
+                        .flight
+                        .prepare(RunKey::FetchAll, &flow, opts, async move {
+                            core.events.shell.update(|view| {
+                                view.fetch_all_running = true;
+                                view.fetch_all_status = Some("Starting…".into());
+                            });
+                            let _done = FetchAllEvent(&core);
+                            Ok(core
+                                .clone()
+                                .run_sync_now(flow_run, kind, page_timeout_ms, source, counts_run)
+                                .await)
+                        });
+                let counts = if run.joined {
+                    slot.clone()
+                } else {
+                    *slot = counts.clone();
+                    counts
+                };
+                (run, acts, counts)
+            };
+            acts.perform();
             return match run.result.await {
                 Ok(result) => result,
-                Err(FlightError::Cancelled | FlightError::Dropped) => {
-                    let counts = self
-                        .sync
-                        .fetch_all_counts
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .clone();
-                    SyncResult {
-                        outcome: SyncOutcome::Cancelled,
-                        fetched: counts.fetched.load(Ordering::SeqCst),
-                        failed: counts.failed.load(Ordering::SeqCst),
-                    }
-                }
+                Err(FlightError::Cancelled | FlightError::Dropped) => SyncResult {
+                    outcome: SyncOutcome::Cancelled,
+                    fetched: counts.fetched.load(Ordering::SeqCst),
+                    failed: counts.failed.load(Ordering::SeqCst),
+                },
                 Err(FlightError::Failed(_)) => SyncResult {
                     outcome: SyncOutcome::Failed,
-                    fetched: 0,
-                    failed: 0,
+                    fetched: counts.fetched.load(Ordering::SeqCst),
+                    failed: counts.failed.load(Ordering::SeqCst),
                 },
             };
         }
@@ -1147,6 +1194,8 @@ const HISTORY_RETRY_MS: i64 = 15 * 60_000;
 pub(crate) struct SyncState {
     pub(crate) choice: crate::semester_choice::Choice,
     pub(crate) health: Mutex<()>,
+    /// Serialises the course-files rotation pick (`Run::next_course`).
+    course_rotation: Mutex<()>,
     fetch_all_counts: Mutex<Arc<SyncCounts>>,
 }
 
@@ -1167,8 +1216,10 @@ pub(crate) async fn histories_refresh_on(
         })
     };
     let schedule = fetcher.schedule();
+    let mut seen_keys = HashSet::new();
     let due: Vec<String> = keys
         .into_iter()
+        .filter(|key| seen_keys.insert(key.clone()))
         .filter(|key| {
             let flight_key = fetcher.run_key(PageId::AttendanceDetail, key);
             if schedule.flight.is_running(&flight_key) {
@@ -1243,7 +1294,13 @@ pub(crate) async fn histories_refresh_on(
                     [("course", key), ("error", error.kind().into())],
                 );
             }
-            Err(FlightError::Dropped) => {}
+            Err(FlightError::Dropped) => {
+                // Waited off screen past the queue drop: still this course's one
+                // try in the window, or every screen open re-queues it at once.
+                if let Some(guard) = try_guard {
+                    guard.keep();
+                }
+            }
             Err(FlightError::Cancelled) => break,
         }
     }

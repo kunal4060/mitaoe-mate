@@ -23,7 +23,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
-import kotlin.math.floor
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import mitaoemate.core.AttendanceCourse
 import mitaoemate.core.AttendancePlan
 import mitaoemate.core.attendanceGoalSplit
@@ -42,6 +43,16 @@ import mitaoemate.ui.Space
 import mitaoemate.ui.nums
 import mitaoemate.ui.system.IconActionKind
 
+/**
+ * A stepper count plus its marked-day classes, saturating. Each term
+ * clamps at 0 first: a drifted negative saved stepper is no hypothetical
+ * classes, never a subtraction that cancels marked days (attend -5 with
+ * 3 marked attending days still attends those 3).
+ */
+internal fun hypothetical(stepper: Int, markedClasses: Int): Int =
+    (stepper.coerceAtLeast(0).toLong() + markedClasses.coerceAtLeast(0))
+        .coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun Calculator(course: AttendanceCourse, plans: List<AttendancePlan>, modifier: Modifier = Modifier) {
@@ -54,14 +65,69 @@ internal fun Calculator(course: AttendanceCourse, plans: List<AttendancePlan>, m
     var going by rememberSaveable(course.key) { mutableStateOf(emptyList<Int>()) }
     val threshold = remember { attendanceThreshold() }
     val goals = remember(threshold) { listOf(threshold, 80, 85, 90).distinct().sorted() }
-    var target by rememberSaveable(course.key) { mutableIntStateOf(0) }
+    // The horizon by identity, not plan index: plans are [till exam?,
+    // semester end], so an index silently changes meaning when the exam
+    // plan appears or passes (0 flips between "till exam" and the end).
+    // A fresh saveable key: the old saved value was an Int index.
+    var semesterEnd by rememberSaveable(course.key, key = "calc.semesterEnd.${course.key}") { mutableStateOf(false) }
     var goal by rememberSaveable(course.key) { mutableIntStateOf(threshold) }
     var calendar by rememberSaveable(course.key) { mutableStateOf(false) }
-    val days = plans.lastOrNull()?.days.orEmpty()
-    val pickedClasses = days.filter { it.day in picked }.sumOf { it.classes }
-    val missing = skip + pickedClasses
-    val goingClasses = days.filter { it.day in going }.sumOf { it.classes }
-    val attending = attend + goingClasses
+    // A saved goal from before a threshold change is not among the
+    // choices; fall back to the threshold rather than splitting at a
+    // goal the picker cannot show as selected.
+    val goalShown = if (goal in goals) goal else threshold
+    // Sorted: MarkDays takes days.first() as the start of the "next 7
+    // days" window, so a shuffled plan must not start the window late.
+    // One entry per day: PlanDay is a per-day aggregate, so a duplicated
+    // day is drift — it would double-count marked classes and crash
+    // the week row's item keys.
+    val days = plans.lastOrNull()?.days.orEmpty().sortedBy { it.day }.distinctBy { it.day }
+    // Long sums of non-negative counts: the Int sumOf itself could wrap
+    // negative before the saturating adds below ever see it, and a
+    // drifted negative classes count must not subtract hypotheticals.
+    val pickedClasses = days.filter { it.day in picked }
+        .sumOf { it.classes.toLong().coerceAtLeast(0L) }.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+    // Saturating (see hypothetical): the steppers are unbounded, and
+    // Int.MAX_VALUE + marked classes must not wrap negative (the core
+    // would clamp it to 0 and the projection would silently reset).
+    val missing = hypothetical(skip, pickedClasses)
+    val goingClasses = days.filter { it.day in going }
+        .sumOf { it.classes.toLong().coerceAtLeast(0L) }.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+    val attending = hypothetical(attend, goingClasses)
+    // OD pending can only convert absences that exist; a refresh that
+    // posts some of them must not leave the stepper above the count.
+    // Counted (clamped) sessions, as the core's projection caps OD:
+    // a drifted negative attended must not offer OD above held.
+    val absences = course.countedHeld - course.countedAttended
+    val odShown = od.coerceIn(0, absences)
+    // Clamp the saved state itself, not just what is shown: otherwise a
+    // later refresh that posts new absences resurrects the old OD count,
+    // and marked days that have left the plan linger invisibly (still
+    // holding Reset on, or reappearing as "also marked later").
+    LaunchedEffect(absences) { if (od > absences) od = absences }
+    // Same for a drifted negative saved stepper: the sums above already
+    // ignore it, but the stepper itself must not sit at -5 with its
+    // minus disabled and plus crawling back to 0.
+    LaunchedEffect(attend, skip) {
+        if (attend < 0) attend = 0
+        if (skip < 0) skip = 0
+    }
+    LaunchedEffect(days) {
+        // A drifted saved list can repeat a day or hold it in both
+        // lists: the toggle's minus removes only the first copy (and
+        // moving going -> picked would add a second), so a mark could
+        // survive its own un-tap and print duplicate chips. Going
+        // wins, as toneOf already reads it first.
+        val cleanGoing = going.distinct()
+        val cleanPicked = picked.distinct().filter { it !in cleanGoing }
+        if (cleanGoing != going) going = cleanGoing
+        if (cleanPicked != picked) picked = cleanPicked
+        if (days.isNotEmpty()) {
+            val valid = days.map { it.day }.toSet()
+            if (picked.any { it !in valid }) picked = picked.filter { it in valid }
+            if (going.any { it !in valid }) going = going.filter { it in valid }
+        }
+    }
     val log: (String, Map<String, String>) -> Unit = { what, fields ->
         scope.logAction("attendance.detail.calc", "ui.attendance", "calc $what ${course.key}", fields + ("course" to course.key))
     }
@@ -76,17 +142,27 @@ internal fun Calculator(course: AttendanceCourse, plans: List<AttendancePlan>, m
         ),
         verticalArrangement = Arrangement.spacedBy(Space.lg),
     ) {
+        item("demo_label") { DemoDataLabel() }
         item("whatif") {
-            val reset = attending > 0 || missing > 0 || od > 0
-            val projection = remember(course, attending, missing, od) { projectAttendance(course, attending, missing, od) }
-            val shown = projection.label
-            val tone = if (projection.safe) tones.success else tones.danger
+            // Marked days count even when they hold no classes for this
+            // course (a drifted 0-class day): Reset must be able to clear
+            // marks the counts alone would leave stuck on.
+            val reset = attending > 0 || missing > 0 || odShown > 0 || picked.isNotEmpty() || going.isNotEmpty()
+            val projection = remember(course, attending, missing, odShown) { projectAttendance(course, attending, missing, odShown) }
+            // Nothing held and nothing hypothetical: there is no
+            // percentage yet, not a green 0%.
+            val shown = if (projection.total == 0) "–" else projection.label
+            val tone = when {
+                projection.total == 0 -> Standing.NoClasses.tone()
+                projection.safe -> tones.success
+                else -> tones.danger
+            }
             val card = AppTheme.colors.card
             val fill = if (reset) tone.subtle else card
             val ink = if (reset) tone.onSubtle else MaterialTheme.colorScheme.onSurface
-            val attended = course.sessionsAttended
-            val counted = course.sessionsHeld
-            val unposted = course.sessionsUnposted
+            val attended = course.countedAttended
+            val counted = course.countedHeld
+            val unposted = course.sessionsUnposted.coerceAtLeast(0)
             Column(Modifier.fillMaxWidth().background(fill, AppTheme.shapes.dialog).padding(6.dp)) {
                 Column(Modifier.padding(start = Space.md, end = Space.md, top = Space.xs, bottom = Space.lg)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -108,7 +184,9 @@ internal fun Calculator(course: AttendanceCourse, plans: List<AttendancePlan>, m
                         Text(
                             buildAnnotatedString {
                                 append(shown)
-                                withStyle(SpanStyle(fontSize = 30.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.6).sp)) { append("%") }
+                                if (projection.total > 0) {
+                                    withStyle(SpanStyle(fontSize = 30.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.6).sp)) { append("%") }
+                                }
                             },
                             Modifier.testTag("attendance.detail.calc.result"),
                             style = MaterialTheme.typography.displayLargeEmphasized.nums(fontSize = 64.sp, lineHeight = 62.sp, letterSpacing = (-3.5).sp),
@@ -141,7 +219,9 @@ internal fun Calculator(course: AttendanceCourse, plans: List<AttendancePlan>, m
                         tone.base,
                         Modifier.padding(top = Space.lg),
                         thickness = 14.dp,
-                        from = if (reset) course.percent else null,
+                        // Marker at the calculator's exact base, not ERP's
+                        // rounded reported figure the delta is not measured from.
+                        from = if (reset && course.sessionsHeld > 0) projection.basePercent else null,
                         track = ink.copy(alpha = 0.14f),
                         halo = fill,
                     )
@@ -152,10 +232,9 @@ internal fun Calculator(course: AttendanceCourse, plans: List<AttendancePlan>, m
                     HorizontalDivider(color = hairline)
                     Stepper("Skip", skip, { skip = it; log("skip", mapOf("attend" to "$attend", "skip" to "$it")) }, "attendance.detail.calc.skip", Modifier.padding(vertical = Space.sm))
                     // On duty already held but marked absent: ERP turns them present when the OD posts.
-                    val absences = counted - attended
                     if (absences > 0) {
                         HorizontalDivider(color = hairline)
-                        Stepper("OD pending", od, { od = it; log("od", mapOf("od" to "$it")) }, "attendance.detail.calc.od", Modifier.padding(vertical = Space.sm), max = absences)
+                        Stepper("OD pending", odShown, { od = it; log("od", mapOf("od" to "$it")) }, "attendance.detail.calc.od", Modifier.padding(vertical = Space.sm), max = absences)
                     }
                     if (days.isNotEmpty()) {
                         HorizontalDivider(color = hairline)
@@ -172,16 +251,19 @@ internal fun Calculator(course: AttendanceCourse, plans: List<AttendancePlan>, m
             }
         }
         if (plans.isNotEmpty()) item("plan") {
-            val shown = target.coerceIn(0, plans.lastIndex)
+            val shown = if (semesterEnd) plans.lastIndex else 0
             val plan = plans[shown]
-            val left = plan.upcoming + plan.unposted
-            val split = remember(goal, plan.attended, plan.held, left) { attendanceGoalSplit(goal, plan.attended, plan.held, left) }
+            // "Left" is still to come; must-attend / can-miss split the open
+            // classes (left + not posted), as in the outlook. See Outlook.kt.
+            val left = plan.left.coerceAtLeast(0)
+            val open = plan.open
+            val split = remember(goalShown, plan.attended, plan.held, open) { attendanceGoalSplit(goalShown, plan.attended, plan.held, open) }
             val must = split.mustAttend
             val canMiss = split.canMiss
-            SectionCard(Modifier.fillMaxWidth().testTag("attendance.detail.calc.plan"), title = "To finish at $goal%", shape = AppTheme.shapes.extraLargeIncreased) {
+            SectionCard(Modifier.fillMaxWidth().testTag("attendance.detail.calc.plan"), title = "To finish at $goalShown%", shape = AppTheme.shapes.extraLargeIncreased) {
                 ConnectedChoice(
                     goals,
-                    goal,
+                    goalShown,
                     { g -> goal = g; log("goal", mapOf("goal" to "$g")) },
                     tag = "attendance.detail.calc.goal",
                     key = { "$it" },
@@ -192,10 +274,10 @@ internal fun Calculator(course: AttendanceCourse, plans: List<AttendancePlan>, m
                     ConnectedChoice(
                         plans.indices.toList(),
                         shown,
-                        { i -> target = i; log("target", mapOf("until" to (plans[i].until ?: "end"))) },
+                        { i -> semesterEnd = plans[i].until == null; log("target", mapOf("until" to (plans[i].until ?: "end"))) },
                         tag = "attendance.detail.calc.until",
                         key = { plans[it].until ?: "end" },
-                        label = { plans[it].until?.let { exam -> "Till $exam" } ?: "Semester end" },
+                        label = { plans[it].until?.let { exam -> "Till ${examDisplayName(exam)}" } ?: "Semester end" },
                         modifier = Modifier.padding(bottom = Space.lg),
                     )
                 }
@@ -204,13 +286,13 @@ internal fun Calculator(course: AttendanceCourse, plans: List<AttendancePlan>, m
                     canMiss == 0 -> tones.warning
                     else -> tones.success
                 }
-                if (left > 0) LeftStrip(left, must ?: left, tone, Modifier.padding(bottom = Space.lg))
+                if (open > 0) OpenStrip(open, must ?: open, tone, Modifier.padding(bottom = Space.lg))
                 val outer = AppTheme.shapes.cornerRadius(22.dp)
                 val inner = AppTheme.shapes.cornerRadius(8.dp)
                 Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                     PlanCount(
                         if (must == null) "–" else "$must",
-                        if (must == null) "can't reach $goal%" else "must attend",
+                        if (must == null) "can't reach $goalShown%" else "must attend",
                         if (must == null) tones.danger.base else MaterialTheme.colorScheme.onSurface,
                         MaterialTheme.colorScheme.onSurfaceVariant,
                         Modifier.weight(1f).fillMaxHeight().background(MaterialTheme.colorScheme.surfaceContainer, connected(0, 2, outer, inner)).testTag("attendance.detail.calc.must"),
@@ -226,17 +308,21 @@ internal fun Calculator(course: AttendanceCourse, plans: List<AttendancePlan>, m
                 Row(Modifier.padding(top = Space.md), verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         listOfNotNull(
-                            "$left $unit left",
-                            "${plan.unposted} not posted".takeIf { plan.unposted > 0 },
-                            "best ${floor(plan.bestPercent).toInt()}%",
+                            // Must-attend + can-miss add up to open, not left,
+                            // so name both whenever they differ.
+                            if (plan.unposted > 0) "$open $unit open · $left left · ${plan.unposted} not posted"
+                            else "$left $unit left",
+                            // Exact integer best from the counts (see
+                            // Outlook.kt); null when nothing held or open.
+                            plan.bestLabel?.let { "best $it" },
                         ).joinToString(" · "),
                         Modifier.weight(1f).testTag("attendance.detail.calc.left"),
                         style = MaterialTheme.typography.bodySmall.nums(),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    if (must != null && left > 0) {
+                    if (must != null && open > 0) {
                         Button(
-                            { attend = must; skip = canMiss; od = 0; picked = emptyList(); going = emptyList(); log("try", mapOf("attend" to "$must", "skip" to "$canMiss", "goal" to "$goal")) },
+                            { attend = must; skip = canMiss; od = 0; picked = emptyList(); going = emptyList(); log("try", mapOf("attend" to "$must", "skip" to "$canMiss", "goal" to "$goalShown")) },
                             Modifier.testTag("attendance.detail.calc.try"),
                             variant = ButtonVariant.Tonal,
                         ) { Text("Try it") }
@@ -248,16 +334,22 @@ internal fun Calculator(course: AttendanceCourse, plans: List<AttendancePlan>, m
 }
 
 @Composable
-private fun LeftStrip(left: Int, must: Int, tone: Tone, modifier: Modifier = Modifier) {
+private fun OpenStrip(open: Int, must: Int, tone: Tone, modifier: Modifier = Modifier) {
     val outline = tone.base.copy(alpha = 0.55f)
     val radius = AppTheme.shapes.cornerRadius(6.dp)
-    Canvas(modifier.fillMaxWidth().height(22.dp).testTag("attendance.detail.calc.strip")) {
+    Canvas(
+        modifier.fillMaxWidth().height(22.dp).testTag("attendance.detail.calc.strip")
+            // Open includes not-posted classes already held, so these are
+            // not all "remaining" or still attendable.
+            .semantics { contentDescription = "$must of $open open classes must count as attended" },
+    ) {
         val gap = 3.dp.toPx()
         val r = CornerRadius(radius.toPx())
-        val cell = (size.width - gap * (left - 1)) / left
+        val cell = (size.width - gap * (open - 1)) / open
         if (cell >= 6.dp.toPx()) {
-            for (i in 0 until left) {
-                val x = i * (cell + gap)
+            for (i in 0 until open) {
+                // Filled cells run from the start edge (right in RTL).
+                val x = if (layoutDirection == LayoutDirection.Rtl) size.width - (i + 1) * cell - i * gap else i * (cell + gap)
                 if (i < must) {
                     drawRoundRect(tone.base, Offset(x, 0f), Size(cell, size.height), r)
                 } else {
@@ -266,10 +358,13 @@ private fun LeftStrip(left: Int, must: Int, tone: Tone, modifier: Modifier = Mod
                 }
             }
         } else {
-            val split = size.width * must / left
+            val split = size.width * must / open
             drawRoundRect(tone.subtle, Offset.Zero, size, r)
             drawRoundRect(outline, Offset.Zero, size, r, style = Stroke(1.5.dp.toPx()))
-            if (split > 0f) drawRoundRect(tone.base, Offset.Zero, Size(split, size.height), r)
+            if (split > 0f) {
+                val left = if (layoutDirection == LayoutDirection.Rtl) size.width - split else 0f
+                drawRoundRect(tone.base, Offset(left, 0f), Size(split, size.height), r)
+            }
         }
     }
 }
@@ -303,7 +398,9 @@ private fun MarkDays(days: List<PlanDay>, going: List<Int>, picked: List<Int>, g
                     .joinToString(", ").replaceFirstChar { it.uppercase() }.ifEmpty { "Days you'll attend or miss" },
                 style = MaterialTheme.typography.titleSmall,
             )
-            Text((if (calendar) "Every class day" else "Next 7 days") + " · tap to attend, again to miss", style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+            // The week window starts at the first class day, which after
+            // a break is not within 7 days of today.
+            Text((if (calendar) "Every class day" else "Next class week") + " · tap to attend, again to miss", style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
         }
         IconAction(
             if (calendar) Lucide.ChevronUp else Lucide.CalendarDays,
@@ -315,7 +412,20 @@ private fun MarkDays(days: List<PlanDay>, going: List<Int>, picked: List<Int>, g
     }
     val first = days.first().day
     if (calendar) {
-        PlanCalendar(days.map { it.day }, "attendance.detail.calc.day", toneOf, onToggle) { d, tone ->
+        PlanCalendar(
+            days.map { it.day }, "attendance.detail.calc.day", toneOf, onToggle,
+            labelOf = { d ->
+                val n = classes[d] ?: 0
+                listOfNotNull(
+                    when (d) {
+                        in going -> "attending"
+                        in picked -> "missing"
+                        else -> null
+                    },
+                    "$n classes".takeIf { n > 1 },
+                ).joinToString(", ").ifEmpty { null }
+            },
+        ) { d, tone ->
             val n = classes[d] ?: 0
             if (n > 1) {
                 Text(
@@ -329,9 +439,9 @@ private fun MarkDays(days: List<PlanDay>, going: List<Int>, picked: List<Int>, g
         return
     }
     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        items(days.filter { it.day < first + 7 }, key = { it.day }) { d -> chip(d.day, formatDay(d.day, "EEE d")) }
+        items(days.filter { it.day.toLong() < first.toLong() + 7 }, key = { it.day }) // Long: first + 7 wraps at Int.MAX_VALUE { d -> chip(d.day, formatDay(d.day, "EEE d")) }
     }
-    val later = (going + picked).filter { it >= first + 7 }.sorted()
+    val later = (going + picked).distinct().filter { it.toLong() >= first.toLong() + 7 }.sorted()
     if (later.isNotEmpty()) {
         FlowRow(Modifier.padding(top = Space.sm), horizontalArrangement = Arrangement.spacedBy(6.dp), itemVerticalAlignment = Alignment.CenterVertically) {
             Text("Also marked later:", style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)

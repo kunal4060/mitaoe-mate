@@ -5,10 +5,18 @@ on:
     paths-ignore:
       - "**/*.md"
       - "docs/**"
+      - "LICENSE"
+      - ".github/workflows/rust-check.yml"
+      - ".github/workflows/maintenance.yml"
+      - ".github/workflows/ios-build.yml"
   pull_request:
     paths-ignore:
       - "**/*.md"
       - "docs/**"
+      - "LICENSE"
+      - ".github/workflows/rust-check.yml"
+      - ".github/workflows/maintenance.yml"
+      - ".github/workflows/ios-build.yml"
   workflow_dispatch:
 permissions:
   contents: read
@@ -24,55 +32,78 @@ jobs:
     timeout-minutes: 15
     env:
       DETEKT: "1.23.8"
+      # SHA-256 of detekt-cli-1.23.8-all.jar from the v1.23.8 GitHub
+      # release; update together with DETEKT (upstream ships no checksum).
+      DETEKT_SHA256: "2ce2ff952e150baf28a29cda70a363b0340b3e81a55f43e51ec5edffc3d066c1"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - uses: jdx/mise-action@v2
+      - uses: jdx/mise-action@c37c93293d6b742fc901e1406b8f764f6fb19dac # v2
         with:
           install_args: java
           cache: true
       - name: Run detekt
         run: |
-          curl -fLo detekt.jar "https://github.com/detekt/detekt/releases/download/v$DETEKT/detekt-cli-$DETEKT-all.jar"
-          bash scripts/ci-annotate.sh detekt java -jar detekt.jar --input app/src,shell/src,core/src,core/src@android,core/src@ios,design/src,design/src@android,design/src@ios,widgets/src,features,themes \
-            --excludes '**/VmateFfi*.kt' --config detekt.yml --build-upon-default-config
+          curl -fL --proto '=https' --proto-redir '=https' --retry 3 --retry-delay 5 -o detekt.jar "https://github.com/detekt/detekt/releases/download/v$DETEKT/detekt-cli-$DETEKT-all.jar"
+          echo "$DETEKT_SHA256  detekt.jar" | sha256sum -c -
+          bash scripts/ci-annotate.sh detekt java -jar detekt.jar --input app,shell,core,design,widgets,features,themes \
+            --excludes '**/VmateFfiCommon.kt,**/VmateFfiNative.*.kt' --config detekt.yml --build-upon-default-config
   build-apk:
     name: Build APK
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - uses: jdx/mise-action@v2
+      - uses: jdx/mise-action@c37c93293d6b742fc901e1406b8f764f6fb19dac # v2
         with:
           install_args: java kotlin-toolchain
           cache: true
-      - uses: dtolnay/rust-toolchain@v1
+      # Single source: channel read from rust/rust-toolchain.toml
+      # (dtolnay/rust-toolchain never reads that file itself).
+      - name: Read pinned Rust toolchain
+        id: rust-toolchain
+        run: |
+          channel="$(sed -n 's/^channel = "\(.*\)"$/\1/p' "${{ github.workspace }}/rust/rust-toolchain.toml")"
+          test -n "$channel"
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
-          toolchain: nightly-2026-11-01
+          toolchain: ${{ steps.rust-toolchain.outputs.channel }}
           components: rust-src
           targets: aarch64-linux-android,armv7-linux-androideabi
-      - name: Install boltffi_cli
-        run: cargo install boltffi_cli --version 0.32.1 --locked
-      - name: Set up Android NDK
-        id: ndk
-        uses: nttld/setup-ndk@v1.6.0
-        with:
-          ndk-version: r28c
-          add-to-path: false
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: rust
           cache-on-failure: true
+      # rust-cache restores ~/.cargo/bin (cache-bin), so a cached boltffi
+      # of the pinned version skips the from-source install entirely.
+      # --force: the cache restores the binary without cargo's install
+      # records (.crates.toml), so after a version bump cargo would
+      # refuse to overwrite the stale binary it thinks it did not install.
+      - name: Install boltffi_cli
+        run: |
+          boltffi --version 2>/dev/null | grep -Eq '(^|[^0-9.])0\.32\.1([^0-9.]|$)' \
+            || cargo install boltffi_cli --version 0.32.1 --locked --force
+      - name: Set up Android NDK
+        id: ndk
+        uses: nttld/setup-ndk@ed92fe6cadad69be94a966a7ee3271275e62f779 # v1.6.0
+        with:
+          ndk-version: r28c
+          add-to-path: false
       # Local-only build: no VMATE_SERVER_URL, so no default backend is baked in.
       - name: Build Rust library
         env:
           ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
         run: bash scripts/ci-annotate.sh rust-android mise run rust-android
+      # Key hashes the module templates too: they carry the Compose/JDK
+      # versions every module inherits, so a template-only bump must not
+      # exact-hit a cache saved before it (the new downloads would then
+      # never be saved back).
       - name: Cache Kotlin Toolchain downloads
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
             ~/.cache/JetBrains/Kotlin
@@ -80,7 +111,7 @@ jobs:
             ~/.gradle/caches
             ~/.gradle/wrapper/dists
             !~/.gradle/caches/**/*.lock
-          key: kotlin-deps-${{ runner.os }}-${{ hashFiles('kotlin', 'project.yaml', '**/module.yaml') }}
+          key: kotlin-deps-${{ runner.os }}-${{ hashFiles('kotlin', 'project.yaml', 'mise.toml', '**/module.yaml', 'android-lib.module-template.yaml', 'kmp-lib.module-template.yaml') }}
           restore-keys: kotlin-deps-${{ runner.os }}-
       # setup-android (SHA-pinned) + explicit platform install below; the
       # SDK listing after it keeps a compileSdk/platform failure diagnosable
@@ -109,16 +140,21 @@ jobs:
           test -f "$apk"
           unzip -l "$apk" > /tmp/apk-listing.txt
           for abi in arm64-v8a armeabi-v7a; do
-            grep -q "lib/$abi/libvmate_ffi.so" /tmp/apk-listing.txt || { echo "$apk is missing $abi libvmate_ffi.so" >&2; exit 1; }
+            grep -qE " lib/$abi/libvmate_ffi\.so$" /tmp/apk-listing.txt || { echo "$apk is missing $abi libvmate_ffi.so" >&2; exit 1; }
           done
           ls -lh "$apk"
       # Upload before the tests so a test failure still leaves a usable APK.
       - name: Upload debug APK
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: mitaoemate-debug-apk
           path: build/tasks/_app_buildAndroidDebug/gradle-project-debug.apk
           if-no-files-found: error
+          overwrite: true # v4 artefacts are immutable; a job re-run would collide on the name
           retention-days: 30
+      # A layout break (module dropped from project.yaml, test file moved
+      # out of test/) makes ./kotlin test run fewer tests and still pass.
+      - name: Kotlin test discovery guard
+        run: python3 scripts/check-kotlin-tests.py
       - name: Test
         run: bash scripts/ci-annotate.sh kotlin-test ./kotlin test

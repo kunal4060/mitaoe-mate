@@ -1,0 +1,130 @@
+name: iOS Build (flag-gated)
+# iOS enablement flag: OFF by default. v1 is Android-only (docs/PLAN.md:
+# iosApp dropped), so 28 modules declare iosArm64/iosSimulatorArm64 and
+# 35 src@ios/test@ios Kotlin files exist but nothing compiled them — only
+# detekt linted them, on Linux. This workflow is the compile proof, gated
+# so it costs no macOS minutes until iOS is actually revived:
+#   - set the repository variable IOS_ENABLED=true to run it on push/PR, or
+#   - dispatch it manually with ios_enabled=true for a one-off check.
+# When enabled it builds the Rust xcframework (simulator + device slices)
+# and runs ./kotlin test on macOS, which is what compiles the iOS
+# source sets and runs the simulator tests (mise check-kotlin). It does
+# NOT prove a shippable app: there is still no iosApp target, entry point,
+# Info.plist/entitlements or signing — see docs/CI.md.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "core/**"
+      - "design/**"
+      - "features/**"
+      - "shell/**"
+      - "themes/**"
+      - "rust/**"
+      - "scripts/build-rust-ios.sh"
+      - "scripts/gen-kmp-ffi.py"
+      - "scripts/ci-annotate.sh"
+      - "scripts/check-kotlin-tests.py"
+      - "mise.toml"
+      - "kotlin"  # ./kotlin test entrypoint
+      - "project.yaml"
+      - "**/module.yaml"
+      - "kmp-lib.module-template.yaml"
+      - ".github/workflows/ios-build.yml"
+  pull_request:
+    paths:
+      - "core/**"
+      - "design/**"
+      - "features/**"
+      - "shell/**"
+      - "themes/**"
+      - "rust/**"
+      - "scripts/build-rust-ios.sh"
+      - "scripts/gen-kmp-ffi.py"
+      - "scripts/ci-annotate.sh"
+      - "scripts/check-kotlin-tests.py"
+      - "mise.toml"
+      - "kotlin"  # ./kotlin test entrypoint
+      - "project.yaml"
+      - "**/module.yaml"
+      - "kmp-lib.module-template.yaml"
+      - ".github/workflows/ios-build.yml"
+  workflow_dispatch:
+    inputs:
+      ios_enabled:
+        description: "Run the iOS compile/test job for this dispatch (OR-ed with the IOS_ENABLED repository variable: either one enables it)"
+        type: boolean
+        required: false
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: ios-build-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  MISE_AUTO_INSTALL: "false"
+jobs:
+  ios:
+    name: iOS simulator compile + test
+    # The enablement flag. Skipped (no macOS runner allocated) unless the
+    # repository variable is exactly "true" or a manual dispatch opts in.
+    if: vars.IOS_ENABLED == 'true' || inputs.ios_enabled == true
+    # macos-14 was retired 2026-11-02: enabling the flag on that label
+    # queued forever with no runner to take it. macos-15 is the smallest
+    # step up (arm64, so the iosSimulatorArm64 tests still run natively).
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@c37c93293d6b742fc901e1406b8f764f6fb19dac # v2
+        with:
+          install_args: java kotlin-toolchain
+          cache: true
+      # Single source: channel read from rust/rust-toolchain.toml, as in
+      # App Build / Rust Check.
+      - name: Read pinned Rust toolchain
+        id: rust-toolchain
+        run: |
+          channel="$(sed -n 's/^channel = "\(.*\)"$/\1/p' "${{ github.workspace }}/rust/rust-toolchain.toml")"
+          test -n "$channel"
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: ${{ steps.rust-toolchain.outputs.channel }}
+          targets: aarch64-apple-ios-sim,aarch64-apple-ios
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: rust
+          cache-on-failure: true
+          key: ios
+      # --force as in App Build: rust-cache restores the boltffi binary
+      # without cargo's install records, so a version bump would make
+      # cargo refuse to overwrite the stale binary.
+      - name: Install boltffi_cli
+        run: |
+          boltffi --version 2>/dev/null | grep -Eq '(^|[^0-9.])0\.32\.1([^0-9.]|$)' \
+            || cargo install boltffi_cli --version 0.32.1 --locked --force
+      # Simulator + device slices, no full LTO (compile proof, not a
+      # release artefact); local-only, no VMATE_SERVER_URL baked in
+      # (build-rust-ios.sh unsets it).
+      - name: Build Rust xcframework
+        run: bash scripts/ci-annotate.sh rust-ios mise run rust-ios-dev -- --device
+      - name: Verify xcframework slices
+        run: |
+          for slice in ios-arm64-simulator ios-arm64; do
+            test -f "rust/apple/VmateFfi.xcframework/$slice/libvmate_ffi.a" \
+              || { echo "VmateFfi.xcframework is missing the $slice slice" >&2; exit 1; }
+          done
+          ls rust/apple/VmateFfi.xcframework
+      # Same discovery guard as App Build: ./kotlin test silently runs
+      # fewer tests when a test@ios file leaves the layout, and a manual
+      # dispatch of this workflow alone must not go green on that.
+      - name: Kotlin test discovery guard
+        run: python3 scripts/check-kotlin-tests.py
+      # On macOS this compiles every module's iOS source set and runs the
+      # simulator tests; on Linux (App Build) the iOS sets are skipped,
+      # which is exactly the gap this job closes when the flag is on.
+      - name: Kotlin test (iOS simulator)
+        run: bash scripts/ci-annotate.sh kotlin-test-ios ./kotlin test

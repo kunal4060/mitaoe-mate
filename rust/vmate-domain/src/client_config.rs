@@ -12,11 +12,22 @@ use vtop_proto::dates;
 /// Supported wire schema version for `config:status` and `GET /v1/config`.
 pub const CLIENT_CONFIG_SCHEMA: i64 = 1;
 
-/// Default Play Store listing URL used when no valid HTTPS `playUrl` is supplied.
+/// Default Play Store listing URL used when no trusted `playUrl` is supplied.
 pub const DEFAULT_PLAY_URL: &str = "https://play.google.com/store/apps/details?id=com.mitaoe.mate";
 
-/// Default GitHub releases URL used when no valid HTTPS `sideloadUrl` is supplied.
+/// Default GitHub releases URL used when no trusted `sideloadUrl` is supplied.
 pub const DEFAULT_SIDELOAD_URL: &str = "https://github.com/kunal4060/mitaoe-mate/releases/latest";
+
+/// Remote config is untrusted input (a compromised/mistyped config must not be able to send
+/// students to a lookalike update/APK/notice page), so every URL it carries is validated
+/// fail-closed against these exact destinations; anything else is dropped / replaced by the
+/// bundled default. See `sanitize_trusted_url`.
+const TRUSTED_PLAY_HOST: &str = "play.google.com";
+const TRUSTED_PLAY_PATH: &str = "/store/apps/details";
+const TRUSTED_PLAY_ID: &str = "com.mitaoe.mate";
+const TRUSTED_GITHUB_HOST: &str = "github.com";
+const TRUSTED_REPO_PATH: &str = "/kunal4060/mitaoe-mate";
+const TRUSTED_ERP_HOST: &str = "mitaoe.mastersofterp.in";
 
 /// Canonical kill-switch scope that pauses all VTOP login, read, write, and background sync flows.
 pub const SCOPE_VTOP_ALL: &str = "vtop_all";
@@ -46,16 +57,35 @@ pub fn page_scope(spec_name: &str) -> String {
 #[cfg_attr(feature = "ffi", boltffi::data)]
 pub enum InstallChannel {
     Play,
-    #[default]
     Sideload,
     Debug,
+    /// No known update destination for this build (iOS until its distribution
+    /// channel is decided; also the default, so a platform that forgets to
+    /// report a channel never inherits a Play/APK offer it cannot honour).
+    /// Remote config must not invent a destination for it: no Play or
+    /// sideload URL, no update fix action — kill-switches still pause.
+    /// `#[serde(other)]` also keeps an unknown future channel name in a
+    /// notice's `channels` list from failing the whole config parse (which
+    /// would drop every kill-switch with it); it matches no real channel
+    /// except an `Unavailable` build.
+    #[default]
+    #[serde(other)]
+    Unavailable,
 }
 
 impl InstallChannel {
+    /// Whether remote config may offer an in-app update action on this channel.
+    const fn has_update_destination(self) -> bool {
+        !matches!(self, Self::Unavailable)
+    }
+
     const fn default_update_url(self) -> &'static str {
         match self {
             Self::Play => DEFAULT_PLAY_URL,
             Self::Sideload | Self::Debug => DEFAULT_SIDELOAD_URL,
+            // Empty means "no destination": callers must not render an
+            // update button for it (see `evaluate_client_config`).
+            Self::Unavailable => "",
         }
     }
 }
@@ -65,7 +95,11 @@ impl InstallChannel {
 #[serde(rename_all = "lowercase")]
 #[cfg_attr(feature = "ffi", boltffi::data)]
 pub enum NoticeSeverity {
+    /// `#[serde(other)]`: an unknown future severity (e.g. "critical") must not fail
+    /// the whole config parse and drop every kill-switch with it; the notice still
+    /// shows, at the lowest severity, until this build learns the new one.
     #[default]
+    #[serde(other)]
     Info,
     Warning,
     Danger,
@@ -203,10 +237,13 @@ impl ClientConfigView {
     /// - `vitian_backup` checks ONLY `vitian_backup` (never `vtop_all`).
     /// - Any other scope checks an exact match only.
     pub fn paused_for(&self, scope: &str) -> Option<&PausedScope> {
+        // Scopes are canonicalised (trim + lowercase) at ingestion; canonicalise the lookup
+        // too so casing can never make a kill-switch silently miss (fail open).
+        let scope = canonical_scope(scope)?;
         if let Some(exact) = self.paused_scopes.iter().find(|entry| entry.scope == scope) {
             return Some(exact);
         }
-        if falls_back_to_vtop_all(scope) {
+        if falls_back_to_vtop_all(&scope) {
             return self
                 .paused_scopes
                 .iter()
@@ -296,6 +333,34 @@ fn is_vtop_scope(scope: &str) -> bool {
     scope == SCOPE_VTOP_ALL || falls_back_to_vtop_all(scope)
 }
 
+/// Canonical form of a kill-switch scope: trimmed, ASCII-lowercased, and shape-checked
+/// (`name` or `name:sub_name`, `[a-z0-9_]` segments). `None` for anything else, so a
+/// miscased scope (`VTOP_LOGIN`, `Page:Attendance`) still pauses what it names instead of
+/// being stored verbatim and never matching a lookup, and malformed scopes are dropped
+/// rather than displayed as if they paused something.
+fn canonical_scope(raw: &str) -> Option<String> {
+    let scope = raw.trim().to_ascii_lowercase();
+    let mut segments = scope.split(':');
+    let head = segments.next().unwrap_or("");
+    let tail = segments.next();
+    if segments.next().is_some()
+        || head.is_empty()
+        || !head.starts_with(|c: char| c.is_ascii_lowercase())
+        || !head
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+        || tail.is_some_and(|t| {
+            t.is_empty()
+                || !t
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+        })
+    {
+        return None;
+    }
+    Some(scope)
+}
+
 fn falls_back_to_vtop_all(scope: &str) -> bool {
     matches!(
         scope,
@@ -330,12 +395,136 @@ pub struct WireClientConfig {
 impl WireClientConfig {
     /// Parses a raw JSON value into [`WireClientConfig`]. Returns `None` on malformed JSON or any
     /// schema other than [`CLIENT_CONFIG_SCHEMA`] so older builds fail open safely.
+    ///
+    /// Within a supported schema, one malformed *notice* must not take the rest down
+    /// with it: a single notice with a mistyped field (or a future field shape)
+    /// previously failed the whole parse, silently dropping every kill-switch — the
+    /// exact fail-open a kill-switch exists to prevent. So on a whole-payload parse
+    /// failure, notices are salvaged individually and malformed ones dropped. But a
+    /// payload whose kill-switches or `versionPolicy` themselves cannot be read is
+    /// still `None` (the caller keeps the previous config): salvaging it as "no
+    /// pauses" would unpause scopes the server meant to pause.
     pub fn parse_value(value: serde_json::Value) -> Option<Self> {
         let schema = value.get("schema").and_then(serde_json::Value::as_i64)?;
         if schema != CLIENT_CONFIG_SCHEMA {
             return None;
         }
-        serde_json::from_value(value).ok()
+        if let Ok(parsed) = serde_json::from_value(value.clone()) {
+            return parsed.within_entry_caps().then_some(parsed);
+        }
+        let object = value.as_object()?;
+        // Structural shape must be sane, else this is not a config we can trust
+        // to replace the kept one. A JSON `null` is an absent field, not a
+        // malformed one (the shape several JSON APIs emit for an empty list):
+        // refusing the payload for it would keep the old config and silently
+        // never apply the kill-switches this one carries.
+        let updated_at = match object.get("updatedAt") {
+            None | Some(serde_json::Value::Null) => 0,
+            Some(value) => value.as_u64()?,
+        };
+        let entries = |key: &str| -> Option<Vec<serde_json::Value>> {
+            match object.get(key) {
+                None | Some(serde_json::Value::Null) => Some(Vec::new()),
+                Some(value) => value.as_array().cloned(),
+            }
+        };
+        let version_policy = match object.get("versionPolicy") {
+            None | Some(serde_json::Value::Null) => None,
+            Some(policy) => Some(serde_json::from_value(policy.clone()).ok()?),
+        };
+        let kill_switches = entries("killSwitches")?
+            .into_iter()
+            .map(|entry| serde_json::from_value(entry).ok())
+            .collect::<Option<Vec<_>>>()?;
+        let salvaged = Self {
+            schema,
+            updated_at,
+            version_policy,
+            kill_switches,
+            // Notices are the salvageable part, container included: a
+            // `notices` that is not even a list drops the notices, never the
+            // kill-switches above (a non-list `killSwitches` still refuses
+            // the payload, since those are the pauses themselves).
+            notices: entries("notices")
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|entry| serde_json::from_value(entry).ok())
+                .collect(),
+        };
+        salvaged.within_entry_caps().then_some(salvaged)
+    }
+
+    /// Size caps for untrusted remote config. The HTTP fetch is byte-capped
+    /// upstream (256 KiB), but the Convex path reaches here as an already-parsed
+    /// value with no size bound in this crate, and evaluation is notices ×
+    /// paused-scopes: a payload with tens of thousands of entries — or a handful
+    /// of entries carrying megabytes of text / affected scopes, which the entry
+    /// counts alone never bounded — would hang every config sync and flood the
+    /// shell view. So the caps cover entry counts, per-notice list lengths and
+    /// the total string bytes (the same 256 KiB the HTTP path allows, so no
+    /// config that fit over HTTP is refused here). Real configs carry a handful
+    /// of each (there are ~15 scopes); anything past a cap is not a config to
+    /// trust over the kept one, so the whole payload is refused (`None`), never
+    /// truncated — truncating kill-switches could silently unpause a scope.
+    ///
+    /// A kill-switch whose scope cannot be canonicalised (`"vtop-login"`, `""`)
+    /// is refused for the same reason: evaluation would silently drop it, so
+    /// accepting the payload would replace the kept config and unpause whatever
+    /// the server meant to pause. It is a kill-switch that cannot be read.
+    fn within_entry_caps(&self) -> bool {
+        const MAX_KILL_SWITCHES: usize = 256;
+        const MAX_NOTICES: usize = 256;
+        const MAX_AFFECTED_SCOPES: usize = 64;
+        const MAX_CHANNELS: usize = 16;
+        const MAX_TOTAL_STRING_BYTES: usize = 256 * 1024;
+        if self.kill_switches.len() > MAX_KILL_SWITCHES
+            || self.notices.len() > MAX_NOTICES
+            || self
+                .kill_switches
+                .iter()
+                .any(|ks| canonical_scope(&ks.scope).is_none())
+        {
+            return false;
+        }
+        let mut total = 0usize;
+        let mut add = |text: Option<&str>| {
+            if let Some(text) = text {
+                total = total.saturating_add(text.len());
+            }
+        };
+        if let Some(policy) = &self.version_policy {
+            add(policy.latest_version.as_deref());
+            add(policy.play_url.as_deref());
+            add(policy.sideload_url.as_deref());
+            add(policy.notice_id.as_deref());
+            add(policy.note.as_deref());
+        }
+        for ks in &self.kill_switches {
+            add(Some(&ks.scope));
+            add(ks.title.as_deref());
+            add(ks.message.as_deref());
+            add(ks.notice_id.as_deref());
+        }
+        for notice in &self.notices {
+            if notice.affected_scopes.len() > MAX_AFFECTED_SCOPES
+                || notice
+                    .channels
+                    .as_ref()
+                    .is_some_and(|list| list.len() > MAX_CHANNELS)
+            {
+                return false;
+            }
+            add(Some(&notice.id));
+            add(Some(&notice.title));
+            add(Some(&notice.short_message));
+            add(Some(&notice.body));
+            add(notice.action_label.as_deref());
+            add(notice.action_url.as_deref());
+            for scope in &notice.affected_scopes {
+                add(Some(scope));
+            }
+        }
+        total <= MAX_TOTAL_STRING_BYTES
     }
 }
 
@@ -444,18 +633,19 @@ pub fn evaluate_client_config(
     let latest_version = wire
         .version_policy
         .as_ref()
-        .and_then(|p| non_empty_trimmed(p.latest_version.as_deref()));
+        .and_then(|p| clean_version(p.latest_version.as_deref()));
     let update_button_label =
         format_update_button_label(runtime.install_channel, latest_version.as_deref());
 
     let update = wire.version_policy.as_ref().map(|policy| {
-        let force_update = policy
-            .min_build
-            .is_some_and(|min| runtime.app_build > 0 && runtime.app_build < min);
+        // Fail closed on an unknown build (`app_build == 0`, e.g. package info unreadable):
+        // it is treated as the oldest build, so a min/latest gate still forces the update
+        // instead of silently letting an unidentifiable build through.
+        let force_update = policy.min_build.is_some_and(|min| runtime.app_build < min);
         let update_available = force_update
             || policy
                 .latest_build
-                .is_some_and(|latest| runtime.app_build > 0 && runtime.app_build < latest);
+                .is_some_and(|latest| runtime.app_build < latest);
         ClientUpdateInfo {
             force_update,
             update_available,
@@ -472,22 +662,29 @@ pub fn evaluate_client_config(
     let mut seen_scopes = BTreeSet::new();
     let mut paused_scopes = Vec::new();
     for ks in &wire.kill_switches {
-        let scope = ks.scope.trim();
-        if scope.is_empty() || is_expired(ks.expires_at, now_secs) {
+        let Some(scope) = canonical_scope(&ks.scope) else {
+            continue;
+        };
+        if is_expired(ks.expires_at, now_secs) {
             continue;
         }
         if !matches_below_build(ks.below_build, runtime.app_build) {
             continue;
         }
-        if !seen_scopes.insert(scope.to_owned()) {
+        if !seen_scopes.insert(scope.clone()) {
             continue;
         }
         let title = non_empty_trimmed(ks.title.as_deref())
-            .unwrap_or_else(|| default_pause_title(scope, ks.below_build));
+            .unwrap_or_else(|| default_pause_title(&scope, ks.below_build));
         let message = non_empty_trimmed(ks.message.as_deref())
-            .unwrap_or_else(|| default_pause_message(scope, ks.below_build));
+            .unwrap_or_else(|| default_pause_message(&scope, ks.below_build));
         let (eta_short, eta_detail) = format_eta(ks.expires_at, now_secs, true);
-        let fix_action = if ks.below_build.is_some() {
+        // The pause itself always applies; only the fix differs. With no
+        // update destination the honest fix is Wait ("check again"), never
+        // an Update button pointing at another platform's store.
+        let fix_action = if ks.below_build.is_some()
+            && runtime.install_channel.has_update_destination()
+        {
             StatusFixAction::Update {
                 url: resolved_update_url.clone(),
                 label: update_button_label.clone(),
@@ -496,18 +693,21 @@ pub fn evaluate_client_config(
             StatusFixAction::Wait
         };
         paused_scopes.push(PausedScope {
-            scope: scope.to_owned(),
-            label: scope_label(scope),
+            label: scope_label(&scope),
+            is_vtop_scope: is_vtop_scope(&scope),
+            scope,
             title,
             message,
             notice_id: non_empty_trimmed(ks.notice_id.as_deref()),
             fix_build: ks.below_build,
-            update_url: ks.below_build.map(|_| resolved_update_url.clone()),
+            update_url: ks
+                .below_build
+                .filter(|_| runtime.install_channel.has_update_destination())
+                .map(|_| resolved_update_url.clone()),
             expires_at: ks.expires_at,
             eta_short,
             eta_detail,
             fix_action,
-            is_vtop_scope: is_vtop_scope(scope),
         });
     }
 
@@ -535,12 +735,14 @@ pub fn evaluate_client_config(
         if !channel_matches {
             continue;
         }
+        // Canonicalised and de-duplicated (order kept): the same scope spelled two
+        // ways is one affected scope, not two chips/labels downstream.
+        let mut seen_affected = BTreeSet::new();
         let affected_scopes: Vec<String> = notice
             .affected_scopes
             .iter()
-            .map(|s| s.trim())
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
+            .filter_map(|s| canonical_scope(s))
+            .filter(|scope| seen_affected.insert(scope.clone()))
             .collect();
         let mut linked_labels = Vec::new();
         let mut seen_labels = BTreeSet::new();
@@ -566,8 +768,17 @@ pub fn evaluate_client_config(
             }
         }
         let action_label = non_empty_trimmed(notice.action_label.as_deref());
-        let action_url = sanitize_https_url(notice.action_url.as_deref());
-        let fix_action = if notice.below_build.is_some() {
+        let action_url = sanitize_trusted_url(
+            notice.action_url.as_deref(),
+            if runtime.install_channel.has_update_destination() {
+                UrlKind::Notice
+            } else {
+                UrlKind::NoticeNoUpdateDestination
+            },
+        );
+        let fix_action = if notice.below_build.is_some()
+            && runtime.install_channel.has_update_destination()
+        {
             StatusFixAction::Update {
                 url: resolved_update_url.clone(),
                 label: update_button_label.clone(),
@@ -602,6 +813,37 @@ pub fn evaluate_client_config(
             eta_detail,
             fix_action,
             is_vtop_scope: notice_vtop,
+        });
+    }
+
+    // One notice per id: duplicates (a server bug, or a compromised config
+    // shadowing a real notice with a same-id impostor) must not both render,
+    // and `notice_by_id` / dismissal-by-id must resolve to exactly one. Keep
+    // the highest revision (then latest `updated_at`, then first seen) — the
+    // same ordering dismissal already assumes when a revision bump re-shows.
+    {
+        let mut best: BTreeMap<String, usize> = BTreeMap::new();
+        for (index, notice) in all_matching_notices.iter().enumerate() {
+            match best.get(&notice.id) {
+                None => {
+                    best.insert(notice.id.clone(), index);
+                }
+                Some(&kept) => {
+                    let current = &all_matching_notices[kept];
+                    if (notice.revision, notice.updated_at)
+                        > (current.revision, current.updated_at)
+                    {
+                        best.insert(notice.id.clone(), index);
+                    }
+                }
+            }
+        }
+        let keep: BTreeSet<usize> = best.into_values().collect();
+        let mut index = 0;
+        all_matching_notices.retain(|_| {
+            let kept = keep.contains(&index);
+            index += 1;
+            kept
         });
     }
 
@@ -860,12 +1102,14 @@ fn is_expired(expires_at: Option<u64>, now_secs: u64) -> bool {
     expires_at.is_some_and(|exp| now_secs >= exp)
 }
 
+/// Fail closed: an unknown build (`0`) counts as the oldest build, so a `below_build`
+/// kill-switch/notice still applies to it instead of failing open.
 fn matches_below_build(below_build: Option<u64>, app_build: u64) -> bool {
-    below_build.is_none_or(|b| app_build > 0 && app_build < b)
+    below_build.is_none_or(|b| app_build < b)
 }
 
 fn matches_min_build(min_build: Option<u64>, app_build: u64) -> bool {
-    min_build.is_none_or(|m| app_build > 0 && app_build >= m)
+    min_build.is_none_or(|m| app_build >= m)
 }
 
 fn non_empty_trimmed(raw: Option<&str>) -> Option<String> {
@@ -877,25 +1121,271 @@ fn non_empty_trimmed(raw: Option<&str>) -> Option<String> {
     }
 }
 
-fn sanitize_https_url(raw: Option<&str>) -> Option<String> {
+/// A remote `latestVersion` is interpolated into the update button ("Download v… APK"),
+/// so only a plain version shape may reach it: a compromised/mistyped config must not
+/// be able to put newlines, bidi controls, or a paragraph of spoofed copy on the
+/// button. Anything else is dropped (the button falls back to "Download APK").
+fn clean_version(raw: Option<&str>) -> Option<String> {
+    let version = non_empty_trimmed(raw)?;
+    // The button adds its own "v", so a supplied one is stripped, not doubled.
+    let version = version
+        .strip_prefix(|c: char| c == 'v' || c == 'V')
+        .map_or(version.as_str(), |rest| rest)
+        .to_owned();
+    let valid = version.len() <= 32
+        && version.starts_with(|c: char| c.is_ascii_digit())
+        && version
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+' | '_'));
+    valid.then_some(version)
+}
+
+/// Which trusted destination a remote-config URL is allowed to point at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UrlKind {
+    /// `versionPolicy.playUrl`: this app's Play listing only.
+    Play,
+    /// `versionPolicy.sideloadUrl`: this repo's GitHub releases (incl. direct APK assets) only.
+    Sideload,
+    /// Notice `actionUrl`: the Play listing, this repo, or the MITAOE ERP only.
+    Notice,
+    /// Notice `actionUrl` on a build with no update destination: the MITAOE
+    /// ERP only. A Play listing or a GitHub release/APK link would offer an
+    /// update this platform cannot install, so both are dropped.
+    NoticeNoUpdateDestination,
+}
+
+/// True when `host` + `path` (or the query/fragment `tail`) names a payment
+/// gateway or pay route. Payment is permanently out of the app (fees
+/// read-only, no gateway, no hand-off), so a payment URL must not survive
+/// remote-config sanitising into shell state either — the Kotlin opener
+/// refuses it, but a retained pay link is one future caller away from a
+/// hand-off (the ERP host is allowlisted below, its fee-payment path is
+/// not). Mirrors Kotlin's `isPaymentLikeHostAndPath` + `isPaymentLikeUrlTail`:
+/// percent-decoded (bounded), segment-exact short words, long gateway names
+/// anywhere in the squashed host+path, short ones only at a segment
+/// start/end, a compound segment ending in `pay` (`stripepay`, `amazonpay`,
+/// `autopay` — the pay-brand shape no token list enumerates; this copy had
+/// drifted from Kotlin's `isPayCompoundSegment`, so such a link survived
+/// sanitising here and was only refused at the opener), and the tail
+/// segment-scanned only so an opaque token there does not trip it.
+fn is_payment_like_url(host: &str, path: &str, tail: &str) -> bool {
+    fn percent_decoded(text: &str) -> String {
+        fn once(text: &str) -> String {
+            let bytes = text.as_bytes();
+            let mut out = String::with_capacity(text.len());
+            let mut i = 0;
+            while i < bytes.len() {
+                let hex = (bytes[i] == b'%' && i + 2 < bytes.len())
+                    .then(|| {
+                        let digit = |byte: u8| (byte as char).to_digit(16);
+                        match (digit(bytes[i + 1]), digit(bytes[i + 2])) {
+                            (Some(hi), Some(lo)) => u8::try_from(hi * 16 + lo).ok(),
+                            _ => None,
+                        }
+                    })
+                    .flatten()
+                    .filter(|byte| (0x20..=0x7e).contains(byte));
+                match hex {
+                    Some(byte) => {
+                        out.push(byte as char);
+                        i += 3;
+                    }
+                    None => {
+                        let ch = text[i..].chars().next().unwrap_or_default();
+                        out.push(ch);
+                        i += ch.len_utf8().max(1);
+                    }
+                }
+            }
+            out
+        }
+        let mut current = text.to_owned();
+        for _ in 0..3 {
+            let next = once(&current);
+            if next == current {
+                break;
+            }
+            current = next;
+        }
+        current
+    }
+    const SEGMENTS: &[&str] = &[
+        "pay", "payment", "payments", "checkout", "gateway", "upi", "gpay", "stripe",
+        "paypal", "adyen", "bharatpe", "mobikwik",
+    ];
+    const TOKENS: &[&str] = &[
+        "onlinepayment", "paynow", "hdfc", "billdesk", "razorpay", "payu", "ccavenue",
+        "easebuzz", "sabpaisa", "eazypay", "cashfree", "juspay", "paytm", "phonepe",
+        "instamojo", "worldline", "pinelabs", "payment", "checkout", "googlepay",
+        "billpay", "paybill", "paylink", "feepay", "payfee", "payonline", "payfees",
+        "proceedtopay", "freecharge", "sbiepay",
+    ];
+    // `display`/`gateway`/`company` end in `lay`/`way`/`pany`, never `pay`.
+    let is_pay_compound = |segment: &str| segment.len() > 3 && segment.ends_with("pay");
+    let host_and_path = format!("{host}{}", percent_decoded(path)).to_ascii_lowercase();
+    let segments: Vec<&str> = host_and_path
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|segment| !segment.is_empty())
+        .collect();
+    if segments
+        .iter()
+        .any(|segment| SEGMENTS.contains(segment) || is_pay_compound(segment))
+    {
+        return true;
+    }
+    let squashed: String = host_and_path
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect();
+    if TOKENS.iter().any(|token| {
+        if token.len() >= 6 {
+            squashed.contains(token)
+        } else {
+            segments
+                .iter()
+                .any(|segment| segment.starts_with(token) || segment.ends_with(token))
+        }
+    }) {
+        return true;
+    }
+    let decoded_tail = percent_decoded(tail).to_ascii_lowercase();
+    decoded_tail
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|segment| !segment.is_empty())
+        .any(|segment| {
+            SEGMENTS.contains(&segment)
+                || is_pay_compound(segment)
+                || TOKENS.contains(&segment)
+                || segment.contains("payment")
+                || segment.contains("checkout")
+                || segment.contains("payonline")
+                || segment.contains("payfees")
+                || segment.contains("proceedtopay")
+                || ["paynow", "payonline", "payfees", "proceedtopay", "makepayment"]
+                    .iter()
+                    .any(|prefix| segment.starts_with(prefix))
+        })
+}
+
+/// Validates a remote-config URL fail-closed and returns it canonicalised
+/// (`https://<lowercase-host><path>[?query][#fragment]`, default port dropped).
+///
+/// The previous check accepted *any* `https://` host, so a compromised or mistyped config
+/// could point the update/APK button — or a notice link — at an attacker page, including
+/// userinfo-disguised forms like `https://github.com@evil.example/app.apk` that read as
+/// GitHub but open `evil.example`. Now: exact scheme/host/path allowlist per [`UrlKind`],
+/// no userinfo, no non-443 port, no trailing-dot/lookalike host, no backslashes, and no
+/// literal or percent-encoded `.`/`..` path segments that could escape the trusted prefix.
+fn sanitize_trusted_url(raw: Option<&str>, kind: UrlKind) -> Option<String> {
     let trimmed = raw?.trim();
-    let rest = trimmed.strip_prefix("https://")?;
-    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
-    if host.is_empty()
-        || trimmed.chars().any(char::is_control)
-        || trimmed.chars().any(char::is_whitespace)
+    if trimmed.is_empty()
+        || trimmed
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || c == '\\')
     {
         return None;
     }
-    Some(trimmed.to_owned())
+    let (scheme, rest) = trimmed.split_once("://")?;
+    if !scheme.eq_ignore_ascii_case("https") {
+        return None;
+    }
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (authority, tail) = rest.split_at(authority_end);
+    // Any '@' is userinfo: the real host is what follows it, whatever the prefix claims.
+    if authority.is_empty() || authority.contains('@') {
+        return None;
+    }
+    let host = match authority.split_once(':') {
+        Some((host, "443")) => host,
+        Some(_) => return None,
+        None => authority,
+    }
+    .to_ascii_lowercase();
+    if host.ends_with('.')
+        || !host
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '.')
+    {
+        return None;
+    }
+    let (path_query, fragment) = match tail.split_once('#') {
+        Some((before, fragment)) => (before, Some(fragment)),
+        None => (tail, None),
+    };
+    let (path, query) = match path_query.split_once('?') {
+        Some((path, query)) => (path, Some(query)),
+        None => (path_query, None),
+    };
+    if path.split('/').any(|segment| {
+        segment == "." || segment == ".." || {
+            let lower = segment.to_ascii_lowercase();
+            lower.contains("%2e") || lower.contains("%2f") || lower.contains("%5c")
+        }
+    }) {
+        return None;
+    }
+
+    let is_play_listing = host == TRUSTED_PLAY_HOST
+        && path == TRUSTED_PLAY_PATH
+        && query.is_some_and(|q| {
+            let mut ids = q.split('&').filter_map(|pair| pair.strip_prefix("id="));
+            ids.next() == Some(TRUSTED_PLAY_ID) && ids.next().is_none()
+        });
+    let is_repo = host == TRUSTED_GITHUB_HOST
+        && (path == TRUSTED_REPO_PATH
+            || path
+                .strip_prefix(TRUSTED_REPO_PATH)
+                .is_some_and(|rest| rest.starts_with('/')));
+    let is_release = is_repo
+        && path
+            .strip_prefix(TRUSTED_REPO_PATH)
+            .is_some_and(|rest| rest == "/releases" || rest.starts_with("/releases/"));
+    let trusted = match kind {
+        UrlKind::Play => is_play_listing,
+        UrlKind::Sideload => is_release,
+        UrlKind::Notice => is_play_listing || is_repo || host == TRUSTED_ERP_HOST,
+        UrlKind::NoticeNoUpdateDestination => host == TRUSTED_ERP_HOST,
+    };
+    if !trusted
+        || (!matches!(kind, UrlKind::Notice | UrlKind::NoticeNoUpdateDestination)
+            && fragment.is_some())
+        // Never a payment page on a trusted host either: the ERP's
+        // fee-payment path, a repo path naming a gateway, or an SPA
+        // `#/checkout` fragment all drop here, not just at the opener.
+        || is_payment_like_url(&host, path, tail.strip_prefix(path).unwrap_or(tail))
+    {
+        return None;
+    }
+
+    let mut url = format!("https://{host}{path}");
+    if let Some(query) = query {
+        url.push('?');
+        url.push_str(query);
+    }
+    if let Some(fragment) = fragment {
+        url.push('#');
+        url.push_str(fragment);
+    }
+    Some(url)
 }
 
 fn resolve_update_url(policy: Option<&WireVersionPolicy>, channel: InstallChannel) -> String {
-    let candidate = policy.and_then(|p| match channel {
-        InstallChannel::Play => p.play_url.as_deref(),
-        InstallChannel::Sideload | InstallChannel::Debug => p.sideload_url.as_deref(),
-    });
-    sanitize_https_url(candidate).unwrap_or_else(|| channel.default_update_url().to_owned())
+    // No destination: remote config cannot supply one either — a `playUrl`
+    // or `sideloadUrl` in the payload is ignored, not trusted, on a build
+    // that has no store/sideload channel of its own.
+    if !channel.has_update_destination() {
+        return String::new();
+    }
+    let (candidate, kind) = match channel {
+        InstallChannel::Play => (policy.and_then(|p| p.play_url.as_deref()), UrlKind::Play),
+        InstallChannel::Sideload | InstallChannel::Debug => (
+            policy.and_then(|p| p.sideload_url.as_deref()),
+            UrlKind::Sideload,
+        ),
+        InstallChannel::Unavailable => unreachable!("returned above"),
+    };
+    sanitize_trusted_url(candidate, kind).unwrap_or_else(|| channel.default_update_url().to_owned())
 }
 
 fn format_update_button_label(channel: InstallChannel, latest_version: Option<&str>) -> String {
@@ -905,6 +1395,8 @@ fn format_update_button_label(channel: InstallChannel, latest_version: Option<&s
             Some(ver) => format!("Download v{ver} APK"),
             None => "Download APK".to_owned(),
         },
+        // Never a store/APK claim; UI must not render this as a button.
+        InstallChannel::Unavailable => "Update unavailable".to_owned(),
     }
 }
 
@@ -1153,7 +1645,10 @@ mod tests {
         assert!(!fixed_update.force_update);
         assert!(!fixed_update.update_available);
 
-        // Unset build (0) fails open on build-range rules, while matching global rules.
+        // Unset build (0) fails closed: treated as the oldest build, so below_build
+        // kill-switches/notices and the force-update gate still apply to it. Play channel
+        // because the sample notice targets play/sideload only; channel targeting is
+        // orthogonal to the unknown-build fallback (a Debug build would not see it).
         let mut with_global = wire.clone();
         with_global.kill_switches.push(WireKillSwitch {
             scope: page_scope("exams"),
@@ -1198,19 +1693,15 @@ mod tests {
             updated_at: NOW,
         });
 
-        let zero = evaluate_client_config(
-            &with_global,
-            &runtime(0, InstallChannel::Debug),
-            &empty,
-            NOW,
-        );
-        assert!(!zero.is_login_paused());
+        let zero =
+            evaluate_client_config(&with_global, &runtime(0, InstallChannel::Play), &empty, NOW);
+        assert!(zero.is_login_paused());
         assert!(zero.is_page_paused("exams").is_some());
-        assert_eq!(zero.notices.len(), 1);
-        assert_eq!(zero.notices[0].id, "global-info");
+        let zero_ids: Vec<&str> = zero.notices.iter().map(|n| n.id.as_str()).collect();
+        assert_eq!(zero_ids, vec!["vtop-login-1209", "global-info"]);
         let zero_update = zero.update.as_ref().expect("update info");
-        assert!(!zero_update.force_update);
-        assert!(!zero_update.update_available);
+        assert!(zero_update.force_update);
+        assert!(zero_update.update_available);
 
         // min_build matches when build >= min_build.
         let newer = evaluate_client_config(
@@ -1382,7 +1873,7 @@ mod tests {
     }
 
     #[test]
-    fn channel_filtering_and_https_url_sanitization() {
+    fn channel_filtering_and_trusted_url_sanitization() {
         let wire = WireClientConfig {
             schema: CLIENT_CONFIG_SCHEMA,
             updated_at: NOW,
@@ -1391,7 +1882,9 @@ mod tests {
                 latest_build: Some(3_002_700),
                 latest_version: Some("3.2.7".into()),
                 allow_offline_read: true,
-                play_url: Some("https://play.google.com/custom".into()),
+                play_url: Some(
+                    "https://play.google.com/store/apps/details?id=com.mitaoe.mate&hl=en".into(),
+                ),
                 sideload_url: Some("http://insecure.example/apk".into()),
                 notice_id: None,
                 note: None,
@@ -1407,7 +1900,7 @@ mod tests {
                     body: "Body".into(),
                     channels: Some(vec![InstallChannel::Play]),
                     action_label: Some("Open".into()),
-                    action_url: Some("https://status.example/mitaoe".into()),
+                    action_url: Some("https://mitaoe.mastersofterp.in/status".into()),
                     updated_at: NOW,
                     ..WireClientNotice::default()
                 },
@@ -1446,13 +1939,13 @@ mod tests {
         );
         assert_eq!(
             play_view.update.as_ref().expect("update").update_url,
-            "https://play.google.com/custom"
+            "https://play.google.com/store/apps/details?id=com.mitaoe.mate&hl=en"
         );
         let play_ids: Vec<&str> = play_view.notices.iter().map(|n| n.id.as_str()).collect();
         assert_eq!(play_ids, vec!["play-only", "all-channels"]);
         assert_eq!(
             play_view.notices[0].action_url.as_deref(),
-            Some("https://status.example/mitaoe")
+            Some("https://mitaoe.mastersofterp.in/status")
         );
 
         let sideload_view = evaluate_client_config(
@@ -1614,7 +2107,7 @@ mod tests {
                     title: "Exam schedule published".into(),
                     short_message: "Fall FAT dates are live.".into(),
                     action_label: Some("View PDF".into()),
-                    action_url: Some("https://exams.example/schedule".into()),
+                    action_url: Some("https://mitaoe.mastersofterp.in/exams/schedule".into()),
                     updated_at: NOW,
                     ..WireClientNotice::default()
                 },
@@ -1700,5 +2193,457 @@ mod tests {
         assert_eq!(sideload.update_button_label, "Download v3.2.9 APK");
         assert_eq!(route_to_scope("attendance"), Some("page:attendance"));
         assert_eq!(route_to_scope("unknown"), None);
+    }
+
+    #[test]
+    fn untrusted_remote_urls_and_miscased_scopes_fail_closed() {
+        // Any-host / userinfo-disguised / lookalike URLs are rejected for every kind.
+        for hostile in [
+            "https://evil.example/app.apk",
+            "https://github.com@evil.example/kunal4060/mitaoe-mate/releases/latest",
+            "https://play.google.com@evil.example/store/apps/details?id=com.mitaoe.mate",
+            "https://user@github.com/kunal4060/mitaoe-mate/releases/latest",
+            "https://github.com.evil.example/kunal4060/mitaoe-mate/releases/latest",
+            "https://evilgithub.com/kunal4060/mitaoe-mate/releases/latest",
+            "https://github.com/other/mitaoe-mate/releases/latest",
+            "https://github.com/kunal4060/mitaoe-mate-evil/releases/latest",
+            "https://github.com/kunal4060/mitaoe-mate/releases/%2e%2e/%2e%2e/other",
+            "https://github.com:8443/kunal4060/mitaoe-mate/releases/latest",
+            "https://github.com./kunal4060/mitaoe-mate/releases/latest",
+            "https://play.google.com/store/apps/details?id=com.evil.app",
+            "https://play.google.com/store/apps/details?id=com.mitaoe.mate&id=com.evil.app",
+            "http://github.com/kunal4060/mitaoe-mate/releases/latest",
+            "https://github.com\\@evil.example/kunal4060/mitaoe-mate/releases/latest",
+        ] {
+            for kind in [UrlKind::Play, UrlKind::Sideload, UrlKind::Notice] {
+                assert_eq!(sanitize_trusted_url(Some(hostile), kind), None, "{hostile}");
+            }
+        }
+        // Trusted destinations pass, canonicalised (scheme/host lowercased, :443 dropped).
+        assert_eq!(
+            sanitize_trusted_url(
+                Some("HTTPS://GitHub.COM:443/kunal4060/mitaoe-mate/releases/download/v1/app.apk"),
+                UrlKind::Sideload
+            )
+            .as_deref(),
+            Some("https://github.com/kunal4060/mitaoe-mate/releases/download/v1/app.apk")
+        );
+        assert_eq!(
+            sanitize_trusted_url(Some(DEFAULT_PLAY_URL), UrlKind::Play).as_deref(),
+            Some(DEFAULT_PLAY_URL)
+        );
+        assert_eq!(
+            sanitize_trusted_url(
+                Some("https://mitaoe.mastersofterp.in/notice#top"),
+                UrlKind::Notice
+            )
+            .as_deref(),
+            Some("https://mitaoe.mastersofterp.in/notice#top")
+        );
+        // Payment is permanently out, remote config included: a payment
+        // page on a trusted host (the ERP's own fee-payment route, an SPA
+        // checkout fragment, a gateway-named repo path) drops here, while
+        // the read-only fees page on the same host stays a valid link.
+        for hostile in [
+            "https://mitaoe.mastersofterp.in/student/onlinePayment",
+            "https://mitaoe.mastersofterp.in/payonline",
+            "https://mitaoe.mastersofterp.in/app#/checkout",
+            "https://mitaoe.mastersofterp.in/login?next=/paynow",
+            "https://github.com/kunal4060/mitaoe-mate/releases/download/v1/payment.apk",
+            // Compound pay-brand segments, in the path and in the tail alike:
+            // the Kotlin opener already refused these; sanitising must too.
+            "https://mitaoe.mastersofterp.in/stripepay",
+            "https://mitaoe.mastersofterp.in/app#/amazonpay",
+            "https://mitaoe.mastersofterp.in/login?next=/autopay",
+        ] {
+            for kind in [UrlKind::Notice, UrlKind::NoticeNoUpdateDestination] {
+                assert_eq!(sanitize_trusted_url(Some(hostile), kind), None, "{hostile}");
+            }
+        }
+        assert!(
+            sanitize_trusted_url(
+                Some("https://mitaoe.mastersofterp.in/fees/details"),
+                UrlKind::Notice
+            )
+            .is_some()
+        );
+        // Ordinary words ending in `lay`/`pany` are not pay compounds.
+        for benign in [
+            "https://mitaoe.mastersofterp.in/display/status",
+            "https://mitaoe.mastersofterp.in/company/notice",
+        ] {
+            assert!(
+                sanitize_trusted_url(Some(benign), UrlKind::Notice).is_some(),
+                "{benign}"
+            );
+        }
+        // A repo page is a valid notice link but not a valid APK/update destination.
+        assert!(
+            sanitize_trusted_url(
+                Some("https://github.com/kunal4060/mitaoe-mate/issues/1"),
+                UrlKind::Notice
+            )
+            .is_some()
+        );
+        assert_eq!(
+            sanitize_trusted_url(
+                Some("https://github.com/kunal4060/mitaoe-mate/issues/1"),
+                UrlKind::Sideload
+            ),
+            None
+        );
+
+        // End to end: hostile update/notice URLs fall back / drop, and miscased
+        // kill-switch scopes still pause (deduped against their canonical form).
+        let wire = WireClientConfig {
+            schema: CLIENT_CONFIG_SCHEMA,
+            updated_at: NOW,
+            version_policy: Some(WireVersionPolicy {
+                min_build: Some(3_002_700),
+                latest_build: Some(3_002_700),
+                play_url: Some("https://play.google.com@evil.example/x".into()),
+                sideload_url: Some("https://evil.example/app.apk".into()),
+                ..WireVersionPolicy::default()
+            }),
+            kill_switches: vec![
+                WireKillSwitch {
+                    scope: " VTOP_LOGIN ".into(),
+                    below_build: Some(3_002_700),
+                    ..WireKillSwitch::default()
+                },
+                WireKillSwitch {
+                    scope: "vtop_login".into(),
+                    below_build: None,
+                    ..WireKillSwitch::default()
+                },
+                WireKillSwitch {
+                    scope: "Page:Attendance".into(),
+                    below_build: None,
+                    ..WireKillSwitch::default()
+                },
+            ],
+            notices: vec![WireClientNotice {
+                id: "hostile-link".into(),
+                title: "Notice".into(),
+                body: "Body".into(),
+                action_label: Some("Open".into()),
+                action_url: Some("https://github.com@evil.example/x".into()),
+                affected_scopes: vec!["VTOP_ALL".into()],
+                updated_at: NOW,
+                ..WireClientNotice::default()
+            }],
+        };
+        for (channel, expected_url) in [
+            (InstallChannel::Play, DEFAULT_PLAY_URL),
+            (InstallChannel::Sideload, DEFAULT_SIDELOAD_URL),
+        ] {
+            let view =
+                evaluate_client_config(&wire, &runtime(3_002_607, channel), &BTreeMap::new(), NOW);
+            assert_eq!(
+                view.update.as_ref().expect("update").update_url,
+                expected_url
+            );
+            assert!(view.is_login_paused());
+            assert!(view.is_page_paused("attendance").is_some());
+            assert_eq!(view.paused_scopes.len(), 2);
+            let notice = view.notice_by_id("hostile-link").expect("notice");
+            assert_eq!(notice.action_url, None);
+            assert_eq!(notice.fix_action, StatusFixAction::Wait);
+            assert_eq!(notice.affected_scopes, vec!["vtop_all"]);
+            assert!(notice.is_vtop_scope);
+        }
+    }
+
+    #[test]
+    fn unavailable_channel_never_offers_play_or_apk_but_still_pauses() {
+        // iOS until its distribution channel is decided: even a payload that
+        // supplies (trusted) Play and sideload URLs must not turn into an
+        // update offer, while kill-switches and the force-update flag still
+        // apply so the UI can explain the gate honestly.
+        let wire = WireClientConfig {
+            schema: CLIENT_CONFIG_SCHEMA,
+            updated_at: NOW,
+            version_policy: Some(WireVersionPolicy {
+                min_build: Some(3_002_700),
+                latest_build: Some(3_002_700),
+                latest_version: Some("3.2.7".into()),
+                play_url: Some(DEFAULT_PLAY_URL.into()),
+                sideload_url: Some(DEFAULT_SIDELOAD_URL.into()),
+                ..WireVersionPolicy::default()
+            }),
+            kill_switches: vec![WireKillSwitch {
+                scope: SCOPE_VTOP_LOGIN.into(),
+                below_build: Some(3_002_700),
+                ..WireKillSwitch::default()
+            }],
+            notices: vec![
+                WireClientNotice {
+                    id: "play-link".into(),
+                    title: "Notice".into(),
+                    body: "Body".into(),
+                    below_build: Some(3_002_700),
+                    channels: Some(vec![InstallChannel::Play]),
+                    action_label: Some("Update".into()),
+                    action_url: Some(DEFAULT_PLAY_URL.into()),
+                    updated_at: NOW,
+                    ..WireClientNotice::default()
+                },
+                WireClientNotice {
+                    id: "erp-link".into(),
+                    title: "Notice".into(),
+                    body: "Body".into(),
+                    below_build: Some(3_002_700),
+                    action_label: Some("Open ERP".into()),
+                    action_url: Some("https://mitaoe.mastersofterp.in/status".into()),
+                    updated_at: NOW,
+                    ..WireClientNotice::default()
+                },
+                WireClientNotice {
+                    id: "apk-link".into(),
+                    title: "Notice".into(),
+                    body: "Body".into(),
+                    action_label: Some("Download".into()),
+                    action_url: Some(DEFAULT_SIDELOAD_URL.into()),
+                    updated_at: NOW,
+                    ..WireClientNotice::default()
+                },
+            ],
+        };
+        let view = evaluate_client_config(
+            &wire,
+            &runtime(3_002_607, InstallChannel::Unavailable),
+            &BTreeMap::new(),
+            NOW,
+        );
+        let update = view.update.as_ref().expect("update info");
+        assert!(update.force_update && update.update_available);
+        assert_eq!(update.update_url, "");
+        assert_eq!(view.update_button_label, "Update unavailable");
+        // Kill-switch still pauses; its fix is Wait, with no update URL.
+        let paused = view.paused_for(SCOPE_VTOP_LOGIN).expect("login paused");
+        assert_eq!(paused.fix_action, StatusFixAction::Wait);
+        assert_eq!(paused.update_url, None);
+        // Play-targeted notice does not match; ERP link survives as a Link,
+        // the GitHub-releases/APK link is dropped to Wait.
+        assert!(view.notice_by_id("play-link").is_none());
+        let erp = view.notice_by_id("erp-link").expect("erp notice");
+        assert!(matches!(erp.fix_action, StatusFixAction::Link { .. }));
+        let apk = view.notice_by_id("apk-link").expect("apk notice");
+        assert_eq!(apk.action_url, None);
+        assert_eq!(apk.fix_action, StatusFixAction::Wait);
+        // An unknown future channel name must not fail the whole parse
+        // (that would drop every kill-switch): it deserialises as
+        // Unavailable and simply matches no Play/Sideload/Debug build.
+        let parsed = WireClientConfig::parse_value(json!({
+            "schema": 1,
+            "killSwitches": [{ "scope": "vtop_login", "belowBuild": 3002700 }],
+            "notices": [{
+                "id": "future", "title": "T", "body": "B",
+                "channels": ["appstore"]
+            }]
+        }))
+        .expect("unknown channel still parses");
+        assert_eq!(parsed.kill_switches.len(), 1);
+        assert_eq!(
+            parsed.notices[0].channels,
+            Some(vec![InstallChannel::Unavailable])
+        );
+        assert_eq!(InstallChannel::default(), InstallChannel::Unavailable);
+    }
+
+    #[test]
+    fn one_malformed_entry_does_not_drop_kill_switches() {
+        // A mistyped notice field, an unknown severity and a spoofed latestVersion
+        // in one payload: the kill-switch must still pause, the unknown-severity
+        // notice still shows (as Info), and the version string must not reach the
+        // update button.
+        let parsed = WireClientConfig::parse_value(json!({
+            "schema": 1,
+            "updatedAt": NOW,
+            "versionPolicy": {
+                "latestBuild": 3_002_700,
+                "latestVersion": "3.2.7\nTap here to verify your password"
+            },
+            "killSwitches": [
+                { "scope": "vtop_login", "belowBuild": 3_002_700 }
+            ],
+            "notices": [
+                { "id": "broken", "title": "T", "body": "B", "revision": -1 },
+                {
+                    "id": "future-severity", "title": "T", "body": "B",
+                    "severity": "critical",
+                    "affectedScopes": ["VTOP_ALL", "vtop_all", "page:marks"]
+                }
+            ]
+        }))
+        .expect("supported schema salvages well-formed entries");
+        assert_eq!(parsed.kill_switches.len(), 1);
+        assert_eq!(parsed.kill_switches[0].scope, SCOPE_VTOP_LOGIN);
+        assert_eq!(parsed.notices.len(), 1);
+        assert_eq!(parsed.notices[0].severity, NoticeSeverity::Info);
+
+        let view = evaluate_client_config(
+            &parsed,
+            &runtime(3_002_607, InstallChannel::Sideload),
+            &BTreeMap::new(),
+            NOW,
+        );
+        assert!(view.is_login_paused(), "kill-switch survives the broken notice");
+        assert_eq!(view.update_button_label, "Download APK");
+        assert_eq!(
+            view.update.as_ref().expect("update").latest_version,
+            None
+        );
+        let notice = view.notice_by_id("future-severity").expect("notice shows");
+        assert_eq!(notice.affected_scopes, vec!["vtop_all", "page:marks"]);
+        // A plain version still reaches the button.
+        assert_eq!(clean_version(Some(" 3.2.7-beta.1 ")).as_deref(), Some("3.2.7-beta.1"));
+        assert_eq!(clean_version(Some("v3.2.7")).as_deref(), Some("3.2.7"));
+        assert_eq!(clean_version(Some(&"1".repeat(33))), None);
+
+        // But a payload whose kill-switches/versionPolicy cannot be read is None,
+        // so the caller keeps the previous config instead of unpausing everything.
+        for broken in [
+            json!({ "schema": 1, "killSwitches": [{ "scope": "vtop_login", "belowBuild": "soon" }] }),
+            json!({ "schema": 1, "killSwitches": { "scope": "vtop_login" } }),
+            json!({ "schema": 1, "versionPolicy": { "minBuild": "soon" }, "notices": [{ "id": 1 }] }),
+            json!({ "schema": 1, "updatedAt": "now", "notices": [{ "id": 1 }] }),
+        ] {
+            assert!(WireClientConfig::parse_value(broken).is_none());
+        }
+
+        // A `null` list/timestamp is an absent field, and a `notices` that is
+        // not even a list drops only the notices: in both shapes the
+        // kill-switch still applies instead of the payload being refused
+        // whole and the kept (older) config staying in force.
+        for salvaged in [
+            json!({
+                "schema": 1, "updatedAt": null,
+                "killSwitches": [{ "scope": "vtop_login", "belowBuild": 3_002_700 }],
+                "notices": null,
+            }),
+            json!({
+                "schema": 1,
+                "killSwitches": [{ "scope": "vtop_login", "belowBuild": 3_002_700 }],
+                "notices": { "id": "not-a-list" },
+            }),
+            json!({ "schema": 1, "killSwitches": null, "notices": [] }),
+        ] {
+            let parsed = WireClientConfig::parse_value(salvaged)
+                .expect("null/malformed notices must not refuse the payload");
+            assert!(parsed.notices.is_empty());
+        }
+        let parsed = WireClientConfig::parse_value(json!({
+            "schema": 1, "updatedAt": null,
+            "killSwitches": [{ "scope": "vtop_login", "belowBuild": 3_002_700 }],
+            "notices": { "id": "not-a-list" },
+        }))
+        .expect("kill-switch survives a malformed notices container");
+        assert_eq!(parsed.updated_at, 0);
+        assert_eq!(parsed.kill_switches.len(), 1);
+        let view = evaluate_client_config(
+            &parsed,
+            &runtime(3_002_607, InstallChannel::Sideload),
+            &BTreeMap::new(),
+            NOW,
+        );
+        assert!(view.is_login_paused());
+    }
+
+    #[test]
+    fn duplicate_notice_ids_collapse_and_oversized_configs_are_refused() {
+        // Same id twice: only the highest revision renders/resolves.
+        let wire = WireClientConfig {
+            schema: CLIENT_CONFIG_SCHEMA,
+            updated_at: NOW,
+            version_policy: None,
+            kill_switches: Vec::new(),
+            notices: vec![
+                WireClientNotice {
+                    id: "dup".into(),
+                    revision: 1,
+                    title: "Old".into(),
+                    body: "Old body".into(),
+                    updated_at: NOW,
+                    ..WireClientNotice::default()
+                },
+                WireClientNotice {
+                    id: "dup".into(),
+                    revision: 2,
+                    severity: NoticeSeverity::Danger,
+                    title: "New".into(),
+                    body: "New body".into(),
+                    updated_at: NOW - 100,
+                    ..WireClientNotice::default()
+                },
+                WireClientNotice {
+                    id: "dup".into(),
+                    revision: 2,
+                    title: "Same revision, older".into(),
+                    body: "Stale".into(),
+                    updated_at: NOW - 200,
+                    ..WireClientNotice::default()
+                },
+            ],
+        };
+        let view = evaluate_client_config(
+            &wire,
+            &runtime(3_002_607, InstallChannel::Play),
+            &BTreeMap::new(),
+            NOW,
+        );
+        assert_eq!(view.all_matching_notices.len(), 1);
+        assert_eq!(view.notice_by_id("dup").expect("dup").title, "New");
+
+        // Entry caps: an oversized payload is refused whole (kept config stays),
+        // on both the clean-parse and salvage paths.
+        let many_switches = json!({
+            "schema": 1,
+            "killSwitches": (0..257).map(|i| json!({ "scope": format!("page:p{i}") })).collect::<Vec<_>>(),
+        });
+        assert!(WireClientConfig::parse_value(many_switches).is_none());
+        let many_notices = json!({
+            "schema": 1,
+            "notices": (0..257).map(|i| json!({ "id": format!("n{i}"), "title": "T", "body": "B" })).collect::<Vec<_>>(),
+        });
+        assert!(WireClientConfig::parse_value(many_notices).is_none());
+        let at_cap = json!({
+            "schema": 1,
+            "killSwitches": [{ "scope": "vtop_login" }],
+            "notices": [{ "id": "ok", "title": "T", "body": "B" }],
+        });
+        assert!(WireClientConfig::parse_value(at_cap).is_some());
+
+        // Per-entry size is capped too: one notice with a huge body, or a huge
+        // affected-scopes list, is refused whole even though the entry counts
+        // are tiny (the Convex path has no upstream byte cap in this crate).
+        let huge_body = json!({
+            "schema": 1,
+            "killSwitches": [{ "scope": "vtop_login" }],
+            "notices": [{ "id": "big", "title": "T", "body": "x".repeat(256 * 1024) }],
+        });
+        assert!(WireClientConfig::parse_value(huge_body).is_none());
+        let many_scopes = json!({
+            "schema": 1,
+            "notices": [{
+                "id": "wide", "title": "T", "body": "B",
+                "affectedScopes": (0..65).map(|i| format!("page:p{i}")).collect::<Vec<_>>(),
+            }],
+        });
+        assert!(WireClientConfig::parse_value(many_scopes).is_none());
+
+        // A kill-switch scope that cannot be canonicalised is a kill-switch
+        // that cannot be read: refused whole, so the kept config's pauses stay
+        // instead of evaluation silently dropping the mistyped scope.
+        for scope in ["vtop-login", "", "page:", "vtop login"] {
+            let mistyped = json!({
+                "schema": 1,
+                "killSwitches": [{ "scope": scope }],
+            });
+            assert!(
+                WireClientConfig::parse_value(mistyped).is_none(),
+                "scope {scope:?} must refuse the payload"
+            );
+        }
     }
 }

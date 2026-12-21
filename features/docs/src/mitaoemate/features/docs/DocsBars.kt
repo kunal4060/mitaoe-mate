@@ -9,13 +9,19 @@ import com.composables.icons.lucide.SquareCheckBig
 import com.composables.icons.lucide.Trash2
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.composables.icons.lucide.ArrowUpDown
 import com.composables.icons.lucide.Check
@@ -38,12 +44,12 @@ internal fun SelectionBar(count: Int, allShown: Boolean, onClear: () -> Unit, on
         Modifier.fillMaxWidth().clip(AppTheme.shapes.pill).background(MaterialTheme.colorScheme.secondaryContainer).padding(4.dp).testTag("docs.selection"),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        IconAction(onClear, "Stop selecting", Modifier.testTag("docs.selection.clear")) { Icon(Lucide.X, "Stop selecting") }
-        Text("$count selected", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSecondaryContainer)
-        IconAction(onAll, if (allShown) "Select none" else "Select all", Modifier.testTag("docs.selection.all")) { Icon(if (allShown) Lucide.SquareCheckBig else Lucide.CheckCheck, if (allShown) "Select none" else "Select all") }
-        IconAction(onShare, "Share", Modifier.testTag("docs.selection.share")) { Icon(Lucide.Share2, "Share") }
-        IconAction(onDelete, "Delete", Modifier.testTag("docs.selection.delete")) { Icon(Lucide.Trash2, "Delete", tint = danger.base) }
-        if (onMore != null) IconAction(onMore, "More", Modifier.testTag("docs.selection.more")) { Icon(Lucide.EllipsisVertical, "More") }
+        IconAction(onClear, "Stop selecting", Modifier.testTag("docs.selection.clear")) { Icon(Lucide.X, null) }
+        Text("$count selected", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSecondaryContainer, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        IconAction(onAll, if (allShown) "Select none" else "Select all", Modifier.testTag("docs.selection.all")) { Icon(if (allShown) Lucide.SquareCheckBig else Lucide.CheckCheck, null) }
+        IconAction(onShare, "Share", Modifier.testTag("docs.selection.share")) { Icon(Lucide.Share2, null) }
+        IconAction(onDelete, "Delete", Modifier.testTag("docs.selection.delete")) { Icon(Lucide.Trash2, null, tint = danger.base) }
+        if (onMore != null) IconAction(onMore, "More", Modifier.testTag("docs.selection.more")) { Icon(Lucide.EllipsisVertical, null) }
     }
 }
 
@@ -72,16 +78,19 @@ internal fun SearchRow(query: String, onQuery: (String) -> Unit, sort: DocSort) 
     Row(Modifier.padding(bottom = Space.xs), verticalAlignment = Alignment.CenterVertically) {
         TextField(
             mitaoemate.ui.rememberSyncedTextFieldState(query, onQuery),
-            Modifier.weight(1f).testTag("docs.search"),
+            // Placeholder is not a label: it leaves the semantics tree once text
+            // is entered, and the field then announces only its value.
+            Modifier.weight(1f).semantics { contentDescription = "Search documents" }.testTag("docs.search"),
             placeholder = { Text("Search documents") },
             leadingIcon = { Icon(Lucide.Search, null, Modifier.size(18.dp)) },
             trailingIcon = { if (query.isNotEmpty()) IconAction(Lucide.X, { onQuery("") }, "Clear search") },
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
             lineLimits = TextFieldLineLimits.SingleLine,
             shape = AppTheme.shapes.pill,
             colors = TextFieldDefaults.colors(focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent),
         )
         Box {
-            IconAction({ menu = true }, "Sort", Modifier.testTag("docs.sort")) { Icon(Lucide.ArrowUpDown, "Sort") }
+            IconAction({ menu = true }, "Sort", Modifier.testTag("docs.sort")) { Icon(Lucide.ArrowUpDown, null) }
             DropdownMenu(menu, { menu = false }, Modifier.testTag("docs.sort.menu")) {
                 DocSort.entries.forEach { option ->
                     val picked = option == sort
@@ -94,6 +103,7 @@ internal fun SearchRow(query: String, onQuery: (String) -> Unit, sort: DocSort) 
                         },
                         leadingIcon = { Icon(if (picked) Lucide.Check else Lucide.ArrowUpDown, null, Modifier.size(18.dp)) },
                         modifier = Modifier.padding(horizontal = 6.dp).clip(AppTheme.shapes.tile)
+                            .semantics { selected = picked }
                             .background(if (picked) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
                             .testTag("docs.sort.${option.name.lowercase()}"),
                         colors = if (picked) MenuDefaults.itemColors(

@@ -13,8 +13,12 @@ fun PressScale(
     scale: Float = 0.98f,
     content: @Composable () -> Unit,
 ) {
+    // tappable multiplies its own 0.97 bounce by pressedScale, so divide it back out:
+    // [scale] is the total pressed scale callers asked for (0.95 meant 0.95, not 0.92).
+    // Role.Button: without it TalkBack announces a clickable with no button role.
+    val safeScale = if (scale.isFinite()) scale.coerceIn(0.8f, 1f) else 0.98f
     Box(
-        modifier.tappable(onPress, haptic = true, pressedScale = scale)
+        modifier.tappable(onPress, role = Role.Button, haptic = true, pressedScale = safeScale / 0.97f)
             .then(if (semanticsLabel != null) Modifier.semantics { contentDescription = semanticsLabel } else Modifier),
     ) { content() }
 }

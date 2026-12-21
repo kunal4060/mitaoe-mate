@@ -19,6 +19,8 @@ import platform.Foundation.NSCachesDirectory
 import platform.Foundation.NSDate
 import platform.Foundation.NSFileManager
 import platform.Foundation.NSFileSize
+import platform.Foundation.NSFileType
+import platform.Foundation.NSFileTypeRegular
 import platform.Foundation.NSNumber
 import platform.Foundation.NSSearchPathForDirectoriesInDomains
 import platform.Foundation.NSUserDomainMask
@@ -33,6 +35,7 @@ import platform.darwin.dispatch_semaphore_create
 import platform.darwin.dispatch_semaphore_signal
 import platform.darwin.dispatch_semaphore_wait
 import platform.darwin.dispatch_time
+import mitaoemate.platform.isMainThread
 import mitaoemate.platform.postMain
 import mitaoemate.ui.LocalNav
 
@@ -55,15 +58,38 @@ internal actual fun rememberVtopAssetCache(): VtopAssetCache = WebKitCache
 internal object WebKitCache : VtopAssetCache {
     /** WebKit doesn't tell its cache's size, so this adds up its folder: in Caches, or the bundle id's folder there. */
     override fun bytes(): Long {
-        val caches = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, true).first() as String
+        val caches = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, true)
+            .firstOrNull() as? String ?: return 0L
         val files = NSFileManager.defaultManager
-        return listOf("$caches/WebKit", "$caches/${NSBundle.mainBundle.bundleIdentifier}/WebKit").sumOf { folder ->
-            files.subpathsAtPath(folder).orEmpty().sumOf { (files.attributesOfItemAtPath("$folder/$it", error = null)?.get(NSFileSize) as? NSNumber)?.longLongValue ?: 0L }
+        // Regular files only: subpaths include the directories themselves,
+        // whose own NSFileSize would be counted on top of their contents.
+        // A missing bundle id must not invent a "null/WebKit" folder either.
+        val folders = listOfNotNull(
+            "$caches/WebKit",
+            NSBundle.mainBundle.bundleIdentifier?.takeIf { it.isNotEmpty() }?.let { "$caches/$it/WebKit" },
+        ).distinct()
+        var total = 0L
+        for (folder in folders) {
+            for (subpath in files.subpathsAtPath(folder).orEmpty()) {
+                val attributes = files.attributesOfItemAtPath("$folder/$subpath", error = null) ?: continue
+                if (attributes[NSFileType] != NSFileTypeRegular) continue
+                val size = (attributes[NSFileSize] as? NSNumber)?.longLongValue ?: 0L
+                if (size > 0L) total = if (Long.MAX_VALUE - total < size) Long.MAX_VALUE else total + size
+            }
         }
+        return total
     }
 
-    /** Cookies and the site's storage stay. Waits for WebKit, which answers on the main thread, so never call it there. */
+    /**
+     * Cookies and the site's storage stay. Off the main thread this waits for WebKit, which
+     * answers on the main thread; on it, waiting would freeze the app for the whole timeout
+     * (the answer can never arrive), so the clear is simply started.
+     */
     override fun clear() {
+        if (isMainThread()) {
+            WKWebsiteDataStore.defaultDataStore().removeDataOfTypes(setOf(WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache), NSDate.distantPast) {}
+            return
+        }
         val cleared = dispatch_semaphore_create(0)
         postMain {
             WKWebsiteDataStore.defaultDataStore().removeDataOfTypes(setOf(WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache), NSDate.distantPast) {
@@ -102,6 +128,11 @@ internal actual fun VtopWebSurface(
                 browser.create(background.toUIColor()).also { web ->
                     postMain { if (browser.view == web) currentOnViewAttached(generation) }
                 }
+            },
+            // A theme change while the surface stays composed recolours behind the page too.
+            update = { web ->
+                web.backgroundColor = background.toUIColor()
+                web.scrollView.backgroundColor = background.toUIColor()
             },
             modifier = modifier,
             // The page gets every touch at once, rather than after Compose has passed on it.

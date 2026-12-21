@@ -18,8 +18,10 @@ import mitaoemate.core.Doc
 import mitaoemate.core.DocKind
 import mitaoemate.core.DocSort
 import mitaoemate.core.queryDocs
+import mitaoemate.data.AppStore
 import mitaoemate.data.Docs
 import mitaoemate.data.attempt
+import mitaoemate.data.demo
 import mitaoemate.observability.Log
 import mitaoemate.observability.StateRegistry
 import mitaoemate.observability.flow
@@ -45,13 +47,36 @@ internal fun DocsScreen() {
     var kind by rememberSaveable { mutableStateOf<DocKind?>(null) }
     var selected by remember { mutableStateOf(emptySet<String>()) }
     var confirmDelete by remember { mutableStateOf(false) }
+    // One external handoff at a time: staging a copy for the chooser can take a
+    // while, and the card/share button stayed tappable throughout, so a double
+    // tap stacked two choosers (and two staged copies). Set synchronously on
+    // the tap, before the launch, so the second tap sees it.
+    var handingOff by remember { mutableStateOf(false) }
     val all = Docs.docs
     val sort = Docs.sort
     val kinds = remember(all) { all.map { it.kind }.distinct().sorted() }
-    val shown = remember(all, sort, query, kind) { queryDocs(all, sort, query, kind) }
-    val searching = query.isNotBlank() || kind != null
+    // Deleting the last doc of the picked kind must not strand the filter: the chips row hides
+    // at one kind, so a stale pick would show "0 of N" with no way to clear it. Ignore a pick
+    // with no docs left, and drop it once the library is known non-empty (not while it loads).
+    val pickedKind = kind?.takeIf { it in kinds }
+    LaunchedEffect(all.isEmpty(), kinds, kind) {
+        if (all.isNotEmpty() && kind != null && kind !in kinds) kind = null
+    }
+    val shown = remember(all, sort, query, pickedKind) { queryDocs(all, sort, query, pickedKind) }
+    val searching = query.isNotBlank() || pickedKind != null
     val picked = remember(all, selected) { all.filter { it.id in selected } }
     val selecting = picked.isNotEmpty()
+    // A doc removed outside this screen (folder reconcile, another surface) must not leave a
+    // stale id selected: if that id is ever re-added it would resurrect as selected, and a
+    // delete dialog open at the time would offer to delete "0 documents". The actions
+    // sheet's id had the same hole: it vanished with the doc, then resurrected unasked
+    // if the id was ever re-added.
+    LaunchedEffect(all, confirmDelete, picked.isEmpty(), actions) {
+        val live = all.mapTo(mutableSetOf()) { it.id }
+        if (selected.any { it !in live }) selected = selected intersect live
+        if (confirmDelete && picked.isEmpty()) confirmDelete = false
+        if (actions != null && actions !in live) actions = null
+    }
     DocsBackHandler(selecting) { selected = emptySet() }
     val toggle = { doc: Doc -> selected = if (doc.id in selected) selected - doc.id else selected + doc.id }
 
@@ -61,30 +86,54 @@ internal fun DocsScreen() {
     }
 
     fun open(doc: Doc) {
+        if (doc.kind == DocKind.FILE) {
+            if (handingOff) return
+            handingOff = true
+        }
         scope.launch {
-            flow("docs.open") { f -> Log.info(SRC, "open", f, mapOf("kind" to doc.kind.name)) }
-            if (doc.kind == DocKind.FILE) {
-                openDocExternally(doc)
-                Docs.opened(doc.id)
-            } else {
-                opener.open(doc.id, doc.name)
+            try {
+                flow("docs.open") { f -> Log.info(SRC, "open", f, mapOf("kind" to doc.kind.name)) }
+                if (doc.kind == DocKind.FILE) {
+                    // The platform opener can throw (no handler, revoked grant, staging failure);
+                    // unwrapped it escaped this launch and crashed instead of toasting.
+                    attempt { openDocExternally(doc) }
+                        // False = nothing opened (already toasted): marking it opened put a
+                        // never-opened file at the top of Recently opened.
+                        .onSuccess { opened -> if (opened) Docs.opened(doc.id) }
+                        .onFailure { e ->
+                            Log.warn(SRC, "open failed: ${e::class.simpleName}")
+                            showToast("Couldn't open that file", "Please try again.")
+                        }
+                } else {
+                    opener.open(doc.id, doc.name)
+                }
+            } finally {
+                if (doc.kind == DocKind.FILE) handingOff = false
             }
         }
     }
 
+    // Before the index is read the library looks empty; showing the empty state (and its
+    // Import button) then swapping in the grid is a false "you have no documents" flash.
+    if (!Docs.isLoaded) return Loading()
+
     if (all.isEmpty()) {
-        return Box(Modifier.fillMaxSize().padding(LocalContentPadding.current), Alignment.Center) {
-            EmptyView(
-                Lucide.Files,
-                "Your documents",
-                Modifier.testTag("docs.empty"),
-                message = "Downloaded course files, PDFs and documents you import live here.",
-                action = {
-                    Button({ import() }, Modifier.testTag("docs.import")) {
-                        Icon(Lucide.FilePlus, null, Modifier.size(16.dp))
-                        Text("Import a document")
-                    }
-                })
+        return Column(Modifier.fillMaxSize().padding(LocalContentPadding.current)) {
+            DemoDataLabel(Modifier.padding(Space.sm))
+            Box(Modifier.weight(1f).fillMaxWidth(), Alignment.Center) {
+                EmptyView(
+                    Lucide.Files,
+                    "Your documents",
+                    Modifier.testTag("docs.empty"),
+                    message = "Downloaded course files, PDFs and documents you import live here.",
+                    action = {
+                        Button({ import() }, Modifier.testTag("docs.import")) {
+                            Icon(Lucide.FilePlus, null, Modifier.size(16.dp))
+                            Text("Import a document")
+                        }
+                    },
+                )
+            }
         }
     }
 
@@ -99,17 +148,42 @@ internal fun DocsScreen() {
         verticalArrangement = Arrangement.spacedBy(8.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+        // Only for the demo account: an always-present item that renders nothing still
+        // takes a grid row and its 8.dp spacing, leaving a blank gap for real accounts.
+        if (AppStore.view.account.demo) item(span = { GridItemSpan(maxLineSpan) }, key = "demo_label") { DemoDataLabel() }
         item(span = { GridItemSpan(maxLineSpan) }, key = "search") { SearchRow(query, { query = it }, sort) }
-        if (kinds.size > 1) item(span = { GridItemSpan(maxLineSpan) }, key = "kinds") { KindChips(kinds, kind) { kind = it } }
+        if (kinds.size > 1) item(span = { GridItemSpan(maxLineSpan) }, key = "kinds") { KindChips(kinds, pickedKind) { kind = it } }
         item(span = { GridItemSpan(maxLineSpan) }, key = "count") {
             if (selecting) return@item SelectionBar(
                 picked.size,
-                allShown = shown.all { it.id in selected },
+                // shown.all{} is vacuously true when a search hides everything, which
+                // labelled the button "Select none" over an empty grid.
+                allShown = shown.isNotEmpty() && shown.all { it.id in selected },
                 onClear = { selected = emptySet() },
-                onAll = { selected = if (shown.all { it.id in selected }) emptySet() else selected + shown.map { it.id } },
+                // Select/deselect only what is shown: clearing everything would silently
+                // drop picks made under another search/filter that the user cannot see.
+                onAll = {
+                    selected = if (shown.isNotEmpty() && shown.all { it.id in selected }) {
+                        selected - shown.mapTo(mutableSetOf()) { it.id }
+                    } else {
+                        selected + shown.map { it.id }
+                    }
+                },
                 onShare = {
-                    scope.logAction("docs.share", SRC, "share ${picked.size}")
-                    shareMultipleDocs(picked)
+                    if (!handingOff) {
+                        handingOff = true
+                        scope.logAction("docs.share", SRC, "share ${picked.size}")
+                        scope.launch {
+                            try {
+                                attempt { shareMultipleDocs(picked) }.onFailure { e ->
+                                    Log.warn(SRC, "share failed: ${e::class.simpleName}")
+                                    showToast("Couldn't share those files", "Please try again.")
+                                }
+                            } finally {
+                                handingOff = false
+                            }
+                        }
+                    }
                 },
                 onDelete = { confirmDelete = true },
                 onMore = picked.singleOrNull()?.let { { actions = it.id; selected = emptySet() } },
@@ -138,15 +212,23 @@ internal fun DocsScreen() {
         }
         if (shown.isEmpty()) {
             item(span = { GridItemSpan(maxLineSpan) }, key = "none") {
-                EmptyView(Lucide.Search, "No documents found", action = { Button({ query = "" }, variant = ButtonVariant.Ghost) { Text("Clear search") } })
+                EmptyView(Lucide.Search, "No documents found", action = { Button({ query = ""; kind = null }, variant = ButtonVariant.Ghost) { Text(if (pickedKind != null) "Clear filters" else "Clear search") } })
             }
         }
         itemsIndexed(shown, key = { _, d -> d.id }) { i, doc ->
-            DocCard(doc, i, Modifier.animateItem(), doc.id in selected, onOpen = { if (selecting) toggle(doc) else open(doc) }, onLongPress = { toggle(doc) })
+            DocCard(doc, i, Modifier.animateItem(), doc.id in selected, selecting, onOpen = { if (selecting) toggle(doc) else open(doc) }, onLongPress = { toggle(doc) })
         }
     }
-    actions?.let(Docs::byId)?.let { DocActions(it, scope) { actions = null } }
-    if (confirmDelete) {
+    actions?.let(Docs::byId)?.let {
+        DocActions(
+            it,
+            scope,
+            { actions = null },
+            claimHandoff = { if (handingOff) false else { handingOff = true; true } },
+            releaseHandoff = { handingOff = false },
+        )
+    }
+    if (confirmDelete && picked.isNotEmpty()) {
         val gone = picked
         AppDialog(
             { confirmDelete = false },
@@ -156,14 +238,27 @@ internal fun DocsScreen() {
                 confirmDelete = false
                 selected = emptySet()
                 scope.launch {
-                    attempt {
-                        flow("docs.delete") { f ->
-                            gone.forEach { Docs.remove(it.id) }
-                            Log.info(SRC, "delete", f, mapOf("deleted" to "${gone.size}", "count" to "${Docs.docs.size}"))
+                    // One failure must not strand the rest: a single throw used
+                    // to stop the loop with the selection already cleared, so
+                    // the remaining documents stayed with no sign which ones.
+                    var deleted = 0
+                    var failed = 0
+                    flow("docs.delete") { f ->
+                        gone.forEach { doc ->
+                            attempt { Docs.remove(doc.id) }
+                                .onSuccess { deleted++ }
+                                .onFailure { e ->
+                                    failed++
+                                    Log.warn(SRC, "delete failed: ${e::class.simpleName}", f)
+                                }
                         }
-                    }.onFailure { e ->
-                        Log.warn(SRC, "delete failed: ${e::class.simpleName}")
-                        showToast("Something went wrong", "Please try again.")
+                        Log.info(SRC, "delete", f, mapOf("deleted" to "$deleted", "failed" to "$failed", "count" to "${Docs.docs.size}"))
+                    }
+                    if (failed > 0) {
+                        showToast(
+                            if (deleted == 0) "Couldn't delete those documents" else "Deleted $deleted of ${gone.size} documents",
+                            "Please try again.",
+                        )
                     }
                 }
             },

@@ -15,7 +15,7 @@ fn core(name: &str) -> (Core, std::path::PathBuf) {
         fs::write(dir.join(PAGES).join(semester).join("marks_seen.json"), "{}").unwrap();
     }
     fs::write(dir.join(PAGES).join("profile.json"), "{}").unwrap();
-    let core = Core::for_test(&dir);
+    let core = Core::for_test_on(&dir, Shared::default().debuggable_for_test());
     (core, dir)
 }
 
@@ -159,11 +159,8 @@ fn forwarding_server_override() {
         core.dev_set_forwarding_server("f".into(), Some("ftp://x".into()))
             .is_err()
     );
-    // Non-loopback http:// is rejected in non-debuggable builds.
-    assert!(
-        core.dev_set_forwarding_server("f".into(), Some("http://example.com".into()))
-            .is_err()
-    );
+    // Non-debuggable builds refuse the whole dev surface (gate test below),
+    // so the http:// allowance here is debuggable/loopback only.
     core.dev_set_forwarding_server("f".into(), Some(" https://server.example.com/ ".into()))
         .unwrap();
     assert_eq!(
@@ -257,4 +254,174 @@ fn accepted_password_is_kept_only_for_the_saved_account() {
     });
     let kept = core.read_account().unwrap();
     assert!(kept.password() == Some("new") && !kept.rejected);
+}
+
+#[tokio::test]
+async fn dev_surface_and_saved_password_are_refused_when_not_debuggable() {
+    // A release-like core: no platform DevConfig, so the gate is closed even
+    // though the developer module and its FFI exports ship in the build.
+    let dir = std::env::temp_dir().join(format!("vmate-core-dev-gate-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let core = Core::for_test(&dir);
+    core.write_account(
+        &Account {
+            username: "22BCE0001".into(),
+            password: "pw-1".into(),
+            registration_number: None,
+        },
+        false,
+    );
+
+    assert_eq!(core.saved_password("f".into()), None);
+    assert!(core.dev_cookie_editor_json("f".into()).await.is_err());
+    assert!(
+        core.dev_set_account("f".into(), "other".into(), "pw-2".into())
+            .await
+            .is_err()
+    );
+    assert!(core.dev_clear_session("f".into()).await.is_err());
+    assert!(core.dev_clear_cache("f".into(), CacheScope::All).is_err());
+    assert!(core.dev_reset_semester("f".into()).is_err());
+    assert_eq!(core.dev_forwarding_server("f".into()), "");
+    assert!(
+        core.dev_set_forwarding_server("f".into(), Some("https://server.example.com".into()))
+            .is_err()
+    );
+    // Nothing was replaced or cleared behind the gate.
+    let saved = core.read_account().unwrap();
+    assert!(saved.username == "22BCE0001" && saved.password() == Some("pw-1"));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn reuse_limit_rejects_future_saved_at_and_cookie_editor_keeps_empty_values() {
+    assert!(!within(10_000, 5_000, 30), "future saved-at is not fresh");
+    assert!(within(5_000, 5_000, 30));
+    let cookies = cookie_editor("A=1; EMPTY=; B=2");
+    assert_eq!(cookies.len(), 3);
+    assert_eq!(cookies[1]["name"].as_str(), Some("EMPTY"));
+    assert_eq!(cookies[1]["value"].as_str(), Some(""));
+}
+
+#[test]
+fn semester_id_cannot_aim_cache_clear_outside_pages() {
+    let (core, dir) = core("traversal");
+    // A server-supplied semester id that is a path traversal, picked in the
+    // saved list: clearing its cache must delete nothing outside pages/.
+    let outside = dir.join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("keep.txt"), "keep").unwrap();
+    fs::write(
+        dir.join(SEMESTERS),
+        r#"{"semesters":[{"id":"../outside","name":"Evil"}],"update_time":7}"#,
+    )
+    .unwrap();
+    fs::write(dir.join(SELECTED), r#""../outside""#).unwrap();
+    core.dev_clear_cache("f".into(), CacheScope::Semester)
+        .unwrap();
+    assert!(outside.join("keep.txt").exists());
+    assert!(core.page_path(ATTENDANCE).is_none());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[cfg(feature = "remote-server")]
+fn forwarding_server_url_validation() {
+    assert!(valid_server_url("https://server.example.com"));
+    assert!(valid_server_url("http://127.0.0.1:8787/path"));
+    assert!(!valid_server_url("https://"));
+    assert!(!valid_server_url("https://user:pass@server.example.com"));
+    assert!(!valid_server_url("https://server.example.com\nhttps://evil.example"));
+    assert!(!valid_server_url("https://exa mple.com"));
+    // Paths are appended to this base: query/fragment/backslash and a
+    // non-existent port would break or redirect every later call.
+    assert!(!valid_server_url("https://server.example.com?x=1"));
+    assert!(!valid_server_url("https://server.example.com#frag"));
+    assert!(!valid_server_url("https://server.example.com\\@evil.example"));
+    assert!(!valid_server_url("https://server.example.com:99999"));
+    assert!(!valid_server_url("https://server.example.com:abc"));
+    assert!(valid_server_url("https://[::1]:8787/path"));
+    // No host at all, junk after the IP-literal bracket, a second colon
+    // in a plain host and port 0 all saved a server that never existed.
+    assert!(!valid_server_url("https://:8787"));
+    assert!(!valid_server_url("https://[]"));
+    assert!(!valid_server_url("https://[::1]junk"));
+    assert!(!valid_server_url("https://[::1]junk:8787"));
+    assert!(!valid_server_url("https://server.example.com:80:90"));
+    assert!(!valid_server_url("https://server.example.com:0"));
+    assert!(is_loopback_url("http://127.0.0.1:8787"));
+    assert!(is_loopback_url("http://localhost"));
+    assert!(!is_loopback_url("http://127.0.0.1.evil.example"));
+    assert!(!is_loopback_url("http://localhost.evil.example:8787"));
+}
+
+#[test]
+fn disk_touching_dev_actions_refuse_during_demo_preview() {
+    // Preview promises the real student's files stay untouched; these
+    // actions bypass its RAM overlay, so they must refuse, not write.
+    let (core, dir) = core("preview-guard");
+    futures_lite::future::block_on(
+        core.open_demo_preview("f", crate::demo::BUNDLE.as_bytes().to_vec()),
+    )
+    .unwrap();
+    assert!(core.is_demo_preview());
+    assert!(futures_lite::future::block_on(core.dev_clear_session("f".into())).is_err());
+    assert!(
+        futures_lite::future::block_on(core.dev_set_account(
+            "f".into(),
+            "22BCE0009".into(),
+            "pw-9".into()
+        ))
+        .is_err()
+    );
+    assert!(core.dev_clear_cache("f".into(), CacheScope::All).is_err());
+    assert!(core.dev_set_forwarding_server("f".into(), None).is_err());
+    assert!(dir.join(PAGES).join("AP1").exists(), "real pages deleted");
+    assert!(!dir.join(ACCOUNT).exists(), "saved account overwritten");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn simulate_changes_survives_absurd_cached_counts() {
+    // Tampered/server counts near u32::MAX: `attended * 100` must not
+    // overflow (debug panic / release wrap to a nonsense percentage).
+    let (core, dir) = core("simulate-overflow");
+    let page = dir.join(PAGES).join("AP1");
+    fs::write(page.join(ATTENDANCE), r#"{"records":[{"serial":"1","category":"","course_name":"A","course_code":"A","course_type":"ETH","faculty_detail":"","classes_attended":"4294967295","total_classes":"4294967295","attendance_percentage":"100","attendence_fat_cat":"","debar_status":"","course_id":"x"}],"semester_id":"AP1","update_time":1}"#).unwrap();
+    assert!(core.dev_simulate_changes("f".into()).unwrap() >= 1);
+    let data: AttendanceData =
+        serde_json::from_slice(&fs::read(page.join(ATTENDANCE)).unwrap()).unwrap();
+    assert_eq!(data.records[0].attendance_percentage, "100");
+    assert_eq!(data.records[0].classes_attended, "4294967294");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn drop_latest_history_in_preview_lists_ram_not_the_real_folder() {
+    // Preview histories live in RAM; listing the folder on disk enumerated
+    // the real student's files and missed the demo's, so the trim found
+    // nothing (and read real file names into the preview).
+    let (core, dir) = core("preview-history");
+    futures_lite::future::block_on(
+        core.open_demo_preview("f", crate::demo::BUNDLE.as_bytes().to_vec()),
+    )
+    .unwrap();
+    let Some(history_dir) = core.page_path(ATTENDANCE_DETAIL) else {
+        panic!("demo semester not picked in preview");
+    };
+    let record = |serial: &str, date: &str| json!({"serial": serial, "date": date, "slot": "A1", "day_time": "", "status": "Present", "remark": ""});
+    let history = json!({
+        "records": [record("1", "01-Jul-2026"), record("2", "03-Jul-2026")],
+        "semester_id": "2026-27-SEM3", "update_time": 1, "course_id": "x", "course_type": "ETH",
+    });
+    core.write_bytes(
+        &format!("{history_dir}/x.json"),
+        history.to_string().as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(core.dev_drop_latest_history("f".into()).unwrap(), 1);
+    // The real student's folder was neither listed into the result nor touched.
+    assert!(dir.join(PAGES).join("AP1").join(ATTENDANCE_DETAIL).exists());
+    let _ = fs::remove_dir_all(&dir);
 }

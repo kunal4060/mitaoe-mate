@@ -15,18 +15,30 @@ import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import mitaoemate.ui.AppTheme
 import mitaoemate.ui.nums
+import mitaoemate.ui.system.isReducedMotion
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun GpaTrend(points: List<Pair<String, Double>>, modifier: Modifier = Modifier) {
+    // A trend needs at least two finite points on the 0–10 scale; anything
+    // else (empty, single, NaN, out-of-range drift) draws nothing rather
+    // than crashing on minOf or dividing by a zero/NaN scale below.
+    // Out-of-range points are dropped, not clamped: clamping relabelled
+    // a drift GPA of 100 as a real 10.00 point (and -5 as 0.00).
+    val pts = points.filter { it.second.isFinite() && it.second in 0.0..10.0 }
+    if (pts.size < 2) return
     val accent = AppTheme.tones.accent
     val hole = AppTheme.tones.accentTone.subtle
     val valueStyle = MaterialTheme.typography.labelMedium.nums(fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
     val measurer: TextMeasurer = rememberTextMeasurer()
-    val play = remember { !trendDrawn }
+    // Reduced motion draws the finished trend at once, like the shell.
+    val reduced = isReducedMotion()
+    val play = remember { !trendDrawn && !reduced }
     val draw = remember { Animatable(if (play) 0f else 1f) }
     val halo = remember { Animatable(if (play) 0f else 1f) }
     LaunchedEffect(Unit) {
@@ -35,20 +47,33 @@ internal fun GpaTrend(points: List<Pair<String, Double>>, modifier: Modifier = M
         draw.animateTo(1f, tween(Motion.DRAW, easing = EaseOutQuint))
         halo.animateTo(1f, tween(Motion.LINGER, easing = EaseOutQuint))
     }
-    val lo = (points.minOf { it.second } - 0.5).coerceIn(0.0, 10.0)
-    val hi = (points.maxOf { it.second } + 0.3).coerceIn(0.0, 10.0)
+    // Keep a real scale even when every point sits on a boundary (all 10s
+    // or all 0s): hi - lo is the divisor for every point's height.
+    var lo = (pts.minOf { it.second } - 0.5).coerceIn(0.0, 10.0)
+    var hi = (pts.maxOf { it.second } + 0.3).coerceIn(0.0, 10.0)
+    if (hi - lo < 0.3) {
+        hi = minOf(10.0, lo + 0.3)
+        lo = maxOf(0.0, hi - 0.3)
+    }
     Column(
-        modifier.fillMaxWidth().testTag("grades.trend").semantics {
-            contentDescription = points.joinToString(", ") { "${it.first} ${it.second.fixed2()}" }
+        // Merged: the description already reads every session and value, so
+        // the axis labels below must not be separate TalkBack stops.
+        modifier.fillMaxWidth().testTag("grades.trend").semantics(mergeDescendants = true) {
+            contentDescription = pts.joinToString(", ") { "${it.first} ${it.second.fixed2()}" }
         },
     ) {
         Canvas(Modifier.fillMaxWidth().height(96.dp)) {
             val top = 30.dp.toPx()
             val chart = size.height - top - 8.dp.toPx()
-            val step = size.width / points.size
-            val at = points.mapIndexed { i, (_, gpa) -> Offset(step * (i + 0.5f), top + chart * (1 - ((gpa - lo) / (hi - lo)).toFloat())) }
-            val span = (at.last().x - at.first().x).coerceAtLeast(1f)
-            fun popped(p: Offset) = ((draw.value - (p.x - at.first().x) / span * (1 - DOT_LEAD)) / DOT_LEAD).coerceIn(0f, 1f)
+            val step = size.width / pts.size
+            // Axis labels are a Row (reversed in RTL); Canvas x is physical, so mirror
+            // points or each label sits under the wrong session.
+            val rtl = layoutDirection == LayoutDirection.Rtl
+            val at = pts.mapIndexed { i, (_, gpa) ->
+                val cx = if (rtl) size.width - step * (i + 0.5f) else step * (i + 0.5f)
+                Offset(cx, top + chart * (1 - ((gpa - lo) / (hi - lo)).toFloat()))
+            }
+            fun popped(i: Int) = ((draw.value - i.toFloat() / maxOf(1, pts.lastIndex) * (1 - DOT_LEAD)) / DOT_LEAD).coerceIn(0f, 1f)
             fun Path.through() = at.forEachIndexed { i, p -> if (i == 0) moveTo(p.x, p.y) else lineTo(p.x, p.y) }
             val line = Path().apply { through() }
             val area = Path().apply {
@@ -64,7 +89,7 @@ internal fun GpaTrend(points: List<Pair<String, Double>>, modifier: Modifier = M
             }
             drawPath(drawn, accent, style = Stroke(3.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
             at.forEachIndexed { i, p ->
-                val shown = popped(p)
+                val shown = popped(i)
                 if (shown <= 0f) return@forEachIndexed
                 val r = (if (i == at.lastIndex) 7 else 5).dp.toPx() * EaseOutBack.transform(shown)
                 if (i == at.lastIndex && halo.value in 0.001f..0.999f) {
@@ -72,13 +97,17 @@ internal fun GpaTrend(points: List<Pair<String, Double>>, modifier: Modifier = M
                 }
                 drawCircle(hole, r + 1.5.dp.toPx(), p)
                 drawCircle(accent, r, p)
-                val label = measurer.measure(points[i].second.fixed2(), valueStyle)
-                drawText(label, topLeft = Offset(p.x - label.size.width / 2f, p.y - r - 6.dp.toPx() - label.size.height), alpha = shown)
+                val label = measurer.measure(pts[i].second.fixed2(), valueStyle)
+                // Clamp inside the canvas: with many sessions the first and
+                // last labels would otherwise centre past the edges and clip.
+                val labelX = (p.x - label.size.width / 2f).coerceIn(0f, maxOf(0f, size.width - label.size.width))
+                val labelY = maxOf(0f, p.y - r - 6.dp.toPx() - label.size.height)
+                drawText(label, topLeft = Offset(labelX, labelY), alpha = shown)
             }
         }
         Row(Modifier.fillMaxWidth()) {
-            points.forEach { (session, _) ->
-                Text(session, Modifier.weight(1f), style = MaterialTheme.typography.labelSmall, color = AppTheme.tones.accentTone.onSubtle, textAlign = TextAlign.Center, maxLines = 1)
+            pts.forEach { (session, _) ->
+                Text(session, Modifier.weight(1f), style = MaterialTheme.typography.labelSmall, color = AppTheme.tones.accentTone.onSubtle, textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }

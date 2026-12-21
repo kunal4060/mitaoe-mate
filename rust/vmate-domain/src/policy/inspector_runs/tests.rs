@@ -159,6 +159,10 @@ fn an_otp_step_waits_until_cancelled_or_the_prompt_is_gone() {
         "Marks (Not signed in) Skipped → OTP (Not entered) Skipped"
     );
     assert!(!list[0].waiting);
+    // The settled step ends where it started waiting: an open end read as
+    // "until now" in the UI and the run's duration grew forever.
+    let otp = list[0].steps.last().unwrap();
+    assert_eq!(otp.end_t, Some(otp.start_t));
     let cancelled = runs(
         &(text.to_string()
             + r#"
@@ -254,6 +258,55 @@ fn background_sync_skipped_or_notified() {
             (RunTrigger::Automatic, RunKind::Background, true),
         ]
     );
+}
+
+#[test]
+fn nothing_new_does_not_fold_a_failed_step_away() {
+    // The notified tail settles the run, but an earlier failed page is
+    // news: quiet would fold it into Activity's quiet row uncounted.
+    let list = runs(
+        r#"
+        {"ev":"start","flow":"s","msg":"sync.background start","src":"flow","step":"sync.background","t":1000}
+        {"ev":"start","flow":"p","msg":"sync.background.pages start","src":"flow","step":"sync.background.pages","t":1001}
+        {"flow":"p","ms":100,"msg":"done","outcome":"Offline","src":"core.fetch_attendance","t":1100}
+        {"ev":"failed","flow":"p","ms":"110","msg":"sync.background.pages failed","outcome":"Offline","src":"flow","step":"sync.background.pages","t":1110}
+        {"flow":"s","msg":"background done","notified":"0","src":"sync","t":1200}
+        {"ev":"done","flow":"s","ms":"201","msg":"sync.background done","outcome":"ok","src":"flow","step":"sync.background","t":1201}
+        "#,
+        0,
+    );
+    let [run] = &list[..] else { panic!("{list:?}") };
+    assert_eq!(chain(run), "Attendance (No internet) Failed → Nothing new Done");
+    assert!(!run.quiet);
+    // A non-numeric notified count is a torn line, not a step label.
+    let torn = runs(
+        r#"
+        {"ev":"start","flow":"s","msg":"sync.background start","src":"flow","step":"sync.background","t":1000}
+        {"ev":"start","flow":"p","msg":"sync.background.pages start","src":"flow","step":"sync.background.pages","t":1001}
+        {"flow":"p","ms":100,"msg":"done","outcome":"ok","src":"core.fetch_attendance","t":1100}
+        {"ev":"done","flow":"p","ms":"110","msg":"sync.background.pages done","outcome":"ok","src":"flow","step":"sync.background.pages","t":1110}
+        {"flow":"s","msg":"background done","notified":"lots","src":"sync","t":1200}
+        {"ev":"done","flow":"s","ms":"201","msg":"sync.background done","outcome":"ok","src":"flow","step":"sync.background","t":1201}
+        "#,
+        0,
+    );
+    assert_eq!(chain(&torn[0]), "Attendance Cached");
+}
+
+#[test]
+fn negative_ms_reads_as_none() {
+    let line = LogLine::parse(r#"{"flow":"a","ms":-5,"msg":"done","src":"core.x","t":5}"#).unwrap();
+    assert_eq!(line.ms, None);
+    let list = runs(
+        r#"
+        {"ev":"start","flow":"a","msg":"marks.refresh start","src":"flow","step":"marks.refresh","t":1000}
+        {"flow":"a","msg":"response vtop.vitap.ac.in/vtop/doStudentMarkView 200 -90ms","src":"rust.network","t":1100}
+        {"flow":"a","ms":100,"msg":"done","outcome":"ok","src":"core.fetch_marks","t":1105}
+        {"ev":"done","flow":"a","ms":"110","msg":"marks.refresh done","outcome":"ok","src":"flow","step":"marks.refresh","t":1110}
+        "#,
+        0,
+    );
+    assert_eq!(list[0].steps[0].pages[0].ms, None);
 }
 
 #[test]
@@ -584,4 +637,14 @@ fn vitian_expired_401_fallback_reports_expiry_not_vitian_used() {
         fallback_of(&only_401).as_deref(),
         Some("VITian expired — fell back to VTOP")
     );
+}
+
+#[test]
+fn ok_status_is_exactly_a_3_digit_2xx_or_3xx() {
+    for ok in ["200", "204", "301", "399"] {
+        assert!(PageHit::is_ok_status(ok), "{ok}");
+    }
+    for bad in ["2", "20", "2000", "20x", "199", "400", " 200", ""] {
+        assert!(!PageHit::is_ok_status(bad), "{bad}");
+    }
 }

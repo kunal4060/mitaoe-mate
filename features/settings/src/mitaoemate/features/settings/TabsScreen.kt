@@ -33,6 +33,7 @@ import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.style.TextAlign
@@ -57,6 +58,8 @@ import mitaoemate.core.navTabsAdd
 import mitaoemate.core.navTabsMax
 import mitaoemate.core.navTabsMove
 import mitaoemate.core.navTabsRemove
+import mitaoemate.data.AppScope
+import mitaoemate.data.AppStore
 import mitaoemate.data.Settings
 import mitaoemate.observability.Log
 import mitaoemate.ui.AppTheme
@@ -68,6 +71,8 @@ import mitaoemate.ui.IconAction
 import mitaoemate.ui.MORE
 import mitaoemate.ui.Page
 import mitaoemate.ui.Pips
+import mitaoemate.ui.ToastTone
+import mitaoemate.ui.autoMirrored
 import mitaoemate.ui.nums
 import mitaoemate.ui.rememberHaptics
 import mitaoemate.ui.showToast
@@ -81,11 +86,63 @@ private const val ADD_HEADER_INDEX = 3
 
 private fun ordinal(i: Int) = listOf("1st", "2nd", "3rd").getOrElse(i) { "${i + 1}th" }
 
+/**
+ * [nextVisible] as edited in this screen, merged back into the saved [raw] list.
+ *
+ * The editor only shows tabs that are currently available tab choices; [raw] can also hold
+ * tabs it cannot show (unavailable right now, not a tab choice, or unknown to this build).
+ * Saving the filtered visible list as-is would permanently delete those hidden tabs, so
+ * they keep their slots here. A removed tab's slot drops out (refilling every visible
+ * slot in edited order instead pulled later tabs ahead of hidden ones: removing the
+ * first of [a, b, hidden, more] saved [b, more, hidden], stranding hidden after More
+ * for when it becomes available again); the remaining visible slots refill in edited
+ * order, and an added tab inserts where the edited order puts it — before the next
+ * remaining tab, or before a hidden More so More stays last.
+ */
+private fun mergeVisibleTabs(raw: List<String>, nextVisible: List<String>, visibleIds: Set<String>): List<String> {
+    // Distinct first: a duplicated id in nextVisible (navTabsAdd's normalize can
+    // append a hidden More the raw list already holds) otherwise inserted a
+    // second copy, and Rust's dedupe then made the landed check report a
+    // successful write as "Tabs not saved". An id already in raw — hidden
+    // included — is never an addition; its slot is already kept below.
+    val next = nextVisible.distinct()
+    val rawVisible = raw.filter { it in visibleIds }
+    val remaining = next.filter { it in rawVisible }
+    val added = next.filter { it !in raw }
+    val refill = remaining.iterator()
+    var result = raw.mapNotNull { id ->
+        when {
+            id !in visibleIds -> id
+            // hasNext guard: a duplicated visible id in raw has more slots
+            // than remaining has refills; the extra slot drops instead of
+            // throwing NoSuchElementException mid-save.
+            id in next -> if (refill.hasNext()) refill.next() else null
+            else -> null
+        }
+    }
+    for (id in added) {
+        val following = next.drop(next.indexOf(id) + 1).firstOrNull { it in rawVisible }
+        val at = when {
+            following != null -> result.indexOf(following)
+            MORE !in visibleIds && MORE in result -> result.indexOf(MORE)
+            else -> result.size
+        }
+        result = result.toMutableList().apply { add(at, id) }
+    }
+    return result
+}
+
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun TabsScreen() {
     val env = LocalSettingsEnv.current
-    val saved = env.navTabs()
+    // The saved list, unfiltered. env.navTabs() is the display list (available tab choices
+    // only, defaults when empty); editing and saving that would delete every saved tab the
+    // editor cannot show. So the editor edits the visible subset of the raw list and merges
+    // each edit back into it (see mergeVisibleTabs).
+    val rawSaved = Settings.current.navTabs
+    fun visibleTabIds() = env.tabChoices.filter { env.featureAvailable(it) }.mapTo(HashSet()) { it.id }
+    val visibleIds = visibleTabIds()
     val max = remember { navTabsMax().toInt() }
     val haptics = rememberHaptics()
     val scope = rememberCoroutineScope()
@@ -93,9 +150,12 @@ fun TabsScreen() {
     val gapPx = with(LocalDensity.current) { ListItemDefaults.SegmentedGap.toPx() }
 
     // Settings.set lands with Rust's next push; until then the screen shows its own edit.
+    // Pending is the raw list as sent, hidden tabs included.
     var pending by remember { mutableStateOf<List<String>?>(null) }
-    LaunchedEffect(saved) { pending = null }
-    // The order while a row is held, saved once on release.
+    // Only the push that matches the pending edit clears it: an earlier edit landing must
+    // not drop a newer pending edit that later saves merge into.
+    LaunchedEffect(rawSaved) { if (pending == rawSaved) pending = null }
+    // The visible order while a row is held, saved once on release.
     var dragOrder by remember { mutableStateOf<List<String>?>(null) }
     var dragFrom by remember { mutableStateOf<List<String>>(emptyList()) }
     var lifted by remember { mutableStateOf<String?>(null) }
@@ -103,46 +163,112 @@ fun TabsScreen() {
     var settle by remember { mutableStateOf<Job?>(null) }
     val heights = remember { mutableMapOf<String, Int>() }
 
-    val tabs = dragOrder ?: pending ?: saved
+    val rawTabs = pending ?: rawSaved
+    val tabs = dragOrder ?: rawTabs.filter { it in visibleIds }
     val latestTabs by rememberUpdatedState(tabs)
-    val full = tabs.size >= max
+    // The drag callbacks are captured by pointerInput, so saves merge into the latest raw
+    // list, not the one from the composition that created the gesture.
+    val latestRawTabs by rememberUpdatedState(rawTabs)
+    // Hidden tabs still occupy slots in the saved list, so they count against the cap:
+    // adding past it would let Rust's normalize truncate the merged list and drop a tab.
+    val full = rawTabs.size >= max
     val inBar = tabs.mapNotNull { env.featureById(it) }
     var activeId by remember { mutableStateOf(tabs.firstOrNull() ?: MORE) }
-    val active = inBar.indexOfFirst { it.id == activeId }.coerceAtLeast(0)
+    // Undo/reset/external pushes can leave activeId naming a tab no longer in the
+    // bar; fall back to the first tab so the preview pill and the rows' "current"
+    // highlight agree instead of the preview showing tab 0 with no row current.
+    val effectiveActiveId = activeId.takeIf { it in tabs } ?: tabs.firstOrNull() ?: MORE
+    val active = inBar.indexOfFirst { it.id == effectiveActiveId }.coerceAtLeast(0)
+    // Bumped by every save from this screen, so a queued Undo toast can tell whether
+    // the list it would restore is still the latest edit (see undoable).
+    var editSeq by remember { mutableIntStateOf(0) }
     var selected by remember { mutableStateOf<String?>(null) }
 
-    fun save(next: List<String>) {
-        pending = next
-        Settings.set(SettingChange.NavTabs(next))
-        Log.info("ui.settings", "tabs ${next.joinToString(",")}")
+    fun saveRaw(nextRaw: List<String>) {
+        editSeq++
+        pending = nextRaw
+        // Await and verify, not fire-and-forget: a failed write (store never
+        // loaded, disk full — Rust then returns the old list) otherwise left
+        // pending showing tabs that never saved, and every later edit merged
+        // into that phantom list. Only the latest edit rolls back; an older
+        // write landing/failing must not drop a newer pending edit.
+        AppScope.launch {
+            val landed = Settings.apply(SettingChange.NavTabs(nextRaw)) &&
+                AppStore.flow.value.settings.navTabs == nextRaw
+            if (!landed && pending == nextRaw) {
+                pending = null
+                // The edit (and any "Removed …" toast) just rolled back; say
+                // so instead of leaving that toast as the last word.
+                showToast("Tabs not saved", "The tab bar could not be written", tone = ToastTone.Warning)
+            }
+        }
+        // Count only: the raw list can carry hidden IDs from a stored file,
+        // and raw stored strings do not belong in the log line.
+        Log.info("ui.settings", "tabs ${nextRaw.size}")
     }
 
-    fun undoable(next: List<String>, title: String, description: String, icon: ImageVector?) {
-        val before = tabs
-        save(next)
-        showToast(title, description, "Undo" to { save(before) }, icon = icon)
+    // Relative edits (add/remove/move) must read the latest list at tap time,
+    // not this composition's snapshot: two taps before a recompose would both
+    // transform the same list, and the second save's merge would resurrect a
+    // tab the first tap removed (or drop one it added). Pending is written
+    // synchronously by saveRaw, so it is already current for the second tap.
+    fun currentRaw(): List<String> = pending ?: latestRawTabs
+    fun currentTabs(): List<String> = dragOrder ?: currentRaw().filter { it in visibleTabIds() }
+
+    /** Saves an edit to the visible tabs, preserving the hidden ones in the raw list. */
+    fun save(nextVisible: List<String>) {
+        saveRaw(mergeVisibleTabs(currentRaw(), nextVisible, visibleTabIds()))
     }
 
-    fun move(id: String, to: Int) {
-        val next = navTabsMove(tabs, id, to)
-        if (next == tabs) return
+    /** [nextRaw] is a raw list; Undo restores the exact raw list from before, hidden tabs included. */
+    fun undoable(nextRaw: List<String>, title: String, description: String, icon: ImageVector?) {
+        val beforeRaw = currentRaw()
+        saveRaw(nextRaw)
+        val seq = editSeq
+        // Toasts queue: remove A, remove B, then tap Undo on A's toast would restore
+        // the list from before A and silently undo B's removal too. Only the latest
+        // edit is undoable; an older toast's Undo expires instead.
+        showToast(title, description, "Undo" to {
+            if (editSeq == seq) saveRaw(beforeRaw)
+            else showToast("Undo expired", "Tabs changed since then", tone = ToastTone.Warning)
+        }, icon = icon)
+    }
+
+    // Delta, not an absolute index: the row's index is a composition snapshot,
+    // so two Left taps before a recompose both targeted the same slot and the
+    // second was a no-op. The current position is read at tap time instead.
+    fun move(id: String, delta: Int) {
+        val current = currentTabs()
+        val from = current.indexOf(id)
+        if (from < 0) return
+        val next = navTabsMove(current, id, from + delta)
+        if (next == current) return
         haptics.tick()
         save(next)
     }
 
     fun remove(id: String) {
-        val next = navTabsRemove(tabs, id)
-        if (next == tabs) return
+        val current = currentTabs()
+        val next = navTabsRemove(current, id)
+        if (next == current) return
         val f = env.featureById(id)
         haptics.tick()
         if (selected == id) selected = null
-        if (activeId == id) activeId = next[tabs.indexOf(id).coerceAtMost(next.lastIndex)]
-        undoable(next, "Removed ${f?.label ?: id}", "", f?.icon)
+        if (activeId == id) activeId = if (next.isEmpty()) MORE else next[current.indexOf(id).coerceIn(0, next.lastIndex)]
+        undoable(mergeVisibleTabs(currentRaw(), next, visibleTabIds()), "Removed ${f?.label ?: id}", "", f?.icon)
     }
 
     fun add(id: String) {
-        val next = navTabsAdd(tabs, id)
-        if (next == tabs) {
+        // The cap applies to the raw list: a hidden tab's slot is not free to take.
+        // Read at tap time (see currentTabs): the composition's `full` is stale
+        // for a second add tapped before the first one's recompose.
+        if (currentRaw().size >= max) {
+            haptics.reject()
+            return
+        }
+        val current = currentTabs()
+        val next = navTabsAdd(current, id)
+        if (next == current) {
             haptics.reject()
             return
         }
@@ -152,8 +278,10 @@ fun TabsScreen() {
     }
 
     fun reset() {
+        // Reset is the one edit that replaces the raw list outright, hidden tabs included;
+        // its Undo (in undoable) still restores the exact list from before.
         val next = defaultSettings().navTabs
-        if (next == tabs) {
+        if (next == currentRaw()) {
             haptics.reject()
             return
         }
@@ -163,34 +291,69 @@ fun TabsScreen() {
         undoable(next, "Tabs reset", next.mapNotNull { env.featureById(it)?.label }.joinToString(", "), Lucide.RotateCcw)
     }
 
-    fun endDrag(id: String) {
-        val order = dragOrder ?: return
-        if (order != dragFrom) save(order)
-        dragOrder = null
+    fun settleDrag(id: String) {
         settle = scope.launch {
             animate(dragOffset, 0f, animationSpec = tween(180, easing = FastOutSlowInEasing)) { v, _ -> dragOffset = v }
             if (lifted == id) lifted = null
         }
     }
 
+    fun endDrag(id: String) {
+        val order = dragOrder ?: return
+        if (order != dragFrom) save(order)
+        dragOrder = null
+        settleDrag(id)
+    }
+
+    /** A cancelled gesture (system interruption, parent intercept) reverts: it is not a drop. */
+    fun cancelDrag(id: String) {
+        if (dragOrder == null) return
+        dragOrder = null
+        settleDrag(id)
+    }
+
     // Swaps the held row past a neighbour once it is dragged over half of it, keeping it under the finger.
     fun dragBy(id: String, dy: Float) {
-        val order = dragOrder ?: return
-        val i = order.indexOf(id)
-        val above = order.getOrNull(i - 1)
-        val below = order.getOrNull(i + 1)
+        var order = dragOrder ?: return
         dragOffset += dy
-        if (above == null) dragOffset = dragOffset.coerceAtLeast(0f)
-        if (below == null) dragOffset = dragOffset.coerceAtMost(0f)
-        if (below != null && dragOffset > (heights[below] ?: 0) / 2f) {
-            dragOrder = navTabsMove(order, id, i + 1)
-            dragOffset -= (heights[below] ?: 0) + gapPx
-            haptics.tick()
-        } else if (above != null && dragOffset < -(heights[above] ?: 0) / 2f) {
-            dragOrder = navTabsMove(order, id, i - 1)
-            dragOffset += (heights[above] ?: 0) + gapPx
-            haptics.tick()
+        // Loop, not one swap per event: a fast drag delivers one large dy, and
+        // swapping once left the row rendered several slots from its saved
+        // order — releasing then saved a one-step move and settled the rest
+        // as a long slide back. An unmeasured neighbour (height 0) must not
+        // swap at all: its threshold is 0, so any dy would cascade past it.
+        while (true) {
+            val i = order.indexOf(id)
+            if (i < 0) break
+            val above = order.getOrNull(i - 1)
+            val below = order.getOrNull(i + 1)
+            val belowH = below?.let { heights[it] } ?: 0
+            val aboveH = above?.let { heights[it] } ?: 0
+            // Threshold is half the slot pitch (height + gap), not half the
+            // height: subtracting the full pitch after a swap at height/2
+            // left the offset past the reverse threshold by up to the gap,
+            // so the loop would swap back and forth forever.
+            when {
+                below != null && belowH > 0 && dragOffset > (belowH + gapPx) / 2f -> {
+                    order = navTabsMove(order, id, i + 1)
+                    dragOrder = order
+                    dragOffset -= belowH + gapPx
+                    haptics.tick()
+                }
+                above != null && aboveH > 0 && dragOffset < -(aboveH + gapPx) / 2f -> {
+                    order = navTabsMove(order, id, i - 1)
+                    dragOrder = order
+                    dragOffset += aboveH + gapPx
+                    haptics.tick()
+                }
+                else -> break
+            }
         }
+        // Clamp at the ends after swapping, in the same event: clamping only
+        // when the row started the event at an end let a swap into the end
+        // leave a large beyond-end offset that the next event snapped to 0.
+        val i = order.indexOf(id)
+        if (i == 0) dragOffset = dragOffset.coerceAtLeast(0f)
+        if (i == order.lastIndex) dragOffset = dragOffset.coerceAtMost(0f)
     }
 
     Page("Tabs in the bar", "settings.tabs", actions = {
@@ -210,13 +373,14 @@ fun TabsScreen() {
             item("bar.header") {
                 Row(Modifier.fillMaxWidth().padding(start = 32.dp, end = 32.dp, top = 16.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("In the bar", Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
-                    Pips(tabs.size, max, Modifier.width((max * 10).dp))
+                    // Counted on the raw list, so a hidden tab's slot never looks free.
+                    Pips(rawTabs.size, max, Modifier.width((max * 10).dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("${tabs.size} of $max", style = MaterialTheme.typography.labelMedium.nums(), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("${rawTabs.size} of $max", style = MaterialTheme.typography.labelMedium.nums(), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
             item("bar.rows") {
-                val slots = (max - tabs.size).coerceAtLeast(0)
+                val slots = (max - rawTabs.size).coerceAtLeast(0)
                 val count = tabs.size + slots
                 Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
                     tabs.forEachIndexed { i, id ->
@@ -227,7 +391,7 @@ fun TabsScreen() {
                                 index = i,
                                 last = tabs.lastIndex,
                                 shape = ListItemDefaults.segmentedShapes(i, count).shape,
-                                current = id == activeId,
+                                current = id == effectiveActiveId,
                                 open = selected == id,
                                 lifted = lifted == id,
                                 offset = { if (lifted == id) dragOffset else 0f },
@@ -236,7 +400,7 @@ fun TabsScreen() {
                                     selected = if (selected == id) null else id
                                     activeId = id
                                 },
-                                onMove = { to -> move(id, to) },
+                                onMove = { delta -> move(id, delta) },
                                 onRemove = { remove(id) },
                                 onHeight = { heights[id] = it },
                                 grip = Modifier.pointerInput(id) {
@@ -250,7 +414,7 @@ fun TabsScreen() {
                                             haptics.threshold()
                                         },
                                         onDragEnd = { endDrag(id) },
-                                        onDragCancel = { endDrag(id) },
+                                        onDragCancel = { cancelDrag(id) },
                                     ) { change, amount ->
                                         change.consume()
                                         dragBy(id, amount.y)
@@ -260,7 +424,7 @@ fun TabsScreen() {
                         }
                     }
                     repeat(slots) { s ->
-                        EmptySlot(ListItemDefaults.segmentedShapes(tabs.size + s, count).shape) {
+                        EmptySlot(s, ListItemDefaults.segmentedShapes(tabs.size + s, count).shape) {
                             scope.launch { listState.animateScrollToItem(ADD_HEADER_INDEX) }
                         }
                     }
@@ -324,6 +488,11 @@ private fun TabRow(
     val tones = AppTheme.tones
     val id = feature.id
     val locked = id == MORE
+    // The bar lays out right-to-left in RTL, so moving to index-1 moves the
+    // tab physically right; the arrows already mirror, the words must too.
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val prevLabel = if (rtl) "Right" else "Left"
+    val nextLabel = if (rtl) "Left" else "Right"
     val lift by animateFloatAsState(if (lifted) 1f else 0f, MaterialTheme.motionScheme.fastSpatialSpec<Float>(), label = "tabs.row.lift")
     val liftShape = AppTheme.shapes.largeIncreased
     Column(
@@ -340,20 +509,20 @@ private fun TabRow(
             .onSizeChanged { onHeight(it.height) }
             .semantics {
                 customActions = listOfNotNull(
-                    if (index > 0) CustomAccessibilityAction("Move ${feature.label} left") { onMove(index - 1); true } else null,
-                    if (index < last) CustomAccessibilityAction("Move ${feature.label} right") { onMove(index + 1); true } else null,
+                    if (index > 0) CustomAccessibilityAction("Move ${feature.label} ${prevLabel.lowercase()}") { onMove(-1); true } else null,
+                    if (index < last) CustomAccessibilityAction("Move ${feature.label} ${nextLabel.lowercase()}") { onMove(1); true } else null,
                     if (!locked) CustomAccessibilityAction("Remove ${feature.label}") { onRemove(); true } else null,
                 )
             }
             .testTag("settings.tab.$id"),
     ) {
         Row(
-            Modifier.fillMaxWidth().heightIn(min = 64.dp).clickable(onClickLabel = if (open) "Hide moves" else "Show moves", onClick = onToggle)
+            Modifier.fillMaxWidth().heightIn(min = 64.dp).clickable(onClickLabel = if (open) "Hide moves" else "Show moves", role = Role.Button, onClick = onToggle)
                 .padding(start = 2.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
-                grip.size(40.dp, 48.dp).semantics { contentDescription = "Reorder ${feature.label}. Drag, or tap the row for Left and Right" }
+                grip.size(48.dp).semantics { contentDescription = "Reorder ${feature.label}. Drag, or tap the row for $prevLabel and $nextLabel" }
                     .testTag("settings.tab.$id.grip"),
                 Alignment.Center,
             ) { Icon(Lucide.GripVertical, null, Modifier.size(18.dp), tint = if (lifted) scheme.onSurface else scheme.onSurfaceVariant) }
@@ -371,38 +540,38 @@ private fun TabRow(
             }
             if (locked) {
                 IconAction(null, "More can't be removed", Modifier.testTag("settings.tab.$id.locked"), kind = IconActionKind.Plain) {
-                    Icon(Lucide.Lock, "More can't be removed", Modifier.size(20.dp))
+                    Icon(Lucide.Lock, null, Modifier.size(20.dp))
                 }
             } else {
                 IconAction(onRemove, "Remove ${feature.label}", Modifier.testTag("settings.tab.$id.remove"), kind = IconActionKind.Plain) {
-                    Icon(Lucide.CircleMinus, "Remove ${feature.label}", tint = tones.danger.base)
+                    Icon(Lucide.CircleMinus, null, tint = tones.danger.base)
                 }
             }
         }
         AnimatedVisibility(open && !lifted, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
             Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Button(
-                    if (index > 0) { { onMove(index - 1) } } else null,
-                    Modifier.weight(1f).height(40.dp).testTag("settings.tab.$id.up"),
+                    if (index > 0) { { onMove(-1) } } else null,
+                    Modifier.weight(1f).testTag("settings.tab.$id.up"),
                     variant = ButtonVariant.Tonal,
                     size = ButtonSize.Sm,
-                    prefix = Lucide.ArrowLeft,
+                    prefix = Lucide.ArrowLeft.autoMirrored(),
                 ) {
-                    Text("Left", maxLines = 1)
+                    Text(prevLabel, maxLines = 1)
                 }
                 Button(
-                    if (index < last) { { onMove(index + 1) } } else null,
-                    Modifier.weight(1f).height(40.dp).testTag("settings.tab.$id.down"),
+                    if (index < last) { { onMove(1) } } else null,
+                    Modifier.weight(1f).testTag("settings.tab.$id.down"),
                     variant = ButtonVariant.Tonal,
                     size = ButtonSize.Sm,
                 ) {
-                    Text("Right", maxLines = 1)
-                    Icon(Lucide.ArrowRight, null, Modifier.size(16.dp))
+                    Text(nextLabel, maxLines = 1)
+                    Icon(Lucide.ArrowRight.autoMirrored(), null, Modifier.size(16.dp))
                 }
                 if (!locked) {
                     Button(
                         onRemove,
-                        Modifier.weight(1f).height(40.dp).testTag("settings.tab.$id.remove.inline"),
+                        Modifier.weight(1f).testTag("settings.tab.$id.remove.inline"),
                         variant = ButtonVariant.Danger,
                         size = ButtonSize.Sm,
                         prefix = Lucide.Trash2,
@@ -440,7 +609,7 @@ private fun Modifier.slideOnReorder(index: Int, enabled: Boolean): Modifier {
 }
 
 @Composable
-private fun EmptySlot(shape: Shape, onClick: () -> Unit) {
+private fun EmptySlot(slot: Int, shape: Shape, onClick: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     val dash = scheme.outlineVariant
     Row(
@@ -453,9 +622,9 @@ private fun EmptySlot(shape: Shape, onClick: () -> Unit) {
                     style = Stroke(width, pathEffect = PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 4.dp.toPx()))),
                 )
             }
-            .clip(shape).clickable(onClickLabel = "Go to tabs to add", onClick = onClick)
+            .clip(shape).clickable(onClickLabel = "Go to tabs to add", role = Role.Button, onClick = onClick)
             .padding(start = 54.dp, end = 16.dp)
-            .testTag("settings.tabs.empty"),
+            .testTag("settings.tabs.empty.$slot"),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -489,6 +658,12 @@ private fun AddTile(feature: Feature, enabled: Boolean, modifier: Modifier = Mod
             Modifier.fillMaxWidth().graphicsLayer { alpha = if (enabled) 1f else 0.4f }
                 .clip(ListItemDefaults.segmentedShapes(1, 3).shape).background(AppTheme.colors.card)
                 .tappable(if (enabled) onAdd else null, "Add ${feature.label}", Role.Button)
+                .then(
+                    if (enabled) Modifier else Modifier.semantics {
+                        contentDescription = "Add ${feature.label}, unavailable, the bar is full"
+                        disabled()
+                    },
+                )
                 .testTag("settings.add.${feature.id}.add"),
         ) {
             Column(Modifier.fillMaxWidth().padding(start = 4.dp, top = 16.dp, end = 4.dp, bottom = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {

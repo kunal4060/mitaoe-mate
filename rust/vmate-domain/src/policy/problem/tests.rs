@@ -201,3 +201,17 @@ fn from_vtop_classifies_network_error_using_connectivity() {
         }
     );
 }
+
+#[cfg(feature = "ffi")]
+#[test]
+fn ffi_callback_text_never_rides_into_the_reason() {
+    let error = CoreError::from(boltffi::UnexpectedFfiCallbackError(
+        "https://x/?cookie=secret otp=482913".into(),
+    ));
+    assert_eq!(
+        error,
+        CoreError::Other {
+            reason: "callback failed".into()
+        }
+    );
+}

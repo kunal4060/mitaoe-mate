@@ -3,17 +3,23 @@
 //! ERP grid. Mock extraction: see `parsers::mod` docs.
 
 use crate::error::{ErpError, ErpResult};
-use crate::parsers::mock_html::{mock_page_attr, mock_rows, parse_slot_range};
+use crate::parsers::mock_html::{
+    PageBudget, mock_page_attr, mock_rows, parse_slot_range, short,
+};
 use crate::types::{TimetableData, TimetableSlot, Weekday};
 
 pub const PAGE: &str = "timetable";
 
 pub fn parse_timetable(html: &str, fetched_at_unix: u64) -> ErpResult<TimetableData> {
+    let mut budget = PageBudget::new();
     let mut slots = Vec::new();
-    for row in mock_rows(PAGE, html, "timetable")? {
+    for row in mock_rows(PAGE, html, "timetable", &mut budget)? {
         let day_raw = row.require(PAGE, "day")?;
-        let weekday = Weekday::parse(day_raw)
-            .ok_or_else(|| ErpError::layout(PAGE, format!("unknown weekday: {day_raw:?}")))?;
+        // `short`: layout errors are displayed/logged, and the raw
+        // cell is page-controlled up to the 64 KiB attribute cap.
+        let weekday = Weekday::parse(day_raw).ok_or_else(|| {
+            ErpError::layout(PAGE, format!("unknown weekday: {:?}", short(day_raw)))
+        })?;
         let slot_label = row.require(PAGE, "slot")?.to_string();
         let (start_min, end_min) = parse_slot_range(&slot_label);
         slots.push(TimetableSlot {
@@ -35,4 +41,24 @@ pub fn parse_timetable(html: &str, fetched_at_unix: u64) -> ErpResult<TimetableD
         slots,
         fetched_at_unix,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unknown_weekday_error_does_not_echo_the_whole_cell() {
+        let day = "x".repeat(10_000);
+        let html = format!(
+            "<!-- MOCK FIXTURE --><tr data-mock-row=\"timetable\" \
+             data-day=\"{day}\" data-slot=\"09:00-10:00\" data-code=\"MOCK301\">"
+        );
+        let err = parse_timetable(&html, 0).expect_err("unknown weekday fails");
+        assert!(
+            err.to_string().len() < 200,
+            "error must stay bounded: {} bytes",
+            err.to_string().len()
+        );
+    }
 }

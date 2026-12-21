@@ -15,7 +15,15 @@ import mitaoemate.ui.showToast
 import mitaoemate.data.attempt
 
 /**
- * Per-course mark breakdown (`<semester>/<course id>`): reads cached data on expand and fetches
+ * Map key for one course's breakdown. Length-prefixed: a plain
+ * `"$semester/$courseId"` collides when an id itself contains "/"
+ * (semester "a/b" + course "c" vs semester "a" + course "b/c"), which
+ * would show one course's breakdown under another.
+ */
+internal fun detailsKey(semester: String, courseId: String): String = "${semester.length}:$semester/$courseId"
+
+/**
+ * Per-course mark breakdown: reads cached data on expand and fetches
  * only when uncached or a cut-off is ERP's "#" placeholder; refresh always fetches.
  */
 @Stable
@@ -25,20 +33,25 @@ internal class Details {
     val failed = mutableStateMapOf<String, Unit>()
 
     suspend fun open(semester: String, courseId: String) {
-        val key = "$semester/$courseId"
+        val key = detailsKey(semester, courseId)
         if (key in loading || loaded[key]?.placeholder == false) return
         flow("grades.details") { id ->
             val saved = loaded[key] ?: orNull { withContext(Dispatchers.IO) { AppCore.await().cachedGradeDetails(id, semester, courseId) } }
-            if (saved != null) loaded[key] = saved
-            Log.info("ui.grades", "details open", id, mapOf("course" to courseId, "saved" to "${saved != null}", "placeholder" to "${saved?.placeholder}"))
-            if (saved == null || saved.placeholder) fetch(id, semester, courseId, "open")
+            // A duplicate row (or a refresh) can land fresher details
+            // while this cache read is in flight; the stale saved copy
+            // must not overwrite them and then suppress the fetch.
+            val current = loaded[key]
+            if (current == null && saved != null) loaded[key] = saved
+            val effective = current ?: saved
+            Log.info("ui.grades", "details open", id, mapOf("course" to courseId, "saved" to "${saved != null}", "placeholder" to "${effective?.placeholder}"))
+            if (effective == null || effective.placeholder) fetch(id, semester, courseId, "open")
         }
     }
 
     suspend fun refresh(semester: String, courseId: String) = flow("grades.details") { id -> fetch(id, semester, courseId, "button") }
 
     private suspend fun fetch(id: String, semester: String, courseId: String, trigger: String) {
-        val key = "$semester/$courseId"
+        val key = detailsKey(semester, courseId)
         if (key in loading) return
         loading[key] = Unit
         try {

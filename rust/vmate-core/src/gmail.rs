@@ -136,7 +136,7 @@ impl CachedGmailAccount {
     }
 
     fn days_left(&self, now_ms: i64) -> Option<i64> {
-        (self.grant_ends_at_ms > 0).then(|| ((self.grant_ends_at_ms - now_ms) / 86_400_000).max(0))
+        (self.grant_ends_at_ms > 0).then(|| (self.grant_ends_at_ms.saturating_sub(now_ms) / 86_400_000).max(0))
     }
 
     fn to_public(&self, now_ms: i64) -> GmailAccount {
@@ -162,6 +162,10 @@ impl CachedGmailAccount {
 pub(crate) struct State {
     loaded: bool,
     account: Option<CachedGmailAccount>,
+    /// Bumped by disconnect and by a completed connect, so a sign-in that
+    /// was in flight across either cannot resurrect/replace the account
+    /// when its browser flow finally returns.
+    generation: u64,
     #[cfg(test)]
     pub(crate) sign_in_ms_override: Option<u64>,
     #[cfg(test)]
@@ -258,6 +262,24 @@ impl Core {
         client: GmailClient,
         regno: String,
     ) -> Result<GmailAccount, GmailError> {
+        // The parse step is UI-side; enforce the same shape here so a
+        // direct FFI caller cannot start OAuth with a non-Google id or
+        // unbounded secret/project text that then gets sealed.
+        let id = client.id.trim();
+        if !id.ends_with(CLIENT_SUFFIX)
+            || id.len() <= CLIENT_SUFFIX.len()
+            || id.len() > 256
+            || id.chars().any(|c| c.is_control() || c.is_whitespace())
+            || client
+                .secret
+                .as_deref()
+                .is_some_and(|s| s.len() > 512 || s.chars().any(char::is_control))
+            || client.project.len() > 256
+        {
+            return Err(GmailError::BadClientId {
+                reason: "This file is missing a valid Google client ID. Download it again from Google Cloud.".into(),
+            });
+        }
         let span = crate::span("gmail_connect", &flow);
         let result = crate::transport::with_flow(
             flow.clone(),
@@ -292,6 +314,7 @@ impl Core {
                     let mut state = self.shared.gmail();
                     state.loaded = true;
                     state.account = None;
+                    state.generation = state.generation.wrapping_add(1);
                 }
                 self.events.shell.set_gmail(None);
                 if self.settings().otp_source == Some(OtpSource::Gmail) {
@@ -483,6 +506,7 @@ impl Core {
         client: GmailClient,
         regno: &str,
     ) -> Result<GmailAccount, GmailError> {
+        let generation = self.shared.gmail().generation;
         let verifier = SecretString::from(random_b64(32));
         let challenge = pkce_s256(verifier.expose());
         let oauth_state = random_b64(16);
@@ -576,7 +600,21 @@ impl Core {
                 return Err(GmailError::WrongAccount { reason: problem });
             }
             match api.profile_email(access_token.expose()).await {
-                Ok(_) => {}
+                // The access token must belong to the account the id_token
+                // named: the regno check above is only as good as that
+                // binding, and a profile answer naming someone else (or
+                // nobody) must not seal this refresh token as theirs.
+                Ok(profile) => {
+                    if profile
+                        .as_deref()
+                        .is_none_or(|found| !found.trim().eq_ignore_ascii_case(&email))
+                    {
+                        return Err(GmailError::WrongAccount {
+                            reason: "Use the college Google account with your registration number."
+                                .into(),
+                        });
+                    }
+                }
                 Err(GmailApiError::Forbidden { .. }) => {
                     return Err(GmailError::GmailOff {
                         reason: "Gmail didn't let the app in. Turn on the Gmail API in your project (step 2), wait a minute and connect again.".into(),
@@ -591,6 +629,15 @@ impl Core {
             let expires_ms = expires_at_ms(now_ms, tokens.expires_in_secs);
             let saved = {
                 let _op = self.shared.gmail_lock.lock().await;
+                {
+                    let mut state = self.shared.gmail();
+                    if state.generation != generation {
+                        return Err(GmailError::BadState {
+                            reason: "Gmail sign-in was interrupted. Try again.".into(),
+                        });
+                    }
+                    state.generation = state.generation.wrapping_add(1);
+                }
                 let delete_after = self
                     .gmail_load()
                     .is_none_or(|prev| prev.delete_after_reading);
@@ -607,11 +654,14 @@ impl Core {
                     ended: false,
                 };
                 self.gmail_save(&cached);
+                // Inside the lock with the save: a disconnect landing
+                // between them would clear the account and the source,
+                // and this would then re-select Gmail with no account.
+                self.settings.set(SettingChange::OtpSource {
+                    value: Some(OtpSource::Gmail),
+                });
                 cached
             };
-            self.settings.set(SettingChange::OtpSource {
-                value: Some(OtpSource::Gmail),
-            });
             self.change_sync_health(flow, |health| health.resumed_if(SyncResume::Gmail));
             let grant_days = saved
                 .days_left(now_ms)
@@ -668,7 +718,10 @@ impl Core {
             reason: "Gmail isn't connected.".into(),
         })?;
         let now_ms = self.shared.runtime.clock().now_ms();
-        if !force && account.expires_at_ms > now_ms + 60_000 {
+        if !force
+            && !account.access_token.is_empty()
+            && account.expires_at_ms > now_ms.saturating_add(60_000)
+        {
             return Ok(account.access_token);
         }
         let api = self.gmail_client()?;
@@ -690,6 +743,14 @@ impl Core {
             }
             Err(error) => return Err(map_api_error(error)),
         };
+        if refreshed.access_token.trim().is_empty() {
+            // An empty token saved as fresh would be handed to every Gmail
+            // call until its expiry, each failing as unauthorized and
+            // forcing another refresh of the same empty answer.
+            return Err(GmailError::NoTokens {
+                reason: "Google didn't finish signing you in. Please try again.".into(),
+            });
+        }
         let mut fresh = account;
         fresh.access_token = SecretString::from(refreshed.access_token);
         fresh.expires_at_ms = expires_at_ms(
@@ -719,7 +780,7 @@ impl Core {
             }
         };
         let clock = self.shared.runtime.clock();
-        let deadline = clock.now_ms() + window_ms;
+        let deadline = clock.now_ms().saturating_add(window_ms);
         let mut tries: u32 = 1;
         let mut backoff_ms = RETRY_BASE_MS;
         loop {
@@ -899,7 +960,15 @@ fn accept_redirect(
         };
         let error = find("error");
         let code = find("code");
-        let done = code.is_some() && find("state") == Some(expected_state);
+        let state_ok = find("state") == Some(expected_state);
+        let done = code.is_some() && state_ok;
+        // Only Google's answer to this sign-in (matching `state`) ends it: a
+        // stray local request to the loopback port must not kill a sign-in
+        // still in progress in the browser.
+        if !state_ok {
+            reply_http(&mut stream, 404, "Not found");
+            continue;
+        }
         reply_http(
             &mut stream,
             200,
@@ -910,7 +979,13 @@ fn accept_redirect(
             },
         );
         if let Some(err) = error {
-            info!(error = err, "sign-in refused");
+            // Server text: log only a short, plain token, never raw bytes.
+            let token: String = err
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+                .take(64)
+                .collect();
+            info!(error = token, "sign-in refused");
             return Err(GmailError::sign_in_refused(err));
         }
         if !done {
@@ -966,7 +1041,13 @@ fn college_account_problem(email: &str, regno: &str) -> Option<String> {
         .chars()
         .filter(char::is_ascii_alphanumeric)
         .collect();
-    if expected.is_empty() || !from_email.ends_with(&expected) {
+    // The regno itself, or a name glued to it (`kunal25bce7607`) — never a
+    // longer registration number that merely ends with it (`125bce7607`).
+    let holds_regno = !expected.is_empty()
+        && from_email.strip_suffix(&expected).is_some_and(|prefix| {
+            prefix.is_empty() || prefix.ends_with(|c: char| c.is_ascii_alphabetic())
+        });
+    if !holds_regno {
         return Some(format!(
             "Use the college Google account with your registration number ({regno})."
         ));

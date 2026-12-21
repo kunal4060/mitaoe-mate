@@ -1,5 +1,10 @@
 # VITian-AP Complete API & Client Implementation Guide (Non-Payment)
 
+> **Legacy upstream reference only — not a MITAOE Mate spec.** VITian/VTOP
+> is VIT-AP's system; MITAOE Mate targets the MasterSoft ERP
+> (`mitaoe.mastersofterp.in`, docs/ERP-DATA-LAYER.md) and must not wire
+> anything below into the app. Kept with the copied tree until excision.
+
 Single self-contained specification for building a custom client/UI for **VITian-AP** (`edu.vitap.vtopap.androidapp` v2.0.0, `versionCode` 5).  
 All details were extracted statically from the arm64 Dart 3.10.1 AOT snapshot (`libapp.so`) and **49 of 77 non-payment operations** were verified live against `https://mobileapp.vitap.ac.in/`. The 9 payment/wallet/receipt endpoints are intentionally excluded.
 

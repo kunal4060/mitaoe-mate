@@ -46,13 +46,50 @@ impl Core {
     pub fn changes_to_notify(&self, flow: String) -> NotificationBatch {
         traced_sync("changes_to_notify", &flow, || {
             let now_ms = self.schedule.runtime.clock().now_ms();
-            Ok(self
-                .store()
-                .select_notifications(now_ms, &self.settings().notify_off))
+            let store = self.store();
+            // Not `select_notifications`: it drops `at_ms > now_ms`, but
+            // `record_changes` deliberately stamps a change past the seen/
+            // notified bound, which is in the future after a same-millisecond
+            // mark-seen or a clock set back. Such a change is unseen in the
+            // inbox now, so it must notify now too; the watermark below
+            // (the batch's newest `at_ms`) stops it notifying twice.
+            let since = store
+                .notified_ms
+                .unwrap_or_else(|| now_ms.saturating_sub(86_400_000));
+            let notify_off = self.settings().notify_off;
+            let mut batch = NotificationBatch {
+                changes: store
+                    .changes
+                    .iter()
+                    .filter(|change| change.at_ms > since && !notify_off.contains(&change.kind))
+                    .cloned()
+                    .collect(),
+                watermark_ms: since,
+            };
+            // Advance only past what this batch actually carries: a change recorded while
+            // Kotlin posts (at or before `now_ms`), or a muted one newer than the batch,
+            // must not be skipped by the watermark. An empty batch advances nothing.
+            batch.watermark_ms = batch
+                .changes
+                .iter()
+                .map(|change| change.at_ms)
+                .max()
+                .unwrap_or_else(|| {
+                    store
+                        .notified_ms
+                        .unwrap_or_else(|| now_ms.saturating_sub(86_400_000))
+                });
+            Ok(batch)
         })
         .unwrap_or_else(|_| NotificationBatch {
             changes: Vec::new(),
-            watermark_ms: self.schedule.runtime.clock().now_ms(),
+            // Not `now`: marking this posted must not skip un-notified changes.
+            watermark_ms: self
+                .schedule
+                .runtime
+                .clock()
+                .now_ms()
+                .saturating_sub(86_400_000),
         })
     }
 
@@ -97,10 +134,10 @@ impl Core {
         )]
         let _ = traced_sync("mark_changes_seen", &flow, || {
             self.update_store(|store| {
-                store.seen_ms = store
-                    .changes
-                    .first()
-                    .map_or(store.seen_ms, |newest| newest.at_ms.max(store.seen_ms));
+                // Max, not first: a restored/skewed store need not be newest-first.
+                if let Some(newest) = store.changes.iter().map(|change| change.at_ms).max() {
+                    store.seen_ms = store.seen_ms.max(newest);
+                }
             });
             Ok(())
         });
@@ -114,8 +151,13 @@ impl Core {
         )]
         let _ = traced_sync("mark_page_seen", &flow, || {
             self.update_store(|store| {
-                if let Some(newest) = store.changes.iter().find(|c| c.kind == kind) {
-                    let at = newest.at_ms;
+                if let Some(at) = store
+                    .changes
+                    .iter()
+                    .filter(|c| c.kind == kind)
+                    .map(|c| c.at_ms)
+                    .max()
+                {
                     let seen = store.seen_kinds.entry(kind).or_default();
                     *seen = (*seen).max(at);
                 }
@@ -202,7 +244,24 @@ impl Core {
             if drafts.is_empty() {
                 return;
             }
-            let at_ms = self.shared.runtime.clock().now_ms();
+            // Strictly after everything already recorded or marked seen/notified, even
+            // within one millisecond (parallel sync lanes) or after the clock moves back:
+            // `add` ids are `<at_ms>-<n>`, and unseen/notify compare with `>`, so an equal
+            // timestamp would collide ids and hide the change from both.
+            let mut at_ms = self.shared.runtime.clock().now_ms();
+            for bound in [
+                store.changes.iter().map(|change| change.at_ms).max(),
+                Some(store.seen_ms),
+                store.notified_ms,
+                store.seen_kinds.values().copied().max(),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                if at_ms <= bound {
+                    at_ms = bound.saturating_add(1);
+                }
+            }
             let added = add(store, drafts, semester, at_ms);
             let mut kinds: BTreeMap<&str, usize> = BTreeMap::new();
             for change in store.changes.iter().take(added) {
@@ -224,7 +283,8 @@ impl Core {
         };
         let mut name = |code: &str, name: &str| {
             let (code, name) = (code.trim(), name.trim());
-            if !name.is_empty() && !name.eq_ignore_ascii_case(code) {
+            // An empty code would name every other empty-coded course after this one.
+            if !code.is_empty() && !name.is_empty() && !name.eq_ignore_ascii_case(code) {
                 names
                     .entry(code.to_string())
                     .or_insert_with(|| name.to_string());
@@ -287,24 +347,31 @@ impl Core {
             let mut next = current.clone();
             change(&mut next);
             if next == *current {
-                return;
+                // Still push below: the shell count may be stale (e.g. the file was
+                // cleared externally and this update found an already-empty store).
+                current.unseen_count()
+            } else {
+                if !self.is_demo_preview()
+                    && let Some(parent) = path.parent()
+                {
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "a failed mkdir surfaces on the write immediately below"
+                    )]
+                    let _ = self.shared.fs.create_dir_all(parent);
+                }
+                match self.try_write_plain(FILE, &next) {
+                    Ok(()) => {
+                        let unseen = next.unseen_count();
+                        *current = next;
+                        unseen
+                    }
+                    Err(error) => {
+                        warn!(file = FILE, %error, "not saved");
+                        current.unseen_count()
+                    }
+                }
             }
-            if !self.is_demo_preview()
-                && let Some(parent) = path.parent()
-            {
-                #[expect(
-                    clippy::let_underscore_must_use,
-                    reason = "a failed mkdir surfaces on the write immediately below"
-                )]
-                let _ = self.shared.fs.create_dir_all(parent);
-            }
-            if let Err(error) = self.try_write_plain(FILE, &next) {
-                warn!(file = FILE, %error, "not saved");
-                return;
-            }
-            let unseen = next.unseen_count();
-            *current = next;
-            unseen
         };
         self.events
             .shell

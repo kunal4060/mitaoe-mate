@@ -253,14 +253,14 @@ impl From<StoredDoc> for Doc {
             id: stored.id,
             name: stored.name,
             file: stored.file,
-            uri: stored.uri,
+            uri: clean_uri(stored.uri),
             kind,
             size: stored.size,
             source: stored.source,
             added_at: stored.added_at,
             last_opened_at: stored.last_opened_at,
             as_mess_menu: stored.as_mess_menu,
-            page: stored.page,
+            page: stored.page.max(0),
             zoom: sanitize_zoom(stored.zoom),
         }
     }
@@ -272,14 +272,14 @@ impl From<&Doc> for StoredDoc {
             id: doc.id.clone(),
             name: doc.name.clone(),
             file: doc.file.clone(),
-            uri: doc.uri.clone(),
+            uri: clean_uri(doc.uri.clone()),
             kind: doc.kind.as_stored().to_owned(),
             size: doc.size,
             source: doc.source.clone(),
             added_at: doc.added_at,
             last_opened_at: doc.last_opened_at,
             as_mess_menu: doc.as_mess_menu,
-            page: doc.page,
+            page: doc.page.max(0),
             zoom: sanitize_zoom(doc.zoom),
         }
     }
@@ -375,12 +375,28 @@ pub fn newest_mess_menu(docs: &[Doc]) -> Option<Doc> {
 }
 
 /// Ensures at most one document is marked as the mess menu (the newest by `added_at`).
+/// By position, not id: a restored index with duplicate ids must not keep two menus.
 pub fn normalize_mess_menus(docs: &mut [Doc]) {
-    if let Some(keep) = newest_mess_menu(docs).map(|d| d.id) {
-        for doc in docs {
-            doc.as_mess_menu = doc.id == keep;
+    let mut keep: Option<usize> = None;
+    for (i, doc) in docs.iter().enumerate() {
+        if doc.as_mess_menu && keep.is_none_or(|k| doc.added_at > docs[k].added_at) {
+            keep = Some(i);
         }
     }
+    if let Some(keep) = keep {
+        for (i, doc) in docs.iter_mut().enumerate() {
+            doc.as_mess_menu = i == keep;
+        }
+    }
+}
+
+/// A blank URI is no URI (older apps wrote `""`): it must never act as a shared
+/// identity that makes unrelated documents replace or remap onto each other.
+fn clean_uri(uri: Option<String>) -> Option<String> {
+    // Trimmed, not just blank-checked: a padded URI would never match the
+    // folder listing or a remap key, so the doc would look deleted/moved.
+    uri.map(|uri| uri.trim().to_owned())
+        .filter(|uri| !uri.is_empty())
 }
 
 /// Pure in-memory Docs index state (sort order, documents, monotonic reconcile counter).
@@ -475,38 +491,60 @@ impl DocIndex {
 /// Adds or replaces `doc` (matching by `id` or non-empty `uri`).
 pub fn add_doc(docs: &mut Vec<Doc>, mut doc: Doc) {
     doc.zoom = sanitize_zoom(doc.zoom);
+    doc.page = doc.page.max(0);
+    doc.uri = clean_uri(doc.uri);
+    for existing in docs.iter_mut() {
+        existing.uri = clean_uri(existing.uri.take());
+    }
     docs.retain(|existing| existing.id != doc.id && (doc.uri.is_none() || existing.uri != doc.uri));
+    // At most one mess menu (see `normalize_mess_menus`): adding a marked
+    // doc unmarks the rest, or the older menu can stay the active one.
+    if doc.as_mess_menu {
+        for existing in docs.iter_mut() {
+            existing.as_mess_menu = false;
+        }
+    }
     docs.push(doc);
 }
 
 /// Renames `id` to trimmed `name` (blank keeps the old name); returns whether the index changed.
+/// Every entry with `id` is renamed: a restored index can carry duplicate ids, and
+/// renaming only the first would leave its twin under the old name.
 pub fn rename_doc(docs: &mut [Doc], id: &str, name: &str) -> bool {
     let trimmed = name.trim();
     if trimmed.is_empty() {
         return false;
     }
-    let Some(doc) = docs.iter_mut().find(|d| d.id == id) else {
-        return false;
-    };
-    doc.name = trimmed.to_owned();
-    true
+    let mut changed = false;
+    for doc in docs.iter_mut().filter(|d| d.id == id) {
+        if doc.name != trimmed {
+            doc.name = trimmed.to_owned();
+            changed = true;
+        }
+    }
+    changed
 }
 
-/// Removes `id` from `docs`, returning the removed [`Doc`] if present.
+/// Removes `id` from `docs`, returning the first removed [`Doc`] if present.
+/// Duplicate-id entries go too, or the deleted document resurfaces as its twin.
 pub fn remove_doc(docs: &mut Vec<Doc>, id: &str) -> Option<Doc> {
     let pos = docs.iter().position(|d| d.id == id)?;
-    Some(docs.remove(pos))
+    let removed = docs.remove(pos);
+    docs.retain(|d| d.id != id);
+    Some(removed)
 }
 
 /// Marks `id` as the sole mess menu (or unmarks it); returns whether `id` existed.
+/// By position, like [`normalize_mess_menus`]: a restored index with duplicate
+/// ids must not end up with two marked menus when marking one of them.
 pub fn set_mess_menu(docs: &mut [Doc], id: &str, on: bool) -> bool {
-    if !docs.iter().any(|d| d.id == id) {
+    let Some(pos) = docs.iter().position(|d| d.id == id) else {
         return false;
-    }
-    for doc in docs {
-        if doc.id == id {
+    };
+    for (i, doc) in docs.iter_mut().enumerate() {
+        if i == pos {
             doc.as_mess_menu = on;
-        } else if on {
+        } else if on || doc.id == id {
             doc.as_mess_menu = false;
         }
     }
@@ -514,36 +552,66 @@ pub fn set_mess_menu(docs: &mut [Doc], id: &str, on: bool) -> bool {
 }
 
 /// Records `now_ms` as when `id` was last opened; returns whether `id` existed.
+/// Duplicate-id entries are all marked, like [`rename_doc`].
 pub fn mark_opened(docs: &mut [Doc], id: &str, now_ms: i64) -> bool {
-    let Some(doc) = docs.iter_mut().find(|d| d.id == id) else {
-        return false;
-    };
-    doc.last_opened_at = Some(now_ms);
-    true
+    let mut found = false;
+    for doc in docs.iter_mut().filter(|d| d.id == id) {
+        doc.last_opened_at = Some(now_ms);
+        found = true;
+    }
+    found
 }
 
-/// Saves viewer `page` and `zoom` for `id`; rejects non-finite or non-positive `zoom`
-/// so `docs/index.json` never serializes `null`. Returns whether the document was updated.
+/// Saves viewer `page` and `zoom` for `id`; rejects a negative `page` and
+/// non-finite or non-positive `zoom` so `docs/index.json` never serializes
+/// `null` or a page the viewer cannot show. Returns whether the document was updated.
 pub fn save_view(docs: &mut [Doc], id: &str, page: i32, zoom: f64) -> bool {
-    if !zoom.is_finite() || zoom <= 0.0 {
+    if page < 0 || !zoom.is_finite() || zoom <= 0.0 {
         return false;
     }
-    let Some(doc) = docs.iter_mut().find(|d| d.id == id) else {
-        return false;
-    };
-    doc.page = page;
-    doc.zoom = zoom;
-    true
+    let mut found = false;
+    for doc in docs.iter_mut().filter(|d| d.id == id) {
+        doc.page = page;
+        doc.zoom = zoom;
+        found = true;
+    }
+    found
 }
 
 /// Remaps document URIs after a download-folder move (`old_uri -> new_uri`).
 pub fn remap_docs(docs: &mut [Doc], moves: &HashMap<String, String>) -> bool {
+    // Keys and values are matched/stored trimmed, like `clean_uri`: a padded
+    // URI on either side must not miss the move or be persisted. An exact key
+    // wins over a padded spelling of it; among padded spellings the smallest
+    // key wins, so the result never depends on hash iteration order.
+    let mut padded: Vec<(&str, &str)> = moves
+        .iter()
+        .map(|(old, new)| (old.trim(), new.as_str()))
+        .filter(|(old, _)| !old.is_empty())
+        .collect();
+    padded.sort_unstable();
     let mut changed = false;
     for doc in docs {
+        let cleaned = clean_uri(doc.uri.clone());
+        if cleaned != doc.uri {
+            changed = true;
+        }
+        doc.uri = cleaned;
         if let Some(uri) = doc.uri.as_deref()
-            && let Some(new_uri) = moves.get(uri)
+            && let Some(new_uri) = moves
+                .get(uri)
+                .map(String::as_str)
+                .or_else(|| {
+                    padded
+                        .iter()
+                        .find(|(old, _)| *old == uri)
+                        .map(|(_, new)| *new)
+                })
+                .map(str::trim)
+                .filter(|new_uri| !new_uri.is_empty())
+            && new_uri != uri
         {
-            doc.uri = Some(new_uri.clone());
+            doc.uri = Some(new_uri.to_owned());
             changed = true;
         }
     }
@@ -551,46 +619,118 @@ pub fn remap_docs(docs: &mut [Doc], moves: &HashMap<String, String>) -> bool {
 }
 
 /// Catches up `docs` with external edits in the download folder: removes deleted files, matches
-/// renames by size and kind, and adds newly appearing files with source `"folder"`.
+/// renames by size and kind, and adds newly appearing files with source `"folder"`. A rename is
+/// only inferred when the size is positive (zero is also how the platform listers report an
+/// unknown size) and the size+kind pair is unambiguous on both sides — otherwise the missing
+/// document is removed and the appearing file joins as new, rather than an unrelated file
+/// inheriting the missing document's id, view state or mess-menu mark by first match.
 pub fn reconcile_docs(
     docs: &mut Vec<Doc>,
     reconcile_counter: &mut u64,
     files: &[FolderFile],
     now_ms: i64,
 ) -> DocReconcile {
-    let by_uri: HashMap<&str, &FolderFile> = files.iter().map(|f| (f.uri.as_str(), f)).collect();
-    let known: HashSet<&str> = docs.iter().filter_map(|d| d.uri.as_deref()).collect();
+    // A listing can repeat a URI (or carry a blank one): first wins, so one
+    // folder file can never join the index twice under two ids. URIs are
+    // compared trimmed everywhere, like `clean_uri`.
+    let mut seen_uris: HashSet<&str> = HashSet::new();
+    let files: Vec<&FolderFile> = files
+        .iter()
+        .filter(|f| {
+            let uri = f.uri.trim();
+            !uri.is_empty() && seen_uris.insert(uri)
+        })
+        .collect();
+    let by_uri: HashMap<&str, &FolderFile> =
+        files.iter().map(|f| (f.uri.trim(), *f)).collect();
+    let known: HashSet<&str> = docs
+        .iter()
+        .filter_map(|d| d.uri.as_deref().map(str::trim))
+        .filter(|uri| !uri.is_empty())
+        .collect();
     let mut added: Vec<&FolderFile> = files
         .iter()
-        .filter(|f| !known.contains(f.uri.as_str()))
+        .copied()
+        .filter(|f| !known.contains(f.uri.trim()))
         .collect();
+    // How many missing documents / appearing files share each positive
+    // size+kind: a rename match needs exactly one of each (see above).
+    let mut missing_counts: HashMap<(i64, &'static str), usize> = HashMap::new();
+    for d in docs.iter() {
+        let Some(uri) = d
+            .uri
+            .as_deref()
+            .map(str::trim)
+            .filter(|uri| !uri.is_empty())
+        else {
+            continue;
+        };
+        if d.size > 0 && !by_uri.contains_key(uri) {
+            *missing_counts
+                .entry((d.size, d.kind.as_stored()))
+                .or_default() += 1;
+        }
+    }
+    let mut added_counts: HashMap<(i64, &'static str), usize> = HashMap::new();
+    for f in &added {
+        if f.size > 0 {
+            *added_counts
+                .entry((f.size, kind_of(&f.name).as_stored()))
+                .or_default() += 1;
+        }
+    }
     let mut renamed = 0u32;
     let mut removed = 0u32;
     let mut kept: Vec<Doc> = Vec::with_capacity(docs.len());
+    // A restored index can carry two docs for one URI; first wins, like the
+    // listing dedup above, or one folder file stays in the index twice.
+    let mut kept_uris: HashSet<&str> = HashSet::new();
 
     for d in docs.iter() {
-        let Some(uri) = d.uri.as_deref() else {
-            kept.push(d.clone());
+        // A blank URI is no URI (see `clean_uri`): a local document, kept
+        // like a `None` one instead of being matched or removed by it.
+        let Some(uri) = d
+            .uri
+            .as_deref()
+            .map(str::trim)
+            .filter(|uri| !uri.is_empty())
+        else {
+            let mut local = d.clone();
+            local.uri = None;
+            kept.push(local);
             continue;
         };
+        if !kept_uris.insert(uri) {
+            removed = removed.saturating_add(1);
+            continue;
+        }
         if let Some(file) = by_uri.get(uri) {
-            if file.name == d.file {
-                kept.push(d.clone());
-            } else {
-                let mut updated = d.clone();
+            let mut updated = d.clone();
+            updated.uri = Some(uri.to_owned());
+            if file.name != d.file {
                 updated.file = file.name.clone();
                 updated.name = stem_of(&file.name);
                 updated.kind = kind_of(&file.name);
-                kept.push(updated);
             }
-        } else if let Some(pos) = added
-            .iter()
-            .position(|f| f.size == d.size && kind_of(&f.name) == d.kind)
+            // The file may have been replaced in place under the same URI
+            // and name: sync the size, or Largest sorting and later rename
+            // matching keep using the stale one forever. A negative listing
+            // size is "unknown", never an overwrite.
+            if file.size >= 0 {
+                updated.size = file.size;
+            }
+            kept.push(updated);
+        } else if d.size > 0
+            && missing_counts.get(&(d.size, d.kind.as_stored())) == Some(&1)
+            && added_counts.get(&(d.size, d.kind.as_stored())) == Some(&1)
+            && let Some(pos) = added
+                .iter()
+                .position(|f| f.size == d.size && kind_of(&f.name) == d.kind)
         {
             let moved = added.remove(pos);
             renamed = renamed.saturating_add(1);
             let mut updated = d.clone();
-            updated.uri = Some(moved.uri.clone());
+            updated.uri = Some(moved.uri.trim().to_owned());
             updated.file = moved.name.clone();
             updated.name = stem_of(&moved.name);
             kept.push(updated);
@@ -607,9 +747,10 @@ pub fn reconcile_docs(
             id: format!("doc-{now_ms}-{counter}-{i}"),
             name: stem_of(&f.name),
             file: f.name.clone(),
-            uri: Some(f.uri.clone()),
+            uri: Some(f.uri.trim().to_owned()),
             kind: kind_of(&f.name),
-            size: f.size,
+            // A negative listing size is "unknown", stored as zero.
+            size: f.size.max(0),
             source: "folder".to_owned(),
             added_at: now_ms,
             last_opened_at: None,

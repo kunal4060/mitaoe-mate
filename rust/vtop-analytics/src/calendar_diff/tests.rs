@@ -55,3 +55,35 @@ fn leaves_the_past_alone() {
     assert_eq!(diff.update, vec![row(2, Some(ev("moved", 500, "moved")))]);
     assert!(diff.delete.is_empty());
 }
+
+#[test]
+fn duplicate_past_rows_and_empty_keys_go() {
+    let rows = vec![
+        row(1, Some(ev("old", 10, "old"))),
+        row(2, Some(ev("old", 10, "old"))),
+        row(3, Some(ev("", 10, "keyless"))),
+    ];
+    // The last wanted copy of "x" is past, so it retracts the future one.
+    let diff = calendar_diff(rows, vec![ev("x", 500, "x"), ev("x", 10, "x")], 100);
+    assert!(diff.insert.is_empty());
+    assert_eq!(diff.delete, vec![2, 3]);
+}
+
+#[test]
+fn whitespace_only_keys_identify_nothing() {
+    let diff = calendar_diff(
+        vec![row(1, Some(ev("  ", 500, "blank")))],
+        vec![ev(" ", 500, "blank")],
+        100,
+    );
+    assert!(diff.insert.is_empty());
+    assert_eq!(diff.delete, vec![1]);
+}
+
+#[test]
+fn end_before_start_is_a_retraction_not_an_insert() {
+    let mut broken = ev("x", 500, "x");
+    broken.end = 400;
+    let diff = calendar_diff(vec![], vec![ev("x", 500, "x"), broken], 100);
+    assert!(diff.insert.is_empty());
+}

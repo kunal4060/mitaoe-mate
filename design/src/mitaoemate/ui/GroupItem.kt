@@ -11,7 +11,13 @@ import androidx.compose.ui.*
 import androidx.compose.ui.draw.*
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.composables.icons.lucide.ChevronRight
@@ -42,18 +48,48 @@ fun GroupItem(
     val inGroup = LocalInGroup.current
     val tones = AppTheme.tones
     val container = if (highlight) tones.accentTone.subtle else if (inGroup) AppTheme.colors.card else Color.Transparent
+    // SegmentedListItem's disabled colours cannot dim these explicit text/icon colours,
+    // so dim the pieces themselves (the custom rows below rely on this too, not a row alpha).
+    val dim = if (enabled) 1f else 0.65f
+    // enabled=false disables the row's own click, but an interactive trailing /
+    // below / lead (a switch the caller forgot to disable) stayed tappable and
+    // TalkBack-actionable inside the dimmed row. Make those slots inert too:
+    // consume the down in the Initial pass, before a child's tap detector (a
+    // consumed down starts no tap, long-press or drag in the child), and clear
+    // their semantics — the row itself already announces disabled, so a bare
+    // disabled node here was an extra empty TalkBack stop. Moves and the up
+    // stay unconsumed: consuming them made the slot a scroll dead zone, a
+    // swipe starting on a disabled switch never scrolled the list.
+    val inert = if (enabled) Modifier else Modifier
+        .clearAndSetSemantics { }
+        .pointerInput(Unit) {
+            awaitPointerEventScope {
+                while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach {
+                    if (it.pressed && !it.previousPressed) it.consume()
+                }
+            }
+        }
+    // A blank supporting string is no supporting text: it still forced the
+    // taller 72dp row and an empty second line.
+    val supportingText = supporting?.takeIf { it.isNotBlank() }
     val headline = @Composable {
-        Text(title, style = MaterialTheme.typography.bodyLarge, color = tone?.onSubtle ?: scheme.onSurface, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        // Highlight wins the container/leading/support colours, so it wins the
+        // headline too — tone text on the accent fill was an untested pairing.
+        Text(title, Modifier.alpha(dim), style = MaterialTheme.typography.bodyLarge, color = if (highlight) tones.accentTone.onSubtle else tone?.onSubtle ?: scheme.onSurface, maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
-    val support: (@Composable () -> Unit)? = if (supporting == null && below == null) null else {
+    val support: (@Composable () -> Unit)? = if (supportingText == null && below == null) null else {
         {
-            Column {
-                if (supporting != null) Text(supporting, style = MaterialTheme.typography.bodyMedium, color = if (highlight) tones.accentTone.onSubtle else scheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                below?.invoke()
+            Column(Modifier.alpha(dim)) {
+                if (supportingText != null) Text(supportingText, style = MaterialTheme.typography.bodyMedium, color = if (highlight) tones.accentTone.onSubtle else scheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                below?.let { Box(inert) { it() } }
             }
         }
     }
-    val leading: (@Composable () -> Unit)? = lead ?: icon?.let {
+    // Trailing dims with the rest of a disabled row (a StatusChip/Chevron stayed
+    // at full strength next to dimmed text). A disabled switch dims a little
+    // further under this, which reads as more disabled, not broken.
+    val trailingDimmed: (@Composable () -> Unit)? = trailing?.let { content -> { Box(Modifier.alpha(dim).then(inert)) { content() } } }
+    val leadingContent: (@Composable () -> Unit)? = lead ?: icon?.let {
         {
             val lit = on && tone == null
             val design = AppTheme.design
@@ -72,12 +108,13 @@ fun GroupItem(
             }
         }
     }
+    val leading: (@Composable () -> Unit)? = leadingContent?.let { content -> { Box(Modifier.alpha(dim).then(inert)) { content() } } }
     val design = AppTheme.design
     if (design.surface.id != EXPRESSIVE_ID && inGroup) {
         val rowShape = design.surface.containerShape(SurfaceRole.Panel, design.shapes.medium)
         design.surface.Container(
             role = SurfaceRole.Panel,
-            modifier = Modifier.fillMaxWidth().heightIn(min = if (supporting == null) 56.dp else 72.dp).testTag(tag),
+            modifier = Modifier.fillMaxWidth().heightIn(min = if (supportingText == null && below == null) 56.dp else 72.dp).semantics { if (!enabled) disabled() }.testTag(tag),
             shape = rowShape,
             fill = container,
             borderColor = null,
@@ -89,14 +126,14 @@ fun GroupItem(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(Modifier.weight(1f).alpha(if (enabled) 1f else 0.5f), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                     leading?.invoke()
                     Column(Modifier.weight(1f)) {
                         headline()
                         support?.invoke()
                     }
                 }
-                trailing?.invoke()
+                trailingDimmed?.invoke()
             }
         }
         return
@@ -104,12 +141,15 @@ fun GroupItem(
     val shapes = ListItemDefaults.segmentedShapes(1, 3)
     if (onClick != null) {
         SegmentedListItem(
-            onClick = onClick,
+            // enabled=false only disables the item; a semantics click on the
+            // disabled node would still fire onClick (the themed branch above
+            // already nulls it). Hand it a no-op instead.
+            onClick = if (enabled) onClick else ({}),
             shapes = shapes,
             modifier = Modifier.testTag(tag),
             enabled = enabled,
             leadingContent = leading,
-            trailingContent = trailing,
+            trailingContent = trailingDimmed,
             supportingContent = support,
             colors = ListItemDefaults.segmentedColors(containerColor = container),
             contentPadding = if (inGroup) ListItemDefaults.ContentPadding else PaddingValues(vertical = 8.dp),
@@ -117,29 +157,38 @@ fun GroupItem(
         )
     } else {
         Row(
-            Modifier.fillMaxWidth().heightIn(min = if (supporting == null) 56.dp else 72.dp).clip(shapes.shape).background(container).testTag(tag)
+            Modifier.fillMaxWidth().heightIn(min = if (supportingText == null && below == null) 56.dp else 72.dp).clip(shapes.shape).background(container).semantics { if (!enabled) disabled() }.testTag(tag)
                 .padding(if (inGroup) ListItemDefaults.ContentPadding else PaddingValues(vertical = 8.dp)),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Row(Modifier.weight(1f).alpha(if (enabled) 1f else 0.5f), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                 leading?.invoke()
                 Column(Modifier.weight(1f)) {
                     headline()
                     support?.invoke()
                 }
             }
-            trailing?.invoke()
+            trailingDimmed?.invoke()
         }
     }
 }
 
 @Composable
-fun ItemSwitch(checked: Boolean, onCheckedChange: ((Boolean) -> Unit)?, enabled: Boolean = true) =
-    AppSwitch(checked = checked, onCheckedChange = onCheckedChange, enabled = enabled)
+fun ItemSwitch(checked: Boolean, onCheckedChange: ((Boolean) -> Unit)?, enabled: Boolean = true, label: String? = null) =
+    AppSwitch(
+        checked = checked,
+        // Disabled means no toggle at all, not just a dimmed one a semantics
+        // click can still flip; null keeps the state announced, actionless.
+        onCheckedChange = if (enabled) onCheckedChange else null,
+        modifier = if (label != null) Modifier.semantics { contentDescription = label } else Modifier,
+        enabled = enabled,
+    )
 
 @Composable
-fun Chevron() = Icon(Lucide.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+fun Chevron() = Icon(Lucide.ChevronRight.autoMirrored(), null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
 
 @Composable
-fun TrailingValue(text: String) = Text(text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+// One line, ellipsised: an unbounded value measured first in the row and
+// could squeeze the title column to nothing.
+fun TrailingValue(text: String) = Text(text, Modifier.widthIn(max = 160.dp), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)

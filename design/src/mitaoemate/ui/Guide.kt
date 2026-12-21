@@ -25,16 +25,22 @@ fun <T> rememberGuide(key: Any, cached: (Core) -> T?, fetch: suspend (Core, Stri
     var value by remember(key) { mutableStateOf<T?>(null) }
     var problem by remember(key) { mutableStateOf<Problem?>(null) }
     var round by remember(key) { mutableIntStateOf(0) }
+    // The effect is keyed only by key/round: read the latest loaders, not the first
+    // composition's captures, if the caller swaps them under the same key.
+    val latestCached by rememberUpdatedState(cached)
+    val latestFetch by rememberUpdatedState(fetch)
     LaunchedEffect(key, round) {
         problem = null
         flow("guide.open") { f ->
             val core = orNull { AppCore.await() }
             if (core == null) {
-                problem = Problem(ProblemKind.OFFLINE, "Couldn't load page", "Check your internet connection and try again.", f, retryable = true, userInitiated = true, scope = null)
+                // Same rule as a failed fetch below: a problem only when there is
+                // nothing to show (a retry after a cached copy loaded keeps it).
+                if (value == null) problem = Problem(ProblemKind.OFFLINE, "Couldn't load page", "Check your internet connection and try again.", f, retryable = true, userInitiated = true, scope = null)
                 return@flow
             }
-            orNull { withContext(Dispatchers.IO) { cached(core) } }?.let { value = it }
-            attempt { withContext(Dispatchers.IO) { fetch(core, f) } }
+            orNull { withContext(Dispatchers.IO) { latestCached(core) } }?.let { value = it }
+            attempt { withContext(Dispatchers.IO) { latestFetch(core, f) } }
                 .onSuccess { value = it }
                 .onFailure { e ->
                     if (value != null) return@onFailure

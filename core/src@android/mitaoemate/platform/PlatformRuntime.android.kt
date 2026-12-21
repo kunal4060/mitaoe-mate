@@ -57,7 +57,11 @@ actual fun is24HourClock(): Boolean {
 actual fun platformClockShiftMin(): Long = runCatching {
     Class.forName("android.os.SystemProperties").getMethod("get", String::class.java, String::class.java)
         .invoke(null, "debug.mitaoemate.clock_shift_min", "0") as String
-}.getOrNull()?.trim()?.toLongOrNull() ?: 0L
+}.getOrNull()?.trim()?.toLongOrNull()
+    // Bounded to a year either way (the hook simulates a class/exam time, never
+    // an era): an unbounded value overflows the shifted-clock multiplication
+    // in IndiaTime and wraps "now" to a nonsense date instead of failing safe.
+    ?.coerceIn(-527_040L, 527_040L) ?: 0L
 
 actual fun <T> traceSync(label: String, block: () -> T): T = trace(label, block)
 
@@ -71,8 +75,13 @@ actual fun platformLogFallback(level: String, src: String, msg: String) {
 actual fun installUncaughtHandler(onCrash: (threadName: String, error: Throwable) -> Unit) {
     val default = Thread.getDefaultUncaughtExceptionHandler()
     Thread.setDefaultUncaughtExceptionHandler { thread, error ->
-        onCrash(thread.name, error)
-        default?.uncaughtException(thread, error)
+        // Finally: a crash logger that itself throws must not swallow the
+        // crash — the default handler is what kills/reports the process.
+        try {
+            onCrash(thread.name, error)
+        } finally {
+            default?.uncaughtException(thread, error)
+        }
     }
 }
 
@@ -86,14 +95,32 @@ actual class PlatformLock
 
 actual fun <T> withPlatformLock(lock: PlatformLock, block: () -> T): T = synchronized(lock, block)
 
+actual fun filesDirPath(): String? = runtimeAppContext?.filesDir?.path
+
 actual fun deleteFileIfExists(path: String): Boolean = File(path).delete()
 
 actual fun fileExists(path: String): Boolean = File(path).exists()
 
-actual fun readFileBytes(path: String): ByteArray? = File(path).takeIf(File::exists)?.readBytes()
+// isFile, not exists: a directory (or FIFO/device) reads as null here, as
+// NSData.dataWithContentsOfFile does on iOS, instead of throwing/blocking.
+actual fun readFileBytes(path: String): ByteArray? = File(path).takeIf(File::isFile)?.readBytes()
 
 actual fun writeFileBytes(path: String, bytes: ByteArray) {
-    val file = File(path)
-    file.parentFile?.mkdirs()
-    file.writeBytes(bytes)
+    val file = File(path).absoluteFile
+    val parent = file.parentFile ?: error("can't write the file")
+    parent.mkdirs()
+    // Atomic, as iOS's writeToFile(atomically = true): writeBytes truncates the
+    // target first, so a process death mid-write left a torn file where the old
+    // whole one was. The temp name is dot-prefixed, so a crash-orphaned temp in
+    // a staged share root is refused by the share gate, never shared as a doc.
+    // UUID, not nanoTime: two threads writing the same file in the same
+    // nanoTime tick shared one temp and truncated each other's bytes.
+    val temp = File(parent, ".${file.name}.tmp-${java.util.UUID.randomUUID()}")
+    try {
+        temp.writeBytes(bytes)
+        check(temp.renameTo(file)) { "can't write the file" }
+    } catch (e: Exception) {
+        temp.delete()
+        throw e
+    }
 }

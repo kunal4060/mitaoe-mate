@@ -1,6 +1,16 @@
 # detekt on top of its defaults (`mise run detekt`, and CI). Off: rules that fight Compose and this
 # codebase's style (magic numbers in layouts, long lines, PascalCase composables, long parameter
 # lists and methods for screens). Kept: the rules that find bugs and dead code.
+# Explicit, though they match the 1.23.8 defaults: any finding fails, and a
+# typo'd rule/property in this file is reported instead of silently ignored.
+# warningsAsErrors is not a default: without it a config-validation warning
+# (typo'd rule/property) prints but detekt still exits 0, so CI stays green
+# with that rule silently off.
+build:
+  maxIssues: 0
+config:
+  validation: true
+  warningsAsErrors: true
 complexity:
   CyclomaticComplexMethod:
     active: false
@@ -14,15 +24,32 @@ complexity:
     active: false
   TooManyFunctions:
     active: false
+coroutines:
+  # Off by default in 1.23.8; on here (zero findings when enabled): a
+  # GlobalScope launch outlives the screen/session that started it, and a
+  # suspend fun that swallows CancellationException breaks structured
+  # cancellation the Rust-call wrappers rely on.
+  GlobalCoroutineUsage:
+    active: true
+  SuspendFunSwallowedCancellation:
+    active: true
 exceptions:
   # The app catches Throwable on purpose around Rust calls, rethrowing CancellationException.
   TooGenericExceptionCaught:
     active: false
   InstanceOfCheckForException:
     active: false
+  # Off by default; on here (zero findings when enabled): a TODO() left in
+  # a screen is a crash on tap, not a placeholder.
+  NotImplementedDeclaration:
+    active: true
 naming:
   FunctionNaming:
     ignoreAnnotated: ['Composable']
+    # Test source sets (Amper test/test@android/test@ios, now in the detekt
+    # input) name tests in backticks with spaces; that is the house style
+    # there, not a naming bug. Other rules still run on tests.
+    excludes: ['**/test/**', '**/test@android/**', '**/test@ios/**']
   MatchingDeclarationName:
     active: false
 style:
@@ -39,7 +66,6 @@ style:
       - 'androidx.compose.foundation.lazy.grid.*'
       - 'androidx.compose.foundation.pager.*'
       - 'androidx.compose.foundation.shape.*'
-      - 'androidx.compose.foundation.text.*'
       - 'androidx.compose.foundation.text.input.*'
       - 'androidx.compose.material3.*'
       - 'androidx.compose.material3.pulltorefresh.*'
@@ -52,17 +78,14 @@ style:
       - 'androidx.compose.ui.graphics.*'
       - 'androidx.compose.ui.graphics.drawscope.*'
       - 'androidx.compose.ui.graphics.vector.*'
-      - 'androidx.compose.ui.input.nestedscroll.*'
       - 'androidx.compose.ui.input.pointer.*'
       - 'androidx.compose.ui.layout.*'
       - 'androidx.compose.ui.platform.*'
       - 'androidx.compose.ui.semantics.*'
       - 'androidx.compose.ui.text.*'
       - 'androidx.compose.ui.text.font.*'
-      - 'androidx.compose.ui.text.input.*'
       - 'androidx.compose.ui.text.style.*'
       - 'androidx.compose.ui.unit.*'
-      - 'androidx.compose.ui.window.*'
   ThrowsCount:
     active: false
   MagicNumber:
@@ -73,5 +96,18 @@ style:
     active: false
   LoopWithTooManyJumpStatements:
     active: false
-  ForbiddenComment:
-    active: false
+  # ForbiddenComment stays at its default (on: FIXME:/STOPSHIP: markers
+  # fail); it was off here with no Compose/style reason, and the tree has
+  # none of either marker.
+  # Off by default; on here (zero findings when enabled): logs go through
+  # the app logger (core Log / android.util.Log), never stdout, so a stray
+  # println in a screen or test fails instead of leaking to logcat.
+  ForbiddenMethodCall:
+    active: true
+potential-bugs:
+  # Off by default; on here (zero findings when enabled): nothing in the
+  # app may exit the process, and every file declares its package.
+  ExitOutsideMain:
+    active: true
+  MissingPackageDeclaration:
+    active: true

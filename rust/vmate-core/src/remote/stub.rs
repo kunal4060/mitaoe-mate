@@ -66,6 +66,7 @@ pub(crate) mod access {
     }
 
     pub(crate) fn forget(core: &Core) {
+        core.shared.events.shell.set_discord_url(None);
         core.shared.events.shell.set_invite_message(None);
         core.apply_feature_flags(FeatureFlags::default());
     }
@@ -318,6 +319,7 @@ pub(crate) mod backend {
 
             pub(crate) fn set_aside_identity(&self) {
                 self.keep_refresh_and_jwt(None, None);
+                self.remove_file(KEPT_SIGN_OUT);
             }
 
             #[expect(
@@ -326,6 +328,7 @@ pub(crate) mod backend {
             )]
             pub(crate) fn set_aside_sign_out(&self, _everywhere: bool) {
                 self.keep_refresh_and_jwt(None, None);
+                self.remove_file(KEPT_SIGN_OUT);
             }
 
             /// A kept sign-out token is dropped, never sent.
@@ -766,8 +769,16 @@ pub(crate) mod consent {
         pub fn forget_cookie_consent(
             &self,
             _flow: String,
-            _kind: CookieKind,
+            kind: CookieKind,
         ) -> Result<(), CoreError> {
+            // Nothing is honoured in this build, but a `consent.json` written by a
+            // remote-server build may still sit on disk: answering Ok while leaving
+            // it would let the grant the student just revoked revive in that build.
+            // The stub does not parse scopes, so the whole file goes (revoking the
+            // other kind too — broader, never narrower, and its tick already reads
+            // off here).
+            self.remove_file(FILE);
+            self.shared.consent().machine.forget_kind(kind);
             Ok(())
         }
 
@@ -868,6 +879,20 @@ pub(crate) mod consent {
             reason = "stub mirrors the frozen remote-server test API; no local-only caller"
         )]
         pub(crate) fn remember(_core: &Core, _kind: CookieKind) {}
+
+        #[test]
+        fn forget_cookie_consent_removes_a_saved_grant_file() {
+            let dir = std::env::temp_dir()
+                .join(format!("vmate-core-stub-consent-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let core = Core::for_test(dir.clone());
+            std::fs::write(dir.join(super::FILE), "{}").unwrap();
+            core.forget_cookie_consent("f".into(), CookieKind::Account)
+                .unwrap();
+            assert!(!dir.join(super::FILE).exists());
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 }
 
@@ -1343,9 +1368,19 @@ pub(crate) mod route {
         pub(crate) fn set_proxy_for_test(&self, _url: &str, _now: i64) {}
     }
 
-    /// Always Direct: a saved Proxy choice from an older build is ignored.
+    /// Always Direct: a saved Proxy choice from an older build is ignored,
+    /// and its URL and cached page bodies (another student's, possibly) go.
     pub(crate) fn load(core: &Core) {
         core.shared.routes().plan.choose(Route::Direct);
+        core.remove_file("proxy.json");
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best-effort leftover removal; the file may not exist"
+        )]
+        let _ = core
+            .shared
+            .fs
+            .remove_file(&core.cache.join("proxy_http.json"));
     }
 
     pub(crate) fn forget(shared: &Shared) {
@@ -1447,7 +1482,8 @@ pub(crate) mod server {
         }
 
         pub async fn send_server_semester(&self, _flow: String) -> Result<(), CoreError> {
-            Err(super::unavailable())
+            // No server to tell: a no-op, like `semester_to_server`.
+            Ok(())
         }
 
         pub async fn set_server_storage(
@@ -1481,7 +1517,8 @@ pub(crate) mod server {
             _flow: String,
             _gmail: Option<GmailGrant>,
         ) -> Result<bool, CoreError> {
-            Err(super::unavailable())
+            // Nothing is kept on a server, so nothing is resent.
+            Ok(false)
         }
 
         pub async fn forget_server_password(&self, _flow: String) -> Result<(), CoreError> {
@@ -1520,7 +1557,8 @@ pub(crate) mod server {
         }
 
         pub async fn delete_forwarding_everywhere(&self, _flow: String) -> Result<(), CoreError> {
-            Err(super::unavailable())
+            self.forget_any_forwarding();
+            Ok(())
         }
 
         pub async fn delete_server_device(&self, _flow: String) -> Result<bool, CoreError> {
@@ -1612,6 +1650,9 @@ pub(crate) mod vitian {
         }
 
         pub async fn vitian_disconnect(&self, _flow: String) {
+            // The sealed link a server build left goes too: disconnecting
+            // must not keep another build's API key on disk.
+            self.remove_file(FILE);
             self.push_vitian();
         }
 

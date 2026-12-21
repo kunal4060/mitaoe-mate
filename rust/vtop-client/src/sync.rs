@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::future::Future;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::Pin;
 use std::sync::{Condvar, LazyLock, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::task::{Context, Poll, Waker};
@@ -75,7 +76,7 @@ struct Timers {
 impl Timers {
     fn add(&mut self, deadline: Instant, waker: Waker) -> u64 {
         let id = self.next_id;
-        self.next_id += 1;
+        self.next_id = self.next_id.wrapping_add(1);
         self.due.insert((deadline, id), waker);
         id
     }
@@ -96,7 +97,12 @@ impl Timers {
     /// Takes the wakers due at `now`, and says when the next one is.
     fn take_due(&mut self, now: Instant) -> (Vec<Waker>, Option<Instant>) {
         let later = self.due.split_off(&(now, u64::MAX));
-        let due = std::mem::replace(&mut self.due, later);
+        // `split_off` keeps `(now, u64::MAX)` itself in `later`: it is due
+        // now, and leaving it would spin the wheel on a zero timeout.
+        let mut due = std::mem::replace(&mut self.due, later);
+        if let Some(waker) = self.due.remove(&(now, u64::MAX)) {
+            due.insert((now, u64::MAX), waker);
+        }
         let next = self.due.first_key_value().map(|(&(at, _), _)| at);
         (due.into_values().collect(), next)
     }
@@ -142,7 +148,15 @@ impl Wheel {
             let (due, next) = timers.take_due(now);
             if !due.is_empty() {
                 drop(timers);
-                due.into_iter().for_each(Waker::wake);
+                // A foreign waker that panics must not kill the one
+                // timer thread every later sleep in the process waits on.
+                for waker in due {
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "a panicking waker is dropped, the wheel runs on"
+                    )]
+                    let _ = catch_unwind(AssertUnwindSafe(|| waker.wake()));
+                }
                 timers = self.timers();
                 continue;
             }

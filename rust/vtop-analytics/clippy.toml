@@ -7,8 +7,10 @@ disallowed-types = [
     { path = "std::fs::File", reason = "vtop-analytics has no filesystem I/O" },
     { path = "std::fs::OpenOptions", reason = "vtop-analytics has no filesystem I/O" },
     { path = "std::net::TcpStream", reason = "vtop-analytics has no network I/O" },
+    { path = "std::net::TcpListener", reason = "vtop-analytics has no network I/O" },
     { path = "std::net::UdpSocket", reason = "vtop-analytics has no network I/O" },
     { path = "std::process::Command", reason = "vtop-analytics spawns no processes" },
+    { path = "std::thread::Builder", reason = "vtop-analytics spawns no threads" },
 ]
 
 disallowed-methods = [
@@ -23,4 +25,18 @@ disallowed-methods = [
     { path = "std::env::var", reason = "vtop-analytics reads no environment variables" },
     { path = "std::env::var_os", reason = "vtop-analytics reads no environment variables" },
     { path = "std::thread::spawn", reason = "vtop-analytics spawns no threads" },
+    { path = "std::fs::create_dir", reason = "vtop-analytics has no filesystem I/O" },
+    { path = "std::fs::create_dir_all", reason = "vtop-analytics has no filesystem I/O" },
+    { path = "std::fs::copy", reason = "vtop-analytics has no filesystem I/O" },
+    { path = "std::fs::metadata", reason = "vtop-analytics has no filesystem I/O" },
+    { path = "std::fs::symlink_metadata", reason = "vtop-analytics has no filesystem I/O" },
+    { path = "std::fs::canonicalize", reason = "vtop-analytics has no filesystem I/O" },
+    { path = "std::fs::read_link", reason = "vtop-analytics has no filesystem I/O" },
+    { path = "std::fs::hard_link", reason = "vtop-analytics has no filesystem I/O" },
+    { path = "std::fs::set_permissions", reason = "vtop-analytics has no filesystem I/O" },
+    { path = "std::env::current_dir", reason = "vtop-analytics has no environment reads" },
+    { path = "std::env::temp_dir", reason = "vtop-analytics has no environment reads" },
+    { path = "std::env::current_exe", reason = "vtop-analytics has no environment reads" },
+    { path = "std::process::exit", reason = "vtop-analytics has no process control" },
+    { path = "std::process::abort", reason = "vtop-analytics has no process control" },
 ]

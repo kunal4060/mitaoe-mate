@@ -29,6 +29,9 @@ fn att(attended: &str, total: &str, percent: &str) -> AttendanceData {
 #[test]
 fn core_records_only_after_a_primed_copy() {
     let dir = std::env::temp_dir().join(format!("changes-core-{}", std::process::id()));
+    // A leftover changes.json from a crashed run at the same pid would
+    // prime the copy this test expects to be first.
+    let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(dir.join(format!("{PAGES}/S"))).unwrap();
     let core = Core::for_test(&dir);
     core.write_plain(SELECTED, &"S".to_string());
@@ -50,7 +53,9 @@ fn core_records_only_after_a_primed_copy() {
     assert_eq!(core.unseen_changes("t".into()), 1);
     core.mark_page_seen("t".into(), ChangeKind::Attendance);
     assert_eq!(core.unseen_changes("t".into()), 0);
-    std::thread::sleep(std::time::Duration::from_millis(2));
+    // No sleep to force a later millisecond: recording already bumps an
+    // equal `at_ms` past the seen bound, and this write may land in the
+    // same millisecond as the mark-seen above.
     core.write(&file, &att("32", "39", "82%"));
     assert_eq!(core.unseen_changes("t".into()), 1);
     core.mark_changes_seen("t".into());
@@ -127,7 +132,9 @@ fn notification_watermark_uses_24h_default_filters_kinds_and_advances_only_after
 
     // First run: 24 h default lookback (strictly greater than now - 24h), filtered by kind.
     let batch = core.changes_to_notify("f1".into());
-    assert_eq!(batch.watermark_ms, now);
+    // Watermark covers only what the batch carries, so a change landing while Kotlin
+    // posts it is not skipped.
+    assert_eq!(batch.watermark_ms, now - 1_000);
     assert_eq!(
         batch
             .changes
@@ -157,7 +164,7 @@ fn notification_watermark_uses_24h_default_filters_kinds_and_advances_only_after
             .insert(0, mk("after-wm", ChangeKind::Timetable, later - 100));
     });
     let next = reopened.changes_to_notify("f4".into());
-    assert_eq!(next.watermark_ms, later);
+    assert_eq!(next.watermark_ms, later - 100);
     assert_eq!(
         next.changes
             .iter()
@@ -215,4 +222,39 @@ fn corrections_read_by_the_name_marks_give() {
     assert_eq!(changes.len(), 1);
     assert_eq!(changes[0].title, "Digital Image Processing (Theory)");
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn same_millisecond_changes_stay_unseen_with_unique_ids() {
+    use std::sync::Arc;
+
+    use crate::runtime::{Clock, ManualClock};
+
+    let dir = std::env::temp_dir().join(format!("changes-same-ms-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join(format!("{PAGES}/S"))).unwrap();
+    let clock = ManualClock::default();
+    clock.advance(10 * 86_400_000);
+    let core = Core::for_test_with_clock(&dir, crate::Shared::default(), Arc::new(clock));
+    core.write_plain(SELECTED, &"S".to_string());
+    let file = format!("{PAGES}/S/{ATTENDANCE}");
+    // The clock never moves: every write lands in the same millisecond.
+    core.write(&file, &att("30", "36", "84%"));
+    core.write(&file, &att("31", "37", "84%"));
+    assert_eq!(core.unseen_changes("t".into()), 1);
+    core.mark_changes_seen("t".into());
+    assert_eq!(core.unseen_changes("t".into()), 0);
+    core.write(&file, &att("32", "39", "82%"));
+    // Not hidden by the seen watermark, and its id does not collide with the first.
+    assert_eq!(core.unseen_changes("t".into()), 1);
+    let changes = core.changes("t".into());
+    assert_eq!(changes.len(), 2);
+    assert_ne!(changes[0].id, changes[1].id);
+    assert!(changes[0].at_ms > changes[1].at_ms);
+    let batch = core.changes_to_notify("t".into());
+    assert_eq!(batch.changes.len(), 2);
+    assert_eq!(batch.watermark_ms, changes[0].at_ms);
+    core.mark_changes_notified("t".into(), batch.watermark_ms);
+    assert!(core.changes_to_notify("t".into()).changes.is_empty());
+    let _ = fs::remove_dir_all(dir);
 }

@@ -198,14 +198,23 @@ internal fun DrawScope.drawJewelInterior(tint: Color, solid: Boolean, dark: Bool
  * shrinking droplet, the neck fattens along a sine bell as the two merge, and a specular
  * hairline rides the upper meniscus.
  */
-internal fun DrawScope.drawLiquidBridge(tint: Color, tintAlpha: Float, dropHalf: Float, merge: Float, rim: Float) {
+internal fun DrawScope.drawLiquidBridge(
+    tint: Color,
+    tintAlpha: Float,
+    dropHalf: Float,
+    merge: Float,
+    rim: Float,
+    mirror: Boolean = false,
+) {
     val w = size.width
     val h = size.height
     if (w <= 1f || h <= 1f) return
     val surge = sin(PI.toFloat() * merge.coerceIn(0f, 1f))
     val cy = h * 0.5f
-    val leftHalf = h * 0.44f
-    val rightHalf = minOf(h * 0.44f, dropHalf * 0.92f).coerceAtLeast(h * 0.12f)
+    val pillHalf = h * 0.44f
+    val dropletHalf = minOf(h * 0.44f, dropHalf * 0.92f).coerceAtLeast(h * 0.12f)
+    val leftHalf = if (mirror) dropletHalf else pillHalf
+    val rightHalf = if (mirror) pillHalf else dropletHalf
     val neckHalf = h * (0.13f + 0.27f * surge)
     val upper = Path().apply {
         moveTo(0f, cy - leftHalf)

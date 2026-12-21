@@ -40,12 +40,18 @@ fun DaySummary(classes: List<DayClass>, labFats: Set<DayClass>, isToday: Boolean
     }
     val graded = classes.filter { it !in labFats }.map { it.posted }
     fun count(s: ClassStatus?) = graded.count { it == s }
+    // Count in classes, not labFats.size: it is a Set, so two identical Lab FAT
+    // sessions collapse to one there and the legend would sum below the total.
+    val labFatCount = classes.count { it in labFats }
     val neutral = scheme.surfaceContainerHigh to scheme.onSurfaceVariant
     val legend = listOf(
         Triple(count(ClassStatus.PRESENT), "present", tones.success.let { it.subtle to it.onSubtle }),
         Triple(count(ClassStatus.ON_DUTY), "on duty", tones.accentTone.let { it.subtle to it.onSubtle }),
         Triple(count(ClassStatus.ABSENT), "absent", tones.danger.let { it.subtle to it.onSubtle }),
-        Triple(labFats.size, if (labFats.size == 1) "Lab FAT" else "Lab FATs", tones.warning.let { it.subtle to it.onSubtle }),
+        // OTHER gets a mark above ("Marked" in the list), so it needs a legend entry too or
+        // the legend counts sum to less than the class total.
+        Triple(count(ClassStatus.OTHER), "marked", tones.accentTone.let { it.subtle to it.onSubtle }),
+        Triple(labFatCount, if (labFatCount == 1) "Lab FAT" else "Lab FATs", tones.warning.let { it.subtle to it.onSubtle }),
         Triple(count(null), "not posted yet", neutral),
     ).filter { it.first > 0 }
 
@@ -74,7 +80,7 @@ fun DaySummary(classes: List<DayClass>, labFats: Set<DayClass>, isToday: Boolean
                 Row(
                     Modifier.fillMaxWidth().clearAndSetSemantics {
                         contentDescription = classes.joinToString("; ") { c ->
-                            "${c.slot.name}, ${if (c in labFats) "Lab FAT" else c.posted?.name?.lowercase()?.replace('_', ' ') ?: "not posted"}"
+                            "${slotTitle(c.slot)}, ${if (c in labFats) "Lab FAT" else c.posted?.name?.lowercase()?.replace('_', ' ') ?: "not posted"}"
                         }
                     },
                     horizontalArrangement = Arrangement.spacedBy(gap),

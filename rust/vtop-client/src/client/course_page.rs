@@ -5,7 +5,7 @@ use log::warn;
 use vtop_proto::course_pages::{self, file_head, plain_id};
 use vtop_proto::http::{Method, Request};
 
-use super::{HopResponse, NETWORK, VtopClient, send_error};
+use super::{HopResponse, NETWORK, VtopClient, send_error, strip_query};
 use crate::error::{VtopError, VtopResult};
 use crate::inputs::{CourseFilePath, SemesterId};
 
@@ -162,7 +162,10 @@ impl VtopClient {
         match file_head(head) {
             Ok(info) => Ok(info),
             Err(VtopError::SessionExpired) => {
-                self.mark_session_expired(context, &format!("VTOP redirected to {}", head.url));
+                self.mark_session_expired(
+                    context,
+                    &format!("VTOP redirected to {}", strip_query(&head.url)),
+                );
                 Err(VtopError::SessionExpired)
             }
             Err(error) => {
@@ -195,9 +198,11 @@ struct CourseFileDownload {
 impl CourseFileDownload {
     /// The whole body in memory.
     async fn collect(self) -> VtopResult<CourseFile> {
+        // A course bundle is the largest legitimate body; cap it rather
+        // than buffering an unbounded answer in memory.
         let bytes = self
             .response
-            .bytes()
+            .bytes_limited(64 * 1024 * 1024)
             .await
             .map_err(|error| send_error("get_course_page_file.bytes", error))?;
         Ok(CourseFile {

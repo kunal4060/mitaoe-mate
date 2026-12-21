@@ -2,6 +2,17 @@
 # builds. A nightly because the Android build needs -Zbuild-std (std built for size) and
 # -Zfmt-debug=shallow (derived Debug fields stay out of the logs); pinned so it never moves on
 # its own. Bump it on purpose, then run `mise run check` (new clippy lints land with nightlies).
+# SINGLE SOURCE for the pin: CI workflows read `channel` from this file (dtolnay/rust-toolchain
+# never reads it itself) and mise tasks run under rust/ where rustup applies it, so bump only here.
+# rustup resolves this file from the current directory, not the manifest path:
+# run cargo from inside rust/ (a repo-root `cargo --manifest-path rust/...`
+# silently uses the default toolchain locally; CI is safe only because
+# dtolnay sets the pinned channel as default).
+# No `targets` list on purpose: listing Android/iOS here would make every
+# rustup invocation download them, including server/CI check jobs. The
+# platform tasks add theirs (`rustup target add` in ../mise.toml's
+# rust-android* and ../scripts/build-rust-ios.sh; android-build.yml's
+# dtolnay `targets:`).
 [toolchain]
 channel = "nightly-2026-11-01"
 components = ["rustfmt", "clippy", "rust-src"]

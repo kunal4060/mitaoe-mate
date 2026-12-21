@@ -1,5 +1,18 @@
 # PLAN-REVIEW — red-team critique of docs/PLAN.md
 
+> **⚠️ Snapshot review — superseded in part (banner added 21 Dec 2026,
+> shard-85 recheck).** This review grades PLAN.md as it stood before the
+> same-day revisions and the ERP recon: its header ("ERP recon still
+> pending"), Loop-2 counts (719-line PLAN, 14+1 crates, 2 workflows,
+> 35–60 d) and "Remaining blockers" (README promises, residual URLs,
+> no green CI) describe that earlier tree, not the current one. Current
+> state of record: README.md Status + docs/COORDINATION.md "Current
+> state" / "Open decisions"; PLAN.md now prices v1 at 40–67 d with
+> gates D1/D2/D3. Treat every finding below as historical until
+> re-verified against the current tree; do not act on a blocker here
+> without that check. Findings not listed as superseded are not thereby
+> declared fixed.
+
 Reviewer role: critic only. Evidence checked against the tree at
 `~/workspace/mitaoe-mate/` on 21 Dec 2026 (1,138 files on disk; no local git
 repo, no Android SDK/cargo on this VM, ERP recon still pending, no login
@@ -183,8 +196,9 @@ when the ERP changes mid-semester.
   exit cost (Gradle migration estimate) and a local-build story
   (whose machine? the friend's? a borrowed laptop?) — or accept and
   re-price all phases for CI-only iteration. Pin/float policy for
-  `ubuntu-latest`, action tags, detekt jar (no checksum, per CI.md)
-  belongs in PLAN §8.
+  `ubuntu-latest`, action tags, detekt jar (no checksum, per CI.md
+  at review time — superseded: CI now SHA-256-verifies the jar against
+  a self-recorded pin, docs/CI.md) belongs in PLAN §8.
 
 ### F11 — major — BoltFFI rename is a 380-type regeneration event, not a rename
 - **Assumption:** PLAN §2: `vmate-ffi` → `mmate-ffi`, "copy shape",

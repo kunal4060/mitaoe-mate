@@ -1,6 +1,5 @@
 package mitaoemate.data
 
-import kotlin.concurrent.Volatile
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -11,6 +10,7 @@ import mitaoemate.core.Core
 import mitaoemate.core.TimetableDay
 import mitaoemate.observability.Log
 import mitaoemate.observability.flow
+import mitaoemate.platform.AtomicRef
 import mitaoemate.platform.nowMs
 
 data class TimetableExtraData(
@@ -29,14 +29,14 @@ object TimetablePrefetch {
 
     private class Entry(val from: Int, val deferred: CompletableDeferred<TimetableExtraData?>)
 
-    @Volatile private var current: Entry? = null
+    private val current = AtomicRef<Entry?>(null)
 
     fun start(core: Core) {
         val today = istDay(nowMs())
         val from = today - (today + 3).mod(7)
         val deferred = CompletableDeferred<TimetableExtraData?>()
         val entry = Entry(from, deferred)
-        current = entry
+        current.set(entry)
         AppScope.launch(Dispatchers.IO) {
             val result = runCatching {
                 flow("timetable.days") { id ->
@@ -62,32 +62,37 @@ object TimetablePrefetch {
                 }
             }.getOrNull()
             deferred.complete(result)
-            if (result == null && current === entry) current = null
+            if (result == null) current.compareAndSet(entry, null)
         }
     }
 
     /** Atomically returns and clears the prefetched week synchronously if it already completed for [from]. */
     @OptIn(ExperimentalCoroutinesApi::class)
     fun takeIfReady(from: Int): TimetableExtraData? {
-        val e = current ?: return null
+        val e = current.get() ?: return null
         if (e.from != from) {
-            current = null
+            // Only clear the entry we judged: a clear/start racing us must
+            // not lose the newer entry to our stale verdict.
+            current.compareAndSet(e, null)
             return null
         }
         if (!e.deferred.isCompleted) return null
-        current = null
+        // Claim atomically: two takers (a recompose racing trimMemory's
+        // clear, say) must not both hand out the same week.
+        if (!current.compareAndSet(e, null)) return null
         return runCatching { e.deferred.getCompleted() }.getOrNull()
     }
 
     /** Awaits and clears a matching in-flight or completed prefetch for [from], once. */
     suspend fun consume(from: Int): TimetableExtraData? {
-        val e = current ?: return null
-        current = null
+        // getAndSet is the claim: the old read-then-null let two consumers
+        // (or a consumer racing clear()) both take the same entry.
+        val e = current.getAndSet(null) ?: return null
         if (e.from != from) return null
         return e.deferred.await()
     }
 
     fun clear() {
-        current = null
+        current.set(null)
     }
 }

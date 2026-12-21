@@ -13,9 +13,13 @@ import mitaoemate.core.CustomRow
 import mitaoemate.data.AppScope
 import mitaoemate.data.attempt
 import mitaoemate.data.coreFlow
+import mitaoemate.data.AppStore
 import mitaoemate.features.developer.UpdatePreviewKind
 import mitaoemate.features.settings.AppIcon
 import mitaoemate.features.settings.SettingsEnv
+import mitaoemate.observability.Log
+import mitaoemate.platform.Platform
+import mitaoemate.platform.isTrustedRemoteConfigUrl
 
 /** In-app update banner state surfaced by the host store (Google Play on Android) or remote client config. */
 sealed interface UpdatePill {
@@ -34,8 +38,11 @@ sealed interface UpdatePill {
  * Platform host services and lifecycle hooks needed by the shared Compose shell (`App`, `Shell`,
  * `Onboarding`, `MoreScreen`, `UpdatesScreen`, `UpdatePill`, `UpdateRequired`).
  *
- * Every method has a safe no-op default so non-Android targets (such as iOS) and previews can
- * compose the entire shell without Play, WorkManager, or Android Activity APIs.
+ * Defaults are safe for non-Android targets (such as iOS) and previews: no Play,
+ * WorkManager, or Android Activity APIs, and no claimed store. [openUpdateUrl] still
+ * works there — through the same remote-config allowlist Android uses — so an
+ * allowlisted notice/ERP link is never a dead button, while a Play/APK destination
+ * is refused on a build with no update destination.
  */
 interface HostAppActions {
     val appVersionName: String get() = ""
@@ -44,7 +51,8 @@ interface HostAppActions {
 
     val updatePill: UpdatePill? get() = null
     val updateBlocked: Boolean get() = false
-    val updateStoreName: String get() = "App Store"
+    /** Store the update button opens; empty when this build has no update destination. */
+    val updateStoreName: String get() = ""
 
     fun syncNow() = Unit
     fun notifyTest() = Unit
@@ -60,7 +68,13 @@ interface HostAppActions {
     fun startUpdate() = Unit
     fun completeUpdate() = Unit
     fun dismissUpdate() = Unit
-    fun openUpdateUrl(url: String) = Unit
+    fun openUpdateUrl(url: String) {
+        if (!isTrustedRemoteConfigUrl(url, AppStore.view.clientConfig.installChannel)) {
+            Log.warn("update", "refused untrusted update url")
+            return
+        }
+        if (!Platform.actions.openUrl(url.trim())) Log.warn("update", "open update url failed")
+    }
     suspend fun openStoreForUpdate() = Unit
 
     fun makeSettingsEnv(): SettingsEnv = buildSettingsEnv(

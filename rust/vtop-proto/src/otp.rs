@@ -142,6 +142,10 @@ impl SubmitOtp {
         match self.stage {
             // VTOP has dropped the unfinished sign-in: no code can be checked against it.
             Stage::Submit if response.status == 404 => Err(VtopError::SessionExpired),
+            // A gateway outage is not a verdict on the code.
+            Stage::Submit if vtop_outage_error(response.status).is_some() => {
+                Err(vtop_outage_error(response.status).unwrap_or(VtopError::InvalidResponse))
+            }
             Stage::Submit => {
                 let text = response.text();
                 let reply = OtpReply::parse(&text);
@@ -170,14 +174,44 @@ impl SubmitOtp {
                     url: response.url.clone(),
                     text,
                 };
+                // Follow only a same-origin redirect: the answer is
+                // server-supplied text, and the transport carries the
+                // session cookies. Anything else falls through to the
+                // session check instead of being fetched.
+                let redirect = redirect.and_then(|redirect| {
+                    let redirect = redirect.trim();
+                    // A backslash is a slash to WHATWG URL parsers, so
+                    // `/\evil.example/…` joined onto the base would be
+                    // fetched from evil.example with the session cookies;
+                    // controls/spaces have no place in a redirect either.
+                    if redirect
+                        .chars()
+                        .any(|c| c == '\\' || c.is_control() || c == ' ')
+                    {
+                        return None;
+                    }
+                    if let Some(path) = redirect.strip_prefix('/')
+                        && !path.starts_with('/')
+                    {
+                        Some(format!("{}/{path}", self.base_url))
+                    } else if redirect == self.base_url
+                        || redirect
+                            .strip_prefix(&self.base_url)
+                            .is_some_and(|rest| rest.starts_with(['/', '?', '#']))
+                    {
+                        Some(redirect.to_string())
+                    } else if !redirect.contains("://")
+                        && !redirect.starts_with("//")
+                        && !redirect.contains('\\')
+                    {
+                        Some(format!("{}/{redirect}", self.base_url))
+                    } else {
+                        None
+                    }
+                });
                 match redirect {
-                    Some(redirect) => {
+                    Some(url) => {
                         self.stage = Stage::Redirect;
-                        let url = if redirect.contains("://") {
-                            redirect
-                        } else {
-                            format!("{}/{}", self.base_url, redirect.trim_start_matches('/'))
-                        };
                         Ok(Step::Send(Request::get(url).header("Accept", "*/*").once()))
                     }
                     None => self.after_answer(),
@@ -292,6 +326,9 @@ impl Machine for ResendOtp {
             // Neither spelling exists for this session: VTOP dropped the unfinished sign-in.
             return Step::Done(Err(VtopError::SessionExpired));
         }
+        if let Some(error) = vtop_outage_error(response.status) {
+            return Step::Done(Err(error));
+        }
         let text = response.text();
         let reply = OtpReply::parse(&text);
         if reply.is_json() {
@@ -304,8 +341,14 @@ impl Machine for ResendOtp {
             return Step::Done(Err(failed(reply.message, FAILED)));
         }
         let lower = text.to_lowercase();
-        if (200..300).contains(&response.status) && lower.contains("otp") && lower.contains("sent")
-        {
+        // "OTP not sent" contains both words; a negated send is a failure,
+        // not a new code on its way.
+        let sent = lower.contains("otp")
+            && lower.contains("sent")
+            && !lower.contains("not sent")
+            && !lower.contains("sent failed")
+            && !lower.contains("failed to send");
+        if (200..300).contains(&response.status) && sent {
             return Step::Done(Ok(response.server_time(self.now_unix)));
         }
         Step::Done(Err(failed(None, FAILED)))
@@ -413,6 +456,41 @@ mod tests {
         assert!(
             matches!(done, Step::Done(Ok(SignIn::SignedIn { ref csrf, .. })) if csrf == "csrf-2")
         );
+    }
+
+    #[test]
+    fn a_foreign_redirect_is_not_followed_and_an_outage_is_not_a_verdict() {
+        let mut machine = submit();
+        machine.start();
+        let step = machine.feed(answer(
+            200,
+            "https://vtop.example/vtop/validateSecurityOtp",
+            r#"{"status":"SUCCESS","redirectUrl":"https://evil.example/steal"}"#,
+        ));
+        // Straight to the session check on VTOP itself.
+        assert_eq!(url(&step), "https://vtop.example/vtop/content");
+
+        // `/\evil…` is `//evil…` to a WHATWG URL parser once joined.
+        let mut machine = submit();
+        machine.start();
+        let step = machine.feed(answer(
+            200,
+            "https://vtop.example/vtop/validateSecurityOtp",
+            r#"{"status":"SUCCESS","redirectUrl":"/\\evil.example/steal"}"#,
+        ));
+        assert_eq!(url(&step), "https://vtop.example/vtop/content");
+
+        let mut machine = submit();
+        machine.start();
+        let done = machine.feed(answer(
+            503,
+            "https://vtop.example/vtop/validateSecurityOtp",
+            "<html>down</html>",
+        ));
+        assert!(matches!(
+            done,
+            Step::Done(Err(VtopError::VtopUnavailable(_)))
+        ));
     }
 
     #[test]
@@ -531,6 +609,13 @@ mod tests {
         machine.start();
         assert!(matches!(
             machine.feed(answer(200, "u", "<html>error</html>")),
+            Step::Done(Err(_))
+        ));
+        // A negated send is not a sent code, though it holds both words.
+        let mut machine = ResendOtp::new("https://vtop.example", "c", 1_700_000_000);
+        machine.start();
+        assert!(matches!(
+            machine.feed(answer(200, "u", "OTP not sent. Please try again.")),
             Step::Done(Err(_))
         ));
     }

@@ -9,13 +9,32 @@ const REDACTED: &str = "[REDACTED]";
 /// dead-store elimination via [`std::hint::black_box`].
 fn wipe(secret: &mut String) {
     let mut bytes = std::mem::take(secret).into_bytes();
+    // Fill the whole allocation, not just the live length: spare capacity
+    // can hold earlier copies of the secret from when the string grew or
+    // was truncated. Resizing to capacity zeroes that spare region first.
+    bytes.resize(bytes.capacity(), 0);
     bytes.fill(0);
     std::hint::black_box(&bytes);
 }
 
 /// General secret string (passwords, client secrets, sealed/unsealed credentials, tokens).
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Eq)]
 pub struct SecretString(String);
+
+/// Constant-time in the content (length still leaks, as [`SecretString::len`]
+/// exposes it anyway): a derived `PartialEq` short-circuits at the first
+/// differing byte, which is a comparison oracle wherever a caller compares
+/// a candidate against a held secret.
+impl PartialEq for SecretString {
+    fn eq(&self, other: &Self) -> bool {
+        let (a, b) = (self.0.as_bytes(), other.0.as_bytes());
+        let mut diff = a.len() ^ b.len();
+        for i in 0..a.len().max(b.len()) {
+            diff |= usize::from(a.get(i).copied().unwrap_or(0) ^ b.get(i).copied().unwrap_or(0));
+        }
+        diff == 0
+    }
+}
 
 impl SecretString {
     pub fn new(value: impl Into<String>) -> Self {
@@ -96,6 +115,16 @@ mod tests {
         assert!(!token.is_empty());
         assert_eq!(token.len(), 7);
         assert_eq!(token.expose(), "tok-123");
+    }
+
+    #[test]
+    fn equality_is_exact_across_lengths_and_prefixes() {
+        assert_eq!(SecretString::from("abc"), SecretString::from("abc"));
+        assert_ne!(SecretString::from("abc"), SecretString::from("abd"));
+        assert_ne!(SecretString::from("abc"), SecretString::from("abcd"));
+        assert_ne!(SecretString::from("abcd"), SecretString::from("abc"));
+        assert_ne!(SecretString::from(""), SecretString::from("\0"));
+        assert_eq!(SecretString::from(""), SecretString::from(""));
     }
 
     #[test]

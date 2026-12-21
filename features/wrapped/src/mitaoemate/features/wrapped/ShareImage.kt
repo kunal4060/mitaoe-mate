@@ -7,17 +7,17 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.*
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import mitaoemate.data.Docs
+import kotlin.random.Random
 import mitaoemate.data.attempt
 
 private const val WIDTH = 1080
 private const val HEIGHT = 1920
-
-internal const val PLAY_LINK = "https://play.google.com/store/apps/details?id=com.mitaoe.mate"
 
 internal class Capture(val slide: Slide, val context: SlideContext) {
     val image = CompletableDeferred<ImageBitmap>()
@@ -37,6 +37,9 @@ internal fun CaptureBox(capture: Capture) {
     val recorded = remember(capture) { CompletableDeferred<Unit>() }
     Box(
         Modifier
+            // Off-screen and never drawn: keep the duplicate slide out of
+            // the semantics tree (tags, texts, controls).
+            .clearAndSetSemantics { }
             .layout { measurable, _ ->
                 val placeable = measurable.measure(Constraints.fixed(WIDTH, HEIGHT))
                 layout(0, 0) { placeable.place(0, 0) }
@@ -57,17 +60,44 @@ internal fun CaptureBox(capture: Capture) {
     }
 }
 
-internal suspend fun saveImage(image: ImageBitmap, semester: String, semesterName: String, slide: String, flow: String) {
+/**
+ * The staged share file for one export. Story and wallpaper are different
+ * images, so they must not share a name: saving/sharing the wallpaper used
+ * to overwrite the story card (in Docs, the second save replaced the first).
+ */
+internal fun wrappedImageName(semester: String, slide: String, wallpaper: Boolean): String {
+    // Both parts are sanitized: the name becomes a path under cache/share, so a
+    // slide containing "/" must not be able to write outside that root.
+    val safeSemester = semester.replace(Regex("[^A-Za-z0-9_-]"), "_")
+    val safeSlide = slide.replace(Regex("[^A-Za-z0-9_-]"), "_")
+    return "wrapped-$safeSemester-$safeSlide${if (wallpaper) "-wallpaper" else ""}.png"
+}
+
+/**
+ * The staged file for one share, unique per share. Reusing [wrappedImageName]
+ * meant a second share of the same slide overwrote the file a previous
+ * receiver still held a read grant for (Android URI grants outlive the
+ * chooser), so that receiver could read the new image — e.g. one shared
+ * after toggling hide-name/hide-grades — instead of the one it was sent.
+ * Saving to Docs keeps the deterministic name, where replacing is intended.
+ */
+internal fun wrappedShareName(semester: String, slide: String, wallpaper: Boolean): String =
+    wrappedImageName(semester, slide, wallpaper).removeSuffix(".png") +
+        "-" + Random.nextLong().toULong().toString(16).padStart(16, '0') + ".png"
+
+internal suspend fun saveImage(image: ImageBitmap, semester: String, semesterName: String, slide: String, wallpaper: Boolean, flow: String) {
     val bytes = withContext(Dispatchers.Default) { encodeImagePng(image) }
-    val safe = semester.replace(Regex("[^A-Za-z0-9_-]"), "_")
-    Docs.save("Wrapped ${semesterName.ifBlank { semester }} $slide.png", "image/png", bytes, source = "wrapped", id = "wrapped-$safe-$slide", flow = flow)
+    check(bytes.isNotEmpty()) { "couldn't encode PNG" }
+    val id = wrappedImageName(semester, slide, wallpaper).removeSuffix(".png")
+    val label = if (wallpaper) "$slide wallpaper" else slide
+    Docs.save("Wrapped ${semesterName.ifBlank { semester }} $label.png", "image/png", bytes, source = "wrapped", id = id, flow = flow)
 }
 
 @Composable
-internal fun rememberShareWrappedCard(): suspend (ImageBitmap, String, String) -> Unit =
+internal fun rememberShareWrappedCard(): suspend (ImageBitmap, String, String, Boolean) -> Unit =
     rememberShareWrappedCardPlatform()
 
 internal expect fun encodeImagePng(image: ImageBitmap): ByteArray
 
 @Composable
-internal expect fun rememberShareWrappedCardPlatform(): suspend (ImageBitmap, String, String) -> Unit
+internal expect fun rememberShareWrappedCardPlatform(): suspend (ImageBitmap, String, String, Boolean) -> Unit

@@ -22,7 +22,7 @@ fn engine_app_with(
     gmail: Arc<FakeRefresher>,
 ) -> (axum::Router, Arc<AppState>) {
     let config = Config::from_lookup(|name| match name {
-        "VAULT_KEY" => Some("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".into()),
+        "VAULT_KEY" => Some("OpEHxF4i+G0Qq3Q54VgM1ocvtUlj+h6QNcwIe6JU3mk=".into()),
         "CONVEX_URL" => Some("https://edge.example".into()),
         "INTERNAL_TOKEN" => Some(RELAY.into()),
         "OTP_WAIT_SECS" => Some("2".into()),
@@ -71,6 +71,17 @@ async fn every_route_needs_the_shared_secret() {
         let (status, _) = post(&app, uri, "wrong", json!({})).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{uri}");
     }
+    // Auth runs before the body is read: an unauthenticated oversized
+    // body is a 401, not a 413 after buffering (and a slow-drip one
+    // cannot hold an in-flight permit for the body-read timeout).
+    let (status, _) = post(
+        &app,
+        vmate_shared::engine::SESSION,
+        "wrong",
+        json!({ "cookies": "x".repeat(crate::MAX_BODY_BYTES + 1) }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]
@@ -183,7 +194,7 @@ async fn mcp_evict_route_requires_internal_token_and_drops_cached_sessions() {
     let (_mcp, evictor) =
         vtop_mcp::mcp_router_with_evictor(sessions.clone(), Duration::from_secs(300));
     let config = Config::from_lookup(|name| match name {
-        "VAULT_KEY" => Some("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".into()),
+        "VAULT_KEY" => Some("OpEHxF4i+G0Qq3Q54VgM1ocvtUlj+h6QNcwIe6JU3mk=".into()),
         "CONVEX_URL" => Some("https://edge.example".into()),
         "INTERNAL_TOKEN" => Some(RELAY.into()),
         "OTP_WAIT_SECS" => Some("2".into()),
@@ -234,6 +245,18 @@ async fn mcp_evict_route_requires_internal_token_and_drops_cached_sessions() {
     assert_eq!(sessions.session("vtm_key2", None).await.unwrap(), s2);
     assert_ne!(sessions.session("vtm_key1", None).await.unwrap(), s1);
     assert_eq!(inner.sessions.load(Ordering::SeqCst), 3);
+
+    // An upper-case hash still evicts: the caches key on lower-case hex,
+    // and a case mismatch must not leave a revoked key cached to its TTL.
+    let (status, body) = post(
+        &app,
+        vmate_shared::engine::MCP_EVICT,
+        RELAY,
+        json!({"keyHashes": [tokens::hash("vtm_key1").to_uppercase()]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["evicted"], 1);
 }
 
 /// Convex asks for a proved regno's owner hash: the same hash the session check gives, so the
@@ -254,11 +277,11 @@ async fn a_proved_regno_gets_the_owner_hash_of_its_sessions() {
         body["ownerHash"],
         owner_hash(&state.config.vault_key, "23ABC4567")
     );
-    // Pinned for the all-zero test key under the MITAOE owner-hash domain
+    // Pinned for the test key under the MITAOE owner-hash domain
     // (renamed from the Vitap Mate original 21 Dec 2026).
     assert_eq!(
         body["ownerHash"],
-        "783e1deca058769c505f9d66b1288e6cf50d4c632bb7c934c3b4ff2ee857bfc3"
+        "130a903fad2d5897162fe28b3111ad0eb08d255cdf8bd4fc87b1d4e276db85dd"
     );
     assert_eq!(
         post(&app, vmate_shared::engine::OWNER_HASH, RELAY, ask(" "))
@@ -355,9 +378,18 @@ async fn a_forwarded_sign_in_stops_at_the_otp_and_resumes_with_the_mail() {
     // VTOP mailed the code at 1000 (the fake's clock); its clock may run behind.
     assert_eq!(waiting["since"], 1_000 - CLOCK_SLACK_SECS);
     let resume = |waiting: &Value, code: &str| json!({"account": REG, "sealedState": waiting["sealedState"], "otp": code});
-    // An older mail's code leaves it waiting, and is not sent twice.
+    // An older mail's code leaves it waiting, and is not sent twice. The
+    // rejected submit rotated the CSRF token and re-issued the code at
+    // 2000 (the fake's clock): the resealed wait carries both, or the next
+    // try would post the stale token.
     let again = step(&app, resume(&waiting, STALE_OTP)).await;
     assert_eq!(again["status"], "otp_needed");
+    assert_eq!(again["since"], 2_000 - CLOCK_SLACK_SECS);
+    let pending: Pending = state
+        .accounts_sealer()
+        .open_json(&logins_aad(REG), again["sealedState"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(pending.session.csrf_token.as_deref(), Some("csrf-rotated"));
     let calls = login.calls();
     let again = step(&app, resume(&again, STALE_OTP)).await;
     assert_eq!(
@@ -396,6 +428,52 @@ async fn a_forwarded_sign_in_stops_at_the_otp_and_resumes_with_the_mail() {
         let (status, _) = post(&app, vmate_shared::engine::LOGIN, RELAY, bad).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
     }
+}
+
+#[tokio::test]
+async fn resume_rejects_unusable_otps_and_expired_or_exhausted_sign_ins_end() {
+    // An expired OTP is terminal, not another `otp_needed` wait for mail
+    // that cannot revive the sign-in.
+    let (app, _) = engine_app(FakeLogin::answering(Err(LoginError::OtpExpired)));
+    let vault = sealed_vault(&app, REG).await;
+    let waiting = step(
+        &app,
+        json!({"account": REG, "sealedVault": vault, "forwarding": true}),
+    )
+    .await;
+    for bad_otp in ["", "123", "12 34", &"1".repeat(65)] {
+        let (status, _) = post(
+            &app,
+            vmate_shared::engine::LOGIN,
+            RELAY,
+            json!({"account": REG, "sealedState": waiting["sealedState"], "otp": bad_otp}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad_otp:?}");
+    }
+    let body =
+        json!({"account": REG, "sealedState": waiting["sealedState"], "otp": "123456"});
+    assert!(matches!(
+        done(step(&app, body).await),
+        LoginOutcome::Failed { code: Some(code), .. } if code == "login_expired"
+    ));
+
+    // A waiting sign-in that already turned down the cap of distinct codes
+    // ends instead of being resealed with a longer `tried` list.
+    let (app, state) = engine_app(FakeLogin::default());
+    let pending = Pending {
+        session: cookies_session("JSESSIONID=pending"),
+        since: 0,
+        tried: (0..MAX_TRIED_OTPS).map(|n| format!("{n:06}")).collect(),
+    };
+    let sealed = state
+        .accounts_sealer()
+        .seal_json(&logins_aad(REG), &pending);
+    let body = json!({"account": REG, "sealedState": sealed, "otp": "123456"});
+    assert!(matches!(
+        done(step(&app, body).await),
+        LoginOutcome::Failed { code: Some(code), .. } if code == "login_expired"
+    ));
 }
 
 #[test]
@@ -654,10 +732,11 @@ async fn answers_are_brotli_for_callers_that_take_it() {
         .header("authorization", format!("Bearer {RELAY}"))
         .header("accept-encoding", "br, gzip")
         .body(Body::from(
-            json!({ "cookies": cookies_session(REG) }).to_string(),
+            json!({ "cookies": format!("REG={REG}") }).to_string(),
         ))
         .unwrap();
     let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(response.headers()["content-encoding"], "br");
 }
 
@@ -728,9 +807,17 @@ async fn access_line_carries_the_callers_flow_and_regno() {
 #[tokio::test]
 async fn trace_headers_that_are_not_short_and_plain_are_left_out() {
     let long = "f".repeat(65);
-    let line = access_line(&[("x-vtop-flow", &long), ("x-vtop-regno", "22BCE 0001\"")]).await;
+    let line = access_line(&[
+        ("x-vtop-flow", &long),
+        ("x-vtop-regno", "22BCE 0001\""),
+        ("x-via", "x status=999"),
+        ("x-request-id", "secret value"),
+    ])
+    .await;
     assert!(!line.contains("flow="), "{line}");
     assert!(!line.contains("regno="), "{line}");
+    assert!(line.contains("via=- request_id=-"), "{line}");
+    assert!(!line.contains("secret"), "{line}");
     assert!(line.contains("GET /healthz 200"), "{line}");
 }
 
@@ -875,7 +962,7 @@ async fn concurrency_limit_and_request_timeout_protect_the_router() {
     let entered = Arc::new(Notify::new());
     let release = Arc::new(Notify::new());
     let config = Config::from_lookup(|name| match name {
-        "VAULT_KEY" => Some("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".into()),
+        "VAULT_KEY" => Some("OpEHxF4i+G0Qq3Q54VgM1ocvtUlj+h6QNcwIe6JU3mk=".into()),
         "CONVEX_URL" => Some("https://edge.example".into()),
         "INTERNAL_TOKEN" => Some(RELAY.into()),
         "OTP_WAIT_SECS" => Some("2".into()),
@@ -903,6 +990,7 @@ async fn concurrency_limit_and_request_timeout_protect_the_router() {
             max_body_bytes: crate::MAX_BODY_BYTES,
             max_in_flight: 1,
             request_timeout: Duration::from_secs(5),
+            body_read_timeout: Duration::from_secs(5),
         },
     );
     let first_app = limited.clone();
@@ -963,6 +1051,7 @@ async fn concurrency_limit_and_request_timeout_protect_the_router() {
             max_body_bytes: crate::MAX_BODY_BYTES,
             max_in_flight: 4,
             request_timeout: Duration::from_millis(30),
+            body_read_timeout: Duration::from_secs(5),
         },
     );
     let (status, body) = post(
@@ -982,7 +1071,7 @@ fn router_request_timeout_scales_with_otp_wait() {
 
     let make = |otp_wait_secs: &str| {
         Config::from_lookup(|name| match name {
-            "VAULT_KEY" => Some("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".into()),
+            "VAULT_KEY" => Some("OpEHxF4i+G0Qq3Q54VgM1ocvtUlj+h6QNcwIe6JU3mk=".into()),
             "CONVEX_URL" => Some("https://edge.example".into()),
             "INTERNAL_TOKEN" => Some(RELAY.into()),
             "OTP_WAIT_SECS" => Some(otp_wait_secs.into()),
@@ -1044,4 +1133,189 @@ async fn body_limit_distinguishes_stream_read_error_from_oversized_body() {
         .to_bytes();
     let oversized_json: Value = serde_json::from_slice(&oversized_bytes).unwrap();
     assert_eq!(oversized_json["code"], "too_large");
+}
+
+#[tokio::test]
+async fn ambiguous_and_oversized_requests_are_refused_not_trapped() {
+    let (app, _) = engine_app(FakeLogin::default());
+    // Fresh cookies plus a sealed session: refuse instead of silently
+    // dropping the cached session's expected-owner check.
+    let (status, _) = post(
+        &app,
+        vmate_shared::engine::SESSION,
+        RELAY,
+        json!({"cookies": format!("REG={REG}"), "sealedSession": "x", "account": REG}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    // A verifier answer longer than any registration number is not vouched
+    // for, sealed, or hashed.
+    let (status, body) = post(
+        &app,
+        vmate_shared::engine::SESSION,
+        RELAY,
+        json!({"cookies": format!("REG={}", "A".repeat(MAX_ACCOUNT_LEN + 1))}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["status"], "expired");
+    assert!(body.get("cookies").is_none());
+    // Sealing for an over-long account, or credentials whose sealed blob
+    // could never fit a later login body, fails at seal time instead of
+    // minting a stored value whose every use is a 413.
+    for body in [
+        json!({"account": "A".repeat(MAX_ACCOUNT_LEN + 1), "username": "u", "password": "p"}),
+        json!({"account": REG, "username": "u", "password": "p".repeat(50_000)}),
+    ] {
+        let (status, _) = post(&app, vmate_shared::engine::SEAL, RELAY, body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+    // Eviction hashes are normalised to the caches' lower-case hex, and
+    // malformed hashes are refused instead of silently evicting nothing.
+    let (status, body) = post(
+        &app,
+        vmate_shared::engine::MCP_EVICT,
+        RELAY,
+        json!({"keyHashes": [tokens::hash("vtm_key1").to_uppercase()]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["evicted"], 0);
+    for hashes in [json!(["not-a-hash"]), json!([""]), json!(["a".repeat(63)])] {
+        let (status, _) = post(
+            &app,
+            vmate_shared::engine::MCP_EVICT,
+            RELAY,
+            json!({"keyHashes": hashes}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+}
+
+#[tokio::test]
+async fn unusable_accounts_and_credentials_are_refused_not_sealed() {
+    let login = Arc::new(FakeLogin::default());
+    let (app, state) = engine_app_with(login.clone(), Arc::default());
+    // An account id that can never be a registration number, and
+    // credentials the sign-in client parse refuses outright, fail at
+    // seal time instead of minting a vault that can never sign in.
+    for body in [
+        json!({"account": "22BCE/0001", "username": "u", "password": "p"}),
+        json!({"account": "22BCE 0001", "username": "u", "password": "p"}),
+        json!({"account": REG, "username": "u".repeat(MAX_CREDENTIAL_LEN + 1), "password": "p"}),
+        json!({"account": REG, "username": "u", "password": "   "}),
+        json!({"account": REG, "username": "u", "password": "p".repeat(MAX_CREDENTIAL_LEN + 1)}),
+    ] {
+        let (status, _) = post(&app, vmate_shared::engine::SEAL, RELAY, body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+    let (status, _) = post(
+        &app,
+        vmate_shared::engine::OWNER_HASH,
+        RELAY,
+        json!({"registrationNumber": "22BCE/0001"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    // A sign-in for such an account is refused before any credential is
+    // exercised: it can never be the owner the sign-in checks for.
+    let vault = sealed_vault(&app, REG).await;
+    let (status, _) = post(
+        &app,
+        vmate_shared::engine::LOGIN,
+        RELAY,
+        json!({"account": "22BCE/0001", "sealedVault": vault, "forwarding": true}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(login.calls(), 0);
+    // A legacy vault holding such credentials is unusable, not a
+    // retryable failure, and VTOP is never asked.
+    let legacy = Vault {
+        username: "student123".into(),
+        password: "   ".into(),
+        gmail: None,
+        otp: None,
+    };
+    let sealed = state
+        .accounts_sealer()
+        .seal_json(&accounts_aad(REG), &legacy);
+    let body = json!({"account": REG, "sealedVault": sealed, "forwarding": true});
+    assert!(done(step(&app, body).await) == LoginOutcome::VaultUnusable);
+    assert_eq!(login.calls(), 0);
+}
+
+#[tokio::test]
+async fn a_session_too_large_to_seal_still_signs_in_without_a_trapped_blob() {
+    let cookies = format!("JSESSIONID={}", "x".repeat(60_000));
+    let login = FakeLogin::answering(Ok(SessionState {
+        registration_number: Some(REG.into()),
+        ..cookies_session(&cookies)
+    }));
+    let (app, _) = engine_app(login);
+    let vault = sealed_vault(&app, REG).await;
+    let waiting = step(
+        &app,
+        json!({"account": REG, "sealedVault": vault, "forwarding": true}),
+    )
+    .await;
+    let body = json!({"account": REG, "sealedState": waiting["sealedState"], "otp": "123456"});
+    let LoginOutcome::Ok {
+        cookies: returned,
+        sealed_session,
+        ..
+    } = done(step(&app, body).await)
+    else {
+        panic!("not signed in");
+    };
+    assert_eq!(returned, cookies);
+    // Empty, not a blob no later request body could carry back.
+    assert!(sealed_session.is_empty());
+}
+
+#[tokio::test]
+async fn a_resealed_cached_session_keeps_its_login_age() {
+    let (app, state) = engine_app(FakeLogin::default());
+    let mut cached = cookies_session(&format!("REG={REG}"));
+    cached.logged_in_at = Some(12_345);
+    let sealed = state
+        .accounts_sealer()
+        .seal_json(&accounts_aad(REG), &cached);
+    let (status, body) = post(
+        &app,
+        vmate_shared::engine::SESSION,
+        RELAY,
+        json!({"sealedSession": sealed, "account": REG}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["status"], "valid");
+    let resealed: SessionState = state
+        .accounts_sealer()
+        .open_json(&accounts_aad(REG), body["sealedSession"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(resealed.logged_in_at, Some(12_345));
+}
+
+#[test]
+fn fits_return_trip_covers_the_worst_resume_body() {
+    // A maximal sealed state plus a 64-char OTP of JSON-escaped quotes
+    // is the largest resume body the engine must still accept.
+    let sealed = "s".repeat(crate::MAX_BODY_BYTES - REG.len() - 192);
+    assert!(fits_return_trip(REG, &sealed));
+    assert!(!fits_return_trip(REG, &format!("{sealed}s")));
+    let resume = json!({
+        "account": REG,
+        "sealedState": sealed,
+        "otp": "\"".repeat(64),
+    })
+    .to_string();
+    assert!(resume.len() <= crate::MAX_BODY_BYTES, "{}", resume.len());
+}
+
+#[test]
+fn log_reason_is_one_bounded_line() {
+    assert_eq!(log_reason("down\nforged: ok\r\n"), "downforged: ok");
+    assert_eq!(log_reason(&"x".repeat(500)).len(), 200);
 }

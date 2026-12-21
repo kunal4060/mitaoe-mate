@@ -30,8 +30,10 @@ internal fun AttendanceLine(
 ) {
     var shown by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { shown = true }
+    // NaN survives coerceIn and would poison the track's draw maths; a
+    // non-finite percent is an empty bar, a non-finite marker no marker.
     val fill by animateFloatAsState(
-        if (shown) (percent / 100).toFloat().coerceIn(0f, 1f) else 0f,
+        if (shown && percent.isFinite()) (percent / 100).toFloat().coerceIn(0f, 1f) else 0f,
         MaterialTheme.motionScheme.slowSpatialSpec(),
     )
     val threshold = remember { attendanceThreshold() / 100f }
@@ -43,6 +45,6 @@ internal fun AttendanceLine(
         trackColor = track,
         haloColor = halo,
         threshold = if (showThreshold) threshold else null,
-        marker = from?.let { (it / 100.0).toFloat() },
+        marker = from?.takeIf { it.isFinite() }?.let { (it / 100.0).toFloat().coerceIn(0f, 1f) },
     )
 }

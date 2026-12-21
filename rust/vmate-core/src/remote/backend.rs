@@ -184,6 +184,7 @@ impl Core {
                 &server,
                 regno.as_deref(),
                 refresh.as_ref(),
+                self.server_now_ms(),
             ))
         })
         .await
@@ -233,9 +234,12 @@ impl Core {
             let (path, args) = match topic {
                 LiveTopic::Account => ("account:view", json!({})),
                 LiveTopic::MailInbox => {
-                    let (_, id, _) =
-                        self.saved_mailbox()
-                            .ok_or_else(|| CoreError::ForwardingOff {
+                    let (_, id, _) = self
+                        .saved_mailbox()
+                        .filter(|(server, ..)| {
+                            auth::same_server(server, &self.forwarding_server())
+                        })
+                        .ok_or_else(|| CoreError::ForwardingOff {
                                 kind: vmate_domain::policy::problem::ForwardingOffKind::NotSetUp,
                                 reason: "Mail forwarding is off.".into(),
                             })?;
@@ -255,13 +259,24 @@ impl Core {
                 listener,
                 seen_jwt_epoch: Arc::new(AtomicU64::new(stamp.jwt_epoch)),
                 watch_gen: stamp.generation,
-                stopped: AtomicBool::new(false),
+                stopped: Arc::new(AtomicBool::new(false)),
                 active: Mutex::new(None),
             });
             {
                 let mut state = self.shared.backend_state();
                 state.live.retain(|live| live.strong_count() > 0);
                 state.live.push(Arc::downgrade(&watch));
+            }
+            // A sign-out or student switch on another thread while the
+            // identity was being taken stopped the watches it could see;
+            // this one was not in the list yet. The generation check after
+            // pushing closes that gap: a later stop finds it in the list,
+            // an earlier one changed the generation. Without it the watch
+            // would subscribe under the next student's JWT and report their
+            // changes to this listener.
+            if self.shared.backend_state().auth.stamp().generation != stamp.generation {
+                watch.stop();
+                return Err(CoreError::Offline);
             }
             if self.events.on_screen() {
                 watch.subscribe(&self);
@@ -358,6 +373,15 @@ impl Core {
                     if !core.feature_flags().any_server() || !core.has_convex_backend() {
                         return Ok(false);
                     }
+                    // Network first: never show the Share sheet for a proof
+                    // this network would not let run anyway.
+                    let allow_cellular = core
+                        .settings()
+                        .tunable(vmate_domain::policy::settings_rows::TunableKey::ProofOnCellular)
+                        == 1;
+                    if !network.allows_proof(allow_cellular) {
+                        return Ok(false);
+                    }
                     if let Some(regno) = core.signed_in_regno().await {
                         core.ask_regno(
                             &flow_run,
@@ -365,13 +389,6 @@ impl Core {
                             vmate_domain::policy::consent::RegnoAsk::FirstTime,
                         )
                         .await;
-                    }
-                    let allow_cellular = core
-                        .settings()
-                        .tunable(vmate_domain::policy::settings_rows::TunableKey::ProofOnCellular)
-                        == 1;
-                    if !network.allows_proof(allow_cellular) {
-                        return Ok(false);
                     }
                     match core
                         .identity_within(&flow_run, "Background proof", Some(budget), true)

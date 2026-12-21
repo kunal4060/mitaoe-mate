@@ -136,3 +136,60 @@ fn resumes_only_for_what_was_fixed() {
     );
     assert_eq!(active(1), active(1).resumed_if(SyncResume::Gmail));
 }
+
+#[test]
+fn saved_gmail_code_is_canonical_and_misses_never_wrap() {
+    assert_eq!(
+        paused(PauseReason::GmailRefused { code: None }),
+        SyncHealth::parse(Some("gmail_refused:"), 0)
+    );
+    assert_eq!(
+        paused(refused("invalid_grant")),
+        SyncHealth::parse(Some("gmail_refused:  invalid_grant  "), 0)
+    );
+    assert_eq!(
+        paused(PauseReason::NoCode),
+        active(u32::MAX).after_otp(Some(PauseReason::NoCode))
+    );
+}
+
+#[test]
+fn non_token_gmail_codes_are_not_persisted_verbatim() {
+    for raw in [
+        "future code",
+        "future\ncode",
+        "code:extra",
+        "_leading",
+        &"x".repeat(65),
+    ] {
+        assert_eq!(
+            PauseReason::GmailRefused {
+                code: Some(raw.into())
+            }
+            .id(),
+            "gmail_refused",
+            "{raw:?}"
+        );
+        assert_eq!(
+            SyncHealth::parse(Some(&format!("gmail_refused:{raw}")), 0),
+            paused(PauseReason::GmailRefused { code: None }),
+            "{raw:?}"
+        );
+    }
+    assert_eq!(refused("invalid_grant").id(), "gmail_refused:invalid_grant");
+}
+
+#[test]
+fn padded_saved_ids_and_unreachable_miss_counts_are_canonicalised() {
+    assert_eq!(paused(PauseReason::NoCode), SyncHealth::parse(Some("  no_code "), 0));
+    // Whitespace-only is not paused, and a huge active count clamps to one
+    // short of the pause threshold instead of sitting active forever.
+    assert_eq!(active(1), SyncHealth::parse(Some("   "), i32::MAX));
+    assert_eq!(active(1), SyncHealth::parse(None, 99));
+    assert_eq!(
+        paused(PauseReason::ForwardingOff {
+            kind: Some(ForwardingOffKind::NeedsSignIn)
+        }),
+        SyncHealth::parse(Some("forwarding_off: needs_sign_in "), 0)
+    );
+}

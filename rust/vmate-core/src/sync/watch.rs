@@ -12,7 +12,7 @@ mod tests;
 use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use futures::FutureExt;
 use futures::channel::oneshot;
@@ -316,7 +316,7 @@ fn line_fields(
         if let Some(count) = count {
             fields.push(("count", count.to_string()));
         }
-        fields.push(("age_s", (now_s - updated_at).to_string()));
+        fields.push(("age_s", now_s.saturating_sub(updated_at).to_string()));
     }
     if let Some(problem) = problem {
         fields.push(("problem", format!("{:?}", problem.kind)));
@@ -355,6 +355,9 @@ struct WatchState {
     tasks: Vec<async_executor::Task<()>>,
     shown: bool,
     closed: bool,
+    /// Thread inside `on_snapshot` now, so `stop` can wait it out (unless it is the
+    /// listener itself stopping the watch).
+    delivering: Option<std::thread::ThreadId>,
     /// Dropped on [`PageWatch::stop`] to wake any in-flight `fetch_in` / `note_waiting`.
     close_tx: Option<async_channel::Sender<()>>,
 }
@@ -394,6 +397,12 @@ pub struct PageWatch {
     opened_ms: i64,
     /// Short-lived state lock; never held across disk I/O, analytics, or JNI callbacks.
     state: Mutex<WatchState>,
+    /// Serialises shown transitions with their queue dispatch (and with `stop`'s
+    /// un-show), so a show and a hide racing on two threads cannot reach the queue
+    /// in the opposite order and leave the page shown for good.
+    shown_lock: Mutex<()>,
+    /// Signalled when a delivery finishes, for `stop` waiting on it.
+    delivered: Condvar,
     /// Coalescing capacity-1 wake channel for the single ordered delivery task.
     deliver_tx: async_channel::Sender<()>,
     /// Closed when [`PageWatch::stop`] drops `close_tx`.
@@ -468,7 +477,16 @@ impl PageWatch {
                     flow: flow.clone(),
                 },
             );
-            if status != state.status {
+            // Same status, but this version's content never reached the listener
+            // (a joined fetch whose cache read missed): deliver it now, or the
+            // screen stays Ready with nothing to draw until the next version.
+            let undelivered = content.is_some()
+                && matches!(
+                    &status,
+                    PageStatus::Ready { updated_at, .. }
+                        if state.delivered.as_ref() != Some(&(semester.clone(), *updated_at))
+                );
+            if status != state.status || undelivered {
                 state.status = status.clone();
                 self.enqueue(&mut state, status.clone(), semester, content);
                 Some(status)
@@ -483,6 +501,10 @@ impl PageWatch {
 
     /// The screen shows the page (`on`) or not: its waiting fetch moves up or down.
     pub fn shown(&self, on: bool) {
+        let _serial = self
+            .shown_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         {
             let mut state = self.lock();
             if state.closed || state.shown == on {
@@ -496,24 +518,45 @@ impl PageWatch {
     /// The screen went: nothing more is told, and its fetch runs on in the queue alone. (Named
     /// `stop` rather than `close` to avoid clashing with host-language `AutoCloseable.close`.)
     pub fn stop(&self) {
-        let (tasks, shown, close_tx) = {
+        let (tasks, close_tx) = {
             let mut state = self.lock();
             if state.closed {
+                // A second stopper still waits out a delivery in flight: no
+                // listener call may outlive any `stop` return (unless it is
+                // the listener itself stopping its own watch).
+                let me = std::thread::current().id();
+                while state.delivering.is_some_and(|thread| thread != me) {
+                    state = self
+                        .delivered
+                        .wait(state)
+                        .unwrap_or_else(PoisonError::into_inner);
+                }
                 return;
             }
             state.closed = true;
             state.watching_flow = None;
             state.pending.clear();
             state.assert_invariants();
-            (
-                std::mem::take(&mut state.tasks),
-                state.shown,
-                state.close_tx.take(),
-            )
+            // No listener call after stop returns: wait out one already in flight,
+            // unless this is that listener stopping its own watch.
+            let me = std::thread::current().id();
+            while state.delivering.is_some_and(|thread| thread != me) {
+                state = self
+                    .delivered
+                    .wait(state)
+                    .unwrap_or_else(PoisonError::into_inner);
+            }
+            (std::mem::take(&mut state.tasks), state.close_tx.take())
         };
         self.deliver_tx.close();
         drop(close_tx);
-        if shown {
+        // Under `shown_lock`, reading `shown` only once any racing show/hide has
+        // dispatched: its queue update must land before this un-show, never after.
+        let _serial = self
+            .shown_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if self.lock().shown {
             self.fetcher
                 .schedule()
                 .flight
@@ -576,8 +619,11 @@ impl PageWatch {
                 tasks: Vec::new(),
                 shown: false,
                 closed: false,
+                delivering: None,
                 close_tx: Some(close_tx),
             }),
+            shown_lock: Mutex::new(()),
+            delivered: Condvar::new(),
             deliver_tx,
             closed_rx,
             opened: opened.map(|_| ()).boxed().shared(),
@@ -596,7 +642,11 @@ impl PageWatch {
                         if state.closed {
                             return;
                         }
-                        state.pending.pop_front()
+                        let item = state.pending.pop_front();
+                        if item.is_some() {
+                            state.delivering = Some(std::thread::current().id());
+                        }
+                        item
                     };
                     let Some(QueuedSnapshot { seq, snapshot }) = next_item else {
                         break;
@@ -606,11 +656,31 @@ impl PageWatch {
                         "PageWatch delivered snapshot out of order: seq={seq}, last={last_seq}"
                     );
                     last_seq = seq;
+                    // `stop` may have landed while this snapshot was being
+                    // taken: no delivery starts after it. Clear `delivering`
+                    // and wake it first: `stop` waits on that flag, so
+                    // returning with it still set would deadlock it forever.
+                    let closed = {
+                        let mut state = watch.lock();
+                        if state.closed {
+                            state.delivering = None;
+                        }
+                        state.closed
+                    };
+                    if closed {
+                        watch.delivered.notify_all();
+                        return;
+                    }
                     if catch_unwind(AssertUnwindSafe(|| watch.listener.on_snapshot(snapshot)))
                         .is_err()
                     {
                         warn!(page = watch.page.name(), "page listener failed");
                     }
+                    {
+                        let mut state = watch.lock();
+                        state.delivering = None;
+                    }
+                    watch.delivered.notify_all();
                 }
             }
         });
@@ -679,7 +749,10 @@ impl PageWatch {
     fn is_stale(&self) -> bool {
         let max_s = self.max_age_s();
         let now_s = self.now_ms() / 1000;
-        matches!(self.lock().status, PageStatus::Ready { updated_at, .. } if now_s - updated_at > max_s)
+        // Far-future copies (clock set back) count as stale too, else they never refresh.
+        matches!(self.lock().status, PageStatus::Ready { updated_at, .. }
+            if now_s.saturating_sub(updated_at) > max_s
+                || updated_at.saturating_sub(now_s) > max_s)
     }
 
     /// Cached `updated_at` (unix seconds) when this watch is Ready.
@@ -722,7 +795,7 @@ impl PageWatch {
         let just_ms = i64::from(settings.tunable(TunableKey::JustFetched)) * 60_000;
         let fresh_on_disk = self.ready_updated_at().is_some_and(|updated_at| {
             let now_s = self.now_ms() / 1000;
-            let age = now_s - updated_at;
+            let age = now_s.saturating_sub(updated_at);
             updated_at > 0 && age >= 0 && age <= self.max_age_s()
         });
         if !schedule.fetched(&self.key)
@@ -785,7 +858,7 @@ impl PageWatch {
         };
         let result = self.fetch_in(&flow, trigger, false).await;
         cancelled.disarm();
-        let ms = (self.now_ms() - started).to_string();
+        let ms = self.now_ms().saturating_sub(started).max(0).to_string();
         match result {
             Ok(()) => {
                 let mut fields = step("done");
@@ -894,7 +967,10 @@ impl PageWatch {
         let outcome = futures_lite::future::or(
             async {
                 let (_, outcome) =
-                    futures::join!(self.note_waiting(run.started.clone()), run.result.clone());
+                    futures::join!(
+                        self.note_waiting(watching_gen, run.started.clone()),
+                        run.result.clone()
+                    );
                 Some(outcome)
             },
             async {
@@ -1023,7 +1099,7 @@ impl PageWatch {
                         .fetch_page_with_content(page.clone(), &item, flow.clone()),
                 )
                 .await?;
-            let ms = clock.now_ms() - start;
+            let ms = clock.now_ms().saturating_sub(start);
             // A fetch that waited for the student's code says nothing about the link. (The
             // queue's lanes hear of each request itself, in `Core::page`.)
             if !fetcher.otp_opened_since(prompts) {
@@ -1051,7 +1127,10 @@ impl PageWatch {
     }
 
     /// Still waiting for a lane after a moment: says which pages hold them until `started`.
-    async fn note_waiting(&self, started: Shared<BoxFuture<'static, bool>>) {
+    /// Stamped with the driver's `generation`, like `finish_driver`: a
+    /// superseded driver's late note (or its clearing `None`) must not
+    /// overwrite the newer driver's waiting text.
+    async fn note_waiting(&self, generation: u64, started: Shared<BoxFuture<'static, bool>>) {
         let noted = AtomicBool::new(false);
         let flight = &self.fetcher.schedule().flight;
         let note = async {
@@ -1059,7 +1138,7 @@ impl PageWatch {
             noted.store(true, Ordering::SeqCst);
             let changes = flight.watch_running();
             loop {
-                self.waiting(waiting_for(&flight.running_pages()));
+                self.waiting(generation, waiting_for(&flight.running_pages()));
                 if changes.recv().await.is_err() {
                     futures::future::pending::<()>().await;
                 }
@@ -1073,13 +1152,18 @@ impl PageWatch {
         )
         .await;
         if noted.load(Ordering::SeqCst) {
-            self.waiting(None);
+            self.waiting(generation, None);
         }
     }
 
-    fn waiting(&self, text: Option<String>) {
+    fn waiting(&self, generation: u64, text: Option<String>) {
         let mut state = self.lock();
-        if state.closed {
+        if state.closed
+            || state
+                .watching_flow
+                .as_ref()
+                .is_none_or(|active| active.generation != generation)
+        {
             return;
         }
         let status = next(state.status.clone(), PageEvent::WaitingChanged(text));
@@ -1165,7 +1249,7 @@ impl PageWatch {
         extra: &[(&'static str, String)],
     ) {
         let now = self.now_ms();
-        let fields = line_fields(what, status, now - self.opened_ms, now / 1000, extra);
+        let fields = line_fields(what, status, now.saturating_sub(self.opened_ms).max(0), now / 1000, extra);
         log(
             "info",
             &format!("ui.{}", self.page.name()),
@@ -1212,7 +1296,18 @@ impl PageWatch {
             {
                 state.pending.remove(pos);
             } else {
-                state.pending.pop_front();
+                // Evicting a content snapshot: its version was marked
+                // delivered at enqueue, so forget that mark or no later
+                // snapshot/reload of the same version would ever attach
+                // the content again and the screen stays Ready with
+                // nothing to draw.
+                if state
+                    .pending
+                    .pop_front()
+                    .is_some_and(|gone| gone.snapshot.content.is_some())
+                {
+                    state.delivered = None;
+                }
             }
         }
         state.pending.push_back(QueuedSnapshot {
@@ -1273,7 +1368,7 @@ impl Drop for Cancelled<'_> {
         let fields = vec![
             ("step", self.name.to_owned()),
             ("ev", "cancelled".to_owned()),
-            ("ms", (self.watch.now_ms() - self.started).to_string()),
+            ("ms", self.watch.now_ms().saturating_sub(self.started).max(0).to_string()),
             ("outcome", "cancelled".to_owned()),
         ];
         let msg = format!("{} cancelled", self.name);

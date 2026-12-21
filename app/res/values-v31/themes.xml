@@ -4,6 +4,10 @@
        first screen is ready (at most a second), then opens through the badge (SplashExit.kt). -->
   <style name="AppTheme" parent="android:Theme.Material.Light.NoActionBar">
     <item name="android:windowBackground">#FFFBF9F9</item>
+    <item name="android:statusBarColor">#FFFBF9F9</item>
+    <item name="android:navigationBarColor">#FFFBF9F9</item>
+    <item name="android:windowLightStatusBar">true</item>
+    <item name="android:windowLightNavigationBar">true</item>
     <item name="android:windowSplashScreenBackground">#FFFBF9F9</item>
     <item name="android:windowSplashScreenIconBackgroundColor">@color/icon_yellow</item>
     <item name="android:windowSplashScreenAnimatedIcon">@drawable/splash_icon</item>

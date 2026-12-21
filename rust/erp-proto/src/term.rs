@@ -60,7 +60,14 @@ pub enum TermKeyError {
     EmptySemester,
     #[error("term label contains control characters")]
     ControlCharacter,
+    #[error("term label is too long")]
+    TooLong,
 }
+
+/// Longest accepted session/semester label. Real labels are a handful of
+/// characters; an unbounded label becomes an unbounded cache path
+/// segment (percent-escaping triples it), so refuse it at construction.
+pub const MAX_TERM_LABEL_CHARS: usize = 128;
 
 impl TermKey {
     /// Builds a key from verbatim ERP labels. Surrounding whitespace is
@@ -83,6 +90,11 @@ impl TermKey {
         }
         if session.chars().any(char::is_control) || semester.chars().any(char::is_control) {
             return Err(TermKeyError::ControlCharacter);
+        }
+        if session.chars().count() > MAX_TERM_LABEL_CHARS
+            || semester.chars().count() > MAX_TERM_LABEL_CHARS
+        {
+            return Err(TermKeyError::TooLong);
         }
         Ok(Self {
             session: session.to_string(),
@@ -143,8 +155,27 @@ pub fn escape_cache_segment(raw: &str) -> String {
     }
     if out.is_empty() {
         // Callers validate non-empty labels; an empty segment must
-        // still never collapse two path levels into one.
-        out.push_str("%00");
+        // still never collapse two path levels into one, and must not
+        // collide with an escaped real label (`"\0"` escapes to
+        // `"%00"`). A bare `%` is unreachable from any non-empty input:
+        // a literal `%` byte escapes to `%25`.
+        out.push('%');
+    }
+    // Windows device names stay devices with any extension, and a
+    // segment that is exactly one would not be a plain directory if a
+    // cache ever lands on a Windows filesystem. Encode the first byte.
+    let stem = out.split('.').next().unwrap_or_default();
+    if matches!(
+        stem.to_ascii_uppercase().as_str(),
+        "CON" | "PRN" | "AUX" | "NUL"
+    ) || (stem.len() == 4
+        && stem
+            .get(..3)
+            .is_some_and(|p| p.eq_ignore_ascii_case("COM") || p.eq_ignore_ascii_case("LPT"))
+        && stem.as_bytes().get(3).is_some_and(u8::is_ascii_digit))
+    {
+        let first = out.as_bytes().first().copied().unwrap_or_default();
+        out = format!("%{first:02X}{}", out.get(1..).unwrap_or_default());
     }
     out
 }
@@ -365,7 +396,13 @@ mod tests {
         assert_eq!(escape_cache_segment("a\\b"), "a%5Cb");
         assert_eq!(escape_cache_segment("Sem 5"), "Sem%205");
         assert_eq!(escape_cache_segment("2026-27"), "2026-27");
-        assert_eq!(escape_cache_segment(""), "%00");
+        assert_eq!(escape_cache_segment(""), "%");
+        // ...and never collides with an escaped NUL label.
+        assert_eq!(escape_cache_segment("\0"), "%00");
+        // Windows device names are not plain segments.
+        assert_eq!(escape_cache_segment("CON"), "%43ON");
+        assert_eq!(escape_cache_segment("com1.txt"), "%63om1.txt");
+        assert_eq!(escape_cache_segment("console"), "console");
         // Non-ASCII labels percent-encode per UTF-8 byte, reversibly.
         assert_eq!(escape_cache_segment("सेम"), "%E0%A4%B8%E0%A5%87%E0%A4%AE");
         let hostile = key("../2026-27", "../../etc");

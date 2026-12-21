@@ -19,6 +19,7 @@ import mitaoemate.core.CoursePart
 import mitaoemate.ui.AppTheme
 import mitaoemate.ui.SectionCard
 import mitaoemate.ui.Space
+import mitaoemate.ui.autoMirrored
 import mitaoemate.ui.tappable
 
 private val MINOR_WORDS = setOf("and", "of", "the", "to", "in", "for")
@@ -31,8 +32,10 @@ internal fun CourseCard(group: CourseGroup, onOpen: (CoursePart) -> Unit, modifi
     val pick = group.code.hashCode()
     val mark = listOf(MaterialShapes.Cookie7Sided, MaterialShapes.Clover4Leaf, MaterialShapes.Sunny, MaterialShapes.Cookie6Sided)[pick.mod(4)]
     val markTone = listOf(tones.accentTone, tones.lab, tones.success, tones.warning)[(pick / 4).mod(4)]
-    val monogram = remember(group.title) {
-        group.title.split(Regex("[^\\p{L}\\p{N}]+")).filter { it.isNotEmpty() && it.lowercase() !in MINOR_WORDS }.take(2).joinToString("") { it.take(1).uppercase() }
+    val monogram = remember(group.title, group.code) {
+        group.title.split(Regex("[^\\p{L}\\p{N}]+")).filter { it.isNotEmpty() && it.lowercase() !in MINOR_WORDS }
+            .take(2).joinToString("") { it.firstGlyph().uppercase() }
+            .ifEmpty { group.code.filter { it.isLetter() }.take(2).uppercase().ifEmpty { "•" } }
     }
     SectionCard(modifier.fillMaxWidth(), shape = AppTheme.shapes.extraLarge) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -42,19 +45,21 @@ internal fun CourseCard(group: CourseGroup, onOpen: (CoursePart) -> Unit, modifi
             }
             Spacer(Modifier.width(Space.md))
             Column(Modifier.weight(1f)) {
-                Text(group.code, style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant)
-                Text(group.title, style = MaterialTheme.typography.titleMediumEmphasized, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (group.code.isNotBlank()) {
+                    Text(group.code, style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant)
+                }
+                Text(group.title.ifBlank { group.code.ifBlank { "Course" } }, style = MaterialTheme.typography.titleMediumEmphasized, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
         }
-        Spacer(Modifier.height(Space.md))
-        Row(Modifier.fillMaxWidth().clip(AppTheme.shapes.pill), horizontalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
+        if (group.parts.isNotEmpty()) Spacer(Modifier.height(Space.md))
+        if (group.parts.isNotEmpty()) Row(Modifier.fillMaxWidth().clip(AppTheme.shapes.pill), horizontalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
             group.parts.forEach { part ->
                 val tone = if (part.lab) AppTheme.tones.lab else AppTheme.tones.accentTone
                 Row(
                     Modifier.weight(1f)
-                        .height(44.dp)
+                        .height(48.dp)
                         .background(tone.subtle, ListItemDefaults.segmentedShapes(1, 3).shape)
-                        .tappable({ onOpen(part) }, part.label, Role.Button, haptic = true, pressedScale = 0.97f)
+                        .tappable({ onOpen(part) }, part.label.ifBlank { part.title.ifBlank { part.code } }, Role.Button, haptic = true, pressedScale = 0.97f)
                         .testTag("coursepage.part.${part.id}")
                         .padding(horizontal = Space.sm),
                     horizontalArrangement = Arrangement.Center,
@@ -62,9 +67,9 @@ internal fun CourseCard(group: CourseGroup, onOpen: (CoursePart) -> Unit, modifi
                 ) {
                     Icon(if (part.lab) Lucide.FlaskConical else Lucide.BookOpen, null, Modifier.size(16.dp), tint = tone.onSubtle)
                     Spacer(Modifier.width(Space.sm))
-                    Text(part.label, style = MaterialTheme.typography.labelLarge, color = tone.onSubtle, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(part.label.ifBlank { "Open" }, style = MaterialTheme.typography.labelLarge, color = tone.onSubtle, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Spacer(Modifier.width(Space.xs))
-                    Icon(Lucide.ChevronRight, null, Modifier.size(15.dp), tint = tone.onSubtle)
+                    Icon(Lucide.ChevronRight.autoMirrored(), null, Modifier.size(15.dp), tint = tone.onSubtle)
                 }
             }
         }

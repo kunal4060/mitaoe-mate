@@ -227,26 +227,33 @@ pub fn days_in_month(year: i64, month: i64) -> Option<i64> {
 /// Days since 1970-01-01 of a valid date (Howard Hinnant's
 /// days_from_civil).
 pub fn day_number(day: i64, month: i64, year: i64) -> i64 {
-    let year = if month <= 2 { year - 1 } else { year };
+    // i128 throughout, clamped at the end: a year/day at the i64 edge (a
+    // corrupt cache, a hostile timestamp) must clamp, not overflow-panic
+    // in debug (`era * 400` underflows for a year near i64::MIN) or wrap
+    // to the opposite era in release. Saturating step by step also lands
+    // short of the edge it claims to clamp to. In-range dates are exact.
+    let year = i128::from(year) - i128::from(month <= 2);
     let era = year.div_euclid(400);
-    let year_of_era = year - era * 400;
-    let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    let year_of_era = year.rem_euclid(400);
+    let day_of_year = (153 * ((i128::from(month) + 9).rem_euclid(12)) + 2) / 5
+        + (i128::from(day) - 1);
     let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
-    era * 146_097 + day_of_era - 719_468
+    let days = era * 146_097 + day_of_era - 719_468;
+    i64::try_from(days).unwrap_or(if days < 0 { i64::MIN } else { i64::MAX })
 }
 
 /// (year, month, day) of a day number (civil_from_days).
 pub fn civil_date(days: i64) -> (i64, i64, i64) {
-    let z = days + 719_468;
+    let z = days.saturating_add(719_468);
     let era = z.div_euclid(146_097);
-    let day_of_era = z - era * 146_097;
+    let day_of_era = z.rem_euclid(146_097);
     let year_of_era =
         (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
     let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
     let mp = (5 * day_of_year + 2) / 153;
     let day = day_of_year - (153 * mp + 2) / 5 + 1;
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = year_of_era + era * 400 + i64::from(month <= 2);
+    let year = year_of_era + era.saturating_mul(400) + i64::from(month <= 2);
     (year, month, day)
 }
 
@@ -259,15 +266,32 @@ pub fn iso_date(days: i64) -> String {
 /// Days since 1970-01-01 for a `YYYY-MM-DD` (ignoring any trailing timestamp after the day,
 /// as VTOP's `"2026-10-17 00:00:00.0"` carries).
 pub fn parse_iso_date(date: &str) -> Option<i64> {
-    let mut parts = date.trim().splitn(3, '-');
-    let year: i64 = parts.next()?.parse().ok()?;
-    let month: i64 = parts.next()?.parse().ok()?;
-    let day: String = parts
-        .next()?
-        .chars()
-        .take_while(char::is_ascii_digit)
-        .collect();
-    let day: i64 = day.parse().ok()?;
+    // A leading `-` is the year's sign (as `iso_date` writes pre-year-0
+    // dates), not the first separator.
+    let date = date.trim();
+    let (sign, date) = match date.strip_prefix('-') {
+        Some(rest) => (-1_i64, rest),
+        None => (1, date),
+    };
+    let mut parts = date.splitn(3, '-');
+    // Digits only: `i64` parsing alone would accept a second sign, so
+    // "--1-01-01" would read as year 1 and "+2026-01-01" as 2026.
+    let digits = |part: &str| {
+        (!part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+            .then(|| part.parse::<i64>().ok())
+            .flatten()
+    };
+    let year: i64 = sign.checked_mul(digits(parts.next()?)?)?;
+    let month: i64 = digits(parts.next()?)?;
+    let day_part = parts.next()?;
+    let day_digits: String = day_part.chars().take_while(char::is_ascii_digit).collect();
+    // The day is at most two digits; anything after it must be a timestamp
+    // separator, so "2026-01-021" and "2026-01-02junk" are not dates.
+    let rest = day_part.get(day_digits.len()..)?;
+    if day_digits.len() > 2 || !(rest.is_empty() || rest.starts_with([' ', 'T'])) {
+        return None;
+    }
+    let day: i64 = day_digits.parse().ok()?;
     if !(-1_000_000..=1_000_000).contains(&year) {
         return None;
     }
@@ -280,12 +304,16 @@ pub fn parse_iso_date(date: &str) -> Option<i64> {
 
 /// Days since 1970-01-01 in India (UTC+5:30) for unix seconds `unix_secs`.
 pub fn ist_day_from_secs(unix_secs: i64) -> i64 {
-    (unix_secs + IST_OFFSET_SECS).div_euclid(DAY_SECS)
+    // Callers clamp an oversized u64 update_time to i64::MAX; adding the
+    // offset must saturate there, not wrap to a negative day.
+    unix_secs
+        .saturating_add(IST_OFFSET_SECS)
+        .div_euclid(DAY_SECS)
 }
 
 /// Days since 1970-01-01 and minutes since midnight in India (UTC+5:30) at unix ms `unix_ms`.
 pub fn ist_day_and_minute(unix_ms: i64) -> (i64, i32) {
-    let ms = unix_ms + IST_OFFSET_MS;
+    let ms = unix_ms.saturating_add(IST_OFFSET_MS);
     (
         ms.div_euclid(DAY_MS),
         (ms.rem_euclid(DAY_MS) / 60_000) as i32,
@@ -294,12 +322,18 @@ pub fn ist_day_and_minute(unix_ms: i64) -> (i64, i32) {
 
 /// Unix ms of `minute` past midnight in India on `day` (a minute past 1440 is a later day).
 pub fn ist_unix_ms(day: i64, minute: i32) -> i64 {
-    day * DAY_MS + i64::from(minute) * 60_000 - IST_OFFSET_MS
+    // i128 intermediate: saturating step by step would clamp a huge day
+    // first, then let an opposite-sign minute pull the result back inside
+    // the range instead of staying clamped at the edge.
+    let ms = i128::from(day) * i128::from(DAY_MS) + i128::from(minute) * 60_000
+        - i128::from(IST_OFFSET_MS);
+    i64::try_from(ms).unwrap_or(if ms < 0 { i64::MIN } else { i64::MAX })
 }
 
 /// Weekday for a day number (1970-01-01 was a Thursday).
 pub fn weekday(days: i64) -> Weekday {
-    match (days + 3).rem_euclid(7) {
+    // Reduce first so days near i64::MAX cannot overflow the +3.
+    match (days.rem_euclid(7) + 3).rem_euclid(7) {
         0 => Weekday::Monday,
         1 => Weekday::Tuesday,
         2 => Weekday::Wednesday,
@@ -321,6 +355,24 @@ mod tests {
         assert_eq!(day_number(1, 3, 2024), 19_783);
         assert_eq!(day_number(29, 2, 2024), 19_782);
         assert_eq!(day_number(31, 12, 1969), -1);
+    }
+
+    #[test]
+    fn extreme_inputs_saturate_instead_of_overflowing() {
+        assert!(ist_day_from_secs(i64::MAX) > 0);
+        assert!(ist_day_from_secs(i64::MIN) < 0);
+        assert!(ist_day_and_minute(i64::MAX).0 > 0);
+        assert_eq!(ist_unix_ms(i64::MAX, i32::MAX), i64::MAX);
+        assert_eq!(ist_unix_ms(i64::MIN, i32::MIN), i64::MIN);
+        // Opposite-sign minute must not un-clamp an out-of-range day.
+        assert_eq!(ist_unix_ms(i64::MAX, i32::MIN), i64::MAX);
+        assert_eq!(ist_unix_ms(i64::MIN, i32::MAX), i64::MIN);
+        assert_eq!(day_number(i64::MAX, 1, i64::MAX), i64::MAX);
+        assert_eq!(day_number(1, 1, i64::MIN), i64::MIN);
+        let _ = civil_date(i64::MAX);
+        let _ = civil_date(i64::MIN);
+        // 2^63-1 mod 7 = 0, so the same weekday as day 0.
+        assert_eq!(weekday(i64::MAX), weekday(0));
     }
 
     #[test]
@@ -348,6 +400,14 @@ mod tests {
         assert_eq!(parse_iso_date("2026-04-31"), None);
         assert_eq!(parse_iso_date("2026-01-00"), None);
         assert_eq!(parse_iso_date("999999999999999-01-01"), None);
+        assert_eq!(parse_iso_date("2026-01-021"), None);
+        assert_eq!(parse_iso_date("2026-01-02junk"), None);
+        // A second sign is not a year, and a signed month is not a month.
+        assert_eq!(parse_iso_date("--1-01-01"), None);
+        assert_eq!(parse_iso_date("+2026-01-01"), None);
+        assert_eq!(parse_iso_date("2026-+1-01"), None);
+        // `iso_date` output parses back, negative years included.
+        assert_eq!(parse_iso_date(&iso_date(-800_000)), Some(-800_000));
         for days in [0, 1, -1, 19_782, 20_737, 20_759] {
             assert_eq!(parse_iso_date(&iso_date(days)), Some(days));
         }

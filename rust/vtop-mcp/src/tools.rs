@@ -59,7 +59,12 @@ where
         match call(client).await {
             Err(VtopError::SessionExpired | VtopError::VtopServerError(_)) if !retried => {
                 retried = true;
-                source.expire(&caller.key).await?;
+                // A failed expire must not mask the original error or stop
+                // the retry: the local cache drop already happened, and the
+                // fresh fetch may still succeed.
+                if let Err(error) = source.expire(&caller.key).await {
+                    tracing::warn!("session expire failed before retry: {error}");
+                }
             }
             result => return result.map_err(|error| error.to_string()),
         }
@@ -118,7 +123,7 @@ pub struct CourseDetailArgs {
 pub struct DateRangeArgs {
     #[schemars(description = "First day, DD/MM/YYYY")]
     pub from: String,
-    #[schemars(description = "Last day, DD/MM/YYYY; at most 14 days after from")]
+    #[schemars(description = "Last day, DD/MM/YYYY; the range covers at most 14 days including from")]
     pub to: String,
 }
 
@@ -151,9 +156,18 @@ pub fn mark_current(
         .filter(|id| data.semesters.iter().any(|semester| semester.id == *id))
         .map(str::to_string)
         .or_else(|| data.semesters.first().map(|semester| semester.id.clone()));
+    // A duplicated id would mark two semesters current.
+    let mut seen: Vec<&str> = Vec::new();
     let semesters: Vec<_> = data
         .semesters
         .iter()
+        .filter(|semester| {
+            let fresh = !seen.contains(&semester.id.as_str());
+            if fresh {
+                seen.push(semester.id.as_str());
+            }
+            fresh
+        })
         .map(|semester| {
             let parsed = Semester::new(semester.id.clone(), semester.name.clone());
             serde_json::json!({
@@ -240,8 +254,8 @@ pub(crate) fn file_result(
     use base64::Engine;
     if bytes.len() > MAX_FILE_BYTES {
         return tool_error(format!(
-            "{file_name} is {} MB, too large to hand over (limit {} MB); open it with get_session instead",
-            bytes.len() / (1024 * 1024),
+            "{file_name} is {:.1} MB, too large to hand over (limit {} MB); open it with get_session instead",
+            bytes.len() as f64 / (1024.0 * 1024.0),
             MAX_FILE_BYTES / (1024 * 1024),
         ));
     }
@@ -376,10 +390,16 @@ impl VtopTools {
             Ok(data) => data,
             Err(message) => return tool_error(message),
         };
-        // No VTOP request: the bridge has the app's pick.
+        // No VTOP request: the bridge has the app's pick. A bridge error
+        // only loses the pick, but a definitive "unknown key" is a
+        // revocation the auth cache has not caught up with: answer
+        // key_unknown like get_session/outings do, not the data.
         let picked = match self.source.whoami(&caller.key).await {
             Ok(Some(identity)) => identity.semester_id,
-            _ => None,
+            Ok(None) => {
+                return tool_error("key_unknown: Unknown or revoked access key.");
+            }
+            Err(_) => None,
         };
         json_result(&mark_current(data, picked.as_deref()))
     }
@@ -452,9 +472,10 @@ impl VtopTools {
         Parameters(args): Parameters<SemesterArgs>,
         Extension(parts): Extension<Parts>,
     ) -> CallToolResult {
-        let now = now_unix() as i64;
-        self.fetch_semester_with(&parts, &spec::TIMETABLE, &args.semester_id, move |data| {
-            analytics::enrich_timetable(data, now)
+        self.fetch_semester_with(&parts, &spec::TIMETABLE, &args.semester_id, |data| {
+            // Read after the fetch, so a call crossing IST midnight does
+            // not label yesterday as today.
+            analytics::enrich_timetable(data, now_unix() as i64)
         })
         .await
     }
@@ -486,13 +507,9 @@ impl VtopTools {
         Parameters(args): Parameters<SemesterArgs>,
         Extension(parts): Extension<Parts>,
     ) -> CallToolResult {
-        let now = now_unix() as i64;
-        self.fetch_semester_with(
-            &parts,
-            &spec::EXAM_SCHEDULE,
-            &args.semester_id,
-            move |data| analytics::enrich_exam_schedule(data, now),
-        )
+        self.fetch_semester_with(&parts, &spec::EXAM_SCHEDULE, &args.semester_id, |data| {
+            analytics::enrich_exam_schedule(data, now_unix() as i64)
+        })
         .await
     }
 
@@ -520,7 +537,15 @@ impl VtopTools {
                 } else {
                     // Best-effort: semester GPA needs course credits from grade history, but
                     // grades themselves still return cleanly if history cannot be fetched.
-                    client.fetch(&spec::GRADE_HISTORY, &Query::NONE).await.ok()
+                    // A dead session is not best-effort, though: swallowing it
+                    // would defeat with_retry's fresh-session retry.
+                    match client.fetch(&spec::GRADE_HISTORY, &Query::NONE).await {
+                        Ok(history) => Some(history),
+                        Err(
+                            error @ (VtopError::SessionExpired | VtopError::VtopServerError(_)),
+                        ) => return Err(error),
+                        Err(_) => None,
+                    }
                 };
                 Ok(analytics::enrich_grades(grades, history))
             }
@@ -615,7 +640,7 @@ impl VtopTools {
     }
 
     #[tool(
-        description = "The student's VTOP profile: name, register number, VIT email, program and school, then VTOP's sections in its own wording (PERSONAL INFORMATION with current and permanent address, EDUCATIONAL INFORMATION, FAMILY INFORMATION with parent details, PROCTOR INFORMATION, HOSTEL INFORMATION with block, room, bed type and mess). Each section is groups of label/value fields; empty, '-' or 'NA' means not filled in. The photo is left out and the Aadhaar number shows only its last four digits.",
+        description = "The student's VTOP profile: name, register number, VIT email, program and school, then VTOP's sections in its own wording (PERSONAL INFORMATION with current and permanent address, EDUCATIONAL INFORMATION, FAMILY INFORMATION with parent details, PROCTOR INFORMATION, HOSTEL INFORMATION with block, room, bed type and mess). Each section is groups of label/value fields; empty, '-' or 'NA' means not filled in. The photo is left out and Aadhaar, PAN, passport, bank-account, date-of-birth and other identity-number values show only their last four digits/characters.",
         annotations(read_only_hint = true)
     )]
     async fn get_profile(
@@ -648,8 +673,56 @@ impl VtopTools {
     }
 }
 
+/// Labels whose values an agent never needs in full, beyond the Aadhaar
+/// label `is_secret_profile_label` already knows.
+fn is_sensitive_profile_label(label: &str) -> bool {
+    if is_secret_profile_label(label) {
+        return true;
+    }
+    let upper = label.to_uppercase();
+    upper.contains("PASSPORT")
+        || upper.contains("VOTER")
+        || upper.contains("DRIVING LICEN")
+        || upper.contains("BANK ACCOUNT")
+        || upper.contains("ACCOUNT NUMBER")
+        || upper.contains("ACCOUNT NO")
+        || upper
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|word| word == "PAN")
+}
+
+/// All but the last four digits (Aadhaar/account), or, for alphanumeric ids
+/// like PAN/passport, all but the last four alphanumeric characters.
+/// Placeholders and already-short values are left as they are.
+fn mask_sensitive(value: &str) -> String {
+    let trimmed = value.trim();
+    if trimmed.is_empty() || matches!(trimmed, "-" | "NA" | "N/A") {
+        return value.to_string();
+    }
+    // Unicode digits too: an Aadhaar in Devanagari or fullwidth digits
+    // is still an Aadhaar, and must not pass through unmasked.
+    let digits: Vec<char> = trimmed
+        .chars()
+        .filter(|c| c.is_numeric())
+        .collect();
+    if digits.len() > 4 {
+        let tail: String = digits[digits.len() - 4..].iter().collect();
+        return format!("{}{tail}", "X".repeat(digits.len() - 4));
+    }
+    let alnum: Vec<char> = trimmed
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .collect();
+    if alnum.len() > 4 {
+        let tail: String = alnum[alnum.len() - 4..].iter().collect();
+        return format!("{}{tail}", "X".repeat(alnum.len() - 4));
+    }
+    value.to_string()
+}
+
 /// The profile without what an agent does not need: the photo (a large
-/// base64 image) and all but the last four digits of the Aadhaar number.
+/// base64 image) and all but the last four digits/characters of Aadhaar,
+/// PAN, passport and bank-account values.
 fn for_agent(mut profile: StudentProfile) -> StudentProfile {
     profile.photo.clear();
     for field in profile
@@ -658,16 +731,8 @@ fn for_agent(mut profile: StudentProfile) -> StudentProfile {
         .flat_map(|section| &mut section.groups)
         .flat_map(|group| &mut group.fields)
     {
-        if is_secret_profile_label(&field.label) {
-            let digits = field.value.chars().filter(char::is_ascii_digit).count();
-            if digits > 4 {
-                let tail: String = field
-                    .value
-                    .chars()
-                    .skip(field.value.chars().count() - 4)
-                    .collect();
-                field.value = format!("{}{tail}", "X".repeat(digits - 4));
-            }
+        if is_sensitive_profile_label(&field.label) {
+            field.value = mask_sensitive(&field.value);
         }
     }
     profile
@@ -684,12 +749,11 @@ impl VtopTools {
         Parameters(args): Parameters<SemesterArgs>,
         Extension(parts): Extension<Parts>,
     ) -> CallToolResult {
-        let now = now_unix() as i64;
         self.fetch_semester_with(
             &parts,
             &spec::ACADEMIC_CALENDAR,
             &args.semester_id,
-            move |data| analytics::enrich_academic_calendar(data, now),
+            |data| analytics::enrich_academic_calendar(data, now_unix() as i64),
         )
         .await
     }
@@ -872,12 +936,13 @@ impl VtopTools {
         Parameters(_): Parameters<NoArgs>,
         Extension(parts): Extension<Parts>,
     ) -> CallToolResult {
-        let now = now_unix() as i64;
         self.fetch(&parts, |client| async move {
             client
                 .fetch(&spec::GENERAL_OUTING, &Query::NONE)
                 .await
-                .map(|data| analytics::enrich_general_outing(OutingKind::General, data, now))
+                .map(|data| {
+                    analytics::enrich_general_outing(OutingKind::General, data, now_unix() as i64)
+                })
         })
         .await
     }
@@ -891,12 +956,13 @@ impl VtopTools {
         Parameters(_): Parameters<NoArgs>,
         Extension(parts): Extension<Parts>,
     ) -> CallToolResult {
-        let now = now_unix() as i64;
         self.fetch(&parts, |client| async move {
             client
                 .fetch(&spec::VACATION_OUTING, &Query::NONE)
                 .await
-                .map(|data| analytics::enrich_general_outing(OutingKind::Vacation, data, now))
+                .map(|data| {
+                    analytics::enrich_general_outing(OutingKind::Vacation, data, now_unix() as i64)
+                })
         })
         .await
     }
@@ -910,12 +976,11 @@ impl VtopTools {
         Parameters(_): Parameters<NoArgs>,
         Extension(parts): Extension<Parts>,
     ) -> CallToolResult {
-        let now = now_unix() as i64;
         self.fetch(&parts, |client| async move {
             client
                 .fetch(&spec::WEEKEND_OUTING, &Query::NONE)
                 .await
-                .map(|data| analytics::enrich_weekend_outing(data, now))
+                .map(|data| analytics::enrich_weekend_outing(data, now_unix() as i64))
         })
         .await
     }
@@ -941,6 +1006,15 @@ impl VtopTools {
         }
         // The bridge checks the session with VTOP before handing it out.
         match self.source.session(&caller.key, caller.ip.as_deref()).await {
+            // A session still waiting on an OTP, or with no cookies, is
+            // not a signed-in browser session: say so instead of handing
+            // over empty cookies that land on the login page.
+            Ok(session) if session.otp_issued_at.is_some() => {
+                tool_error("session_pending: the VTOP login is waiting for an OTP; open VITAP Mate on the phone, finish signing in, then retry.")
+            }
+            Ok(session) if cookie_pairs(&session.cookies).is_empty() => {
+                tool_error("session_empty: the bridge returned no VTOP cookies; open VITAP Mate on the phone and retry.")
+            }
             Ok(session) => json_result(&browser_session(&session.cookies)),
             Err(message) => tool_error(message),
         }
@@ -1091,6 +1165,38 @@ impl ServerHandler for VtopTools {
 mod tests {
     /// A read page with no tool is out of MCP clients' reach. The router macro collects the
     /// tools from methods, so this reads the source for each spec's constant.
+    #[test]
+    fn sensitive_profile_values_are_masked_to_the_last_four() {
+        // Last four *digits*, even with grouping spaces / trailing text.
+        assert_eq!(super::mask_sensitive("1234 5678 9012"), "XXXXXXXX9012");
+        assert_eq!(
+            super::mask_sensitive("123456789012 (verified)"),
+            "XXXXXXXX9012"
+        );
+        // PAN: only four digits, so mask by alphanumeric characters.
+        assert_eq!(super::mask_sensitive("ABCDE1234F"), "XXXXXX234F");
+        // Devanagari digits are digits.
+        assert_eq!(
+            super::mask_sensitive("१२३४ ५६७८ ९०१२"),
+            "XXXXXXXX९०१२"
+        );
+        assert_eq!(super::mask_sensitive("-"), "-");
+        assert_eq!(super::mask_sensitive("9012"), "9012");
+        for label in [
+            "Aadhar Number",
+            "PAN Card",
+            "Passport No",
+            "Bank Account Number",
+            "Voter ID",
+            "Driving Licence Number",
+        ] {
+            assert!(super::is_sensitive_profile_label(label), "{label}");
+        }
+        for label in ["Father Name", "Permanent Address", "Company Name"] {
+            assert!(!super::is_sensitive_profile_label(label), "{label}");
+        }
+    }
+
     #[test]
     fn every_spec_has_a_tool() {
         let tools = include_str!("tools.rs");

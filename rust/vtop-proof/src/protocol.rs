@@ -16,6 +16,7 @@ pub const MAX_SERVER_BYTES: usize = 256 * 1024;
 ///
 /// `Debug` redacts the scalar so it never lands in logs, and `Drop` zeroizes the hex string.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RevealMessage {
     /// 64-char hex encoding of the 32-byte P-256 ephemeral ECDHE scalar.
     pub reveal: String,

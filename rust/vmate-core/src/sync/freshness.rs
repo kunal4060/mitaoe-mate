@@ -110,7 +110,7 @@ impl<'a> FlowRun<'a> {
         if self.unattended {
             self.fetcher.mark_unattended(&self.id, false);
         }
-        let ms = (self.fetcher.schedule().runtime.clock().now_ms() - self.started_ms).to_string();
+        let ms = self.fetcher.schedule().runtime.clock().now_ms().saturating_sub(self.started_ms).max(0).to_string();
         log(
             "info",
             "flow",
@@ -134,7 +134,7 @@ impl Drop for FlowRun<'_> {
         if self.unattended {
             self.fetcher.mark_unattended(&self.id, false);
         }
-        let ms = (self.fetcher.schedule().runtime.clock().now_ms() - self.started_ms).to_string();
+        let ms = self.fetcher.schedule().runtime.clock().now_ms().saturating_sub(self.started_ms).max(0).to_string();
         log(
             "info",
             "flow",
@@ -152,6 +152,13 @@ impl Drop for FlowRun<'_> {
 
 /// Calendar and exam-day freshness refreshes; joins concurrent runs on [`super::Flight`] and
 /// gates retries with [`super::Tries`].
+/// Whether a calendar of `age_s` needs no fetch: fresh enough (a copy dated far in
+/// the future, clock set back, is not fresh), or fetching is not allowed now.
+fn calendar_settled(age_s: i64, max_age_s: i64, allowed: bool) -> bool {
+    let max_age_s = max_age_s.max(0);
+    (age_s < max_age_s && age_s >= -max_age_s) || !allowed
+}
+
 #[derive(Default)]
 pub(crate) struct Freshness;
 
@@ -170,103 +177,116 @@ impl Freshness {
             semester: semester.to_owned(),
         };
         let schedule = fetcher.schedule();
-        let now_ms = schedule.runtime.clock().now_ms();
-        let settings = fetcher.settings();
-        let max_age_s = i64::from(settings.tunable(TunableKey::CalendarMaxAge)) * 3600;
-        let age = fetcher
-            .cached_at(&PageId::Calendar, "", "")
-            .map(|updated_at| now_ms / 1000 - updated_at);
-        if !schedule.flight.is_running(&key) {
-            if let Some(age) = age
-                && (age < max_age_s || !(anyway || settings.auto_refresh))
-            {
-                return false;
+        // Two passes at most: joining a run another caller started can
+        // settle under that caller's `anyway`/Auto Refresh (an old calendar
+        // with Auto Refresh off returns false without fetching), which must
+        // not answer for this caller. The second pass re-checks settled/
+        // tries, so a fetch that landed or failed is not repeated.
+        for attempt in 0..2 {
+            let now_ms = schedule.runtime.clock().now_ms();
+            let settings = fetcher.settings();
+            let max_age_s = i64::from(settings.tunable(TunableKey::CalendarMaxAge)) * 3600;
+            let age = fetcher
+                .cached_at(&PageId::Calendar, semester, "")
+                .map(|updated_at| (now_ms / 1000).saturating_sub(updated_at));
+            if !schedule.flight.is_running(&key) {
+                if let Some(age) = age
+                    && calendar_settled(age, max_age_s, anyway || settings.auto_refresh)
+                {
+                    return false;
+                }
+                if schedule.tries.is_recent(&key, RETRY_MS) {
+                    return false;
+                }
             }
-            if schedule.tries.is_recent(&key, RETRY_MS) {
-                return false;
+            let id = flow_id();
+            let opts = RunOpts {
+                source: if src == "sync" {
+                    RunSource::Sync
+                } else {
+                    RunSource::Screen
+                },
+                user: false,
+                has_cache: age.is_some(),
+                priority: None,
+            };
+            let fetcher_run = fetcher.clone();
+            let src_owned = src.to_owned();
+            let key_run = key.clone();
+            let id_run = id.clone();
+            let semester_run = semester.to_owned();
+            let run = schedule.flight.start(key.clone(), &id, opts, async move {
+                let flow = FlowRun::start_with_id(
+                    fetcher_run.as_ref(),
+                    format!("{src_owned}.calendar"),
+                    id_run,
+                    src_owned == "sync",
+                );
+                let id = flow.id().to_owned();
+                let schedule = fetcher_run.schedule();
+                let now_ms = schedule.runtime.clock().now_ms();
+                let age = fetcher_run
+                    .cached_at(&PageId::Calendar, &semester_run, &id)
+                    .map(|updated_at| (now_ms / 1000).saturating_sub(updated_at));
+                let settings = fetcher_run.settings();
+                let max_age_s = i64::from(settings.tunable(TunableKey::CalendarMaxAge)) * 3600;
+                if let Some(age) = age
+                    && calendar_settled(age, max_age_s, anyway || settings.auto_refresh)
+                {
+                    flow.done();
+                    return Ok(false);
+                }
+                let Some(retry) = schedule.tries.begin(key_run, RETRY_MS) else {
+                    flow.done();
+                    return Ok(false);
+                };
+                let age_s = age.map_or_else(|| "null".to_owned(), |value| value.to_string());
+                let log_src = format!("ui.{src_owned}");
+                let result = schedule
+                    .activity
+                    .track(
+                        "Refreshing calendar",
+                        &id,
+                        fetcher_run
+                            .clone()
+                            .fetch_page(PageId::Calendar, &semester_run, id.clone()),
+                    )
+                    .await;
+                retry.keep();
+                let fetched = match result {
+                    Ok(data) => {
+                        let months = data.count.unwrap_or(0);
+                        log(
+                            "info",
+                            &log_src,
+                            &id,
+                            "calendar fetched",
+                            vec![("months", months.to_string()), ("age_s", age_s)],
+                        );
+                        true
+                    }
+                    Err(error) => {
+                        log(
+                            "warn",
+                            &log_src,
+                            &id,
+                            "calendar not fetched",
+                            vec![("error", error.kind().to_owned()), ("age_s", age_s)],
+                        );
+                        report_background_problem(fetcher_run.as_ref(), &error, &id);
+                        false
+                    }
+                };
+                flow.done();
+                Ok(fetched)
+            });
+            let joined = run.joined;
+            let fetched = matches!(run.result.await, Ok(true));
+            if fetched || !joined || attempt == 1 {
+                return fetched;
             }
         }
-        let id = flow_id();
-        let opts = RunOpts {
-            source: if src == "sync" {
-                RunSource::Sync
-            } else {
-                RunSource::Screen
-            },
-            user: false,
-            has_cache: age.is_some(),
-            priority: None,
-        };
-        let fetcher_run = fetcher.clone();
-        let src_owned = src.to_owned();
-        let key_run = key.clone();
-        let id_run = id.clone();
-        let run = schedule.flight.start(key, &id, opts, async move {
-            let flow = FlowRun::start_with_id(
-                fetcher_run.as_ref(),
-                format!("{src_owned}.calendar"),
-                id_run,
-                src_owned == "sync",
-            );
-            let id = flow.id().to_owned();
-            let schedule = fetcher_run.schedule();
-            let now_ms = schedule.runtime.clock().now_ms();
-            let age = fetcher_run
-                .cached_at(&PageId::Calendar, "", &id)
-                .map(|updated_at| now_ms / 1000 - updated_at);
-            let settings = fetcher_run.settings();
-            let max_age_s = i64::from(settings.tunable(TunableKey::CalendarMaxAge)) * 3600;
-            if let Some(age) = age
-                && (age < max_age_s || !(anyway || settings.auto_refresh))
-            {
-                flow.done();
-                return Ok(false);
-            }
-            let Some(retry) = schedule.tries.begin(key_run, RETRY_MS) else {
-                flow.done();
-                return Ok(false);
-            };
-            let age_s = age.map_or_else(|| "null".to_owned(), |value| value.to_string());
-            let log_src = format!("ui.{src_owned}");
-            let result = schedule
-                .activity
-                .track(
-                    "Refreshing calendar",
-                    &id,
-                    fetcher_run
-                        .clone()
-                        .fetch_page(PageId::Calendar, "", id.clone()),
-                )
-                .await;
-            retry.keep();
-            let fetched = match result {
-                Ok(data) => {
-                    let months = data.count.unwrap_or(0);
-                    log(
-                        "info",
-                        &log_src,
-                        &id,
-                        "calendar fetched",
-                        vec![("months", months.to_string()), ("age_s", age_s)],
-                    );
-                    true
-                }
-                Err(error) => {
-                    log(
-                        "warn",
-                        &log_src,
-                        &id,
-                        "calendar not fetched",
-                        vec![("error", error.kind().to_owned()), ("age_s", age_s)],
-                    );
-                    report_background_problem(fetcher_run.as_ref(), &error, &id);
-                    false
-                }
-            };
-            flow.done();
-            Ok(fetched)
-        });
-        matches!(run.result.await, Ok(true))
+        false
     }
 
     /// Fetches `semester`'s exam schedule when Auto Refresh is on and the saved schedule has a
@@ -287,7 +307,7 @@ impl Freshness {
                 return false;
             }
             let today = vtop_analytics::records::ist_day(schedule.runtime.clock().now_ms());
-            if !fetcher.has_exam_on("", today) {
+            if !fetcher.has_exam_on("", semester, today) {
                 return false;
             }
             if schedule.tries.is_recent(&key, RETRY_MS) {
@@ -305,6 +325,7 @@ impl Freshness {
         let src_owned = src.to_owned();
         let key_run = key.clone();
         let id_run = id.clone();
+        let semester_run = semester.to_owned();
         let run = schedule.flight.start(key, &id, opts, async move {
             if !fetcher_run.settings().auto_refresh {
                 return Ok(false);
@@ -318,7 +339,7 @@ impl Freshness {
             let id = flow.id().to_owned();
             let schedule = fetcher_run.schedule();
             let today = vtop_analytics::records::ist_day(schedule.runtime.clock().now_ms());
-            if !fetcher_run.has_exam_on(&id, today) {
+            if !fetcher_run.has_exam_on(&id, &semester_run, today) {
                 flow.done();
                 return Ok(false);
             }
@@ -334,7 +355,7 @@ impl Freshness {
                     &id,
                     fetcher_run
                         .clone()
-                        .fetch_page(PageId::Exams, "", id.clone()),
+                        .fetch_page(PageId::Exams, &semester_run, id.clone()),
                 )
                 .await;
             retry.keep();

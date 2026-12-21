@@ -19,6 +19,7 @@ internal object PixelIcons {
         "p_tt" to "timetable",
         "p_att" to "attendance",
         "p_more" to "more",
+        "erp" to "vtop",
     )
 
     private val cache = mutableMapOf<String, ImageVector>()
@@ -26,7 +27,8 @@ internal object PixelIcons {
     fun forId(featureId: String): ImageVector? {
         val key = aliases[featureId] ?: featureId
         val art = Glyphs[key] ?: return null
-        return cache.getOrPut(key) { buildPixelIcon(key, art) }
+        // iconOverride is not guaranteed to be main-thread only; guard the plain map.
+        return synchronized(cache) { cache.getOrPut(key) { buildPixelIcon(key, art) } }
     }
 }
 

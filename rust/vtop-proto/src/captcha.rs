@@ -14,18 +14,31 @@ const HEIGHT: usize = 40;
 const WIDTH: usize = 200;
 const INPUTS: usize = 528;
 
+/// Size caps for the untrusted login page's CAPTCHA. A real 200x40 CAPTCHA
+/// JPEG is a few KiB (the largest saved sample is under 4 KiB), so these
+/// leave generous headroom while bounding every allocation the base64 and
+/// JPEG decoders make from the page's bytes.
+const MAX_DATA_URL_BYTES: usize = 64 * 1024;
+const MAX_JPEG_BYTES: usize = 32 * 1024;
+
 /// Little-endian f32: `INPUTS` rows of `LABELS.len()` weights, then the biases.
 const MODEL: &[u8] = include_bytes!("../assets/captcha_model.bin");
 const _: () = assert!(MODEL.len() == (INPUTS + 1) * LABELS.len() * 4);
 
 /// Reads the CAPTCHA in a `data:image/...;base64,` URL.
 pub fn solve_data_url(data_url: &str) -> Result<String, String> {
+    if data_url.len() > MAX_DATA_URL_BYTES {
+        return Err("CAPTCHA image data URL is too large".to_string());
+    }
     let (_, image_base64) = data_url
         .split_once(',')
         .filter(|(header, _)| header.starts_with("data:image/") && header.contains(";base64"))
         .ok_or_else(|| "Unsupported CAPTCHA image data URL".to_string())?;
     let raw = base64(image_base64.as_bytes())
         .ok_or_else(|| "CAPTCHA image is not valid base64".to_string())?;
+    if raw.len() > MAX_JPEG_BYTES {
+        return Err("CAPTCHA image is too large".to_string());
+    }
     let image =
         jpeg::decode(&raw).map_err(|error| format!("Unable to decode CAPTCHA image: {error}"))?;
     solve(&image)
@@ -108,7 +121,10 @@ fn saturation(rgb: &[u8]) -> Vec<Vec<f32>> {
             let max = red.max(green).max(blue) as f32;
             let min = red.min(green).min(blue) as f32;
             if max == 0.0 {
-                f32::NAN
+                // Black has no saturation. NaN here would poison the
+                // block average in `threshold`, zeroing every feature
+                // of a character that happens to contain a black pixel.
+                0.0
             } else {
                 (((max - min) * 255.0) / max).round()
             }
@@ -272,22 +288,41 @@ mod jpeg {
                 _ => return Err("expected a marker"),
             };
             let length = u16_at(data, pos + 2)?;
+            if length < 2 {
+                return Err("bad segment length");
+            }
             let segment = data.get(pos + 4..pos + 2 + length).ok_or("truncated")?;
             match marker {
                 0xC0 | 0xC1 => {
+                    // One frame only: repeated SOF segments would otherwise
+                    // pile up components, each allocating its own plane.
+                    if !components.is_empty() {
+                        return Err("unsupported frame");
+                    }
                     if segment.first() != Some(&8) {
                         return Err("only 8-bit JPEG is supported");
                     }
                     height = u16_at(segment, 1)?;
                     width = u16_at(segment, 3)?;
+                    // The solver only accepts exactly WIDTHxHEIGHT, so reject
+                    // any other frame here, before `scan`/`convert` allocate
+                    // planes and RGB sized by these untrusted dimensions
+                    // (a 65535x65535 header would otherwise ask for ~13 GB).
+                    if width != super::WIDTH || height != super::HEIGHT {
+                        return Err("unsupported frame dimensions");
+                    }
                     let count = usize::from(*segment.get(5).ok_or("truncated")?);
-                    if !(count == 1 || count == 3) || width == 0 || height == 0 {
+                    if !(count == 1 || count == 3) {
                         return Err("unsupported frame");
                     }
                     let specs = segment.get(6..6 + 3 * count).ok_or("truncated")?;
                     for &[id, sampling, quant] in specs.as_chunks::<3>().0 {
                         let (h, v) = (usize::from(sampling >> 4), usize::from(sampling & 15));
-                        if !(1..=4).contains(&h) || !(1..=4).contains(&v) || quant > 3 {
+                        if !(1..=4).contains(&h)
+                            || !(1..=4).contains(&v)
+                            || quant > 3
+                            || components.iter().any(|c| c.id == id)
+                        {
                             return Err("bad component");
                         }
                         // One component: blocks in raster order, factors unused.
@@ -313,6 +348,20 @@ mod jpeg {
                     while let [class_id, counts @ ..] = rest {
                         let counts = counts.get(..16).ok_or("truncated")?;
                         let total: usize = counts.iter().map(|&n| usize::from(n)).sum();
+                        // At most 256 symbols, and the code lengths must fit
+                        // the code space: an oversubscribed table would make
+                        // `decode` hand out symbols for bit patterns that
+                        // are really prefixes of longer codes.
+                        let mut space = 1_i32;
+                        for &n in counts {
+                            space = space * 2 - i32::from(n);
+                            if space < 0 {
+                                return Err("bad Huffman table");
+                            }
+                        }
+                        if total > 256 {
+                            return Err("bad Huffman table");
+                        }
                         let values = rest.get(17..17 + total).ok_or("truncated")?;
                         let mut table = Huffman {
                             values: values.to_vec(),
@@ -338,6 +387,11 @@ mod jpeg {
                 0xDB => {
                     let mut rest = segment;
                     while let [precision_id, values @ ..] = rest {
+                        // Precision is 0 (8-bit) or 1 (16-bit); anything else
+                        // is not a table this decoder can trust.
+                        if precision_id >> 4 > 1 {
+                            return Err("bad quantisation table");
+                        }
                         let wide = precision_id >> 4 == 1;
                         let size = if wide { 128 } else { 64 };
                         let values = values.get(..size).ok_or("truncated")?;
@@ -368,14 +422,30 @@ mod jpeg {
                     if components.is_empty() || count != components.len() {
                         return Err("only single-scan JPEG is supported");
                     }
+                    // Header is count + 2 bytes per component + Ss/Se/AhAl.
+                    if segment.len() != 1 + 2 * count + 3 {
+                        return Err("bad scan header");
+                    }
                     let specs = segment.get(1..1 + 2 * count).ok_or("truncated")?;
+                    let mut seen: Vec<u8> = Vec::new();
                     for &[id, tables] in specs.as_chunks::<2>().0 {
+                        // The same component twice would leave another one
+                        // decoding with default table 0 instead of its own.
+                        if seen.contains(&id) {
+                            return Err("scan repeats a component");
+                        }
+                        seen.push(id);
                         let component = components
                             .iter_mut()
                             .find(|c| c.id == id)
                             .ok_or("scan names an unknown component")?;
-                        component.dc = usize::from(tables >> 4).min(3);
-                        component.ac = usize::from(tables & 15).min(3);
+                        // Only tables 0..=3 exist; clamping a bogus id to 3
+                        // would silently decode with the wrong table.
+                        if tables >> 4 > 3 || tables & 15 > 3 {
+                            return Err("bad Huffman table");
+                        }
+                        component.dc = usize::from(tables >> 4);
+                        component.ac = usize::from(tables & 15);
                     }
                     let mut bits = Bits {
                         data,
@@ -461,6 +531,9 @@ mod jpeg {
                         while k < 64 {
                             let rs = bits.decode(ac_table)?;
                             let (run, size) = (usize::from(rs >> 4), rs & 15);
+                            if size > 10 {
+                                return Err("bad AC size");
+                            }
                             if size == 0 {
                                 if run != 15 {
                                     break;
@@ -743,6 +816,19 @@ mod tests {
     }
 
     #[test]
+    fn a_black_pixel_does_not_poison_its_block() {
+        let blocks = saturation(&vec![0_u8; WIDTH * HEIGHT * 3]);
+        assert_eq!(blocks.len(), 6);
+        assert!(blocks.iter().all(|block| block.len() == INPUTS));
+        assert!(
+            blocks
+                .iter()
+                .flatten()
+                .all(|value| value.is_finite() && *value == 0.0)
+        );
+    }
+
+    #[test]
     fn rejects_bad_input() {
         assert!(solve_data_url("not-an-image").is_err());
         assert!(solve_data_url("data:image/jpeg;base64,AAAA").is_err());
@@ -751,6 +837,50 @@ mod tests {
         bytes[sof + 1] = 0xC2;
         let error = solve_data_url(&data_url(&bytes)).unwrap_err();
         assert!(error.contains("baseline"), "{error}");
+    }
+
+    #[test]
+    fn rejects_oversized_data_url_and_jpeg() {
+        let url = format!(
+            "data:image/jpeg;base64,{}",
+            "A".repeat(MAX_DATA_URL_BYTES + 1)
+        );
+        let error = solve_data_url(&url).unwrap_err();
+        assert!(error.contains("too large"), "{error}");
+
+        // Under the data-URL cap once encoded, over the JPEG cap decoded:
+        // rejected on size before the JPEG decoder ever sees it.
+        let url = data_url(&vec![0xFF; MAX_JPEG_BYTES + 1]);
+        assert!(url.len() <= MAX_DATA_URL_BYTES);
+        let error = solve_data_url(&url).unwrap_err();
+        assert!(error.contains("too large"), "{error}");
+    }
+
+    #[test]
+    fn rejects_oversized_dimensions_before_allocating() {
+        let (_, mut bytes) = samples().swap_remove(0);
+        let sof = bytes.windows(2).position(|w| w == [0xFF, 0xC0]).unwrap();
+        // SOF: marker, length, precision, then height and width. Claim the
+        // largest frame the header can express; decoding must refuse it
+        // outright instead of allocating planes/RGB for 65535x65535.
+        bytes[sof + 5..sof + 9].copy_from_slice(&[0xFF, 0xFF, 0xFF, 0xFF]);
+        let error = solve_data_url(&data_url(&bytes)).unwrap_err();
+        assert!(error.contains("dimensions"), "{error}");
+        assert_eq!(
+            jpeg::decode(&bytes).err(),
+            Some("unsupported frame dimensions")
+        );
+    }
+
+    #[test]
+    fn rejects_a_scan_that_repeats_a_component() {
+        let (_, mut bytes) = samples().swap_remove(0);
+        let sos = bytes.windows(2).position(|w| w == [0xFF, 0xDA]).unwrap();
+        // SOS: marker, length, count, then (id, tables) pairs. Name the
+        // first component again in place of the second.
+        assert!(bytes[sos + 4] >= 2, "sample scan has 2+ components");
+        bytes[sos + 7] = bytes[sos + 5];
+        assert_eq!(jpeg::decode(&bytes).err(), Some("scan repeats a component"));
     }
 
     /// Run with `--nocapture` (and `--release`) to see the time.

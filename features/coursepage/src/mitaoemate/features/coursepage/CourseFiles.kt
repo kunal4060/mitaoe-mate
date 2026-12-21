@@ -27,7 +27,7 @@ internal interface CourseFilePlatform {
         link: suspend () -> FileLink,
     ): Pair<Doc, Boolean>
 
-    fun openExternal(doc: Doc, flow: String): Boolean
+    suspend fun openExternal(doc: Doc, flow: String): Boolean
 }
 
 @Composable
@@ -69,4 +69,66 @@ internal suspend fun openCourseFile(
     }.onFailure { e ->
         showToast("Couldn't get the file", problemOf(e, "").message)
     }
+}
+
+/**
+ * File name for the staged copy Android hands to a viewer. A kept doc's name can
+ * carry a path, controls, unpaired surrogates, or exceed the filesystem's
+ * 255-BYTE limit — a 100-character Devanagari name is ~300 bytes, so the cap is
+ * on UTF-8 bytes (120, as before in spirit), never splitting a code point, and
+ * the extension survives (the viewer is picked by it).
+ */
+internal fun stagedCourseFileName(file: String): String {
+    val raw = file.substringAfterLast('/').substringAfterLast('\\')
+        .map { if (it.code < 32 || it.code == 127) '_' else it }.joinToString("")
+        .replaceUnpairedSurrogates()
+        .takeIf { it.isNotBlank() && it != "." && it != ".." } ?: "document"
+    if (raw.encodeToByteArray().size <= 120) return raw
+    val dot = raw.lastIndexOf('.')
+    val ext = if (dot > 0) raw.substring(dot + 1).takeIf { it.isNotEmpty() && it.length <= 10 } else null
+    val stem = if (ext != null) raw.substring(0, dot) else raw
+    val suffix = ext?.let { ".$it" }.orEmpty()
+    val truncated = truncateUtf8(stem, 120 - suffix.encodeToByteArray().size)
+    return truncated.ifBlank { "document" } + suffix
+}
+
+private fun String.replaceUnpairedSurrogates(): String = buildString(length) {
+    var i = 0
+    while (i < length) {
+        val c = this@replaceUnpairedSurrogates[i]
+        when {
+            c.isHighSurrogate() && i + 1 < length && this@replaceUnpairedSurrogates[i + 1].isLowSurrogate() -> {
+                append(c)
+                append(this@replaceUnpairedSurrogates[i + 1])
+                i += 2
+            }
+            c.isSurrogate() -> {
+                append('_')
+                i++
+            }
+            else -> {
+                append(c)
+                i++
+            }
+        }
+    }
+}
+
+private fun truncateUtf8(text: String, maxBytes: Int): String {
+    var bytes = 0
+    var i = 0
+    while (i < text.length) {
+        val c = text[i]
+        val pair = c.isHighSurrogate() && i + 1 < text.length && text[i + 1].isLowSurrogate()
+        val width = when {
+            pair -> 4
+            c.code < 0x80 -> 1
+            c.code < 0x800 -> 2
+            else -> 3
+        }
+        if (bytes + width > maxBytes) break
+        bytes += width
+        i += if (pair) 2 else 1
+    }
+    return text.substring(0, i)
 }

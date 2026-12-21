@@ -1,7 +1,6 @@
 package mitaoemate.features.vtop
 
 import android.annotation.SuppressLint
-import android.app.DownloadManager
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
@@ -10,13 +9,14 @@ import android.graphics.Bitmap
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
+import android.net.http.SslError
 import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.webkit.CookieManager
-import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
+import android.webkit.SslErrorHandler
 import android.webkit.URLUtil
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -27,17 +27,23 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.runtime.*
+import androidx.webkit.WebMessageCompat
+import androidx.webkit.WebSettingsCompat
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
+import java.io.ByteArrayInputStream
 import kotlin.math.abs
 import org.json.JSONArray
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import mitaoemate.core.WebSession
 import mitaoemate.data.AppScope
+import mitaoemate.data.DocDownloadBlockedException
 import mitaoemate.data.Docs
 import mitaoemate.data.VtopCookies
 import mitaoemate.data.attempt
 import mitaoemate.observability.Log
+import mitaoemate.platform.isPaymentLikeExternalUrl
+import mitaoemate.platform.isSafeExternalUrl
 import mitaoemate.ui.ToastTone
 import mitaoemate.ui.showToast
 
@@ -63,6 +69,8 @@ internal class VtopBrowser(
         private set
     override var page by mutableStateOf<VtopPage?>(null)
         private set
+    override var address by mutableStateOf<VtopAddress?>(null)
+        private set
     override var canStepBack by mutableStateOf(false)
         private set
     override var dark = false
@@ -80,12 +88,32 @@ internal class VtopBrowser(
     private val history = mutableListOf<VtopPage>()
     private var restoring: String? = null
     private var menuRequest: String? = null
+    private var menuTarget: String? = null
     private var menuSequence = 0
     private var startUrl: String? = null
     private var pageStart = 0L
     private var reopen: VtopPage? = null
+    // A payment refusal whose notice must survive the step back (or Home) that follows it:
+    // that navigation's onPageStarted would otherwise clear the error before it is read.
+    private var blockedNotice: String? = null
+    // The off-ERP URL a recovery step back (or Home) was last taken for, so a page that
+    // redirects away again and again stops with the notice instead of looping.
+    private var blockedRecoveryUrl: String? = null
     private var assets: VtopAssets? = null
     private var userAgent = ""
+    // Bumped by every explicit navigation and menu visit, so an async script callback
+    // (Home, Back, sidebar) from before the student moved on cannot act on the new page.
+    private var navEpoch = 0
+    private var backPending = false
+    private var backSequence = 0
+    private var pendingOpen = false
+    // The document whose ready report anchored activity reporting: a delayed
+    // activity/login report from the previous document (its fetch landing
+    // after the student moved on) must not move requests or trigger a
+    // re-login on the page that replaced it. Cleared at every page start;
+    // reports before the new document's ready still count, as they may be
+    // that document's own load activity.
+    private var activityDocId: String? = null
 
     override val busy get() = pageLoading || requests > 0
 
@@ -93,10 +121,24 @@ internal class VtopBrowser(
      * The one web view, made on first use. A host recreated around it (nav transitions move the
      * screen) gets the same view and page back.
      */
-    fun create(context: Context, background: Int): WebView =
-        view?.also { (it.parent as? ViewGroup)?.removeView(it) } ?: make(context, background)
+    fun create(context: Context, background: Int): WebView {
+        view?.let {
+            (it.parent as? ViewGroup)?.removeView(it)
+            it.setBackgroundColor(background)
+            return it
+        }
+        val created = make(context, background)
+        // open() arrived before any view existed: load the session now instead of
+        // leaving a blank view that nothing will ever navigate.
+        if (pendingOpen) {
+            pendingOpen = false
+            home(reload = true)
+        }
+        return created
+    }
 
     @SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
+    @Suppress("DEPRECATION") // allowFileAccessFromFileURLs/saveFormData: still honoured, set off explicitly
     private fun make(context: Context, background: Int): WebView = WebView(context).apply {
         // Enable chrome://inspect in debug builds only.
         WebView.setWebContentsDebuggingEnabled(context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0)
@@ -114,19 +156,46 @@ internal class VtopBrowser(
             builtInZoomControls = true
             displayZoomControls = false
             setSupportMultipleWindows(false)
+            // ERP is https-only and never needs local files, form-data persistence,
+            // popups, geolocation or mixed content. Content access stays on: the
+            // file-chooser upload path hands the page content:// picks.
+            allowFileAccess = false
+            allowFileAccessFromFileURLs = false
+            allowUniversalAccessFromFileURLs = false
+            saveFormData = false
+            javaScriptCanOpenWindowsAutomatically = false
+            mediaPlaybackRequiresUserGesture = true
+            setGeolocationEnabled(false)
+            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            safeBrowsingEnabled = true
+            // Dark pages are the injected invert filter's job; Chromium/OEM
+            // algorithmic darkening on top of it would double-invert the page.
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
+                WebSettingsCompat.setAlgorithmicDarkeningAllowed(this, false)
+            }
         }
+        // Third-party cookies are off by default; say so, so a future default
+        // change cannot start sending them from ERP's cross-origin frames.
+        CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
         userAgent = settings.userAgentString
         assets = VtopAssets(context.cacheDir)
-        addJavascriptInterface(Bridge(this), "mitaoemate")
+        installBridge()
         webViewClient = Client()
         webChromeClient = object : WebChromeClient() {
             override fun onProgressChanged(view: WebView, newProgress: Int) {
                 if (this@VtopBrowser.view !== view) return
-                this@VtopBrowser.progress = newProgress
+                this@VtopBrowser.progress = newProgress.coerceIn(0, 100)
             }
 
-            override fun onShowFileChooser(view: WebView, callback: ValueCallback<Array<Uri>>, params: FileChooserParams) =
-                onChooseFile(callback, params)
+            override fun onShowFileChooser(view: WebView, callback: ValueCallback<Array<Uri>>, params: FileChooserParams): Boolean {
+                // Only ERP's own page may ask the student for a file: a cross-origin
+                // frame or a page that slipped off ERP gets a cancelled chooser.
+                if (this@VtopBrowser.view !== view || view.url?.let { isVtop(Uri.parse(it)) } != true) {
+                    callback.onReceiveValue(null)
+                    return true
+                }
+                return onChooseFile(callback, params)
+            }
         }
         var startX = 0f
         var startY = 0f
@@ -156,14 +225,39 @@ internal class VtopBrowser(
             }
             false
         }
-        setDownloadListener { url, userAgent, disposition, mime, _ -> download(context, url, userAgent, disposition, mime) }
+        // Downloads outlive the screen: hand them the application context, never
+        // the (possibly finishing) activity this view was created with.
+        val appContext = context.applicationContext
+        setDownloadListener { url, userAgent, disposition, mime, _ -> download(appContext, url, userAgent, disposition, mime) }
         view = this
     }
 
     override fun destroy() {
         startUrl?.let(VtopCookies::syncFromWebView)
-        view?.destroy()
+        // The old session must not be loadable again by a later home()/create()
+        // on this controller; open() installs the next one.
+        startUrl = null
+        pendingOpen = false
+        backPending = false
+        backSequence++
+        restoring = null
+        view?.let { web ->
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+                WebViewCompat.removeWebMessageListener(web, "mitaoemate")
+            }
+            // destroy() requires the view out of the hierarchy, and no callback
+            // (page, progress, download, touch) may fire into a dead controller.
+            web.stopLoading()
+            (web.parent as? ViewGroup)?.removeView(web)
+            web.webViewClient = WebViewClient()
+            web.webChromeClient = null
+            web.setDownloadListener(null)
+            web.setOnTouchListener(null)
+            web.destroy()
+        }
         view = null
+        assets = null
+        userAgent = ""
         hasContent = false
         pageLoading = true
         requests = 0
@@ -171,25 +265,125 @@ internal class VtopBrowser(
         reloading = false
         error = null
         menuRequest = null
+        menuTarget = null
+        activityDocId = null
         sidebar = null
         canStepBack = false
+        address = null
+        blockedNotice = null
+        blockedRecoveryUrl = null
+        purgeBlockedPages()
+    }
+
+    /**
+     * Drops any payment page from the in-memory history, current page and reopen slot, so one
+     * recorded before the exclusion can never be stepped back to or reopened. Stored recents
+     * are purged in Rust (`vtop_recent`) and filtered again where they are shown.
+     */
+    private fun purgeBlockedPages() {
+        history.removeAll(::isBlockedPage)
+        if (page?.let(::isBlockedPage) == true) page = null
+        if (reopen?.let(::isBlockedPage) == true) reopen = null
+    }
+
+    /**
+     * A menu page is blocked by its title or by its route: a payment endpoint
+     * behind an innocuous label ("Fees") is still a payment page. Menu urls are
+     * data-url values, usually relative, so resolve them against ERP first.
+     */
+    private fun paymentLikeMenuUrl(url: String): Boolean {
+        val absolute = when {
+            url.startsWith("https://", ignoreCase = true) || url.startsWith("http://", ignoreCase = true) -> url
+            url.startsWith("//") -> "https:$url"
+            else -> VtopScripts.ORIGIN + "/" + url.trimStart('/')
+        }
+        return isPaymentLikeVtopUrl(absolute)
+    }
+
+    private fun isBlockedPage(page: VtopPage): Boolean =
+        isBlockedVtopPage(page) || paymentLikeMenuUrl(page.url)
+
+    /**
+     * A menu url is ERP-relative or an ERP https url, bounded like every
+     * other menu url here. Anything else (`javascript:`, an off-ERP https
+     * link planted in a data-url) is never listed, recorded or opened.
+     */
+    private fun isMenuUrl(url: String): Boolean {
+        if (url.isEmpty() || url.length > 2048) return false
+        // Protocol-relative and backslash forms resolve off ERP in a
+        // browser even though they carry no scheme to check.
+        if (url.startsWith("//") || url.any { it == '\\' || it.code <= 0x20 || it.code == 0x7f }) return false
+        val colon = url.indexOf(':')
+        val scheme = if (colon > 0 && url.take(colon).none { it == '/' || it == '?' || it == '#' }) {
+            url.take(colon).lowercase()
+        } else {
+            ""
+        }
+        if (scheme.isEmpty()) return true
+        return scheme in setOf("http", "https") && isVtop(Uri.parse(url))
+    }
+
+    /** Cancels a pending wait-for-menu script so it cannot click after Home/reload. */
+    private fun cancelMenuWait() {
+        val current = view ?: return
+        if (current.url?.let { isVtop(Uri.parse(it)) } == true) {
+            current.evaluateJavascript("window.__mateMenuObserver && window.__mateMenuObserver()", null)
+        }
+    }
+
+    /** Refuses a payment route: the notice shows and the student stays where they are. */
+    private fun paymentBlocked(what: String) {
+        Log.warn(SRC, "payment blocked", flow, mapOf("route" to what))
+        error = VTOP_PAYMENT_NOTICE
     }
 
     override fun open(session: WebSession) {
+        // The session producer is trusted, but the start page is still checked
+        // before cookies are synced or anything loads: ERP https only, never a
+        // payment route, never a userinfo-disguised host.
+        if (!isVtop(Uri.parse(session.startUrl)) || isPaymentLikeVtopUrl(session.startUrl)) {
+            // The refused session replaces nothing loadable: an earlier
+            // session's start page (and its pending reopen) must not stay
+            // reachable through the notice's Open Home after this refusal.
+            startUrl = null
+            reopen = null
+            pendingOpen = false
+            Log.warn(SRC, "refused start url", flow, mapOf("host" to Uri.parse(session.startUrl).host.orEmpty()))
+            pageLoading = false
+            reloading = false
+            error = "ERP couldn't be opened. Go back and try again."
+            return
+        }
         startUrl = session.startUrl
         // Push the lightweight jar's session into WebView's CookieManager lazily on first open.
         VtopCookies.syncToWebView(session.startUrl)
-        // Signed in again: back to the page shown, not Home.
+        // Signed in again: back to the page shown, not Home — never a payment page.
+        purgeBlockedPages()
         reopen = page
+        pendingOpen = view == null
         home(reload = true)
     }
 
     override fun home(reload: Boolean) {
         val view = view ?: return
-        val start = startUrl ?: return
+        val start = startUrl
+        if (start == null || !isVtop(Uri.parse(start)) || isPaymentLikeVtopUrl(start)) {
+            startUrl = null
+            pageLoading = false
+            reloading = false
+            error = "ERP couldn't be opened. Go back and try again."
+            return
+        }
+        cancelMenuWait()
+        menuRequest = null
+        menuTarget = null
+        restoring = null
+        val epoch = ++navEpoch
         error = null
         if (!reload) {
             view.evaluateJavascript(VtopScripts.HOME) { opened ->
+                // A menu visit in between wins over this stale Home result.
+                if (this.view !== view || epoch != navEpoch) return@evaluateJavascript
                 if (opened == "true") visited("", "") else home(reload = true)
             }
             return
@@ -210,12 +404,26 @@ internal class VtopBrowser(
         val view = view ?: return
         error = null
         reloading = true
+        purgeBlockedPages()
         reopen = page
+        cancelMenuWait()
+        menuRequest = null
+        menuTarget = null
+        restoring = null
+        navEpoch++
         history.clear()
         history += VtopPage("", "")
         sidebar = null
         stepBack()
-        view.reload()
+        // Reloading re-sends the current request — a POST included. Only an ERP
+        // page may be re-sent; anything else (a stopped departure, a payment
+        // route, about:blank) goes Home instead of being requested again.
+        val current = view.url
+        if (current == null || !isVtop(Uri.parse(current)) || isPaymentLikeVtopUrl(current)) {
+            home(reload = true)
+        } else {
+            view.reload()
+        }
     }
 
     override fun applyPreferences() {
@@ -240,22 +448,49 @@ internal class VtopBrowser(
      */
     private fun previousDocument(): Int? {
         val list = view?.copyBackForwardList() ?: return null
-        val current = list.currentItem?.url?.let { Uri.parse(it).path }
-        val index = (list.currentIndex - 1 downTo 0).firstOrNull { Uri.parse(list.getItemAtIndex(it).url).path != current } ?: return null
-        val uri = Uri.parse(list.getItemAtIndex(index).url)
-        return (index - list.currentIndex).takeIf { isVtop(uri) && !uri.path.orEmpty().startsWith("/vtop/login") }
+        val currentUrl = list.currentItem?.url
+        val current = currentUrl?.let { Uri.parse(it) }
+        // Skip login, payment and off-ERP entries entirely: stepping back must
+        // never land on any of them, even one recorded before the exclusion.
+        // Same-path duplicates of the current ERP page don't count either; from
+        // off ERP, the first ERP page back counts whatever its path.
+        val index = (list.currentIndex - 1 downTo 0).firstOrNull { i ->
+            val url = list.getItemAtIndex(i)?.url ?: return@firstOrNull false
+            val uri = Uri.parse(url)
+            isVtop(uri) && !isPaymentLikeVtopUrl(url) &&
+                !isLoginPath(uri.path) &&
+                (current == null || !isVtop(current) || uri.path != current.path)
+        } ?: return null
+        return index - list.currentIndex
     }
 
     override fun pages(done: (List<VtopPage>) -> Unit) {
-        sidebar?.takeIf { it.isNotEmpty() }?.let { return done(it) }
+        // Payment pages are never listed, from the cache or the page: the script excludes
+        // them and this filter refuses them again if one slips through.
+        sidebar?.filterNot(::isBlockedPage)?.takeIf { it.isNotEmpty() }?.let {
+            sidebar = it
+            return done(it)
+        }
         val view = view ?: return done(emptyList())
+        // Off ERP there is no sidebar to read, and no script of ours runs there.
+        val requestedUrl = view.url
+        if (requestedUrl?.let { isVtop(Uri.parse(it)) } != true) return done(emptyList())
+        val epoch = navEpoch
         view.evaluateJavascript(VtopScripts.PAGES) { json ->
+            // A result from a document the student has already left (an
+            // ordinary link tap bumps no epoch) is not this page's sidebar.
+            if (this.view !== view || view.url != requestedUrl) return@evaluateJavascript done(emptyList())
             val list = runCatching { JSONArray(json) }.getOrNull()
-            val pages = (0 until (list?.length() ?: 0)).mapNotNull { i ->
+            val pages = (0 until minOf(list?.length() ?: 0, 500)).mapNotNull { i ->
                 val o = list?.optJSONObject(i) ?: return@mapNotNull null
-                VtopPage(o.optString("url"), o.optString("title"), o.optString("section")).takeIf { it.url.isNotEmpty() && it.title.isNotEmpty() }
-            }
-            if (pages.isNotEmpty()) sidebar = pages
+                VtopPage(
+                    o.optString("url"),
+                    o.optString("title").take(200),
+                    o.optString("section").take(200),
+                ).takeIf { isMenuUrl(it.url) && it.title.isNotEmpty() }
+            }.filterNot(::isBlockedPage)
+            // Cache only if the student is still on the page this was read from.
+            if (pages.isNotEmpty() && epoch == navEpoch) sidebar = pages
             done(pages)
         }
     }
@@ -263,14 +498,72 @@ internal class VtopBrowser(
     /** Opens sidebar page [url], showing a notice if ERP no longer exposes it. */
     override fun openMenu(url: String) {
         val view = view ?: return
+        // An explicit open cancels a pending reopen: visited() only reports
+        // after the click lands, so a failed or superseded open would
+        // otherwise leave the reopen to yank the student away on the next
+        // page that finishes. (Reopening itself clears the slot first.)
+        val pendingReopen = reopen
+        reopen = null
+        // Bounded like every other menu url: a stored recent must not be
+        // able to hand the page an unbounded script string to match against.
+        if (url.length > 2048) {
+            cancelMenuWait()
+            menuRequest = null
+            menuTarget = null
+            return menuFailed()
+        }
+        // A payment page is never opened, however it was asked for: search, a recent page
+        // recorded before the exclusion, or reopening. The script refuses it by title too.
+        if (paymentLikeMenuUrl(url)) {
+            cancelMenuWait()
+            menuRequest = null
+            menuTarget = null
+            return paymentBlocked("openMenu")
+        }
+        val known = sidebar.orEmpty() + history + listOfNotNull(page, pendingReopen)
+        if (known.any { it.url == url && isBlockedPage(it) }) {
+            cancelMenuWait()
+            menuRequest = null
+            menuTarget = null
+            return paymentBlocked("openMenu")
+        }
+        if (!isMenuUrl(url)) return menuFailed()
+        if (view.url?.let { isVtop(Uri.parse(it)) } != true) return menuFailed()
+        navEpoch++
         val request = "${++menuSequence}"
         menuRequest = request
+        menuTarget = url
         view.evaluateJavascript(VtopScripts.waitForMenu(url, request), null)
         view.postDelayed({ if (this.view === view && menuRequest == request) menuFailed() }, 11_000)
     }
 
+    /**
+     * Reopens the page a sign-in or reload interrupted, once a signed-in
+     * document is confirmed — at ready or at page finish, whichever proves
+     * it first. Consuming it in only one of those left it pending when the
+     * other won the race (sidebar rendered after finish, say), to yank the
+     * student back on some later, unrelated page finish. Never a payment page.
+     */
+    private fun reopenPending() {
+        val target = reopen?.takeIf { it.url.isNotEmpty() }
+        reopen = null
+        when {
+            target == null -> {}
+            isBlockedPage(target) -> paymentBlocked("reopen")
+            else -> {
+                Log.info(SRC, "reopen page", flow, mapOf("menu" to pathOf(target.url)))
+                openMenu(target.url)
+            }
+        }
+    }
+
     private fun menuFailed() {
+        // However the open failed, its in-page observer must not click later.
+        cancelMenuWait()
         menuRequest = null
+        menuTarget = null
+        // A failed restore must not swallow the next genuine visit to that page.
+        restoring = null
         error = "Couldn't open that ERP page. Try going back to Home."
     }
 
@@ -280,8 +573,53 @@ internal class VtopBrowser(
      */
     override fun back(done: (Boolean) -> Unit) {
         val view = view ?: return done(false)
+        // Stepping back is the student moving on: a pending reopen must not
+        // pull them forward again when the page they land on finishes, and
+        // neither must a pending menu wait — its observer lives in this
+        // document, so closing an overlay (or a same-document step back,
+        // where no page start clears the wait) would leave it free to click
+        // its target seconds later, over the page backed to.
+        reopen = null
+        cancelMenuWait()
+        menuRequest = null
+        menuTarget = null
+        if (view.url?.let { isVtop(Uri.parse(it)) } != true) {
+            val steps = previousDocument()
+            if (steps != null) view.goBackOrForward(steps)
+            return done(steps != null)
+        }
+        // A second Back while the overlay check is in flight is swallowed, not
+        // queued: two checks would pop two history entries for one press each
+        // the student may not have meant as two steps.
+        if (backPending) return done(true)
+        backPending = true
+        val epoch = navEpoch
+        // Token, not epoch: if the student navigates (epoch moves) and the
+        // script callback is lost with the old document, this timer must
+        // still clear the flag or every later Back is swallowed forever.
+        // The token stops an earlier press's timer clearing a later press.
+        val sequence = ++backSequence
+        view.postDelayed({
+            if (sequence == backSequence) {
+                backPending = false
+                // Invalidate the press too: a script callback arriving after
+                // the timeout must not pop history seconds later, over
+                // whatever the student has done since.
+                backSequence++
+            }
+        }, 3_000)
         view.evaluateJavascript(VtopScripts.CLOSE_OVERLAY) { closed ->
+            // A stale press (timed out, superseded, or its view destroyed and
+            // replaced) is consumed silently: it must neither clear a newer
+            // press's pending flag nor report unhandled, which would close
+            // the screen a second time through the back handler.
+            if (sequence != backSequence) return@evaluateJavascript done(true)
+            backPending = false
+            if (this.view !== view) return@evaluateJavascript done(true)
+            if (epoch != navEpoch) return@evaluateJavascript done(true)
             if (closed == "true") return@evaluateJavascript done(true)
+            // Back never lands on a payment page, even one recorded before the exclusion.
+            purgeBlockedPages()
             if (history.size >= 2) {
                 history.removeAt(history.lastIndex)
                 val target = history.last()
@@ -306,18 +644,57 @@ internal class VtopBrowser(
     }
 
     private fun visited(url: String, title: String) {
+        // Any explicit tap elsewhere — a download, an over-long or off-ERP
+        // menu url included — cancels a pending menu wait and a pending
+        // reopen, so neither can yank the student to a page they have
+        // already moved on from. This runs before the early returns below.
+        if (menuTarget != null) {
+            if (url != menuTarget) cancelMenuWait()
+            menuRequest = null
+            menuTarget = null
+        }
+        if (reopen != null && reopen?.url != url) reopen = null
         if (url.contains("/download", ignoreCase = true)) return
+        // Menu urls are ERP-relative ('' is Home). An absolute off-ERP or
+        // non-web url is not a menu page and is never recorded, reopened
+        // or offered as a recent.
+        if (url.isNotEmpty() && !isMenuUrl(url)) return
+        navEpoch++
+        // A payment page is never recorded — not in history, not as the current page, not in
+        // recents — so it can never be stepped back to, reopened or offered again. The click
+        // is refused in the page first; this is the native refusal if one slips through.
+        val sidebarTitle = sidebar?.firstOrNull { it.url == url }?.title.orEmpty()
+        if (url.isNotEmpty() &&
+            (isBlockedVtopTitle(title) || isBlockedVtopTitle(sidebarTitle) || paymentLikeMenuUrl(url))
+        ) {
+            purgeBlockedPages()
+            // The payment content may already be on screen (loaded in place):
+            // a notice over it is not enough, so go Home and let the notice
+            // survive that load instead.
+            blockedNotice = VTOP_PAYMENT_NOTICE
+            Log.warn(SRC, "payment blocked", flow, mapOf("route" to "visited"))
+            return home(reload = true)
+        }
+        purgeBlockedPages()
         val restored = restoring
         restoring = null
         if (restored != null && restored == url) return
-        val visit = VtopPage(url, title.ifEmpty { "ERP" }, sidebar?.firstOrNull { it.url == url }?.section.orEmpty())
+        val visit = VtopPage(
+            url,
+            title.take(200).ifEmpty { "ERP" },
+            sidebar?.firstOrNull { it.url == url }?.section.orEmpty().take(200),
+        )
         when {
             // Home is the root; nothing before it is worth returning to.
             url.isEmpty() -> history.clear().also { history += visit }
             history.lastOrNull()?.url == url -> history[history.lastIndex] = visit
             else -> {
                 history += visit
-                if (history.size > 30) history.removeAt(0)
+                // Cap the chain without evicting the Home root at index 0:
+                // Back must still be able to unwind to Home after 30 pages.
+                if (history.size > 30) {
+                    history.removeAt(if (history.firstOrNull()?.url.isNullOrEmpty()) 1 else 0)
+                }
             }
         }
         page = visit.takeIf { url.isNotEmpty() }
@@ -328,57 +705,127 @@ internal class VtopBrowser(
     }
 
     private fun download(context: Context, url: String, userAgent: String?, disposition: String?, mime: String?) {
+        // No gateway is ever reached from here, not even as a download.
+        if (isPaymentLikeVtopUrl(url) || isPaymentLikeExternalUrl(url)) return paymentBlocked("download")
+        val uri = Uri.parse(url)
+        // The download listener bypasses shouldOverrideUrlLoading, so it applies
+        // the same policy itself: ERP https, or an ordinary safe https file the
+        // student reached from ERP. Plain http, userinfo/IP/intranet hosts and
+        // non-web schemes never download.
+        val currentErp = view?.url?.let { isVtop(Uri.parse(it)) } == true
+        if (!isVtop(uri) && (!currentErp || !isSafeExternalUrl(url))) {
+            Log.warn(SRC, "blocked download", flow, mapOf("scheme" to uri.scheme.orEmpty().lowercase(), "host" to uri.host.orEmpty()))
+            showToast("Download failed", "Please try the download again.", tone = ToastTone.Error)
+            return
+        }
         val name = URLUtil.guessFileName(url, disposition, mime)
-        // The web view only on its own thread; DownloadManager's insert off it.
-        val referer = view?.url.orEmpty()
-        AppScope.launch { attempt { withContext(Dispatchers.IO) {
-            val request = DownloadManager.Request(Uri.parse(url))
-                .addRequestHeader("Cookie", CookieManager.getInstance().getCookie(url).orEmpty())
-                .addRequestHeader("User-Agent", userAgent.orEmpty())
-                .addRequestHeader("Referer", referer)
-                .setMimeType(mime)
-                .setTitle(name)
-                // Progress only: the finished file moves on, so a "completed" tap would find nothing.
-                // In DownloadManager's own cache (a stopped download leaves nothing in the app's
-                // storage); Docs.watchDownload moves it to the download folder.
-                .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE)
-            val id = context.getSystemService(DownloadManager::class.java).enqueue(request)
-            Docs.watchDownload(context, id, name, "erp")
-        } }.fold(
-            {
-                Log.info(SRC, "download started", flow, mapOf("path" to pathOf(url), "mime" to mime.orEmpty()))
-                showToast("Downloading", "$name is saving to your download folder.")
-            },
-            { e ->
-                Log.warn(SRC, "download failed: ${e::class.simpleName}", flow, mapOf("path" to pathOf(url)))
-                showToast("Download failed", "Please try the download again.", tone = ToastTone.Error)
-            },
-        ) }
+            .substringAfterLast('/').substringAfterLast('\\').take(120)
+            .ifBlank { "download" }
+        // Cookies and the referer go to ERP itself only. A download anywhere else — an external
+        // link, a redirect, a frame — gets neither: the referer alone can carry ERP's query
+        // tokens, and a cookie scoped to the parent domain must not ride to a sibling host.
+        // Even to ERP, the referer keeps no query or fragment. That gating covers the first
+        // URL only, so the fetch must re-gate every redirect hop: DownloadManager re-sends
+        // the headers it was given across its own hops, leaking both to whatever host a
+        // redirect names. Docs.downloadUrl fetches in-process hop by hop instead (as
+        // Docs.download does), re-checking the payment refusal before each hop is sent.
+        val erp = isVtop(uri)
+        val cookie = if (erp) CookieManager.getInstance().getCookie(url)?.takeIf { it.isNotEmpty() } else null
+        val referer = view?.url?.takeIf { erp && isVtop(Uri.parse(it)) }
+            ?.let { Uri.parse(it).buildUpon().clearQuery().fragment(null).build().toString() }
+        Log.info(SRC, "download started", flow, mapOf("path" to pathOf(url), "mime" to mime.orEmpty(), "erp" to erp.toString()))
+        showToast("Downloading", "$name is saving to your download folder.")
+        AppScope.launch {
+            attempt {
+                Docs.downloadUrl(context, url, cookie.orEmpty(), referer, userAgent, name, mime, "erp", flow) { hop ->
+                    // Every redirect hop re-gated, not just the first URL.
+                    isPaymentLikeVtopUrl(hop) || isPaymentLikeExternalUrl(hop) ||
+                        (!isVtop(Uri.parse(hop)) && !isSafeExternalUrl(hop))
+                }
+            }.fold(
+                { showToast("Download finished", "$name is in Docs.", tone = ToastTone.Success) },
+                { e ->
+                    // A redirect onto a gateway: that hop was never fetched.
+                    if (e is DocDownloadBlockedException) {
+                        paymentBlocked("download-redirect")
+                    } else {
+                        Log.warn(SRC, "download failed: ${e::class.simpleName}", flow, mapOf("path" to pathOf(url)))
+                        showToast("Download failed", "Please try the download again.", tone = ToastTone.Error)
+                    }
+                },
+            )
+        }
     }
 
-    /** JavaScript bridge invoked on the WebView bridge thread via [VtopScripts.BRIDGE]. */
-    private inner class Bridge(private val owner: WebView) {
-        @JavascriptInterface
-        fun call(name: String, json: String) {
-            val args = runCatching { JSONArray(json) }.getOrNull() ?: return
-            owner.post { if (this@VtopBrowser.view === owner) handle(name, args) }
+    /**
+     * The JS bridge, via [VtopScripts.BRIDGE]. `addJavascriptInterface` would put the object in
+     * every frame of every origin — ERP's cross-origin CAPTCHA frame, or any page a redirect
+     * lands on, could forge menu visits and login bounces — and its callback is told neither the
+     * origin nor the frame. The message listener injects only into ERP-origin frames and reports
+     * both; same-origin subframes are still refused, as on iOS. A WebView too old for it gets no
+     * bridge at all (pages still load; menu/activity reporting stops) rather than an open one.
+     */
+    private fun WebView.installBridge() {
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+            Log.warn(SRC, "bridge unsupported by this WebView", flow)
+            return
+        }
+        WebViewCompat.addWebMessageListener(this, "mitaoemate", setOf(VtopScripts.ORIGIN)) { web, message, sourceOrigin, isMainFrame, _ ->
+            if (this@VtopBrowser.view !== web || !isMainFrame || !isVtop(sourceOrigin)) return@addWebMessageListener
+            if (message.type != WebMessageCompat.TYPE_STRING) return@addWebMessageListener
+            // Bridge messages are a name plus small args; anything larger is not ours.
+            if ((message.data?.length ?: 0) > 8192) return@addWebMessageListener
+            val payload = runCatching { JSONArray(message.data.orEmpty()) }.getOrNull() ?: return@addWebMessageListener
+            val name = payload.optString(0)
+            if (name.isEmpty()) return@addWebMessageListener
+            val args = JSONArray()
+            for (i in 1 until payload.length()) args.put(payload.opt(i))
+            web.post { if (this@VtopBrowser.view === web) handle(name, args) }
         }
     }
 
     private fun handle(name: String, args: JSONArray) {
         when (name) {
             "vtopScroll" -> innerAtTop = args.optBoolean(0, true)
+            // The page refused a payment click, pay action or off-ERP form submit.
+            "vtopPaymentBlocked" -> paymentBlocked("click")
             "vtopMenuChanged" -> visited(args.optString(0), args.optString(1))
             "vtopMenuResult" -> if (args.optString(0) == menuRequest) {
-                if (args.optBoolean(1)) menuRequest = null else menuFailed()
+                if (args.optBoolean(1)) {
+                    menuRequest = null
+                    menuTarget = null
+                } else {
+                    menuFailed()
+                }
             }
             "vtopActivity" -> {
                 val event = args.optJSONObject(0) ?: return
+                val docId = event.optString("id")
+                if (docId.isNotEmpty() && activityDocId != null && docId != activityDocId) return
+                if (event.optString("type") == "ready" && docId.isNotEmpty()) activityDocId = docId
                 when (event.optString("type")) {
-                    "activity" -> requests = event.optInt("active")
-                    "ready" -> view?.let { active ->
-                        active.evaluateJavascript(VtopScripts.AUTHENTICATED) {
-                            if (it == "true" && this@VtopBrowser.view === active) onAuthenticated()
+                    "activity" -> requests = event.optInt("active").coerceIn(0, 999)
+                    "ready" -> {
+                        // Ready is per-document and carries that document's
+                        // own active count: taking it here stops a delayed
+                        // activity report from the previous document leaving
+                        // requests (and so busy) stuck above zero on a page
+                        // that makes no further requests of its own.
+                        requests = event.optInt("active").coerceIn(0, 999)
+                        view?.let { active ->
+                            // Bind the result to the document it was asked on,
+                            // as in onPageFinished: a move to the login page in
+                            // between must not be read as signed-in.
+                            val askedUrl = active.url
+                            active.evaluateJavascript(VtopScripts.AUTHENTICATED) {
+                                if (it == "true" && this@VtopBrowser.view === active && askedUrl != null &&
+                                    active.url == askedUrl && isVtop(Uri.parse(askedUrl)) &&
+                                    !isLoginPath(Uri.parse(askedUrl).path)
+                                ) {
+                                    onAuthenticated()
+                                    reopenPending()
+                                }
+                            }
                         }
                     }
                     // A request inside the page landed on the login page: the session ran out while browsing.
@@ -396,82 +843,216 @@ internal class VtopBrowser(
     private inner class Client : WebViewClient() {
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
             val uri = request.url
-            if (isVtop(uri)) return false
-            val scheme = uri.scheme?.lowercase()
-            if (scheme !in SAFE_SCHEMES) {
-                Log.warn(SRC, "blocked scheme", flow, mapOf("scheme" to scheme.orEmpty(), "main" to request.isForMainFrame.toString()))
+            // A userinfo-disguised host is never ERP, and a payment route is
+            // refused on ERP's own host too: vtopNavigation loads ERP urls
+            // unconditionally, so both checks happen before it.
+            if (uri.userInfo != null) {
+                Log.warn(SRC, "blocked userinfo url", flow, mapOf("host" to uri.host.orEmpty()))
                 return true
             }
-            Log.info(SRC, "left ERP", flow, mapOf("host" to uri.host.orEmpty(), "main" to request.isForMainFrame.toString()))
-            // Only a page the student opened goes to the browser; other frames stay blocked.
-            if (request.isForMainFrame) {
-                try {
-                    view.context.startActivity(Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                } catch (_: ActivityNotFoundException) {
-                    showToast("Can't open link", "No app on this phone opens it.", tone = ToastTone.Error)
+            if (isPaymentLikeVtopUrl(uri.toString())) {
+                if (request.isForMainFrame) paymentBlocked("pay link")
+                else Log.warn(SRC, "payment blocked", flow, mapOf("route" to "frame link"))
+                return true
+            }
+            // Payment never leaves or loads: a tapped pay link is not handed to the browser,
+            // and a POST or server redirect off ERP (how a gateway is reached) is stopped
+            // with the notice. Only an ordinary link the student tapped goes to the browser;
+            // other frames stay blocked. POSTs Android never asks about are stopped when the
+            // page starts (stopOffErp).
+            return when (vtopNavigation(
+                url = uri.toString(),
+                isMainFrame = request.isForMainFrame,
+                hasGesture = request.hasGesture(),
+                isRedirect = request.isRedirect,
+                method = request.method.orEmpty(),
+            )) {
+                VtopNavigation.LoadInWebView -> false
+                VtopNavigation.OpenExternal -> {
+                    Log.info(SRC, "left ERP", flow, mapOf("host" to uri.host.orEmpty(), "main" to request.isForMainFrame.toString()))
+                    try {
+                        // BROWSABLE for https, as in the generic opener: only a
+                        // browser (or a verified app link) may take it, never an
+                        // arbitrary app claiming the host — a payment app
+                        // claiming an ordinary https host must not receive a
+                        // tapped ERP link. mailto:/tel: keep their own apps.
+                        val intent = Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        if (uri.scheme.equals("https", ignoreCase = true)) {
+                            intent.addCategory(Intent.CATEGORY_BROWSABLE)
+                        }
+                        view.context.startActivity(intent)
+                    } catch (_: ActivityNotFoundException) {
+                        showToast("Can't open link", "No app on this phone opens it.", tone = ToastTone.Error)
+                    } catch (_: SecurityException) {
+                        showToast("Can't open link", "No app on this phone opens it.", tone = ToastTone.Error)
+                    }
+                    true
                 }
+                VtopNavigation.BlockPayment -> {
+                    paymentBlocked("pay link")
+                    true
+                }
+                VtopNavigation.BlockOffErp -> {
+                    if (request.isForMainFrame) paymentBlocked("off-ERP navigation")
+                    true
+                }
+                VtopNavigation.BlockScheme -> {
+                    Log.warn(SRC, "blocked scheme", flow, mapOf("scheme" to uri.scheme.orEmpty().lowercase(), "main" to request.isForMainFrame.toString()))
+                    true
+                }
+            }
+        }
+
+        /**
+         * Stops a main-frame page that started off ERP — a form POST to a gateway or a server
+         * redirect chain, the navigations `shouldOverrideUrlLoading` is never asked about.
+         * The load stops, the notice shows, and the student steps back to the ERP page they
+         * were on (or Home): never an external hand-off, never a payment WebView. Returns
+         * true when [url] was stopped. Also the backstop at commit/finish if a start slipped
+         * past.
+         */
+        private fun blockedPage(url: String): Boolean {
+            val uri = Uri.parse(url)
+            val scheme = uri.scheme?.lowercase()
+            // about:blank is the view's own empty page, not a departure.
+            if (url == "about:blank") return false
+            return vtopPageStartedBlocked(url) || uri.userInfo != null ||
+                isPaymentLikeVtopUrl(url) || (scheme != "http" && scheme != "https")
+        }
+
+        private fun stopOffErp(view: WebView, url: String): Boolean {
+            if (!blockedPage(url)) return false
+            view.stopLoading()
+            pageLoading = false
+            reloading = false
+            requests = 0
+            progress = 0
+            Log.warn(SRC, "payment blocked", flow, mapOf("route" to "page started blocked", "host" to vtopAddress(url)?.host.orEmpty()))
+            val current = view.copyBackForwardList().currentItem?.url
+            val steps = previousDocument()
+            when {
+                // Stopping the load left the ERP page on screen: stay on it, notice over it.
+                current != null && current != url && isVtop(Uri.parse(current)) && !blockedPage(current) ->
+                    error = VTOP_PAYMENT_NOTICE
+                // Already recovered from this exact departure once without an ERP page
+                // finishing since: stay stopped rather than bounce back and forth.
+                blockedRecoveryUrl == url -> error = VTOP_PAYMENT_NOTICE
+                steps != null -> {
+                    blockedRecoveryUrl = url
+                    blockedNotice = VTOP_PAYMENT_NOTICE
+                    view.goBackOrForward(steps)
+                }
+                startUrl?.let { isVtop(Uri.parse(it)) } == true -> {
+                    blockedRecoveryUrl = url
+                    blockedNotice = VTOP_PAYMENT_NOTICE
+                    home(reload = true)
+                }
+                else -> error = VTOP_PAYMENT_NOTICE
             }
             return true
         }
 
         override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
             if (this@VtopBrowser.view !== view) return
+            if (stopOffErp(view, url)) return
+            // A full-document navigation replaces the document a pending
+            // menu wait was observing; its script is gone, so the native
+            // wait must go too or its 11s timer fails over this new page.
+            // (A menu click that navigates in place starts no document,
+            // and one that navigates fully already reported via visited.)
+            menuRequest = null
+            menuTarget = null
+            restoring = null
+            activityDocId = null
             pageStart = SystemClock.elapsedRealtime()
             pageLoading = true
             requests = 0
             progress = 0
-            error = null
+            // A payment notice pending from a stopped departure shows over this ERP page.
+            error = blockedNotice
+            blockedNotice = null
             innerAtTop = true
+            address = vtopAddress(url)
             if (isVtop(Uri.parse(url))) inject(view)
         }
 
         override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
             if (this@VtopBrowser.view !== view) return
+            // A stopped off-ERP departure never becomes the address the toolbar shows.
+            if (!blockedPage(url)) address = vtopAddress(url)
             stepBack()
         }
 
         override fun onPageCommitVisible(view: WebView, url: String) {
             if (this@VtopBrowser.view !== view) return
+            if (stopOffErp(view, url)) return
             hasContent = true
+            address = vtopAddress(url)
             if (isVtop(Uri.parse(url))) inject(view)
         }
 
         override fun onPageFinished(view: WebView, url: String) {
             if (this@VtopBrowser.view !== view) return
+            if (stopOffErp(view, url)) return
             pageLoading = false
             reloading = false
             hasContent = true
+            address = vtopAddress(url)
             val uri = Uri.parse(url)
             if (!isVtop(uri)) return
+            blockedRecoveryUrl = null
             VtopCookies.syncFromWebView(url)
             val path = uri.path.orEmpty()
             val files = assets?.summary().orEmpty()
-            if (path.startsWith("/vtop/login")) {
+            if (isLoginPath(path)) {
                 Log.info(SRC, "login page", flow, mapOf("path" to path))
                 return onLoginPage()
             }
             Log.info(SRC, "page loaded", flow, mapOf("path" to path, "ms" to (SystemClock.elapsedRealtime() - pageStart).toString()) + files)
             inject(view)
             view.evaluateJavascript(VtopScripts.AUTHENTICATED) { signedIn ->
-                if (this@VtopBrowser.view !== view || signedIn != "true") return@evaluateJavascript
-                onAuthenticated()
-                reopen?.takeIf { it.url.isNotEmpty() }?.let {
-                    Log.info(SRC, "reopen page", flow, mapOf("menu" to pathOf(it.url)))
-                    openMenu(it.url)
+                // The result belongs to the document that just finished: if
+                // the student (or a redirect) has already moved on — to the
+                // login page above all — it must not reset the re-login
+                // cycle or reopen a page over the new document.
+                if (this@VtopBrowser.view !== view || view.url != url || signedIn != "true") {
+                    return@evaluateJavascript
                 }
-                reopen = null
+                onAuthenticated()
+                reopenPending()
             }
         }
 
-        override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
-            assets?.serve(request, userAgent)
+        override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+            if (this@VtopBrowser.view !== view) return null
+            // In-place ERP pages and gateway frames arrive as subresource/XHR
+            // requests shouldOverrideUrlLoading never sees. A payment-shaped
+            // request is answered empty here, before it is sent; the main
+            // frame's notice and recovery run in stopOffErp at page start.
+            if (isPaymentLikeVtopUrl(request.url.toString())) {
+                Log.warn(SRC, "payment blocked", flow, mapOf("route" to "request", "main" to request.isForMainFrame.toString()))
+                return WebResourceResponse(
+                    "text/plain", "utf-8", 403, "Forbidden",
+                    mapOf("Cache-Control" to "no-store"),
+                    ByteArrayInputStream(ByteArray(0)),
+                )
+            }
+            return assets?.serve(request, userAgent)
+        }
 
         override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
             if (this@VtopBrowser.view !== view) return
             Log.warn(SRC, "load failed", flow, mapOf("path" to pathOf(request.url), "code" to error.errorCode.toString(), "main" to request.isForMainFrame.toString()))
-            if (request.isForMainFrame) {
+            // ERROR_ABORTED is our own stopLoading/navigation superseding a load,
+            // not a failure: it must not overwrite a payment notice or invent an
+            // outage. Blocked departures keep their notice for the same reason.
+            if (request.isForMainFrame && error.errorCode != WebViewClient.ERROR_ABORTED &&
+                !blockedPage(request.url.toString())
+            ) {
                 pageLoading = false
                 reloading = false
+                progress = 0
+                requests = 0
                 val timedOut = error.errorCode == WebViewClient.ERROR_TIMEOUT
                 val online = !timedOut && hasValidatedInternet(view.context)
                 this@VtopBrowser.error = vtopLoadErrorMessage(timedOut = timedOut, online = online)
@@ -481,7 +1062,32 @@ internal class VtopBrowser(
         override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: WebResourceResponse) {
             if (this@VtopBrowser.view !== view) return
             Log.warn(SRC, "http error", flow, mapOf("path" to pathOf(request.url), "status" to response.statusCode.toString(), "main" to request.isForMainFrame.toString()))
-            if (request.isForMainFrame) error = vtopHttpErrorMessage(response.statusCode)
+            if (request.isForMainFrame && !blockedPage(request.url.toString())) {
+                error = vtopHttpErrorMessage(response.statusCode)
+            }
+        }
+
+        // Never proceed past a certificate error; say so instead of leaving a
+        // spinner over a page that will never load.
+        override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
+            handler.cancel()
+            if (this@VtopBrowser.view !== view) return
+            Log.warn(SRC, "ssl error", flow, mapOf("code" to error.primaryError.toString()))
+            // A subresource's certificate failure is not the page's: the
+            // notice and loading-state reset are only for ERP's own host
+            // while its page is loading, or for the page's own URL. A lazy
+            // ERP image failing after the page finished must not blank
+            // the state and raise a page-stopped notice over a good page.
+            // (SslError carries no isForMainFrame to ask directly.) ERP's own
+            // https origin only: the same host on another port (or behind
+            // userinfo) is a different service whose failure is not the page's.
+            if (!isVtop(Uri.parse(error.url))) return
+            if (!pageLoading && error.url != view.url) return
+            pageLoading = false
+            reloading = false
+            progress = 0
+            requests = 0
+            this@VtopBrowser.error = "ERP's secure connection couldn't be verified, so the page was stopped."
         }
 
         // Handling this keeps Android from killing the whole app with the page's process.
@@ -495,9 +1101,20 @@ internal class VtopBrowser(
 
     companion object {
         const val SRC = VTOP_LOG_SRC
-        private val SAFE_SCHEMES = setOf("https", "http", "mailto", "tel")
 
-        fun isVtop(uri: Uri) = uri.scheme == "https" && uri.host == Uri.parse(VtopScripts.ORIGIN).host
+        private val ERP_HOST: String? = Uri.parse(VtopScripts.ORIGIN).host
+
+        fun isVtop(uri: Uri): Boolean =
+            uri.scheme.equals("https", ignoreCase = true) && uri.userInfo == null &&
+                uri.host.equals(ERP_HOST, ignoreCase = true) && uri.port in setOf(-1, 443)
+
+        /**
+         * ERP's login page, segment-exact as the scripts judge it: a prefix
+         * match would also claim `/vtop/loginHistory`-style pages, bouncing
+         * the student into a re-login (and skipping the page on Back).
+         */
+        fun isLoginPath(path: String?): Boolean =
+            path == "/vtop/login" || path?.startsWith("/vtop/login/") == true
 
         /** A URL for logs: its path only, never the query (ERP puts tokens there). */
         fun pathOf(url: String): String = Uri.parse(url).path.orEmpty()

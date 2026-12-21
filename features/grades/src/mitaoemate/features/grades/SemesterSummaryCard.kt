@@ -10,6 +10,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
 import mitaoemate.core.GradeCourse
@@ -20,28 +21,34 @@ import mitaoemate.ui.connected
 import mitaoemate.ui.nums
 import mitaoemate.ui.tappable
 import mitaoemate.ui.labelMediumSemiBold
+import mitaoemate.ui.system.isReducedMotion
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun SemesterSummaryCard(courses: List<GradeCourse>, summary: SemesterSummary, onCourse: (Int) -> Unit, modifier: Modifier = Modifier) {
     val muted = AppTheme.tones.accentTone.onSubtle
     val side = MaterialTheme.typography.labelLarge.nums()
+    // As on the CGPA card: a non-finite or out-of-scale GPA is drift, not
+    // a figure to count up to (1e308 would animate through Float Infinity
+    // and land as a 300-digit label).
+    val gpa = summary.gpa?.takeIf { it.isFinite() && it in 0.0..10.0 }
     AccentBlock(modifier.fillMaxWidth().testTag("grades.summary")) {
         Row(verticalAlignment = Alignment.Bottom) {
             Column(Modifier.weight(1f)) {
                 Text("Semester GPA", style = MaterialTheme.typography.labelMediumSemiBold, color = muted)
                 val big = MaterialTheme.typography.displayLargeEmphasized.nums()
-                val gpa = summary.gpa
                 if (gpa == null) Text("—", Modifier.testTag("grades.gpa"), style = big, color = muted)
                 else CountUp(gpa, big, Modifier.testTag("grades.gpa"))
             }
             Column(Modifier.padding(bottom = 8.dp), horizontalAlignment = Alignment.End) {
-                if (summary.gpa != null) Text("${summary.credits.creditsLabel()} credits", style = side, fontWeight = FontWeight.SemiBold, color = muted)
-                Text("${courses.size} courses", style = side, fontWeight = FontWeight.SemiBold, color = muted)
+                // A negative/non-finite credit total is drift, not
+                // "-5 credits" beside a real GPA.
+                if (gpa != null && summary.credits.isFinite() && summary.credits >= 0.0) Text("${summary.credits.creditsLabel()} ${if (summary.credits == 1.0) "credit" else "credits"}", style = side, fontWeight = FontWeight.SemiBold, color = muted)
+                Text("${courses.size} ${if (courses.size == 1) "course" else "courses"}", style = side, fontWeight = FontWeight.SemiBold, color = muted)
             }
         }
         Spacer(Modifier.height(Space.sm))
-        var shown by remember { mutableStateOf(false) }
+        var shown by remember { mutableStateOf(isReducedMotion()) }
         LaunchedEffect(Unit) { shown = true }
         val fade = animateFloatAsState(if (shown) 1f else 0f, MaterialTheme.motionScheme.slowEffectsSpec())
         val letter = MaterialTheme.typography.labelLargeEmphasized
@@ -53,12 +60,20 @@ internal fun SemesterSummaryCard(courses: List<GradeCourse>, summary: SemesterSu
             horizontalArrangement = Arrangement.spacedBy(3.dp),
         ) {
             courses.forEachIndexed { i, course ->
-                // Non-credit courses still get a sliver.
-                val flex = maxOf(5, ((summary.courseCredits.getOrNull(i) ?: 0.0) * 10).roundToInt())
+                // Non-credit courses still get a sliver. A non-finite credit
+                // count must not reach roundToInt (it throws on NaN), and
+                // the weight is capped: one drift-scale credit count
+                // (1e308) otherwise takes the whole row and every other
+                // segment shrinks to an untappable hairline.
+                val credits = summary.courseCredits.getOrNull(i)?.takeIf { it.isFinite() }?.coerceIn(0.0, 40.0) ?: 0.0
+                val flex = maxOf(5, (credits * 10).roundToInt())
+                val gradeLabel = course.grade.trim().takeIf { it.isNotEmpty() && it != "-" } ?: "none"
                 Box(
                     Modifier.weight(flex.toFloat())
-                        .tappable({ onCourse(i) }, "${course.title}, grade ${course.grade}", Role.Button, pressedScale = 0.9f)
-                        .padding(vertical = 6.dp)
+                        .tappable({ onCourse(i) }, "${course.title.ifBlank { course.code }.ifBlank { "Course" }}, grade $gradeLabel", Role.Button, pressedScale = 0.9f)
+                        // 9+30+9 = 48dp: the segment is a button and
+                        // needs the minimum touch target height.
+                        .padding(vertical = 9.dp)
                         .testTag("grades.summary.course.$i"),
                 ) {
                     BoxWithConstraints(
@@ -66,7 +81,11 @@ internal fun SemesterSummaryCard(courses: List<GradeCourse>, summary: SemesterSu
                         contentAlignment = Alignment.Center,
                     ) {
                         val grade = course.grade.trim().uppercase()
-                        if (grade.isNotEmpty() && maxWidth >= 16.dp) Text(grade, style = letter, color = onFill, maxLines = 1)
+                        // "-" is core's "no grade yet", not a grade to label the segment with.
+                        // Width-capped with ellipsis: a multi-character
+                        // grade in a narrow segment must not spill over
+                        // its neighbours.
+                        if (grade.isNotEmpty() && grade != "-" && maxWidth >= 16.dp) Text(grade, Modifier.widthIn(max = maxWidth), style = letter, color = onFill, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }

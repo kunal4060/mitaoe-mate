@@ -6,6 +6,17 @@ members = ["convex-client", "vmate-shared", "vtop-proto", "vtop-analytics", "vto
 # Fuzzers build on nightly with their own workspaces (`mise run fuzz`).
 exclude = ["vtop-proto/fuzz", "vtop-proof/fuzz"]
 
+# Every member inherits these (`version.workspace = true` etc.), so the
+# edition/licence/publish policy cannot drift crate by crate. The excluded
+# fuzz crates keep their own (version 0.0.0). No rust-version: the only
+# supported compiler is the pinned nightly in rust-toolchain.toml, and
+# resolver 2 would not honour an MSRV for dependency selection anyway.
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
 [workspace.dependencies]
 # 0.13's `rustls` feature means aws-lc-rs and the system's certificates, which the server
 # images do not carry: clients get a preconfigured rustls with ring and the bundled
@@ -18,12 +29,37 @@ serde_json = { version = "1", features = ["raw_value"] }
 tokio = { version = "1.43.0" }
 log = "0.4"
 proptest = "1"
+# Shared by several crates: the version lives only here, members add just
+# their features/optional (e.g. axum's `ws`, getrandom's
+# wasm-only `wasm_js`), so a bump cannot land in one crate and miss another.
+# futures/tracing-subscriber stay per-crate: their default-features differ
+# per crate, which workspace inheritance cannot express per member.
+# boltffi must match the boltffi_cli pin in ../mise.toml (`setup` task).
+# zeroize here, not only in vtop-proof: vmate-shared/vtop-engine build the
+# same cipher in isolation (app/server), where feature unification with
+# vtop-proof does not happen, so the key schedule must zero on drop there too.
+aes-gcm = { version = "0.11", features = ["zeroize"] }
+async-lock = "3.5"
+async-trait = "0.1"
+axum = "0.8"
+base64 = "0.23.1"
+boltffi = "0.32.1"
+getrandom = "0.4"
+hex = "0.4"
+http-body-util = "0.1"
+httpdate = "1"
+sha2 = "0.11"
+thiserror = "2"
+tower = "0.5"
+tracing = "0.1"
+wiremock = "0.6"
 
 # Every crate opts in with `[lints] workspace = true`. Clippy's settings for
-# these are in clippy.toml. unwrap_used, expect_used, indexing_slicing, panic and string_slice
-# stay in the `#![cfg_attr(not(test), deny(...))]` header of the crates that ship to phones
-# (convex-client, vmate-shared, vtop-proto, vitian-proto, vtop-analytics, vtop-client, vmate-domain,
-# vmate-core, vmate-ffi, erp-proto, public-proto), since the server crates differ.
+# these are in clippy.toml (plus per-crate clippy.toml files where a crate
+# bans I/O types/methods). unwrap_used, expect_used, indexing_slicing, panic
+# and string_slice stay in the `#![cfg_attr(not(test), deny(...))]` header of
+# the phone/parser crates, since the server crates (vmate-server,
+# vtop-engine, vtop-mcp) differ and mmate-mcp denies only a subset.
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
 unused_qualifications = "warn"
@@ -38,6 +74,12 @@ undocumented_unsafe_blocks = "deny"
 allow_attributes_without_reason = "deny"
 let_underscore_must_use = "deny"
 significant_drop_in_scrutinee = "deny"
+# The per-crate clippy.toml disallowed-types/methods lists (sans-I/O crates,
+# vmate-core's session exports) bite locally too, not only under CI's
+# `-D warnings`; the existing #[expect(clippy::disallowed_*, reason = ...)]
+# call sites are unaffected. Crates with no list see no diagnostics.
+disallowed_methods = "deny"
+disallowed_types = "deny"
 
 # The app library is size-optimised. The server builds with `--profile server`.
 [profile.release]
@@ -47,7 +89,15 @@ lto = true # Enables link to optimizations
 opt-level = "z" # Optimize more aggressively for binary size
 strip = true # Remove debug symbols
 
+# The sans-I/O parser crates are the hot path (every page parse), so they
+# trade a little size for speed inside the otherwise opt-level = "z" app
+# library. erp-proto is vtop-proto's MITAOE successor and already rides in
+# vmate-core; public-proto has no dependent yet, so it stays size-optimised
+# until something ships it.
 [profile.release.package.vtop-proto]
+opt-level = 3
+
+[profile.release.package.erp-proto]
 opt-level = 3
 
 [profile.server]

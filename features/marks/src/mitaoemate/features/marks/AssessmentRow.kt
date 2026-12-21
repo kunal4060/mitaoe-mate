@@ -20,31 +20,42 @@ import mitaoemate.ui.neutralTone
 import mitaoemate.ui.nums
 import mitaoemate.ui.tone
 
+/**
+ * One ERP Internal Marks component: Assessment Type, Marks Obtained, Max
+ * Marks. No weightage or weighted contribution exists in that data, so the
+ * only derived number is this component's own obtained/max percentage.
+ */
 @Composable
 internal fun AssessmentRow(assessment: Assessment, latest: Boolean, insights: Boolean = true, modifier: Modifier = Modifier) {
     val scheme = MaterialTheme.colorScheme
     val tone = when {
-        insights -> assessment.band.tone()
+        insights -> assessment.displayBand.tone()
         assessment.band == ScoreBand.ABSENT -> AppTheme.tones.danger
         else -> neutralTone
     }
-    val weight = assessment.weightage
-    val weightedValue = if (insights) assessment.weighted else assessment.reportedWeighted
+    val obtained = assessment.obtained
+    val max = assessment.maxMarks
+    val percent = assessment.obtainedPercent
+    // A blank title is a blank row TalkBack can only call by its score.
+    val title = assessment.title.ifBlank { "Assessment" }
     Column(
-        modifier.fillMaxWidth().padding(vertical = Space.md).semantics {
+        // Merged: the content description already says title, score,
+        // percent and remark, so the child texts/chips/progress must
+        // not each become their own TalkBack stop repeating it.
+        modifier.fillMaxWidth().padding(vertical = Space.md).semantics(mergeDescendants = true) {
             contentDescription = listOfNotNull(
-                assessment.title,
+                title,
                 assessment.scoreLabel,
-                weight?.let { "weightage ${it.marks()}${weightedValue?.let { w -> ", weighted ${w.marks()}" }.orEmpty()}" },
-                assessment.remark,
+                if (insights) percent?.let { "${it.percentLabel()} of max marks" } else null,
+                assessment.remark?.trim()?.takeIf { it.isNotEmpty() },
             ).joinToString(", ")
         },
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (insights) {
-                if (weight != null) {
+                if (percent != null) {
                     Box(Modifier.widthIn(min = 48.dp).height(30.dp).background(tone.subtle, AppTheme.shapes.chip).padding(horizontal = 6.dp), Alignment.Center) {
-                        Text(weightedValue?.let { "+${it.marks()}" } ?: "–", style = MaterialTheme.typography.labelMedium.nums(), color = tone.onSubtle, maxLines = 1)
+                        Text(percent.percentLabel(), style = MaterialTheme.typography.labelMedium.nums(), color = tone.onSubtle, maxLines = 1)
                     }
                 } else {
                     Box(Modifier.size(10.dp).background(tone.base, AppTheme.shapes.bar))
@@ -52,7 +63,7 @@ internal fun AssessmentRow(assessment: Assessment, latest: Boolean, insights: Bo
                 Spacer(Modifier.width(Space.sm))
             }
             Text(
-                assessment.title,
+                title,
                 Modifier.weight(1f),
                 style = MaterialTheme.typography.titleSmall,
                 maxLines = 2,
@@ -67,12 +78,13 @@ internal fun AssessmentRow(assessment: Assessment, latest: Boolean, insights: Bo
                 StatusChip("Re-evaluation", ScoreBand.NOT_POSTED.tone())
             }
             Spacer(Modifier.width(Space.sm))
-            val scored = assessment.scored
-            if (scored != null && assessment.band != ScoreBand.ABSENT) {
+            if (obtained != null) {
                 Text(
                     buildAnnotatedString {
-                        withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(scored.marks()) }
-                        withStyle(SpanStyle(color = scheme.onSurfaceVariant)) { append(" / ${assessment.max.marks()}") }
+                        withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(obtained.marks()) }
+                        if (max != null) {
+                            withStyle(SpanStyle(color = scheme.onSurfaceVariant)) { append(" / ${max.marks()}") }
+                        }
                     },
                     style = MaterialTheme.typography.titleSmall.nums(),
                 )
@@ -80,36 +92,21 @@ internal fun AssessmentRow(assessment: Assessment, latest: Boolean, insights: Bo
                 StatusChip(assessment.scoreLabel, tone)
             }
         }
-        if (insights) {
-            if (assessment.scored != null || weight != null) {
-                Row(Modifier.padding(top = Space.sm), verticalAlignment = Alignment.CenterVertically) {
-                    ProgressBar(((assessment.percent ?: 0.0) / 100).toFloat(), tone.base, Modifier.weight(1f), height = 4.dp)
-                    weight?.let {
-                        Spacer(Modifier.width(Space.md))
-                        Text(
-                            "${it.marks()}% → ${weightedValue?.marks() ?: "–"}",
-                            // A fixed width, so every row's bar ends at the same place.
-                            Modifier.widthIn(min = 84.dp),
-                            textAlign = TextAlign.End,
-                            style = MaterialTheme.typography.labelMedium.nums(),
-                            color = scheme.onSurfaceVariant,
-                        )
-                    }
-                }
+        if (insights && percent != null) {
+            Row(Modifier.padding(top = Space.sm), verticalAlignment = Alignment.CenterVertically) {
+                ProgressBar((percent / 100).toFloat().coerceIn(0f, 1f), tone.base, Modifier.weight(1f), height = 4.dp)
+                Spacer(Modifier.width(Space.md))
+                Text(
+                    "${obtained!!.marks()} of ${max!!.marks()}",
+                    // A fixed width, so every row's bar ends at the same place.
+                    Modifier.widthIn(min = 84.dp),
+                    textAlign = TextAlign.End,
+                    style = MaterialTheme.typography.labelMedium.nums(),
+                    color = scheme.onSurfaceVariant,
+                )
             }
-        } else if (weight != null || weightedValue != null) {
-            val detail = listOfNotNull(
-                weight?.let { "Weightage ${it.marks()}%" },
-                weightedValue?.let { "Weighted ${it.marks()}" },
-            ).joinToString(" · ")
-            Text(
-                detail,
-                Modifier.padding(top = Space.xs),
-                style = MaterialTheme.typography.labelMedium.nums(),
-                color = scheme.onSurfaceVariant,
-            )
         }
-        assessment.remark?.let { remark ->
+        assessment.remark?.trim()?.takeIf { it.isNotEmpty() }?.let { remark ->
             Text(
                 remark,
                 Modifier.padding(top = Space.xs),

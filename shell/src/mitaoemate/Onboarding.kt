@@ -4,12 +4,18 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.Sparkles
+import kotlinx.coroutines.delay
 import mitaoemate.core.CustomRow
 import mitaoemate.data.SemesterChoice
 import mitaoemate.features.settings.BackgroundSyncSetting
@@ -24,6 +30,17 @@ fun Onboarding(onDone: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     val host = LocalHostAppActions.current
     val semester = SemesterChoice.semesters?.let { list -> list.items.firstOrNull { it.id == list.selected } }
+    // Done fires a core call and the phase only flips when it lands; a second tap
+    // in between must not fire it again.
+    var doneTapped by rememberSaveable { mutableStateOf(false) }
+    // If the core call fails the phase never flips: re-enable so Done can be retried
+    // instead of leaving the student on a dead screen.
+    LaunchedEffect(doneTapped) {
+        if (doneTapped) {
+            delay(3_000)
+            doneTapped = false
+        }
+    }
     Box(Modifier.fillMaxSize().background(scheme.background).systemBarsPadding().testTag("onboarding.screen"), Alignment.TopCenter) {
         Column(Modifier.widthIn(max = 480.dp).fillMaxSize()) {
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
@@ -38,7 +55,12 @@ fun Onboarding(onDone: () -> Unit) {
                 Text("Make it yours", Modifier.padding(horizontal = Space.xl), style = MaterialTheme.typography.displaySmallEmphasized)
                 Spacer(Modifier.height(Space.sm))
                 Text(
-                    "${semester?.let(::shortSemesterName) ?: "Your semester"} is ready. Turn on what you'd like — you can change any of these later in Settings.",
+                    // No semester picked/loaded yet: don't claim one is ready.
+                    if (semester != null) {
+                        "${shortSemesterName(semester)} is ready. Turn on what you'd like — you can change any of these later in Settings."
+                    } else {
+                        "Turn on what you'd like — you can change any of these later in Settings."
+                    },
                     Modifier.padding(horizontal = Space.xl),
                     style = MaterialTheme.typography.bodyLarge,
                     color = scheme.onSurfaceVariant,
@@ -52,7 +74,8 @@ fun Onboarding(onDone: () -> Unit) {
                 Spacer(Modifier.height(Space.lg))
             }
             Button(
-                onDone,
+                onClick = { if (!doneTapped) { doneTapped = true; onDone() } },
+                enabled = !doneTapped,
                 modifier = Modifier.fillMaxWidth().padding(horizontal = Space.xl, vertical = Space.lg)
                     .heightIn(min = ButtonDefaults.MediumContainerHeight).testTag("onboarding.done"),
                 shapes = ButtonDefaults.shapes(),

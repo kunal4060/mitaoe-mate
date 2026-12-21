@@ -32,17 +32,20 @@ import platform.UniformTypeIdentifiers.UTTypeSpreadsheet
 import platform.UniformTypeIdentifiers.UTTypeText
 import platform.darwin.NSObject
 import mitaoemate.core.Doc
+import mitaoemate.data.DocImportTooLargeException
 import mitaoemate.data.Docs
 import mitaoemate.data.attempt
 import mitaoemate.observability.Log
 import mitaoemate.observability.flow
 import mitaoemate.platform.Platform
 import mitaoemate.platform.deleteFileIfExists
-import mitaoemate.platform.readFileBytes
 import mitaoemate.platform.topViewController
 import mitaoemate.ui.showToast
 
 private const val MAX_IMAGE_SIDE = 4096
+
+/** Pixel ceiling for the UIImage fallback draw, as the avatar decode: a tiny file claiming huge dimensions must not allocate width*height*4. */
+private const val MAX_SOURCE_PIXELS = 64_000_000.0
 
 /** iOS has no back button: the selection bar's own button ends a selection. */
 @Composable
@@ -63,7 +66,11 @@ internal actual fun rememberDocImportPicker(onImported: (Doc) -> Unit): () -> Un
                 }
             }.onFailure { e ->
                 Log.warn(SRC, "import failed: ${e::class.simpleName}")
-                showToast("Couldn't add that file", "Please try another file.")
+                if (e is DocImportTooLargeException) {
+                    showToast("File too large", "Files up to 50 MB can be added to Docs.")
+                } else {
+                    showToast("Couldn't add that file", "Please try another file.")
+                }
             }
         }
     }
@@ -74,9 +81,11 @@ private suspend fun savePicked(url: NSURL, flow: String): Doc = withContext(Disp
     val path = url.path ?: error("not a file")
     val scoped = url.startAccessingSecurityScopedResource()
     try {
-        val bytes = readFileBytes(path) ?: error("can't read the file")
-        val name = path.substringAfterLast('/')
-        Docs.save(name, Docs.mimeOf(name), bytes, "import", flow = flow)
+        // Copied on disk under the import cap, never read whole into memory:
+        // a large picked PDF used to cost twice its size on the heap (the
+        // ByteArray, then the NSData copy on write), and the cap was only
+        // checked after that allocation.
+        Docs.importFile(path, path.substringAfterLast('/'), flow)
     } finally {
         if (scoped) url.stopAccessingSecurityScopedResource()
         // Only the picker's copy, never another app's file.
@@ -94,7 +103,15 @@ private fun rememberFilePicker(onPicked: (NSURL?) -> Unit): () -> Unit {
         {
             val picker = UIDocumentPickerViewController(forOpeningContentTypes = listOf(UTTypePDF, UTTypeImage, UTTypeText, UTTypeSpreadsheet), asCopy = true)
             picker.delegate = delegate
-            topViewController()?.presentViewController(picker, animated = true, completion = null)
+            // Was a silent no-op when there was no presenter: Import simply did nothing.
+            val presenter = topViewController()
+            when {
+                presenter == null -> showToast("Couldn't open the file picker", "Please try again.")
+                // A double tap presented a second picker over the first (UIKit drops it
+                // with a warning, and the delegate could fire for a picker never seen).
+                presenter.presentedViewController != null -> Unit
+                else -> presenter.presentViewController(picker, animated = true, completion = null)
+            }
         }
     }
 }
@@ -107,21 +124,26 @@ private class PickerDelegate(private val onPicked: (NSURL?) -> Unit) : NSObject(
 }
 
 @Composable
-internal actual fun rememberDocExternalOpener(): (Doc) -> Unit = ::openDocExternally
+internal actual fun rememberDocExternalOpener(): suspend (Doc) -> Boolean = { doc -> openDocExternally(doc) }
 
 @Composable
-internal actual fun rememberSingleDocSharer(): (Doc) -> Unit = { doc -> shareDocs(listOf(doc)) }
+internal actual fun rememberSingleDocSharer(): suspend (Doc) -> Unit = { doc -> shareDocs(listOf(doc)) }
 
 @Composable
-internal actual fun rememberMultiDocSharer(): (List<Doc>) -> Unit = ::shareDocs
+internal actual fun rememberMultiDocSharer(): suspend (List<Doc>) -> Unit = { docs -> shareDocs(docs) }
 
 /** Quick Look, whose share button also reaches the apps that open the file. */
-private fun openDocExternally(doc: Doc) {
+private fun openDocExternally(doc: Doc): Boolean {
     val path = Docs.pathOf(doc)
-    if (path == null || !Platform.actions.openFile(path, Docs.mimeOf(doc.file))) showMissing()
+    if (path == null || !Platform.actions.openFile(path, Docs.mimeOf(doc.file))) {
+        showMissing()
+        return false
+    }
+    return true
 }
 
 private fun shareDocs(docs: List<Doc>) {
+    if (docs.isEmpty()) return
     val paths = docs.mapNotNull(Docs::pathOf)
     val doc = docs.singleOrNull()
     val shared = when {
@@ -147,15 +169,21 @@ internal fun decodeImage(bytes: ByteArray, path: () -> String?): ImageBitmap {
 
 private fun shrunkPng(image: UIImage): ByteArray {
     val (w, h) = image.size.useContents { width * image.scale to height * image.scale }
+    if (!w.isFinite() || !h.isFinite() || w <= 0.0 || h <= 0.0 || w * h > MAX_SOURCE_PIXELS) error("not an image")
     val shrink = minOf(1.0, MAX_IMAGE_SIDE / maxOf(w, h))
+    // At least 1px a side: a very wide, short image shrank its height under 1 and the
+    // renderer produced no PNG (bytes!! then crashed instead of failing the preview).
+    val outW = maxOf(1.0, w * shrink)
+    val outH = maxOf(1.0, h * shrink)
     val format = UIGraphicsImageRendererFormat().apply { scale = 1.0 }
-    val png = UIGraphicsImageRenderer(CGSizeMake(w * shrink, h * shrink), format).PNGDataWithActions {
-        image.drawInRect(CGRectMake(0.0, 0.0, w * shrink, h * shrink))
+    val png = UIGraphicsImageRenderer(CGSizeMake(outW, outH), format).PNGDataWithActions {
+        image.drawInRect(CGRectMake(0.0, 0.0, outW, outH))
     }
-    return png.bytes!!.readBytes(png.length.toInt())
+    val bytes = png.bytes ?: error("not an image")
+    return bytes.readBytes(png.length.toInt())
 }
 
-internal actual fun loadDocText(doc: Doc): String = Docs.readBytes(doc).decodeToString().take(1_000_000)
+internal actual fun loadDocText(doc: Doc): String = decodeDocText(Docs.readBytes(doc))
 
 internal actual fun loadDocSpreadsheet(doc: Doc): Map<String, List<List<String>>> =
     throw UnsupportedOperationException("spreadsheets can't be read on iOS yet")

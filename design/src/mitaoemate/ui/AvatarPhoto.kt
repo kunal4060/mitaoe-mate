@@ -2,70 +2,368 @@ package mitaoemate.ui
 
 import androidx.compose.runtime.*
 import androidx.compose.ui.graphics.*
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import mitaoemate.core.SettingChange
-import mitaoemate.data.AppScope
+import mitaoemate.data.AppStore
 import mitaoemate.data.Settings
+import mitaoemate.data.demo
 import mitaoemate.data.offMain
+import mitaoemate.data.username
 import mitaoemate.platform.PlatformLock
 import mitaoemate.platform.deleteFileIfExists
+import mitaoemate.platform.fileExists
+import mitaoemate.platform.filesDirPath
 import mitaoemate.platform.withPlatformLock
+
+// The demo account's username (vmate-core/src/demo.rs), as AccountScreen names it.
+private const val DEMO_USERNAME = "DEMO2026"
 
 object AvatarPhoto {
     internal const val SIZE = 256
+
+    /**
+     * Largest side ever decoded for a [SIZE]px avatar. Every decode path bounds to this
+     * (downsampled, or rejected where the platform can't downsample), so a decompression
+     * bomb — a tiny file claiming e.g. 30000x30000 — allocates at most ~1024x1024x4B
+     * instead of gigabytes and an OOM kill.
+     */
+    internal const val MAX_DECODE_SIDE = 1024
+
+    /** Encoded cap for the ERP photo and the saved avatar file; a real ID photo is far smaller. */
+    internal const val MAX_SOURCE_BYTES = 16 * 1024 * 1024
+
+    /** Base64 inflates by 4/3, plus slack for line wrapping; checked before decoding ERP's photo. */
+    internal const val MAX_SOURCE_BASE64_CHARS = MAX_SOURCE_BYTES / 3 * 4 + MAX_SOURCE_BYTES / 16
+
+    /** Power-of-two sample size bringing the largest side within [MAX_DECODE_SIDE] (BitmapFactory). */
+    internal fun decodeSampleSize(width: Int, height: Int): Int {
+        var sample = 1
+        // Ceiling division: BitmapFactory rounds the decoded side up, so a
+        // floor check let 2049px decode at sample 2 to 1025px, past the cap.
+        val longest = maxOf(width, height).toLong()
+        while ((longest + sample - 1) / sample > MAX_DECODE_SIDE) sample *= 2
+        return sample
+    }
+
+    /**
+     * Exact decode target (ImageDecoder), or null to decode as-is: the short side aims at
+     * 2x [SIZE] for crop quality, but the long side is also capped, so an extreme-aspect
+     * image (e.g. 100000x256) can't slip past a short-side-only scale.
+     */
+    internal fun decodeTargetSize(width: Int, height: Int): Pair<Int, Int>? {
+        val factor = maxOf(maxOf(width, height).toDouble() / MAX_DECODE_SIDE, minOf(width, height).toDouble() / (SIZE * 2))
+        if (factor <= 1.0) return null
+        return maxOf(1, (width / factor).toInt()) to maxOf(1, (height / factor).toInt())
+    }
+
+    /**
+     * Exactly a name the platform savers mint: `avatar-<millis>.webp` (Android) or
+     * `avatar-<millis>.png` (iOS). Mirrors Rust's `is_avatar_name` in settings_rows.rs;
+     * keep the two in step.
+     */
+    internal fun isAvatarName(name: String): Boolean {
+        val rest = name.removePrefix("avatar-")
+        if (rest == name) return false
+        val millis = when {
+            rest.endsWith(".webp") -> rest.removeSuffix(".webp")
+            rest.endsWith(".png") -> rest.removeSuffix(".png")
+            else -> return false
+        }
+        // 19 digits max, as in Rust: a longer run is not a minted name, and
+        // accepting it here would let commitPath delete the previous photo
+        // for a name Rust's set validation then drops.
+        return millis.isNotEmpty() && millis.length <= 19 && millis.all { it in '0'..'9' }
+    }
+
+    /**
+     * The confined avatar name inside a stored `avatarPath`, or null to drop it.
+     * The stored form is the bare name under filesDir/Documents; a legacy/restored
+     * absolute path reduces to its basename, and anything aimed elsewhere (e.g.
+     * `files/settings.json`, which backup round-trips verbatim and a tampered value
+     * could point at) yields null — so no read or delete ever follows the stored
+     * string as a path. Rust confines at load/set too; this re-checks at use.
+     */
+    internal fun confinedName(path: String?): String? =
+        path?.substringAfterLast('/')?.takeIf(::isAvatarName)
+
+    /** [name] resolved under filesDir/Documents — the only place an avatar may live. */
+    private fun avatarFile(name: String): String? = filesDirPath()?.let { "$it/$name" }
+
+    private fun deleteAvatar(path: String?) {
+        confinedName(path)?.let(::avatarFile)?.let { deleteFileIfExists(it) }
+    }
+
     private val cacheLock = PlatformLock()
     private var cachedPath: String? = null
     private var cachedBitmap: ImageBitmap? = null
 
+    // Bumped by every clearCache: a decode that started before a remove/replace (or the
+    // background memory trim) must not repopulate the cache when it lands afterwards —
+    // peek would then resurrect the removed photo, or undo the trim.
+    private var cacheGeneration = 0L
+
     internal fun peek(path: String): ImageBitmap? = withPlatformLock(cacheLock) {
-        if (cachedPath == path) cachedBitmap else null
+        // Keyed by the confined name, not the stored string: a legacy absolute
+        // path and the bare name are the same file, and keying by the raw
+        // string missed the cache (and the gone-file clear below) whenever
+        // the stored form changed between the two.
+        if (cachedPath != null && cachedPath == confinedName(path)) cachedBitmap else null
     }
 
     internal suspend fun load(path: String): ImageBitmap? {
-        peek(path)?.let { return it }
-        val decoded = withContext(Dispatchers.IO) { decodeImageFile(path) }
-        withPlatformLock(cacheLock) {
-            cachedPath = path
-            cachedBitmap = decoded
+        // Read only the confined file under filesDir/Documents, never the stored
+        // string as a path.
+        val name = confinedName(path) ?: return null
+        val file = avatarFile(name) ?: return null
+        // The cache is keyed by name alone: if the file is gone (sign-out
+        // deleted it, a restore dropped it) the cached bitmap is a previous
+        // student's photo and must not be served for a reused name.
+        if (!withContext(Dispatchers.IO) { fileExists(file) }) {
+            withPlatformLock(cacheLock) {
+                if (cachedPath == name) {
+                    cacheGeneration++
+                    cachedPath = null
+                    cachedBitmap = null
+                }
+            }
+            return null
+        }
+        peek(name)?.let { return it }
+        val generation = withPlatformLock(cacheLock) { cacheGeneration }
+        val decoded = withContext(Dispatchers.IO) { decodeImageFile(file) }
+        // Cache only a real bitmap from the current generation: caching a null decode
+        // (file momentarily missing) pinned initials until the path changed.
+        if (decoded != null) {
+            withPlatformLock(cacheLock) {
+                if (cacheGeneration == generation) {
+                    cachedPath = name
+                    cachedBitmap = decoded
+                }
+            }
+        } else {
+            // The file vanished or corrupted between the exists check and the
+            // decode: a bitmap a concurrent load cached for this name in the
+            // meantime is the deleted photo, and peek would keep serving it
+            // until the next load's exists check happened to clear it.
+            withPlatformLock(cacheLock) {
+                if (cacheGeneration == generation && cachedPath == name) {
+                    cacheGeneration++
+                    cachedPath = null
+                    cachedBitmap = null
+                }
+            }
         }
         return decoded
     }
 
     fun clearCache() = withPlatformLock(cacheLock) {
+        cacheGeneration++
         cachedPath = null
         cachedBitmap = null
     }
 
-    fun remove() {
-        clearCache()
-        Settings.current.avatarPath?.let { AppScope.launch { offMain("ui", "avatar delete") { deleteFileIfExists(it) } } }
-        Settings.set(SettingChange.AvatarPath(null))
+    /**
+     * Which avatar change is current. Every new change (pick, ERP photo, remove)
+     * bumps it, so a slow decode that finishes after the user removed the photo
+     * — or picked a different one — is stale at commit time and must not
+     * resurrect the removed photo or overwrite the newer pick.
+     */
+    private val generationLock = PlatformLock()
+    private var generation = 0L
+
+    /**
+     * Who an avatar change belongs to, from one shell snapshot: the signed-in
+     * account plus the student settings are kept for. They differ exactly in
+     * demo preview, where the account is the demo user but settings (and the
+     * avatar file) are still the saved student's.
+     */
+    private data class Owner(val username: String?, val demo: Boolean, val student: String?) {
+        /** Demo preview over someone else's (or no) saved settings: not the avatar's owner. */
+        val demoPreview: Boolean get() = demo && !student.equals(DEMO_USERNAME, ignoreCase = true)
+
+        fun sameAccount(other: Owner): Boolean =
+            username != null && username.equals(other.username, ignoreCase = true) && demo == other.demo &&
+                // The settings owner must be the same student too: a change
+                // begun in demo preview (settings = the saved student) that
+                // lands after the preview became the demo account's own
+                // settings — or any student swap under one username — would
+                // otherwise write one student's photo into another's settings.
+                (student == null && other.student == null ||
+                    student != null && student.equals(other.student, ignoreCase = true))
     }
 
-    internal suspend fun commitPath(path: String) {
-        clearCache()
-        Settings.current.avatarPath?.takeIf { it != path }?.let { offMain("ui", "avatar delete") { deleteFileIfExists(it) } }
-        Settings.set(SettingChange.AvatarPath(path))
+    private var changeOwner: Owner? = null
+
+    // The flow value, not the Compose view: a commit landing after Rust's
+    // sign-out forget but before the main thread applies that view must
+    // already see the signed-out account, or it resurrects the photo.
+    private fun owner(): Owner {
+        val view = AppStore.flow.value
+        return Owner(view.account.username, view.account.demo, view.settings.student)
+    }
+
+    /**
+     * Serializes [commitPath] against [remove] and other commits. The token check
+     * alone was not enough: a commit could pass the token check, then a remove bump
+     * the generation and queue its `AvatarPath(null)` on the settings writer,
+     * then the commit queue its name behind it — resurrecting the removed photo
+     * (or an older pick over a newer one). Under this lock the check and the
+     * write are one step: a remove that arrives mid-commit waits and its null
+     * lands last; a commit queued behind a remove sees the bumped generation
+     * and drops.
+     */
+    private val commitLock = Mutex()
+
+    /** Demo preview over the saved student's settings: changes are refused. */
+    internal fun isDemoPreview(): Boolean = owner().demoPreview
+
+    /** Starts an avatar change and returns its token for [commitPath]. */
+    internal fun beginChange(): Long = withPlatformLock(generationLock) {
+        changeOwner = owner()
+        ++generation
+    }
+
+    /**
+     * The owner [token]'s change may still land for, or null when it is
+     * superseded — or the account moved on while it decoded (sign-out,
+     * another student, demo preview entered): the decode is NonCancellable,
+     * so without the owner check a slow pick landed after the forget and
+     * put the previous student's photo on the next account.
+     */
+    private fun currentOwner(token: Long): Owner? = withPlatformLock(generationLock) {
+        val started = changeOwner
+        owner().takeIf { generation == token && started != null && started.sameAccount(it) }
+    }
+
+    /**
+     * Removes the avatar: the stored path is cleared first and the file deleted
+     * only once that write has landed, so a failed write keeps a working photo
+     * instead of a dangling path, and a process death mid-remove cannot leave
+     * settings pointing at a deleted file. Bumping the generation first also
+     * cancels any in-flight pick.
+     */
+    suspend fun remove() {
+        // Demo preview keeps the saved student's settings and avatar file:
+        // removing here would delete their photo, not the demo account's.
+        // Refused before the generation bump, so it cannot cancel a real
+        // pick still decoding underneath the preview either.
+        if (owner().demoPreview) error("demo preview")
+        val token = beginChange()
+        // NonCancellable once tapped: leaving the screen while queued on
+        // [commitLock] or on the settings writer must not silently keep the
+        // photo the student just removed (the generation bump already
+        // cancelled any in-flight pick either way).
+        withContext(NonCancellable) {
+            commitLock.withLock {
+                // The account moved on while this queued: the forget already
+                // cleared that student's photo, and the path now current is
+                // the next student's — not this remove's to delete.
+                val now = currentOwner(token) ?: return@withLock
+                if (now.demoPreview) return@withLock
+                // Read inside the lock: a commit that landed first is the
+                // file to delete, not the one current at tap time.
+                val previous = Settings.current.avatarPath
+                if (previous == null) {
+                    clearCache()
+                    return@withLock
+                }
+                if (!Settings.apply(SettingChange.AvatarPath(null))) error("couldn't remove photo")
+                clearCache()
+                offMain("ui", "avatar delete") { deleteAvatar(previous) }
+            }
+        }
+    }
+
+    /**
+     * Stores a just-saved avatar by its bare [name] (the platform savers mint
+     * `avatar-<millis>.webp|.png` under filesDir/Documents) and deletes the previous
+     * confined file. A non-name is refused outright, matching Rust's set validation.
+     * The previous file is deleted only after the new path is durably stored:
+     * deleting first (the old order) lost the old photo whenever the settings
+     * write then failed or the process died, and orphaned the new file. A stale
+     * [token] (a newer change superseded this one while it decoded) deletes the
+     * just-minted file and cancels instead of committing.
+     */
+    internal suspend fun commitPath(name: String, token: Long) {
+        if (!isAvatarName(name)) error("not an avatar name")
+        // NonCancellable, as in [remove]: once the decode landed, leaving the
+        // screen must not strand the commit half-applied. A superseded token
+        // still cancels below — that CancellationException is the signal,
+        // not the caller's.
+        withContext(NonCancellable) {
+            commitLock.withLock {
+                val now = currentOwner(token)
+                if (now == null) {
+                    offMain("ui", "avatar delete") { deleteAvatar(name) }
+                    throw CancellationException("avatar change superseded")
+                }
+                // Picked inside demo preview: committing would overwrite
+                // (and delete) the saved student's real avatar underneath.
+                if (now.demoPreview) {
+                    offMain("ui", "avatar delete") { deleteAvatar(name) }
+                    error("demo preview")
+                }
+                val previous = Settings.current.avatarPath
+                // Clear before publishing, not after: apply() pushes the new
+                // path to composition, and a load landing in between could
+                // peek a stale bitmap cached under a reused name (the old
+                // file deleted on sign-out, the name re-minted) and pin it
+                // in produceState past the later clear.
+                clearCache()
+                if (!Settings.apply(SettingChange.AvatarPath(name))) {
+                    offMain("ui", "avatar delete") { deleteAvatar(name) }
+                    error("couldn't save photo")
+                }
+                previous?.takeIf { confinedName(it) != name }?.let { offMain("ui", "avatar delete") { deleteAvatar(it) } }
+            }
+        }
     }
 }
 
 @Composable
 fun rememberAvatarBitmap(): State<ImageBitmap?> {
     val path = Settings.current.avatarPath
-    return produceState<ImageBitmap?>(path?.let(AvatarPhoto::peek), path) {
-        value = path?.let { AvatarPhoto.load(it) }
+    // No path, no cached photo: sign-out deletes the file and clears the
+    // path in Rust, but nothing cleared this cache, so the previous
+    // student's bitmap stayed in memory (and could be peeked for a reused
+    // name) until a trim or a new pick.
+    LaunchedEffect(path) { if (path == null) AvatarPhoto.clearCache() }
+    // produceState keeps its previous value while the producer for a new key
+    // runs, so a bare produceState<ImageBitmap?> shows the previous account's
+    // photo on the new account until the load lands. Tagging the result with
+    // the path it belongs to and only surfacing a match shows initials
+    // instead of someone else's photo.
+    val loaded = produceState<Pair<String?, ImageBitmap?>?>(null, path) {
+        value = path to path?.let { AvatarPhoto.load(it) }
+    }
+    return remember(path, loaded) {
+        derivedStateOf {
+            // No peek fallback here: peek is keyed by file name alone, so
+            // serving it before load()'s existence check showed the previous
+            // student's cached bitmap when a restored/re-minted path reused
+            // the name of a file sign-out had deleted. load() peeks itself,
+            // after proving the file is still there; initials show until then.
+            loaded.value?.takeIf { it.first == path }?.second
+        }
     }
 }
 
 internal expect fun decodeImageFile(path: String): ImageBitmap?
 
-/** Opens the system's photo picker; [onPick] gets what saves the photo, or null when none was picked. */
+/**
+ * Opens the system's photo picker; [onPick] gets what saves the photo, or null
+ * when none was picked. The saver takes the [AvatarPhoto.beginChange] token so
+ * a superseded pick cannot commit.
+ */
 @Composable
-internal expect fun rememberAvatarPicker(onPick: (saveAvatar: (suspend () -> Unit)?) -> Unit): () -> Unit
+internal expect fun rememberAvatarPicker(onPick: (saveAvatar: (suspend (Long) -> Unit)?) -> Unit): () -> Unit
 
-/** Saves ERP's photo (base64) as the avatar. */
+/** Saves ERP's photo (base64) as the avatar, under a [AvatarPhoto.beginChange] token. */
 @Composable
-internal expect fun rememberSaveVtopAvatar(): suspend (String) -> Unit
+internal expect fun rememberSaveErpAvatar(): suspend (String, Long) -> Unit

@@ -35,13 +35,19 @@ internal fun MarksCard(course: MarksCourse, expanded: Boolean, onToggle: () -> U
     val scheme = MaterialTheme.colorScheme
     val motion = MaterialTheme.motionScheme
     val insights = Settings.current.calculatedInsights
-    val name = course.name.ifBlank { course.code }
+    // Blank name and code is a nameless button with an empty TalkBack
+    // label; other course cards fall back to "Course" the same way.
+    val name = course.name.ifBlank { course.code }.ifBlank { "Course" }
     val latest = if (insights) course.latest?.let { course.assessments.getOrNull(it) } else null
-    val assessed = course.maxWeighted > 0
+    // ERP Internal Marks totals: summed Marks Obtained / summed Max Marks
+    // over the posted components only (see Score.kt). No weightage, no
+    // course scale of 100, no SGPA.
+    val totals = course.totals
+    val assessed = totals.posted > 0
     val chevron by animateFloatAsState(if (expanded) 180f else 0f, motion.defaultSpatialSpec())
     SectionCard(
         modifier.fillMaxWidth()
-            .flashOnChange(course.weighted to course.maxWeighted, AppTheme.shapes.large, course.band.tone().base)
+            .flashOnChange(totals.obtained to totals.max, AppTheme.shapes.large, course.displayBand.tone().base)
             .tappable(onToggle, name, Role.Button, pressedScale = 0.99f)
             .testTag("marks.course.${course.key}")
             .semantics {
@@ -49,7 +55,15 @@ internal fun MarksCard(course: MarksCourse, expanded: Boolean, onToggle: () -> U
                 contentDescription = listOfNotNull(
                     name,
                     if (insights) {
-                        if (assessed) "${course.weighted.marks()} of ${course.maxWeighted.marks()}" else "no marks yet"
+                        when {
+                            // max is only the sum of usable maxima; printing
+                            // it as the denominator when percentKnown is
+                            // false would claim e.g. "28 of 20 obtained".
+                            assessed && totals.percentKnown -> "${totals.obtained.marks()} of ${totals.max.marks()} obtained"
+                            assessed -> "${totals.obtained.marks()} obtained, course max unknown"
+                            totals.absent > 0 -> "absent, no obtained marks"
+                            else -> "no marks yet"
+                        }
                     } else {
                         "${course.assessments.size} assessments"
                     },
@@ -71,22 +85,25 @@ internal fun MarksCard(course: MarksCourse, expanded: Boolean, onToggle: () -> U
                 Column(horizontalAlignment = Alignment.End) {
                     Row {
                         val style = MaterialTheme.typography.headlineMediumEmphasized.nums()
-                        RollingText(course.weighted.marks(), style = style)
-                        RollingText(" / ${course.maxWeighted.marks()}", style = style, color = scheme.onSurfaceVariant)
+                        // Nothing posted is not a 0 total.
+                        RollingText(if (assessed) totals.obtained.marks() else "–", style = style)
+                        if (assessed && totals.percentKnown && totals.max > 0.0) {
+                            RollingText(" / ${totals.max.marks()}", style = style, color = scheme.onSurfaceVariant)
+                        }
                     }
-                    course.percent?.let {
+                    totals.percent?.let {
                         Spacer(Modifier.height(Space.xs))
-                        StatusChip(it.percentLabel(), course.band.tone())
+                        StatusChip(it.percentLabel(), course.displayBand.tone())
                     }
                 }
             }
         }
-        if (insights) WeightBar(course, Modifier.padding(vertical = Space.md))
+        if (insights) MarksBar(course, Modifier.padding(vertical = Space.md))
         else Spacer(Modifier.height(Space.md))
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (insights) {
                 if (latest != null) {
-                    Icon(Lucide.Sparkles, null, Modifier.size(14.dp), tint = latest.band.tone().base)
+                    Icon(Lucide.Sparkles, null, Modifier.size(14.dp), tint = latest.displayBand.tone().base)
                     Spacer(Modifier.width(Space.xs))
                     Text(
                         "${latest.title} · ${latest.scoreLabel}",
@@ -97,10 +114,26 @@ internal fun MarksCard(course: MarksCourse, expanded: Boolean, onToggle: () -> U
                         overflow = TextOverflow.Ellipsis,
                     )
                 } else {
-                    Text("No marks yet", Modifier.weight(1f), style = MaterialTheme.typography.labelLarge, color = scheme.onSurfaceVariant)
+                    // latest is core-supplied and may be missing even when
+                    // results are in; never contradict the header totals.
+                    Text(
+                        when {
+                            assessed -> "Marks posted"
+                            totals.absent > 0 -> "Absent"
+                            else -> "No marks yet"
+                        },
+                        Modifier.weight(1f),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = scheme.onSurfaceVariant,
+                    )
                 }
                 Text(
-                    if (course.toCome > 0) "${course.toCome.marks()} to come" else "All assessed",
+                    when {
+                        totals.components == 0 -> "No components yet"
+                        // Absent results are posted too, just not summed.
+                        totals.unposted > 0 -> "${totals.posted + totals.absent} of ${totals.components} posted"
+                        else -> "All posted"
+                    },
                     style = MaterialTheme.typography.labelMedium.nums(),
                     color = scheme.onSurfaceVariant,
                     maxLines = 1,
@@ -133,15 +166,28 @@ private fun Assessments(course: MarksCourse, insights: Boolean) {
     val scheme = MaterialTheme.colorScheme
     Column(Modifier.padding(top = Space.md).clip(AppTheme.shapes.large).background(scheme.surfaceContainerHigh)) {
         Column(Modifier.padding(start = Space.md, top = Space.md, end = Space.md)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Lucide.User, null, Modifier.size(14.dp), tint = scheme.onSurfaceVariant)
-                Spacer(Modifier.width(Space.xs))
+            // The ERP prints no faculty/slot for internal marks; only show
+            // this row when the data actually carries one.
+            val who = listOf(course.faculty, course.slot).map { it.trim() }.filter { it.isNotEmpty() }.distinct().joinToString(" · ")
+            if (who.isNotEmpty()) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Lucide.User, null, Modifier.size(14.dp), tint = scheme.onSurfaceVariant)
+                    Spacer(Modifier.width(Space.xs))
+                    Text(
+                        who,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = scheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            if (course.assessments.isEmpty()) {
                 Text(
-                    listOf(course.faculty, course.slot).filter { it.isNotBlank() }.joinToString(" · "),
+                    "No components yet",
+                    Modifier.padding(vertical = Space.md),
                     style = MaterialTheme.typography.labelLarge,
                     color = scheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
                 )
             }
             course.assessments.forEachIndexed { i, assessment ->
@@ -149,14 +195,24 @@ private fun Assessments(course: MarksCourse, insights: Boolean) {
                 AssessmentRow(assessment, latest = insights && i == course.latest, insights = insights, modifier = Modifier.testTag("marks.course.${course.key}.assessment.$i"))
             }
         }
-        if (insights && course.assessments.isNotEmpty()) {
+        val totals = course.totals
+        if (insights && totals.posted > 0) {
             Row(
                 Modifier.fillMaxWidth().background(scheme.surfaceContainerHighest).padding(horizontal = Space.md, vertical = Space.md).testTag("marks.course.${course.key}.total"),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("Total", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
                 Text(
-                    "${course.maxWeighted.marks()}% → ${course.weighted.marks()}",
+                    // Absent components are excluded from the sum, so the
+                    // total is of posted components even when none is awaited.
+                    if (totals.unposted > 0 || totals.absent > 0) "Total (posted)" else "Total",
+                    Modifier.weight(1f),
+                    style = MaterialTheme.typography.titleSmall,
+                )
+                Text(
+                    listOfNotNull(
+                        if (totals.percentKnown && totals.max > 0.0) "${totals.obtained.marks()} / ${totals.max.marks()}" else totals.obtained.marks(),
+                        totals.percent?.percentLabel(),
+                    ).joinToString(" · "),
                     style = MaterialTheme.typography.titleSmall.nums(),
                 )
             }

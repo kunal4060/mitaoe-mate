@@ -13,12 +13,14 @@ use tracing::{Event, Id, Subscriber};
 use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
 
 use super::client::{
-    CallError, Clock, ConvexClient, MAX_FRAME_BYTES, MAX_ONGOING_REQUESTS, Served,
+    CallError, Clock, ConvexClient, MAX_FRAME_BYTES, MAX_ONGOING_REQUESTS, MAX_SUBSCRIPTIONS,
+    Served,
 };
 use super::value::{self, ConvexValue};
 use super::wire::{
     AuthenticationToken, ClientMessage, ErrorPayload, LogLinesMessage, QueryId,
-    QuerySetModification, ServerMessage, StateModification, StateVersion, Timestamp, WireError,
+    QuerySetModification, ServerMessage, StateModification, StateVersion, Timestamp, UdfPath,
+    WireError,
 };
 use super::{ConvexNetwork, ConvexSocket, ConvexSocketListener};
 
@@ -43,6 +45,7 @@ struct FakeSocket {
     /// Set on a reentrant network's sockets: `disconnect` and a failed `send` call it at once.
     listener: Mutex<Option<Arc<dyn ConvexSocketListener>>>,
     fail_sends: AtomicBool,
+    panic_on_disconnect: AtomicBool,
 }
 
 impl FakeSocket {
@@ -64,6 +67,9 @@ impl ConvexSocket for FakeSocket {
         true
     }
     fn disconnect(&self) {
+        if self.panic_on_disconnect.load(Ordering::SeqCst) {
+            panic!("socket bug");
+        }
         self.closed.store(true, Ordering::SeqCst);
         self.call_on_closed("closed");
     }
@@ -512,6 +518,63 @@ fn auth_error_drops_the_token_reconnects_and_tells_the_owner() {
 }
 
 #[test]
+fn a_stale_auth_error_does_not_drop_the_fresh_token() {
+    // jwt-2 was handed in after jwt-1; the server's AuthError for jwt-1
+    // (base_version 0) arrives late. It still closes the socket, but the
+    // fresh token must survive and the owner must not be told to refetch.
+    let harness = Harness::new();
+    harness.client.set_auth(Some("jwt-1".into()));
+    harness.connect();
+    harness.client.set_auth(Some("jwt-2".into()));
+    harness.push(auth_error());
+    assert!(harness.socket(0).closed.load(Ordering::SeqCst));
+    assert_eq!(harness.auth_errors.load(Ordering::SeqCst), 0);
+    harness.client.tick();
+    assert_eq!(harness.opens(), 2, "reconnects at once");
+    harness.connect();
+    let sent = harness.sent(1);
+    assert!(
+        sent.iter().any(|message| matches!(
+            message,
+            ClientMessage::Authenticate { token: AuthenticationToken::User(ref jwt), .. }
+                if jwt == "jwt-2"
+        )),
+        "the fresh token is resent: {sent:?}"
+    );
+}
+
+#[test]
+fn a_panicking_subscriber_callback_does_not_break_the_client() {
+    let harness = Harness::new();
+    // The bad-path error is delivered synchronously from `subscribe`; the
+    // callback's panic must not unwind through it or stall the drainer.
+    harness
+        .client
+        .subscribe("bad path!", json!({}), |_| panic!("subscriber bug"));
+    let (updates, on_update) = recorder();
+    harness
+        .client
+        .subscribe("also bad!", json!({}), on_update);
+    assert_eq!(updates.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn subscriptions_are_capped() {
+    let harness = Harness::new();
+    for _ in 0..MAX_SUBSCRIPTIONS {
+        harness.client.subscribe("messages:list", json!({}), |_| {});
+    }
+    let (updates, on_update) = recorder();
+    harness
+        .client
+        .subscribe("messages:list", json!({}), on_update);
+    assert_eq!(
+        *updates.lock().unwrap(),
+        vec![Err(CallError::Message("too many subscriptions".into()))]
+    );
+}
+
+#[test]
 fn server_error_code_reaches_the_caller() {
     let harness = Harness::new();
     harness.connect();
@@ -549,6 +612,22 @@ fn value_refuses_tagged_forms_but_bytes() {
     assert!(ConvexValue::try_from(packed.clone()).is_ok());
     assert_eq!(value::bytes(&packed), Some(vec![1, 2, 3]));
     assert_eq!(value::bytes(&json!({ "data": 1 })), None);
+    // Malformed `$bytes` and `$` keys beside plain fields are refused too.
+    assert!(ConvexValue::try_from(json!({ "$bytes": 123 })).is_err());
+    assert!(ConvexValue::try_from(json!({ "$bytes": "not base64!" })).is_err());
+    assert!(ConvexValue::try_from(json!({ "$bytes": "AQID", "x": 1 })).is_err());
+    assert!(ConvexValue::try_from(json!({ "$type": "x", "x": 1 })).is_err());
+    // -0.0 stays a float, distinct from 0 in Convex.
+    let neg_zero = ConvexValue::try_from(json!({ "n": -0.0 })).unwrap();
+    assert_eq!(neg_zero.0["n"].as_f64(), Some(-0.0));
+    assert!(neg_zero.0["n"].as_f64().unwrap().is_sign_negative());
+    // A ConvexError's Debug carries neither its message nor its data: both
+    // are server text that can quote student data.
+    let error = value::ConvexError {
+        message: "failed for 23ABC0001".into(),
+        data: ConvexValue(json!({ "regno": "23ABC0001" })),
+    };
+    assert!(!format!("{error:?}").contains("23ABC0001"), "{error:?}");
 }
 
 #[test]
@@ -1098,4 +1177,257 @@ fn action_queued_before_socket_opens_is_sent_on_open() {
         acting.as_mut().now_or_never(),
         Some(Ok(json!({ "ok": true })))
     );
+}
+
+#[test]
+fn a_frame_before_on_open_is_ignored() {
+    let harness = Harness::new();
+    let (updates, on_update) = recorder();
+    harness
+        .client
+        .subscribe("messages:list", json!({}), on_update);
+    // Delivered before on_open, hence before our Connect: must not apply.
+    harness.push(transition(
+        version(0, 0, 0),
+        version(1, 0, 10),
+        vec![updated(0, json!({ "early": true }))],
+    ));
+    assert!(updates.lock().unwrap().is_empty());
+    harness.connect();
+    harness.push(transition(
+        version(0, 0, 0),
+        version(1, 0, 10),
+        vec![updated(0, json!({ "early": true }))],
+    ));
+    assert_eq!(updates.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn a_late_action_response_after_reconnect_does_not_drop_the_socket() {
+    let harness = Harness::new();
+    harness.connect();
+    let mut acting = std::pin::pin!(harness.client.action("mail:send", json!({})));
+    assert!(acting.as_mut().now_or_never().is_none());
+    harness.listener(0).on_closed("dropped".into());
+    harness.run_until_opens(2);
+    harness.connect();
+    assert!(matches!(
+        acting.as_mut().now_or_never(),
+        Some(Err(CallError::Message(ref msg))) if msg.contains("Connection lost")
+    ));
+    // The action's answer arrives late on the new socket: ignored, not fatal.
+    harness.push(ServerMessage::ActionResponse {
+        request_id: 0,
+        result: Ok(ConvexValue(json!({ "sent": true }))),
+        log_lines: LogLinesMessage(Vec::new()),
+    });
+    assert!(!harness.socket(1).closed.load(Ordering::SeqCst));
+    let mut sending = std::pin::pin!(harness.client.mutation("messages:send", json!({})));
+    assert!(sending.as_mut().now_or_never().is_none());
+    harness.push(mutation_response(1, json!("ok"), 10));
+    harness.push(transition(version(0, 0, 0), version(1, 0, 10), vec![]));
+    assert_eq!(sending.as_mut().now_or_never(), Some(Ok(json!("ok"))));
+}
+
+#[test]
+fn a_duplicate_mutation_response_is_ignored() {
+    let harness = Harness::new();
+    harness.connect();
+    let mut sending = std::pin::pin!(harness.client.mutation("messages:send", json!({})));
+    assert!(sending.as_mut().now_or_never().is_none());
+    harness.push(mutation_response(0, json!("id1"), 20));
+    harness.push(mutation_response(0, json!("id1"), 20));
+    assert!(!harness.socket(0).closed.load(Ordering::SeqCst));
+    harness.push(transition(version(0, 0, 0), version(1, 0, 20), vec![]));
+    assert_eq!(sending.as_mut().now_or_never(), Some(Ok(json!("id1"))));
+}
+
+#[test]
+fn a_cached_value_waits_for_the_new_identity() {
+    let harness = Harness::new();
+    harness.connect();
+    let (_watched, on_watch) = recorder();
+    harness
+        .client
+        .subscribe("account:view", json!({}), on_watch);
+    harness.push(transition(
+        version(0, 0, 0),
+        version(2, 0, 10),
+        vec![updated(0, json!({ "regno": "old" }))],
+    ));
+    harness.client.set_auth(Some("new-jwt".into()));
+    // The cached value is the previous identity's: a new subscriber waits.
+    let (read, on_read) = recorder();
+    harness.client.subscribe("account:view", json!({}), on_read);
+    assert!(read.lock().unwrap().is_empty());
+    // A transition already in flight from the old identity doesn't confirm it.
+    harness.push(transition(version(2, 0, 10), version(2, 0, 11), vec![]));
+    assert!(read.lock().unwrap().is_empty());
+    harness.push(transition(
+        version(2, 0, 11),
+        version(2, 1, 12),
+        vec![updated(0, json!({ "regno": "new" }))],
+    ));
+    assert_eq!(
+        *read.lock().unwrap(),
+        vec![Ok(json!({ "regno": "new" }))]
+    );
+}
+
+#[test]
+fn a_long_lived_socket_earns_the_initial_backoff_again() {
+    let harness = Harness::new();
+    // Grow the backoff with refused sockets: 500, 1000, 2000, next would be 4000.
+    for count in 2..=4 {
+        harness.listener(count - 2).on_closed("refused".into());
+        harness.run_until_opens(count);
+    }
+    harness.connect();
+    let (_updates, on_update) = recorder();
+    harness
+        .client
+        .subscribe("messages:list", json!({}), on_update);
+    harness.push(transition(
+        version(0, 0, 0),
+        version(1, 0, 10),
+        vec![updated(0, json!([]))],
+    ));
+    for _ in 0..2 {
+        harness.advance(20_000);
+        harness.push(ServerMessage::Ping);
+    }
+    harness.listener(3).on_closed("dropped".into());
+    harness.advance(499);
+    assert_eq!(harness.opens(), 4);
+    harness.advance(1);
+    assert_eq!(harness.opens(), 5, "initial backoff after a healthy socket");
+}
+
+#[test]
+fn results_for_unsubscribed_queries_are_not_retained() {
+    use super::base_client::BaseConvexClient;
+    let mut base = BaseConvexClient::new();
+    let path: UdfPath = "messages:list".parse().unwrap();
+    let _subscriber = base.subscribe(path, Default::default());
+    // One subscribed result plus results for ids nobody subscribed to (and
+    // that will never be reused): only the subscribed one is kept, so a
+    // server inventing ids cannot grow the retained set without bound.
+    base.receive_message(transition(
+        version(0, 0, 0),
+        version(1, 0, 10),
+        vec![
+            updated(0, json!([])),
+            updated(999, json!({"invented": true})),
+            updated(1000, json!({"invented": true})),
+        ],
+    ))
+    .unwrap();
+    assert_eq!(base.remote_result_count(), 1);
+}
+
+#[test]
+fn a_rejected_transition_does_not_advance_the_observed_timestamp() {
+    use super::base_client::BaseConvexClient;
+    let mut base = BaseConvexClient::new();
+    let rejected = base.receive_message(transition(
+        version(9, 0, 90),
+        version(10, 0, 100),
+        vec![],
+    ));
+    assert!(rejected.is_err());
+    assert_eq!(base.max_observed_timestamp(), None);
+
+    // Nor does one whose end version regresses from its start.
+    let mut base = BaseConvexClient::new();
+    base.receive_message(transition(version(0, 0, 0), version(1, 1, 10), vec![]))
+        .unwrap();
+    let regressed = base.receive_message(transition(
+        version(1, 1, 10),
+        version(1, 1, 9),
+        vec![],
+    ));
+    assert!(regressed.is_err(), "ts must not move backwards");
+    assert_eq!(
+        base.max_observed_timestamp(),
+        Some(Timestamp::try_from(10u64).unwrap())
+    );
+}
+
+#[test]
+fn a_slow_handshake_does_not_eat_the_silence_deadline() {
+    let harness = Harness::new();
+    // The socket takes almost the whole silence window to open.
+    harness.advance(29_900);
+    harness.connect();
+    harness.advance(200);
+    assert!(
+        !harness.socket(0).closed.load(Ordering::SeqCst),
+        "the deadline runs from the open, not from opening"
+    );
+    harness.advance(29_800);
+    assert!(
+        harness.socket(0).closed.load(Ordering::SeqCst),
+        "but a socket silent for 30 s after opening is dropped"
+    );
+}
+
+#[test]
+fn the_idle_grace_runs_from_the_last_watch_ending() {
+    let harness = Harness::new();
+    harness.connect();
+    let (_updates, on_update) = recorder();
+    let id = harness
+        .client
+        .subscribe("messages:list", json!({}), on_update);
+    for _ in 0..3 {
+        harness.advance(20_000);
+        harness.push(ServerMessage::Ping);
+    }
+    // A minute of watching, then the watch ends: the socket gets its full
+    // idle grace from here instead of closing on the next tick.
+    harness.client.unsubscribe(id);
+    for _ in 0..2 {
+        harness.advance(20_000);
+        harness.push(ServerMessage::Ping);
+    }
+    harness.advance(19_900);
+    assert!(!harness.socket(0).closed.load(Ordering::SeqCst));
+    harness.advance(100);
+    assert!(
+        harness.socket(0).closed.load(Ordering::SeqCst),
+        "idle for 60 s since the watch ended"
+    );
+}
+
+#[test]
+fn a_dollar_prefixed_argument_name_is_refused() {
+    let harness = Harness::new();
+    harness.connect();
+    // `{"$bytes": ..}` as the argument object would reach the server as a
+    // bytes value, not as an object with that field.
+    let (updates, on_update) = recorder();
+    harness
+        .client
+        .subscribe("vtop:fetch", json!({ "$bytes": "AQID" }), on_update);
+    let updates = updates.lock().unwrap();
+    assert_eq!(updates.len(), 1);
+    assert!(updates[0].is_err(), "{updates:?}");
+    drop(updates);
+    let refused = harness
+        .client
+        .mutation("vtop:fetch", json!({ "$bytes": "AQID" }))
+        .now_or_never();
+    assert!(matches!(refused, Some(Err(CallError::Message(_)))), "{refused:?}");
+}
+
+#[test]
+fn dropping_the_client_survives_a_panicking_disconnect() {
+    let harness = Harness::new();
+    harness.connect();
+    harness
+        .socket(0)
+        .panic_on_disconnect
+        .store(true, Ordering::SeqCst);
+    // The socket's panic must not unwind out of the client's drop.
+    drop(harness);
 }

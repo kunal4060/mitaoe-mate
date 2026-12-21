@@ -109,7 +109,14 @@ impl ForwardedLogin for FakeLogin {
         self.calls.fetch_add(1, Ordering::SeqCst);
         assert_eq!(session.cookies, "JSESSIONID=pending");
         if otp == STALE_OTP {
-            return Err(LoginError::OtpRejected);
+            // As VTOP does on a rejected submit: rotate the CSRF token and
+            // re-issue the code, so tests prove the engine reseals this
+            // session (and its new `since`), not the pre-submit one.
+            return Err(LoginError::OtpRejected(SessionState {
+                csrf_token: Some("csrf-rotated".into()),
+                otp_issued_at: Some(2_000),
+                ..session.clone()
+            }));
         }
         self.answer()
     }

@@ -56,18 +56,31 @@ suspend fun currentAppIcon(context: Context): AppIcon = offMain("ui.settings", "
     }
 } ?: AppIcon.Yellow
 
-suspend fun applyAppIcon(context: Context, icon: AppIcon, splashStyle: (AppIcon) -> Int) {
-    offMain("ui.settings", "icon set") {
-        // The new one first, so the app always has a launcher entry.
-        (listOf(icon) + (AppIcon.entries - icon)).forEach {
-            val state = if (it == icon) PackageManager.COMPONENT_ENABLED_STATE_ENABLED else PackageManager.COMPONENT_ENABLED_STATE_DISABLED
-            context.packageManager.setComponentEnabledSetting(it.component(context), state, PackageManager.DONT_KILL_APP)
+suspend fun applyAppIcon(context: Context, icon: AppIcon, splashStyle: (AppIcon) -> Int): Boolean {
+    val applied = offMain("ui.settings", "icon set") {
+        val pm = context.packageManager
+        // The new one first, so the app always has a launcher entry. If this
+        // throws, nothing else has changed and the old icon stays the only one.
+        pm.setComponentEnabledSetting(icon.component(context), PackageManager.COMPONENT_ENABLED_STATE_ENABLED, PackageManager.DONT_KILL_APP)
+        // Disable the rest one by one: a single failure must not stop the
+        // remaining disables and leave several launcher icons behind.
+        (AppIcon.entries - icon).forEach {
+            runCatching {
+                pm.setComponentEnabledSetting(it.component(context), PackageManager.COMPONENT_ENABLED_STATE_DISABLED, PackageManager.DONT_KILL_APP)
+            }
         }
-    } ?: return
+        // Report only the verified end state, not "no exception": the caller
+        // reverts its selection and toasts on false.
+        AppIcon.entries.all {
+            (pm.getComponentEnabledSetting(it.component(context)) == PackageManager.COMPONENT_ENABLED_STATE_ENABLED) == (it == icon)
+        }
+    } ?: return false
+    if (!applied) return false
     generateSequence(context) { (it as? ContextWrapper)?.baseContext }
         .filterIsInstance<Activity>()
         .firstOrNull()
         ?.let { syncAppIconSplash(it, splashStyle(icon)) }
+    return true
 }
 
 /**
@@ -87,14 +100,14 @@ internal actual fun rememberCurrentAppIcon(): AppIcon? {
 }
 
 @Composable
-internal actual fun rememberAppIconApplier(splashStyle: (AppIcon) -> Int): suspend (AppIcon) -> Unit {
+internal actual fun rememberAppIconApplier(splashStyle: (AppIcon) -> Int): suspend (AppIcon) -> Boolean {
     val context = LocalContext.current
     return remember(context, splashStyle) { { icon -> applyAppIcon(context, icon, splashStyle) } }
 }
 
 @Composable
-internal actual fun AppIconForeground(lightHead: Boolean, foregroundRes: Int, foregroundLightRes: Int) {
-    val res = if (lightHead) foregroundLightRes else foregroundRes
+internal actual fun AppIconForeground(lightBadge: Boolean, foregroundRes: Int, foregroundLightRes: Int) {
+    val res = if (lightBadge) foregroundLightRes else foregroundRes
     if (res != 0) {
         Image(painterResource(res), null, Modifier.requiredSize(72.dp))
     }

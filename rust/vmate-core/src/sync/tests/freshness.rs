@@ -23,6 +23,7 @@ struct FakeFetcher {
     exam_days: Mutex<Vec<i32>>,
     exams_result: Mutex<Option<Result<usize, CoreError>>>,
     exams_fetches: AtomicUsize,
+    fetch_items: Mutex<Vec<(PageId, String)>>,
 }
 
 impl FakeFetcher {
@@ -49,6 +50,7 @@ impl FakeFetcher {
             exam_days: Mutex::default(),
             exams_result: Mutex::default(),
             exams_fetches: AtomicUsize::new(0),
+            fetch_items: Mutex::default(),
         })
     }
 
@@ -86,6 +88,10 @@ impl FakeFetcher {
 
     fn exams_fetches(&self) -> usize {
         self.exams_fetches.load(Ordering::SeqCst)
+    }
+
+    fn fetch_items(&self) -> Vec<(PageId, String)> {
+        self.fetch_items.lock().unwrap().clone()
     }
 
     fn problems(&self) -> Vec<Problem> {
@@ -133,9 +139,13 @@ impl PageFetcher for FakeFetcher {
     fn fetch_page(
         self: Arc<Self>,
         page: PageId,
-        _item: &str,
+        item: &str,
         _flow: String,
     ) -> BoxFuture<'static, Result<PageData, CoreError>> {
+        self.fetch_items
+            .lock()
+            .unwrap()
+            .push((page.clone(), item.to_owned()));
         match page {
             PageId::Calendar => {
                 self.calendar_fetches.fetch_add(1, Ordering::SeqCst);
@@ -173,7 +183,7 @@ impl PageFetcher for FakeFetcher {
         }
     }
 
-    fn has_exam_on(&self, _flow: &str, day: i32) -> bool {
+    fn has_exam_on(&self, _flow: &str, _semester: &str, day: i32) -> bool {
         self.exam_days.lock().unwrap().contains(&day)
     }
 }
@@ -228,6 +238,11 @@ fn calendar_retry_once_per_15_min_per_semester() {
         false,
     )));
     assert_eq!(lab.fake.calendar_fetches(), 2);
+    // The fetch itself is for the semester asked about, not the selected one.
+    assert_eq!(
+        lab.fake.fetch_items().last(),
+        Some(&(PageId::Calendar, "SEM2".to_owned()))
+    );
 
     // Once 15 min pass for SEM1, it retries and succeeds.
     lab.clock.advance(1);
@@ -401,4 +416,8 @@ fn exam_day_only_with_paper_today_and_auto_refresh() {
         "timetable",
     )));
     assert_eq!(lab.fake.exams_fetches(), 2);
+    assert_eq!(
+        lab.fake.fetch_items().last(),
+        Some(&(PageId::Exams, "SEM1".to_owned()))
+    );
 }

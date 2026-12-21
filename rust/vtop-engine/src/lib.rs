@@ -7,6 +7,9 @@
 pub mod config;
 pub mod engine;
 pub mod error;
+/// Test stand-ins only: a fake verifier that trusts a `REG=` cookie must
+/// never be reachable from the shipped library surface.
+#[cfg(test)]
 pub mod fakes;
 pub mod gmail;
 pub mod login;
@@ -92,6 +95,7 @@ pub(crate) struct RouterLimits {
     pub(crate) max_body_bytes: usize,
     pub(crate) max_in_flight: usize,
     pub(crate) request_timeout: Duration,
+    pub(crate) body_read_timeout: Duration,
 }
 
 impl RouterLimits {
@@ -103,6 +107,7 @@ impl RouterLimits {
                 .otp_wait
                 .saturating_add(OTP_TIMEOUT_HEADROOM)
                 .max(MIN_REQUEST_TIMEOUT),
+            body_read_timeout: BODY_READ_TIMEOUT,
         }
     }
 }
@@ -112,6 +117,9 @@ pub(crate) fn build_router(
     mcp: Option<Router>,
     limits: RouterLimits,
 ) -> Router {
+    // Kept for the body-limit layer: `/engine/*` callers are authenticated
+    // there, before their body is read (see `enforce_body_limit`).
+    let internal_token: Arc<str> = Arc::from(state.config.internal_token.as_str());
     let mut protected = Router::new()
         .route(vmate_shared::engine::SESSION, post(engine::session))
         .route(vmate_shared::engine::SEAL, post(engine::seal))
@@ -132,7 +140,7 @@ pub(crate) fn build_router(
     let protected = protected
         .layer(DefaultBodyLimit::max(limits.max_body_bytes))
         .layer(middleware::from_fn_with_state(
-            limits.max_body_bytes,
+            (limits.max_body_bytes, limits.body_read_timeout, internal_token),
             enforce_body_limit,
         ))
         .layer(CompressionLayer::new())
@@ -154,6 +162,11 @@ const MAX_IN_FLIGHT: usize = 64;
 const MIN_REQUEST_TIMEOUT: Duration = Duration::from_secs(90);
 /// Headroom added on top of `OTP_WAIT_SECS` for OAuth/VTOP hops around OTP delivery.
 const OTP_TIMEOUT_HEADROOM: Duration = Duration::from_secs(60);
+/// Longest a request body may take to arrive. Bodies are at most
+/// `MAX_BODY_BYTES` of JSON sent in one go; without a read deadline a
+/// dripping body holds an in-flight permit for the whole request timeout
+/// (90–360s), so 64 slow senders can stall every protected route.
+const BODY_READ_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Clone)]
 struct RequestGuard {
@@ -199,11 +212,29 @@ async fn read_bounded_body(body: Body, max_bytes: usize) -> Result<Vec<u8>, Body
 
 /// Enforces `max_bytes` for all routes, including nested Tower services like `/mcp`
 /// that read the raw body instead of Axum's `DefaultBodyLimit`-aware extractors.
+///
+/// `/engine/*` requests are authenticated here, before the body is read:
+/// the handlers' own `require_secret` runs only after this layer has
+/// buffered the body, so an unauthenticated slow-drip body would hold an
+/// in-flight permit for the whole body-read timeout (64 of them stall
+/// every protected route). `/mcp` keeps its own key check downstream.
 async fn enforce_body_limit(
-    State(max_bytes): State<usize>,
+    State((max_bytes, read_timeout, internal_token)): State<(usize, Duration, Arc<str>)>,
     request: Request,
     next: Next,
 ) -> Response {
+    const ENGINE_ROUTES: [&str; 5] = [
+        vmate_shared::engine::SESSION,
+        vmate_shared::engine::SEAL,
+        vmate_shared::engine::LOGIN,
+        vmate_shared::engine::MCP_EVICT,
+        vmate_shared::engine::OWNER_HASH,
+    ];
+    if ENGINE_ROUTES.contains(&request.uri().path())
+        && let Err(error) = engine::check_token(request.headers(), &[Some(&*internal_token)])
+    {
+        return error.into_response();
+    }
     if let Some(len) = request
         .headers()
         .get(header::CONTENT_LENGTH)
@@ -214,20 +245,31 @@ async fn enforce_body_limit(
         return payload_too_large();
     }
     let (parts, body) = request.into_parts();
-    let bytes = match read_bounded_body(body, max_bytes).await {
-        Ok(bytes) => bytes,
-        Err(BodyReadError::TooLarge) => return payload_too_large(),
-        Err(BodyReadError::Read) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({
-                    "code": "bad_request",
-                    "error": "failed to read request body"
-                })),
-            )
-                .into_response();
-        }
-    };
+    let bytes =
+        match tokio::time::timeout(read_timeout, read_bounded_body(body, max_bytes)).await {
+            Ok(Ok(bytes)) => bytes,
+            Ok(Err(BodyReadError::TooLarge)) => return payload_too_large(),
+            Err(_) => {
+                return (
+                    StatusCode::REQUEST_TIMEOUT,
+                    Json(serde_json::json!({
+                        "code": "body_timeout",
+                        "error": "request body did not arrive in time"
+                    })),
+                )
+                    .into_response();
+            }
+            Ok(Err(BodyReadError::Read)) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({
+                        "code": "bad_request",
+                        "error": "failed to read request body"
+                    })),
+                )
+                    .into_response();
+            }
+        };
     next.run(Request::from_parts(parts, Body::from(bytes)))
         .await
 }
@@ -271,14 +313,13 @@ async fn access_log(request: Request, next: Next) -> Response {
         .extensions()
         .get::<MatchedPath>()
         .map_or_else(|| "-".into(), |path| path.as_str().to_string());
-    let [via, request_id] = [("x-via", "https"), ("x-request-id", "-")].map(|(name, none)| {
-        request
-            .headers()
-            .get(name)
-            .and_then(|value| value.to_str().ok())
-            .unwrap_or(none)
-            .to_owned()
-    });
+    // Same rule as flow/regno below: caller-set headers are logged only
+    // when short and plain, so a value cannot spoof extra log fields or
+    // echo a secret a caller mistakenly put in `x-request-id`.
+    let [via, request_id] = [("x-via", "-", 32), ("x-request-id", "-", 64)]
+        .map(|(name, none, max)| {
+            trace_value(request.headers().get(name), max).unwrap_or_else(|| none.to_owned())
+        });
     let [flow, regno] = [(FLOW_HEADER, MAX_FLOW_LEN), (REGNO_HEADER, MAX_REGNO_LEN)]
         .map(|(name, max)| trace_value(request.headers().get(name), max));
     let span = tracing::info_span!(

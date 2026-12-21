@@ -68,8 +68,17 @@ fn header_columns(cells: &[&str]) -> Option<Columns> {
     let headers: Vec<String> = cells.iter().map(|cell| normalize_header(cell)).collect();
     let columns = LABELS.map(|(exact, contains)| find_header(&headers, exact, contains));
     let code = columns[COURSE_CODE]?;
-    if code == columns[EXAM_DATE].or(columns[VENUE])? {
+    if columns[EXAM_DATE].or(columns[VENUE]) == Some(code) {
         // One cell of prose that mentions both.
+        return None;
+    }
+    // Both the date and the venue may be worded in a way no label knows;
+    // the rest of the row still names it a header. A prose row that only
+    // mentions the course code does not: it maps few distinct columns.
+    let mut distinct: Vec<usize> = columns.iter().flatten().copied().collect();
+    distinct.sort_unstable();
+    distinct.dedup();
+    if distinct.len() < 4 {
         return None;
     }
     // A column VTOP words differently is not found; while the others have not
@@ -83,9 +92,8 @@ fn header_columns(cells: &[&str]) -> Option<Columns> {
 }
 
 fn record(cells: &[&str], columns: &Columns) -> Option<ExamScheduleRecord> {
-    if columns.iter().flatten().any(|&index| index >= cells.len()) {
-        return None;
-    }
+    // A row missing its trailing cells (no seat yet) still counts; the
+    // missing fields read as empty.
     let [
         serial,
         course_code,
@@ -103,6 +111,13 @@ fn record(cells: &[&str], columns: &Columns) -> Option<ExamScheduleRecord> {
     ] = columns.map(|column| compact_cell(column.and_then(|index| cells.get(index))));
     if course_code.is_empty() && course_name.is_empty() {
         // A spacer or footer padded to the table's width.
+        return None;
+    }
+    if course_code.eq_ignore_ascii_case("course code")
+        || course_name.eq_ignore_ascii_case("course title")
+        || course_name.eq_ignore_ascii_case("course name")
+    {
+        // A header row no label set recognised is not an exam.
         return None;
     }
     Some(ExamScheduleRecord {
@@ -130,7 +145,13 @@ fn starts_with_ignore_case(text: &str, prefix: &str) -> bool {
 /// "Note: ...", "* Notes ..." or "Total ...".
 fn is_footer(title: &str) -> bool {
     let title = title.trim_start_matches(['*', ' ']);
-    starts_with_ignore_case(title, "note") || starts_with_ignore_case(title, "total")
+    ["note", "total"].iter().any(|word| {
+        starts_with_ignore_case(title, word)
+            && !title
+                .chars()
+                .nth(word.len())
+                .is_some_and(|next| next.is_alphabetic())
+    })
 }
 
 /// "CAT1", "CAT - II", "FAT", but not "Category".
@@ -178,7 +199,8 @@ pub fn parse_schedule(html: &str, sem: &str, now_unix: u64) -> ExamScheduleData 
                     records: Vec::new(),
                 });
             }
-        } else if !attrs.has_class("tableHeader")
+        } else if (!has_header || in_table)
+            && !attrs.has_class("tableHeader")
             && let Some(record) = record(cells, &columns)
         {
             in_table = true;
@@ -320,11 +342,31 @@ mod tests {
     }
 
     #[test]
+    fn truncated_record_and_pre_header_rows() {
+        // Missing seat cells do not drop the exam.
+        let exams = parse(&[td(&HEADER), group("CAT1"), td(&EXAM[..11])]);
+        assert_eq!(groups(&exams), [("CAT1", 1)]);
+        assert_eq!(exams[0].records[0].seat_no, "");
+        // A record-shaped row before the header is another table's row.
+        let exams = parse(&[td(&EXAM), td(&HEADER), group("CAT1"), td(&EXAM)]);
+        assert_eq!(groups(&exams), [("CAT1", 1)]);
+    }
+
+    #[test]
     fn unfamiliar_header_wording_keeps_the_usual_columns() {
         let mut header = HEADER;
         header[4] = "Class Nbr";
         header[12] = "Place";
         let exams = parse(&[td(&header), td(&["CAT1"]), td(&EXAM)]);
+        assert_exam(&exams[0].records[0]);
+
+        // Neither the date nor the venue is recognised: the header row
+        // must still not become an exam of its own.
+        let mut header = HEADER;
+        header[6] = "Day";
+        header[10] = "Hall";
+        let exams = parse(&[td(&header), td(&["CAT1"]), td(&EXAM)]);
+        assert_eq!(groups(&exams), [("CAT1", 1)]);
         assert_exam(&exams[0].records[0]);
     }
 

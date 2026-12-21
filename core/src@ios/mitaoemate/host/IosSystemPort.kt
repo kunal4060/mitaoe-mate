@@ -46,14 +46,18 @@ import mitaoemate.core.PlatformCleanup
 import mitaoemate.core.ProofConnectivity
 import mitaoemate.core.SystemPort
 import mitaoemate.observability.Log
+import mitaoemate.platform.safeExternalHost
 
 /** iOS [SystemPort]: opens links, reads the network path, finds ERP's root for account proofs, cleans up. */
 class IosSystemPort(private val onCleanup: (PlatformCleanup) -> Unit = {}) : SystemPort {
     override fun openUrl(url: String) {
-        val link = NSURL.URLWithString(url)
-        val scheme = link?.scheme?.lowercase()
-        if (link == null || (scheme != "http" && scheme != "https")) {
-            Log.warn("core", "refused link with scheme: ${scheme ?: "none"}")
+        // Rust asks for exactly one destination: the Gmail OAuth consent page
+        // (gmail.rs AUTH). This is a programmatic, remote-adjacent opener, so it is
+        // allowlisted to that host — https only, never payment-like, no other scheme
+        // or host whatever Rust (or anything feeding it) hands over.
+        val link = NSURL.URLWithString(url.trim())
+        if (link == null || safeExternalHost(url) != "accounts.google.com") {
+            Log.warn("core", "refused untrusted link")
             return
         }
         dispatch_async(dispatch_get_main_queue()) {

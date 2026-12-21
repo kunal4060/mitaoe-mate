@@ -23,8 +23,19 @@ fn workspace_dir() -> PathBuf {
 }
 
 fn cargo_metadata_no_deps() -> Value {
+    // `--locked --offline`: a test must not reach the network or rewrite
+    // Cargo.lock (the outer `cargo test --locked` does not pass either down
+    // to this inner invocation), and the build that compiled this test has
+    // already fetched everything the lock names.
     let output = Command::new(env!("CARGO"))
-        .args(["metadata", "--format-version", "1", "--no-deps"])
+        .args([
+            "metadata",
+            "--format-version",
+            "1",
+            "--no-deps",
+            "--locked",
+            "--offline",
+        ])
         .current_dir(workspace_dir())
         .output()
         .expect("run cargo metadata");
@@ -39,7 +50,17 @@ fn cargo_metadata_no_deps() -> Value {
 fn normal_dep_tree(package: &str) -> BTreeSet<String> {
     let output = Command::new(env!("CARGO"))
         .args([
-            "tree", "-p", package, "-e", "normal", "--prefix", "none", "--format", "{p}",
+            "tree",
+            "-p",
+            package,
+            "-e",
+            "normal",
+            "--prefix",
+            "none",
+            "--format",
+            "{p}",
+            "--locked",
+            "--offline",
         ])
         .current_dir(workspace_dir())
         .output()

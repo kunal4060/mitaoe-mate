@@ -11,6 +11,7 @@ import mitaoemate.core.PlatformCleanup
 import mitaoemate.core.ProofConnectivity
 import mitaoemate.data.VtopCookies
 import mitaoemate.observability.Log
+import mitaoemate.platform.safeExternalHost
 
 /**
  * Android OS integration port ([SystemPort]): opens URLs in the browser, reads active network
@@ -22,14 +23,23 @@ class AndroidSystemPort(
     private val onCleanup: (PlatformCleanup) -> Unit = {},
 ) : SystemPort {
     override fun openUrl(url: String) {
+        // Rust asks for exactly one destination: the Gmail OAuth consent page
+        // (gmail.rs AUTH). This is a programmatic, remote-adjacent opener, so it is
+        // allowlisted to that host — https only, never payment-like, no other scheme
+        // or host whatever Rust (or anything feeding it) hands over.
+        if (safeExternalHost(url) != "accounts.google.com") {
+            Log.warn("core", "refused untrusted link")
+            return
+        }
         runCatching {
-            val uri = Uri.parse(url)
-            val scheme = uri.scheme?.lowercase()
-            if (scheme != "http" && scheme != "https") {
-                Log.warn("core", "refused link with scheme: ${scheme ?: "none"}")
-                return
-            }
-            context.startActivity(Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            context.startActivity(
+                // BROWSABLE, as in the generic opener: only a browser (or a
+                // verified app link) may take this https URL, never an
+                // arbitrary app claiming the host.
+                Intent(Intent.ACTION_VIEW, Uri.parse(url.trim()))
+                    .addCategory(Intent.CATEGORY_BROWSABLE)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
         }.onFailure { Log.warn("core", "link not opened: ${it::class.simpleName}") }
     }
 
@@ -58,7 +68,8 @@ class AndroidSystemPort(
     override fun onPlatformCleanup(kind: PlatformCleanup) {
         when (kind) {
             PlatformCleanup.CLEAR_WEB_VIEW_COOKIES -> {
-                // Clears VtopCookies and only touches Chromium's CookieManager if WebView was opened.
+                // Clears VtopCookies and Chromium's CookieManager if WebView may hold cookies
+                // (opened this process, seeded in an earlier one, or the jar had a session).
                 VtopCookies.clear()
             }
             else -> runCatching { onCleanup(kind) }

@@ -29,7 +29,7 @@ fetches, this crate parses and validates.
 
 | Guard | Where |
 |---|---|
-| Every feed carries source + publication/fetch date | `common::SourceStamp`, required by every parser |
+| Every feed carries a source stamp + fetch date; publication date is mandatory for exam/fee/mess feeds | `common::SourceStamp`, required by every parser |
 | Exam dates never hard-coded; a published timetable supersedes a provisional calendar window (calendar said MSE 21–28 Sep, actual timetable ran 5–9 Oct) | `exam_timetable` (dates only ever parsed), `exam_timetable::apply_supersession` |
 | Fee calculator is read-only and an estimate; FY 2026-27 reference ₹2,12,737; the ERP-printed balance (erp-proto E7) is truth; no payment type exists here | `fees` |
 | Contacts hub lists published contacts only; no faculty directory exists; no guessed YourDost URL; OPAC is IP-only HTTP (link-out warning, never embed) | `contacts::ContactsHub::warnings` |
@@ -54,6 +54,7 @@ fetches, this crate parses and validates.
 | `src/mess.rs` | Mess menu with currency (stale-menu) label |
 | `fixtures/*.txt` | **MOCK** invented feeds the parsers/tests run against |
 | `tests/fixtures.rs` | Fixture parse tests + guard invariants |
+| `tests/group_e_regressions.rs` | Audit regressions, one test per fixed finding |
 
 Money is integer paise, never float. Dates are ISO strings
 (`YYYY-MM-DD`) once parsed. `Option` means "the source did not show

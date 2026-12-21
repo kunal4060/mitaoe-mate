@@ -184,6 +184,22 @@ fn otps_are_valid_and_recent() {
 
     assert_eq!(otp_window(Some(1000), 500), (1000, VTOP_SLACK_SECS));
     assert_eq!(otp_window(None, 500), (500, CLOCK_SKEW_SECS));
+    // An issued-at above i64::MAX saturates instead of wrapping
+    // negative (which would accept every stale OTP).
+    assert_eq!(otp_window(Some(u64::MAX), 500), (i64::MAX, VTOP_SLACK_SECS));
+    assert_eq!(fresh.otp_since(i64::MAX, VTOP_SLACK_SECS), None);
+    // A future-dated payload is not this round's code: stamped more
+    // than OTP_FUTURE_SECS after `since`, it is refused.
+    let future = otp(r#"{"kind":"otp","code":"401295","sentAt":999999}"#);
+    assert_eq!(future.otp_since(1000, VTOP_SLACK_SECS), None);
+    assert_eq!(
+        otp(r#"{"kind":"otp","code":"401295","sentAt":1240}"#).otp_since(1000, 0),
+        Some("401295")
+    );
+    assert_eq!(
+        otp(r#"{"kind":"otp","code":"401295","sentAt":1241}"#).otp_since(1000, 0),
+        None
+    );
 }
 
 #[test]

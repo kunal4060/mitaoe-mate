@@ -33,10 +33,16 @@ class DetailOpener(
     private val push: (feature: String, item: String, title: String) -> Unit = { _, _, _ -> },
 ) {
     fun open(item: String, title: String) {
-        if (current.isNotEmpty()) push(current, item, title)
+        // A blank title (an ERP row with no name) left the detail screen's
+        // bar empty; the item key at least names what was opened.
+        if (current.isNotBlank() && item.isNotBlank()) push(current, item, title.ifBlank { item })
     }
 
-    fun open(feature: String, item: String, title: String) = push(feature, item, title)
+    fun open(feature: String, item: String, title: String) {
+        // Same guard as above: a blank feature/item would push a detail route that
+        // reloads by an empty key after process death and can never resolve.
+        if (feature.isNotBlank() && item.isNotBlank()) push(feature, item, title.ifBlank { item })
+    }
 }
 
 val LocalOpenDetail = staticCompositionLocalOf { DetailOpener() }

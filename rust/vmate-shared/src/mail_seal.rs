@@ -24,7 +24,8 @@ const HEADER_LEN: usize = 1 + 32 + 12;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SealError {
-    /// Not base64url, the wrong length or an unknown version.
+    /// Not base64url, the wrong length, an unknown version or a
+    /// non-canonically encoded public key.
     Malformed,
     /// Wrong key or mailbox id, or the box was altered.
     Rejected,
@@ -56,18 +57,78 @@ pub fn generate_keypair() -> (String, String) {
     generate_keypair_with_rng(|buf| getrandom::fill(buf).expect("the OS random source"))
 }
 
+/// Base64url, unpadded or with exactly the canonical padding for its
+/// length. Stripping every trailing `=` (as this once did) accepted
+/// `key`, `key=` and `key====` as three spellings of one value, so a
+/// string-keyed dedup/replay check could be walked around by re-padding.
+fn decode_base64url(encoded: &str) -> Result<Vec<u8>, SealError> {
+    // ASCII trim only: Unicode trimming also strips U+00A0/U+FEFF,
+    // giving one key several spellings a dedup check could miss.
+    let encoded = encoded.trim_ascii();
+    let padding = encoded.bytes().rev().take_while(|byte| *byte == b'=').count();
+    if padding > 2 {
+        return Err(SealError::Malformed);
+    }
+    let unpadded = encoded
+        .get(..encoded.len() - padding)
+        .ok_or(SealError::Malformed)?;
+    let bytes = URL_SAFE_NO_PAD
+        .decode(unpadded)
+        .map_err(|_| SealError::Malformed)?;
+    // Canonical padding for `bytes.len()`: 0, 1 or 2 `=` as the length
+    // modulo 3 requires. Unpadded is always accepted; wrong padding is not.
+    if padding != 0 && padding != (3 - bytes.len() % 3) % 3 {
+        return Err(SealError::Malformed);
+    }
+    Ok(bytes)
+}
+
 /// A base64url 32-byte key (X25519), padded or not.
 pub fn key32(encoded: &str) -> Result<[u8; 32], SealError> {
-    URL_SAFE_NO_PAD
-        .decode(encoded.trim().trim_end_matches('='))
+    decode_base64url(encoded)
         .ok()
         .and_then(|bytes| <[u8; 32]>::try_from(bytes).ok())
         .ok_or(SealError::Malformed)
 }
 
-/// True for a base64url X25519 public key.
+/// Whether `key` is the canonical encoding of its u-coordinate
+/// (`u < p = 2^255 - 19`). X25519 masks bit 255 and reduces mod p, so
+/// a key with the top bit flipped — or `u` in `[p, 2^255)` — is the
+/// same point with different bytes. [`seal`] salts the HKDF with the
+/// recipient bytes as given while [`open`] derives the canonical
+/// bytes from the secret, so a box sealed to a non-canonical spelling
+/// can never be opened: it must be refused up front, not sealed to.
+fn is_canonical_public_key(key: &[u8; 32]) -> bool {
+    match key.get(31) {
+        Some(0x00..=0x7e) => true,
+        // u >= p exactly when the low bytes reach p's: ed ff..ff.
+        Some(0x7f) => {
+            !(key.get(0).is_some_and(|byte| *byte >= 0xed)
+                && key
+                    .get(1..31)
+                    .is_some_and(|bytes| bytes.iter().all(|byte| *byte == 0xff)))
+        }
+        _ => false,
+    }
+}
+
+/// True for a base64url X25519 public key a box can actually be sealed
+/// to: 32 bytes, canonically encoded and not a small-order point. The
+/// all-zero key decodes fine but [`seal`] rejects it as
+/// non-contributory, so reporting it as a usable public key here would
+/// register a mailbox nothing can seal to.
 pub fn is_public_key(encoded: &str) -> bool {
-    key32(encoded).is_ok()
+    let Ok(key) = key32(encoded) else {
+        return false;
+    };
+    if !is_canonical_public_key(&key) {
+        return false;
+    }
+    // Any clamped secret exposes a small-order point: the shared secret
+    // comes out all-zero exactly for those.
+    StaticSecret::from([1u8; 32])
+        .diffie_hellman(&PublicKey::from(key))
+        .was_contributory()
 }
 
 fn cipher(
@@ -125,6 +186,9 @@ pub fn seal_with(
     nonce: [u8; 12],
 ) -> Result<String, SealError> {
     let recipient = key32(recipient_public)?;
+    if !is_canonical_public_key(&recipient) {
+        return Err(SealError::Malformed);
+    }
     let ephemeral = StaticSecret::from(ephemeral_secret);
     let ephemeral_public = PublicKey::from(&ephemeral).to_bytes();
     let shared = ephemeral.diffie_hellman(&PublicKey::from(recipient));
@@ -152,13 +216,11 @@ pub fn seal_with(
 pub fn open(secret: &str, mailbox_id: &str, sealed: &str) -> Result<Vec<u8>, SealError> {
     let secret = StaticSecret::from(key32(secret)?);
     let recipient = PublicKey::from(&secret).to_bytes();
-    let bytes = URL_SAFE_NO_PAD
-        .decode(sealed.trim().trim_end_matches('='))
-        .map_err(|_| SealError::Malformed)?;
+    let bytes = decode_base64url(sealed)?;
     let (version, rest) = bytes.split_first().ok_or(SealError::Malformed)?;
     let (ephemeral, rest) = rest.split_first_chunk::<32>().ok_or(SealError::Malformed)?;
     let (nonce, ciphertext) = rest.split_first_chunk::<12>().ok_or(SealError::Malformed)?;
-    if *version != VERSION || ciphertext.len() < 16 {
+    if *version != VERSION || ciphertext.len() < 16 || !is_canonical_public_key(ephemeral) {
         return Err(SealError::Malformed);
     }
     let shared = secret.diffie_hellman(&PublicKey::from(*ephemeral));
@@ -224,6 +286,23 @@ mod tests {
         assert!(is_public_key(&public));
         let sealed = seal(&public, "abc", b"401295").unwrap();
         assert_eq!(open(&secret, "abc", &sealed).unwrap(), b"401295");
+        // Canonical padding is accepted (one `=` for a 32-byte key, two
+        // for this 67-byte box); any other padding is a second spelling
+        // of the same value and is refused.
+        assert!(is_public_key(&format!("{public}=")));
+        assert!(!is_public_key(&format!("{public}==")));
+        assert_eq!(
+            open(&secret, "abc", &format!("{sealed}==")).unwrap(),
+            b"401295"
+        );
+        assert_eq!(
+            open(&secret, "abc", &format!("{sealed}=")),
+            Err(SealError::Malformed)
+        );
+        assert_eq!(
+            open(&secret, "abc", &format!("{sealed}===")),
+            Err(SealError::Malformed)
+        );
     }
 
     #[test]
@@ -350,6 +429,7 @@ mod tests {
     #[test]
     fn non_contributory_all_zero_public_key_is_rejected() {
         let zero_pub = URL_SAFE_NO_PAD.encode([0u8; 32]);
+        assert!(!is_public_key(&zero_pub));
         assert_eq!(seal(&zero_pub, "abc", b"123456"), Err(SealError::Rejected));
 
         let (secret, _public) = generate_keypair();
@@ -360,6 +440,37 @@ mod tests {
         forged.extend_from_slice(&[0u8; 16]); // tag-sized ciphertext
         let encoded = URL_SAFE_NO_PAD.encode(forged);
         assert_eq!(open(&secret, "abc", &encoded), Err(SealError::Rejected));
+    }
+
+    /// X25519 masks bit 255, so the flipped spelling is the same point
+    /// but different HKDF salt bytes: sealing to it would make a box
+    /// `open` can never open. It is not a usable public key.
+    #[test]
+    fn non_canonical_public_key_is_rejected() {
+        let (secret, public) = generate_keypair();
+        let mut flipped = key32(&public).unwrap();
+        flipped[31] ^= 0x80;
+        let flipped = URL_SAFE_NO_PAD.encode(flipped);
+        assert!(!is_public_key(&flipped));
+        assert_eq!(seal(&flipped, "abc", b"123456"), Err(SealError::Malformed));
+        // u = p itself is likewise non-canonical.
+        let mut p_bytes = [0xffu8; 32];
+        p_bytes[0] = 0xed;
+        p_bytes[31] = 0x7f;
+        assert!(!is_canonical_public_key(&p_bytes));
+        p_bytes[0] = 0xec; // u = p - 1 is canonical (if small-order)
+        assert!(is_canonical_public_key(&p_bytes));
+        // A box whose ephemeral key carries the flipped spelling is
+        // refused rather than opened under a second salt.
+        let sealed = seal(&public, "abc", b"123456").unwrap();
+        let mut bytes = URL_SAFE_NO_PAD.decode(&sealed).unwrap();
+        bytes[32] ^= 0x80; // last ephemeral-key byte (after the version)
+        assert_eq!(
+            open(&secret, "abc", &URL_SAFE_NO_PAD.encode(bytes)),
+            Err(SealError::Malformed)
+        );
+        // Unicode-wrapped spellings are not trimmed into acceptance.
+        assert!(!is_public_key(&format!("\u{a0}{public}")));
     }
 
     #[test]

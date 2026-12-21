@@ -30,6 +30,39 @@ fn secret_names_are_caught_and_plain_ones_kept() {
         "userEnc",
         "mpin",
         "fcm_token",
+        "accessToken",
+        "refreshToken",
+        "pairCode",
+        "otpCode",
+        "clientSecret",
+        "apiKey",
+        "authorization",
+        "bearerToken",
+        "credentials",
+        "jwt",
+        "passphrase",
+        "passcode",
+        "captcha_answer",
+        "signature",
+        "outing_contact",
+        "pan",
+        "dob",
+        "address",
+        // Separator-free compounds: no part for the split to match.
+        "userpassword",
+        "sessioncookie",
+        "mytokenvalue",
+        "apikey",
+        "accesskey",
+        "privatekey",
+        "otpcode",
+        "paircode",
+        "authcode",
+        "useremail",
+        "phonenumber",
+        // Percent-encoded spellings of the same names.
+        "pass%77ord",
+        "api%5fkey",
     ] {
         assert!(secret_name(name), "{name} kept");
     }
@@ -40,10 +73,14 @@ fn secret_names_are_caught_and_plain_ones_kept() {
         "status_code",
         "error_code",
         "http_code",
+        "statusCode",
+        "errorCode",
         "path",
         "regno",
         "keyword",
         "monkey",
+        "footprint",
+        "panel",
         "outcome",
         "ms",
     ] {
@@ -176,6 +213,18 @@ fn span_regno_overrides_global_regno_in_json_line() {
     fields.insert("flow".into(), "f-1".into());
     let (_, line) = format_line("info", "core", "hi", fields);
     assert_eq!(line["regno"], "22BCE7777");
+
+    // A field cannot spoof the line's own t/l/src/msg.
+    let mut spoof = Map::new();
+    spoof.insert("t".into(), 1.into());
+    spoof.insert("l".into(), "error".into());
+    spoof.insert("src".into(), "fake".into());
+    spoof.insert("msg".into(), "fake".into());
+    let (_, line) = format_line("info", "core", "hi", spoof);
+    assert_ne!(line["t"], 1);
+    assert_eq!(line["l"], "info");
+    assert_eq!(line["src"], "core");
+    assert_eq!(line["msg"], "hi");
 }
 
 #[test]
@@ -191,7 +240,10 @@ fn mint_flow_id_matches_eight_lowercase_hex_chars_and_varies() {
         );
         seen.insert(id);
     }
-    assert_eq!(seen.len(), 64);
+    // 8 hex chars is a 32-bit space: 64 mints are not guaranteed distinct
+    // (birthday bound ~5e-7 per run), so exact equality was a rare flake.
+    // Near-total distinctness still catches a constant or low-entropy id.
+    assert!(seen.len() > 60, "only {} distinct ids", seen.len());
 }
 
 #[test]
@@ -259,4 +311,170 @@ async fn captured_log_lines_are_this_threads_only() {
     // The capture is restored afterwards: a later one starts empty.
     let ((), lines) = with_captured_log_lines(async {}).await;
     assert!(lines.is_empty(), "{lines:?}");
+}
+
+#[test]
+fn scrub_text_redacts_embedded_secrets_and_pii() {
+    for (input, secret) in [
+        ("failed JSESSIONID=abc123; retry", "abc123"),
+        ("server said password=hunter2 no", "hunter2"),
+        (r#"{"access_token":"tok-123","code":"x"}"#, "tok-123"),
+        ("Authorization: Bearer abc.def-123", "abc.def-123"),
+        ("mail a.b+tag@example.co.in bounced", "a.b+tag@example.co.in"),
+        // URL userinfo/query are dropped outright, no marker (checked below).
+        ("GET https://user:pw@erp.example/vtop/x?token=abc#y 500", "token=abc"),
+        ("phone 9876543210 called", "9876543210"),
+        ("aadhaar 1234 1234 1234 seen", "1234 1234 1234"),
+        (
+            "jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.signaturepart",
+            "eyJhbGciOiJIUzI1NiJ9",
+        ),
+        (
+            "install 123e4567-e89b-12d3-a456-426614174000 removed",
+            "123e4567-e89b-12d3-a456-426614174000",
+        ),
+        ("email=someone@example.com", "someone@example.com"),
+        ("GET HTTPS://erp.example/x?token=sekrit99 500", "sekrit99"),
+        ("Authorization: Bearer\tabc12345", "abc12345"),
+        ("Authorization: Bearer  abc12345", "abc12345"),
+    ] {
+        let scrubbed = scrub_text(input);
+        assert!(!scrubbed.contains(secret), "{input} -> {scrubbed}");
+        assert!(
+            scrubbed.contains(REDACTED) || input.contains("://"),
+            "{input} -> {scrubbed}"
+        );
+    }
+    // URL keeps scheme/host/path for diagnosis.
+    assert_eq!(
+        scrub_text("GET https://erp.example/vtop/x?token=abc 500"),
+        "GET https://erp.example/vtop/x 500"
+    );
+    // No path: the query/fragment is not part of the host.
+    assert_eq!(
+        scrub_text("GET https://erp.example?token=abc 500"),
+        "GET https://erp.example 500"
+    );
+    assert_eq!(
+        scrub_text("GET https://erp.example#token=abc 500"),
+        "GET https://erp.example 500"
+    );
+}
+
+#[test]
+fn scrub_text_redacts_escaped_grouped_and_path_secrets() {
+    for (input, secret) in [
+        // A server body embedded in an error string: escaped JSON.
+        (r#"body {\"password\":\"hunter2\"} refused"#, "hunter2"),
+        // An apostrophe inside a quoted value must not end the redaction.
+        ("password: \"it's-hunter2\" refused", "hunter2"),
+        ("passphrase => correct-horse refused", "correct-horse"),
+        ("captcha_answer=xy7z refused", "xy7z"),
+        ("Authorization: Basic dXNlcjpwYXNz refused", "dXNlcjpwYXNz"),
+        ("card 4111 1111 1111 1111 seen", "4111 1111 1111 1111"),
+        ("card 4111111111111111 seen", "4111111111111111"),
+        ("aadhaar 1234-1234-1234 seen", "1234-1234-1234"),
+        ("phone 98765 43210 called", "98765 43210"),
+        ("pan ABCDE1234F seen", "ABCDE1234F"),
+        ("upi someone@okaxis seen", "someone@okaxis"),
+        ("mail someone@example.com.", "someone@example.com"),
+        (
+            "GET https://erp.example/reset/0123456789abcdef0123456789abcdef 500",
+            "0123456789abcdef0123456789abcdef",
+        ),
+        (
+            "GET https://erp.example/vtop/x;jsessionid=abc123 500",
+            "abc123",
+        ),
+        ("wss://erp.example/proof?ticket=abc123 closed", "abc123"),
+        // Separator-free compound names in prose.
+        ("apikey=xyz-secret refused", "xyz-secret"),
+        ("otpcode=493817 refused", "493817"),
+        // Percent-encoded assignment and name.
+        ("body password%3Dhunter2 refused", "hunter2"),
+        ("body password%253Dhunter2 refused", "hunter2"),
+        ("body pass%77ord=hunter2 refused", "hunter2"),
+        // A cookie header owns every pair after the colon, not just
+        // the first one before the `;`.
+        ("Cookie: theme=dark; JSESSIONID=abc123 seen", "abc123"),
+        ("Set-Cookie: a=1; session=abc123; Path=/ seen", "abc123"),
+        // Dot-grouped and over-long grouped numbers.
+        ("aadhaar 1234.1234.1234 seen", "1234.1234.1234"),
+        // Groupings the old exact 4/5 shapes leaked whole: 3-3-4 and
+        // 0-prefixed phones, a landline, doubled/tab separators.
+        ("phone 555-123-4567 called", "555-123-4567"),
+        ("phone 098765 43210 called", "098765 43210"),
+        ("phone 080 12345678 called", "080 12345678"),
+        ("aadhaar 1234  1234  1234 seen", "1234  1234  1234"),
+        ("phone 98765\t43210 called", "98765\t43210"),
+        // A pretty-printed body: value (or colon) on the next line.
+        ("body {\n  \"password\":\n  \"hunter2\"\n} refused", "hunter2"),
+        ("password\n: hunter2 refused", "hunter2"),
+        (
+            "card 4111 1111 1111 1111 1111 seen",
+            "4111 1111 1111 1111 1111",
+        ),
+        ("aadhaar 1234 1234 12345 seen", "12345"),
+    ] {
+        let scrubbed = scrub_text(input);
+        assert!(!scrubbed.contains(secret), "{input} -> {scrubbed}");
+    }
+    // The route survives; only the secret segment goes.
+    assert_eq!(
+        scrub_text("GET https://erp.example/vtop/attendance 500"),
+        "GET https://erp.example/vtop/attendance 500"
+    );
+}
+
+#[test]
+fn scrub_text_keeps_ordinary_diagnostics() {
+    for input in [
+        "page.attendance loaded regno=22BCE9999 flow=ab12cd34",
+        "course CSE2007 status_code=403 ms=142",
+        "path=/vtop/content semester=WIN2026-27",
+        // A date is 8 grouped digits, under the 10-digit floor.
+        "exam on 2026-12-21 room 407",
+        "session expired, signing in again",
+        "otp accepted",
+        "basic setup done, bearer of news",
+        "icon@2x loaded",
+        // Multi-byte text copies through whole: the byte-wise scan must
+        // never slice inside a character.
+        "fee ₹500 paid by कुणाल — ok",
+    ] {
+        assert_eq!(scrub_text(input), input);
+    }
+    // A secret after multi-byte text still redacts.
+    let scrubbed = scrub_text("कुणाल password=hunter2 ₹");
+    assert!(!scrubbed.contains("hunter2"), "{scrubbed}");
+    assert!(scrubbed.contains('₹'), "{scrubbed}");
+}
+
+#[test]
+fn format_line_scrubs_msg_and_field_values() {
+    let mut fields = Map::new();
+    fields.insert("error".into(), "upstream JSESSIONID=abc123 refused".into());
+    fields.insert("path".into(), "/vtop/x?csrf=zzz".into());
+    // A numeric OTP under a secret name is redacted like a text one; an
+    // ordinary count is not.
+    fields.insert("otp".into(), 123_456.into());
+    fields.insert("pulls".into(), 3.into());
+    let (sink, line) = format_line("warn", "core", "mail a@b.example failed", fields);
+    assert_eq!(line["otp"], Value::String(REDACTED.into()));
+    assert_eq!(line["pulls"], Value::from(3));
+    for secret in ["abc123", "zzz", "a@b.example", "123456"] {
+        assert!(!sink.contains(secret), "{secret} in sink: {sink}");
+        assert!(
+            !Value::Object(line.clone()).to_string().contains(secret),
+            "{secret} in line: {line:?}"
+        );
+    }
+}
+
+#[test]
+fn plural_cookie_header_value_is_redacted_whole() {
+    let line = "Cookies: theme=dark; session=abc123secret; other=xyz";
+    let scrubbed = scrub_text(line);
+    assert!(!scrubbed.contains("abc123secret"), "{scrubbed}");
+    assert!(!scrubbed.contains("xyz"), "{scrubbed}");
 }

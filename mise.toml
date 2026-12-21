@@ -1,4 +1,6 @@
 [tools]
+# No rust pin here on purpose: rust/rust-toolchain.toml is the single source
+# (rustup applies it to every task running under rust/; CI reads it too).
 java = "26"
 # kotlinc is a dev REPL convenience only (no task/CI build uses it; the
 # pinned kotlin-toolchain below is the compiler), so it floats.
@@ -10,13 +12,22 @@ description = "Bootstrap a fresh checkout: install boltffi_cli if missing, gener
 usage = 'flag "--both" help="Run full rust-android (arm64-v8a + armeabi-v7a, full LTO) instead of rust-android-dev"'
 run = '''
 set -eu
-if ! command -v boltffi >/dev/null 2>&1; then
-  cargo install boltffi_cli --version 0.32.1 --locked
-fi
-if [ "${usage_both:-false}" = true ]; then
-  mise run rust-android
+if [ "${SKIP_RUST:-0}" = "1" ]; then
+  # No boltffi install either: SKIP_RUST is the no-Rust-toolchain path.
+  echo "skipping the Rust build (SKIP_RUST=1)"
 else
-  [ "${SKIP_RUST:-0}" = "1" ] || mise run rust-android-dev
+  # Version, not just presence (as CI checks): a stale boltffi generates
+  # bindings gen-kmp-ffi.py may misread. Install from rust/ so rustup
+  # applies the pinned nightly in rust/rust-toolchain.toml (this task
+  # runs at the repo root, where that file is invisible and the default
+  # toolchain would compile boltffi_cli instead, unlike CI).
+  boltffi --version 2>/dev/null | grep -Eq '(^|[^0-9.])0\.32\.1([^0-9.]|$)' \
+    || (cd rust && cargo install boltffi_cli --version 0.32.1 --locked)
+  if [ "${usage_both:-false}" = true ]; then
+    mise run rust-android
+  else
+    mise run rust-android-dev
+  fi
 fi
 if [ -f keystore/keystore.properties ]; then
   mise run signing
@@ -29,6 +40,9 @@ fi
 description = "Generate the Kotlin bindings (VmateFfiCommon.kt, VmateFfiNative.android.kt and VmateFfiNative.ios.kt in core, gitignored) without compiling the Rust libraries"
 dir = "rust"
 run = [
+  # Version, not just presence (as setup/CI check): a stale boltffi
+  # generates bindings gen-kmp-ffi.py may misread.
+  "boltffi --version 2>/dev/null | grep -Eq '(^|[^0-9.])0\\.32\\.1([^0-9.]|$)' || { echo 'boltffi 0.32.1 not found: cargo install boltffi_cli --version 0.32.1 --locked (or: mise run setup)' >&2; exit 1; }",
   "boltffi generate kotlin --deny-skipped",
   "python3 ../scripts/gen-kmp-ffi.py",
 ]
@@ -47,12 +61,34 @@ run = [
   # crates also deny unwrap/expect/indexing/panic in non-test code.
   # The flags are per Android target and live only in this step. The toolchain is the pinned
   # nightly in rust/rust-toolchain.toml, as for every other build.
+  # Cargo joins the per-target env rustflags below with the matching
+  # cfg(target_os = "android") entry in rust/.cargo/config.toml (the
+  # env form sets target.<triple>.rustflags, a different key), so the
+  # link args (--pack-dyn-relocs=android, --icf=all; ~312 KB on the
+  # arm64 .so) arrive twice, identically. They are repeated here and
+  # in rust-android-dev anyway: boltffi's own cargo invocation is not
+  # ours to audit, and if the copies ever diverge the join order, not
+  # either file, decides which value the linker sees. Keep all copies
+  # in sync. Generic RUSTFLAGS / CARGO_ENCODED_RUSTFLAGS outrank both
+  # target forms in Cargo's precedence, so both are unset below: a
+  # stray exported RUSTFLAGS (e.g. -C target-cpu=native) must not
+  # silently drop -Zfmt-debug=shallow (derived Debug fields would
+  # leak into the logs) or the link args.
+  # --locked: the shipped .so builds the committed Cargo.lock, never a
+  # silently re-resolved dependency set. CARGO_PROFILE_RELEASE_PANIC is
+  # pinned likewise: a caller's =abort would override the profile's unwind
+  # and turn one failed FFI call into a closed app.
+    # Version, not just presence (as setup/CI check): a stale boltffi
+  # generates bindings gen-kmp-ffi.py may misread.
+  "boltffi --version 2>/dev/null | grep -Eq '(^|[^0-9.])0\\.32\\.1([^0-9.]|$)' || { echo 'boltffi 0.32.1 not found: cargo install boltffi_cli --version 0.32.1 --locked (or: mise run setup)' >&2; exit 1; }",
   "rustup target add aarch64-linux-android armv7-linux-androideabi",
   '''
-  env -u VMATE_SERVER_URL \
-  CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="-Zfmt-debug=shallow" \
-  CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_RUSTFLAGS="-Zfmt-debug=shallow" \
+  env -u VMATE_SERVER_URL -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS \
+  CARGO_PROFILE_RELEASE_PANIC=unwind \
+  CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="-Zfmt-debug=shallow -C link-arg=-Wl,--pack-dyn-relocs=android -C link-arg=-Wl,--icf=all" \
+  CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_RUSTFLAGS="-Zfmt-debug=shallow -C link-arg=-Wl,--pack-dyn-relocs=android -C link-arg=-Wl,--icf=all" \
     boltffi pack android --release --deny-skipped \
+    --cargo-arg=--locked \
     --cargo-arg -Zbuild-std=std,panic_unwind \
     --cargo-arg -Zbuild-std-features=panic-unwind,backtrace,optimize_for_size
   ''',
@@ -71,12 +107,21 @@ run = [
   # the pinned nightly for -Zfmt-debug=shallow, so derived Debug fields stay out of the logs as
   # in release. A leftover armeabi-v7a .so in app/jniLibs is stale against the new bindings:
   # run `mise run rust-android` before testing on 32-bit Android or building a release.
+  # As in rust-android, the per-target rustflags join (not replace)
+  # rust/.cargo/config.toml's cfg entry, so its link args are repeated
+  # here identically; keep all copies in sync. Generic RUSTFLAGS /
+  # CARGO_ENCODED_RUSTFLAGS are unset for the same precedence reason,
+  # and --locked keeps the dev .so on the committed Cargo.lock.
+    # Version, not just presence (as setup/CI check): a stale boltffi
+  # generates bindings gen-kmp-ffi.py may misread.
+  "boltffi --version 2>/dev/null | grep -Eq '(^|[^0-9.])0\\.32\\.1([^0-9.]|$)' || { echo 'boltffi 0.32.1 not found: cargo install boltffi_cli --version 0.32.1 --locked (or: mise run setup)' >&2; exit 1; }",
   "rustup target add aarch64-linux-android",
   '''
-  env -u VMATE_SERVER_URL \
+  env -u VMATE_SERVER_URL -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS \
+  CARGO_PROFILE_RELEASE_PANIC=unwind \
   CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 \
-  CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="-Zfmt-debug=shallow" \
-    boltffi --overlay boltffi.dev.toml pack android --release --deny-skipped
+  CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="-Zfmt-debug=shallow -C link-arg=-Wl,--pack-dyn-relocs=android -C link-arg=-Wl,--icf=all" \
+    boltffi --overlay boltffi.dev.toml pack android --release --deny-skipped --cargo-arg=--locked
   ''',
   "python3 ../scripts/gen-kmp-ffi.py",
   "rm -rf ../build/tasks/_app_buildAndroidDebug ../build/tasks/_app_buildAndroidRelease ../build/tasks/_app_bundleAndroid",
@@ -94,7 +139,7 @@ run = [
 description = "Build rust/apple/VmateFfi.xcframework for the Apple-silicon iOS simulator without full LTO (--device: also iPhones), and generate the Kotlin bindings (local-only: no server URL baked in)"
 usage = 'flag "--device" help="Also build the aarch64-apple-ios slice"'
 run = [
-  'CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 scripts/build-rust-ios.sh ${usage_device:+--device}',
+  'if [ "${usage_device:-false}" = true ]; then CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 scripts/build-rust-ios.sh --device; else CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 scripts/build-rust-ios.sh; fi',
   "python3 scripts/gen-kmp-ffi.py",
 ]
 
@@ -105,10 +150,10 @@ depends = ["check-rust", "check-kotlin"]
 [tasks.check-changed]
 description = "Only the checks for what the working copy changes (jj diff, else git diff): per-crate fmt, clippy and test, cargo deny, Kotlin tests and detekt (-n: list them)"
 usage = 'flag "-n" help="Print the checks without running them"'
-run = 'scripts/check-changed.sh ${usage_n:+-n}'
+run = 'if [ "${usage_n:-false}" = true ]; then scripts/check-changed.sh -n; else scripts/check-changed.sh; fi'
 
 [tasks.check-rust]
-description = "Rust as Rust Check runs it: cargo fmt --check, feature-isolation checks, clippy -D warnings, cargo test, cargo deny (brew install cargo-deny), plus isolated checks for erp-proto/public-proto/mmate-mcp (workspace members)"
+description = "Rust as Rust Check runs it: cargo fmt --check, feature-isolation checks, clippy -D warnings, cargo test, the off-by-default remote-server feature's clippy+test, cargo deny (brew install cargo-deny), plus isolated checks for erp-proto/public-proto/mmate-mcp (workspace members)"
 dir = "rust"
 run = [
   "cargo fmt --check",
@@ -120,6 +165,12 @@ run = [
   "cargo check --locked -p vmate-ffi --no-default-features",
   "cargo clippy --locked --workspace --all-targets -- -D warnings",
   "cargo test --locked --workspace",
+  # The off-by-default remote-server feature gates ~20k lines that the
+  # default-feature clippy/test above never compile; mirror Rust Check's
+  # isolated remote-server job (vmate-ffi/remote-server pulls in
+  # vmate-core/remote-server + vmate-domain/remote-server).
+  "cargo clippy --locked -p vmate-core -p vmate-domain -p vmate-ffi --all-targets --features vmate-ffi/remote-server -- -D warnings",
+  "cargo test --locked -p vmate-core -p vmate-domain -p vmate-ffi --features vmate-ffi/remote-server",
   "cargo deny check",
   "for c in erp-proto public-proto mmate-mcp; do cargo fmt --manifest-path $c/Cargo.toml --check && cargo clippy --locked --manifest-path $c/Cargo.toml --all-targets -- -D warnings && cargo test --locked --manifest-path $c/Cargo.toml || exit 1; done",
 ]
@@ -135,7 +186,12 @@ run = [
 
 [tasks.check-kotlin]
 description = "Kotlin as App Build runs it: generate the bindings if missing, run the tests (on a Mac the iOS simulator's too, which need `mise run rust-ios-dev`), then detekt"
-run = ["[ -f core/src/mitaoemate/core/VmateFfiCommon.kt ] || mise run bindings", "./kotlin test", "mise run detekt"]
+# All three bindings, not just Common: a deleted Native.*.kt next to a
+# present Common compiled as a missing-actual error far from the cause.
+# The generator's self-test runs here too (it was invoked nowhere).
+# The test-discovery guard runs first, as in App Build: without it a layout
+# break makes ./kotlin test run fewer tests locally and still pass.
+run = ["python3 scripts/check-kotlin-tests.py", "python3 scripts/gen-kmp-ffi.py --self-test", "[ -f core/src/mitaoemate/core/VmateFfiCommon.kt ] && [ -f 'core/src@android/mitaoemate/core/VmateFfiNative.android.kt' ] && [ -f 'core/src@ios/mitaoemate/core/VmateFfiNative.ios.kt' ] || mise run bindings", "./kotlin test", "mise run detekt"]
 
 [tasks.signing]
 description = "Write app/keystore.properties (gitignored) from keystore/keystore.properties; prints no secrets"
@@ -144,13 +200,38 @@ set -eu
 props="$PWD/keystore/keystore.properties"
 [ -f "$props" ] || { echo "no $props (put the release keystore and its properties in keystore/)" >&2; exit 1; }
 get() { awk -F= -v k="$1" '$1 == k { sub(/^[^=]*=/, ""); sub(/\r$/, ""); print; exit }' "$props"; }
+# get() reads the first of a duplicated key, Java properties the last:
+# refuse duplicates instead of signing with a different password than read.
+for field in storeFile password keyAlias; do
+  [ "$(awk -F= -v k="$field" '$1 == k { n++ } END { print n + 0 }' "$props")" -le 1 ] \
+    || { echo "duplicate $field in $props" >&2; exit 1; }
+done
 # The properties keep the old Flutter shape: one password for store and key,
 # storeFile relative to the old android/app. The keystore sits next to them.
-store="$PWD/keystore/$(basename "$(get storeFile)")"
-[ -e "$store" ] || { echo "no keystore at $store" >&2; exit 1; }
+store_file="$(get storeFile)"; password="$(get password)"; key_alias="$(get keyAlias)"
+# Fail here, naming the field, instead of writing empty values (or, for an
+# empty storeFile, basename's "." = the keystore directory) that only fail
+# later inside the release build.
+for field in storeFile password keyAlias; do
+  case "$field" in
+    storeFile) value="$store_file" ;; password) value="$password" ;; keyAlias) value="$key_alias" ;;
+  esac
+  [ -n "$value" ] || { echo "no $field in $props" >&2; exit 1; }
+done
+store="$PWD/keystore/$(basename "$store_file")"
+[ -f "$store" ] || { echo "no keystore file at $store" >&2; exit 1; }
 umask 077
+# A symlink here would send the secrets (and the chmod) to its target:
+# refuse anything but a regular file or nothing.
+if [ -L app/keystore.properties ] || { [ -e app/keystore.properties ] && [ ! -f app/keystore.properties ]; }; then
+  echo "app/keystore.properties is not a regular file; refusing to write secrets through it" >&2; exit 1
+fi
+# Tighten a pre-existing file BEFORE the secrets land in it: umask only
+# covers new files, and chmod-after left them world-readable in between.
+[ -f app/keystore.properties ] && chmod 600 app/keystore.properties
 printf 'storeFile=%s\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' \
-  "$(realpath "$store")" "$(get password)" "$(get keyAlias)" "$(get password)" > app/keystore.properties
+  "$(realpath "$store")" "$password" "$key_alias" "$password" > app/keystore.properties
+chmod 600 app/keystore.properties
 echo "wrote app/keystore.properties (keystore $store)"
 '''
 
@@ -162,27 +243,53 @@ run = '''
 set -eu
 [ "${SKIP_RUST:-0}" = "1" ] || mise run rust-android
 ./kotlin build -v release
-tools="$(ls -d "${ANDROID_HOME:-$HOME/Library/Android/sdk}"/build-tools/* | tail -1)"
+tools="$(ls -d "${ANDROID_HOME:-$HOME/Library/Android/sdk}"/build-tools/* | sort -V | tail -1)"
 # Keep only the app's own locales (en/hi/mr): its libraries bring ~80 more (about 445 KB of
 # resources.arsc). Play's AAB already splits by language; this is for the sideloaded APK.
-tmp="$(mktemp -d)"
+# Beside the destination, as bundle does: mktemp -d in /tmp made the
+# final mv a cross-filesystem copy, so an interrupted move left a
+# truncated APK at the release path the sign-beside comment promises safe.
+tmp="$(mktemp -d build/.release.XXXXXX)"
+trap 'rm -rf "$tmp"' EXIT
 "$tools/aapt2" optimize -c en,hi,mr -o "$tmp/en.apk" build/tasks/_app_buildAndroidRelease/gradle-project-release.apk
 prop() { sed -n "s/^$1=//p" app/keystore.properties; }
+# prop() prints every match: a hand-edited duplicate would make the
+# password a two-line string apksigner rejects (or worse, misreads).
+for field in storeFile storePassword keyAlias keyPassword; do
+  [ "$(grep -c "^$field=" app/keystore.properties)" = 1 ] \
+    || { echo "expected one $field in app/keystore.properties (rerun: mise run signing)" >&2; exit 1; }
+done
 # The build holds both ABIs (the AAB needs them); each APK keeps one, so neither carries the other's libraries.
 apk() {
   cp "$tmp/en.apk" "$tmp/$1.apk"
   # The build's own v1 (JAR) signature: minSdk 28 needs only the v2+ signature apksigner adds
   # (and it adds no v1 one of its own: --v1-signing-enabled false).
-  zip -qd "$tmp/$1.apk" "lib/$2/*" 'META-INF/MANIFEST.MF' 'META-INF/*.SF' 'META-INF/*.RSA'
+  zip -qd "$tmp/$1.apk" "lib/$3/*" 'META-INF/MANIFEST.MF' 'META-INF/*.SF' 'META-INF/*.RSA' 'META-INF/*.EC' 'META-INF/*.DSA'
+  # zip exits 0 when some patterns match and others don't, so a build
+  # holding only one ABI (SKIP_RUST after rust-android-dev) produced a
+  # signed, verified APK for the other ABI with no .so in it at all.
+  unzip -l "$tmp/$1.apk" | grep -Eq " lib/$2/libvmate_ffi\\.so$" \
+    || { echo "$1 APK has no lib/$2/libvmate_ffi.so (run: mise run rust-android)" >&2; exit 1; }
+  if unzip -l "$tmp/$1.apk" | grep -Eq " lib/$3/"; then
+    echo "$1 APK still carries lib/$3" >&2; exit 1
+  fi
+  # Only the opposite ABI was checked: an x86_64 (or any third) lib/
+  # tree from a stale build would ship in both APKs unnoticed.
+  if unzip -l "$tmp/$1.apk" | grep -E ' lib/[^/]+/' | grep -qv " lib/$2/"; then
+    echo "$1 APK carries another ABI under lib/ besides $2" >&2; exit 1
+  fi
   "$tools/zipalign" -P 16 -f 4 "$tmp/$1.apk" "$tmp/$1-aligned.apk"
+  # Sign beside the destination and move only after verify: a failed
+  # verify used to leave the bad APK at the release path.
   STORE_PASS="$(prop storePassword)" KEY_PASS="$(prop keyPassword)" "$tools/apksigner" sign --v1-signing-enabled false \
     --ks "$(prop storeFile)" --ks-key-alias "$(prop keyAlias)" \
-    --ks-pass env:STORE_PASS --key-pass env:KEY_PASS --out "$3" "$tmp/$1-aligned.apk"
-  "$tools/apksigner" verify "$3"
-  echo "$3 (phone: adb install -r $3)"
+    --ks-pass env:STORE_PASS --key-pass env:KEY_PASS --out "$tmp/$1-signed.apk" "$tmp/$1-aligned.apk"
+  "$tools/apksigner" verify "$tmp/$1-signed.apk"
+  mv "$tmp/$1-signed.apk" "$4"
+  echo "$4 (phone: adb install -r $4)"
 }
-apk arm64 armeabi-v7a build/mitaoemate-release.apk
-if [ "${usage_both:-false}" = true ]; then apk armv7 arm64-v8a build/mitaoemate-release-32bit.apk; fi
+apk arm64 arm64-v8a armeabi-v7a build/mitaoemate-release.apk
+if [ "${usage_both:-false}" = true ]; then apk armv7 armeabi-v7a arm64-v8a build/mitaoemate-release-32bit.apk; fi
 rm -rf "$tmp"
 '''
 
@@ -194,39 +301,53 @@ set -eu
 [ "${SKIP_RUST:-0}" = "1" ] || mise run rust-android
 ./kotlin package -m app -p android -f aab -v release
 aab=build/mitaoemate-release.aab
-cp build/tasks/_app_bundleAndroid/gradle-project-release.aab "$aab"
+# Verify beside the destination, move only on success: copying first left
+# an unsigned/incomplete bundle at the release path when a check failed.
+tmp="$(mktemp build/.mitaoemate-release.aab.XXXXXX)"
+trap 'rm -f "$tmp"' EXIT
+cp build/tasks/_app_bundleAndroid/gradle-project-release.aab "$tmp"
 # jarsigner exits 0 on an unsigned bundle too, so look for the verdict.
-jarsigner -verify "$aab" | grep -q '^jar verified' || { echo "$aab is not signed" >&2; exit 1; }
+jarsigner -verify "$tmp" | grep -q '^jar verified' || { echo "$aab is not signed" >&2; exit 1; }
 # Verify both 64-bit and 32-bit native libraries are bundled.
 for abi in arm64-v8a armeabi-v7a; do
-  unzip -l "$aab" | grep -q "base/lib/$abi/libvmate_ffi.so" || { echo "$aab is missing $abi libvmate_ffi.so" >&2; exit 1; }
+  unzip -l "$tmp" | grep -Eq " base/lib/$abi/libvmate_ffi\\.so$" || { echo "$aab is missing $abi libvmate_ffi.so" >&2; exit 1; }
 done
+mv "$tmp" "$aab"
 echo "$aab (local-only; upload to Play Console)"
 '''
 
 [tasks.detekt]
-description = "Lint the Kotlin with detekt 1.23.8 (CI-pinned; brew install detekt): detekt.yml on top of the defaults, as CI runs it"
-run = "detekt --version 2>/dev/null | grep -q '1.23.8' || echo 'warning: local detekt is not 1.23.8 (CI pin); results may differ' >&2; detekt --input app/src,shell/src,core/src,core/src@android,core/src@ios,design/src,design/src@android,design/src@ios,widgets/src,features,themes --excludes '**/VmateFfi*.kt' --config detekt.yml --build-upon-default-config"
+description = "Lint the Kotlin with detekt 1.23.8 (CI-pinned; brew install detekt): detekt.yml on top of the defaults, as CI runs it. Inputs are the module roots, not enumerated source sets, so a new src@*/test@* set is linted without editing this list (keep CI's list identical). Excludes name the three generated binding files exactly, so a hand-written VmateFfi*.kt is still linted"
+run = "command -v detekt >/dev/null || { echo 'error: detekt not installed (brew install detekt); CI uses the pinned 1.23.8 jar' >&2; exit 1; }; detekt --version 2>/dev/null | grep -Eq '(^|[^0-9.])1\\.23\\.8([^0-9.]|$)' || echo 'warning: local detekt is not 1.23.8 (CI pin); results may differ' >&2; detekt --input app,shell,core,design,widgets,features,themes --excludes '**/VmateFfiCommon.kt,**/VmateFfiNative.*.kt' --config detekt.yml --build-upon-default-config"
 
 # The adb tasks below use the SDK's adb ($ANDROID_HOME, else ~/Library/Android/sdk), which
 # talks to the device in $ANDROID_SERIAL when it is set.
 [tasks.logs]
 description = "Follow the app's log (Kotlin and Rust) in logcat"
-run = "${ANDROID_HOME:-$HOME/Library/Android/sdk}/platform-tools/adb logcat -v time -s mitaoemate"
+run = '''
+adb="${ANDROID_HOME:-$HOME/Library/Android/sdk}/platform-tools/adb"
+if [ -n "${ANDROID_SERIAL:-}" ]; then set -- -s "$ANDROID_SERIAL"; else set --; fi
+exec "$adb" "$@" logcat -v time -s mitaoemate
+'''
 
 [tasks.logs-pull]
 description = "Print the app's JSON-lines log file (cache/logs/app.jsonl)"
-run = "${ANDROID_HOME:-$HOME/Library/Android/sdk}/platform-tools/adb exec-out run-as com.mitaoe.mate cat cache/logs/app.jsonl"
+run = '''
+adb="${ANDROID_HOME:-$HOME/Library/Android/sdk}/platform-tools/adb"
+if [ -n "${ANDROID_SERIAL:-}" ]; then set -- -s "$ANDROID_SERIAL"; else set --; fi
+exec "$adb" "$@" exec-out run-as com.mitaoe.mate cat cache/logs/app.jsonl
+'''
 
 [tasks.trace]
 description = "Capture 10 s of Perfetto (app + Rust spans, gfx, view) to traces/"
 run = '''
 set -e
 adb="${ANDROID_HOME:-$HOME/Library/Android/sdk}/platform-tools/adb"
+if [ -n "${ANDROID_SERIAL:-}" ]; then set -- -s "$ANDROID_SERIAL"; else set --; fi
 out="traces/mitaoemate-$(date +%Y%m%d-%H%M%S).perfetto-trace"
 mkdir -p traces
-"$adb" shell perfetto -o /data/misc/perfetto-traces/mitaoemate.perfetto-trace -t 10s -a com.mitaoe.mate gfx view sched freq
-"$adb" pull /data/misc/perfetto-traces/mitaoemate.perfetto-trace "$out"
+"$adb" "$@" shell perfetto -o /data/misc/perfetto-traces/mitaoemate.perfetto-trace -t 10s -a com.mitaoe.mate gfx view sched freq
+"$adb" "$@" pull /data/misc/perfetto-traces/mitaoemate.perfetto-trace "$out"
 echo "$out (open in ui.perfetto.dev, or query:)"
 echo "  trace_processor $out -q <(echo \"select name, dur/1e6 as ms from slice where name like 'core.%' or name like 'flow.%' order by ts\")"
 '''
@@ -234,20 +355,24 @@ echo "  trace_processor $out -q <(echo \"select name, dur/1e6 as ms from slice w
 [tasks.ui-dump]
 description = "Dump the on-screen UI tree (test tags show as resource-id, e.g. tab.attendance, screen.timetable)"
 run = '''
+set -e
 adb="${ANDROID_HOME:-$HOME/Library/Android/sdk}/platform-tools/adb"
-"$adb" shell uiautomator dump /sdcard/ui.xml >/dev/null
-"$adb" exec-out cat /sdcard/ui.xml
+if [ -n "${ANDROID_SERIAL:-}" ]; then set -- -s "$ANDROID_SERIAL"; else set --; fi
+"$adb" "$@" shell rm -f /sdcard/ui.xml
+"$adb" "$@" shell uiautomator dump /sdcard/ui.xml >/dev/null
+"$adb" "$@" exec-out cat /sdcard/ui.xml
 '''
 
 [tasks.state]
 description = "Dump the running debug app's state (route, settings, pages, last 20 flows) to files/state.json and print it"
 run = '''
-adb="${ANDROID_HOME:-$HOME/Library/Android/sdk}/platform-tools/adb ${ANDROID_SERIAL:+-s $ANDROID_SERIAL}"
-$adb shell run-as com.mitaoe.mate rm -f files/state.json
-$adb shell am broadcast -a mitaoemate.DUMP -p com.mitaoe.mate >/dev/null
+adb="${ANDROID_HOME:-$HOME/Library/Android/sdk}/platform-tools/adb"
+if [ -n "${ANDROID_SERIAL:-}" ]; then set -- -s "$ANDROID_SERIAL"; else set --; fi
+"$adb" "$@" shell run-as com.mitaoe.mate rm -f files/state.json
+"$adb" "$@" shell am broadcast -a mitaoemate.DUMP -p com.mitaoe.mate >/dev/null
 for _ in 1 2 3 4 5 6 7 8 9 10; do
-  if $adb shell run-as com.mitaoe.mate test -s files/state.json; then
-    exec $adb exec-out run-as com.mitaoe.mate cat files/state.json
+  if "$adb" "$@" shell run-as com.mitaoe.mate test -s files/state.json; then
+    exec "$adb" "$@" exec-out run-as com.mitaoe.mate cat files/state.json
   fi
   sleep 0.3
 done

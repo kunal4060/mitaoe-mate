@@ -23,16 +23,72 @@ pub(crate) fn normalize_server(url: &str) -> String {
     // scheme itself ("https://" must not collapse to "https:", which made a
     // saved JWT/refresh token stop matching its own server).
     let mut out = url.trim();
-    while out.ends_with('/') && !out.ends_with("://") {
-        out = &out[..out.len() - 1];
+    while !out.ends_with("://") {
+        let Some(stripped) = out.strip_suffix('/') else {
+            break;
+        };
+        out = stripped;
     }
-    out.to_string()
+    // Scheme and host are case-insensitive, so a server saved as
+    // `HTTPS://Host` is the same server as `https://host`: without this a
+    // kept refresh token, JWT or mailbox stopped matching its own server
+    // when the URL was retyped in another case. The path keeps its case
+    // (deployments may differ only there), as does any userinfo.
+    let Some((scheme, rest)) = out.split_once("://") else {
+        return out.to_string();
+    };
+    let authority_end = rest
+        .find(|ch| matches!(ch, '/' | '?' | '#'))
+        .unwrap_or(rest.len());
+    let (authority, tail) = rest.split_at(authority_end);
+    let host_start = authority.rfind('@').map_or(0, |at| at + 1);
+    let scheme = scheme.to_ascii_lowercase();
+    let host_port = authority[host_start..].to_ascii_lowercase();
+    // A default port and a trailing root dot name the same host too:
+    // `https://host:443` / `https://host.` must not hide a kept token (or
+    // make a kept sign-out look like another server's and be dropped).
+    let port_at = if host_port.starts_with('[') {
+        host_port
+            .find(']')
+            .and_then(|close| host_port[close + 1..].starts_with(':').then_some(close + 1))
+    } else {
+        host_port
+            .rfind(':')
+            .filter(|at| !host_port[..*at].contains(':'))
+    };
+    let (host, port) = match port_at {
+        Some(at)
+            if !host_port[at + 1..].is_empty()
+                && host_port[at + 1..].bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            (&host_port[..at], Some(&host_port[at + 1..]))
+        }
+        _ => (host_port.as_str(), None),
+    };
+    let host = host.strip_suffix('.').unwrap_or(host);
+    let default_port = matches!(
+        (scheme.as_str(), port.and_then(|p| p.parse::<u32>().ok())),
+        ("https", Some(443)) | ("http", Some(80))
+    );
+    let port = match port {
+        Some(port) if !default_port => format!(":{port}"),
+        _ => String::new(),
+    };
+    format!(
+        "{scheme}://{}{host}{port}{tail}",
+        &authority[..host_start]
+    )
 }
 
 /// Whether a stored server value names `server` (already normalised), after
 /// normalising the stored side too: older saves may carry a trailing slash.
 fn server_matches(stored: &str, server: &str) -> bool {
     normalize_server(stored) == server
+}
+
+/// Whether two stored/configured server values name the same server.
+pub(crate) fn same_server(a: &str, b: &str) -> bool {
+    normalize_server(a) == normalize_server(b)
 }
 
 /// Identifies the identity (`generation`) and specific JWT (`jwt_epoch`) a call or watch ran
@@ -231,6 +287,10 @@ pub(crate) struct AuthMachine {
     /// Generation and server message when this install was removed on the server, so a caller
     /// whose refresh was refused with `DeviceRemoved` reports that instead of `Unauthenticated`.
     removed: Option<(u64, String)>,
+    /// The last JWT the server rejected. The socket callback that hears of a
+    /// rejection cannot run effects, so the rejected JWT may still sit in
+    /// `device.json`; never restore that exact token again in this run.
+    rejected_jwt: Option<SecretString>,
 }
 
 impl Default for AuthMachine {
@@ -247,6 +307,7 @@ impl AuthMachine {
             jwt_epoch: 0,
             proved: None,
             removed: None,
+            rejected_jwt: None,
         }
     }
 
@@ -302,10 +363,20 @@ impl AuthMachine {
         }
     }
 
+    /// The live JWT, if any: the identity a delayed [`Effect`] must still
+    /// name before it may save or set anything (see `run_effects`).
+    pub(crate) fn ready_jwt(&self) -> Option<Jwt> {
+        match &self.phase {
+            Phase::Ready(jwt) => Some(jwt.clone()),
+            Phase::Unauthenticated => None,
+        }
+    }
+
     /// Unix ms when the current JWT should be proactively renewed; None when not `Ready`.
     pub(crate) fn renew_due_ms(&self) -> Option<i64> {
         match &self.phase {
-            Phase::Ready(jwt) => Some(jwt.expires_at_ms - RENEW_AHEAD_MS),
+            // Saturating: expiry comes from the server/disk and may be extreme.
+            Phase::Ready(jwt) => Some(jwt.expires_at_ms.saturating_sub(RENEW_AHEAD_MS)),
             Phase::Unauthenticated => None,
         }
     }
@@ -317,23 +388,28 @@ impl AuthMachine {
         server: &str,
         regno: Option<&str>,
         refresh: Option<&Refresh>,
+        now_ms: i64,
     ) -> bool {
         let server = normalize_server(server);
         let demo = regno.is_some_and(|r| r.eq_ignore_ascii_case(crate::demo::USERNAME));
         if demo
             || matching_refresh(&server, regno, refresh).is_some()
-            || self
-                .proved
-                .as_ref()
-                .is_some_and(|proved| proved.holds(&server, regno))
+            || self.proved.as_ref().is_some_and(|proved| {
+                proved.holds(&server, regno) && proved.until_ms > now_ms
+            })
         {
             return true;
         }
+        // A ready JWT counts only for the signed-in student it names and only
+        // while it is fresh: an expired one (or another student's, left over
+        // signed out) must not suppress a background proof or a live watch's
+        // renewal.
         matches!(
             &self.phase,
             Phase::Ready(jwt)
-                if server_matches(&jwt.server, server)
-                    && regno.is_none_or(|r| r.eq_ignore_ascii_case(&jwt.regno))
+                if server_matches(&jwt.server, &server)
+                    && regno.is_some_and(|r| r.eq_ignore_ascii_case(&jwt.regno))
+                    && jwt.expires_at_ms.saturating_sub(RENEW_AHEAD_MS) > now_ms
         )
     }
 
@@ -344,13 +420,14 @@ impl AuthMachine {
     /// expired JWT on the WebSocket.
     pub(crate) fn next_step(&mut self, input: &StepInput<'_>) -> (Step, Vec<Effect>) {
         let server = normalize_server(input.server);
+        let rejected_jwt = self.rejected_jwt.clone();
         let mut effects = Vec::new();
         if let Phase::Ready(jwt) = &self.phase {
-            let server_matches = server_matches(&jwt.server, server);
+            let server_matches = server_matches(&jwt.server, &server);
             let regno_matches = input
                 .regno
                 .is_none_or(|r| r.eq_ignore_ascii_case(&jwt.regno));
-            let fresh = jwt.expires_at_ms - RENEW_AHEAD_MS > input.now_ms;
+            let fresh = jwt.expires_at_ms.saturating_sub(RENEW_AHEAD_MS) > input.now_ms;
             if server_matches && regno_matches && fresh {
                 return (Step::Ready(self.stamp()), effects);
             }
@@ -364,11 +441,13 @@ impl AuthMachine {
             let new_generation = !server_matches || !regno_matches;
             self.drop_jwt("next_step", reason, new_generation, &mut effects);
         } else if let Some(saved) = input.saved_jwt.filter(|saved| {
-            server_matches(&saved.server, server)
+            server_matches(&saved.server, &server)
                 && input
                     .regno
                     .is_some_and(|r| r.eq_ignore_ascii_case(&saved.regno))
-                && saved.expires_at_ms - RENEW_AHEAD_MS > input.now_ms
+                && !saved.token.is_empty()
+                && rejected_jwt.as_ref() != Some(&saved.token)
+                && saved.expires_at_ms.saturating_sub(RENEW_AHEAD_MS) > input.now_ms
         }) {
             // A restart: the JWT from before still holds, so no `auth:token` call.
             self.jwt_epoch = self.jwt_epoch.saturating_add(1);
@@ -429,7 +508,7 @@ impl AuthMachine {
             ticket: SecretString::from(ticket),
             server: normalize_server(server),
             regno: regno.to_ascii_uppercase(),
-            until_ms: now_ms + PROVED_TICKET_MS,
+            until_ms: now_ms.saturating_add(PROVED_TICKET_MS),
         });
         self.assert_invariants();
     }
@@ -448,11 +527,24 @@ impl AuthMachine {
         let from = self.phase.name();
         let server = normalize_server(server);
         let regno = regno.to_ascii_uppercase();
-        if source != GrantKind::Refresh {
+        // A routine refresh keeps the generation, but only for the same
+        // identity: a refresh issued for another student/server is a new
+        // identity, and a stale `device_removed` from the old one must not
+        // wipe it for sharing the generation.
+        // (Unauthenticated is the routine path — expired/rejected JWT
+        // dropped first — and keeps the generation as before.)
+        let other_identity = matches!(
+            &self.phase,
+            Phase::Ready(jwt)
+                if !server_matches(&jwt.server, &server)
+                    || !jwt.regno.eq_ignore_ascii_case(&regno)
+        );
+        if source != GrantKind::Refresh || other_identity {
             self.generation = self.generation.saturating_add(1);
         }
         self.proved = None;
         self.removed = None;
+        self.rejected_jwt = None;
         self.jwt_epoch = self.jwt_epoch.saturating_add(1);
         let token = SecretString::from(token);
         let jwt = Jwt {
@@ -498,8 +590,19 @@ impl AuthMachine {
         error: &EdgeError,
     ) -> (bool, Vec<Effect>) {
         if source == GrantKind::Ticket {
+            // Kept while the ticket was never judged: still pending, a server
+            // fault, the clock refused before the function ran (`StaleTime`
+            // after the signed call's own retry), or the device key could
+            // not sign so nothing was sent (`IdentityFailed`). Dropping it
+            // there costs a whole new proof for a ticket still valid.
             if let EdgeError::Status { code, .. } = error
-                && !matches!(code, ServerCode::ProofPending | ServerCode::ServerError)
+                && !matches!(
+                    code,
+                    ServerCode::ProofPending
+                        | ServerCode::ServerError
+                        | ServerCode::StaleTime
+                        | ServerCode::IdentityFailed
+                )
             {
                 self.proved = None;
             }
@@ -535,6 +638,9 @@ impl AuthMachine {
         let mut effects = Vec::new();
         let changed = matches!(self.phase, Phase::Ready(_));
         if changed {
+            if let Phase::Ready(jwt) = &self.phase {
+                self.rejected_jwt = Some(jwt.token.clone());
+            }
             self.drop_jwt("jwt_rejected", "unauthenticated", false, &mut effects);
         }
         (changed, effects)

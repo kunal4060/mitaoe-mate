@@ -14,14 +14,13 @@ import androidx.compose.ui.platform.*
 import androidx.compose.ui.unit.dp
 import com.composables.icons.lucide.ArrowLeft
 import com.composables.icons.lucide.Lucide
-import kotlinx.coroutines.launch
 import mitaoemate.core.StatusFixAction
-import mitaoemate.data.AppScope
 import mitaoemate.data.AppStore
-import mitaoemate.data.attempt
-import mitaoemate.data.coreFlow
+import mitaoemate.platform.isTrustedUpdateUrl
 import mitaoemate.ui.AppTopBar
+import mitaoemate.ui.autoMirrored
 import mitaoemate.ui.ClientNoticeBanner
+import mitaoemate.ui.dismissNoticeOnce
 import mitaoemate.ui.LocalNav
 import mitaoemate.ui.LocalOpenNotice
 import mitaoemate.ui.LocalOpenUpdateUrl
@@ -78,7 +77,7 @@ fun ShellPage(
                 AppTopBar(
                     title,
                     navigationIcon = {
-                        IconButton(nav::pop, Modifier.testTag("nav.back")) { Icon(Lucide.ArrowLeft, "Back") }
+                        IconButton(nav::pop, Modifier.testTag("nav.back")) { Icon(Lucide.ArrowLeft.autoMirrored(), "Back") }
                     },
                     actions = {
                         actions()
@@ -101,7 +100,10 @@ fun ShellPage(
         val openNotice = LocalOpenNotice.current
         val openUpdateUrl = LocalOpenUpdateUrl.current
         // Only a notice whose own fix is an update offers one; a link or a neighbour's pause never does.
-        val updateUrl = (topNotice?.fixAction as? StatusFixAction.Update)?.url?.takeIf { it.isNotBlank() }
+        // Only a URL this channel can update from earns the button; a wrong-kind one
+        // would be refused by the opener and sit there as a dead "Update".
+        val updateUrl = (topNotice?.fixAction as? StatusFixAction.Update)?.url
+            ?.takeIf { isTrustedUpdateUrl(it, clientConfig.installChannel) }
         Column(Modifier.fillMaxSize()) {
             if (topNotice != null) {
                 Box(
@@ -115,6 +117,10 @@ fun ShellPage(
                         .layout { measurable, constraints ->
                             val placeable = measurable.measure(constraints)
                             fold.height = placeable.height.toFloat()
+                            // A revised notice (same id, shorter) can shrink under a
+                            // folded offset: clamp it, or unfolding first eats the
+                            // difference as dead scroll with nothing moving.
+                            if (fold.offset > placeable.height) fold.offset = placeable.height.toFloat()
                             val hidden = fold.offset.toInt().coerceIn(0, placeable.height)
                             layout(placeable.width, placeable.height - hidden) { placeable.place(0, -hidden) }
                         },
@@ -123,13 +129,7 @@ fun ShellPage(
                         notice = topNotice,
                         onDetails = { openNotice?.invoke(topNotice) },
                         onDismiss = if (topNotice.dismissible) {
-                            {
-                                AppScope.launch {
-                                    attempt {
-                                        coreFlow("notice.dismiss") { c, f -> c.dismissNotice(f, topNotice.id, topNotice.revision) }
-                                    }
-                                }
-                            }
+                            { dismissNoticeOnce(topNotice) }
                         } else {
                             null
                         },
@@ -164,14 +164,16 @@ private class NoticeFold : NestedScrollConnection {
     var offset by mutableFloatStateOf(0f)
 
     override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-        if (available.y >= 0f) return Offset.Zero
+        // NaN fails every comparison below and would poison offset (and the consumed
+        // delta returned to the list) for the life of this page.
+        if (!available.y.isFinite() || available.y >= 0f) return Offset.Zero
         val before = offset
         offset = (offset - available.y).coerceAtMost(height)
         return Offset(0f, before - offset)
     }
 
     override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
-        if (available.y <= 0f) return Offset.Zero
+        if (!available.y.isFinite() || available.y <= 0f) return Offset.Zero
         val before = offset
         offset = (offset - available.y).coerceAtLeast(0f)
         return Offset(0f, before - offset)

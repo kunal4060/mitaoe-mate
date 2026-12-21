@@ -140,6 +140,15 @@ impl Core {
         if let Some(stored) = self.read::<Stored>(FILE) {
             return stored;
         }
+        // The file is there but unreadable (corrupt, a partial restore):
+        // that is not an install from before the question. Migrating it
+        // would resurrect Shared from a held refresh token/address over a
+        // Declined the corrupt file may have held, and overwrite the
+        // evidence. Fail closed (Unasked) and leave the file alone; the
+        // next answer the student gives writes a fresh one.
+        if self.shared.fs.exists(&self.at(FILE)) {
+            return Stored::default();
+        }
         let account_regno = self
             .shared
             .fs

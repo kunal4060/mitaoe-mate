@@ -95,6 +95,7 @@ pub struct StudentProfile {
     pub school: String,
     /// The photo as base64 (JPEG), without the `data:` prefix; empty when
     /// VTOP has none.
+    #[serde(default)]
     pub photo: String,
     pub sections: Vec<ProfileSection>,
     pub update_time: u64,
@@ -243,13 +244,25 @@ pub struct SemesterData {
     pub update_time: u64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// `Debug` hides the value: a persisted header can be a cookie or CSRF header.
+#[derive(Clone, Serialize, Deserialize)]
 pub struct PersistedHeader {
     pub name: String,
     pub value: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+impl std::fmt::Debug for PersistedHeader {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("PersistedHeader")
+            .field("name", &self.name)
+            .field("value", &"<redacted>")
+            .finish()
+    }
+}
+
+/// `Debug` hides the cookie value.
+#[derive(Clone, Serialize, Deserialize)]
 pub struct PersistedCookie {
     pub name: String,
     pub value: String,
@@ -261,6 +274,24 @@ pub struct PersistedCookie {
     pub same_site: Option<String>,
     pub host_only: bool,
     pub persistent: bool,
+}
+
+impl std::fmt::Debug for PersistedCookie {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("PersistedCookie")
+            .field("name", &self.name)
+            .field("value", &"<redacted>")
+            .field("domain", &self.domain)
+            .field("path", &self.path)
+            .field("expires_at_epoch_ms", &self.expires_at_epoch_ms)
+            .field("secure", &self.secure)
+            .field("http_only", &self.http_only)
+            .field("same_site", &self.same_site)
+            .field("host_only", &self.host_only)
+            .field("persistent", &self.persistent)
+            .finish()
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -399,6 +430,7 @@ pub struct GradeHistoryRecord {
     pub exam_month: String,
     pub result_declared: String,
     pub course_distribution: String,
+    #[serde(default)]
     pub attempts: Vec<GradeHistoryAttempt>,
 }
 

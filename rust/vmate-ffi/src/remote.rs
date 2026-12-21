@@ -1,24 +1,35 @@
 //! Remote routes, server account, connected apps/keys, handover, forwarding, consent, regno
 //! sharing, live watch, account proof and remote client config exports on [`Core`].
+//!
+//! Credential-custody exports (cookie/regno consent, session handover, connected-app
+//! keys, server account/vault/password) compile only behind the off-by-default
+//! `remote-server` feature (local-only default, RED-TEAM-2 P0-2), pending Kunal's
+//! D1 delete-vs-freeze decision. Nothing here is deleted.
 
 use std::sync::Arc;
 
 use vmate_domain::client_config::ConfigPreviewKind;
 use vmate_domain::forwarding::Forwarding;
+#[cfg(feature = "remote-server")]
 use vmate_domain::gmail::GmailGrant;
+#[cfg(feature = "remote-server")]
 use vmate_domain::policy::consent::{
     ConsentAnswer, CookieKind, RegnoAnswer, RegnoAsk, RegnoSharing,
 };
+#[cfg(feature = "remote-server")]
 use vmate_domain::policy::handover_board::{HandoverEffect, HandoverEvent};
 use vmate_domain::policy::problem::CoreError;
 use vmate_domain::policy::route_plan::{Route, RouteStatus};
+#[cfg(feature = "remote-server")]
 use vmate_domain::server::{
-    ConnectedApps, LiveTopic, MailPhone, NewKey, PairApp, ProofConnectivity, ServerAccount,
-    ServerDevice, ServerSignIn, SessionRequest, VaultOptions,
+    ConnectedApps, NewKey, PairApp, ServerAccount, SessionRequest, VaultOptions,
 };
+use vmate_domain::server::{LiveTopic, MailPhone, ProofConnectivity, ServerDevice, ServerSignIn};
 
+#[cfg(feature = "remote-server")]
+use crate::catch_async_or;
 use crate::host::{self, LiveListener};
-use crate::{Core, LiveWatch, catch_async_or, catch_async_result, catch_async_unit};
+use crate::{Core, LiveWatch, catch_async_result, catch_async_unit, debuggable};
 
 /// Actions on mail forwarding (local progress and edge mutations).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,6 +47,7 @@ pub enum ForwardingAction {
 }
 
 /// Mutations on an existing connected-app key.
+#[cfg(feature = "remote-server")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[boltffi::data]
 pub enum KeyAction {
@@ -46,6 +58,7 @@ pub enum KeyAction {
 }
 
 /// Mutations on the student's server account, vault, phones and forwarding phones.
+#[cfg(feature = "remote-server")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[boltffi::data]
 pub enum ServerAction {
@@ -61,8 +74,8 @@ pub enum ServerAction {
     DeleteForwardingEverywhere,
 }
 
-/// Actions on the optional VITian-AP backup session.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Actions on the optional VITian-AP backup session. `Debug` hides the OTP.
+#[derive(Clone, PartialEq, Eq)]
 #[boltffi::data]
 pub enum VitianAction {
     Connect,
@@ -71,6 +84,25 @@ pub enum VitianAction {
     CancelOtp,
     SetEnabled { enabled: bool },
     Disconnect,
+}
+
+impl std::fmt::Debug for VitianAction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Connect => f.write_str("Connect"),
+            Self::SubmitOtp { .. } => f
+                .debug_struct("SubmitOtp")
+                .field("code", &"[REDACTED]")
+                .finish(),
+            Self::ResendOtp => f.write_str("ResendOtp"),
+            Self::CancelOtp => f.write_str("CancelOtp"),
+            Self::SetEnabled { enabled } => f
+                .debug_struct("SetEnabled")
+                .field("enabled", enabled)
+                .finish(),
+            Self::Disconnect => f.write_str("Disconnect"),
+        }
+    }
 }
 
 #[boltffi::export]
@@ -134,20 +166,31 @@ impl Core {
         self.0.dismiss_notice(flow, notice_id, revision);
     }
 
+    /// Developer preview of a config state, enforced like the real config
+    /// (a previewed force-update or login pause really gates the app), so a
+    /// non-`Off` preview is debuggable-only at the bindings too — the core
+    /// does not gate this one. `Off` always lands: clearing a preview must
+    /// never be refused.
     pub fn set_config_preview(&self, flow: String, preview: ConfigPreviewKind) {
+        if preview != ConfigPreviewKind::Off && !debuggable() {
+            return;
+        }
         self.0.set_config_preview(flow, preview);
     }
 
     // --- Consent & Routes ---
 
+    #[cfg(feature = "remote-server")]
     pub fn consent_answer(&self, flow: String, id: u64, answer: ConsentAnswer) {
         self.0.consent_answer(flow, id, answer);
     }
 
+    #[cfg(feature = "remote-server")]
     pub fn cookie_consent_remembered(&self, flow: String) -> Vec<CookieKind> {
         self.0.cookie_consent_remembered(flow)
     }
 
+    #[cfg(feature = "remote-server")]
     pub fn set_cookie_consent(
         &self,
         flow: String,
@@ -203,10 +246,12 @@ impl Core {
 
     // --- Handover & Connected Apps / Keys ---
 
+    #[cfg(feature = "remote-server")]
     pub fn handover(&self, flow: String, event: HandoverEvent) -> Vec<HandoverEffect> {
         self.0.handover(flow, event)
     }
 
+    #[cfg(feature = "remote-server")]
     pub async fn answer_handover(
         &self,
         flow: String,
@@ -221,14 +266,17 @@ impl Core {
         .await
     }
 
+    #[cfg(feature = "remote-server")]
     pub async fn connected_apps(&self, flow: String) -> Result<ConnectedApps, CoreError> {
         catch_async_result(self.0.connected_apps(flow)).await
     }
 
+    #[cfg(feature = "remote-server")]
     pub async fn link_phone(&self, flow: String) -> Result<(), CoreError> {
         catch_async_result(self.0.link_phone(flow)).await
     }
 
+    #[cfg(feature = "remote-server")]
     pub async fn create_key(
         &self,
         flow: String,
@@ -239,14 +287,17 @@ impl Core {
         catch_async_result(self.0.create_key(flow, outings, pair_code, name)).await
     }
 
+    #[cfg(feature = "remote-server")]
     pub async fn pair_app(&self, flow: String, code: String) -> Result<Option<PairApp>, CoreError> {
         catch_async_result(self.0.pair_app(flow, code)).await
     }
 
+    #[cfg(feature = "remote-server")]
     pub async fn move_keys(&self, flow: String, from: Option<String>) -> Result<u32, CoreError> {
         catch_async_result(self.0.move_keys(flow, from)).await
     }
 
+    #[cfg(feature = "remote-server")]
     pub async fn key_action(&self, flow: String, action: KeyAction) -> Result<(), CoreError> {
         catch_async_result(async move {
             match action {
@@ -263,6 +314,7 @@ impl Core {
         .await
     }
 
+    #[cfg(feature = "remote-server")]
     pub async fn pending_session_requests(
         &self,
         flow: String,
@@ -272,10 +324,12 @@ impl Core {
 
     // --- Regno Sharing & Server Account ---
 
+    #[cfg(feature = "remote-server")]
     pub async fn regno_sharing(&self, flow: String) -> RegnoSharing {
         catch_async_or(self.0.regno_sharing(flow), |_| RegnoSharing::Declined).await
     }
 
+    #[cfg(feature = "remote-server")]
     pub async fn ask_regno_sharing(
         &self,
         flow: String,
@@ -284,6 +338,7 @@ impl Core {
         catch_async_result(self.0.ask_regno_sharing(flow, ask)).await
     }
 
+    #[cfg(feature = "remote-server")]
     pub async fn set_regno_sharing(
         &self,
         flow: String,
@@ -292,6 +347,7 @@ impl Core {
         catch_async_result(self.0.set_regno_sharing(flow, answer)).await
     }
 
+    #[cfg(feature = "remote-server")]
     pub async fn server_account(&self, flow: String) -> Result<ServerAccount, CoreError> {
         catch_async_result(self.0.server_account(flow)).await
     }
@@ -308,6 +364,7 @@ impl Core {
         catch_async_result(self.0.forwarding_phones(flow)).await
     }
 
+    #[cfg(feature = "remote-server")]
     pub async fn server_action(&self, flow: String, action: ServerAction) -> Result<(), CoreError> {
         catch_async_result(async move {
             match action {
@@ -336,6 +393,7 @@ impl Core {
         .await
     }
 
+    #[cfg(feature = "remote-server")]
     pub async fn resend_server_password(
         &self,
         flow: String,

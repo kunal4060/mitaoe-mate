@@ -20,6 +20,7 @@ fun rememberSyncedTextFieldState(value: String, onValueChange: (String) -> Unit)
             if (it != sync.held) {
                 sync.held = it
                 sync.sent += it
+                trimSent(sync.sent)
                 change(it)
             }
         }
@@ -27,7 +28,11 @@ fun rememberSyncedTextFieldState(value: String, onValueChange: (String) -> Unit)
     LaunchedEffect(value) {
         when (value) {
             state.text.toString() -> sync.settle(value)
-            in sync.sent -> Unit
+            in sync.sent -> {
+                // Acknowledged echo: drop it and everything before it, so a later
+                // genuine reset to one of those values is not mistaken for an echo.
+                repeat(sync.sent.indexOf(value) + 1) { sync.sent.removeAt(0) }
+            }
             else -> {
                 sync.settle(value)
                 state.setTextAndPlaceCursorAtEnd(value)
@@ -35,6 +40,19 @@ fun rememberSyncedTextFieldState(value: String, onValueChange: (String) -> Unit)
         }
     }
     return state
+}
+
+/**
+ * Bound the unacknowledged-edit history by count AND total characters: count
+ * alone kept 64 full copies of a pasted megabyte (one per keystroke after the
+ * paste) alive for the field's lifetime. The newest edit always stays — it is
+ * the one an echo is most likely to name — even if it alone exceeds the budget.
+ */
+internal fun trimSent(sent: MutableList<String>) {
+    var chars = sent.sumOf { it.length }
+    while (sent.size > 1 && (sent.size > 64 || chars > 8_192)) {
+        chars -= sent.removeAt(0).length
+    }
 }
 
 private class Sync(var held: String) {

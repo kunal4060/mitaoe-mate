@@ -136,10 +136,11 @@ fn positional<const N: usize>() -> Columns<N> {
     std::array::from_fn(Some)
 }
 
-/// The text of each field, or `None` when the row is too short to be data.
+/// The text of each field; a row missing trailing cells reads them as
+/// empty rather than being dropped. `None` only when no column is mapped.
 fn read_fields<const N: usize>(cells: &[&str], columns: &Columns<N>) -> Option<[String; N]> {
-    let last = columns.iter().flatten().max()?;
-    (cells.len() > *last).then(|| columns.map(|c| word_cell(c.and_then(|i| cells.get(i)))))
+    columns.iter().flatten().next()?;
+    Some(columns.map(|c| word_cell(c.and_then(|i| cells.get(i)))))
 }
 
 fn has_digit(s: &str) -> bool {

@@ -46,6 +46,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -53,6 +54,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
@@ -69,24 +71,41 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.composables.icons.lucide.ArrowRight
 import com.composables.icons.lucide.Check
 import com.composables.icons.lucide.Lucide
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import mitaoemate.ui.AppPalette
 import mitaoemate.ui.AppTheme
+import mitaoemate.ui.autoMirrored
 import mitaoemate.ui.ButtonSize
+import mitaoemate.ui.confirmKeys
+import mitaoemate.ui.sliderKeys
 import mitaoemate.ui.Feature
-import mitaoemate.ui.FloatingNavBarHeight
 import mitaoemate.ui.FloatingNavBarPad
+import mitaoemate.ui.floatingNavBarHeight
 import mitaoemate.ui.Tone
 import mitaoemate.ui.rememberHaptics
 import mitaoemate.ui.system.ActionPhase
@@ -160,9 +179,9 @@ object RetroPixelPack : ThemePack {
                 PARAM_BEVEL to 0.7f,
             ),
         ),
-        previewPrimary = Color(0xFF3B5DC9),
-        previewSurface = Color(0xFFF4F1DE),
-        previewAccent = Color(0xFFE07A5F),
+        previewPrimary = Color(0xFF2E4EC4),
+        previewSurface = Color(0xFFEFE8D2),
+        previewAccent = Color(0xFFB53847),
         previewKind = PreviewKind.Pixel,
     )
 
@@ -177,7 +196,7 @@ private val Pixel16Palette = ThemePalette(
     id = PIXEL16_PALETTE_ID,
     label = "16-Bit Cartridge",
     primarySwatch = Color(0xFF2E4EC4),
-    accentSwatch = Color(0xFFD95763),
+    accentSwatch = Color(0xFFB53847),
     surfaceSwatch = Color(0xFFF6F2E2),
     resolve = ::resolvePixel16Palette,
 )
@@ -194,7 +213,7 @@ private fun resolvePixel16Palette(dark: Boolean, pureBlack: Boolean): Pair<Color
             onSecondary = Color(0xFFFFFDF4),
             secondaryContainer = Color(0xFFE4DCBE),
             onSecondaryContainer = Color(0xFF1B1B26),
-            tertiary = Color(0xFFD95763),
+            tertiary = Color(0xFFB53847), // darkened: onTertiary 5.69:1, as-text 4.73:1 (was 3.75/3.12)
             onTertiary = Color(0xFFFFFDF4),
             tertiaryContainer = Color(0xFFFFDADE),
             onTertiaryContainer = Color(0xFF54101A),
@@ -207,7 +226,7 @@ private fun resolvePixel16Palette(dark: Boolean, pureBlack: Boolean): Pair<Color
             surfaceTint = Color(0xFF2E4EC4),
             inverseSurface = Color(0xFF1E2034),
             inverseOnSurface = Color(0xFFF6F2E2),
-            error = Color(0xFFC82838),
+            error = Color(0xFFBE2434), // darkened: as-text 4.91:1 (was 4.49)
             onError = Color(0xFFFFFDF4),
             errorContainer = Color(0xFFFFDAD8),
             onErrorContainer = Color(0xFF490610),
@@ -300,10 +319,15 @@ private fun ResolvedDesign.pixelMetrics(
     val notch = param(PARAM_NOTCH, 0.5f)
     val shadow = param(PARAM_SHADOW, 0.6f)
     val bevel = param(PARAM_BEVEL, 0.7f)
+    // Same scale bounds as DesignConfig.normalized, re-applied so a manually
+    // constructed ResolvedDesign cannot produce a NaN Dp (roundToInt(NaN) throws
+    // in the pixel frame renderer).
+    val borderScale = if (config.borderScale.isFinite()) config.borderScale.coerceIn(0.5f, 2f) else 1f
+    val shadowScale = if (config.shadowScale.isFinite()) config.shadowScale.coerceIn(0f, 2f) else 1f
     return PixelMetrics(
         stepDp = (baseStep * notch).coerceIn(0f, 8f).dp,
-        borderDp = (baseBorder * config.borderScale).coerceIn(0f, 4f).dp,
-        shadowDp = (baseShadow * shadow * config.shadowScale).coerceIn(0f, 8f).dp,
+        borderDp = (baseBorder * borderScale).coerceIn(0f, 4f).dp,
+        shadowDp = (baseShadow * shadow * shadowScale).coerceIn(0f, 8f).dp,
         bevelStrength = bevel,
     )
 }
@@ -347,9 +371,14 @@ object RetroPixelSurfaceRenderer : SurfaceRenderer {
     }
 
     @Composable
-    override fun badgeShape(role: BadgeRole, variant: Int): Shape = when (role) {
-        BadgeRole.Hero, BadgeRole.Status, BadgeRole.Watermark -> remember { PixelOctagonShape(5.dp) }
-        BadgeRole.Icon, BadgeRole.Avatar -> remember { PixelNotchShape(3.dp) }
+    override fun badgeShape(role: BadgeRole, variant: Int): Shape {
+        val notch = LocalDesign.current.param(PARAM_NOTCH, 0.5f)
+        // Bases calibrated so the default notch (0.5) keeps the old 5dp/3dp steps.
+        val step = ((if (role == BadgeRole.Icon || role == BadgeRole.Avatar) 6f else 10f) * notch).coerceIn(0f, 8f).dp
+        return when (role) {
+            BadgeRole.Hero, BadgeRole.Status, BadgeRole.Watermark -> remember(step) { PixelOctagonShape(step) }
+            BadgeRole.Icon, BadgeRole.Avatar -> remember(step) { PixelNotchShape(step) }
+        }
     }
 
     @Composable
@@ -401,23 +430,25 @@ object RetroPixelSurfaceRenderer : SurfaceRenderer {
             else -> pixelInkBorder(scheme, dark)
         }
         val intenseHighlight = role == SurfaceRole.TilePrimary
+        val topBar = role == SurfaceRole.TopBar
         val m = modifier
             .graphicsLayer {
-                translationX = shiftPx
-                translationY = shiftPx
+                translationX = if (topBar) 0f else shiftPx
+                translationY = if (topBar) 0f else shiftPx
             }
             .pixelFrame(
                 fill = fill,
-                borderColor = resolvedBorder,
+                borderColor = if (topBar) Color.Transparent else resolvedBorder,
                 shadowColor = pixelHardShadow(scheme, dark),
-                highlightColor = pixelHighlight(dark, intense = intenseHighlight),
+                highlightColor = if (topBar) Color.Transparent else pixelHighlight(dark, intense = intenseHighlight),
                 stepDp = metrics.stepDp,
-                borderDp = metrics.borderDp,
+                borderDp = if (topBar) 0.dp else metrics.borderDp,
                 shadowOffsetDp = metrics.shadowDp,
                 pressed = activePress,
                 shadeColor = pixelShade(dark, metrics.bevelStrength),
-                bevelStrength = metrics.bevelStrength,
+                bevelStrength = if (topBar) 0f else metrics.bevelStrength,
             )
+            .clip(PixelNotchShape(metrics.stepDp))
             .then(
                 if (onClick != null) {
                     Modifier.clickable(
@@ -448,13 +479,15 @@ private fun RetroBadgeImpl(
     val design = LocalDesign.current
     val bevelStrength = if (role == BadgeRole.Watermark) 0f else design.param(PARAM_BEVEL, 0.7f)
     val octagon = role == BadgeRole.Hero || role == BadgeRole.Status || role == BadgeRole.Watermark
-    val stepDp = if (octagon) 5.dp else 3.dp
-    val borderDp = if (role == BadgeRole.Watermark && borderColor == null) 0.dp else 2.dp
-    val shadowDp = when (role) {
-        BadgeRole.Icon, BadgeRole.Avatar -> 2.dp
-        BadgeRole.Hero, BadgeRole.Status -> 3.dp
-        BadgeRole.Watermark -> 0.dp
-    }
+    // Bases calibrated so preset defaults keep the old 5/3dp step, 2dp border, 3/2dp shadow.
+    val metrics = design.pixelMetrics(
+        baseStep = if (octagon) 10f else 6f,
+        baseBorder = 1.6f,
+        baseShadow = if (octagon) 4.17f else 2.78f,
+    )
+    val stepDp = metrics.stepDp
+    val borderDp = if (role == BadgeRole.Watermark && borderColor == null) 0.dp else metrics.borderDp
+    val shadowDp = if (role == BadgeRole.Watermark) 0.dp else metrics.shadowDp
     val resolvedBorder = borderColor ?: pixelInkBorder(scheme, dark)
     val intenseHighlight = fill.luminance() < 0.45f
 
@@ -551,7 +584,7 @@ object RetroPixelControlRenderer : ControlRenderer {
         Row(
             modifier = modifier
                 .defaultMinSize(minHeight = size.min)
-                .alpha(if (enabled) 1f else 0.48f)
+                .alpha(if (enabled) 1f else 0.55f)
                 .graphicsLayer {
                     translationX = shiftPx
                     translationY = shiftPx
@@ -639,7 +672,7 @@ object RetroPixelControlRenderer : ControlRenderer {
         Row(
             modifier = modifier
                 .defaultMinSize(minHeight = size.min)
-                .alpha(if (phase == ActionPhase.Idle && onPress == null) 0.48f else 1f)
+                .alpha(if (phase == ActionPhase.Idle && onPress == null) 0.55f else 1f)
                 .graphicsLayer {
                     translationX = shiftPx
                     translationY = shiftPx
@@ -741,9 +774,9 @@ object RetroPixelControlRenderer : ControlRenderer {
 
         Box(
             modifier = modifier
-                .size(44.dp)
+                .size(48.dp) // 48dp touch target (was 44dp)
                 .semantics { contentDescription = label }
-                .alpha(if (enabled) 1f else 0.45f)
+                .alpha(if (enabled) 1f else 0.55f)
                 .graphicsLayer {
                     translationX = shiftPx
                     translationY = shiftPx
@@ -802,7 +835,7 @@ object RetroPixelControlRenderer : ControlRenderer {
         Row(
             modifier = modifier
                 .defaultMinSize(minHeight = 36.dp)
-                .alpha(if (enabled) 1f else 0.45f)
+                .alpha(if (enabled) 1f else 0.55f)
                 .graphicsLayer {
                     translationX = shiftPx
                     translationY = shiftPx
@@ -823,9 +856,13 @@ object RetroPixelControlRenderer : ControlRenderer {
                     interactionSource = interaction,
                     indication = null,
                     enabled = enabled,
-                    role = Role.Tab,
+                    role = Role.Checkbox,
                     onClick = onClick,
                 )
+                .semantics {
+                    this.selected = selected
+                    toggleableState = if (selected) ToggleableState.On else ToggleableState.Off
+                }
                 .padding(horizontal = 12.dp, vertical = 7.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
             verticalAlignment = Alignment.CenterVertically,
@@ -924,11 +961,20 @@ private fun RetroProgressTrackImpl(
     val ink = pixelInkBorder(scheme, dark)
     val recessColor = lerp(trackColor, ink, if (dark) 0.42f else 0.25f)
     val blockHighlight = pixelHighlight(dark, intense = true)
-    val clamped = progress.coerceIn(0f, 1f)
-    val barHeight = (height + 4.dp).coerceAtLeast(10.dp)
+    val clamped = if (progress.isFinite()) progress.coerceIn(0f, 1f) else 0f
+    val barHeight = ((if (height.value.isFinite()) height.value else 6f) + 4f).coerceAtLeast(10f).dp
     val extra = if (threshold != null || marker != null) 8.dp else 0.dp
+    // Mirror the whole canvas in RTL (as RetroSliderImpl does) so the filled
+    // blocks anchor at the start (right) edge and the threshold/marker x
+    // positions invert with them; drawing below stays in LTR coordinates.
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
 
-    Canvas(modifier.fillMaxWidth().height(barHeight + extra)) {
+    Canvas(
+        modifier
+            .fillMaxWidth()
+            .height(barHeight + extra)
+            .graphicsLayer { scaleX = if (rtl) -1f else 1f },
+    ) {
         if (size.width < 4f || size.height < 4f) return@Canvas
         val barH = barHeight.toPx().roundToInt().toFloat()
         val barTop = ((size.height - barH) * 0.5f).roundToInt().toFloat()
@@ -977,7 +1023,7 @@ private fun RetroProgressTrackImpl(
         }
 
         // Crisp rectangular vertical threshold marker (e.g. 75% attendance line).
-        threshold?.let { t ->
+        threshold?.takeIf { it.isFinite() }?.let { t ->
             val haloW = 6.dp.toPx().roundToInt().toFloat()
             val lineW = 2.dp.toPx().roundToInt().toFloat().coerceAtLeast(2f)
             val minX = haloW * 0.5f
@@ -1000,7 +1046,7 @@ private fun RetroProgressTrackImpl(
         }
 
         // Crisp square pixel marker dot (no circles).
-        marker?.let { m ->
+        marker?.takeIf { it.isFinite() }?.let { m ->
             val dot = 6.dp.toPx().roundToInt().toFloat()
             val haloPad = 2.dp.toPx().roundToInt().toFloat()
             val halfTotal = dot * 0.5f + haloPad
@@ -1043,7 +1089,7 @@ private fun RetroSegmentedChromeImpl(
                 shadowColor = pixelHardShadow(scheme, dark),
                 highlightColor = pixelHighlight(dark),
                 stepDp = metrics.stepDp,
-                borderDp = metrics.borderDp.coerceAtLeast(2.dp),
+                borderDp = metrics.borderDp,
                 shadowOffsetDp = metrics.shadowDp,
                 pressed = false,
                 shadeColor = pixelShade(dark, metrics.bevelStrength),
@@ -1063,7 +1109,7 @@ private fun RetroSegmentedPillImpl(
     val scheme = MaterialTheme.colorScheme
     val dark = scheme.surface.luminance() < 0.5f
     val design = LocalDesign.current
-    val metrics = design.pixelMetrics(baseStep = 3.2f, baseBorder = 2.0f, baseShadow = 2.0f)
+    val metrics = design.pixelMetrics(baseStep = 3.2f, baseBorder = 1.6f, baseShadow = 2.08f) // defaults: 2dp border, 1.5dp shadow
     val resolvedBorder = borderColor ?: pixelInkBorder(scheme, dark)
     val intenseHighlight = fill.luminance() < 0.45f
 
@@ -1074,8 +1120,8 @@ private fun RetroSegmentedPillImpl(
             shadowColor = pixelHardShadow(scheme, dark).copy(alpha = 0.55f),
             highlightColor = pixelHighlight(dark, intense = intenseHighlight),
             stepDp = metrics.stepDp,
-            borderDp = 2.dp,
-            shadowOffsetDp = 1.5.dp,
+            borderDp = metrics.borderDp,
+            shadowOffsetDp = metrics.shadowDp,
             pressed = false,
             shadeColor = pixelShade(dark, metrics.bevelStrength),
             bevelStrength = metrics.bevelStrength,
@@ -1111,6 +1157,7 @@ private fun RetroSwitchImpl(
         val shadow = pixelHardShadow(scheme, dark)
         val highlight = pixelHighlight(dark, intense = checked)
         val shade = pixelShade(dark, metrics.bevelStrength)
+        val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
 
         val toggleMod = if (onCheckedChange != null) {
             Modifier.toggleable(
@@ -1120,13 +1167,16 @@ private fun RetroSwitchImpl(
                 onValueChange = onCheckedChange,
             )
         } else {
-            Modifier
+            Modifier.semantics {
+                toggleableState = if (checked) ToggleableState.On else ToggleableState.Off
+                if (!enabled) disabled()
+            }
         }
 
         Canvas(
             modifier = modifier
                 .size(width = 54.dp, height = 30.dp)
-                .alpha(if (enabled) 1f else 0.45f)
+                .alpha(if (enabled) 1f else 0.55f)
                 .then(toggleMod),
         ) {
             val borderPx = metrics.borderDp.toPx()
@@ -1154,13 +1204,13 @@ private fun RetroSwitchImpl(
             if (checked) {
                 drawRect(
                     color = scheme.onPrimary.copy(alpha = 0.85f),
-                    topLeft = Offset(9.dp.toPx().roundToInt().toFloat(), pipY - pip * 0.5f),
+                    topLeft = Offset((if (rtl) size.width - 13.dp.toPx() else 9.dp.toPx()).roundToInt().toFloat(), pipY - pip * 0.5f),
                     size = Size(pip, pip * 2f),
                 )
             } else {
                 drawRect(
                     color = scheme.onSurfaceVariant.copy(alpha = 0.5f),
-                    topLeft = Offset((size.width - 13.dp.toPx()).roundToInt().toFloat(), pipY),
+                    topLeft = Offset((if (rtl) 9.dp.toPx() else size.width - 13.dp.toPx()).roundToInt().toFloat(), pipY),
                     size = Size(pip, pip),
                 )
             }
@@ -1169,7 +1219,8 @@ private fun RetroSwitchImpl(
             val pad = (borderPx + 2.dp.toPx()).roundToInt().toFloat()
             val thumbSize = (size.height - pad * 2f).coerceAtLeast(10f).roundToInt().toFloat()
             val travel = (size.width - pad * 2f - thumbSize).coerceAtLeast(0f)
-            val thumbX = (pad + travel * thumbFraction).roundToInt().toFloat()
+            val frac = thumbFraction.coerceIn(0f, 1f) // spring overshoot must not push the thumb into the border
+            val thumbX = (pad + travel * (if (rtl) 1f - frac else frac)).roundToInt().toFloat()
             val thumbY = pad
 
             translate(left = thumbX, top = thumbY) {
@@ -1205,6 +1256,28 @@ private fun RetroSwitchImpl(
         }
     }
 
+/** Fraction of [value] in [lo]..[hi] in Double: a finite Float range wider than
+ *  Float.MAX_VALUE (e.g. -3e38..3e38) overflows the span to infinity in Float and
+ *  the fraction/value degenerate to NaN, which coerceIn passes through. */
+internal fun pixelSliderFraction(value: Float, lo: Float, hi: Float): Float {
+    // NaN bounds make span NaN (span <= 0 is false) and -inf..+inf makes the
+    // quotient NaN; coerceIn passes NaN through to the thumb position.
+    if (!value.isFinite() || !lo.isFinite() || !hi.isFinite()) return 0f
+    val span = hi.toDouble() - lo.toDouble()
+    if (span <= 0.0) return 0f
+    return ((value.toDouble() - lo.toDouble()) / span).coerceIn(0.0, 1.0).toFloat()
+}
+
+internal fun pixelSliderValue(norm: Float, lo: Float, hi: Float): Float {
+    // Reversed bounds would make coerceIn(lo, hi) below throw; non-finite
+    // bounds would hand NaN/infinity to onValueChange.
+    if (!lo.isFinite() || !hi.isFinite()) return if (lo.isFinite()) lo else 0f
+    if (hi <= lo) return lo
+    val n = if (norm.isFinite()) norm.coerceIn(0f, 1f).toDouble() else 0.0
+    return (lo.toDouble() + n * (hi.toDouble() - lo.toDouble()))
+        .coerceIn(lo.toDouble(), hi.toDouble()).toFloat()
+}
+
 @Composable
 private fun RetroSliderImpl(
     value: Float,
@@ -1219,8 +1292,9 @@ private fun RetroSliderImpl(
         val design = LocalDesign.current
         val metrics = design.pixelMetrics(baseStep = 2.5f, baseBorder = 1.75f, baseShadow = 2.5f)
 
-        val span = (valueRange.endInclusive - valueRange.start).coerceAtLeast(1e-6f)
-        val fraction = ((value - valueRange.start) / span).coerceIn(0f, 1f)
+        val rangeStart = if (valueRange.start.isFinite()) valueRange.start else 0f
+        val safeEnd = maxOf(if (valueRange.endInclusive.isFinite()) valueRange.endInclusive else rangeStart, rangeStart)
+        val fraction = pixelSliderFraction(value, rangeStart, safeEnd)
         val latestOnValueChange by rememberUpdatedState(onValueChange)
         val latestOnFinished by rememberUpdatedState(onValueChangeFinished)
         val latestRange by rememberUpdatedState(valueRange)
@@ -1228,13 +1302,16 @@ private fun RetroSliderImpl(
         var widthPx by remember { mutableFloatStateOf(1f) }
         val thumbDp = 22.dp
         val thumbPx = with(LocalDensity.current) { thumbDp.toPx() }
+        val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
 
         fun dispatchAtX(x: Float) {
             val usable = (widthPx - thumbPx).coerceAtLeast(1f)
-            val norm = ((x - thumbPx * 0.5f) / usable).coerceIn(0f, 1f)
+            val rawNorm = ((x - thumbPx * 0.5f) / usable).coerceIn(0f, 1f)
+            val norm = if (rtl) 1f - rawNorm else rawNorm
             val range = latestRange
-            val mapped = range.start + norm * (range.endInclusive - range.start)
-            latestOnValueChange(mapped.coerceIn(range.start, range.endInclusive))
+            val lo = if (range.start.isFinite()) range.start else 0f
+            val hi = maxOf(if (range.endInclusive.isFinite()) range.endInclusive else lo, lo)
+            latestOnValueChange(pixelSliderValue(norm, lo, hi))
         }
 
         val ink = pixelInkBorder(scheme, dark)
@@ -1246,20 +1323,39 @@ private fun RetroSliderImpl(
         val segHighlight = pixelHighlight(dark, intense = true)
         val thumbFill = scheme.surfaceContainerLowest
 
+        val clampedValue = if (value.isFinite()) value.coerceIn(rangeStart, safeEnd) else rangeStart
         Box(
             modifier = modifier
                 .fillMaxWidth()
-                .height(36.dp)
-                .alpha(if (enabled) 1f else 0.45f)
+                .height(48.dp)
+                .alpha(if (enabled) 1f else 0.55f)
                 .onSizeChanged { widthPx = it.width.toFloat().coerceAtLeast(1f) }
-                .pointerInput(enabled) {
+                .semantics {
+                    progressBarRangeInfo = ProgressBarRangeInfo(clampedValue, rangeStart..safeEnd)
+                    if (!enabled) disabled()
+                    if (enabled) {
+                        setProgress { target ->
+                            latestOnValueChange(if (target.isFinite()) target.coerceIn(rangeStart, safeEnd) else rangeStart)
+                            latestOnFinished?.invoke()
+                            true
+                        }
+                    }
+                }
+                .sliderKeys(enabled, rtl) { delta ->
+                    val target = pixelSliderValue(fraction + delta, rangeStart, safeEnd)
+                    if (target != clampedValue) {
+                        latestOnValueChange(target)
+                        latestOnFinished?.invoke()
+                    }
+                }
+                .pointerInput(enabled, rtl, thumbPx) {
                     if (!enabled) return@pointerInput
                     detectTapGestures { offset ->
                         dispatchAtX(offset.x)
                         latestOnFinished?.invoke()
                     }
                 }
-                .pointerInput(enabled) {
+                .pointerInput(enabled, rtl, thumbPx) {
                     if (!enabled) return@pointerInput
                     detectHorizontalDragGestures(
                         onDragStart = { offset -> dispatchAtX(offset.x) },
@@ -1272,7 +1368,7 @@ private fun RetroSliderImpl(
                 },
             contentAlignment = Alignment.Center,
         ) {
-            Canvas(Modifier.fillMaxSize()) {
+            Canvas(Modifier.fillMaxSize().graphicsLayer { scaleX = if (rtl) -1f else 1f }) {
                 val trackH = 14.dp.toPx().roundToInt().toFloat()
                 val trackY = ((size.height - trackH) * 0.5f).roundToInt().toFloat()
                 val padX = (thumbPx * 0.5f).roundToInt().toFloat()
@@ -1375,20 +1471,80 @@ private fun RetroSlideToConfirmImpl(
         val density = LocalDensity.current
         val scope = rememberCoroutineScope()
         val latestOnConfirm by rememberUpdatedState(onConfirm)
+        val latestConfirmed by rememberUpdatedState(confirmed)
 
         val progress = remember { Animatable(if (confirmed) 1f else 0f) }
         val flash = remember { Animatable(0f) }
+        // Thumb sits at CenterStart (right in RTL); offset/drag are physical, so both flip sign in RTL.
+        val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+        var dragging by remember { mutableStateOf(false) }
+        var dragGen by remember { mutableStateOf(0) }
+        // True while the confirm settle animation runs: a second drag in that window
+        // must neither snap-cancel the settle nor fire onConfirm a second time.
+        var settling by remember { mutableStateOf(false) }
+        // One confirm per arming: until the parent flips `confirmed` (or the
+        // reset below re-arms after a rejection), a second slide or TalkBack
+        // double-tap must not fire onConfirm again (same latch as Expressive).
+        var fired by remember { mutableStateOf(false) }
+        var dragProgress by remember { mutableFloatStateOf(0f) }
         var trackWidthPx by remember { mutableFloatStateOf(1f) }
-        val thumbSizeDp = 44.dp
-        val padDp = 5.dp
+        val thumbSizeDp = 48.dp
+        val padDp = 4.dp
         val thumbPx = with(density) { thumbSizeDp.toPx() }
         val padPx = with(density) { padDp.toPx() }
+        // pointerInput below is keyed only on enabled/confirmed/rtl, so a
+        // motion change in Theme Studio would otherwise leave settle stale.
+        val latestReduced by rememberUpdatedState(reduced)
+        val latestDesign by rememberUpdatedState(design)
+        // Reduced motion: settle instantly instead of springing across the track.
+        suspend fun settle(target: Float, fast: Boolean) {
+            if (latestReduced) {
+                progress.snapTo(target)
+            } else {
+                progress.animateTo(
+                    target,
+                    if (fast) latestDesign.motion.fastSpatialSpec() else latestDesign.motion.defaultSpatialSpec(),
+                )
+            }
+        }
+        fun fire(): Boolean {
+            if (fired) return false
+            fired = true
+            latestOnConfirm()
+            return true
+        }
+        // Controlled component: if the parent never flips `confirmed`
+        // (rejected / async failure), the thumb must not stay parked at the
+        // end under an unconfirmed label. Give a synchronous flip a beat.
+        suspend fun resetIfUnconfirmed() {
+            delay(400)
+            if (!latestConfirmed && !dragging) {
+                settle(0f, fast = false)
+                fired = false
+            }
+        }
 
         LaunchedEffect(confirmed) {
-            progress.animateTo(if (confirmed) 1f else 0f, design.motion.fastSpatialSpec())
-            if (confirmed && !reduced) {
+            // Confirming mid-drag restarts pointerInput without onDragCancel;
+            // clear the drag or queued snapTo launches fight the settle.
+            if (confirmed) {
+                dragging = false
+                dragGen++
+            }
+            // Parent reset (confirmed true -> false) re-arms; initial false no-op.
+            if (!confirmed) fired = false
+            if (!dragging) settle(if (confirmed) 1f else 0f, fast = true)
+            if (confirmed && !latestReduced) {
                 flash.snapTo(1f)
                 flash.animateTo(0f, tween(durationMillis = 220, easing = LinearEasing))
+            }
+        }
+        LaunchedEffect(enabled) {
+            // Disabling mid-drag likewise strands the thumb mid-track.
+            if (!enabled && dragging) {
+                dragging = false
+                dragGen++
+                settle(if (latestConfirmed) 1f else 0f, fast = false)
             }
         }
 
@@ -1407,8 +1563,23 @@ private fun RetroSlideToConfirmImpl(
         Box(
             modifier = modifier
                 .fillMaxWidth()
-                .height(54.dp)
-                .alpha(if (enabled) 1f else 0.5f)
+                .height(56.dp) // 48dp thumb + 4dp pad each side (was 54dp track / 44dp thumb / 5dp pad)
+                // Confirmed is a completed state at full alpha, not disabled.
+                .alpha(if (enabled || confirmed) 1f else 0.55f)
+                .semantics(mergeDescendants = true) {
+                    contentDescription = if (confirmed) confirmedLabel else label
+                    if (!enabled && !confirmed) disabled()
+                    // TalkBack path: the slide gesture alone is not operable (DESIGN-REVIEW P2 #17).
+                    // Role.Button + label null, else TalkBack repeats the contentDescription.
+                    if (enabled && !confirmed) {
+                        role = Role.Button
+                        onClick(label = null) {
+                            if (fire()) scope.launch { resetIfUnconfirmed() }
+                            true
+                        }
+                    }
+                }
+                .confirmKeys(enabled, confirmed) { if (fire()) scope.launch { resetIfUnconfirmed() } }
                 .pixelFrame(
                     fill = trackFill,
                     borderColor = ink,
@@ -1433,7 +1604,7 @@ private fun RetroSlideToConfirmImpl(
                         if (snappedW > 0f) {
                             drawRect(
                                 color = (if (confirmed) tones.success.base else scheme.primary).copy(alpha = 0.18f),
-                                topLeft = Offset(b, b),
+                                topLeft = Offset(if (rtl) size.width - b - snappedW else b, b),
                                 size = Size(snappedW, (size.height - b * 2f).coerceAtLeast(0f)),
                             )
                         }
@@ -1454,16 +1625,22 @@ private fun RetroSlideToConfirmImpl(
         ) {
             Text(
                 text = if (confirmed) confirmedLabel else label,
+                // Keep the label clear of the thumb at the start edge (logical
+                // start, so RTL mirrors with the thumb) and ellipsise instead
+                // of clipping under it.
+                modifier = Modifier.fillMaxWidth().padding(start = 56.dp, end = 16.dp),
                 style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
                 color = if (confirmed) tones.success.onSubtle else scheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
 
             Box(
                 modifier = Modifier
                     .align(Alignment.CenterStart)
                     .padding(padDp)
-                    .offset { IntOffset((progress.value * trackWidthPx).roundToInt(), 0) }
+                    .offset { IntOffset(((if (rtl) -1f else 1f) * progress.value.coerceIn(0f, 1f) * trackWidthPx).roundToInt(), 0) }
                     .size(thumbSizeDp)
                     .pixelFrame(
                         fill = thumbFill,
@@ -1477,37 +1654,65 @@ private fun RetroSlideToConfirmImpl(
                         shadeColor = shade,
                         bevelStrength = metrics.bevelStrength,
                     )
-                    .pointerInput(enabled, confirmed) {
+                    .pointerInput(enabled, confirmed, rtl) {
                         if (!enabled || confirmed) return@pointerInput
                         detectHorizontalDragGestures(
+                            onDragStart = { if (!settling) { dragGen++; dragging = true; dragProgress = progress.value } },
                             onDragEnd = {
+                                if (!dragging) return@detectHorizontalDragGestures
+                                dragging = false
+                                dragGen++
+                                val finalProgress = dragProgress
+                                if (finalProgress >= 0.82f) settling = true
                                 scope.launch {
-                                    if (progress.value >= 0.82f) {
-                                        haptics.confirm()
-                                        progress.animateTo(1f, design.motion.fastSpatialSpec())
-                                        if (!reduced) {
-                                            flash.snapTo(1f)
-                                            flash.animateTo(0f, tween(durationMillis = 220, easing = LinearEasing))
+                                    try {
+                                        if (latestConfirmed) {
+                                            settle(1f, fast = true)
+                                        } else if (finalProgress >= 0.82f) {
+                                            haptics.confirm()
+                                            settle(1f, fast = true)
+                                            if (!latestReduced) {
+                                                flash.snapTo(1f)
+                                                flash.animateTo(0f, tween(durationMillis = 220, easing = LinearEasing))
+                                            }
+                                            if (fire()) resetIfUnconfirmed()
+                                        } else {
+                                            settle(0f, fast = false)
+                                            // Re-drag below threshold after firing re-arms.
+                                            if (!latestConfirmed) fired = false
                                         }
-                                        latestOnConfirm()
-                                    } else {
-                                        progress.animateTo(0f, design.motion.defaultSpatialSpec())
+                                    } finally {
+                                        settling = false
                                     }
                                 }
                             },
                             onDragCancel = {
-                                scope.launch { progress.animateTo(0f, design.motion.defaultSpatialSpec()) }
+                                if (!dragging) return@detectHorizontalDragGestures
+                                dragging = false
+                                dragGen++
+                                // confirmed may have flipped mid-drag (pointerInput restart cancels
+                                // the gesture): settle to the confirmed end, not back to 0.
+                                scope.launch {
+                                    settle(if (latestConfirmed) 1f else 0f, fast = false)
+                                    if (!latestConfirmed) fired = false
+                                }
                             },
                         ) { _, drag ->
-                            scope.launch {
-                                progress.snapTo((progress.value + drag / trackWidthPx).coerceIn(0f, 1f))
-                            }
+                            // Accumulate synchronously: queued snapTo launches can run after
+                            // onDragEnd, which must decide from the final position, and a stale
+                            // snap must not cancel the settle animation.
+                            if (!dragging) return@detectHorizontalDragGestures
+                            dragProgress = (dragProgress + (if (rtl) -drag else drag) / trackWidthPx).coerceIn(0f, 1f)
+                            val target = dragProgress
+                            val gen = dragGen
+                            // A snap queued by a previous drag must not land in this one.
+                            scope.launch { if (dragging && gen == dragGen) progress.snapTo(target) }
                         }
                     },
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    imageVector = if (confirmed) Lucide.Check else Lucide.ArrowRight,
+                    imageVector = if (confirmed) Lucide.Check else Lucide.ArrowRight.autoMirrored(),
                     contentDescription = null,
                     modifier = Modifier.size(20.dp),
                     tint = if (confirmed) (if (dark) scheme.surface else Color.White) else scheme.onPrimary,
@@ -1606,13 +1811,17 @@ object PixelDockNavBarRenderer : NavBarRenderer {
         val latestPosition by rememberUpdatedState(position)
         val latestLift by rememberUpdatedState(lift)
         val latestVelocity by rememberUpdatedState(dragVelocity)
+        val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
 
         Box(
             modifier = modifier
                 .padding(horizontal = 12.dp)
                 .widthIn(max = maxWidth)
                 .fillMaxWidth()
-                .height(FloatingNavBarHeight)
+                // Font-scale-aware height (62dp at scale <= 1.3): the fixed
+                // height clipped the selected tab's two-line label at large
+                // font scales.
+                .height(floatingNavBarHeight())
                 .pixelFrame(
                     fill = dockFill,
                     borderColor = dockBorder,
@@ -1637,17 +1846,18 @@ object PixelDockNavBarRenderer : NavBarRenderer {
                         val pad = FloatingNavBarPad.toPx()
                         val trackW = (size.width - pad * 2f).coerceAtLeast(1f)
                         val trackH = (size.height - pad * 2f).coerceAtLeast(1f)
-                        val pos = latestPosition().coerceIn(0f, (count - 1).toFloat())
+                        val pos = latestPosition().takeIf { it.isFinite() }?.coerceIn(0f, (count - 1).toFloat()) ?: 0f
                         val slotW = trackW / count
 
-                        val liftNow = latestLift()
+                        val liftNow = latestLift().takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0f
                         val frac = abs(pos - pos.roundToInt()) * 2f
-                        val speedStretch = (abs(latestVelocity()) * 2.2f).coerceIn(0f, 1f)
+                        val speedStretch = (abs(latestVelocity().takeIf { it.isFinite() } ?: 0f) * 2.2f).coerceIn(0f, 1f)
                         val stretch = maxOf(frac * 0.08f, speedStretch * 0.10f) + liftNow * 0.04f
 
                         val blockW = (slotW * (1f + stretch)).coerceAtMost(trackW).roundToInt().toFloat()
                         val blockH = trackH.roundToInt().toFloat()
-                        val centerX = pad + (pos + 0.5f) * slotW
+                        // Row lays tabs out right-to-left in RTL; the indicator follows (position is a logical index).
+                        val centerX = if (rtl) size.width - pad - (pos + 0.5f) * slotW else pad + (pos + 0.5f) * slotW
                         val maxLeft = (size.width - pad - blockW).coerceAtLeast(pad)
                         val left = (centerX - blockW * 0.5f).coerceIn(pad, maxLeft).roundToInt().toFloat()
                         val liftOffset = (liftNow * 2.dp.toPx()).roundToInt().toFloat()
@@ -1706,7 +1916,7 @@ object PixelGridAtmosphere : AtmosphereRenderer {
     override fun Overlay(modifier: Modifier, intensity: Float) {
         val scheme = MaterialTheme.colorScheme
         val dark = scheme.surface.luminance() < 0.5f
-        val clamped = intensity.coerceIn(0f, 1f)
+        val clamped = if (intensity.isFinite()) intensity.coerceIn(0f, 1f) else 0f
         if (clamped <= 0.01f) return
 
         val dotColor = lerp(scheme.onBackground, scheme.primary, 0.3f)
@@ -1735,9 +1945,14 @@ private class PixelGrain(val scanlines: Path, val dots: Path, val accents: Path)
  * sparse lattice of double-size accent dots. Every rect snaps to whole pixels so nothing blurs.
  */
 private fun pixelGrain(size: Size, dotPx: Float, scanPx: Float, cellPx: Float): PixelGrain {
-    val px = dotPx.roundToInt().coerceAtLeast(1).toFloat()
-    val scanStep = scanPx.roundToInt().coerceAtLeast(3).toFloat()
-    val cell = cellPx.roundToInt().coerceAtLeast(8)
+    // A non-finite size would make the fill loops below run forever allocating
+    // rects; roundToInt(NaN) throws, so px params need the same guard.
+    if (!size.width.isFinite() || !size.height.isFinite() || size.width < 1f || size.height < 1f) {
+        return PixelGrain(Path(), Path(), Path())
+    }
+    val px = (if (dotPx.isFinite()) dotPx.roundToInt() else 1).coerceAtLeast(1).toFloat()
+    val scanStep = (if (scanPx.isFinite()) scanPx.roundToInt() else 3).coerceAtLeast(3).toFloat()
+    val cell = (if (cellPx.isFinite()) cellPx.roundToInt() else 8).coerceAtLeast(8)
     val scanlines = Path()
     var y = 0f
     while (y < size.height) {

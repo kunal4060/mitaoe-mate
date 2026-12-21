@@ -62,18 +62,38 @@ struct RawBundle {
     pages: BTreeMap<String, Box<RawValue>>,
 }
 
+/// Percent-encodes the key delimiters (and `%` itself) in one component, so
+/// a value containing e.g. `&type=TH` cannot collide with a different
+/// argument list, and a semester containing `?` cannot forge arguments.
+/// Ordinary ids/dates contain none of these, so shipped bundle keys are
+/// unchanged.
+fn encode_component(component: &str) -> String {
+    let mut out = String::with_capacity(component.len());
+    for ch in component.chars() {
+        match ch {
+            '%' => out.push_str("%25"),
+            '@' => out.push_str("%40"),
+            '?' => out.push_str("%3F"),
+            '&' => out.push_str("%26"),
+            '=' => out.push_str("%3D"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
 /// `name`, `name@semester`, then `?key=value&…` for the arguments, in the caller's order.
 fn key(name: &str, semester: Option<&str>, args: &[(&str, &str)]) -> String {
-    let mut key = name.to_string();
+    let mut key = encode_component(name);
     if let Some(semester) = semester {
         key.push('@');
-        key.push_str(semester);
+        key.push_str(&encode_component(semester));
     }
     for (i, (arg, value)) in args.iter().enumerate() {
         key.push(if i == 0 { '?' } else { '&' });
-        key.push_str(arg);
+        key.push_str(&encode_component(arg));
         key.push('=');
-        key.push_str(value);
+        key.push_str(&encode_component(value));
     }
     key
 }
@@ -96,8 +116,33 @@ fn demo_semesters(bundle: &RawBundle) -> Result<vtop_client::types::SemesterData
     Ok(list)
 }
 
+/// The bundle schemas this build reads are `1..=SCHEMA` (as `demo_page`'s
+/// on-disk filter already required): a schema-0 bundle was accepted here,
+/// written to disk by `open_demo`, then rejected there and silently replaced
+/// by the embedded bundle, while the RAM preview served it as-is.
+fn schema_error(schema: u32) -> Option<CoreError> {
+    match schema {
+        0 => Some(CoreError::Other {
+            reason: "Couldn't load the demo account data. Try again in a moment.".into(),
+        }),
+        s if s > SCHEMA => Some(CoreError::Other {
+            reason: "Update MITAOE Mate to use the demo account.".into(),
+        }),
+        _ => None,
+    }
+}
+
+/// Demo identity is case-insensitive, matching the Kotlin boot/shell gates
+/// (`DemoGate.kt`, `App.kt` compare with `ignoreCase`): sign-in normalises to
+/// upper case, but a restored saved account is not normalised, so an exact
+/// match here let a restored `demo2026` pass those gates yet be treated as a
+/// real account (standing Good, no demo pages, real fetch/re-login path).
+pub(crate) fn is_username(username: &str) -> bool {
+    username.eq_ignore_ascii_case(USERNAME)
+}
+
 pub(crate) fn is(account: &Account) -> bool {
-    account.username == USERNAME
+    is_username(&account.username)
 }
 
 pub(crate) fn unavailable() -> CoreError {
@@ -118,7 +163,7 @@ pub(crate) fn refuse(account: &Account) -> Result<(), CoreError> {
 impl Core {
     /// Signed in as the demo account (Kotlin hears it as [`vmate_domain::account::Standing::Demo`]).
     pub(crate) fn is_demo(&self) -> bool {
-        self.student().is_some_and(|username| username == USERNAME)
+        self.student().is_some_and(|username| is_username(&username))
     }
 
     /// True while temporarily previewing the demo account from `InviteGate` (100% in RAM;
@@ -143,6 +188,32 @@ impl Core {
         guard
             .as_ref()
             .map(|preview| preview.files.get(file).cloned())
+    }
+
+    /// The RAM files directly under `dir` in demo preview, sorted; `None`
+    /// when not in preview. Listing must come from RAM there: the folder on
+    /// disk is the real student's, and enumerating it both leaks their file
+    /// names into the preview and misses the demo files written to RAM.
+    pub(crate) fn demo_preview_files(&self, dir: &str) -> Option<Vec<String>> {
+        let guard = self
+            .shared
+            .demo_preview
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        guard.as_ref().map(|preview| {
+            let mut files: Vec<String> = preview
+                .files
+                .keys()
+                .filter(|file| {
+                    file.strip_prefix(dir).is_some_and(|rest| {
+                        rest.starts_with('/') && !rest[1..].contains('/')
+                    })
+                })
+                .cloned()
+                .collect();
+            files.sort();
+            files
+        })
     }
 
     /// Writes `file` into RAM when demo preview is active; returns `true` if handled in RAM.
@@ -175,7 +246,14 @@ impl Core {
 
     /// Enters the demo account temporarily in RAM without writing anything to disk. Reopening
     /// the app (or signing out of the preview) restores the student's saved account cleanly.
+    /// On `Shared::session_turn` like every other session transition: installing the
+    /// preview session must not interleave with a sign-out's uninstall/clear or a
+    /// sign-in's activation/install. The preview deliberately does not activate or
+    /// clear the shared cookies — they stay the real student's, untouched, and exit
+    /// restores that session over them — so the turn is what keeps that overlay
+    /// atomic against the transitions that do touch the store.
     pub async fn enter_demo_preview(&self, flow: String) -> Result<(), CoreError> {
+        let _turn = self.shared.session_turn.lock().await;
         traced("enter_demo_preview", &flow, async {
             self.open_demo_preview(&flow, BUNDLE.as_bytes().to_vec())
                 .await
@@ -183,6 +261,8 @@ impl Core {
         .await
     }
 
+    /// [`Self::enter_demo_preview`]'s work, with `Shared::session_turn` already held
+    /// (tests call it directly, single-threaded).
     pub(crate) async fn open_demo_preview(
         &self,
         _flow: &str,
@@ -194,11 +274,12 @@ impl Core {
                 reason: "Couldn't load the demo account data. Try again in a moment.".into(),
             }
         })?;
-        if raw_bundle.schema > SCHEMA {
-            return Err(CoreError::Other {
-                reason: "Update MITAOE Mate to use the demo account.".into(),
-            });
+        if let Some(error) = schema_error(raw_bundle.schema) {
+            return Err(error);
         }
+        // Validate before creating a session, as `open_demo` does: a broken
+        // bundle must leave the installed account exactly as it was.
+        let list = demo_semesters(&raw_bundle)?;
         let account = Account {
             username: USERNAME.into(),
             password: vmate_domain::foundations::secret::SecretString::from(PASSWORD.to_owned()),
@@ -209,7 +290,6 @@ impl Core {
         // Pre-populate semesters & the initial pick in RAM BEFORE `install(session)` triggers
         // `account_changed()` -> `follow_account`, so `on_account` always sees a picked semester
         // and lands directly in `AppPhase::Ready` instead of racing onto `ChooseSemester`.
-        let list = demo_semesters(&raw_bundle)?;
         let mut files = HashMap::new();
         if let Some(first) = list.semesters.first()
             && let (Ok(semesters_bytes), Ok(selected_bytes)) =
@@ -261,6 +341,12 @@ impl Core {
 
     /// Exits temporary demo preview if active, dropping all RAM-only demo state and restoring
     /// the real student's saved account from disk. Returns `true` if a preview was active.
+    /// Synchronous, and only ever called with `Shared::session_turn` held
+    /// ([`Core::sign_out`], its one caller): restoring activates the real session's
+    /// cookies before installing it, which is safe under the turn, and while the
+    /// preview is installed [`Core::current`] returns the demo session rather than
+    /// restoring, so no epoch-conditional activation can be pending against it. The
+    /// epoch bump on install below invalidates any captured before the preview.
     pub(crate) fn exit_demo_preview(&self) -> bool {
         let was_preview = self
             .shared
@@ -282,9 +368,21 @@ impl Core {
             .unwrap_or_else(PoisonError::into_inner) = None;
         self.push_unseen();
         let restored = self.restore_saved().unwrap_or(crate::Signed::Out);
-        *self.slot.lock().unwrap_or_else(PoisonError::into_inner) = restored;
-        self.shared.account_epoch.fetch_add(1, Ordering::Release);
+        {
+            let mut slot = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
+            *slot = restored;
+            self.shared.session_epoch.fetch_add(1, Ordering::Release);
+            self.shared.account_epoch.fetch_add(1, Ordering::Release);
+        }
         obs::set_regno(self.saved_regno());
+        // Drive the phase here as `open_demo_preview` does on entry: leaving
+        // it to the follow task alone kept the shell in `Ready { DEMO }`
+        // after sign-out had already restored the real account, until that
+        // task happened to be scheduled. The queued status then re-admits
+        // the restored student from `LoadingAccount` (or stays signed out).
+        self.step_phase(SessionEvent::Account {
+            user: self.student(),
+        });
         self.account_changed();
         info!("demo preview ended; restored saved account");
         true
@@ -309,15 +407,20 @@ impl Core {
                 reason: "Couldn't load the demo account data. Try again in a moment.".into(),
             }
         })?;
-        if bundle.schema > SCHEMA {
-            return Err(CoreError::Other {
-                reason: "Update MITAOE Mate to use the demo account.".into(),
-            });
+        if let Some(error) = schema_error(bundle.schema) {
+            return Err(error);
         }
         // Refuse an empty/semesters-less bundle before installing anything: it would
         // sign in onto an empty picker with no readable page (the old empty bundle).
         let semesters = demo_semesters(&bundle)?;
-        let slot = self.install(crate::Session::new(account, &self.shared)?);
+        let session = crate::Session::new(account, &self.shared)?;
+        // Unlike the RAM preview, this sign-in replaces the saved account, so the
+        // previous student's shared cookies go with it: `save` activates the demo
+        // session's empty jar (clearing the store and marking the old session
+        // `Gone`) once the demo account is the saved one, as a real sign-in's
+        // save does. The caller ([`Core::sign_in`]) holds
+        // `Shared::session_turn`.
+        let slot = self.install(session);
         self.save(&slot, &*slot.read().await);
         // After the save, which drops the last account's files (these among them): the
         // bundle, plus the semester list with the first semester picked, so a fresh
@@ -329,14 +432,23 @@ impl Core {
         if let Some(first) = semesters.semesters.first() {
             self.write(crate::SELECTED, &first.id);
         }
+        // `install` already woke the follow task, which may have admitted
+        // the demo before these writes landed and read no pick, leaving the
+        // phase on the semester picker with the pick now saved underneath
+        // it. Reading the cache back lets the phase follow the pick that
+        // is actually there (a no-op while still `LoadingAccount`, where
+        // admission reads it itself).
+        self.semester_read_cache(obs::mint_flow_id("semesters.check"));
         obs::set_regno(Some(USERNAME.into()));
         info!(pages = bundle.pages.len(), "demo signed in");
         Ok(SignIn::Done)
     }
 
-    /// For the demo account, the page from the sample pages (the first of that name and
-    /// semester when these arguments weren't recorded, as for another day's biometrics);
-    /// None for any other account.
+    /// For the demo account, the page from the sample pages; None for any
+    /// other account. A page recorded for another day stands in for this
+    /// one (biometrics), but identity arguments (`course_id`, `class_id`,
+    /// …) never fall back: the one recorded course's history served under
+    /// another course's name is wrong data, not a sample.
     pub(crate) async fn demo_page<T: DeserializeOwned>(
         &self,
         name: &str,
@@ -354,17 +466,46 @@ impl Core {
             .unwrap_or_else(PoisonError::into_inner)
             .as_ref()
             .map(|preview| preview.bundle.clone());
-        let bundle = preview_bundle.or_else(|| {
-            self.shared
-                .decoded
-                .read_arc(&*self.shared.fs, &self.at(FILE), |bytes| {
-                    serde_json::from_slice::<RawBundle>(bytes).ok()
-                })
-        });
+        let bundle = preview_bundle
+            .or_else(|| {
+                self.shared
+                    .decoded
+                    .read_arc(&*self.shared.fs, &self.at(FILE), |bytes| {
+                        serde_json::from_slice::<RawBundle>(bytes)
+                            .ok()
+                            .filter(|bundle| (1..=SCHEMA).contains(&bundle.schema))
+                    })
+            })
+            .or_else(|| {
+                // Persistent demo whose `demo.json` was deleted, corrupted,
+                // or written by a newer app (schema this build cannot read):
+                // serve the embedded bundle instead of leaving every page
+                // unavailable until sign-out. Parsed per call only in this
+                // broken state; deliberately not written back here, as a
+                // read racing sign-out must not resurrect the file after
+                // teardown removed it.
+                warn!("demo bundle on disk unusable; serving the embedded bundle");
+                serde_json::from_slice::<RawBundle>(BUNDLE.as_bytes())
+                    .ok()
+                    .map(Arc::new)
+            });
+        // The slot read above is the only await, and the session can end
+        // under it (preview exited, demo signed out, a real student
+        // signed in): the old slot still says demo, and serving the page
+        // then lets the caller cache fictional data under the restored
+        // student's pages. A replaced slot answers signed-out instead.
+        if !self.is_current(&slot) {
+            return Some(Err(CoreError::NotSignedIn));
+        }
         let wanted = key(name, semester, args);
         let base = key(name, semester, &[]);
+        // Only a date may differ from the recorded page (see above).
+        let date_only = !args.is_empty() && args.iter().all(|(arg, _)| *arg == "date");
         let found = bundle.as_ref().and_then(|bundle| {
             bundle.pages.get(&wanted).or_else(|| {
+                if !date_only {
+                    return None;
+                }
                 let prefix = format!("{base}?");
                 bundle
                     .pages
@@ -398,7 +539,43 @@ impl Core {
             .demo
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let mut bundle = self.read::<Bundle>(RECORD).unwrap_or_default();
+        // An existing recording that no longer parses (or grew absurdly) is
+        // the developer's only copy: never silently replace it with a
+        // one-page bundle, and never read it unbounded on every fetch.
+        const MAX_RECORD_BYTES: u64 = 16 << 20;
+        if self
+            .shared
+            .fs
+            .stat(&self.at(RECORD))
+            .is_ok_and(|stamp| stamp.len > MAX_RECORD_BYTES)
+        {
+            warn!("demo recording too large; not recording");
+            return;
+        }
+        let mut bundle = match self.read::<Bundle>(RECORD) {
+            Some(bundle) => bundle,
+            // An empty file is how a recording is started (`touch`).
+            None if self
+                .shared
+                .fs
+                .read_bytes(&self.at(RECORD))
+                .is_ok_and(|bytes| bytes.iter().all(u8::is_ascii_whitespace)) =>
+            {
+                Bundle::default()
+            }
+            None => {
+                warn!("demo recording unreadable; leaving it untouched");
+                return;
+            }
+        };
+        // A recording written by a newer app: stamping it back to this
+        // build's schema would silently reinterpret (and then rewrite) a
+        // format this build does not understand. Leave it untouched, as
+        // with an unreadable one. Schema 0 is the just-started default.
+        if bundle.schema > SCHEMA {
+            warn!("demo recording has a newer schema; leaving it untouched");
+            return;
+        }
         bundle.schema = SCHEMA;
         match serde_json::to_value(data) {
             Ok(value) => {

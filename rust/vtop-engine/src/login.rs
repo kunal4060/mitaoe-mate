@@ -47,8 +47,16 @@ pub enum Started {
 pub enum LoginError {
     /// VTOP rejected the username or password.
     InvalidCredentials,
-    /// VTOP did not take the OTP (an older mail's code); it still waits for one.
-    OtpRejected,
+    /// VTOP did not take the OTP (an older mail's code); it still waits for
+    /// one. Carries the waiting session as VTOP left it: a rejected submit
+    /// may rotate the OTP page's CSRF token and re-issue the code
+    /// (`otp_issued_at`), and resealing the pre-submit session would post
+    /// the stale token on the next try.
+    OtpRejected(SessionState),
+    /// VTOP says the OTP itself has expired. No later mail can revive this
+    /// sign-in (the engine never asks VTOP to resend), so it is terminal,
+    /// unlike a rejected older code.
+    OtpExpired,
     /// VTOP required an OTP and no usable code arrived in time.
     OtpNotFound,
     /// Anything else; the credentials may still be good.
@@ -65,6 +73,7 @@ fn login_error(error: VtopError) -> LoginError {
         VtopError::InvalidCredentials => LoginError::InvalidCredentials,
         // No usable code came, so the sign-in is stuck at the OTP.
         VtopError::OTPRequired(..) => LoginError::OtpNotFound,
+        VtopError::OtpExpired(_) => LoginError::OtpExpired,
         error => LoginError::Failed(error.to_string()),
     }
 }
@@ -127,9 +136,10 @@ impl ForwardedLogin for CoreLogin {
             .map_err(failed)?;
         match client.submit_security_otp(otp).await {
             Ok(()) => Ok(client.session_state()),
-            Err(VtopError::AuthenticationFailed(_) | VtopError::OtpExpired(_)) => {
-                Err(LoginError::OtpRejected)
+            Err(VtopError::AuthenticationFailed(_)) => {
+                Err(LoginError::OtpRejected(client.session_state()))
             }
+            Err(VtopError::OtpExpired(_)) => Err(LoginError::OtpExpired),
             Err(error) => Err(login_error(error)),
         }
     }
@@ -149,6 +159,10 @@ mod tests {
         assert_eq!(
             map_outcome(Err(VtopError::OTPRequired("enter OTP".into(), 5))),
             Err(LoginError::OtpNotFound)
+        );
+        assert_eq!(
+            map_outcome(Err(VtopError::OtpExpired("expired".into()))),
+            Err(LoginError::OtpExpired)
         );
         assert_eq!(
             map_outcome(Err(VtopError::NetworkError)),

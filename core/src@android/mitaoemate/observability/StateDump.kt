@@ -22,6 +22,9 @@ import mitaoemate.core.LogView
 object StateDump {
     const val ACTION = "mitaoemate.DUMP"
 
+    /** One dump at a time: two broadcasts raced two threads over the same state.json and tore it. */
+    private val writeLock = Any()
+
     internal fun register(context: Context, settings: () -> Map<String, Any?>) {
         if (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE == 0) return
         val receiver = object : BroadcastReceiver() {
@@ -29,9 +32,11 @@ object StateDump {
                 val pending = goAsync()
                 thread(name = "state-dump") {
                     try {
-                        write(File(context.filesDir, "state.json"), settings())
+                        synchronized(writeLock) { write(File(context.filesDir, "state.json"), settings()) }
                     } catch (e: Throwable) {
-                        Log.error("state", "state dump failed: $e")
+                        // Class only: exception text can carry paths, and
+                        // this log is itself shareable from the Inspector.
+                        Log.error("state", "state dump failed: ${e::class.simpleName}")
                     } finally {
                         pending.finish()
                     }

@@ -63,7 +63,7 @@ impl fmt::Debug for GmailOtp {
 
 /// Gmail OAuth grant handed to the server for offline sign-in.
 #[derive(Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "ffi", boltffi::data)]
+#[cfg_attr(all(feature = "ffi", feature = "remote-server"), boltffi::data)]
 pub struct GmailGrant {
     pub refresh_token: String,
     pub client_id: String,

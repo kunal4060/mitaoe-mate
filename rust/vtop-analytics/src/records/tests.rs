@@ -267,6 +267,19 @@ fn standing_advice_lab_sessions_and_vtop_percentage() {
         courses(vec![record("ETH", "0", "0", "")])[0].advice,
         "No classes yet"
     );
+
+    // Impossible counts cap at held: 50 of 40 skips like 40 of 40
+    // (13), never 26 from headroom that does not exist.
+    let impossible = standing(50, 40, None, false);
+    assert_eq!(
+        (impossible.safe, impossible.can_skip, impossible.advice.as_str()),
+        (true, 13, "Can skip 13")
+    );
+    let drift = &courses(vec![record("ETH", "50", "40", "100%")])[0];
+    assert_eq!(
+        (drift.sessions_attended, drift.sessions_held, drift.can_skip),
+        (40, 40, 13)
+    );
 }
 
 #[test]
@@ -284,11 +297,28 @@ fn counted_total_and_session_halving() {
         assert_eq!(counted_total(att, total, reported), expected);
     }
 
+    // A drifted huge total resolves analytically, never by scanning down
+    // from it: 10 attended at a reported 100% counts over 10, however
+    // large the total; at 1% the whole total is the counted value.
+    assert_eq!(counted_total(10, i32::MAX, Some(100.0)), 10);
+    assert_eq!(counted_total(10, i32::MAX, Some(1.0)), i32::MAX);
+    assert_eq!(counted_total(0, i32::MAX, Some(0.0)), i32::MAX);
+    assert_eq!(counted_total(5, 10, Some(101.0)), 10);
+    assert_eq!(counted_total(5, 10, Some(0.0)), 10);
+
     assert_eq!(course_sessions(5, 7, 7, false), (5, 7, 0));
     assert_eq!(course_sessions(5, 7, 7, true), (2, 4, 0));
     assert_eq!(course_sessions(6, 8, 8, true), (3, 4, 0));
     assert_eq!(course_sessions(0, 0, 0, true), (0, 0, 0));
     assert_eq!(course_sessions(6, 10, 8, true), (3, 4, 1));
+    // Attended above held caps at held, theory and lab alike.
+    assert_eq!(course_sessions(50, 40, 40, false), (40, 40, 0));
+    assert_eq!(course_sessions(42, 40, 40, true), (20, 20, 0));
+    // Counted outside 0..=total is drift: held falls back to total,
+    // never above it and never "no classes" over a positive total.
+    assert_eq!(course_sessions(40, 40, 50, false), (40, 40, 0));
+    assert_eq!(course_sessions(40, 40, -5, false), (40, 40, 0));
+    assert_eq!(course_sessions(6, 8, 99, true), (3, 4, 0));
 }
 
 #[test]
@@ -421,6 +451,23 @@ fn plans_count_classes_left_and_unposted_after_summary() {
     );
     let over = &attendance_plans(fresh, &wed_thu, &calendar, 20_773, 0, None)[0];
     assert_eq!((over.unposted, over.semester_over), (0, true));
+
+    // Impossible counts: plan attended caps at held and best never
+    // reads over 100%.
+    let drift = &courses(vec![record("ETH", "50", "40", "100%")])[0];
+    let dp = &attendance_plans(drift, &slots, &calendar, 20_762, 540, None)[0];
+    assert_eq!((dp.attended, dp.held), (40, 40));
+    assert!(dp.best_percent <= 100.0, "best {}", dp.best_percent);
+
+    // A drifted total near i32::MAX: unposted is nearly that large and
+    // upcoming + unposted saturates instead of wrapping negative (which
+    // read as nothing left, must-attend 0). The split still adds up to
+    // the saturated open count.
+    let huge = &courses(vec![record("ETH", "1", "2147483647", "100%")])[0];
+    let hp = &attendance_plans(huge, &slots, &calendar, 20_762, 540, None)[0];
+    assert_eq!(hp.unposted, i32::MAX - 1);
+    assert_eq!(hp.must_attend.unwrap() + hp.can_miss, i32::MAX);
+    assert!(hp.best_percent <= 100.0, "best {}", hp.best_percent);
 }
 
 #[test]
@@ -519,6 +566,18 @@ fn histories_posted_matching_order_and_streaks() {
     classes.pop();
     assert!(!history_in_sync(&lab, &classes));
     assert_eq!(counted_through(&lab, &classes), None);
+
+    // Odd lab counts (one period of a session posted) still sync in
+    // sessions: 11 attended of 15 periods is 8 listed rows with 5 or 6
+    // attended, never a doubled-row match. A row short still misses.
+    let odd = courses(vec![record("ELA", "11", "15", "79%")]).remove(0);
+    for present in [5, 6] {
+        let mut rows: Vec<_> = (0..present).map(|_| mk(Some(P))).collect();
+        rows.extend((present..8).map(|_| mk(Some(A))));
+        assert!(history_in_sync(&odd, &rows), "present {present}");
+        rows.pop();
+        assert!(!history_in_sync(&odd, &rows), "present {present} short");
+    }
 
     // AttendanceDetail sorts newest-first, skips unparseable dates, parses times.
     let full_row = |date: &str, status: &str| raw::FullAttendanceRecord {
@@ -740,6 +799,27 @@ fn timetable_calendar_shaping_day_order_and_lab_merge() {
     );
     assert_eq!((merged[1].day, merged[1].credits), (1, Some(1.0)));
 
+    // The same lab code again after a break is a second session, not one mega-session
+    // spanning the gap; a reversed range is dropped rather than kept as a class.
+    let split = Timetable::from(TimetableData {
+        slots: vec![
+            mk_slot("MON", "L1", "09:00", "09:50", raw::ClassKind::Lab),
+            mk_slot("MON", "L2", "14:00", "14:50", raw::ClassKind::Lab),
+            mk_slot("MON", "L3", "16:00", "15:00", raw::ClassKind::Lab),
+        ],
+        courses: vec![],
+        semester_id: "AP2026".into(),
+        update_time: 1,
+    })
+    .slots;
+    assert_eq!(
+        split
+            .iter()
+            .map(|slot| (slot.start, slot.end, slot.slot.as_str()))
+            .collect::<Vec<_>>(),
+        vec![(540, 590, "L1"), (840, 890, "L2")]
+    );
+
     // An already-cached ETH slot whose credits were overwritten by an Embedded Project row heals
     // from `courses` on load without requiring a fresh VTOP fetch.
     let healed = Timetable::from(TimetableData {
@@ -828,6 +908,15 @@ fn projection_counted_lab_sessions_labels_and_validation() {
         ),
         ("0", "75", "74.9", "66.6", "70")
     );
+    // Just below the line at drifted-huge counts stays "74.9": the label
+    // is exact integer tenths, never a float percent nudged over 75.
+    let huge = project_attendance(
+        synthetic_course(749_999_999, 1_000_000_000, 1_000_000_000, ClassKind::Theory),
+        0,
+        0,
+        0,
+    );
+    assert_eq!((huge.safe, huge.label.as_str()), (false, "74.9"));
     let skip = project_attendance(synthetic_course(3, 4, 4, ClassKind::Theory), 0, 1, 0);
     assert_eq!(
         (skip.label.as_str(), skip.delta_label.as_deref()),
@@ -836,6 +925,15 @@ fn projection_counted_lab_sessions_labels_and_validation() {
     assert_eq!(
         project_attendance(synthetic_course(3, 4, 4, ClassKind::Theory), 0, 0, 0).delta_label,
         None
+    );
+    // No classes held yet: no base figure, so no delta — attending the
+    // first class is 100%, not "+100" over an invented 0% base.
+    let first = project_attendance(synthetic_course(0, 0, 0, ClassKind::Theory), 1, 0, 0);
+    assert_eq!((first.percent, first.delta_label), (100.0, None));
+    let missed_first = project_attendance(synthetic_course(0, 0, 0, ClassKind::Theory), 0, 1, 0);
+    assert_eq!(
+        (missed_first.percent, missed_first.delta_label),
+        (0.0, None)
     );
 
     // Calendar date validation and non-finite credit/percent guards.
@@ -869,6 +967,38 @@ fn projection_counted_lab_sessions_labels_and_validation() {
         ),
         (None, 75.0, true)
     );
+
+    // OD converts absences that exist: 30 of 40 with 20 OD pending
+    // caps at 40 of 40 = 100%, never 50 of 40 = 125%.
+    let od_capped = project_attendance(synthetic_course(30, 40, 40, ClassKind::Theory), 0, 0, 20);
+    assert_eq!(
+        (
+            od_capped.percent,
+            od_capped.attended,
+            od_capped.total,
+            od_capped.label.as_str()
+        ),
+        (100.0, 40, 40, "100")
+    );
+    // Impossible base counts cap at held too.
+    let impossible = project_attendance(synthetic_course(50, 40, 40, ClassKind::Theory), 0, 0, 0);
+    assert_eq!(
+        (
+            impossible.base_percent,
+            impossible.percent,
+            impossible.attended
+        ),
+        (100.0, 100.0, 40)
+    );
+    // Goal split: 50 of 40 is not headroom at a 90% goal.
+    let split = attendance_goal_split(90, 50, 40, 10);
+    assert_eq!((split.must_attend, split.can_miss), (Some(5), 5));
+    // A reported percent above 100 is drift: counts decide.
+    let over = &courses(vec![record("ETH", "20", "40", "125%")])[0];
+    assert_eq!(
+        (over.reported_percent, over.percent, over.safe),
+        (None, 50.0, false)
+    );
 }
 
 mod proptests {
@@ -884,6 +1014,8 @@ mod proptests {
             lab in any::<bool>(),
         ) {
             let s = standing(attended, total, None, lab);
+            // Impossible counts cap at held before any headroom maths.
+            let attended = attended.min(total);
             let expected_safe = total == 0 || 4 * i64::from(attended) >= 3 * i64::from(total);
             prop_assert_eq!(s.safe, expected_safe);
 
@@ -943,4 +1075,179 @@ mod proptests {
             }
         }
     }
+}
+
+#[test]
+fn shard78_regressions() {
+    // A 12-hour clock has no hour 0.
+    assert_eq!(minutes("0 PM"), None);
+    assert_eq!(minutes("0 AM"), None);
+    assert_eq!(minutes("12 PM"), Some(720));
+
+    // "Not Permitted" is not permitted.
+    let debar = Debar::parse("CAT - II : Debarred & Not Permitted").unwrap();
+    assert!(!debar.permitted);
+
+    // Duplicate attendance rows get unique keys.
+    let dup = courses(vec![
+        record("ETH", "30", "40", "75%"),
+        record("ETH", "30", "40", "75%"),
+        record("ETH", "30", "40", "75%"),
+    ]);
+    let keys: Vec<_> = dup.iter().map(|c| c.key.as_str()).collect();
+    assert_eq!(
+        keys,
+        [
+            "SWE1002.theory",
+            "SWE1002.theory.AM_SWE1002_00200",
+            "SWE1002.theory.AM_SWE1002_00200.2"
+        ]
+    );
+
+    // fill_posted: the first class (no exact row) must not steal the row
+    // the second class matches by slot.
+    let row = |slot: &str, start, status| AttendedClass {
+        day: 20_759,
+        weekday: 0,
+        slot: slot.into(),
+        start: Some(start),
+        end: None,
+        status,
+        remark: String::new(),
+    };
+    let mut days = timetable_days(
+        &[
+            slot_of("CSE1", 0, 480, ClassKind::Theory, "X1"),
+            slot_of("CSE1", 0, 600, ClassKind::Theory, "TA1"),
+        ],
+        20_759,
+        1,
+        None,
+    );
+    let histories = HashMap::from([(
+        ("CSE1".to_string(), ClassKind::Theory),
+        vec![row("TA1", 600, Some(P)), row("Z9", 660, Some(A))],
+    )]);
+    fill_posted(&mut days, &histories);
+    let posted: Vec<_> = days[0].classes.iter().map(|c| c.posted).collect();
+    assert_eq!(posted, [Some(A), Some(P)]);
+
+    // "On-Duty" and "OD" are on duty, not Other.
+    let lab = courses(vec![record("ELA", "22", "32", "79%")]).remove(0);
+    let full_row = |status: &str| raw::FullAttendanceRecord {
+        serial: "1".into(),
+        date: "12-11-2025".into(),
+        slot: "L10+L11".into(),
+        day_time: "WED / 11:00-12:40".into(),
+        status: status.into(),
+        remark: String::new(),
+    };
+    let d = AttendanceDetail::new(
+        lab,
+        FullAttendanceData {
+            records: vec![full_row("On-Duty"), full_row("OD")],
+            semester_id: "AP2025262".into(),
+            update_time: 9,
+            course_id: "AM_SWE1002_00200".into(),
+            course_type: "ELA".into(),
+        },
+        Vec::new(),
+    );
+    assert_eq!(d.on_duty, 2);
+}
+
+#[test]
+fn shard78_round2_regressions() {
+    // A status saying NOT debarred does not debar, however spaced;
+    // negated permission likewise.
+    assert!(Debar::parse("CAT - II : Not Debarred").is_none());
+    assert!(Debar::parse("Not  debarred").is_none());
+    assert!(Debar::parse("No debarment").is_none());
+    assert!(!Debar::parse("FAT : Debarred & Not  Permitted").unwrap().permitted);
+    assert!(Debar::parse("FAT : Debarred & Permitted").unwrap().permitted);
+
+    // fill_posted clears stale statuses on a re-run with no histories.
+    let mut days = timetable_days(
+        &[slot_of("CSE1", 0, 480, ClassKind::Theory, "A1")],
+        20_759,
+        1,
+        None,
+    );
+    days[0].classes[0].posted = Some(P);
+    fill_posted(&mut days, &HashMap::new());
+    assert_eq!(days[0].classes[0].posted, None);
+
+    // Extreme timestamps clamp instead of wrapping to a wrong day.
+    assert_eq!(ist_at(i64::MAX).0, i32::MAX);
+    assert_eq!(ist_at(i64::MIN).0, i32::MIN);
+    let next = next_classes(
+        &[slot_of("CSE1", 0, 480, ClassKind::Theory, "A1")],
+        i64::MAX,
+        i32::MAX,
+        None,
+    );
+    assert!(next.iter().all(|c| c.days_ahead >= 0));
+}
+
+#[test]
+fn shard78_round3_regressions() {
+    // A hyphenated name is not a school suffix.
+    assert_eq!(person_name("MARY-ANN SMITH - SCOPE"), "Mary-ann Smith");
+    assert_eq!(person_name("ABDUL-RAHMAN"), "Abdul-rahman");
+    // Negative credits are drift.
+    assert_eq!(credits("-3"), None);
+    assert_eq!(credits("0"), Some(0.0));
+    // Negated debarment with a word between, or prefixed.
+    assert!(Debar::parse("CAT - II : No longer debarred").is_none());
+    assert!(Debar::parse("Non-debarred").is_none());
+    assert!(Debar::parse("Not currently debarred").is_none());
+    assert!(
+        !Debar::parse("FAT : Debarred & No longer permitted")
+            .unwrap()
+            .permitted
+    );
+}
+
+#[test]
+fn shard78_round4_regressions() {
+    // Signed clock fields are drift, not times ("-0:00" read as midnight).
+    assert_eq!(minutes("-0:00"), None);
+    assert_eq!(minutes("+8:00"), None);
+    assert_eq!(minutes("8:-0"), None);
+    assert_eq!(minutes("8:00"), Some(480));
+
+    // Signed or trailing-part history dates are drift, not dates.
+    assert_eq!(history_day("+19-11-2025"), None);
+    assert_eq!(history_day("19-+11-2025"), None);
+    assert_eq!(history_day("19-11-2025-extra"), None);
+    assert!(history_day("19-11-2025").is_some());
+    assert!(history_day("19-Nov-2025").is_some());
+
+    // A corrupt update_time past i64::MAX reads as epoch (stale, so it
+    // refetches), never as a wrapped negative or the far future.
+    let attendance = Attendance::from(AttendanceData {
+        records: Vec::new(),
+        semester_id: "AP2025262".into(),
+        update_time: u64::MAX,
+    });
+    assert_eq!(attendance.updated_at, 0);
+    let detail = AttendanceDetail::new(
+        courses(vec![record("ETH", "4", "5", "80%")]).remove(0),
+        FullAttendanceData {
+            records: Vec::new(),
+            semester_id: "AP2025262".into(),
+            update_time: u64::MAX,
+            course_id: "AM_SWE1002_00200".into(),
+            course_type: "ETH".into(),
+        },
+        Vec::new(),
+    );
+    assert_eq!(detail.updated_at, 0);
+    let timetable = Timetable::from(TimetableData {
+        slots: Vec::new(),
+        courses: Vec::new(),
+        semester_id: "AP2025262".into(),
+        update_time: u64::MAX,
+    });
+    assert_eq!(timetable.updated_at, 0);
 }

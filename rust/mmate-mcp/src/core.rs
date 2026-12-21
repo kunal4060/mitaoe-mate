@@ -44,7 +44,10 @@ pub struct Freshness {
     pub source: DataSource,
     /// Unix seconds of the last successful ERP fetch, if known.
     pub fetched_at_unix: Option<i64>,
-    /// Age of the cached snapshot in seconds, if known.
+    /// Age of the cached snapshot in seconds **as of this call**, if
+    /// known — not as of cache-write time. The server cross-checks it
+    /// against `fetched_at_unix` and flags a stamp pair that cannot
+    /// both be true instead of presenting it warning-free.
     pub age_seconds: Option<u64>,
     pub stale: bool,
 }
@@ -93,7 +96,10 @@ pub trait CoreData {
     /// Overall + subject-wise attendance %, ERP-printed values preferred
     /// (E3). No skip/buffer verdict until the 75% rule is sourced.
     fn attendance(&self) -> Result<Snapshot, CoreError>;
-    /// Date-wise PRESENT/ABSENT/OD rows (E3 popup), optionally one course.
+    /// Date-wise PRESENT/ABSENT/OD rows (E3 popup), optionally one
+    /// course, **newest first** — the tool description promises that
+    /// order, so `limit` must keep the newest rows (filter, sort,
+    /// then truncate), never the oldest.
     fn attendance_history(&self, args: &AttendanceHistoryArgs) -> Result<Snapshot, CoreError>;
     /// Week class timetable, slot + course code; course name joined from
     /// Course Registered (E4/E13). Code-only: no faculty/room invented.
@@ -111,7 +117,9 @@ pub trait CoreData {
     /// non-payment read source is verified). Read-only display only.
     fn fees_readonly(&self) -> Result<Snapshot, CoreError>;
     /// Notice/News + announcements/notifications, attachment metadata
-    /// only — downloads stay in-app (E9/E2).
+    /// only — downloads stay in-app (E9/E2). **Newest first**, and
+    /// `limit` keeps the newest: truncating an oldest-first list
+    /// would answer "latest notice" with the stalest one.
     fn notices(&self, args: &NoticesArgs) -> Result<Snapshot, CoreError>;
     /// Exam timetable + exam-registration status (E10).
     fn exam_schedule(&self) -> Result<Snapshot, CoreError>;
@@ -243,6 +251,11 @@ impl CoreData for MockCore {
                    "attachment": {"name": "demo-notice.pdf", "download": "in-app only"}}),
             json!({"title": "Demo announcement", "date": "2026-01-04", "attachment": null}),
         ];
+        // Same contract as attendance_history: newest first, then
+        // limit keeps the newest. This truncated in declaration
+        // order, so reordering/adding a mock item would silently
+        // make `limit: 1` return a stale notice.
+        items.sort_by(|a, b| b["date"].as_str().cmp(&a["date"].as_str()));
         if let Some(limit) = args.limit {
             items.truncate(limit as usize);
         }

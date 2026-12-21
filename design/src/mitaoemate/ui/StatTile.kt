@@ -47,7 +47,7 @@ fun StatTile(
                 }
                 Text(label, style = MaterialTheme.typography.labelMedium, color = fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            Text(value, style = MaterialTheme.typography.titleLargeEmphasized.nums(), color = fg, maxLines = 1)
+            Text(value, style = MaterialTheme.typography.titleLargeEmphasized.nums(), color = fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }

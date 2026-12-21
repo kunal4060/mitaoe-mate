@@ -14,6 +14,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -51,6 +52,7 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -61,6 +63,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.RoundRect
@@ -73,33 +76,51 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.coerceAtLeast
 import androidx.compose.ui.unit.dp
 import com.composables.icons.lucide.ArrowRight
 import com.composables.icons.lucide.Check
 import com.composables.icons.lucide.Lucide
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import mitaoemate.ui.AppPalette
 import mitaoemate.ui.AppTheme
+import mitaoemate.ui.autoMirrored
 import mitaoemate.ui.ButtonSize
+import mitaoemate.ui.confirmKeys
 import mitaoemate.ui.Feature
-import mitaoemate.ui.FloatingNavBarHeight
+import mitaoemate.ui.floatingNavBarHeight
 import mitaoemate.ui.FloatingNavBarPad
 import mitaoemate.ui.Tone
 import mitaoemate.ui.rememberHaptics
@@ -146,6 +167,18 @@ val ParamWind = ThemeParam(PARAM_WIND, "Wind sway", 0.45f, 0f, 1f)
 val ParamSparkle = ThemeParam(PARAM_SPARKLE, "New Year sparkle", 0.6f, 0f, 1f)
 val ParamFrost = ThemeParam(PARAM_FROST, "Frost edge sheen", 0.65f, 0f, 1f)
 val ParamGold = ThemeParam(PARAM_GOLD, "Warm gold rim", 0.75f, 0f, 1f)
+
+/**
+ * Config scales with a finite fallback: resolveDesign normalizes them, but a manually
+ * constructed ResolvedDesign can carry NaN, and coerceIn/coerceAtLeast pass NaN through
+ * into border widths, shadow elevations and corner radii (NaN Dp / CornerRadius) —
+ * the switch and slide borders take the width directly, with no `> 0.dp` guard.
+ */
+private val DesignConfig.borderScaleSafe: Float get() = if (borderScale.isFinite()) borderScale else 1f
+// Clamp to the normalized ranges too: a finite-but-negative cornerScale made a
+// negative CornerRadius and a huge shadowScale a huge elevation (NaN-only guard missed both).
+private val DesignConfig.shadowScaleSafe: Float get() = if (shadowScale.isFinite()) shadowScale.coerceIn(0f, 2f) else 1f
+private val DesignConfig.cornerScaleSafe: Float get() = if (cornerScale.isFinite()) cornerScale.coerceIn(0f, 1.5f) else 1f
 
 private val ChampagneGoldLight = Color(0xFFD4A017)
 private val ChampagneGoldBright = Color(0xFFFCD34D)
@@ -326,7 +359,8 @@ data class FestiveStarShape(
     val innerRatio: Float = 0.80f,
 ) : Shape {
     override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline {
-        val path = buildFestiveStarPath(size, points.coerceAtLeast(3), innerRatio.coerceIn(0.45f, 0.96f))
+        // Cap points: an unbounded count makes the vertex loop an OOM/hang, not a badge.
+        val path = buildFestiveStarPath(size, points.coerceIn(3, 64), if (innerRatio.isFinite()) innerRatio.coerceIn(0.45f, 0.96f) else 0.80f)
         return Outline.Generic(path)
     }
 }
@@ -343,7 +377,7 @@ private fun buildFestiveStarPath(size: Size, points: Int, innerRatio: Float): Pa
     val path = Path()
     val w = size.width
     val h = size.height
-    if (w <= 0f || h <= 0f) return path
+    if (!w.isFinite() || !h.isFinite() || w <= 0f || h <= 0f) return path
 
     val cx = w * 0.5f
     val cy = h * 0.5f
@@ -405,7 +439,9 @@ object HolidayFrostSurfaceRenderer : SurfaceRenderer {
         return when (role) {
             SurfaceRole.Card, SurfaceRole.Dialog -> RoundedCornerShape(shapes.cornerRadius(24.dp))
             SurfaceRole.Tile, SurfaceRole.TilePrimary, SurfaceRole.Panel -> RoundedCornerShape(shapes.cornerRadius(20.dp))
-            SurfaceRole.Chip -> CircleShape
+            // CircleShape would stay pill-round at cornerScale 0 (square design);
+            // the caller's fallback already encodes that scale.
+            SurfaceRole.Chip -> if (shapes.scale <= 0.02f) fallback else CircleShape
             else -> fallback
         }
     }
@@ -445,7 +481,7 @@ object HolidayFrostSurfaceRenderer : SurfaceRenderer {
         val dark = scheme.surface.luminance() < 0.5f
         val frost = design.param(PARAM_FROST, 0.65f)
         val gold = design.param(PARAM_GOLD, 0.75f)
-        val borderScale = design.config.borderScale
+        val borderScale = design.config.borderScaleSafe
 
         val warmTint = if (dark) Color(0xFF14241D) else Color(0xFFFFFDF8)
         val surfaceFill = when (role) {
@@ -501,7 +537,7 @@ object HolidayFrostSurfaceRenderer : SurfaceRenderer {
                 drawContent()
                 if (frostStrength > 0.02f && size.height > 0f) {
                     // Soft snow-cap frost sheen kept shallow at the top rim so text contrast stays crisp.
-                    val capHeight = (size.height * 0.22f).coerceIn(10.dp.toPx(), 34.dp.toPx())
+                    val capHeight = (size.height * 0.22f).coerceAtMost(34.dp.toPx())
                     val topAlpha = (if (dark) 0.13f else 0.42f) * frostStrength
                     drawRect(
                         brush = Brush.verticalGradient(
@@ -554,7 +590,7 @@ private fun FestiveBadgeImpl(
     val dark = scheme.surface.luminance() < 0.5f
     val gold = design.param(PARAM_GOLD, 0.75f)
     val frost = design.param(PARAM_FROST, 0.65f)
-    val borderScale = design.config.borderScale
+    val borderScale = design.config.borderScaleSafe
     val goldColor = goldAccentColor(dark)
     val shape = HolidayFrostSurfaceRenderer.badgeShape(role, variant)
     val isOrnament = role == BadgeRole.Icon || role == BadgeRole.Avatar
@@ -688,7 +724,7 @@ object HolidayGlowControlRenderer : ControlRenderer {
             ButtonKind.Danger -> if (dark) scheme.onError else Color.White
         }
 
-        val borderWidth = if (kind == ButtonKind.Ghost || design.config.borderScale <= 0.02f) {
+        val borderWidth = if (kind == ButtonKind.Ghost || design.config.borderScaleSafe <= 0.02f) {
             0.dp
         } else {
             val base = when (kind) {
@@ -697,7 +733,7 @@ object HolidayGlowControlRenderer : ControlRenderer {
                 ButtonKind.Tonal -> 1.0f
                 ButtonKind.Ghost -> 0f
             }
-            (base * design.config.borderScale).coerceIn(0.6f, 2.4f).dp
+            (base * design.config.borderScaleSafe).coerceIn(0.6f, 2.4f).dp
         }
 
         val borderBrush = when (kind) {
@@ -722,7 +758,7 @@ object HolidayGlowControlRenderer : ControlRenderer {
         Box(
             modifier = modifier
                 .defaultMinSize(minHeight = size.min)
-                .alpha(if (enabled) 1f else 0.42f)
+                .alpha(if (enabled) 1f else 0.55f)
                 .clip(shape)
                 .background(fillColor, shape)
                 .drawBehind {
@@ -814,10 +850,10 @@ object HolidayGlowControlRenderer : ControlRenderer {
             -1f
         }
 
-        val borderWidth = if (design.config.borderScale <= 0.02f) {
+        val borderWidth = if (design.config.borderScaleSafe <= 0.02f) {
             0.dp
         } else {
-            (1.3f * design.config.borderScale).coerceIn(0.6f, 2.4f).dp
+            (1.3f * design.config.borderScaleSafe).coerceIn(0.6f, 2.4f).dp
         }
         val rimBrush = Brush.linearGradient(
             colors = listOf(
@@ -829,7 +865,7 @@ object HolidayGlowControlRenderer : ControlRenderer {
         Box(
             modifier = modifier
                 .defaultMinSize(minHeight = size.min)
-                .alpha(if (phase == ActionPhase.Idle && onPress == null) 0.42f else 1f)
+                .alpha(if (phase == ActionPhase.Idle && onPress == null) 0.55f else 1f)
                 .clip(shape)
                 .background(fill, shape)
                 .drawBehind {
@@ -916,10 +952,10 @@ object HolidayGlowControlRenderer : ControlRenderer {
             IconActionKind.Filled -> scheme.onPrimary
         }
 
-        val borderWidth = if (kind == IconActionKind.Plain || design.config.borderScale <= 0.02f) {
+        val borderWidth = if (kind == IconActionKind.Plain || design.config.borderScaleSafe <= 0.02f) {
             0.dp
         } else {
-            (1.05f * design.config.borderScale).coerceIn(0.55f, 2.2f).dp
+            (1.05f * design.config.borderScaleSafe).coerceIn(0.55f, 2.2f).dp
         }
         val rimBrush = Brush.linearGradient(
             colors = listOf(
@@ -930,8 +966,8 @@ object HolidayGlowControlRenderer : ControlRenderer {
 
         Box(
             modifier = modifier
-                .size(44.dp)
-                .alpha(if (enabled) 1f else 0.42f)
+                .size(48.dp) // 48dp touch target (DESIGN-REVIEW P1 #10, as in Expressive)
+                .alpha(if (enabled) 1f else 0.55f)
                 .clip(shape)
                 .background(bgColor, shape)
                 .then(if (borderWidth > 0.dp) Modifier.border(borderWidth, rimBrush, shape) else Modifier)
@@ -975,11 +1011,11 @@ object HolidayGlowControlRenderer : ControlRenderer {
             targetValue = if (selected) scheme.onPrimaryContainer else scheme.onSurfaceVariant,
             label = "holiday.chip.fg",
         )
-        val borderWidth = if (design.config.borderScale <= 0.02f) {
+        val borderWidth = if (design.config.borderScaleSafe <= 0.02f) {
             0.dp
         } else {
             val base = if (selected) 1.35f else 0.9f
-            (base * design.config.borderScale).coerceIn(0.55f, 2.2f).dp
+            (base * design.config.borderScaleSafe).coerceIn(0.55f, 2.2f).dp
         }
         val borderBrush = if (selected) {
             Brush.linearGradient(
@@ -1001,12 +1037,12 @@ object HolidayGlowControlRenderer : ControlRenderer {
         Box(
             modifier = modifier
                 .defaultMinSize(minHeight = 36.dp)
-                .alpha(if (enabled) 1f else 0.45f)
+                .alpha(if (enabled) 1f else 0.55f)
                 .clip(shape)
                 .background(bg, shape)
                 .then(if (borderWidth > 0.dp) Modifier.border(borderWidth, borderBrush, shape) else Modifier)
                 .clickable(enabled = enabled, role = Role.Checkbox, onClick = onClick)
-                .semantics { this.selected = selected }
+                .semantics { this.selected = selected; toggleableState = if (selected) ToggleableState.On else ToggleableState.Off }
                 .padding(horizontal = 12.dp, vertical = 7.dp),
             contentAlignment = Alignment.Center,
         ) {
@@ -1212,9 +1248,11 @@ private fun FestiveSwitchImpl(
         val goldColor = goldAccentColor(dark)
         val hollyColor = hollyAccentColor(dark)
 
+        val reduced = isReducedMotion()
         val thumbProgress by animateFloatAsState(
             targetValue = if (checked) 1f else 0f,
-            animationSpec = spring(dampingRatio = 0.8f, stiffness = 620f),
+            // Reduced motion: snap instead of springing (sibling packs do the same).
+            animationSpec = if (reduced) tween(1) else spring(dampingRatio = 0.8f, stiffness = 620f),
             label = "holiday.switch.pos",
         )
         val trackStart by animateColorAsState(
@@ -1255,22 +1293,30 @@ private fun FestiveSwitchImpl(
         val thumbSize = 24.dp
         val pad = 4.dp
         val travelPx = with(density) { (trackW - thumbSize - pad * 2).toPx() }
+        val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
 
         Box(
             modifier = modifier
                 .width(trackW)
                 .height(trackH)
-                .alpha(if (enabled) 1f else 0.45f)
+                .alpha(if (enabled) 1f else 0.55f)
                 .clip(CircleShape)
-                .background(Brush.horizontalGradient(listOf(trackStart, trackEnd)), CircleShape)
-                .border(1.2.dp, trackBorder, CircleShape)
+                .background(Brush.horizontalGradient(if (rtl) listOf(trackEnd, trackStart) else listOf(trackStart, trackEnd)), CircleShape)
+                .then(
+                    if (design.config.borderScaleSafe <= 0.02f) Modifier
+                    else Modifier.border(
+                        (1.2f * design.config.borderScaleSafe).coerceIn(0.6f, 2.4f).dp,
+                        trackBorder,
+                        CircleShape,
+                    ),
+                )
                 .then(interactionModifier)
                 .padding(pad),
             contentAlignment = Alignment.CenterStart,
         ) {
             Box(
                 modifier = Modifier
-                    .offset { IntOffset((thumbProgress * travelPx).roundToInt(), 0) }
+                    .offset { IntOffset(((if (rtl) -1f else 1f) * thumbProgress.coerceIn(0f, 1f) * travelPx).roundToInt(), 0) }
                     .size(thumbSize)
                     .drawBehind {
                         if (checked && gold > 0.05f) {
@@ -1301,6 +1347,22 @@ private fun FestiveSwitchImpl(
         }
     }
 
+/** Fraction of [value] in [lo]..[hi] in Double: a finite Float range wider than
+ *  Float.MAX_VALUE (e.g. -3e38..3e38) overflows the span to infinity in Float and
+ *  the fraction/value degenerate to NaN, which coerceIn passes through. */
+internal fun holidaySliderFraction(value: Float, lo: Float, hi: Float): Float {
+    if (!value.isFinite()) return 0f
+    val span = hi.toDouble() - lo.toDouble()
+    if (span <= 0.0) return 0f
+    return ((value.toDouble() - lo.toDouble()) / span).coerceIn(0.0, 1.0).toFloat()
+}
+
+internal fun holidaySliderValue(norm: Float, lo: Float, hi: Float): Float {
+    val n = if (norm.isFinite()) norm.coerceIn(0f, 1f).toDouble() else 0.0
+    return (lo.toDouble() + n * (hi.toDouble() - lo.toDouble()))
+        .coerceIn(lo.toDouble(), hi.toDouble()).toFloat()
+}
+
 @Composable
 private fun FestiveSliderImpl(
     value: Float,
@@ -1317,22 +1379,29 @@ private fun FestiveSliderImpl(
         val frost = design.param(PARAM_FROST, 0.65f)
         val goldColor = goldAccentColor(dark)
 
-        val span = (valueRange.endInclusive - valueRange.start).takeIf { it > 0f } ?: 1f
-        val safeEnd = valueRange.endInclusive.coerceAtLeast(valueRange.start)
-        val clampedValue = value.coerceIn(valueRange.start, safeEnd)
-        val fraction = ((clampedValue - valueRange.start) / span).coerceIn(0f, 1f)
+        // Non-finite value/range must not reach semantics or onValueChange as NaN/∞
+        // (coerceIn passes NaN through); mirror the sibling packs' slider guard.
+        val rangeStart = if (valueRange.start.isFinite()) valueRange.start else 0f
+        val safeEnd = maxOf(if (valueRange.endInclusive.isFinite()) valueRange.endInclusive else rangeStart, rangeStart)
+        val clampedValue = if (value.isFinite()) value.coerceIn(rangeStart, safeEnd) else rangeStart
+        val fraction = holidaySliderFraction(clampedValue, rangeStart, safeEnd)
 
         val latestOnChange by rememberUpdatedState(onValueChange)
         val latestOnFinished by rememberUpdatedState(onValueChangeFinished)
         val latestRange by rememberUpdatedState(valueRange)
         val density = LocalDensity.current
         val thumbRadiusPx = with(density) { 11.dp.toPx() }
+        val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
         var widthPx by remember { mutableFloatStateOf(1f) }
+        var focused by remember { mutableStateOf(false) }
 
         fun valueForX(x: Float): Float {
             val usable = (widthPx - thumbRadiusPx * 2f).coerceAtLeast(1f)
-            val f = ((x - thumbRadiusPx) / usable).coerceIn(0f, 1f)
-            return latestRange.start + f * (latestRange.endInclusive - latestRange.start)
+            val rawF = ((x - thumbRadiusPx) / usable).coerceIn(0f, 1f)
+            val f = if (rtl) 1f - rawF else rawF
+            val lo = if (latestRange.start.isFinite()) latestRange.start else 0f
+            val hi = maxOf(if (latestRange.endInclusive.isFinite()) latestRange.endInclusive else lo, lo)
+            return holidaySliderValue(f, lo, hi)
         }
 
         val trackInactive = scheme.surfaceContainerHighest
@@ -1342,28 +1411,54 @@ private fun FestiveSliderImpl(
         Box(
             modifier = modifier
                 .fillMaxWidth()
-                .height(36.dp)
-                .alpha(if (enabled) 1f else 0.45f)
+                .height(48.dp)
+                .alpha(if (enabled) 1f else 0.55f)
                 .onSizeChanged { widthPx = it.width.toFloat().coerceAtLeast(1f) }
                 .semantics {
-                    progressBarRangeInfo = ProgressBarRangeInfo(clampedValue, valueRange.start..safeEnd)
+                    progressBarRangeInfo = ProgressBarRangeInfo(clampedValue, rangeStart..safeEnd)
+                    if (!enabled) disabled()
                     if (enabled) {
                         setProgress { target ->
-                            val clamped = target.coerceIn(valueRange.start, safeEnd)
+                            val clamped = if (target.isFinite()) target.coerceIn(rangeStart, safeEnd) else rangeStart
                             latestOnChange(clamped)
                             latestOnFinished?.invoke()
                             true
                         }
                     }
                 }
-                .pointerInput(enabled) {
+                // Keyboard/D-pad path: without focusable the slider is skipped entirely.
+                // Left/Right adjust (consumed, so focus does not escape sideways);
+                // Up/Down stay free for focus traversal.
+                .onPreviewKeyEvent { event ->
+                    if (!enabled || event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                    // Step in fraction space: a Float span step overflows to infinity
+                    // on a wider-than-Float.MAX_VALUE range and jumps to the bound.
+                    val step = 0.05f
+                    // Physical direction: in RTL the thumb moves left as the value grows.
+                    val delta = when (event.key) {
+                        Key.DirectionRight -> if (rtl) -step else step
+                        Key.DirectionLeft -> if (rtl) step else -step
+                        else -> return@onPreviewKeyEvent false
+                    }
+                    val target = holidaySliderValue(fraction + delta, rangeStart, safeEnd)
+                    if (target != clampedValue) {
+                        latestOnChange(target)
+                        latestOnFinished?.invoke()
+                    }
+                    true
+                }
+                .onFocusChanged { focused = it.isFocused }
+                .focusable(enabled = enabled)
+                // Key on rtl/thumbRadiusPx too: valueForX captures both, so a layout-direction
+                // or density change must restart the gesture detectors, not reuse stale values.
+                .pointerInput(enabled, rtl, thumbRadiusPx) {
                     if (!enabled) return@pointerInput
                     detectTapGestures { offset ->
                         latestOnChange(valueForX(offset.x))
                         latestOnFinished?.invoke()
                     }
                 }
-                .pointerInput(enabled) {
+                .pointerInput(enabled, rtl, thumbRadiusPx) {
                     if (!enabled) return@pointerInput
                     detectHorizontalDragGestures(
                         onDragEnd = { latestOnFinished?.invoke() },
@@ -1375,7 +1470,7 @@ private fun FestiveSliderImpl(
                 },
             contentAlignment = Alignment.Center,
         ) {
-            Canvas(Modifier.fillMaxSize()) {
+            Canvas(Modifier.fillMaxSize().graphicsLayer { scaleX = if (rtl) -1f else 1f }) {
                 val cy = size.height * 0.5f
                 val startX = thumbRadiusPx
                 val endX = (size.width - thumbRadiusPx).coerceAtLeast(startX)
@@ -1448,6 +1543,15 @@ private fun FestiveSliderImpl(
                     radius = thumbRadiusPx * 0.34f,
                     center = Offset(thumbX, cy),
                 )
+                // Visible keyboard focus: ring around the thumb.
+                if (focused && enabled) {
+                    drawCircle(
+                        color = scheme.primary,
+                        radius = thumbRadiusPx * 1.3f,
+                        center = Offset(thumbX, cy),
+                        style = Stroke(width = 2.dp.toPx()),
+                    )
+                }
             }
         }
     }
@@ -1470,24 +1574,70 @@ private fun FestiveSlideToConfirmImpl(
         val shapes = design.shapes
         val goldColor = goldAccentColor(dark)
         val latestOnConfirm by rememberUpdatedState(onConfirm)
+        val latestConfirmed by rememberUpdatedState(confirmed)
+        val reduced = isReducedMotion()
+        val latestReduced by rememberUpdatedState(reduced)
         val haptics = rememberHaptics()
         val density = LocalDensity.current
         val scope = rememberCoroutineScope()
         val progress = remember { Animatable(if (confirmed) 1f else 0f) }
+        // Thumb sits at CenterStart (right in RTL); offset/drag are physical, so both flip sign in RTL.
+        val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+        var dragging by remember { mutableStateOf(false) }
+        var focused by remember { mutableStateOf(false) }
+        var dragProgress by remember { mutableFloatStateOf(0f) }
+        // One confirm per arming: until the parent flips `confirmed` (or the reset
+        // below re-arms after a rejection), a second slide or TalkBack double-tap
+        // must not fire onConfirm again (same latch as Expressive's slide).
+        var fired by remember { mutableStateOf(false) }
         var trackWidthPx by remember { mutableFloatStateOf(1f) }
-        val thumbPx = with(density) { 44.dp.toPx() }
+        val thumbPx = with(density) { 48.dp.toPx() }
         val padPx = with(density) { 4.dp.toPx() }
 
-        LaunchedEffect(confirmed) {
-            progress.animateTo(if (confirmed) 1f else 0f, spring(dampingRatio = 0.85f, stiffness = 700f))
+        // Reduced motion: settle instantly instead of springing the thumb across the track.
+        suspend fun settle(target: Float, damping: Float, stiffness: Float) {
+            if (latestReduced) progress.snapTo(target)
+            else progress.animateTo(target, spring(dampingRatio = damping, stiffness = stiffness))
+        }
+        LaunchedEffect(confirmed, enabled, reduced) {
+            // Disabling mid-drag restarts pointerInput without onDragCancel, which
+            // would strand the thumb mid-track; settle it and clear the drag state.
+            if (!enabled) dragging = false
+            settle(if (confirmed) 1f else 0f, 0.85f, 700f)
+        }
+        // Parent reset (confirmed true -> false) re-arms; the initial false is a no-op.
+        LaunchedEffect(confirmed) { if (!confirmed) fired = false }
+        fun fire(): Boolean {
+            if (fired) return false
+            fired = true
+            latestOnConfirm()
+            return true
+        }
+        // TalkBack/keyboard confirm: same feedback as the drag path (thumb travels
+        // to the end, confirm haptic) and the same re-arm if the parent never flips.
+        fun assistConfirm() {
+            if (fire()) {
+                haptics.confirm()
+                scope.launch {
+                    settle(1f, 0.82f, 750f)
+                    delay(400)
+                    if (!latestConfirmed && !dragging) {
+                        settle(0f, 0.78f, 620f)
+                        fired = false
+                    }
+                }
+            }
         }
 
+        val colorSpec = if (reduced) tween<Color>(0) else spring<Color>(dampingRatio = 1f, stiffness = 3200f)
         val trackFill by animateColorAsState(
             targetValue = if (confirmed) tones.success.subtle else scheme.surfaceContainerHigh,
+            animationSpec = colorSpec,
             label = "holiday.slide.track",
         )
         val thumbFill by animateColorAsState(
             targetValue = if (confirmed) tones.success.base else scheme.primary,
+            animationSpec = colorSpec,
             label = "holiday.slide.thumb",
         )
         val trackBorder = Brush.linearGradient(
@@ -1507,8 +1657,23 @@ private fun FestiveSlideToConfirmImpl(
         Box(
             modifier = modifier
                 .fillMaxWidth()
-                .height(52.dp)
-                .alpha(if (enabled || confirmed) 1f else 0.48f)
+                .height(56.dp) // 48dp thumb + 4dp pad each side (was 52dp track / 44dp thumb)
+                .alpha(if (enabled || confirmed) 1f else 0.55f)
+                .semantics(mergeDescendants = true) {
+                    contentDescription = if (confirmed) confirmedLabel else label
+                    // Confirmed is a completed state at full alpha, not a disabled action.
+                    if (!enabled && !confirmed) disabled()
+                    // TalkBack path: the slide gesture alone is not operable (DESIGN-REVIEW P2 #17).
+                    // onClick label null, else TalkBack repeats the contentDescription.
+                    if (enabled && !confirmed) {
+                        role = Role.Button
+                        onClick(label = null) { assistConfirm(); true }
+                    }
+                }
+                // Keyboard/D-pad/switch path: shared confirmKeys (per-key hold flags,
+                // focus-loss reset; the hand-rolled single flag let Space+Enter double-fire).
+                .onFocusChanged { focused = it.isFocused }
+                .confirmKeys(enabled, confirmed) { assistConfirm() }
                 .clip(shapes.pill)
                 .background(trackFill)
                 .drawBehind {
@@ -1521,9 +1686,10 @@ private fun FestiveSlideToConfirmImpl(
                                     scheme.primary.copy(alpha = if (dark) 0.24f else 0.16f),
                                     goldColor.copy(alpha = (if (dark) 0.24f else 0.22f) * gold),
                                 ),
-                                startX = 0f,
-                                endX = trailW,
+                                startX = if (rtl) size.width else 0f,
+                                endX = if (rtl) size.width - trailW else trailW,
                             ),
+                            topLeft = Offset(if (rtl) size.width - trailW else 0f, 0f),
                             size = Size(trailW, size.height),
                         )
                     }
@@ -1540,50 +1706,93 @@ private fun FestiveSlideToConfirmImpl(
                         )
                     }
                 }
-                .border(1.15.dp, trackBorder, shapes.pill)
+                // Visible keyboard focus: thicker solid rim replaces the frosted gradient.
+                .then(
+                    when {
+                        focused && enabled && !confirmed -> Modifier.border(2.5.dp, scheme.primary, shapes.pill)
+                        design.config.borderScaleSafe <= 0.02f -> Modifier
+                        else -> Modifier.border(
+                            (1.15f * design.config.borderScaleSafe).coerceIn(0.6f, 2.4f).dp,
+                            trackBorder,
+                            shapes.pill,
+                        )
+                    },
+                )
                 .onSizeChanged { trackWidthPx = (it.width - thumbPx - padPx * 2f).coerceAtLeast(1f) },
             contentAlignment = Alignment.Center,
         ) {
             Text(
                 text = if (confirmed) confirmedLabel else label,
+                // Keep the label clear of the thumb at the start edge (RTL mirrors
+                // with the thumb) and ellipsise instead of clipping under it.
+                modifier = Modifier.fillMaxWidth().padding(start = 56.dp, end = 16.dp),
                 style = MaterialTheme.typography.labelLarge,
                 color = if (confirmed) tones.success.onSubtle else scheme.onSurfaceVariant,
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
             )
             Box(
                 modifier = Modifier
                     .align(Alignment.CenterStart)
                     .padding(4.dp)
-                    .offset { IntOffset((progress.value * trackWidthPx).roundToInt(), 0) }
-                    .size(44.dp)
+                    .offset { IntOffset(((if (rtl) -1f else 1f) * progress.value.coerceIn(0f, 1f) * trackWidthPx).roundToInt(), 0) }
+                    .size(48.dp)
                     .clip(shapes.pill)
                     .background(thumbFill)
                     .border(1.5.dp, thumbRim, shapes.pill)
-                    .pointerInput(enabled, confirmed) {
+                    .pointerInput(enabled, confirmed, rtl) {
                         if (!enabled || confirmed) return@pointerInput
                         detectHorizontalDragGestures(
+                            onDragStart = { dragging = true; dragProgress = progress.value.coerceIn(0f, 1f) },
                             onDragEnd = {
+                                dragging = false
+                                val finalProgress = dragProgress
                                 scope.launch {
-                                    if (progress.value >= 0.82f) {
+                                    if (finalProgress >= 0.82f) {
                                         haptics.confirm()
-                                        progress.animateTo(1f, spring(dampingRatio = 0.82f, stiffness = 750f))
-                                        latestOnConfirm()
+                                        settle(1f, 0.82f, 750f)
+                                        fire()
+                                        // Controlled component: if the parent never flips
+                                        // `confirmed` (rejected/async failure), the thumb must
+                                        // not stay parked at the end under an unconfirmed label.
+                                        delay(400)
+                                        if (!latestConfirmed && !dragging) {
+                                            settle(0f, 0.78f, 620f)
+                                            fired = false
+                                        }
                                     } else {
-                                        progress.animateTo(0f, spring(dampingRatio = 0.78f, stiffness = 620f))
+                                        settle(0f, 0.78f, 620f)
+                                        // Re-drag below threshold after firing re-arms, else the
+                                        // latch sticks if the delayed reset was skipped mid-drag.
+                                        if (!latestConfirmed) fired = false
                                     }
                                 }
                             },
                             onDragCancel = {
-                                scope.launch { progress.animateTo(0f, spring(dampingRatio = 0.8f, stiffness = 620f)) }
+                                dragging = false
+                                // Cancel also fires when enabled/confirmed flips mid-drag;
+                                // resetting then would fight the confirmed settle to 1.
+                                scope.launch {
+                                    if (!latestConfirmed) {
+                                        settle(0f, 0.8f, 620f)
+                                        fired = false
+                                    }
+                                }
                             },
                         ) { _, drag ->
-                            scope.launch { progress.snapTo((progress.value + drag / trackWidthPx).coerceIn(0f, 1f)) }
+                            // Accumulate synchronously: queued snapTo launches can run after
+                            // onDragEnd, which must decide from the final position, and a stale
+                            // snap must not cancel the settle animation.
+                            dragProgress = (dragProgress + (if (rtl) -drag else drag) / trackWidthPx).coerceIn(0f, 1f)
+                            val target = dragProgress
+                            scope.launch { if (dragging) progress.snapTo(target) }
                         }
                     },
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    imageVector = if (confirmed) Lucide.Check else Lucide.ArrowRight,
+                    imageVector = if (confirmed) Lucide.Check else Lucide.ArrowRight.autoMirrored(),
                     contentDescription = null,
                     modifier = Modifier.size(20.dp),
                     tint = if (confirmed) scheme.surface else scheme.onPrimary,
@@ -1608,22 +1817,29 @@ private fun FestiveProgressTrackImpl(
     val dark = scheme.surface.luminance() < 0.5f
     val gold = design.param(PARAM_GOLD, 0.75f)
     val frost = design.param(PARAM_FROST, 0.65f)
-    val cornerScale = design.config.cornerScale
-    val borderScale = design.config.borderScale
+    val cornerScale = design.config.cornerScaleSafe
+    val borderScale = design.config.borderScaleSafe
     val goldColor = goldAccentColor(dark)
     val ink = scheme.onSurface
 
-    val clamped = progress.coerceIn(0f, 1f)
-    val extra = if (threshold != null || marker != null) 8.dp else 0.dp
+    // NaN progress/threshold/marker would draw at NaN coordinates (coerceIn passes
+    // NaN through); a non-finite/negative height would size the canvas negatively.
+    val clamped = if (progress.isFinite()) progress.coerceIn(0f, 1f) else 0f
+    val safeThreshold = threshold?.takeIf { it.isFinite() }
+    val safeMarker = marker?.takeIf { it.isFinite() }
+    val safeHeight = if (height.value.isFinite()) height.coerceAtLeast(0.dp) else 8.dp
+    val extra = if (safeThreshold != null || safeMarker != null) 8.dp else 0.dp
     val frostedTrack = lerp(trackColor, if (dark) Color(0xFF15261E) else SnowWarmWhite, if (dark) 0.28f else 0.42f)
     val fillEnd = lerp(color, ChampagneGoldBright, (if (dark) 0.26f else 0.20f) * gold)
     val clipPath = remember { Path() }
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
 
-    Canvas(modifier.fillMaxWidth().height(height + extra)) {
+    // Mirrored in RTL so fill, threshold and marker run from the start edge.
+    Canvas(modifier.fillMaxWidth().height(safeHeight + extra).graphicsLayer { scaleX = if (rtl) -1f else 1f }) {
         if (size.width <= 0f || size.height <= 0f) return@Canvas
-        val h = height.toPx()
+        val h = safeHeight.toPx()
         val top = (size.height - h) / 2f
-        val r = (h / 2f) * cornerScale.coerceIn(0f, 1f)
+        val r = (h / 2f) * (if (cornerScale.isFinite()) cornerScale.coerceIn(0f, 1f) else 1f)
         val radius = CornerRadius(r, r)
 
         // Warm frosted winter capsule track.
@@ -1723,7 +1939,7 @@ private fun FestiveProgressTrackImpl(
         }
 
         // Warm gold-haloed threshold tick.
-        threshold?.let { t ->
+        safeThreshold?.let { t ->
             val x = (size.width * t.coerceIn(0f, 1f)).coerceIn(2.dp.toPx(), (size.width - 2.dp.toPx()).coerceAtLeast(2.dp.toPx()))
             val cap = 1.5.dp.toPx()
             drawLine(haloColor, Offset(x, cap), Offset(x, size.height - cap), 7.dp.toPx(), StrokeCap.Round)
@@ -1745,7 +1961,7 @@ private fun FestiveProgressTrackImpl(
             )
         }
 
-        marker?.let { m ->
+        safeMarker?.let { m ->
             val rad = 4.dp.toPx()
             val edge = (h / 2f).coerceAtMost(size.width * 0.5f)
             val cx = (size.width * m.coerceIn(0f, 1f)).coerceIn(edge, (size.width - edge).coerceAtLeast(edge))
@@ -1768,7 +1984,7 @@ private fun FestiveSegmentedChromeImpl(
     val dark = scheme.surface.luminance() < 0.5f
     val gold = design.param(PARAM_GOLD, 0.75f)
     val frost = design.param(PARAM_FROST, 0.65f)
-    val borderScale = design.config.borderScale
+    val borderScale = design.config.borderScaleSafe
     val shape = design.shapes.pill
     val goldColor = goldAccentColor(dark)
 
@@ -1824,7 +2040,7 @@ private fun FestiveSegmentedPillImpl(
     val dark = scheme.surface.luminance() < 0.5f
     val gold = design.param(PARAM_GOLD, 0.75f)
     val frost = design.param(PARAM_FROST, 0.65f)
-    val borderScale = design.config.borderScale
+    val borderScale = design.config.borderScaleSafe
     val shape = design.shapes.pill
     val goldColor = goldAccentColor(dark)
 
@@ -1855,7 +2071,7 @@ private fun FestiveSegmentedPillImpl(
             .drawBehind {
                 if (gold > 0.05f && size.width > 0f && size.height > 0f) {
                     val glowPad = 1.5.dp.toPx()
-                    val r = (size.height * 0.5f) * design.config.cornerScale.coerceIn(0f, 1f)
+                    val r = (size.height * 0.5f) * design.config.cornerScaleSafe.coerceIn(0f, 1f)
                     drawRoundRect(
                         color = goldColor.copy(alpha = (if (dark) 0.14f else 0.16f) * gold),
                         topLeft = Offset(-glowPad, -glowPad),
@@ -1916,10 +2132,10 @@ object HolidayBarNavRenderer : NavBarRenderer {
             if (dark) 0.35f else 0.55f,
         ).copy(alpha = if (dark) 0.96f else 0.97f)
 
-        val barRimWidth = if (design.config.borderScale <= 0.02f) {
+        val barRimWidth = if (design.config.borderScaleSafe <= 0.02f) {
             0.dp
         } else {
-            (1.1f * design.config.borderScale).coerceIn(0.6f, 2.2f).dp
+            (1.1f * design.config.borderScaleSafe).coerceIn(0.6f, 2.2f).dp
         }
         val barRimBrush = Brush.verticalGradient(
             colors = listOf(
@@ -1949,17 +2165,18 @@ object HolidayBarNavRenderer : NavBarRenderer {
         val latestPosition by rememberUpdatedState(position)
         val latestLift by rememberUpdatedState(lift)
         val latestVelocity by rememberUpdatedState(dragVelocity)
-        val cornerScale = design.config.cornerScale
+        val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+        val cornerScale = design.config.cornerScaleSafe
 
         M3Surface(
             modifier = modifier
                 .padding(horizontal = 12.dp)
                 .widthIn(max = maxWidth)
                 .fillMaxWidth()
-                .height(FloatingNavBarHeight),
+                .height(floatingNavBarHeight()),
             shape = barShape,
             color = barBg,
-            shadowElevation = (10f * design.config.shadowScale).coerceAtLeast(0f).dp,
+            shadowElevation = (10f * design.config.shadowScaleSafe).coerceAtLeast(0f).dp,
             tonalElevation = 2.dp,
         ) {
             Box(
@@ -1995,23 +2212,24 @@ object HolidayBarNavRenderer : NavBarRenderer {
                             val pad = FloatingNavBarPad.toPx()
                             val trackW = (size.width - pad * 2f).coerceAtLeast(1f)
                             val trackH = (size.height - pad * 2f).coerceAtLeast(1f)
-                            val pos = latestPosition().coerceIn(0f, (count - 1).toFloat())
+                            val pos = latestPosition().takeIf { it.isFinite() }?.coerceIn(0f, (count - 1).toFloat()) ?: 0f
                             val slotW = trackW / count
 
-                            val liftNow = latestLift()
+                            val liftNow = latestLift().takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0f
                             val frac = abs(pos - pos.roundToInt()) * 2f
-                            val speedStretch = (abs(latestVelocity()) * 2.8f).coerceIn(0f, 1f)
+                            val speedStretch = (abs(latestVelocity().takeIf { it.isFinite() } ?: 0f) * 2.8f).coerceIn(0f, 1f)
                             val stretch = maxOf(frac * 0.15f, speedStretch * 0.18f) + liftNow * 0.06f
 
                             val pillW = (slotW * (1f + stretch)).coerceAtMost(trackW)
                             val extraH = pad * 1.1f * liftNow
                             val pillH = trackH + extraH
-                            val centerX = pad + (pos + 0.5f) * slotW
+                            // Row lays tabs out right-to-left in RTL; the indicator follows (position is a logical index).
+                            val centerX = if (rtl) size.width - pad - (pos + 0.5f) * slotW else pad + (pos + 0.5f) * slotW
                             val minLeft = pad - (pad * 0.5f * liftNow)
                             val maxLeft = (size.width - minLeft - pillW).coerceAtLeast(minLeft)
                             val left = (centerX - pillW * 0.5f).coerceIn(minLeft, maxLeft)
                             val top = (size.height - pillH) * 0.5f
-                            val r = (pillH * 0.5f) * cornerScale.coerceIn(0f, 1f)
+                            val r = (pillH * 0.5f) * (if (cornerScale.isFinite()) cornerScale.coerceIn(0f, 1f) else 1f)
                             val radius = CornerRadius(r, r)
 
                             val activeMotion = maxOf(liftNow, frac * 0.7f)

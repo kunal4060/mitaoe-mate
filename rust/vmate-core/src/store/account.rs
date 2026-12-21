@@ -145,6 +145,14 @@ impl Sealed {
         *self.0.lock().unwrap_or_else(PoisonError::into_inner) =
             Some((plain.clone(), sealed.to_owned()));
     }
+
+    /// Drops the cached plain text (zeroized with it): the student signed
+    /// out or was replaced, so their password must not stay in memory for
+    /// the process's life — nor open a restored copy of the same sealed
+    /// text without the Keystore ever being asked.
+    pub(crate) fn clear(&self) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
 }
 
 impl Core {
@@ -273,6 +281,28 @@ impl Core {
         let Some(cipher) = &self.shared.cipher else {
             return;
         };
+        // A file holding both forms (a restore or an interrupted older
+        // write): the sealed text is what reads use, so the plain text
+        // beside it is pure exposure — it used to stay forever, since the
+        // sealing path below only runs when nothing is sealed yet. Strip
+        // it even if the sealed text turns out to be another phone's: the
+        // student retypes, the password does not sit in plain text.
+        if self
+            .read_stored()
+            .is_some_and(|stored| stored.sealed.is_some() && stored.password.is_some())
+        {
+            let _file = self.lock_account();
+            if let Some(stored) = self
+                .read_stored()
+                .filter(|stored| stored.sealed.is_some() && stored.password.is_some())
+            {
+                let mut stored = (*stored).clone();
+                stored.password = None;
+                self.write(ACCOUNT, &stored);
+                info!("plain-text password beside the sealed one removed");
+            }
+            return;
+        }
         let Some(plain) = self
             .read_stored()
             .filter(|stored| stored.sealed.is_none())
@@ -340,6 +370,10 @@ impl Core {
         let sealed = self.prepare_sealed(&account.password);
         {
             let Some(file) = self.lock_account_if_current(slot) else {
+                // As in `Core::save`: sealing may have re-cached the plain
+                // password after a sign-out/switch cleared it; nothing was
+                // written, so it must not stay in memory.
+                self.shared.sealed.clear();
                 return;
             };
             self.write_account_held(&file, account, rejected, sealed);
@@ -379,11 +413,18 @@ impl Core {
             .fetch_add(1, std::sync::atomic::Ordering::Release);
     }
 
-    /// Flags (or clears) the server's rejection of the saved account's password.
-    pub(crate) fn set_server_rejected(&self, rejected: bool) {
+    /// Flags (or clears) the server's rejection of `username`'s saved
+    /// password. The identity is re-checked under the account lock: the
+    /// callers judge from a snapshot taken before it (a server push, a
+    /// sign-in completing), and an account switch in between used to flag
+    /// — or clear — the next student's account instead.
+    pub(crate) fn set_server_rejected(&self, username: &str, rejected: bool) {
         {
             let _file = self.lock_account();
-            let Some(stored) = self.read_stored() else {
+            let Some(stored) = self
+                .read_stored()
+                .filter(|stored| stored.username.eq_ignore_ascii_case(username))
+            else {
                 return;
             };
             if stored.server_rejected == rejected {
@@ -526,7 +567,7 @@ fn status_from(
     };
     // Temporary demo preview (from InviteGate) installs DEMO2026 in memory without overwriting
     // the real student's saved `account.json` on disk.
-    if username == demo::USERNAME {
+    if demo::is_username(&username) {
         return AccountStatus::SignedIn {
             username,
             standing: Standing::Demo,
@@ -559,7 +600,9 @@ impl Core {
         )]
         let _ = traced_sync("password_rejected_on_server", &flow, || {
             if self.has_account() {
-                self.set_server_rejected(true);
+                if let Some(username) = self.student() {
+                    self.set_server_rejected(&username, true);
+                }
             }
             Ok(())
         });

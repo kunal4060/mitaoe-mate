@@ -1,0 +1,46 @@
+# vmate-shared is wire formats only: no I/O, builds for native and wasm
+# (see Cargo.toml). Same sans-I/O bans as erp-proto/public-proto/vtop-proto.
+# (Clippy reads only the nearest clippy.toml, hence the two print lines
+# duplicated from ../clippy.toml.)
+allow-print-in-tests = true
+allow-dbg-in-tests = true
+
+disallowed-types = [
+    { path = "std::fs::File", reason = "vmate-shared has no filesystem I/O" },
+    { path = "std::fs::OpenOptions", reason = "vmate-shared has no filesystem I/O" },
+    { path = "std::net::TcpStream", reason = "vmate-shared has no network I/O" },
+    { path = "std::net::TcpListener", reason = "vmate-shared has no network I/O" },
+    { path = "std::net::UdpSocket", reason = "vmate-shared has no network I/O" },
+    { path = "std::process::Command", reason = "vmate-shared spawns no processes" },
+    { path = "std::thread::Builder", reason = "vmate-shared spawns no threads" },
+]
+
+disallowed-methods = [
+    { path = "std::time::SystemTime::now", reason = "vmate-shared is pure: pass timestamps in from the caller" },
+    { path = "std::time::Instant::now", reason = "vmate-shared is pure: pass timestamps in from the caller" },
+    { path = "std::fs::read", reason = "vmate-shared has no filesystem I/O" },
+    { path = "std::fs::read_to_string", reason = "vmate-shared has no filesystem I/O" },
+    { path = "std::fs::write", reason = "vmate-shared has no filesystem I/O" },
+    { path = "std::fs::remove_file", reason = "vmate-shared has no filesystem I/O" },
+    { path = "std::fs::remove_dir", reason = "vmate-shared has no filesystem I/O" },
+    { path = "std::fs::remove_dir_all", reason = "vmate-shared has no filesystem I/O" },
+    { path = "std::fs::rename", reason = "vmate-shared has no filesystem I/O" },
+    { path = "std::fs::read_dir", reason = "vmate-shared has no filesystem I/O" },
+    { path = "std::env::var", reason = "vmate-shared reads no environment variables" },
+    { path = "std::env::var_os", reason = "vmate-shared reads no environment variables" },
+    { path = "std::thread::spawn", reason = "vmate-shared spawns no threads" },
+    { path = "std::fs::create_dir", reason = "vmate-shared has no filesystem I/O" },
+    { path = "std::fs::create_dir_all", reason = "vmate-shared has no filesystem I/O" },
+    { path = "std::fs::copy", reason = "vmate-shared has no filesystem I/O" },
+    { path = "std::fs::metadata", reason = "vmate-shared has no filesystem I/O" },
+    { path = "std::fs::symlink_metadata", reason = "vmate-shared has no filesystem I/O" },
+    { path = "std::fs::canonicalize", reason = "vmate-shared has no filesystem I/O" },
+    { path = "std::fs::read_link", reason = "vmate-shared has no filesystem I/O" },
+    { path = "std::fs::hard_link", reason = "vmate-shared has no filesystem I/O" },
+    { path = "std::fs::set_permissions", reason = "vmate-shared has no filesystem I/O" },
+    { path = "std::env::current_dir", reason = "vmate-shared has no environment reads" },
+    { path = "std::env::temp_dir", reason = "vmate-shared has no environment reads" },
+    { path = "std::env::current_exe", reason = "vmate-shared has no environment reads" },
+    { path = "std::process::exit", reason = "vmate-shared has no process control" },
+    { path = "std::process::abort", reason = "vmate-shared has no process control" },
+]

@@ -7,6 +7,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.platform.*
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.composables.icons.lucide.CalendarDays
@@ -32,6 +34,7 @@ import mitaoemate.data.problemOf
 import mitaoemate.observability.Log
 import mitaoemate.observability.flow
 import mitaoemate.platform.Platform
+import mitaoemate.platform.isTrustedRemoteConfigUrl
 import mitaoemate.ui.AppTheme
 import mitaoemate.ui.Button
 import mitaoemate.ui.ClientNoticeBanner
@@ -41,6 +44,7 @@ import mitaoemate.ui.LocalOpenUpdateUrl
 import mitaoemate.ui.LoginPausedCard
 import mitaoemate.ui.ProblemBanner
 import mitaoemate.ui.Space
+import mitaoemate.ui.ToastTone
 import mitaoemate.ui.neutralTone
 import mitaoemate.ui.noticeById
 import mitaoemate.ui.pausedFor
@@ -77,24 +81,75 @@ fun LoginScreen(core: suspend () -> Core = { AppCore.await() }, onSignedIn: () -
     val loginPaused = config.pausedFor("vtop_login")
     val topNotice = config.notices.firstOrNull()
     var checkingConfig by remember { mutableStateOf(false) }
-    // Cleared whenever the pause changes or lifts, so an old answer never sits under a new pause.
-    var checkResult by remember(loginPaused) { mutableStateOf<String?>(null) }
+    // Cleared whenever the pause lifts or moves to another scope, so an old
+    // answer never sits under a new pause. Keyed on the scope, not the whole
+    // PausedScope: a config push landing mid-check replaces that object
+    // (reworded message, fresh ETA), and keying on it swapped the state out
+    // from under the in-flight check, whose "still paused" then wrote into
+    // the orphaned state and never showed.
+    var checkResult by remember(loginPaused?.scope) { mutableStateOf<String?>(null) }
     // Shown here when the shell gives no notice sheet (LocalOpenNotice).
     var sheetNotice by remember { mutableStateOf<ClientNotice?>(null) }
     val openNoticeLocal = LocalOpenNotice.current
     val openNotice: (ClientNotice) -> Unit = { openNoticeLocal?.invoke(it) ?: run { sheetNotice = it } }
     val openUpdateLocal = LocalOpenUpdateUrl.current
-    val openUrl: (String) -> Unit = { url -> openUpdateLocal?.invoke(url) ?: Platform.actions.openUrl(url) }
-    val openErp = { Platform.actions.openUrl(MITAOE_ERP_URL); Unit }
+    // Remote-config URLs only ever open through the shell's opener, or —
+    // standalone, with no shell — through the same allowlist. Never the
+    // generic opener unvalidated: on a build with no update destination
+    // that would happily open a Play/APK link.
+    val openUrl: (String) -> Unit = { url ->
+        if (openUpdateLocal != null) {
+            openUpdateLocal.invoke(url)
+        } else if (isTrustedRemoteConfigUrl(url, config.installChannel)) {
+            // A refused hand-off (no browser/app for it) must say so: ignoring
+            // the result left the tap looking dead.
+            if (!Platform.actions.openUrl(url.trim())) {
+                showToast("Couldn't open the link", "No app on this phone can open it.", tone = ToastTone.Error)
+            }
+        } else {
+            Log.warn("update", "refused untrusted update url")
+        }
+    }
+    val openErp = {
+        if (!Platform.actions.openUrl(MITAOE_ERP_URL)) {
+            showToast("Couldn't open the link", "No app on this phone can open it.", tone = ToastTone.Error)
+        }
+        Unit
+    }
+
+    // One dismissal per notice at a time, shared by the banner and the sheet:
+    // the banner stays up until Rust's push lands, so a double-tap (or a sheet
+    // dismissal racing the banner's) launched duplicate dismissNotice calls
+    // for the same id/revision. A set, not a single id: with one slot, dismissing
+    // notice B while A was in flight was silently dropped (and the sheet had
+    // already closed), so B came back as if never dismissed. A failed dismissal
+    // clears its guard, so the notice that shows again can be dismissed again.
+    var dismissingNoticeIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    fun dismissNotice(notice: ClientNotice) {
+        if (notice.id in dismissingNoticeIds) return
+        dismissingNoticeIds += notice.id
+        scope.launch {
+            try {
+                // Not dismissed (signed out of Core meanwhile): logged by flow(); it shows again.
+                attempt { flow("notice.dismiss") { id -> withContext(Dispatchers.IO) { core().dismissNotice(id, notice.id, notice.revision) } } }
+            } finally {
+                dismissingNoticeIds -= notice.id
+            }
+        }
+    }
 
     // The demo account never reaches the ERP, so a paused sign-in doesn't stop it.
     // This is the only sign-in call on this screen, and it only ever passes the
     // demo constants — never anything the student typed (there is nowhere to type).
     fun openDemo() {
-        if (openingDemo) return
+        // Read the phase itself, not the composition's `openingDemo` snapshot: a
+        // second tap landing before recomposition saw the old `false` and
+        // started a second demo sign-in over the first.
+        if (phase == LoginPhase.OpeningDemo) return
         phase = LoginPhase.OpeningDemo
         scope.launch {
             var flowId = ""
+            var signedIn = false
             val next = attempt {
                 flow("login.demo") { id ->
                     flowId = id
@@ -103,7 +158,7 @@ fun LoginScreen(core: suspend () -> Core = { AppCore.await() }, onSignedIn: () -
             }.fold(
                 { result ->
                     when (result) {
-                        is SignIn.Done -> LoginPhase.Idle.also { onSignedIn() }
+                        is SignIn.Done -> LoginPhase.Idle.also { signedIn = true }
                         // The demo account has no extra sign-in step; anything else is a broken demo bundle.
                         is SignIn.NeedsOtp -> LoginPhase.Failed(demoUnavailable(flowId, strings))
                     }
@@ -111,13 +166,24 @@ fun LoginScreen(core: suspend () -> Core = { AppCore.await() }, onSignedIn: () -
                 { e -> LoginPhase.Failed(problemOf(e, flowId)) },
             )
             // The paused screen has no problem banner, so a failed demo says why in a toast.
-            phase = if (loginPaused != null && next is LoginPhase.Failed) {
+            // Judged against the pause as it stands now, not as it stood at the
+            // tap: a pause landing (or lifting) mid-open otherwise sent the
+            // failure to a banner that isn't on screen, or toasted over one that is.
+            val pausedNow = AppStore.view.clientConfig.pausedFor("vtop_login") != null
+            phase = if (pausedNow && next is LoginPhase.Failed) {
                 showToast(strings.couldntOpenDemo, next.problem.message)
                 LoginPhase.Idle
             } else {
                 next
             }
             Log.info("ui.login", "demo sign-in result", flowId, mapOf("problem" to "${(next as? LoginPhase.Failed)?.problem?.kind}"))
+            // After the phase settles, and guarded: a throwing onSignedIn used
+            // to escape with the phase still OpeningDemo, leaving the button
+            // spinning (and un-tappable) for the life of the screen.
+            if (signedIn) {
+                runCatching { onSignedIn() }
+                    .onFailure { Log.warn("ui.login", "onSignedIn failed: ${it::class.simpleName}", flowId) }
+            }
         }
     }
 
@@ -143,7 +209,7 @@ fun LoginScreen(core: suspend () -> Core = { AppCore.await() }, onSignedIn: () -
                     }
                 }
                 Spacer(Modifier.height(Space.xl))
-                Text("MITAOE Mate", style = MaterialTheme.typography.headlineLargeEmphasized)
+                Text("MITAOE Mate", Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineLargeEmphasized)
                 Spacer(Modifier.height(Space.sm))
                 Text(
                     strings.loginSubtitleDemo,
@@ -159,15 +225,25 @@ fun LoginScreen(core: suspend () -> Core = { AppCore.await() }, onSignedIn: () -
                         onUpdate = { (loginPaused.fixAction as? StatusFixAction.Update)?.url?.let(openUrl) },
                         onReadNote = loginPaused.noticeId?.let(config::noticeById)?.let { n -> { openNotice(n) } },
                         onCheckAgain = {
-                            if (!checkingConfig) scope.launch {
+                            // Set synchronously, before launching: the coroutine body
+                            // runs a frame later, so a double-tap launched two refreshes.
+                            if (!checkingConfig) {
                                 checkingConfig = true
                                 checkResult = null
-                                attempt { flow("config.refresh") { id -> withContext(Dispatchers.IO) { core().refreshClientConfig(id) } } }.fold(
-                                    { if (AppStore.view.clientConfig.pausedFor("vtop_login") != null) checkResult = strings.stillPaused },
-                                    // Offline or server down: the card stays as it was.
-                                    { checkResult = strings.couldntCheck },
-                                )
-                                checkingConfig = false
+                                scope.launch {
+                                    try {
+                                        attempt { flow("config.refresh") { id -> withContext(Dispatchers.IO) { core().refreshClientConfig(id) } } }.fold(
+                                            { if (AppStore.view.clientConfig.pausedFor("vtop_login") != null) checkResult = strings.stillPaused },
+                                            // Offline or server down: the card stays as it was.
+                                            { checkResult = strings.couldntCheck },
+                                        )
+                                    } finally {
+                                        // Even if the attempt throws past `attempt`:
+                                        // a stuck "checking" would disable re-checks
+                                        // for the life of this screen.
+                                        checkingConfig = false
+                                    }
+                                }
                             }
                         },
                         checking = checkingConfig,
@@ -184,17 +260,18 @@ fun LoginScreen(core: suspend () -> Core = { AppCore.await() }, onSignedIn: () -
                         Text("·", color = scheme.onSurfaceVariant)
                         TextButton(openErp, Modifier.testTag("login.paused.erp")) { Text(strings.openErp) }
                     }
+                    // The paused card alone could read as a real sign-in being paused;
+                    // the demo-only disclaimer stays visible in this state too.
+                    Spacer(Modifier.height(Space.lg))
+                    Box(Modifier.testTag("login.paused.disclaimer")) {
+                        Callout(Lucide.Lock, neutralTone, strings.loginDisclaimerDemo)
+                    }
                 } else {
                     topNotice?.let { notice ->
                         ClientNoticeBanner(
                             notice,
                             onDetails = { openNotice(notice) },
-                            onDismiss = if (notice.dismissible) ({
-                                scope.launch {
-                                    // Not dismissed (signed out of Core meanwhile): logged by flow(); it shows again.
-                                    attempt { flow("notice.dismiss") { id -> withContext(Dispatchers.IO) { core().dismissNotice(id, notice.id, notice.revision) } } }
-                                }
-                            }) else null,
+                            onDismiss = if (notice.dismissible) ({ dismissNotice(notice) }) else null,
                             modifier = Modifier.padding(bottom = Space.lg),
                             onUpdate = (notice.fixAction as? StatusFixAction.Update)?.url?.let { url -> { openUrl(url) } },
                             queuedCount = (config.notices.size - 1).coerceAtLeast(0),
@@ -244,9 +321,29 @@ fun LoginScreen(core: suspend () -> Core = { AppCore.await() }, onSignedIn: () -
         }
     }
 
-    sheetNotice?.let { n ->
+    // The sheet shows the notice as the config now has it, not the copy from
+    // the tap: a config refresh landing while it is open could revise the
+    // wording/URL (dismiss then used the stale revision) or revoke the notice
+    // outright, and the stale sheet still offered its update link.
+    val currentSheetNotice = sheetNotice?.let { opened ->
+        config.notices.firstOrNull { it.id == opened.id } ?: config.noticeById(opened.id)
+    }
+    LaunchedEffect(sheetNotice, currentSheetNotice) {
+        if (sheetNotice != null && currentSheetNotice == null) sheetNotice = null
+    }
+    currentSheetNotice?.let { n ->
         // onOpenVtop is the design module's parameter name; it opens the MITAOE ERP.
-        ClientNoticeSheet(n, config, onDismiss = { sheetNotice = null }, onUpdate = openUrl, onOpenVtop = openErp)
+        ClientNoticeSheet(
+            n,
+            config,
+            onDismiss = { sheetNotice = null },
+            onUpdate = openUrl,
+            onOpenVtop = openErp,
+            onDismissNotice = if (n.dismissible) ({
+                sheetNotice = null
+                dismissNotice(n)
+            }) else null,
+        )
     }
 }
 

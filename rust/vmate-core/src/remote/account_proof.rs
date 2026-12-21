@@ -141,9 +141,10 @@ fn refusal(body: &[u8]) -> CoreError {
             warn!(route = "proof", "verifier sent an unexpected answer");
             failed("Couldn't verify your VTOP account right now. Try again in a moment.")
         }
+        // Bounded: server text is shown to the student verbatim.
         (code, message) => EdgeError::Status {
             code: ServerCode::parse(code),
-            message: message.into(),
+            message: message.trim().chars().take(500).collect(),
         }
         .into(),
     }
@@ -619,10 +620,24 @@ impl Core {
 
 /// Reads until the verifier's text verdict arrives or the socket closes.
 async fn recv_verdict(socket: &Arc<dyn ProofSocket>, counters: &RelayCounters) -> Option<String> {
+    // Bounded: the verdict is one small text frame; a peer flooding
+    // binary frames must not keep this loop (and the socket) busy
+    // until the outer proof budget fires.
+    let mut frames = 0_usize;
+    let mut bytes = 0_usize;
     loop {
         match socket.receive().await {
-            Ok(Some(ProofFrame::Text { text })) => return Some(text),
-            Ok(Some(ProofFrame::Binary { data })) => counters.count_down(data.len()),
+            Ok(Some(ProofFrame::Text { text })) => {
+                return (text.len() <= 64 * 1024).then_some(text);
+            }
+            Ok(Some(ProofFrame::Binary { data })) => {
+                counters.count_down(data.len());
+                frames += 1;
+                bytes = bytes.saturating_add(data.len());
+                if frames > 1024 || bytes > 1024 * 1024 {
+                    return None;
+                }
+            }
             Ok(None) | Err(_) => return None,
         }
     }

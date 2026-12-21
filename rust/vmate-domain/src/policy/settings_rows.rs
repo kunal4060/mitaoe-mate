@@ -29,6 +29,27 @@ const SYNC_HOURS_DEFAULT: i32 = 3;
 pub const NAV_TABS_MAX: usize = 5;
 pub const NAV_TABS_MORE: &str = "more";
 
+/// Bounds on the free-text fields, generous multiples of anything the app
+/// itself writes (a registration number, a palette/sheet/course token, a
+/// contact number): `settings.json` round-trips through Android backup, so a
+/// restored/tampered value far past these is not a value the app can use —
+/// retained, it would be cloned into every snapshot and re-persisted on
+/// every set for the life of the install. Over-long reads as unset, like a
+/// blank. The design config's bound mirrors Kotlin's
+/// `DesignConfig.MAX_PERSISTED_CHARS`, past which its decode already
+/// discards the string; a maxed legit encode is ~73k.
+const MAX_TEXT_BYTES: usize = 256;
+const MAX_DESIGN_CONFIG_BYTES: usize = 524_288;
+/// A SAF tree URI is an authority plus an encoded document id; even a deep
+/// folder path is far short of this.
+const MAX_DOWNLOAD_URI_BYTES: usize = 8192;
+/// Wrapped seen/hidden ids are semester ids (~9 chars, a dozen over a
+/// degree); the caps are an order of magnitude past that.
+const WRAPPED_IDS_MAX: usize = 128;
+const WRAPPED_ID_MAX_BYTES: usize = 64;
+/// Nav tab ids are short route tokens.
+const NAV_TAB_ID_MAX_BYTES: usize = 64;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ffi", boltffi::data)]
 pub enum ThemeMode {
@@ -616,6 +637,8 @@ pub struct Settings {
     pub color_choice: Option<String>,
     pub pure_black: bool,
     pub display_size: i32,
+    /// Bare `avatar-<millis>.webp|.png` name under filesDir/Documents, never a path
+    /// (see [`confined_avatar_path`]); the field keeps its stored name.
     pub avatar_path: Option<String>,
     pub nav_tabs: Vec<String>,
     pub developer_enabled: bool,
@@ -710,11 +733,24 @@ impl Settings {
     /// Current value of `key`, in its unit, clamped to its valid range.
     pub fn tunable(&self, key: TunableKey) -> i32 {
         let spec = key.spec();
-        self.tuned
+        let value = self
+            .tuned
             .get(&key)
             .copied()
             .unwrap_or(spec.default)
-            .clamp(spec.min, spec.max)
+            .clamp(spec.min, spec.max);
+        // The lane floor never sits above the ceiling: each is tuned (or
+        // restored) on its own, so Min 40 with Max 1 is storable, and the
+        // queue's clamp then runs at Max — the floor's row would still
+        // promise "never halve below 40". Read the effective floor here,
+        // the one place every reader (queue, rows, snapshot) goes through,
+        // so what is shown is what runs. The stored pair is left as set:
+        // raising Max again restores the floor the student picked.
+        if key == TunableKey::FetchLanesMin {
+            value.min(self.tunable(TunableKey::FetchLanesMax))
+        } else {
+            value
+        }
     }
 
     /// Whether skip advice shows: it needs calculated insights on too.
@@ -747,12 +783,20 @@ impl Settings {
             SettingChange::ShowBackgroundErrors { value } => self.show_background_errors = value,
             SettingChange::TimetableView { value } => self.timetable_view = value,
             SettingChange::ThemeMode { value } => self.theme_mode = value,
-            SettingChange::ColorChoice { value } => self.color_choice = value,
+            SettingChange::ColorChoice { value } => {
+                self.color_choice = bounded_text(value, MAX_TEXT_BYTES)
+            }
             SettingChange::PureBlack { value } => self.pure_black = value,
             SettingChange::DisplaySize { value } => {
                 self.display_size = valid_display_size(value);
             }
-            SettingChange::AvatarPath { value } => self.avatar_path = value,
+            // Set accepts only the bare name the platform savers mint
+            // (`avatar-<millis>.webp|.png`); anything else — a path, a traversal, another
+            // file's name — is dropped, so a tampered value can never point the avatar
+            // read/delete at e.g. `settings.json` itself.
+            SettingChange::AvatarPath { value } => {
+                self.avatar_path = value.filter(|v| is_avatar_name(v));
+            }
             SettingChange::NavTabs { ids } => self.nav_tabs = normalize_nav_tabs(ids),
             SettingChange::DeveloperEnabled { value } => self.developer_enabled = value,
             SettingChange::InspectTraffic { value } => self.inspect_traffic = value,
@@ -763,7 +807,7 @@ impl Settings {
             SettingChange::Assistant { value } => self.assistant = value,
             SettingChange::CalendarSync { value } => self.calendar_sync = value,
             SettingChange::Setup { value } => self.setup = value,
-            SettingChange::Student { value } => self.student = value,
+            SettingChange::Student { value } => self.student = bounded_text(value, MAX_TEXT_BYTES),
             SettingChange::WrappedSeen { ids } => self.wrapped_seen = dedup_sorted(ids),
             SettingChange::WrappedHideGrades { ids } => {
                 self.wrapped_hide_grades = dedup_sorted(ids);
@@ -771,16 +815,24 @@ impl Settings {
             SettingChange::WrappedHideName { value } => self.wrapped_hide_name = value,
             SettingChange::WrappedHideHostel { value } => self.wrapped_hide_hostel = value,
             SettingChange::SyncHours { value } => self.sync_hours = valid_sync_hours(value),
-            SettingChange::SyncHealth { value } => self.sync_health = value,
-            SettingChange::SyncCourse { value } => self.sync_course = value,
-            SettingChange::OutingContact { value } => {
-                self.outing_contact = value.filter(|v| !v.is_empty());
+            SettingChange::SyncHealth { value } => self.sync_health = valid_sync_health(value),
+            SettingChange::SyncCourse { value } => {
+                self.sync_course = bounded_text(value, MAX_TEXT_BYTES)
             }
-            SettingChange::DownloadFolder { value } => self.download_folder = value,
-            SettingChange::MessTimings { windows } => self.mess_timings = windows,
-            SettingChange::MessSheet { value } => self.mess_sheet = value,
+            SettingChange::OutingContact { value } => {
+                self.outing_contact = bounded_text(value, MAX_TEXT_BYTES);
+            }
+            SettingChange::DownloadFolder { value } => {
+                self.download_folder = valid_download_folder(value);
+            }
+            SettingChange::MessTimings { windows } => {
+                self.mess_timings = valid_mess_timings(windows);
+            }
+            SettingChange::MessSheet { value } => {
+                self.mess_sheet = bounded_text(value, MAX_TEXT_BYTES)
+            }
             SettingChange::DesignConfig { value } => {
-                self.design_config = value.filter(|v| !v.is_empty());
+                self.design_config = bounded_text(value, MAX_DESIGN_CONFIG_BYTES);
             }
             SettingChange::Notifies { kind, on } => {
                 if on {
@@ -813,6 +865,16 @@ impl Settings {
             SettingChange::ForgetStudent => {
                 self.otp_source = None;
                 self.background_sync = false;
+                // Host surfaces showing this student (live notification, class-mode DND,
+                // the phone calendar, Android's assistant reading saved classes/marks):
+                // off, so the next student doesn't inherit them and a later refresh
+                // can't repost the last student's classes. The platform cleanup
+                // (StudentForgotten) removes what is already showing.
+                self.live_updates = false;
+                self.live_updates_off.clear();
+                self.class_mode = false;
+                self.calendar_sync = false;
+                self.assistant = false;
                 self.sync_health = SyncHealth::OK;
                 self.sync_course = None;
                 self.wrapped_seen.clear();
@@ -823,6 +885,14 @@ impl Settings {
                 self.student = None;
                 self.outing_contact = None;
                 self.avatar_path = None;
+                // The hidden Developer unlock (and Inspect traffic's proxy +
+                // user-CA trust, which must not outlive it) belong to whoever
+                // unlocked them, not to the device: the next student signing
+                // in on this phone must not inherit a visible Developer link
+                // or traffic inspection they never turned on. Tunables and
+                // the HttpEngine transport choice are device prefs and stay.
+                self.developer_enabled = false;
+                self.inspect_traffic = false;
             }
         }
     }
@@ -963,8 +1033,14 @@ pub enum SettingChange {
 }
 
 /// On-disk JSON shape of `settings.json`, with explicit defaults for every field.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+///
+/// Deserialization is field-by-field tolerant (see the manual `Deserialize` impl
+/// below): `settings.json` is the one file Android backup restores onto a new
+/// phone, so it may come from a newer build (unknown enum variants, changed
+/// field types) or be tampered with. One unreadable field must fall back to
+/// its default alone, never fail the whole file — the store would otherwise
+/// start from defaults and overwrite every restored setting on next persist.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct StoredSettings {
     show_skip_advice: bool,
     calculated_insights: bool,
@@ -1018,6 +1094,193 @@ impl Default for StoredSettings {
     }
 }
 
+/// One stored field: its saved value if it still parses as `T`, else `fallback`.
+fn stored_field<T: serde::de::DeserializeOwned>(
+    map: &serde_json::Map<String, serde_json::Value>,
+    key: &str,
+    fallback: T,
+) -> T {
+    map.get(key)
+        .and_then(|value| serde_json::from_value(value.clone()).ok())
+        .unwrap_or(fallback)
+}
+
+/// A stored Wrapped id list, bounded as it is read like the kind lists:
+/// entries that are not short id strings drop out, duplicates and blanks
+/// with them, and reading stops at [`WRAPPED_IDS_MAX`] distinct ids — a
+/// restored file repeating one id ~10^6 times (or carrying ~10^5 distinct
+/// ones) within the store's size cap must not be retained whole and sorted
+/// on the synchronous pre-first-frame load. The conversion's
+/// [`dedup_sorted`] then only sorts what survived. A non-list value falls
+/// back whole.
+fn stored_wrapped_ids(
+    map: &serde_json::Map<String, serde_json::Value>,
+    key: &str,
+    fallback: Vec<String>,
+) -> Vec<String> {
+    match map.get(key).and_then(serde_json::Value::as_array) {
+        Some(items) => {
+            let mut out: Vec<String> = Vec::new();
+            for value in items {
+                if out.len() == WRAPPED_IDS_MAX {
+                    break;
+                }
+                let Some(id) = value.as_str().map(str::trim) else {
+                    continue;
+                };
+                if !id.is_empty()
+                    && id.len() <= WRAPPED_ID_MAX_BYTES
+                    && !out.iter().any(|existing| existing == id)
+                {
+                    out.push(id.to_owned());
+                }
+            }
+            out
+        }
+        None => fallback,
+    }
+}
+
+/// A stored list of kinds, deduplicated as it is read: the kinds are a small
+/// closed set and the conversion sorts/dedupes anyway, so a restored file
+/// repeating one kind ~10^6 times (within the store's size cap) must not be
+/// retained whole and sorted on the synchronous pre-first-frame load.
+fn stored_kind_list<T: serde::de::DeserializeOwned + PartialEq>(
+    map: &serde_json::Map<String, serde_json::Value>,
+    key: &str,
+    fallback: Vec<T>,
+) -> Vec<T> {
+    match map.get(key).and_then(serde_json::Value::as_array) {
+        Some(items) => {
+            let mut out: Vec<T> = Vec::new();
+            for value in items {
+                if let Ok(kind) = serde_json::from_value::<T>(value.clone()) {
+                    if !out.contains(&kind) {
+                        out.push(kind);
+                    }
+                }
+            }
+            out
+        }
+        None => fallback,
+    }
+}
+
+/// The stored nav tabs, cut to what [`normalize_nav_tabs`] can use: it
+/// depends only on the first [`NAV_TABS_MAX`] distinct non-blank ids, so
+/// reading stops there instead of collecting every id a restored file
+/// carries (the early stop in `normalize_nav_tabs` alone came too late —
+/// this list was already built whole). The conversion's result is the same.
+fn stored_nav_tabs(
+    map: &serde_json::Map<String, serde_json::Value>,
+    fallback: Vec<String>,
+) -> Vec<String> {
+    match map.get("nav_tabs").and_then(serde_json::Value::as_array) {
+        Some(items) => {
+            let mut out: Vec<String> = Vec::new();
+            for value in items {
+                if out.len() == NAV_TABS_MAX {
+                    break;
+                }
+                let Some(id) = value.as_str().map(str::trim) else {
+                    continue;
+                };
+                if !id.is_empty()
+                    && id.len() <= NAV_TAB_ID_MAX_BYTES
+                    && !out.iter().any(|existing| existing == id)
+                {
+                    out.push(id.to_owned());
+                }
+            }
+            out
+        }
+        None => fallback,
+    }
+}
+
+impl<'de> Deserialize<'de> for StoredSettings {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        let Some(map) = value.as_object() else {
+            return Ok(Self::default());
+        };
+        let d = Self::default();
+        Ok(Self {
+            show_skip_advice: stored_field(map, "show_skip_advice", d.show_skip_advice),
+            calculated_insights: stored_field(map, "calculated_insights", d.calculated_insights),
+            storage_note_seen: stored_field(map, "storage_note_seen", d.storage_note_seen),
+            otp_source: stored_field(map, "otp_source", d.otp_source),
+            haptics: stored_field(map, "haptics", d.haptics),
+            auto_refresh: stored_field(map, "auto_refresh", d.auto_refresh),
+            show_background_errors: stored_field(
+                map,
+                "show_background_errors",
+                d.show_background_errors,
+            ),
+            timetable_view: stored_field(map, "timetable_view", d.timetable_view),
+            theme_mode: stored_field(map, "theme_mode", d.theme_mode),
+            color_choice: stored_field(map, "color_choice", d.color_choice),
+            pure_black: stored_field(map, "pure_black", d.pure_black),
+            display_size: stored_field(map, "display_size", d.display_size),
+            avatar_path: stored_field(map, "avatar_path", d.avatar_path),
+            nav_tabs: stored_nav_tabs(map, d.nav_tabs),
+            developer_enabled: stored_field(map, "developer_enabled", d.developer_enabled),
+            inspect_traffic: stored_field(map, "inspect_traffic", d.inspect_traffic),
+            http_engine: stored_field(map, "http_engine", d.http_engine),
+            background_sync: stored_field(map, "background_sync", d.background_sync),
+            live_updates: stored_field(map, "live_updates", d.live_updates),
+            class_mode: stored_field(map, "class_mode", d.class_mode),
+            assistant: stored_field(map, "assistant", d.assistant),
+            calendar_sync: stored_field(map, "calendar_sync", d.calendar_sync),
+            onboarded: stored_field(map, "onboarded", d.onboarded),
+            onboarding_pending: stored_field(map, "onboarding_pending", d.onboarding_pending),
+            student: stored_field(map, "student", d.student),
+            wrapped_seen: stored_wrapped_ids(map, "wrapped_seen", d.wrapped_seen),
+            wrapped_hide_grades: stored_wrapped_ids(
+                map,
+                "wrapped_hide_grades",
+                d.wrapped_hide_grades,
+            ),
+            wrapped_hide_name: stored_field(map, "wrapped_hide_name", d.wrapped_hide_name),
+            wrapped_hide_hostel: stored_field(map, "wrapped_hide_hostel", d.wrapped_hide_hostel),
+            sync_hours: stored_field(map, "sync_hours", d.sync_hours),
+            sync_paused: stored_field(map, "sync_paused", d.sync_paused),
+            sync_otp_misses: stored_field(map, "sync_otp_misses", d.sync_otp_misses),
+            sync_course: stored_field(map, "sync_course", d.sync_course),
+            notify_off: stored_kind_list(map, "notify_off", d.notify_off),
+            live_updates_off: stored_kind_list(map, "live_updates_off", d.live_updates_off),
+            // Entry by entry, like the lists: one mistyped tunable must not
+            // reset every other Developer number. Keys this build does not
+            // know drop here rather than in the conversion (which drops
+            // them all the same), so a restored map of ~10^5 unknown keys
+            // is not retained whole either.
+            tuned: match map.get("tuned").and_then(serde_json::Value::as_object) {
+                Some(entries) => entries
+                    .iter()
+                    .filter(|(key, _)| TunableKey::from_pref_key(key).is_some())
+                    .filter_map(|(key, value)| {
+                        serde_json::from_value(value.clone())
+                            .ok()
+                            .map(|value| (key.clone(), value))
+                    })
+                    .collect(),
+                None => d.tuned,
+            },
+            vtop_compact: stored_field(map, "vtop_compact", d.vtop_compact),
+            vtop_desktop: stored_field(map, "vtop_desktop", d.vtop_desktop),
+            semester_picker: stored_field(map, "semester_picker", d.semester_picker),
+            outing_contact: stored_field(map, "outing_contact", d.outing_contact),
+            download_folder: stored_field(map, "download_folder", d.download_folder),
+            mess_timings: stored_field(map, "mess_timings", d.mess_timings),
+            mess_sheet: stored_field(map, "mess_sheet", d.mess_sheet),
+            design_config: stored_field(map, "design_config", d.design_config),
+        })
+    }
+}
+
 impl From<&Settings> for StoredSettings {
     fn from(s: &Settings) -> Self {
         let mut notify_off = s.notify_off.clone();
@@ -1040,7 +1303,7 @@ impl From<&Settings> for StoredSettings {
             Setup::Pending => (false, true),
             Setup::Done => (true, false),
         };
-        let (sync_paused, sync_otp_misses) = s.sync_health.stored();
+        let (sync_paused, sync_otp_misses) = valid_sync_health(s.sync_health.clone()).stored();
         Self {
             show_skip_advice: s.show_skip_advice,
             calculated_insights: s.calculated_insights,
@@ -1051,10 +1314,11 @@ impl From<&Settings> for StoredSettings {
             show_background_errors: s.show_background_errors,
             timetable_view: s.timetable_view,
             theme_mode: s.theme_mode,
-            color_choice: s.color_choice.clone(),
+            color_choice: bounded_text(s.color_choice.clone(), MAX_TEXT_BYTES),
             pure_black: s.pure_black,
             display_size: valid_display_size(s.display_size),
-            avatar_path: s.avatar_path.clone(),
+            // Never persist an unconfined value, whatever is in memory.
+            avatar_path: confined_avatar_path(s.avatar_path.clone()),
             nav_tabs: normalize_nav_tabs(s.nav_tabs.clone()),
             developer_enabled: s.developer_enabled,
             inspect_traffic: s.inspect_traffic,
@@ -1066,7 +1330,7 @@ impl From<&Settings> for StoredSettings {
             calendar_sync: s.calendar_sync,
             onboarded,
             onboarding_pending,
-            student: s.student.clone(),
+            student: bounded_text(s.student.clone(), MAX_TEXT_BYTES),
             wrapped_seen: dedup_sorted(s.wrapped_seen.clone()),
             wrapped_hide_grades: dedup_sorted(s.wrapped_hide_grades.clone()),
             wrapped_hide_name: s.wrapped_hide_name,
@@ -1074,18 +1338,18 @@ impl From<&Settings> for StoredSettings {
             sync_hours: valid_sync_hours(s.sync_hours),
             sync_paused,
             sync_otp_misses,
-            sync_course: s.sync_course.clone(),
+            sync_course: bounded_text(s.sync_course.clone(), MAX_TEXT_BYTES),
             vtop_compact: s.vtop_compact,
             vtop_desktop: s.vtop_desktop,
             semester_picker: s.semester_picker,
-            outing_contact: s.outing_contact.clone(),
-            download_folder: s.download_folder.clone(),
+            outing_contact: bounded_text(s.outing_contact.clone(), MAX_TEXT_BYTES),
+            download_folder: valid_download_folder(s.download_folder.clone()),
             notify_off,
             live_updates_off,
             tuned,
-            mess_timings: s.mess_timings.clone(),
-            mess_sheet: s.mess_sheet.clone(),
-            design_config: s.design_config.clone(),
+            mess_timings: valid_mess_timings(s.mess_timings.clone()),
+            mess_sheet: bounded_text(s.mess_sheet.clone(), MAX_TEXT_BYTES),
+            design_config: bounded_text(s.design_config.clone(), MAX_DESIGN_CONFIG_BYTES),
         }
     }
 }
@@ -1099,7 +1363,10 @@ impl From<StoredSettings> for Settings {
         } else {
             Setup::NotYet
         };
-        let sync_health = SyncHealth::parse(stored.sync_paused.as_deref(), stored.sync_otp_misses);
+        let sync_health = valid_sync_health(SyncHealth::parse(
+            stored.sync_paused.as_deref(),
+            stored.sync_otp_misses,
+        ));
         let mut notify_off = stored.notify_off;
         notify_off.sort();
         notify_off.dedup();
@@ -1126,10 +1393,14 @@ impl From<StoredSettings> for Settings {
             show_background_errors: stored.show_background_errors,
             timetable_view: stored.timetable_view,
             theme_mode: stored.theme_mode,
-            color_choice: stored.color_choice,
+            color_choice: bounded_text(stored.color_choice, MAX_TEXT_BYTES),
             pure_black: stored.pure_black,
             display_size: valid_display_size(stored.display_size),
-            avatar_path: stored.avatar_path,
+            // `settings.json` round-trips through Android backup verbatim, so a restored
+            // (or tampered) value is untrusted: reduce it to a confined bare name or drop
+            // it. The store additionally drops a name whose file is absent (a restore
+            // brings the settings but not the photo).
+            avatar_path: confined_avatar_path(stored.avatar_path),
             nav_tabs: normalize_nav_tabs(stored.nav_tabs),
             developer_enabled: stored.developer_enabled,
             inspect_traffic: stored.inspect_traffic,
@@ -1140,25 +1411,25 @@ impl From<StoredSettings> for Settings {
             assistant: stored.assistant,
             calendar_sync: stored.calendar_sync,
             setup,
-            student: stored.student,
+            student: bounded_text(stored.student, MAX_TEXT_BYTES),
             wrapped_seen: dedup_sorted(stored.wrapped_seen),
             wrapped_hide_grades: dedup_sorted(stored.wrapped_hide_grades),
             wrapped_hide_name: stored.wrapped_hide_name,
             wrapped_hide_hostel: stored.wrapped_hide_hostel,
             sync_hours: valid_sync_hours(stored.sync_hours),
             sync_health,
-            sync_course: stored.sync_course,
+            sync_course: bounded_text(stored.sync_course, MAX_TEXT_BYTES),
             vtop_compact: stored.vtop_compact,
             vtop_desktop: stored.vtop_desktop,
             semester_picker: stored.semester_picker,
-            outing_contact: stored.outing_contact,
-            download_folder: stored.download_folder,
+            outing_contact: bounded_text(stored.outing_contact, MAX_TEXT_BYTES),
+            download_folder: valid_download_folder(stored.download_folder),
             notify_off,
             live_updates_off,
             tuned,
-            mess_timings: stored.mess_timings,
-            mess_sheet: stored.mess_sheet,
-            design_config: stored.design_config,
+            mess_timings: valid_mess_timings(stored.mess_timings),
+            mess_sheet: bounded_text(stored.mess_sheet, MAX_TEXT_BYTES),
+            design_config: bounded_text(stored.design_config, MAX_DESIGN_CONFIG_BYTES),
         }
     }
 }
@@ -1174,8 +1445,21 @@ fn default_nav_tabs() -> Vec<String> {
 pub fn normalize_nav_tabs(ids: impl IntoIterator<Item = String>) -> Vec<String> {
     let mut clean = Vec::new();
     for raw in ids {
+        // The result below depends only on the first NAV_TABS_MAX distinct ids
+        // (more among them: those five; otherwise the first four plus more), so
+        // stop there: a restored/tampered settings.json can carry ~10^6 tiny ids
+        // within the store's size cap, and collecting them all made the duplicate
+        // scan quadratic on the synchronous pre-first-frame load.
+        if clean.len() == NAV_TABS_MAX {
+            break;
+        }
         let trimmed = raw.trim();
-        if trimmed.is_empty() || clean.iter().any(|existing: &String| existing == trimmed) {
+        // An over-long id is no route this build has; kept, a restored
+        // file's one huge id would ride every snapshot and persist.
+        if trimmed.is_empty()
+            || trimmed.len() > NAV_TAB_ID_MAX_BYTES
+            || clean.iter().any(|existing: &String| existing == trimmed)
+        {
             continue;
         }
         clean.push(trimmed.to_owned());
@@ -1197,6 +1481,124 @@ pub fn normalize_nav_tabs(ids: impl IntoIterator<Item = String>) -> Vec<String> 
     out
 }
 
+/// Whether `name` is exactly a name the platform avatar savers mint:
+/// `avatar-<millis>.webp` (Android, in filesDir) or `avatar-<millis>.png` (iOS, in
+/// Documents). No separators, no other extension — `settings.json`, `../x` and
+/// `avatar-1.jpg` all fail.
+pub fn is_avatar_name(name: &str) -> bool {
+    let Some(rest) = name.strip_prefix("avatar-") else {
+        return false;
+    };
+    let Some(millis) = rest
+        .strip_suffix(".webp")
+        .or_else(|| rest.strip_suffix(".png"))
+    else {
+        return false;
+    };
+    // Epoch millis fit in 19 digits (u64) for millennia; a longer digit run
+    // is not a minted name and would only bloat `settings.json` (and name a
+    // file no filesystem accepts).
+    !millis.is_empty() && millis.len() <= 19 && millis.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// The confined avatar name inside a stored `avatar_path`, or `None` to drop it.
+///
+/// The canonical stored form is the bare name, resolved under filesDir/Documents at
+/// use. A legacy Android value is the absolute path under the old install's filesDir,
+/// and a backup restored onto another phone carries that foreign absolute path; both
+/// reduce to their basename here, so the value that survives is always a bare
+/// [`is_avatar_name`] and every read/delete lands on `<filesDir>/<name>` — never on
+/// the path as stored. Anything whose basename is not an avatar name (e.g.
+/// `files/settings.json`) is dropped outright.
+pub fn confined_avatar_path(value: Option<String>) -> Option<String> {
+    let value = value?;
+    let name = value.rsplit('/').next()?;
+    is_avatar_name(name).then(|| name.to_owned())
+}
+
+/// An optional text field with no blank state: `Some("")` and `Some("  ")`
+/// mean the same as `None` everywhere these are read (a blank student, colour,
+/// sheet or contact is not a value), so they never survive a set, a load or a
+/// persist. Non-blank values keep their exact spelling.
+fn non_blank(value: Option<String>) -> Option<String> {
+    value.filter(|v| !v.trim().is_empty())
+}
+
+/// [`non_blank`], and at most `max` bytes: see [`MAX_TEXT_BYTES`].
+fn bounded_text(value: Option<String>, max: usize) -> Option<String> {
+    non_blank(value).filter(|v| v.len() <= max)
+}
+
+/// Mess timings the meal lookup can use: 1–4 windows (a legacy file may hold
+/// fewer than four; the missing meals fall back to VIT-AP's), each a real
+/// stretch of the day, in meal order. Anything else — an empty list the hub
+/// would still call "Your mess timings", a fifth window, a window ending
+/// after midnight or before it starts, or windows out of order (Breakfast
+/// timed at dinner, say: `current_or_next_meal` takes the first meal whose
+/// end is still ahead, so an out-of-order set pins it to that meal all day
+/// and the meals after it never come up) — reads as no custom timings.
+fn valid_mess_timings(windows: Option<Vec<MealWindow>>) -> Option<Vec<MealWindow>> {
+    windows.filter(|windows| {
+        !windows.is_empty()
+            && windows.len() <= 4
+            && windows
+                .iter()
+                .all(|w| 0 <= w.start && w.start < w.end && w.end <= 24 * 60)
+            && windows
+                .windows(2)
+                .all(|pair| pair[0].start < pair[1].start && pair[0].end < pair[1].end)
+    })
+}
+
+/// A chosen download folder only as the Storage Access Framework tree URI
+/// the picker mints (`content://<authority>/tree/<document id>`). Any other
+/// stored value — empty, a `file:`/`http:` URI, a foreign scheme, or a
+/// `content:` URI that names no tree (a document or a bare authority) from
+/// a tampered or restored file — would leave downloads aimed at a folder
+/// the app cannot write, with the ask-where prompt suppressed because a
+/// choice is recorded; it reads back as `Unasked` so the student is asked
+/// again. (A well-formed tree URI restored from another phone still needs
+/// its grant re-checked by the platform; the domain cannot see grants.)
+fn valid_download_folder(folder: DownloadFolder) -> DownloadFolder {
+    match folder {
+        DownloadFolder::Chosen { uri } => {
+            let tree = uri.strip_prefix("content://").and_then(|rest| {
+                let (authority, path) = rest.split_once('/')?;
+                let document = path.strip_prefix("tree/")?;
+                (!authority.is_empty()
+                    && !authority.contains(['@', ':', '?', '#'])
+                    && !document.is_empty())
+                .then_some(())
+            });
+            match tree {
+                Some(())
+                    if uri.len() <= MAX_DOWNLOAD_URI_BYTES
+                        && !uri
+                            .chars()
+                            .any(|c| c.is_whitespace() || c.is_control() || c == '?' || c == '#') =>
+                {
+                    DownloadFolder::Chosen { uri }
+                }
+                _ => DownloadFolder::Unasked,
+            }
+        }
+        other => other,
+    }
+}
+
+/// Sync health with a reachable miss count: two misses in a row pause sync,
+/// so an active count above one is unreachable in the app and only arrives
+/// from a tampered/restored `sync_otp_misses` — where a huge count would
+/// overflow the next `otp_misses + 1`. Clamp it to one short of pausing.
+fn valid_sync_health(health: SyncHealth) -> SyncHealth {
+    match health {
+        SyncHealth::Active { otp_misses } => SyncHealth::Active {
+            otp_misses: otp_misses.min(1),
+        },
+        paused => paused,
+    }
+}
+
 fn valid_display_size(value: i32) -> i32 {
     if DISPLAY_SIZES.contains(&value) {
         value
@@ -1213,12 +1615,22 @@ fn valid_sync_hours(value: i32) -> i32 {
     }
 }
 
+/// The Wrapped id lists' normal form: trimmed, deduped, sorted — and
+/// bounded like [`stored_wrapped_ids`], so a set/persist of an in-memory
+/// list a restored file bloated (or a caller built) keeps only the first
+/// [`WRAPPED_IDS_MAX`] distinct short ids instead of sorting the lot.
 fn dedup_sorted(items: Vec<String>) -> Vec<String> {
-    items
-        .into_iter()
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect()
+    let mut out = BTreeSet::new();
+    for item in items {
+        if out.len() == WRAPPED_IDS_MAX {
+            break;
+        }
+        let item = item.trim();
+        if !item.is_empty() && item.len() <= WRAPPED_ID_MAX_BYTES {
+            out.insert(item.to_owned());
+        }
+    }
+    out.into_iter().collect()
 }
 
 #[cfg(test)]

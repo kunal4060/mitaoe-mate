@@ -240,8 +240,14 @@ impl Core {
 /// Named from the course found, never from the caller's key, so a key can't
 /// reach outside the cache.
 fn detail_file(course: &AttendanceCourse) -> String {
-    format!(
-        "{ATTENDANCE_DETAIL}/{}.json",
-        course.key.replace(['/', '\\'], "_")
-    )
+    // A key of `..` (or `.`, or empty) would name a file outside the
+    // detail folder (`<semester>/.json`); ordinary keys keep their dots
+    // (`CSE2007.theory`) so saved histories stay where they were.
+    let file = course.key.replace(['/', '\\'], "_");
+    let file = if matches!(file.as_str(), "" | "." | "..") {
+        "_"
+    } else {
+        &file
+    };
+    format!("{ATTENDANCE_DETAIL}/{file}.json")
 }

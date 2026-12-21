@@ -14,7 +14,7 @@ use crate::types::{MarksData, MarksRecord, MarksRecordEach};
 
 #[derive(Clone, Copy)]
 struct CourseCols {
-    serial: usize,
+    serial: Option<usize>,
     course_code: usize,
     course_title: usize,
     course_type: Option<usize>,
@@ -25,7 +25,7 @@ struct CourseCols {
 impl Default for CourseCols {
     fn default() -> Self {
         Self {
-            serial: 0,
+            serial: Some(0),
             course_code: 2,
             course_title: 3,
             course_type: Some(4),
@@ -43,7 +43,6 @@ impl CourseCols {
             &["course title", "course name"],
             &["course title", "course name"],
         )?;
-        let defaults = Self::default();
         let serial = find_header(
             headers,
             &[
@@ -68,7 +67,7 @@ impl CourseCols {
             slot,
         ];
         Some(Self {
-            serial: serial.unwrap_or(defaults.serial),
+            serial: or_unused(serial, 0, &used),
             course_code,
             course_title,
             course_type: or_unused(course_type, 4, &used),
@@ -80,7 +79,7 @@ impl CourseCols {
 
 #[derive(Clone, Copy)]
 struct MarkCols {
-    serial: usize,
+    serial: Option<usize>,
     mark_title: usize,
     max_mark: Option<usize>,
     weightage: Option<usize>,
@@ -93,7 +92,7 @@ struct MarkCols {
 impl Default for MarkCols {
     fn default() -> Self {
         Self {
-            serial: 0,
+            serial: Some(0),
             mark_title: 1,
             max_mark: Some(2),
             weightage: Some(3),
@@ -170,7 +169,6 @@ impl MarkCols {
         {
             return None;
         }
-        let defaults = Self::default();
         let serial = find_header(
             headers,
             &[
@@ -191,7 +189,7 @@ impl MarkCols {
             remark,
         ];
         Some(Self {
-            serial: serial.unwrap_or(defaults.serial),
+            serial: or_unused(serial, 0, &used),
             mark_title,
             max_mark: or_unused(max_mark, 2, &used),
             weightage: or_unused(weightage, 3, &used),
@@ -217,7 +215,7 @@ fn contains_table(cell: &str) -> bool {
 
 fn course_row(cells: &[&str], cols: CourseCols) -> MarksRecord {
     MarksRecord {
-        serial: compact_cell(cells.get(cols.serial)),
+        serial: opt_cell(cells, cols.serial),
         coursecode: compact_cell(cells.get(cols.course_code)),
         coursetitle: compact_cell(cells.get(cols.course_title)),
         coursetype: opt_cell(cells, cols.course_type),
@@ -251,9 +249,7 @@ fn natural_cmp_ascii(a: &[u8], b: &[u8]) -> std::cmp::Ordering {
                     (true, false) => return std::cmp::Ordering::Less,
                     (false, true) => return std::cmp::Ordering::Greater,
                     (true, true) => {
-                        let na = take_u64_bytes(a, &mut i);
-                        let nb = take_u64_bytes(b, &mut j);
-                        let ord = na.cmp(&nb);
+                        let ord = cmp_digit_run_bytes(a, &mut i, b, &mut j);
                         if ord != std::cmp::Ordering::Equal {
                             return ord;
                         }
@@ -272,24 +268,31 @@ fn natural_cmp_ascii(a: &[u8], b: &[u8]) -> std::cmp::Ordering {
     }
 }
 
-fn take_u64_bytes(bytes: &[u8], pos: &mut usize) -> u64 {
-    let mut val: u64 = 0;
-    let mut overflow = false;
-    while let Some(&b) = bytes.get(*pos) {
-        if !b.is_ascii_digit() {
-            break;
-        }
-        *pos += 1;
-        if !overflow {
-            let d = u64::from(b - b'0');
-            if let Some(next) = val.checked_mul(10).and_then(|v| v.checked_add(d)) {
-                val = next;
-            } else {
-                overflow = true;
-            }
-        }
+/// Compares the digit runs at `i`/`j` by value without overflowing:
+/// strip leading zeros, then longer wins, then lexicographic.
+fn cmp_digit_run_bytes(a: &[u8], i: &mut usize, b: &[u8], j: &mut usize) -> std::cmp::Ordering {
+    let start_a = *i;
+    while a.get(*i).is_some_and(u8::is_ascii_digit) {
+        *i += 1;
     }
-    if overflow { u64::MAX } else { val }
+    let start_b = *j;
+    while b.get(*j).is_some_and(u8::is_ascii_digit) {
+        *j += 1;
+    }
+    let run_a = a.get(start_a..*i).unwrap_or_default();
+    let run_b = b.get(start_b..*j).unwrap_or_default();
+    let trimmed_a = run_a
+        .iter()
+        .position(|&c| c != b'0')
+        .map_or(&[][..], |at| run_a.get(at..).unwrap_or_default());
+    let trimmed_b = run_b
+        .iter()
+        .position(|&c| c != b'0')
+        .map_or(&[][..], |at| run_b.get(at..).unwrap_or_default());
+    trimmed_a
+        .len()
+        .cmp(&trimmed_b.len())
+        .then_with(|| trimmed_a.cmp(trimmed_b))
 }
 
 fn natural_cmp_unicode(a: &str, b: &str) -> std::cmp::Ordering {
@@ -307,9 +310,14 @@ fn natural_cmp_unicode(a: &str, b: &str) -> std::cmp::Ordering {
                     (true, false) => return std::cmp::Ordering::Less,
                     (false, true) => return std::cmp::Ordering::Greater,
                     (true, true) => {
-                        let na = take_u64(&mut ai);
-                        let nb = take_u64(&mut bi);
-                        let ord = na.cmp(&nb);
+                        let run_a = take_digit_run(&mut ai);
+                        let run_b = take_digit_run(&mut bi);
+                        let trimmed_a = run_a.trim_start_matches('0');
+                        let trimmed_b = run_b.trim_start_matches('0');
+                        let ord = trimmed_a
+                            .len()
+                            .cmp(&trimmed_b.len())
+                            .then_with(|| trimmed_a.cmp(trimmed_b));
                         if ord != std::cmp::Ordering::Equal {
                             return ord;
                         }
@@ -326,24 +334,16 @@ fn natural_cmp_unicode(a: &str, b: &str) -> std::cmp::Ordering {
     }
 }
 
-fn take_u64(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> u64 {
-    let mut val: u64 = 0;
-    let mut overflow = false;
+fn take_digit_run(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> String {
+    let mut run = String::new();
     while let Some(&c) = chars.peek() {
         if !c.is_ascii_digit() {
             break;
         }
+        run.push(c);
         chars.next();
-        if !overflow {
-            let d = u64::from(c as u8 - b'0');
-            if let Some(next) = val.checked_mul(10).and_then(|v| v.checked_add(d)) {
-                val = next;
-            } else {
-                overflow = true;
-            }
-        }
     }
-    if overflow { u64::MAX } else { val }
+    run
 }
 
 fn cmp_text_run(
@@ -383,8 +383,14 @@ pub fn in_fixed_order(mut marks: Vec<MarksRecordEach>) -> Vec<MarksRecordEach> {
                 .then_with(|| natural_cmp(&a.maxmarks, &b.maxmarks))
                 .then_with(|| natural_cmp(&a.weightage, &b.weightage))
                 .then_with(|| a.scoredmark.cmp(&b.scoredmark))
+                .then_with(|| a.weightagemark.cmp(&b.weightagemark))
                 .then_with(|| a.status.cmp(&b.status))
                 .then_with(|| a.remark.cmp(&b.remark))
+                // Exact strings last, so titles differing only in case or
+                // leading zeros still order the same on every fetch.
+                .then_with(|| a.markstitle.cmp(&b.markstitle))
+                .then_with(|| a.maxmarks.cmp(&b.maxmarks))
+                .then_with(|| a.weightage.cmp(&b.weightage))
         });
     }
     for (index, mark) in marks.iter_mut().enumerate() {
@@ -412,8 +418,11 @@ fn mark_rows(container: &str) -> Vec<MarksRecordEach> {
         if cells.len() < 3 {
             return;
         }
-        let serial = compact_cell(cells.get(cols.serial));
-        if serial.parse::<u32>().is_err() {
+        // No serial column (dropped, its place claimed by the title):
+        // the title alone names the row; it is renumbered in fixed order.
+        if let Some(serial) = cols.serial
+            && compact_cell(cells.get(serial)).parse::<u32>().is_err()
+        {
             return;
         }
         let markstitle = compact_cell(cells.get(cols.mark_title));
@@ -470,8 +479,9 @@ pub fn parse_marks(html: &str, sem: &str, now_unix: u64) -> MarksData {
         if cells.len() < 4 {
             return;
         }
-        let serial = compact_cell(cells.get(cols.serial));
-        if serial.parse::<u32>().is_err() {
+        if let Some(serial) = cols.serial
+            && compact_cell(cells.get(serial)).parse::<u32>().is_err()
+        {
             return;
         }
         let coursecode = compact_cell(cells.get(cols.course_code));
@@ -646,6 +656,59 @@ mod tests {
         assert_eq!(m.scoredmark, "47");
         assert_eq!(m.weightagemark, "14.00");
         assert_eq!(m.remark, "Top");
+    }
+
+    #[test]
+    fn fixed_order_is_deterministic_for_near_ties() {
+        let row = |title: &str, weightage_mark: &str| MarksRecordEach {
+            serial: String::new(),
+            markstitle: title.to_string(),
+            maxmarks: "10".to_string(),
+            weightage: "10".to_string(),
+            status: "Present".to_string(),
+            scoredmark: "9".to_string(),
+            weightagemark: weightage_mark.to_string(),
+            remark: String::new(),
+        };
+        let a = in_fixed_order(vec![row("Quiz 01", "9"), row("quiz 1", "8")]);
+        let b = in_fixed_order(vec![row("quiz 1", "8"), row("Quiz 01", "9")]);
+        let titles = |rows: &[MarksRecordEach]| {
+            rows.iter()
+                .map(|r| (r.markstitle.clone(), r.weightagemark.clone()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(titles(&a), titles(&b));
+        // Digit runs past u64 still compare by value.
+        assert_eq!(
+            natural_cmp(
+                "Quiz 99999999999999999999999",
+                "Quiz 100000000000000000000000"
+            ),
+            std::cmp::Ordering::Less
+        );
+    }
+
+    #[test]
+    fn a_dropped_serial_column_does_not_drop_every_row() {
+        // Course code slid into the serial's usual place (0), in both the
+        // outer table and the nested mark table (title at 0 there).
+        let html = r#"<table>
+          <tr><th>Course Code</th><th>Course Title</th><th>Course Type</th>
+              <th>Faculty</th><th>Slot</th></tr>
+          <tr><td>CSE2001</td><td>Data Structures</td><td>Embedded Theory</td>
+              <td>Dr. Beta</td><td>B1</td></tr>
+          <tr><td colspan="5"><table>
+            <tr><th>Mark Title</th><th>Max. Mark</th><th>Status</th></tr>
+            <tr><td>CAT-1</td><td>50</td><td>Present</td></tr>
+          </table></td></tr>
+        </table>"#;
+        let data = parse_marks(html, "S", 0);
+        assert_eq!(data.records.len(), 1);
+        assert_eq!(data.records[0].coursecode, "CSE2001");
+        assert_eq!(data.records[0].serial, "");
+        assert_eq!(data.records[0].marks.len(), 1);
+        assert_eq!(data.records[0].marks[0].markstitle, "CAT-1");
+        assert_eq!(data.records[0].marks[0].serial, "1");
     }
 
     #[test]

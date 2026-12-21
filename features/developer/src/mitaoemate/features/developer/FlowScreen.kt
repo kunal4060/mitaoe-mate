@@ -20,6 +20,7 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.platform.*
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -41,6 +42,7 @@ import mitaoemate.core.LogLine
 import mitaoemate.core.LogOrigin
 import mitaoemate.observability.Inspector
 import mitaoemate.observability.Log
+import mitaoemate.platform.PERSONAL_COPY_LABEL
 import mitaoemate.platform.Platform
 import mitaoemate.ui.AppTheme
 import mitaoemate.ui.IconAction
@@ -58,19 +60,42 @@ private const val GAP_MS = 1_000L
 
 @Composable
 fun FlowScreen(flow: String) {
+    // Debug-only (see DeveloperGate): reached from Inspector and from a problem's
+    // "Details" button, neither of which may expose flow logs in release.
+    DeveloperGate("Inspector", "inspector.flow") { FlowScreenContent(flow) }
+}
+
+@Composable
+private fun FlowScreenContent(flow: String) {
     val scope = rememberCoroutineScope()
+    val debugBuild = isDebugBuild()
     var min by rememberSaveable { mutableStateOf(LogLevel.TRACE) }
     var source by rememberSaveable { mutableStateOf(LineSource.BOTH) }
     var query by rememberSaveable { mutableStateOf("") }
-    val detail by produceState<FlowDetail?>(null, flow, min, source, query) {
-        Inspector.tail { it.flow(flow, min, query.trim(), source, Inspector.startedAt) }.collect { value = it }
+    // Loaded flag beside the detail: a flow the tail no longer holds (rotated
+    // out, or a restored route naming one) reads back null, which must not
+    // look like "still loading" forever.
+    // Key-tagged: produceState keeps its old value across a key change, so an
+    // untagged detail would show (and Copy would copy) the previous flow's /
+    // filter's lines under the new heading until the next poll lands.
+    val detailKey = listOf<Any>(flow, min, source, query.trim())
+    val loadedDetail by produceState<Pair<List<Any>, FlowDetail?>?>(null, detailKey) {
+        Inspector.tail { it.flow(flow, min, query.trim(), source, Inspector.startedAt) }.collect { value = detailKey to it }
     }
-    LaunchedEffect(flow) { Log.info("ui.inspector", "open flow", flow) }
+    val loaded = loadedDetail?.first == detailKey
+    val detail = loadedDetail?.takeIf { it.first == detailKey }?.second
+    // The id goes in a field, never as the line's flow: a line carrying it
+    // joins that flow in the tail — inflating its line count, ticks and
+    // duration (the open line lands long after the flow ended), polluting
+    // Copy, and fabricating a forever-"Running" flow for a missing/rotated
+    // id, so "Flow not in the log" could never stick. take(8): the route id
+    // is untrusted text and only its head is ever shown.
+    LaunchedEffect(flow) { Log.info("ui.inspector", "open flow", fields = mapOf("flow" to flow.take(8))) }
     val summary = detail?.summary
     val shown = detail?.lines.orEmpty()
-    Page(summary?.name ?: flow, "inspector.flow", actions = {
-        IconAction(Lucide.Copy, { copyLines(flow, shown) }, "Copy all lines", Modifier.testTag("inspector.copy"), kind = IconActionKind.Plain)
-        IconAction(Lucide.Share2, { scope.launch { shareLogs() } }, "Share the log file", Modifier.testTag("inspector.share"), kind = IconActionKind.Plain)
+    Page(summary?.name ?: flow.take(8), "inspector.flow", actions = {
+        IconAction(Lucide.Copy, if (shown.isEmpty()) null else ({ copyLines(flow, shown) }), "Copy all lines", Modifier.testTag("inspector.copy"), kind = IconActionKind.Plain)
+        IconAction(Lucide.Share2, { scope.launch { shareLogs(debugBuild) } }, "Share the log file", Modifier.testTag("inspector.share"), kind = IconActionKind.Plain)
     }) { padding ->
         LazyColumn(contentPadding = PaddingValues(top = padding.calculateTopPadding(), bottom = padding.calculateBottomPadding() + 16.dp)) {
             item(key = "head", contentType = "head") {
@@ -85,7 +110,17 @@ fun FlowScreen(flow: String) {
                     }
                 }
             }
-            val s = summary ?: return@LazyColumn
+            val s = summary ?: run {
+                if (loaded) {
+                    item(key = "missing", contentType = "none") {
+                        Column(Modifier.fillMaxWidth().padding(vertical = 32.dp, horizontal = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text("Flow not in the log", style = MaterialTheme.typography.titleMedium, modifier = Modifier.testTag("inspector.flow.missing"))
+                            Text("Its lines have rotated out of the log tail, or the link named a flow this build never ran.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+                        }
+                    }
+                }
+                return@LazyColumn
+            }
             if (shown.isEmpty()) {
                 item(key = "none", contentType = "none") {
                     Column(Modifier.fillMaxWidth().padding(vertical = 32.dp, horizontal = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -95,9 +130,9 @@ fun FlowScreen(flow: String) {
                 }
             }
             shown.forEachIndexed { i, line ->
-                val gap = if (i == 0) 0L else line.t - shown[i - 1].t
+                val gap = if (i == 0) 0L else diffMs(line.t, shown[i - 1].t)
                 if (gap >= GAP_MS) item(key = "gap.$i", contentType = "gap") { GapRow(gap) }
-                item(key = "line.$i", contentType = "line") { LineRow(line, line.t - s.startT, i == 0, Modifier.testTag("inspector.line.$i")) }
+                item(key = "line.$i", contentType = "line") { LineRow(line, diffMs(line.t, s.startT), i == 0, Modifier.testTag("inspector.line.$i")) }
             }
             if (s.state == FlowState.RUNNING) {
                 item(key = "live", contentType = "live") {
@@ -122,7 +157,7 @@ private fun SummaryCard(detail: FlowDetail, modifier: Modifier) {
     val running = s.state == FlowState.RUNNING
     val now by rememberNow(if (running) 1_000 else 60_000)
     val last = detail.ticks.maxOfOrNull { it.offsetMs } ?: 0L
-    val total = (s.ms ?: if (running) now - s.startT else last).coerceAtLeast(last).coerceAtLeast(1L)
+    val total = (s.ms ?: if (running) diffMs(now, s.startT) else last).coerceAtLeast(last).coerceAtLeast(1L)
     Column(modifier.fillMaxWidth().background(AppTheme.colors.card, AppTheme.shapes.extraLarge).padding(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             FlowGlyph(s.state, 40.dp)
@@ -177,8 +212,11 @@ private fun Timeline(ticks: List<FlowTick>, total: Long, modifier: Modifier) {
         ticks.forEach { tick ->
             val big = tick.level >= LogLevel.WARN
             val h = (if (big) 16.dp else 11.dp).toPx()
-            val x = (size.width - w) * (tick.offsetMs.toFloat() / total).coerceIn(0f, 1f)
-            drawRoundRect(colors.of(tick.level, tick.route), Offset(x, mid - h / 2), Size(if (big) w * 1.3f else w, h), CornerRadius(w / 2))
+            // Position by the width actually drawn: a big (1.3w) tick at the
+            // right edge otherwise spills 0.3w past the track and clips.
+            val tickW = if (big) w * 1.3f else w
+            val x = (size.width - tickW).coerceAtLeast(0f) * (tick.offsetMs.toFloat() / total).coerceIn(0f, 1f)
+            drawRoundRect(colors.of(tick.level, tick.route), Offset(x, mid - h / 2), Size(tickW, h), CornerRadius(w / 2))
         }
     }
 }
@@ -236,7 +274,15 @@ private fun LineRow(line: LogLine, offset: Long, first: Boolean, modifier: Modif
         )
         Column(
             modifier.weight(1f).padding(vertical = 2.dp).clip(AppTheme.shapes.tile).background(fill)
-                .clickable { if (Platform.actions.copyText("log line", lineText(line))) showToast("Copied", "${line.src}: ${line.msg}".take(80), tone = ToastTone.Success) }
+                // Personal label: a log line can carry course/exam/regno
+                // detail with no email/phone shape. Toast never echoes
+                // the line (shoulder-surfable, as Copyable's rule).
+                .clickable(onClickLabel = "Copy log line", role = Role.Button) {
+                    // A refusal (clipboard failure, payment-link guard) must not
+                    // read as a dead tap; the toast never echoes the line.
+                    if (Platform.actions.copyText(PERSONAL_COPY_LABEL, lineText(line))) showToast("Copied", "Log line ready to paste.", tone = ToastTone.Success)
+                    else showToast("Couldn't copy", "The log line wasn't copied.", tone = ToastTone.Error)
+                }
                 .padding(start = 10.dp, end = 10.dp, top = 6.dp, bottom = 8.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -328,5 +374,8 @@ private fun GapRow(gap: Long) {
 }
 
 private fun copyLines(flow: String, lines: List<LogLine>) {
-    if (Platform.actions.copyText("flow $flow", lines.joinToString("\n", transform = ::lineText))) showToast("Copied", "${lines.size} lines of flow $flow", tone = ToastTone.Success)
+    // take(8) as everywhere the route id is shown: it is untrusted text, and
+    // the toast must not echo more of it than the screen itself does.
+    if (Platform.actions.copyText(PERSONAL_COPY_LABEL, lines.joinToString("\n", transform = ::lineText))) showToast("Copied", "${lines.size} lines of flow ${flow.take(8)}", tone = ToastTone.Success)
+    else showToast("Couldn't copy", "The log lines weren't copied.", tone = ToastTone.Error)
 }

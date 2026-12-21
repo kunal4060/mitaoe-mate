@@ -29,6 +29,7 @@ import mitaoemate.ui.Tone
 import mitaoemate.ui.clock
 import mitaoemate.ui.compactMinutes
 import mitaoemate.ui.nums
+import mitaoemate.ui.system.isReducedMotion
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -50,6 +51,7 @@ fun ClassItem(
     h24: Boolean,
     onOpen: () -> Unit,
     gapAfter: Boolean = false,
+    tag: String = classTag(slot),
     timeWidth: Dp = timeColumnWidth(h24),
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -72,7 +74,10 @@ fun ClassItem(
             .drawBehind {
                 val top = if (first) NodeCentre.toPx() else 0f
                 val bottom = if (last) NodeCentre.toPx() else size.height
-                drawRect(rail, Offset((timeWidth + RailGap + RailX).toPx() - 1.dp.toPx(), top), Size(2.dp.toPx(), bottom - top))
+                // Row mirrors in RTL (time column at the right); drawBehind x is physical.
+                val railCentre = (timeWidth + RailGap + RailX).toPx()
+                val railLeft = if (layoutDirection == LayoutDirection.Rtl) size.width - railCentre - 1.dp.toPx() else railCentre - 1.dp.toPx()
+                drawRect(rail, Offset(railLeft, top), Size(2.dp.toPx(), bottom - top))
             }
             .then(if (gapAfter) Modifier.padding(bottom = ListItemDefaults.SegmentedGap) else Modifier),
     ) {
@@ -85,21 +90,29 @@ fun ClassItem(
         SegmentedListItem(
             onClick = onOpen,
             shapes = shapes,
-            modifier = Modifier.weight(1f).testTag(classTag(slot)).then(
+            modifier = Modifier.weight(1f).testTag(tag).then(
                 if (live) Modifier.drawBehind {
                     val outline = shapes.shape.createOutline(size, layoutDirection, this)
                     drawOutline(outline, liveFill)
-                    clipRect(right = size.width * through) { drawOutline(outline, liveProgress) }
+                    // Elapsed fill grows from the start edge (right in RTL).
+                    if (layoutDirection == LayoutDirection.Rtl) {
+                        clipRect(left = size.width * (1f - through)) { drawOutline(outline, liveProgress) }
+                    } else {
+                        clipRect(right = size.width * through) { drawOutline(outline, liveProgress) }
+                    }
                 } else Modifier,
             ),
             colors = ListItemDefaults.segmentedColors(containerColor = if (live) Color.Transparent else scheme.surfaceContainerLow),
             onLongClickLabel = null,
             supportingContent = {
                 Column {
-                    Text(slot.code, maxLines = 1, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+                    // The headline already carries the code when the name is blank (code-only ERP row).
+                    if (slot.name.isNotBlank() && slot.code.isNotBlank()) {
+                        Text(slot.code, maxLines = 1, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+                    }
                     val attendance = record?.takeIf { !labFat }
                     if (attendance != null || showPosted || labFat || lastClass || clash || note != null) {
-                        Spacer(Modifier.height(8.dp))
+                        if (slot.name.isNotBlank() && slot.code.isNotBlank()) Spacer(Modifier.height(8.dp))
                         ClassTags(labFat = labFat, lastClass = lastClass, clash = clash, note = note) {
                             if (attendance != null) AttendancePill(attendance, Modifier.testTag("timetable.attendance"))
                             if (showPosted) when (posted) {
@@ -115,7 +128,7 @@ fun ClassItem(
             },
             trailingContent = if (slot.room.isBlank() && slot.block.isBlank()) null else ({ RoomBadge(slot.room, slot.block, tone, live, muted) }),
         ) {
-            Text(slot.name, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmallEmphasized, color = text)
+            Text(slotTitle(slot), maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmallEmphasized, color = text)
         }
     }
 }
@@ -154,12 +167,19 @@ private fun Node(state: ClassState, modifier: Modifier = Modifier) {
     val onAccent = AppTheme.tones.onAccent
     val surface = MaterialTheme.colorScheme.surface
     val outline = MaterialTheme.colorScheme.outlineVariant
-    val ping = if (state == ClassState.Now) {
+    // Reduced motion: static node, no infinite ping (as Skeleton does) and no pop either.
+    val reduced = isReducedMotion()
+    val ping = if (state == ClassState.Now && !reduced) {
         rememberInfiniteTransition("now").animateFloat(0f, 1f, infiniteRepeatable(tween(Motion.PULSE, easing = EaseOutQuint), RepeatMode.Restart), "ping").value
     } else 0f
     val latch = remember { NodeLatch(state) }
-    if (state != latch.last) latch.transitioned = true
-    val scaleMod = if (latch.transitioned) {
+    if (reduced) {
+        // Consume the transition silently so turning reduced motion off later
+        // does not replay a stale pop.
+        latch.last = state
+        latch.transitioned = false
+    } else if (state != latch.last) latch.transitioned = true
+    val scaleMod = if (latch.transitioned && !reduced) {
         val pop = remember { Animatable(1f) }
         val spring = MaterialTheme.motionScheme.fastSpatialSpec<Float>()
         LaunchedEffect(state) {
@@ -221,7 +241,7 @@ private val NodeCentre = NodeTop + NodeSize / 2
 private fun Countdown(state: ClassState, slot: ClassSlot, minuteNow: Int?, showPosted: Boolean) {
     val scheme = MaterialTheme.colorScheme
     // No space in "1h30m", so it shrinks less to the clock's width.
-    fun span(m: Int) = compactMinutes(m).replace(" ", "")
+    fun span(m: Int) = compactMinutes(m.coerceAtLeast(0)).replace(" ", "")
     val (text, accent) = when {
         showPosted || state == ClassState.Done && minuteNow != null -> return
         state == ClassState.Now && minuteNow != null -> "${span(slot.end - minuteNow)} left" to true

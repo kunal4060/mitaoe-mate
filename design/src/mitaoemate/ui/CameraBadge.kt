@@ -13,7 +13,8 @@ import com.composables.icons.lucide.Lucide
 @Composable
 fun CameraBadge(size: Dp, modifier: Modifier = Modifier) {
     val tones = AppTheme.tones
-    Box(modifier.size(size).background(tones.accent, CircleShape).border(3.dp, tones.accentTone.subtle, CircleShape), Alignment.Center) {
-        Icon(Lucide.Camera, null, Modifier.size(size * 0.47f), tint = tones.onAccent)
+    val safeSize = if (size.value.isFinite()) size.coerceAtLeast(0.dp) else 0.dp
+    Box(modifier.size(safeSize).background(tones.accent, CircleShape).border(3.dp, tones.accentTone.subtle, CircleShape), Alignment.Center) {
+        Icon(Lucide.Camera, null, Modifier.size(safeSize * 0.47f), tint = tones.onAccent)
     }
 }

@@ -3,5 +3,9 @@
   <!-- The window shows the default theme's (Graphite) background until Compose draws, so a cold start doesn't flash. -->
   <style name="AppTheme" parent="android:Theme.Material.Light.NoActionBar">
     <item name="android:windowBackground">#FFFBF9F9</item>
+    <item name="android:statusBarColor">#FFFBF9F9</item>
+    <item name="android:navigationBarColor">#FFFBF9F9</item>
+    <item name="android:windowLightStatusBar">true</item>
+    <item name="android:windowLightNavigationBar">true</item>
   </style>
 </resources>

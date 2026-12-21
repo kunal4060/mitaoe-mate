@@ -453,7 +453,7 @@ fn summary(page: SettingsPage, s: &Settings, host: &SettingsHost) -> String {
             (!host.demo && host.proxy).then(|| "How the app reaches VTOP".into()),
             (!host.demo).then(|| "Server".into()),
             Some("Activity".into()),
-            s.developer_enabled.then(|| "Developer".into()),
+            developer_unlocked(s, host).then(|| "Developer".into()),
         ],
         SettingsPage::Main | SettingsPage::LiveUpdates | SettingsPage::Developer => Vec::new(),
     };
@@ -587,7 +587,7 @@ fn advanced(rows: &mut Vec<SettingRow>, s: &Settings, host: &SettingsHost) {
         ),
         "activity.history",
     ));
-    if s.developer_enabled {
+    if developer_unlocked(s, host) {
         let item = RowItem {
             tone: Some(RowTone::Warning),
             ..item(
@@ -674,7 +674,21 @@ fn live_updates(rows: &mut Vec<SettingRow>, s: &Settings, host: &SettingsHost) {
     }
 }
 
+/// Developer tools are debuggable-only and hidden until the 7-tap unlock sets
+/// `developer_enabled`: neither condition alone may surface the Advanced link,
+/// its hub summary, or this page's rows (inspect-traffic and the cookie/session
+/// actions included). A persisted flag from an earlier debug install therefore
+/// reveals nothing in a release build, and a direct request for this page in a
+/// locked debug build gets no rows to render. Kotlin's own filters and gates
+/// stay as defence in depth, not as the only barrier.
+fn developer_unlocked(s: &Settings, host: &SettingsHost) -> bool {
+    host.debuggable && s.developer_enabled
+}
+
 fn developer(rows: &mut Vec<SettingRow>, s: &Settings, host: &SettingsHost) {
+    if !developer_unlocked(s, host) {
+        return;
+    }
     rows.push(block(CustomRow::DeveloperOptions));
     rows.push(section("What happened", None));
     rows.push(custom(CustomRow::DeveloperTiles));
@@ -1044,9 +1058,14 @@ fn number(s: &Settings, key: TunableKey) -> SettingRow {
         value,
         shown: shown(value),
         default_shown: (value != spec.default).then(|| format!("Default {}", shown(spec.default))),
+        // shown(default), not the raw number: SessionReuse's default reads
+        // "Any age" everywhere else on the row, not "0 min".
         note: format!(
-            "{}. Default {} {}; {} to {}.",
-            spec.note, spec.default, spec.unit, spec.min, spec.max
+            "{}. Default {}; {} to {}.",
+            spec.note,
+            shown(spec.default),
+            spec.min,
+            spec.max
         ),
         min: spec.min,
         max: spec.max,

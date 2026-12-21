@@ -294,6 +294,86 @@ fn stub_call(outcome: Result<Snapshot, CoreError>) -> Value {
     serde_json::from_str::<Value>(&line).expect("JSON")["result"].clone()
 }
 
+/// A core whose every read panics, as a parser bug on drifted ERP
+/// data (or a foreign throw across the real core's seam) would.
+struct PanicCore;
+
+macro_rules! panic_methods {
+    ($($name:ident),+ $(,)?) => {
+        $(
+            fn $name(&self) -> Result<Snapshot, CoreError> {
+                panic!("core exploded")
+            }
+        )+
+    };
+}
+
+impl CoreData for PanicCore {
+    panic_methods!(
+        attendance,
+        timetable,
+        today_classes,
+        internal_marks,
+        results,
+        fees_readonly,
+        exam_schedule,
+        admit_card_status,
+        courses,
+        profile,
+        placements,
+        holidays
+    );
+
+    fn attendance_history(&self, _args: &AttendanceHistoryArgs) -> Result<Snapshot, CoreError> {
+        panic!("core exploded")
+    }
+
+    fn notices(&self, _args: &NoticesArgs) -> Result<Snapshot, CoreError> {
+        panic!("core exploded")
+    }
+}
+
+#[test]
+fn panicking_core_fails_one_call_and_is_audited_not_fatal() {
+    let mut server = Server::new(PanicCore, ConsentGate::demo_allow_all());
+    let init = server
+        .handle_line(
+            &json!({
+                "jsonrpc": "2.0", "id": 1, "method": "initialize",
+                "params": {"protocolVersion": "2025-06-18",
+                           "clientInfo": {"name": "test-client"}}
+            })
+            .to_string(),
+        )
+        .expect("initialize response");
+    assert!(init.contains("mmate-mcp"));
+    let line = server
+        .handle_line(
+            &json!({
+                "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                "params": {"name": "attendance", "arguments": {}}
+            })
+            .to_string(),
+        )
+        .expect("panicking call still gets a response");
+    let result = serde_json::from_str::<Value>(&line).expect("JSON")["result"].clone();
+    assert_eq!(result["isError"], true);
+    assert_eq!(
+        result["structuredContent"]["error"]["kind"], "internal",
+        "panic maps to a tool error, never zeroed data: {result}"
+    );
+    assert!(result["structuredContent"].get("data").is_none());
+    // The attempt is in the audit log with its outcome.
+    assert_eq!(server.audit_log().len(), 1);
+    assert_eq!(server.audit_log()[0].tool, "attendance");
+    assert_eq!(server.audit_log()[0].outcome, "internal");
+    // And the session survives: a later request is still served.
+    let pong = server
+        .handle_line(r#"{"jsonrpc":"2.0","id":3,"method":"ping"}"#)
+        .expect("ping response after panic");
+    assert!(pong.contains("\"result\""), "server still serving: {pong}");
+}
+
 #[test]
 fn session_expired_and_drift_are_errors_never_zeroed_data() {
     let expired = stub_call(Err(CoreError::SessionExpired));
@@ -339,6 +419,92 @@ fn stale_cache_is_returned_flagged_not_hidden() {
         result["structuredContent"]["warnings"][0]["kind"],
         "stale_data"
     );
+}
+
+#[test]
+fn missing_fetch_time_is_flagged_freshness_unknown() {
+    // A non-mock snapshot with no fetch time must not be presented
+    // warning-free as if it carried a freshness stamp.
+    let snapshot = Snapshot::new(
+        json!({"overall_percent_printed": 82.5}),
+        Freshness {
+            source: DataSource::Cache,
+            fetched_at_unix: None,
+            age_seconds: None,
+            stale: false,
+        },
+    );
+    let result = stub_call(Ok(snapshot));
+    assert_eq!(result["isError"], false);
+    assert_eq!(
+        result["structuredContent"]["warnings"][0]["kind"],
+        "freshness_unknown"
+    );
+}
+
+#[test]
+fn inconsistent_freshness_stamp_is_flagged_not_trusted() {
+    // A fetch time in the future would read as fresh until that
+    // future arrives; an age disagreeing with the fetch time means
+    // one stamp is wrong. Neither may be presented warning-free.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock after epoch")
+        .as_secs() as i64;
+    for freshness in [
+        Freshness {
+            source: DataSource::Cache,
+            fetched_at_unix: Some(now + 86_400),
+            age_seconds: Some(0),
+            stale: false,
+        },
+        Freshness {
+            source: DataSource::Cache,
+            fetched_at_unix: Some(1_700_000_000),
+            age_seconds: Some(0),
+            stale: false,
+        },
+        Freshness {
+            source: DataSource::Cache,
+            fetched_at_unix: Some(-1),
+            age_seconds: None,
+            stale: false,
+        },
+    ] {
+        let result = stub_call(Ok(Snapshot::new(
+            json!({"overall_percent_printed": 82.5}),
+            freshness,
+        )));
+        assert_eq!(result["isError"], false);
+        let kinds: Vec<&str> = result["structuredContent"]["warnings"]
+            .as_array()
+            .expect("warnings")
+            .iter()
+            .map(|warning| warning["kind"].as_str().expect("kind"))
+            .collect();
+        assert!(kinds.contains(&"freshness_inconsistent"), "{kinds:?}");
+    }
+
+    // An agreeing stamp stays warning-free. Capture `now` again
+    // immediately before the call: reusing the capture from the top
+    // of the test made this depend on the process not being paused
+    // (loaded CI, suspend) for the 300 s tolerance in between. The
+    // exact tolerance boundaries are pinned deterministically by the
+    // unit tests in `server.rs`, which inject the clock.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock after epoch")
+        .as_secs() as i64;
+    let result = stub_call(Ok(Snapshot::new(
+        json!({"overall_percent_printed": 82.5}),
+        Freshness {
+            source: DataSource::Cache,
+            fetched_at_unix: Some(now - 60),
+            age_seconds: Some(60),
+            stale: false,
+        },
+    )));
+    assert_eq!(result["structuredContent"]["warnings"], json!([]), "{result}");
 }
 
 #[test]

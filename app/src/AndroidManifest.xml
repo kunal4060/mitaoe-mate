@@ -1,46 +1,75 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
   <uses-permission android:name="android.permission.INTERNET" />
-  <!-- HttpEngine (Developer → HttpEngine) watches the network; without it, it crashes on start. -->
+  <!-- HttpEngine (Developer → HttpEngine) watches the network; without it, it crashes on start.
+       Also ConnectivityManager's activeNetwork/getNetworkCapabilities (AndroidSystemPort's
+       connectivity(), VtopBrowser's validated-internet check) require it and throw
+       SecurityException unwrapped without it, so dropping HttpEngine alone does not free it. -->
   <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-  <!-- Downloads/mitaoemate below API 29 (MediaStore takes over from 29). -->
+  <!-- Downloads/mitaoemate below API 29 (MediaStore takes over from 29). Never requested at
+       runtime, so on API 28 the public folder is used only if the student granted Storage
+       manually in Settings; otherwise Downloads.android falls back to the app's own external
+       Downloads. Requesting it in-app vs dropping the declaration is undecided. -->
   <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
-  <!-- Background sync's change notifications (asked for when it is turned on, Android 13+). -->
+  <!-- Live updates (LiveUpdates.kt): asked for when the student turns them on (Android 13+),
+       and LiveUpdates.allowed() posts nothing without it. Background sync is not offered
+       (BackgroundSync.kt: its worker skips unconditionally), so this is not justified by it;
+       the legacy change notifications would also need it if they ever posted again. -->
   <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-  <!-- Live updates (LiveUpdates.kt, Android 16+): promoted ongoing notifications; re-armed after a reboot. -->
+  <!-- Live updates (LiveUpdates.kt, Android 16+): promoted ongoing notifications. -->
   <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
+  <!-- LiveUpdateReceiver re-arms the live-update/class-mode alarms after a reboot (alarms do
+       not survive one). WorkManager merges this same permission today, so removing this
+       declaration would change nothing until WorkManager goes — then boot re-arming would
+       silently stop; it is declared for our own receiver, not borrowed from the library. -->
   <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
   <!-- In class (ClassMode.kt): the app's own Do Not Disturb rule, once the student allows it. -->
   <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
   <!-- Settings → Calendar (CalendarSync.kt): classes and exams in the app's own calendar, asked for when it is turned on. -->
   <uses-permission android:name="android.permission.READ_CALENDAR" />
   <uses-permission android:name="android.permission.WRITE_CALENDAR" />
-  <!-- Browser visibility on Android 11+, for opening ERP and update links. -->
-  <queries>
-    <intent>
-      <action android:name="android.intent.action.VIEW" />
-      <category android:name="android.intent.category.BROWSABLE" />
-      <data android:scheme="https" />
-    </intent>
-  </queries>
+  <!-- Merged in by WorkManager for its foreground service, which is removed below: no worker
+       runs in the foreground (no setForeground/setExpedited anywhere), so the permission is
+       not held. WAKE_LOCK, which WorkManager also merges, stays: its jobs use it. -->
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE" tools:node="remove" />
+  <!-- No <queries>: nothing resolve/query-checks other apps (ERP/update/contact links are
+       plain startActivity, which package visibility does not gate), so the app needs no
+       visibility into the phone's browsers or any other app. -->
+  <!-- allowAudioPlaybackCapture=false: the app plays no audio of its own, so no other app may capture its playback (the targetSdk 29+ default would allow it). -->
   <application
       android:name="mitaoemate.MitaoemateApp"
       android:label="@string/app_name"
       android:icon="@mipmap/launcher_icon"
+      android:supportsRtl="true"
       android:enableOnBackInvokedCallback="true"
       android:theme="@style/AppTheme"
+      android:localeConfig="@xml/locales_config"
       android:networkSecurityConfig="@xml/network_security_config"
       android:dataExtractionRules="@xml/data_extraction_rules"
       android:fullBackupContent="@xml/backup_rules"
       android:allowBackup="true"
+      android:allowAudioPlaybackCapture="false"
       android:usesCleartextTraffic="false">
     <!-- No <profileable>: release builds must not be shell-profileable;
          debug builds are profileable by virtue of being debuggable. -->
+    <!-- singleTask: this is the app's only activity, and every entry point (launcher aliases
+         and shortcuts below, shared/opened files, Android's Modes, and our own notification
+         and widget intents) must land on the running instance through onNewIntent, which
+         opens the requested screen on the existing nav stack. The default standard mode
+         stacked a duplicate instance for external senders, and CLEAR_TOP without SINGLE_TOP
+         finished and recreated the running instance for internal ones, destroying nav state
+         either way. singleTop would not be enough: it only reuses the instance when it is
+         already on top of its task, which external senders (whose flags we do not control)
+         do not guarantee. Bringing the task forward finishes anything above MainActivity in
+         it (e.g. a browser opened from the app); that is the intended trade for one instance.
+         Internal senders also carry FLAG_ACTIVITY_SINGLE_TOP so their intents are correct
+         on their own, without relying on this declaration. -->
     <activity
         android:name="mitaoemate.MainActivity"
         android:exported="true"
+        android:launchMode="singleTask"
         android:windowSoftInputMode="adjustResize"
-        android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode|density">
+        android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode|density">
       <!-- Android's Modes opens the app from the "In class" rule (ClassMode.kt). -->
       <intent-filter>
         <action android:name="android.app.action.AUTOMATIC_ZEN_RULE" />
@@ -65,6 +94,7 @@
     <activity-alias
         android:name="mitaoemate.IconYellow"
         android:targetActivity="mitaoemate.MainActivity"
+        android:label="@string/app_name"
         android:icon="@mipmap/launcher_icon"
         android:enabled="true"
         android:exported="true">
@@ -77,6 +107,7 @@
     <activity-alias
         android:name="mitaoemate.IconOrange"
         android:targetActivity="mitaoemate.MainActivity"
+        android:label="@string/app_name"
         android:icon="@mipmap/launcher_icon_orange"
         android:enabled="false"
         android:exported="true">
@@ -89,6 +120,7 @@
     <activity-alias
         android:name="mitaoemate.IconGreen"
         android:targetActivity="mitaoemate.MainActivity"
+        android:label="@string/app_name"
         android:icon="@mipmap/launcher_icon_green"
         android:enabled="false"
         android:exported="true">
@@ -101,6 +133,7 @@
     <activity-alias
         android:name="mitaoemate.IconBlue"
         android:targetActivity="mitaoemate.MainActivity"
+        android:label="@string/app_name"
         android:icon="@mipmap/launcher_icon_blue"
         android:enabled="false"
         android:exported="true">
@@ -113,6 +146,7 @@
     <activity-alias
         android:name="mitaoemate.IconWhite"
         android:targetActivity="mitaoemate.MainActivity"
+        android:label="@string/app_name"
         android:icon="@mipmap/launcher_icon_white"
         android:enabled="false"
         android:exported="true">
@@ -124,14 +158,19 @@
     </activity-alias>
     <!-- A change notification's "Mark as seen" (BackgroundSync.kt). -->
     <receiver android:name="mitaoemate.SeenReceiver" android:exported="false" />
-    <!-- Live updates' class alarm and In class's, and re-arming them after a reboot or an update (LiveUpdates.kt). -->
+    <!-- Live updates' class alarm and In class's, and re-arming them after a reboot or an update (LiveUpdates.kt).
+         TIME_SET/TIMEZONE_CHANGED too: the schedule alarm is an RTC wall-clock trigger computed
+         from the old clock/zone, so a clock or zone change left it firing at the wrong local
+         class boundary (and the posted update/DND rule stale) until some unrelated refresh. -->
     <receiver android:name="mitaoemate.LiveUpdateReceiver" android:exported="false">
       <intent-filter>
         <action android:name="android.intent.action.BOOT_COMPLETED" />
         <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+        <action android:name="android.intent.action.TIME_SET" />
+        <action android:name="android.intent.action.TIMEZONE_CHANGED" />
       </intent-filter>
     </receiver>
-    <!-- WorkManager's foreground service: no worker runs in the foreground, and with its boot receiver Play flags it as a foreground service started at boot (Android 15). -->
+    <!-- WorkManager's foreground service: no worker runs in the foreground, and with its boot receiver Play flags it as a foreground service started at boot (Android 15). Its merged FOREGROUND_SERVICE permission goes too (top of file), or Play still demands an FGS declaration for a service that is not there. -->
     <service android:name="androidx.work.impl.foreground.SystemForegroundService" tools:node="remove" />
     <!-- Settings → Assistant: app functions for Android's assistant (AssistantFunctions.kt generates the class and the XML). -->
     <service

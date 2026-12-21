@@ -57,11 +57,16 @@ internal fun cam16Hue(argb: Int): Double {
  * `Blend.harmonize`: turned up to 15° toward it, to the nearest degree.
  */
 internal fun turnedTone(seed: Int, accentHue: Double, dark: Boolean): Tone {
-    val hue = SEED_HUES[seed]
-    val diff = 180 - abs(abs(hue - accentHue) - 180)
-    val direction = if ((accentHue - hue + 360) % 360 <= 180) 1 else -1
+    val safeSeed = seed.coerceIn(0, SEED_HUES.lastIndex)
+    val hue = SEED_HUES[safeSeed]
+    // A non-finite hue (a NaN seed colour upstream) made roundToInt() throw;
+    // no turn is the neutral answer. Finite hues wrap into 0..360 first, as
+    // the direction test below assumes that range.
+    val accent = if (accentHue.isFinite()) ((accentHue % 360) + 360) % 360 else hue
+    val diff = 180 - abs(abs(hue - accent) - 180)
+    val direction = if ((accent - hue + 360) % 360 <= 180) 1 else -1
     val turn = (minOf(diff * 0.5, 15.0) * direction).roundToInt()
-    return toneAt(if (dark) TURNED_TONES_DARK else TURNED_TONES_LIGHT, seed * 31 + turn + 15)
+    return toneAt(if (dark) TURNED_TONES_DARK else TURNED_TONES_LIGHT, safeSeed * 31 + turn + 15)
 }
 
 fun ColorScheme.card(dark: Boolean): Color = if (dark) surfaceContainerLow else surfaceContainerLowest

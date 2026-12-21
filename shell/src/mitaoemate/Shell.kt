@@ -5,6 +5,8 @@ import androidx.compose.animation.core.*
 import androidx.compose.foundation.MutatePriority
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.pager.*
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.*
 import androidx.compose.ui.*
@@ -14,7 +16,9 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.*
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.*
 import androidx.navigation3.runtime.NavEntry
@@ -59,29 +63,43 @@ import mitaoemate.ui.LocalNav
 import mitaoemate.ui.LocalOpenDetail
 import mitaoemate.ui.LocalRoute
 import mitaoemate.ui.LocalTabReselect
+import mitaoemate.ui.logKey
 import mitaoemate.ui.MORE
 import mitaoemate.ui.Nav
 import mitaoemate.ui.NavBarSpace
 import mitaoemate.ui.Page
 import mitaoemate.ui.Route
 import mitaoemate.ui.SETTINGS
+import mitaoemate.ui.ToastTone
+import mitaoemate.ui.showToast
 import mitaoemate.ui.SYNC_HISTORY
 import mitaoemate.ui.UPDATES
 import mitaoemate.ui.AppTheme
 import mitaoemate.ui.system.AtmosphereHost
 import mitaoemate.ui.system.BackdropHost
+import mitaoemate.ui.system.isReducedMotion
 
 private sealed interface OverlayEntry {
     val key: String
 
-    data object Empty : OverlayEntry {
-        override val key = "__empty__"
-    }
+    data class Empty(override val key: String) : OverlayEntry
 
     data class Single(val route: Route) : OverlayEntry {
         override val key get() = route.key
     }
 }
+
+/**
+ * The empty overlay entry's NavDisplay key, chosen against the stack's own route
+ * keys: a restored/forged Screen literally named "__empty__" would otherwise
+ * duplicate the placeholder's key and crash NavDisplay on entry.
+ */
+internal fun overlayEmptyKey(routeKeys: Collection<String>): String {
+    var key = "__empty__"
+    while (key in routeKeys) key += "_"
+    return key
+}
+
 
 /**
  * The tab pager moves only by the nav bar. The default connection lets a tab's own horizontal
@@ -90,16 +108,32 @@ private sealed interface OverlayEntry {
  */
 private val NoTabNestedScroll = object : NestedScrollConnection {}
 
-private val TabSlideSpec = spring<Float>(dampingRatio = 0.88f, stiffness = 950f)
-
-private val PushSpatial = spring<IntOffset>(dampingRatio = 0.94f, stiffness = 620f)
-private val PushScale = spring<Float>(dampingRatio = 0.94f, stiffness = 620f)
-private val PopSpatial = spring<IntOffset>(dampingRatio = 0.95f, stiffness = 720f)
-private val PopScale = spring<Float>(dampingRatio = 0.95f, stiffness = 720f)
-private val NavBarSpatial = spring<IntOffset>(dampingRatio = 0.92f, stiffness = 700f)
-
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun Shell(nav: Nav) {
+    // Shell motion derives from the theme's motion scheme (StyleMotion), so the user's
+    // Fluid/Snappy/Gentle/Reduced choice governs the largest moves too, not just controls.
+    // System reduced-motion does not change the scheme, so gate it explicitly: spatial
+    // moves collapse to instant and transitions become short fades, mirroring the
+    // MOTION_REDUCED specs in StyleMotion.
+    val motion = MaterialTheme.motionScheme
+    val reducedMotion = isReducedMotion()
+    val tabSlideSpec: FiniteAnimationSpec<Float> =
+        if (reducedMotion) tween(1) else motion.defaultSpatialSpec()
+    val pushSpatial: FiniteAnimationSpec<IntOffset> =
+        if (reducedMotion) tween(1) else motion.slowSpatialSpec()
+    val pushScale: FiniteAnimationSpec<Float> =
+        if (reducedMotion) tween(1) else motion.slowSpatialSpec()
+    val popSpatial: FiniteAnimationSpec<IntOffset> =
+        if (reducedMotion) tween(1) else motion.defaultSpatialSpec()
+    val popScale: FiniteAnimationSpec<Float> =
+        if (reducedMotion) tween(1) else motion.defaultSpatialSpec()
+    val navBarSpatial: FiniteAnimationSpec<IntOffset> =
+        if (reducedMotion) tween(1) else motion.slowSpatialSpec()
+    val fadeInSpec: FiniteAnimationSpec<Float> =
+        if (reducedMotion) tween(80) else motion.defaultEffectsSpec()
+    val fadeOutSpec: FiniteAnimationSpec<Float> =
+        if (reducedMotion) tween(50) else motion.fastEffectsSpec()
     val tabs = rememberNavTabs()
     val barScroll = rememberNavBarScrollState()
     val scope = rememberCoroutineScope()
@@ -109,8 +143,11 @@ fun Shell(nav: Nav) {
     val host = LocalHostAppActions.current
     LaunchedEffect(keys, tabs) {
         barScroll.show()
-        Log.info("ui.shell", "route ${nav.top.key}", fields = mapOf("tab" to nav.tab.orEmpty(), "stack" to keys.joinToString(">")))
-        StateRegistry.report("route", mapOf("route" to nav.top.key, "tab" to nav.tab, "stack" to keys, "tabs" to tabs))
+        // logKey, never key: a Detail key carries its item/title (doc name, OD reason)
+        // into the shareable log and state dump.
+        val logKeys = nav.stack.map { it.logKey }
+        Log.info("ui.shell", "route ${nav.top.logKey}", fields = mapOf("tab" to nav.tab.orEmpty(), "stack" to logKeys.joinToString(">")))
+        StateRegistry.report("route", mapOf("route" to nav.top.logKey, "tab" to nav.tab, "stack" to logKeys, "tabs" to tabs))
     }
     LaunchedEffect(nav.top.key) { pageOpened(nav.top.key) }
     val barTop = remember { mutableIntStateOf(0) }
@@ -119,15 +156,56 @@ fun Shell(nav: Nav) {
     }
     DisposableEffect(Unit) { onDispose { NavBarSpace.px = 0 } }
     val open = LocalOpenRequest.current
-    LaunchedEffect(open.screen) {
-        val id = open.screen ?: return@LaunchedEffect
-        open.screen = null
+    // Published for the activity: a share arriving now captures the screen the student is on, so
+    // its import landing later can tell whether they have since moved on. Cleared when the shell
+    // leaves (sign-out, boot gate), so a share then is judged as arriving with no shell up.
+    SideEffect { open.currentTopKey = nav.top.key }
+    DisposableEffect(open) { onDispose { open.currentTopKey = null } }
+    LaunchedEffect(open.pending) {
+        val request = open.pending ?: return@LaunchedEffect
+        open.consume(request)
+        // Dropped toasts of conditional requests replaced/suppressed before the shell
+        // could consume them (see OpenRequest.orphanedToasts), oldest first, ahead of
+        // this request's own outcome: the completion they announce already happened.
+        open.takeOrphanedToasts().forEach { (title, body) -> showToast(title, body, tone = ToastTone.Success) }
+        val id = request.screen
+        // Stale, or conditional on a screen the student has left: drop it rather than yank them
+        // back, and toast the completion instead when the request carries one (a single shared
+        // file has no summary toast of its own). Judged here, against the live top route, not
+        // when the request was made — the student can move in between.
+        // A screen that may not be opened from outside (developer/full-screen) is a
+        // drop too, not a silent swallow: a conditional request naming one still
+        // owes its dropped toast.
+        if (!externallyOpenable(id) || !openRequestLands(request, nav.top.key, openRequestNowMs())) {
+            // The screen id is outside-supplied (any app's intent): logKey, never raw.
+            Log.info("ui.shell", "open dropped", fields = mapOf("screen" to Route.Screen(id).logKey, "top" to nav.top.logKey, "conditional" to "${request.conditional}"))
+            request.droppedTitle?.let { showToast(it, request.droppedBody.orEmpty(), tone = ToastTone.Success) }
+            return@LaunchedEffect
+        }
         when {
             id in tabs -> nav.goTab(id)
-            id == INBOX || featureById(id) != null -> if (nav.top.key != id) nav.push(Route.Screen(id))
+            else -> {
+                // NavDisplay keys its entries by route key, so a screen already in the stack
+                // must be returned to, not pushed again: a second copy duplicates the key and
+                // crashes. Checking only the top missed a repeat open (notification, shortcut,
+                // shared file) while another screen sat above the one being opened.
+                if (nav.stack.any { it.key == id }) {
+                    while (nav.top.key != id) nav.pop()
+                } else {
+                    nav.push(Route.Screen(id))
+                }
+            }
         }
     }
     host.HostBackHandler(nav.stack.size == 1 && nav.root.key != tabs.first()) { nav.goTab(tabs.first()) }
+    // Removing the tab being stood on (Tabs editor over it) then backing out leaves that
+    // screen as a sole root the bar no longer contains: land on the first tab instead of
+    // rendering it as an orphan overlay under a bar selecting a tab that is not open.
+    val rootId = (nav.root as? Route.Screen)?.id
+    val stackSize = nav.stack.size
+    LaunchedEffect(tabs, rootId, stackSize) {
+        if (isOrphanTabRoot(rootId, stackSize, tabs)) nav.goTab(tabs.first())
+    }
 
     val activeTabIndex = tabs.indexOf(nav.tab).coerceAtLeast(0)
     val tabPager = rememberPagerState(initialPage = activeTabIndex) { tabs.size }
@@ -138,7 +216,7 @@ fun Shell(nav: Nav) {
     var lastTabs by remember { mutableStateOf(tabs) }
     var lastSyncedTab by remember { mutableIntStateOf(activeTabIndex) }
 
-    LaunchedEffect(activeTabIndex, tabs) {
+    LaunchedEffect(activeTabIndex, tabs, tabSlideSpec) {
         val tabsChanged = tabs != lastTabs
         lastTabs = tabs
         if (tabsChanged) {
@@ -149,18 +227,21 @@ fun Shell(nav: Nav) {
         } else if (!scrubbing && activeTabIndex != lastSyncedTab) {
             lastSyncedTab = activeTabIndex
             glideJob?.cancel()
-            glideJob = scope.launch { tabPager.animateScrollToPage(activeTabIndex, animationSpec = TabSlideSpec) }
+            glideJob = scope.launch { tabPager.animateScrollToPage(activeTabIndex, animationSpec = tabSlideSpec) }
         }
     }
 
     // Safety net: whatever stops the pager between tabs (an interrupted glide, the tabs leaving
     // mid-glide, a tab's bringIntoView), it glides on to the tab it belongs on once it is at rest.
-    LaunchedEffect(tabPager) {
+    // Keyed on tabs.size too: the closure's tab count must be today's, or a shrink
+    // mid-glide leaves the safety net animating to a page that no longer exists.
+    LaunchedEffect(tabPager, tabSlideSpec, tabs.size) {
         snapshotFlow { !scrubbing && !tabPager.isScrollInProgress && abs(tabPager.currentPageOffsetFraction) > 1e-3f }
             .collect { offPage ->
                 if (!offPage) return@collect
                 glideJob?.cancel()
-                glideJob = scope.launch { tabPager.animateScrollToPage(lastSyncedTab, animationSpec = TabSlideSpec) }
+                val dest = lastSyncedTab.coerceIn(0, (tabs.size - 1).coerceAtLeast(0))
+                glideJob = scope.launch { tabPager.animateScrollToPage(dest, animationSpec = tabSlideSpec) }
             }
     }
 
@@ -174,7 +255,7 @@ fun Shell(nav: Nav) {
         derivedStateOf {
             if (hasTabsRoot) {
                 buildList(nav.stack.size) {
-                    add(OverlayEntry.Empty)
+                    add(OverlayEntry.Empty(overlayEmptyKey(nav.stack.map { it.key })))
                     for (i in 1 until nav.stack.size) add(OverlayEntry.Single(nav.stack[i]))
                 }
             } else {
@@ -196,12 +277,16 @@ fun Shell(nav: Nav) {
         }
     }
     val tabsProgress = remember { Animatable(if (atTabsRoot) 0f else 1f) }
-    LaunchedEffect(atTabsRoot) {
-        tabsProgress.animateTo(if (atTabsRoot) 0f else 1f, if (atTabsRoot) PopScale else PushScale)
+    LaunchedEffect(atTabsRoot, pushScale, popScale) {
+        tabsProgress.animateTo(if (atTabsRoot) 0f else 1f, if (atTabsRoot) popScale else pushScale)
     }
     val hideTabs by remember { derivedStateOf { !atTabsRoot && tabsProgress.value >= 0.999f } }
 
     val design = AppTheme.design
+    // Slide offsets and translationX are physical (positive = right), but forward navigation
+    // is leftward in RTL (mirrored back arrow), so mirror every horizontal slide by this sign:
+    // push enters from the end edge and the covered screen parallaxes toward the start edge.
+    val slideSign = if (LocalLayoutDirection.current == LayoutDirection.Rtl) -1 else 1
     BackdropHost(
         enabled = design.needsBackdrop,
         modifier = Modifier.fillMaxSize().nestedScroll(barScroll.connection),
@@ -213,13 +298,18 @@ fun Shell(nav: Nav) {
                     .fillMaxSize()
                     .graphicsLayer {
                         val p = tabsProgress.value
-                        translationX = -size.width * 0.25f * p
+                        translationX = -size.width * 0.25f * p * slideSign
                         val s = 1f - 0.05f * p
                         scaleX = s
                         scaleY = s
                         alpha = if (!atTabsRoot && p >= 0.999f) 0f else 1f
                     }
                     .then(if (hideTabs) Modifier.clearAndSetSemantics {} else Modifier)
+                    // Pointer was blocked and semantics cleared under a pushed
+                    // screen, but keyboard focus still walked into the covered
+                    // tab pages (and the warm neighbour pages beside the
+                    // active one, which are off-screen).
+                    .focusProperties { canFocus = atTabsRoot }
                     .then(
                         if (!atTabsRoot) {
                             Modifier.pointerInput(Unit) {
@@ -240,13 +330,17 @@ fun Shell(nav: Nav) {
             ) { idx ->
                 val tabRoute = Route.Screen(tabs[idx])
                 val tabVisible = idx == activeTabIndex && atTabsRoot
-                CompositionLocalProvider(
-                    LocalIsTabRoot provides true,
-                    LocalPageVisible provides tabVisible,
-                    LocalTabReselect provides reselect,
-                    LocalRoute provides tabRoute,
-                ) {
-                    Entry(tabRoute, tabStates)
+                // Warm neighbour pages are composed off-screen: keep their
+                // controls out of the focus order until they are the page.
+                Box(Modifier.fillMaxSize().focusProperties { canFocus = idx == activeTabIndex }) {
+                    CompositionLocalProvider(
+                        LocalIsTabRoot provides true,
+                        LocalPageVisible provides tabVisible,
+                        LocalTabReselect provides reselect,
+                        LocalRoute provides tabRoute,
+                    ) {
+                        Entry(tabRoute, tabStates)
+                    }
                 }
             }
         }
@@ -256,36 +350,60 @@ fun Shell(nav: Nav) {
             onBack = nav::pop,
             modifier = Modifier.fillMaxSize(),
             transitionSpec = {
-                // Pure GPU slide + scale avoids allocating a full-screen saveLayer alpha FBO on push.
-                ContentTransform(
-                    targetContentEnter = slideInHorizontally(PushSpatial) { it },
-                    initialContentExit = slideOutHorizontally(PushSpatial) { -it / 4 } +
-                        scaleOut(PushScale, targetScale = 0.95f),
-                    targetContentZIndex = depth,
-                )
+                if (reducedMotion) {
+                    ContentTransform(
+                        targetContentEnter = fadeIn(fadeInSpec),
+                        initialContentExit = fadeOut(fadeOutSpec),
+                        targetContentZIndex = depth,
+                    )
+                } else {
+                    // Pure GPU slide + scale avoids allocating a full-screen saveLayer alpha FBO on push.
+                    ContentTransform(
+                        targetContentEnter = slideInHorizontally(pushSpatial) { slideSign * it },
+                        initialContentExit = slideOutHorizontally(pushSpatial) { slideSign * (-it / 4) } +
+                            scaleOut(pushScale, targetScale = 0.95f),
+                        targetContentZIndex = depth,
+                    )
+                }
             },
             popTransitionSpec = {
-                ContentTransform(
-                    targetContentEnter = slideInHorizontally(PopSpatial) { -it / 4 } +
-                        scaleIn(PopScale, initialScale = 0.95f),
-                    initialContentExit = slideOutHorizontally(PopSpatial) { it },
-                    targetContentZIndex = depth,
-                )
+                if (reducedMotion) {
+                    ContentTransform(
+                        targetContentEnter = fadeIn(fadeInSpec),
+                        initialContentExit = fadeOut(fadeOutSpec),
+                        targetContentZIndex = depth,
+                    )
+                } else {
+                    ContentTransform(
+                        targetContentEnter = slideInHorizontally(popSpatial) { slideSign * (-it / 4) } +
+                            scaleIn(popScale, initialScale = 0.95f),
+                        initialContentExit = slideOutHorizontally(popSpatial) { slideSign * it },
+                        targetContentZIndex = depth,
+                    )
+                }
             },
             predictivePopTransitionSpec = {
-                ContentTransform(
-                    targetContentEnter = scaleIn(PopScale, initialScale = 0.94f) +
-                        fadeIn(tween(200, easing = LinearOutSlowInEasing), initialAlpha = 0.45f),
-                    initialContentExit = scaleOut(PopScale, targetScale = 0.88f) +
-                        slideOutHorizontally(PopSpatial) { it / 6 } +
-                        fadeOut(tween(180, easing = FastOutSlowInEasing)),
-                    targetContentZIndex = depth,
-                )
+                if (reducedMotion) {
+                    ContentTransform(
+                        targetContentEnter = fadeIn(fadeInSpec),
+                        initialContentExit = fadeOut(fadeOutSpec),
+                        targetContentZIndex = depth,
+                    )
+                } else {
+                    ContentTransform(
+                        targetContentEnter = scaleIn(popScale, initialScale = 0.94f) +
+                            fadeIn(fadeInSpec, initialAlpha = 0.45f),
+                        initialContentExit = scaleOut(popScale, targetScale = 0.88f) +
+                            slideOutHorizontally(popSpatial) { slideSign * (it / 6) } +
+                            fadeOut(fadeOutSpec),
+                        targetContentZIndex = depth,
+                    )
+                }
             },
             entryProvider = { entry ->
                 NavEntry(entry, entry.key) {
                     when (it) {
-                        OverlayEntry.Empty -> Unit
+                        is OverlayEntry.Empty -> Unit
                         is OverlayEntry.Single -> Box(Modifier.fillMaxSize()) {
                             // Sibling behind the screen absorbs touches on non-interactive space so
                             // they never reach the retained HorizontalPager below, without sitting on
@@ -319,8 +437,8 @@ fun Shell(nav: Nav) {
             AnimatedVisibility(
             visibleState = remember { MutableTransitionState(false) }.apply { targetState = nav.stack.size == 1 },
             modifier = Modifier.align(Alignment.BottomCenter),
-            enter = slideInVertically(NavBarSpatial) { it } + fadeIn(tween(180, easing = LinearOutSlowInEasing)),
-            exit = slideOutVertically(NavBarSpatial) { it } + fadeOut(tween(150, easing = FastOutSlowInEasing)),
+            enter = if (reducedMotion) fadeIn(fadeInSpec) else slideInVertically(navBarSpatial) { it } + fadeIn(fadeInSpec),
+            exit = if (reducedMotion) fadeOut(fadeOutSpec) else slideOutVertically(navBarSpatial) { it } + fadeOut(fadeOutSpec),
         ) {
             DisposableEffect(Unit) {
                 onDispose {
@@ -358,7 +476,10 @@ fun Shell(nav: Nav) {
                     }
                 },
                 onScrub = { pos -> scrubTarget.value = pos },
-                onScrubEnd = { target ->
+                onScrubEnd = { rawTarget ->
+                    // Tabs can shrink mid-scrub (settings sync); the gesture's last
+                    // index may name a page that is gone, and animating to it throws.
+                    val target = rawTarget.coerceIn(0, (tabs.size - 1).coerceAtLeast(0))
                     scrubbing = false
                     val scrub = scrubJob
                     scrubJob = null
@@ -370,7 +491,7 @@ fun Shell(nav: Nav) {
                     // before that is refused and the pager stays where the finger left it.
                     glideJob = scope.launch {
                         scrub?.cancelAndJoin()
-                        tabPager.animateScrollToPage(target, animationSpec = TabSlideSpec)
+                        tabPager.animateScrollToPage(target, animationSpec = tabSlideSpec)
                     }
                 },
                 onEdit = { nav.push(Route.Tabs) },
@@ -419,10 +540,11 @@ private fun Entry(route: Route, tabStates: SaveableStateHolder) {
             INSPECTOR -> InspectorScreen()
             ACTIVITY -> ActivityScreen()
             ACTIVITY_HISTORY -> ActivityScreen(showOlder = true)
-            SYNC_HISTORY -> {
-                val hostActions = LocalHostAppActions.current
-                SyncHistoryScreen({ hostActions.nextBackgroundSyncAt() }) { BackgroundSyncSetting() }
-            }
+            SYNC_HISTORY ->
+                // Background checking is forced off (ERP captcha), so there is no next
+                // check to query; the setting card must receive and render the stats
+                // lambda (with on = false) instead of dropping it.
+                SyncHistoryScreen({ null }) { stats -> BackgroundSyncSetting(stats) }
             DEVELOPER -> {
                 val hostActions = LocalHostAppActions.current
                 val rows = rememberSettingsRows(SettingsPage.DEVELOPER)
@@ -444,7 +566,9 @@ private fun Entry(route: Route, tabStates: SaveableStateHolder) {
             UPDATES -> UpdatesScreen()
             INBOX -> InboxScreen()
             else -> {
-                val f = featureById(route.id)?.takeIf { available(it) } ?: return Page(route.id, route.id) { ComingSoon(route.id) }
+                // Title is not the raw id: a stale/forged route id must not be shown to
+                // the student (ComingSoon's own rule); the tag stays the id for tests.
+                val f = featureById(route.id)?.takeIf { available(it) } ?: return Page("This screen", route.id) { ComingSoon(route.id) }
                 if (f.fullScreen) return Box(Modifier.fillMaxSize().testTag("screen.${f.id}")) { f.content() }
                 val nav = LocalNav.current
                 val openDetail = remember(f.id, nav) { DetailOpener(f.id) { feature, item, title -> nav.push(Route.Detail(feature, item, title)) } }
@@ -454,7 +578,12 @@ private fun Entry(route: Route, tabStates: SaveableStateHolder) {
                             LocalContentPadding provides PaddingValues(bottom = padding.calculateBottomPadding()),
                             LocalOpenDetail provides openDetail,
                         ) {
-                            tabStates.SaveableStateProvider("tab.${f.id}") { f.content() }
+                            // Tab page and pushed overlay are two instances of one feature
+                            // (a warm neighbour tab under a pushed copy of itself, after
+                            // the Tabs editor pins a screen already in the stack): one
+                            // provider key for both crashes SaveableStateHolder.
+                            val stateKey = if (LocalIsTabRoot.current) "tab.${f.id}" else "overlay.${f.id}"
+                            tabStates.SaveableStateProvider(stateKey) { f.content() }
                         }
                     }
                 }

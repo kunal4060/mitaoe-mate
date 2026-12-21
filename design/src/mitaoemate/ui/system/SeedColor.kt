@@ -25,15 +25,39 @@ fun seededColorScheme(
     neutralTint: Float = 0.04f,
 ): Pair<ColorScheme, AppPalette> {
     val hsl = toHsl(seed)
-    val secHsl = secondarySeed?.let(::toHsl) ?: floatArrayOf((hsl[0] + 18f) % 360f, (hsl[1] * 0.45f).coerceIn(0.12f, 0.45f), 0.5f)
-    val tertHsl = tertiarySeed?.let(::toHsl) ?: floatArrayOf((hsl[0] + 60f) % 360f, (hsl[1] * 0.65f).coerceIn(0.2f, 0.7f), 0.5f)
-    val sat = hsl[1].coerceIn(0.28f, 0.92f)
-    val nSat = (sat * neutralTint).coerceIn(0f, 0.14f)
+    // An achromatic seed (black/white/grey hex) has no hue — toHsl reports 0, so
+    // the saturation floors below turned it into a muted RED theme. Keep it
+    // neutral instead: no floor on the primary, and derived secondary/tertiary
+    // stay grey too (explicit secondary/tertiary seeds are still respected).
+    val achromatic = hsl[1] < 0.001f
+    val secHsl = secondarySeed?.let(::toHsl) ?: floatArrayOf(
+        (hsl[0] + 18f) % 360f,
+        if (achromatic) 0f else (hsl[1] * 0.45f).coerceIn(0.12f, 0.45f),
+        0.5f,
+    )
+    val tertHsl = tertiarySeed?.let(::toHsl) ?: floatArrayOf(
+        (hsl[0] + 60f) % 360f,
+        if (achromatic) 0f else (hsl[1] * 0.65f).coerceIn(0.2f, 0.7f),
+        0.5f,
+    )
+    val sat = if (achromatic) hsl[1] else hsl[1].coerceIn(0.28f, 0.92f)
+    // A NaN tint would pass through coerceIn into every neutral tone as NaN.
+    val tint = if (neutralTint.isFinite()) neutralTint else 0.04f
+    val nSat = (sat * tint).coerceIn(0f, 0.14f)
 
     fun pTone(l: Float, s: Float = sat) = fromHsl(hsl[0], s, l)
     fun sTone(l: Float) = fromHsl(secHsl[0], secHsl[1], l)
     fun tTone(l: Float) = fromHsl(tertHsl[0], tertHsl[1], l)
     fun nTone(l: Float) = fromHsl(hsl[0], nSat, l)
+
+    // Fixed roles are the same in light and dark by definition. They were the
+    // one role family left to lightColorScheme()/darkColorScheme() defaults,
+    // so any component reading primaryFixed & friends rendered Material's
+    // baseline purple under an emerald/amber seed. Derive them from the seed
+    // like every other role, with the same readable floor for their text.
+    val primaryFixed = pTone(0.90f, (sat * 0.78f).coerceAtMost(0.85f))
+    val secondaryFixed = sTone(0.90f)
+    val tertiaryFixed = tTone(0.90f)
 
     val scheme = if (!dark) {
         // Contrast floor (DESIGN-REVIEW P1 #9): a fixed HSL lightness is not a fixed luminance —
@@ -45,7 +69,7 @@ fun seededColorScheme(
         val primary = readableTone(hsl[0], sat, 0.42f, background, darken = true)
         val onPrimary = bestOn(primary)
         val primaryContainer = pTone(0.90f, (sat * 0.78f).coerceAtMost(0.85f))
-        val onPrimaryContainer = pTone(0.16f)
+        val onPrimaryContainer = readableTone(hsl[0], sat, 0.16f, primaryContainer, darken = true)
         val secondary = readableTone(secHsl[0], secHsl[1], 0.44f, background, darken = true)
         val secondaryContainer = sTone(0.90f)
         val tertiary = readableTone(tertHsl[0], tertHsl[1], 0.44f, background, darken = true)
@@ -55,15 +79,18 @@ fun seededColorScheme(
             onPrimary = onPrimary,
             primaryContainer = primaryContainer,
             onPrimaryContainer = onPrimaryContainer,
-            inversePrimary = pTone(0.76f),
+            // inversePrimary is text on inverseSurface (Snackbar action): the raw
+            // 0.76 tone sat at ~4.5:1 worst-case here and 1.36:1 in dark (below),
+            // so both go through the same readable floor as every other accent.
+            inversePrimary = readableTone(hsl[0], sat, 0.76f, nTone(0.19f), darken = false),
             secondary = secondary,
             onSecondary = bestOn(secondary),
             secondaryContainer = secondaryContainer,
-            onSecondaryContainer = sTone(0.16f),
+            onSecondaryContainer = readableTone(secHsl[0], secHsl[1], 0.16f, secondaryContainer, darken = true),
             tertiary = tertiary,
             onTertiary = bestOn(tertiary),
             tertiaryContainer = tertiaryContainer,
-            onTertiaryContainer = tTone(0.16f),
+            onTertiaryContainer = readableTone(tertHsl[0], tertHsl[1], 0.16f, tertiaryContainer, darken = true),
             background = background,
             onBackground = nTone(0.11f),
             surface = background,
@@ -87,15 +114,33 @@ fun seededColorScheme(
             surfaceContainer = nTone(0.94f),
             surfaceContainerHigh = nTone(0.915f),
             surfaceContainerHighest = nTone(0.89f),
+            primaryFixed = primaryFixed,
+            primaryFixedDim = pTone(0.80f, (sat * 0.78f).coerceAtMost(0.85f)),
+            onPrimaryFixed = readableTone(hsl[0], sat, 0.10f, primaryFixed, darken = true),
+            onPrimaryFixedVariant = readableTone(hsl[0], sat, 0.30f, primaryFixed, darken = true),
+            secondaryFixed = secondaryFixed,
+            secondaryFixedDim = sTone(0.80f),
+            onSecondaryFixed = readableTone(secHsl[0], secHsl[1], 0.10f, secondaryFixed, darken = true),
+            onSecondaryFixedVariant = readableTone(secHsl[0], secHsl[1], 0.30f, secondaryFixed, darken = true),
+            tertiaryFixed = tertiaryFixed,
+            tertiaryFixedDim = tTone(0.80f),
+            onTertiaryFixed = readableTone(tertHsl[0], tertHsl[1], 0.10f, tertiaryFixed, darken = true),
+            onTertiaryFixedVariant = readableTone(tertHsl[0], tertHsl[1], 0.30f, tertiaryFixed, darken = true),
         )
     } else {
         // Dark accents already clear 4.5:1 for every hue (worst 6.69:1); the same floor
         // guards them so a future lightness tweak cannot silently regress it.
         val darkBackground = if (pureBlack) Color.Black else nTone(0.08f)
-        val primary = readableTone(hsl[0], (sat * 0.85f).coerceIn(0.28f, 0.88f), 0.76f, darkBackground, darken = false)
+        val primary = readableTone(
+            hsl[0],
+            (sat * 0.85f).coerceIn(if (achromatic) 0f else 0.28f, 0.88f),
+            0.76f,
+            darkBackground,
+            darken = false,
+        )
         val onPrimary = pTone(0.14f)
-        val primaryContainer = pTone(0.28f, (sat * 0.72f).coerceIn(0.22f, 0.75f))
-        val onPrimaryContainer = pTone(0.92f)
+        val primaryContainer = pTone(0.28f, (sat * 0.72f).coerceIn(if (achromatic) 0f else 0.22f, 0.75f))
+        val onPrimaryContainer = readableTone(hsl[0], sat, 0.92f, primaryContainer, darken = false)
         val secondary = readableTone(secHsl[0], secHsl[1], 0.76f, darkBackground, darken = false)
         val secondaryContainer = sTone(0.26f)
         val tertiary = readableTone(tertHsl[0], tertHsl[1], 0.76f, darkBackground, darken = false)
@@ -111,15 +156,15 @@ fun seededColorScheme(
             onPrimary = onPrimary,
             primaryContainer = primaryContainer,
             onPrimaryContainer = onPrimaryContainer,
-            inversePrimary = pTone(0.42f),
+            inversePrimary = readableTone(hsl[0], sat, 0.42f, nTone(0.90f), darken = true),
             secondary = secondary,
             onSecondary = sTone(0.15f),
             secondaryContainer = secondaryContainer,
-            onSecondaryContainer = sTone(0.90f),
+            onSecondaryContainer = readableTone(secHsl[0], secHsl[1], 0.90f, secondaryContainer, darken = false),
             tertiary = tertiary,
             onTertiary = tTone(0.15f),
             tertiaryContainer = tertiaryContainer,
-            onTertiaryContainer = tTone(0.90f),
+            onTertiaryContainer = readableTone(tertHsl[0], tertHsl[1], 0.90f, tertiaryContainer, darken = false),
             background = bg,
             onBackground = nTone(0.91f),
             surface = bg,
@@ -143,6 +188,18 @@ fun seededColorScheme(
             surfaceContainer = mid,
             surfaceContainerHigh = high,
             surfaceContainerHighest = highest,
+            primaryFixed = primaryFixed,
+            primaryFixedDim = pTone(0.80f, (sat * 0.78f).coerceAtMost(0.85f)),
+            onPrimaryFixed = readableTone(hsl[0], sat, 0.10f, primaryFixed, darken = true),
+            onPrimaryFixedVariant = readableTone(hsl[0], sat, 0.30f, primaryFixed, darken = true),
+            secondaryFixed = secondaryFixed,
+            secondaryFixedDim = sTone(0.80f),
+            onSecondaryFixed = readableTone(secHsl[0], secHsl[1], 0.10f, secondaryFixed, darken = true),
+            onSecondaryFixedVariant = readableTone(secHsl[0], secHsl[1], 0.30f, secondaryFixed, darken = true),
+            tertiaryFixed = tertiaryFixed,
+            tertiaryFixedDim = tTone(0.80f),
+            onTertiaryFixed = readableTone(tertHsl[0], tertHsl[1], 0.10f, tertiaryFixed, darken = true),
+            onTertiaryFixedVariant = readableTone(tertHsl[0], tertHsl[1], 0.30f, tertiaryFixed, darken = true),
         )
     }
 
@@ -163,9 +220,12 @@ fun seededColorScheme(
 }
 
 private fun toHsl(c: Color): FloatArray {
-    val r = c.red
-    val g = c.green
-    val b = c.blue
+    // A seed built from raw floats can carry NaN/∞ components; treat them as 0
+    // rather than propagating NaN through the whole scheme.
+    fun component(v: Float) = if (v.isFinite()) v.coerceIn(0f, 1f) else 0f
+    val r = component(c.red)
+    val g = component(c.green)
+    val b = component(c.blue)
     val hi = max(r, max(g, b))
     val lo = min(r, min(g, b))
     val d = hi - lo
@@ -180,7 +240,10 @@ private fun toHsl(c: Color): FloatArray {
     return floatArrayOf((h + 360f) % 360f, s.coerceIn(0f, 1f), l.coerceIn(0f, 1f))
 }
 
-private fun fromHsl(h: Float, s: Float, l: Float): Color {
+private fun fromHsl(hIn: Float, sIn: Float, lIn: Float): Color {
+    val h = if (hIn.isFinite()) ((hIn % 360f) + 360f) % 360f else 0f
+    val s = if (sIn.isFinite()) sIn.coerceIn(0f, 1f) else 0f
+    val l = if (lIn.isFinite()) lIn.coerceIn(0f, 1f) else 0f
     val c = (1f - abs(2f * l - 1f)) * s
     val x = c * (1f - abs(((h / 60f) % 2f) - 1f))
     val m = l - c * 0.5f
@@ -209,9 +272,12 @@ internal fun contrastRatio(a: Color, b: Color): Float {
  * black on a near-white background and white on a near-black one both clear 4.5:1).
  */
 internal fun readableTone(h: Float, s: Float, l: Float, against: Color, darken: Boolean, floor: Float = 4.5f): Color {
-    var lightness = l
+    // A NaN floor/lightness makes every contrast comparison false and returns the
+    // unadjusted tone; fall back to the AA floor and a mid lightness instead.
+    val cleanFloor = if (floor.isFinite()) floor.coerceIn(1f, 21f) else 4.5f
+    var lightness = if (l.isFinite()) l.coerceIn(0f, 1f) else 0.5f
     var color = fromHsl(h, s, lightness)
-    while (contrastRatio(color, against) < floor) {
+    while (contrastRatio(color, against) < cleanFloor) {
         lightness += if (darken) -0.01f else 0.01f
         if (lightness <= 0f || lightness >= 1f) return fromHsl(h, s, lightness.coerceIn(0f, 1f))
         color = fromHsl(h, s, lightness)

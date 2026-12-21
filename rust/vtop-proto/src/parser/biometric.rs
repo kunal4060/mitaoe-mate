@@ -42,9 +42,19 @@ fn detect_columns(cells: &[&str]) -> Option<Columns> {
         ],
         &["sl.no", "sl. no", "sl no", "s.no", "serial"],
     )?;
-    let punch_date = find_header(&headers, &["punch date", "date"], &["punch date", "date"])?;
-    let punch_time = find_header(&headers, &["punch time", "time"], &["punch time", "time"])?;
-    let venue = find_header(&headers, &["venue", "location"], &["venue", "location"])?;
+    // No bare "date"/"time"/"location" substrings: "Update Time",
+    // "Candidate", "Exam Timeline" and "Relocation" all contain one.
+    let punch_date = find_header(
+        &headers,
+        &["punch date", "date"],
+        &["punch date", "attendance date", "class date", " date"],
+    )?;
+    let punch_time = find_header(
+        &headers,
+        &["punch time", "time"],
+        &["punch time", "attendance time", "class time", "time "],
+    )?;
+    let venue = find_header(&headers, &["venue", "location"], &["venue", " location"])?;
     if serial == punch_date
         || serial == punch_time
         || serial == venue
@@ -160,5 +170,19 @@ mod tests {
         assert_eq!(data.records[0].punch_date, "20/07/2026");
         assert_eq!(data.records[0].punch_time, "14:05");
         assert_eq!(data.records[0].venue, "Central Library");
+    }
+
+    #[test]
+    fn update_and_timeline_columns_are_not_the_punch() {
+        let html = r#"<table>
+            <tr><td>Sl.No</td><td>Update Time</td><td>Attendance Date</td>
+                <td>Punch Time</td><td>Venue</td></tr>
+            <tr><td>1</td><td>21/07/2026 09:00</td><td>20/07/2026</td>
+                <td>14:05</td><td>Central Library</td></tr>
+        </table>"#;
+        let data = parse_biometric(html, "20/07/2026", 0);
+        assert_eq!(data.records.len(), 1);
+        assert_eq!(data.records[0].punch_date, "20/07/2026");
+        assert_eq!(data.records[0].punch_time, "14:05");
     }
 }

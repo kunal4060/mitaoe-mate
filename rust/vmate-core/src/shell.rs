@@ -4,7 +4,8 @@
 //! view and never hears an older one after a newer one.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::thread::ThreadId;
 
 use tracing::warn;
 
@@ -147,15 +148,51 @@ impl ShellHub {
     }
 }
 
+/// Whether a watch stopped, and which thread is inside its listener now.
+/// A plain flag cannot keep `stop`'s promise: the task could pass the flag
+/// check, `stop` return, and only then enter the listener. Marking the
+/// delivery under the same lock `stop` sets `stopped` under closes that
+/// window; `stop` then waits out a delivery already marked (as
+/// `PageWatch::stop` does), unless it is that listener stopping itself.
+#[derive(Default)]
+struct Gate {
+    stopped: bool,
+    delivering: Option<ThreadId>,
+}
+
 /// One [`Core::watch_shell`]; dropping or stopping it ends the pushes.
-pub struct ShellWatch(Mutex<Option<async_executor::Task<()>>>);
+pub struct ShellWatch {
+    task: Mutex<Option<async_executor::Task<()>>>,
+    gate: Arc<(Mutex<Gate>, Condvar)>,
+}
 
 impl ShellWatch {
-    /// No push starts after this returns. (Named `stop` rather than `close` to avoid clashing
+    /// No push starts after this returns, and one already in flight has
+    /// finished (unless this is that push's listener stopping its own
+    /// watch). (Named `stop` rather than `close` to avoid clashing
     /// with host-language `AutoCloseable.close`.)
     pub fn stop(&self) {
-        let task = self.0.lock().unwrap_or_else(PoisonError::into_inner).take();
+        {
+            let (lock, delivered) = &*self.gate;
+            let mut gate = lock.lock().unwrap_or_else(PoisonError::into_inner);
+            gate.stopped = true;
+            let me = std::thread::current().id();
+            while gate.delivering.is_some_and(|thread| thread != me) {
+                gate = delivered.wait(gate).unwrap_or_else(PoisonError::into_inner);
+            }
+        }
+        let task = self
+            .task
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
         drop(task);
+    }
+}
+
+impl Drop for ShellWatch {
+    fn drop(&mut self) {
+        self.stop();
     }
 }
 
@@ -165,6 +202,8 @@ impl Core {
     pub fn watch_shell(&self, listener: Arc<dyn ShellListener>) -> Arc<ShellWatch> {
         let hub = self.events.shell.clone();
         let woken = hub.subscribe();
+        let gate = Arc::new((Mutex::new(Gate::default()), Condvar::new()));
+        let task_gate = gate.clone();
         let task = self.schedule.runtime.spawn("shell", async move {
             let mut sent = None;
             while woken.recv().await.is_ok() {
@@ -174,12 +213,27 @@ impl Core {
                 }
                 sent = Some(view.version);
                 let view = (*view).clone();
+                {
+                    let mut gate = task_gate.0.lock().unwrap_or_else(PoisonError::into_inner);
+                    if gate.stopped {
+                        return;
+                    }
+                    gate.delivering = Some(std::thread::current().id());
+                }
                 if catch_unwind(AssertUnwindSafe(|| listener.on_shell(view))).is_err() {
                     warn!(event = "shell", "app listener failed");
                 }
+                {
+                    let mut gate = task_gate.0.lock().unwrap_or_else(PoisonError::into_inner);
+                    gate.delivering = None;
+                }
+                task_gate.1.notify_all();
             }
         });
-        Arc::new(ShellWatch(Mutex::new(Some(task))))
+        Arc::new(ShellWatch {
+            task: Mutex::new(Some(task)),
+            gate,
+        })
     }
 }
 
@@ -195,7 +249,7 @@ impl Core {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .replace(watch);
-        if let Some(task) = last.and_then(|last| last.0.lock().unwrap().take()) {
+        if let Some(task) = last.and_then(|last| last.task.lock().unwrap().take()) {
             futures_lite::future::block_on(task.cancel());
         }
     }

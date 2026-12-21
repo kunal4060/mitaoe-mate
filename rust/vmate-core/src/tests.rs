@@ -440,8 +440,9 @@ async fn a_cancelled_otp_makes_the_next_relogin_start_fresh() {
         password: "pw".into(),
         registration_number: None,
     };
-    let core =
-        Core::for_test(std::env::temp_dir().join(format!("vmate-core-otp-{}", std::process::id())));
+    let dir = std::env::temp_dir().join(format!("vmate-core-otp-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let core = Core::for_test(dir);
     let slot = core.install(Session::new(account, &core.shared).unwrap());
     let waiting = |cookies: &str, otp: Option<u64>| SessionState {
         cookies: cookies.into(),
@@ -596,12 +597,14 @@ async fn clearing_the_session_empties_the_shared_store() {
         password: "pw".into(),
         registration_number: None,
     };
+    // Debuggable: copy-cookies and clear-session are dev-only actions.
     let core = Core::for_test_on(
         &dir,
         Shared {
             cookies,
             ..Shared::default()
-        },
+        }
+        .debuggable_for_test(),
     );
     let session = Session::new(account, &core.shared).unwrap();
     session.cookies.activate(&core.shared.cookies, false);
@@ -866,7 +869,7 @@ fn kept_fixture(name: &str, courses: usize) -> (Core, PathBuf) {
         )
         .unwrap();
     }
-    let core = Core::for_test(&dir);
+    let core = Core::for_test_on(&dir, Shared::default().debuggable_for_test());
     (core, dir)
 }
 

@@ -65,7 +65,8 @@ fn existing_index_json_reads_unchanged() {
     );
 
     // Writing back keeps the exact StoredDocIndex format.
-    core.docs_sort_set("f".into(), DocSort::NameAscending);
+    core.docs_sort_set("f".into(), DocSort::NameAscending)
+        .unwrap();
     let raw = fs::read_to_string(docs_dir.join("index.json")).unwrap();
     let stored = decode_doc_index(&raw).unwrap();
     assert_eq!(stored.sort, "NameAscending");
@@ -80,12 +81,17 @@ fn existing_index_json_reads_unchanged() {
 fn rename_blank_keeps_old_name() {
     let dir = scratch("rename-blank");
     let core = Core::for_test(&dir);
-    core.doc_add("f".into(), doc("a", "Original", 1, None, DocKind::Pdf, 10));
+    core.doc_add("f".into(), doc("a", "Original", 1, None, DocKind::Pdf, 10))
+        .unwrap();
 
-    let after_blank = core.doc_rename("f".into(), "a".into(), "   ".into());
+    let after_blank = core
+        .doc_rename("f".into(), "a".into(), "   ".into())
+        .unwrap();
     assert_eq!(after_blank[0].name, "Original");
 
-    let after_trim = core.doc_rename("f".into(), "a".into(), "  Renamed  ".into());
+    let after_trim = core
+        .doc_rename("f".into(), "a".into(), "  Renamed  ".into())
+        .unwrap();
     assert_eq!(after_trim[0].name, "Renamed");
 
     // Reopen verifies persistence.
@@ -99,12 +105,12 @@ fn remove_returns_doc_for_file_delete() {
     let dir = scratch("remove");
     let core = Core::for_test(&dir);
     let added = doc("a", "Pass", 1, None, DocKind::Pdf, 42);
-    core.doc_add("f".into(), added.clone());
+    core.doc_add("f".into(), added.clone()).unwrap();
 
-    let removed = core.doc_remove("f".into(), "a".into());
+    let removed = core.doc_remove("f".into(), "a".into()).unwrap();
     assert_eq!(removed, Some(added));
     assert!(core.docs("f".into()).is_empty());
-    assert_eq!(core.doc_remove("f".into(), "a".into()), None);
+    assert_eq!(core.doc_remove("f".into(), "a".into()).unwrap(), None);
 
     let reopened = Core::for_test(&dir);
     assert!(reopened.docs("f".into()).is_empty());
@@ -118,10 +124,13 @@ fn operations_reconcile_remap_and_downloads_persist() {
     core.doc_add(
         "f".into(),
         doc("d1", "Menu", 10, None, DocKind::Spreadsheet, 100),
-    );
-    core.doc_set_mess_menu("f".into(), "d1".into(), true);
-    core.doc_opened("f".into(), "d1".into(), 555);
-    core.doc_save_view("f".into(), "d1".into(), 3, 2.25);
+    )
+    .unwrap();
+    core.doc_set_mess_menu("f".into(), "d1".into(), true)
+        .unwrap();
+    core.doc_opened("f".into(), "d1".into(), 555).unwrap();
+    core.doc_save_view("f".into(), "d1".into(), 3, 2.25)
+        .unwrap();
 
     let d = &core.docs("f".into())[0];
     assert!(d.as_mess_menu);
@@ -130,10 +139,12 @@ fn operations_reconcile_remap_and_downloads_persist() {
     assert_eq!(d.zoom, 2.25);
 
     // Remap updates URI after folder move.
-    let remapped = core.docs_remap(
-        "f".into(),
-        HashMap::from([("content://test/d1".into(), "content://moved/d1".into())]),
-    );
+    let remapped = core
+        .docs_remap(
+            "f".into(),
+            HashMap::from([("content://test/d1".into(), "content://moved/d1".into())]),
+        )
+        .unwrap();
     assert_eq!(remapped[0].uri.as_deref(), Some("content://moved/d1"));
 
     // Reconcile handles rename (matched by size + kind) and external addition.
@@ -167,24 +178,28 @@ fn operations_reconcile_remap_and_downloads_persist() {
         "pass.pdf".into(),
         "content://tree/1".into(),
         "application/pdf".into(),
-    );
+    )
+    .unwrap();
     core.downloads_saved(
         "f".into(),
         "menu.xlsx".into(),
         "content://tree/2".into(),
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet".into(),
-    );
+    )
+    .unwrap();
     core.downloads_moved(
         "f".into(),
         "content://tree/1".into(),
         "content://tree/1-new".into(),
-    );
+    )
+    .unwrap();
     let list = core.downloads_saved_list("f".into());
     assert_eq!(list.len(), 2);
     assert_eq!(list[0].uri, "content://tree/1-new");
     assert_eq!(list[1].uri, "content://tree/2");
 
-    core.downloads_forget("f".into(), "content://tree/2".into());
+    core.downloads_forget("f".into(), "content://tree/2".into())
+        .unwrap();
     let reopened = Core::for_test(&dir);
     let reopened_list = reopened.downloads_saved_list("f".into());
     assert_eq!(reopened_list.len(), 1);
@@ -209,5 +224,370 @@ fn pending_downloads_survive_a_restart() {
     let reopened = Core::for_test(&dir);
     let left = reopened.docs_downloads_pending("f".into());
     assert_eq!(left.iter().map(|p| p.id).collect::<Vec<_>>(), [7]);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn persist_failure_surfaces_and_leaves_index_unchanged() {
+    use std::sync::Arc;
+
+    use crate::runtime::ManualClock;
+    use crate::store::fs::InMemoryFs;
+
+    // ENOSPC on every write: Kotlin gates file deletion on doc_action succeeding, so
+    // add/remove must report the failure instead of looking like they landed.
+    let fs = Arc::new(InMemoryFs::new());
+    let dir = PathBuf::from("/sim/docs-enospc");
+    let core = Core::open_simulated(&dir, fs.clone(), Arc::new(ManualClock::default())).unwrap();
+    core.doc_add("f".into(), doc("a", "Original", 1, None, DocKind::Pdf, 10))
+        .unwrap();
+    core.downloads_saved(
+        "f".into(),
+        "pass.pdf".into(),
+        "content://tree/1".into(),
+        "application/pdf".into(),
+    )
+    .unwrap();
+
+    fs.fail_writes_enospc(true);
+    // Replacing "a" fails: the old entry stays, so its file must not be deleted.
+    assert!(
+        core.doc_add(
+            "f".into(),
+            doc("a", "Replacement", 2, None, DocKind::Pdf, 20)
+        )
+        .is_err()
+    );
+    assert_eq!(core.docs("f".into())[0].name, "Original");
+    // Removing "a" fails: the entry stays, so its file must not be deleted either.
+    assert!(core.doc_remove("f".into(), "a".into()).is_err());
+    assert_eq!(ids(core.docs("f".into())), ["a"]);
+    // Downloads bookkeeping likewise: Kotlin must not treat the new file as tracked,
+    // delete the old file after a move, or delete a file it failed to forget.
+    assert!(
+        core.downloads_saved(
+            "f".into(),
+            "menu.xlsx".into(),
+            "content://tree/2".into(),
+            "application/vnd.ms-excel".into(),
+        )
+        .is_err()
+    );
+    assert!(
+        core.downloads_moved(
+            "f".into(),
+            "content://tree/1".into(),
+            "content://tree/1-new".into(),
+        )
+        .is_err()
+    );
+    assert!(
+        core.downloads_forget("f".into(), "content://tree/1".into())
+            .is_err()
+    );
+    let list = core.downloads_saved_list("f".into());
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].uri, "content://tree/1");
+
+    // Once space is freed both land and persist across a restart.
+    fs.fail_writes_enospc(false);
+    core.downloads_moved(
+        "f".into(),
+        "content://tree/1".into(),
+        "content://tree/1-new".into(),
+    )
+    .unwrap();
+    core.doc_add(
+        "f".into(),
+        doc("a", "Replacement", 2, None, DocKind::Pdf, 20),
+    )
+    .unwrap();
+    assert_eq!(core.docs("f".into())[0].name, "Replacement");
+    assert!(core.doc_remove("f".into(), "a".into()).unwrap().is_some());
+    let reopened = Core::open_simulated(&dir, fs, Arc::new(ManualClock::default())).unwrap();
+    assert!(reopened.docs("f".into()).is_empty());
+    let reopened_list = reopened.downloads_saved_list("f".into());
+    assert_eq!(reopened_list.len(), 1);
+    assert_eq!(reopened_list[0].uri, "content://tree/1-new");
+}
+
+#[test]
+fn downloads_upsert_and_move_never_duplicate_a_uri() {
+    let dir = scratch("downloads-dedupe");
+    // A downloads.json from before upserts: duplicate and blank uris load cleaned.
+    let docs_dir = dir.join("docs");
+    fs::create_dir_all(&docs_dir).unwrap();
+    fs::write(
+        docs_dir.join("downloads.json"),
+        r#"[{"uri":"content://tree/1","name":"a.pdf","mime":"application/pdf"},{"uri":"content://tree/1","name":"a2.pdf","mime":"application/pdf"},{"uri":"  ","name":"blank.pdf","mime":"application/pdf"}]"#,
+    )
+    .unwrap();
+    let core = Core::for_test(&dir);
+    assert_eq!(core.downloads_saved_list("f".into()).len(), 1);
+
+    // Re-recording the same uri updates it; a blank uri is refused, not tracked.
+    core.downloads_saved(
+        "f".into(),
+        "renamed.pdf".into(),
+        "content://tree/1".into(),
+        "application/pdf".into(),
+    )
+    .unwrap();
+    assert!(core
+        .downloads_saved(
+            "f".into(),
+            "x.pdf".into(),
+            " ".into(),
+            "application/pdf".into()
+        )
+        .is_err());
+    let list = core.downloads_saved_list("f".into());
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].name, "renamed.pdf");
+
+    // Moving onto an already-tracked uri leaves one entry, so forget cannot drop the
+    // tracking of a file that still exists; a blank destination is refused.
+    core.downloads_saved(
+        "f".into(),
+        "b.pdf".into(),
+        "content://tree/2".into(),
+        "application/pdf".into(),
+    )
+    .unwrap();
+    assert!(core
+        .downloads_moved("f".into(), "content://tree/1".into(), " ".into())
+        .is_err());
+    core.downloads_moved(
+        "f".into(),
+        "content://tree/1".into(),
+        "content://tree/2".into(),
+    )
+    .unwrap();
+    let list = core.downloads_saved_list("f".into());
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].uri, "content://tree/2");
+    let reopened = Core::for_test(&dir);
+    assert_eq!(reopened.downloads_saved_list("f".into()).len(), 1);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn duplicated_pending_ids_resume_once_and_stay_deduped() {
+    let dir = scratch("pending-dedupe");
+    let docs_dir = dir.join("docs");
+    fs::create_dir_all(&docs_dir).unwrap();
+    fs::write(
+        docs_dir.join("pending.json"),
+        r#"[{"id":7,"source":"vtop","name":"a.pdf"},{"id":7,"source":"vtop","name":"a.pdf"},{"id":8,"source":"outing","name":"b.pdf"}]"#,
+    )
+    .unwrap();
+    let core = Core::for_test(&dir);
+    let pending = core.docs_downloads_pending("f".into());
+    assert_eq!(pending.iter().map(|p| p.id).collect::<Vec<_>>(), [7, 8]);
+    // The dedupe persisted: the file holds two entries, a reopened core reads two.
+    let raw = fs::read_to_string(docs_dir.join("pending.json")).unwrap();
+    assert_eq!(raw.matches("\"id\"").count(), 2);
+    let reopened = Core::for_test(&dir);
+    assert_eq!(reopened.docs_downloads_pending("f".into()).len(), 2);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn noop_mutations_do_not_persist_or_fail_on_a_full_disk() {
+    use std::sync::Arc;
+
+    use crate::runtime::ManualClock;
+    use crate::store::fs::InMemoryFs;
+
+    // A mutation that changes nothing must not report a persist failure:
+    // Kotlin gates file deletion on these results, so a no-op rename/remap/
+    // forget failing on ENOSPC stranded files nothing needed to move.
+    let fs = Arc::new(InMemoryFs::new());
+    let dir = PathBuf::from("/sim/docs-noop");
+    let core = Core::open_simulated(&dir, fs.clone(), Arc::new(ManualClock::default())).unwrap();
+    core.doc_add("f".into(), doc("a", "Original", 1, None, DocKind::Pdf, 10))
+        .unwrap();
+    core.doc_opened("f".into(), "a".into(), 555).unwrap();
+    core.downloads_saved(
+        "f".into(),
+        "pass.pdf".into(),
+        "content://tree/1".into(),
+        "application/pdf".into(),
+    )
+    .unwrap();
+    let sort = core.docs_sort("f".into());
+
+    fs.fail_writes_enospc(true);
+    assert!(core.doc_rename("f".into(), "a".into(), "Original".into()).is_ok());
+    assert!(core.docs_sort_set("f".into(), sort).is_ok());
+    assert!(core
+        .docs_remap(
+            "f".into(),
+            HashMap::from([("content://absent".into(), "content://moved".into())]),
+        )
+        .is_ok());
+    assert!(core.doc_set_mess_menu("f".into(), "a".into(), false).is_ok());
+    assert!(core.doc_opened("f".into(), "a".into(), 555).is_ok());
+    assert!(core.doc_save_view("f".into(), "a".into(), 0, 1.0).is_ok());
+    assert!(core
+        .downloads_saved(
+            "f".into(),
+            "pass.pdf".into(),
+            "content://tree/1".into(),
+            "application/pdf".into(),
+        )
+        .is_ok());
+    assert!(core
+        .downloads_forget("f".into(), "content://absent".into())
+        .is_ok());
+    assert!(core
+        .downloads_moved(
+            "f".into(),
+            "content://absent".into(),
+            "content://tree/9".into(),
+        )
+        .is_ok());
+    // A real change still fails and leaves state unchanged.
+    assert!(core.doc_rename("f".into(), "a".into(), "Renamed".into()).is_err());
+    assert_eq!(core.docs("f".into())[0].name, "Original");
+}
+
+#[test]
+fn a_noop_mutation_rewrites_a_stale_bookkeeping_file() {
+    // Corrupt index / duplicated downloads load cleaned in memory; the first
+    // mutation — even a no-op — persists the correction instead of leaving
+    // the stale file to be re-read (and re-warned about) every launch.
+    let dir = scratch("stale-rewrite");
+    let docs_dir = dir.join("docs");
+    fs::create_dir_all(&docs_dir).unwrap();
+    fs::write(docs_dir.join("index.json"), "{not json").unwrap();
+    fs::write(
+        docs_dir.join("downloads.json"),
+        r#"[{"uri":"content://tree/1","name":"a.pdf","mime":"application/pdf"},{"uri":" content://tree/1 ","name":"a2.pdf","mime":"application/pdf"}]"#,
+    )
+    .unwrap();
+    let core = Core::for_test(&dir);
+    assert!(core.docs("f".into()).is_empty());
+    assert_eq!(core.downloads_saved_list("f".into()).len(), 1);
+    assert_eq!(core.downloads_saved_list("f".into())[0].uri, "content://tree/1");
+
+    core.doc_rename("f".into(), "absent".into(), "Name".into())
+        .unwrap();
+    let raw = fs::read_to_string(docs_dir.join("index.json")).unwrap();
+    assert!(decode_doc_index(&raw).is_some(), "{raw}");
+    core.downloads_forget("f".into(), "content://absent".into())
+        .unwrap();
+    let raw = fs::read_to_string(docs_dir.join("downloads.json")).unwrap();
+    assert_eq!(raw.matches("\"uri\"").count(), 1, "{raw}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn padded_download_uris_are_trimmed_before_matching() {
+    let dir = scratch("padded-uri");
+    let core = Core::for_test(&dir);
+    core.downloads_saved(
+        "f".into(),
+        "pass.pdf".into(),
+        " content://tree/1 ".into(),
+        "application/pdf".into(),
+    )
+    .unwrap();
+    assert_eq!(core.downloads_saved_list("f".into())[0].uri, "content://tree/1");
+    core.downloads_forget("f".into(), " content://tree/1 ".into())
+        .unwrap();
+    assert!(core.downloads_saved_list("f".into()).is_empty());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn demo_preview_mutates_no_docs_or_recent_files() {
+    // Demo preview is pure RAM: Docs/downloads/pending/recent mutations from
+    // inside it must not write the real student's files (a preview visit
+    // previously overwrote the recent list under the demo name, and a
+    // preview download joined — or cleared — the real pending list).
+    let dir = scratch("demo-preview");
+    let core = Core::for_test(&dir);
+    core.doc_add("f".into(), doc("a", "Original", 1, None, DocKind::Pdf, 10))
+        .unwrap();
+    core.doc_set_mess_menu("f".into(), "a".into(), true)
+        .unwrap();
+    core.docs_sort_set("f".into(), DocSort::NameAscending)
+        .unwrap();
+    core.downloads_saved(
+        "f".into(),
+        "pass.pdf".into(),
+        "content://tree/1".into(),
+        "application/pdf".into(),
+    )
+    .unwrap();
+    core.docs_download_started("f".into(), 7, "vtop".into(), "pass.pdf".into());
+    let docs_dir = dir.join("docs");
+    let recent = dir.join(crate::vtop_recent::FILE);
+    fs::write(
+        &recent,
+        r#"{"user":"23BCE1234","pages":[{"url":"fees","title":"Fees Details","section":"Academic"}]}"#,
+    )
+    .unwrap();
+    let before: Vec<Vec<u8>> = [
+        docs_dir.join("index.json"),
+        docs_dir.join("downloads.json"),
+        docs_dir.join("pending.json"),
+        recent.clone(),
+    ]
+    .iter()
+    .map(|path| fs::read(path).unwrap())
+    .collect();
+
+    futures_lite::future::block_on(core.enter_demo_preview("f".into())).unwrap();
+    assert!(core.is_demo_preview());
+    // Reads hide the real library too, not just mutations refuse it.
+    assert!(core.docs("f".into()).is_empty());
+    assert!(core
+        .docs_query("f".into(), DocSort::NameAscending, String::new(), None)
+        .is_empty());
+    assert_eq!(core.docs_sort("f".into()), DocSort::default());
+    assert!(core.docs_active_mess_menu("f".into()).is_none());
+    assert!(core.downloads_saved_list("f".into()).is_empty());
+    let reconciled = core.docs_reconcile("f".into(), Vec::new(), 999);
+    assert!(!reconciled.changed);
+    assert!(reconciled.docs.is_empty());
+    assert!(
+        core.doc_add("f".into(), doc("b", "Demo", 2, None, DocKind::Pdf, 10))
+            .is_err()
+    );
+    assert!(core
+        .downloads_saved(
+            "f".into(),
+            "demo.pdf".into(),
+            "content://tree/2".into(),
+            "application/pdf".into(),
+        )
+        .is_err());
+    assert!(core.docs_downloads_pending("f".into()).is_empty());
+    core.docs_download_started("f".into(), 8, "vtop".into(), "demo.pdf".into());
+    core.docs_download_finished("f".into(), 7);
+    assert!(core.vtop_recent("f".into()).is_empty());
+    assert!(core
+        .vtop_visited(
+            "f".into(),
+            vmate_domain::dev::VtopRecentPage {
+                url: "demo".into(),
+                title: "Demo".into(),
+                section: String::new(),
+            },
+        )
+        .is_empty());
+
+    let after: Vec<Vec<u8>> = [
+        docs_dir.join("index.json"),
+        docs_dir.join("downloads.json"),
+        docs_dir.join("pending.json"),
+        recent,
+    ]
+    .iter()
+    .map(|path| fs::read(path).unwrap())
+    .collect();
+    assert_eq!(before, after);
     let _ = fs::remove_dir_all(&dir);
 }

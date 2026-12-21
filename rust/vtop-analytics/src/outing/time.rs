@@ -41,10 +41,19 @@ fn clock_times(text: &str) -> Vec<i32> {
             j += 1;
         }
         if j - i <= 2 {
-            let has_colon = bytes.get(j) == Some(&b':')
-                && bytes.get(j + 1).is_some_and(u8::is_ascii_digit)
-                && bytes.get(j + 2).is_some_and(u8::is_ascii_digit);
-            let mut k = if has_colon { j + 3 } else { j };
+            // "9:5 AM" is 9:05 (as `records::minutes` reads it), not 5 AM;
+            // a third minute digit ("9:300 AM") is not a clock time.
+            let minute_digits = if bytes.get(j) == Some(&b':') {
+                let mut n = 0;
+                while bytes.get(j + 1 + n).is_some_and(u8::is_ascii_digit) {
+                    n += 1;
+                }
+                n
+            } else {
+                0
+            };
+            let has_colon = (1..=2).contains(&minute_digits);
+            let mut k = if has_colon { j + 1 + minute_digits } else { j };
             while bytes.get(k) == Some(&b' ') {
                 k += 1;
             }
@@ -117,6 +126,9 @@ pub fn short_date(day: i32, today: i32) -> String {
 
 /// 360 → "6:00 AM".
 pub fn clock(minutes: i32) -> String {
+    // Wrap into the day: a drifted minute (an offered hour of 24, a
+    // negative) must not render "12:00 PM" for midnight or "12:-30 AM".
+    let minutes = minutes.rem_euclid(24 * 60);
     let (hour, minute) = (minutes / 60, minutes % 60);
     let half = if hour >= 12 { "PM" } else { "AM" };
     let hour = if hour % 12 == 0 { 12 } else { hour % 12 };

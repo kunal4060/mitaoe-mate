@@ -6,9 +6,9 @@
 #[cfg(test)]
 mod tests;
 
+use std::collections::VecDeque;
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
 use tracing::{info, warn};
@@ -19,7 +19,7 @@ use crate::{Core, Shared, span, traced};
 use vmate_domain::account::{AccountStatus, SemesterState};
 use vmate_domain::foundations::session_phase::{self, AppPhase, SessionEvent, Setup};
 use vmate_domain::policy::problem::CoreError;
-use vmate_domain::policy::settings_rows::SettingChange;
+use vmate_domain::policy::settings_rows::{SettingChange, confined_avatar_path};
 
 /// The signed-in student in `status`; None signed out.
 fn student(status: &AccountStatus) -> Option<String> {
@@ -29,28 +29,47 @@ fn student(status: &AccountStatus) -> Option<String> {
     }
 }
 
-/// Coalescing bounded signal carrying the latest account status to [`Core::follow_account`].
+/// Ordered signal carrying every account status to [`Core::follow_account`].
+///
+/// Statuses are queued, never coalesced to the latest: each transition has
+/// teardown obligations (another student's sign-in forgets the last one,
+/// sign-out stops the access watch), so dropping an intermediate status
+/// because a newer one arrived while `on_account` was busy would skip that
+/// forgetting entirely — e.g. A -> B -> signed-out coalesced to signed-out
+/// leaves A's photo/settings in place for whoever signs in next, and
+/// A -> signed-out -> A coalesced to A skips re-admission. Consecutive
+/// duplicates are dropped, which bounds the queue to real transitions
+/// (the account watch already dedups, this is belt and braces).
 struct AccountSignal {
-    /// Latest unread student status (`None` = nothing pending; `Some(None)` = signed out).
-    latest: Mutex<Option<Option<String>>>,
+    /// Unread student statuses in order (`None` = signed out), each tagged
+    /// at push time with whether it was the temporary demo preview. The tag
+    /// must travel with the status: reading `is_demo_preview` when the
+    /// queued status is finally processed misclassifies both ways — a
+    /// preview DEMO processed after the preview exited (follow task busy)
+    /// would run another-student teardown on the restored real student
+    /// (photo/settings/Gmail forgotten), and a real status queued before
+    /// the preview entered would be skipped as preview. Shared with
+    /// the follow task separately from `wake`: if the task held the whole
+    /// signal it would hold a wake sender forever, the channel would never
+    /// close, and the task would leak past the core's drop.
+    pending: Arc<Mutex<VecDeque<(Option<String>, bool)>>>,
     wake: async_channel::Sender<()>,
 }
 
 impl AccountSignal {
-    fn push(&self, student: Option<String>) {
-        *self.latest.lock().unwrap_or_else(PoisonError::into_inner) = Some(student);
+    fn push(&self, student: Option<String>, demo_preview: bool) {
+        {
+            let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+            if pending.back() == Some(&(student.clone(), demo_preview)) {
+                return;
+            }
+            pending.push_back((student, demo_preview));
+        }
         #[expect(
             clippy::let_underscore_must_use,
             reason = "capacity-1 wake channel: Full means a wake is already queued, Closed means the core ended"
         )]
         let _ = self.wake.try_send(());
-    }
-
-    fn take(&self) -> Option<Option<String>> {
-        self.latest
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take()
     }
 }
 
@@ -103,39 +122,68 @@ impl Core {
 
     /// The phase after `event`, put in the shell under the lock so changes keep their order.
     pub(crate) fn step_phase(&self, event: SessionEvent) -> AppPhase {
-        let (before, now) = {
-            let mut phase = self
-                .phase
-                .now
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            let before = phase.clone();
-            *phase = session_phase::next(before.clone(), event);
-            if *phase != before {
-                info!(phase = ?*phase, "app phase");
-                self.events.shell.update(|view| view.phase = phase.clone());
-            }
-            (before, phase.clone())
-        };
-        // The setup page stays pending until done, so a restart on it opens it again.
-        if matches!(now, AppPhase::Onboarding { .. })
+        let mut phase = self
+            .phase
+            .now
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        self.step_phase_locked(&mut phase, event)
+    }
+
+    /// [`Self::step_phase`] with the phase lock already held, for callers
+    /// whose check and transition must be one atomic step
+    /// ([`Self::onboarding_done`]).
+    fn step_phase_locked(&self, phase: &mut AppPhase, event: SessionEvent) -> AppPhase {
+        let before = phase.clone();
+        *phase = session_phase::next(before.clone(), event);
+        if *phase != before {
+            info!(phase = ?*phase, "app phase");
+            self.events.shell.update(|view| view.phase = phase.clone());
+        }
+        // The setup page stays pending until done, so a restart on it opens
+        // it again. Written while still holding the phase lock: releasing it
+        // first let a concurrent `onboarding_done` (or sign-out) land between
+        // the transition and this write, after which Pending overwrote Done
+        // and the finished setup page reopened on the next launch. Lock
+        // order phase -> settings -> shell; nothing under settings/shell
+        // acquires the phase lock.
+        // Never regress a finished setup to Pending (a stale `first_time`
+        // picker can still route here after Done), and never write the real
+        // student's settings from the demo preview, whose phase is driven
+        // with `Setup::Done` precisely so `settings.json` stays untouched.
+        if matches!(*phase, AppPhase::Onboarding { .. })
             && !matches!(before, AppPhase::Onboarding { .. })
+            && self.setup() != Setup::Done
+            && !self.is_demo_preview()
         {
-            self.settings.set(SettingChange::Setup {
+            self.settings.set_even_if_not_saved(SettingChange::Setup {
                 value: Setup::Pending,
             });
         }
-        now
+        phase.clone()
     }
 
     /// The semester list or pick changed: the picker or the shell follows.
     pub(crate) fn pick_changed(&self, state: &SemesterState) {
         let picked =
             matches!(state, SemesterState::Ready { semesters, .. } if semesters.selected.is_some());
-        self.step_phase(SessionEvent::PickChanged {
-            picked,
-            setup: self.setup(),
-        });
+        // Setup is read under the phase lock, so the transition cannot act
+        // on a value a concurrent `onboarding_done` has just replaced. In
+        // the demo preview the pick is RAM-only: reading the real student's
+        // setup there routed a forgotten-and-repicked demo semester through
+        // Onboarding and persisted Pending into their `settings.json`, so
+        // the preview counts as Done, as in `on_account`'s preview branch.
+        let mut phase = self
+            .phase
+            .now
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let setup = if self.is_demo_preview() {
+            Setup::Done
+        } else {
+            self.setup()
+        };
+        self.step_phase_locked(&mut phase, SessionEvent::PickChanged { picked, setup });
     }
 
     /// How far this install got with the setup page.
@@ -148,15 +196,34 @@ impl Core {
     /// order.
     pub(crate) fn account_heard(&self, status: &AccountStatus) {
         if let Some(accounts) = self.phase.accounts.get() {
-            accounts.push(student(status));
+            let student = student(status);
+            let demo_preview = self.is_demo_preview_status(student.as_deref());
+            accounts.push(student, demo_preview);
         }
+    }
+
+    /// Whether `student` signing in right now is the temporary demo preview
+    /// (not a persistent demo sign-in, which replaces the saved account and
+    /// does forget the last student). Sampled when the status is heard, for
+    /// [`AccountSignal`]'s tag.
+    fn is_demo_preview_status(&self, student: Option<&str>) -> bool {
+        student.is_some_and(crate::demo::is_username) && self.is_demo_preview()
     }
 
     /// One account status: the phase moves at once. Another student's sign-in lets go of the
     /// last one's things first; then a student newly signed in keeps their forwarding, is
     /// proved, and has their saved pick read before the phase leaves `LoadingAccount`. Signing
     /// in as the same student again keeps it all.
-    pub(crate) async fn on_account(self: Arc<Self>, student: Option<String>) {
+    pub(crate) async fn on_account(self: Arc<Self>, student: Option<String>, demo_preview: bool) {
+        // A preview status processed after the preview already exited (and
+        // the restored account is not itself the demo) is stale whole: it
+        // must not move the phase onto the demo either, or the shell sits
+        // in the demo's picker/Ready over the restored student until their
+        // own queued status runs. Their status is queued behind this one
+        // and drives the phase from where exit left it.
+        if demo_preview && !self.is_demo_preview() && !self.is_demo() {
+            return;
+        }
         let phase = self.step_phase(SessionEvent::Account {
             user: student.clone(),
         });
@@ -164,9 +231,12 @@ impl Core {
             self.stop_access_watch();
             return;
         };
-        // Temporary demo preview (from InviteGate): do not wipe or overwrite the saved student's
-        // settings/avatar/forwarding, and skip Onboarding so `settings.json` stays untouched.
-        if self.is_demo_preview() {
+        // Temporary demo preview (from InviteGate), as tagged when this
+        // status was heard (see `AccountSignal`): do not wipe or overwrite
+        // the saved student's settings/avatar/forwarding, and skip
+        // Onboarding so `settings.json` stays untouched — even if the
+        // preview has already exited by the time this queued status runs.
+        if demo_preview {
             self.stop_access_watch();
             if matches!(phase, AppPhase::LoadingAccount { .. }) {
                 let semesters = self.semester_read_cache(mint_flow_id("semesters.check"));
@@ -204,7 +274,9 @@ impl Core {
                 })
                 .detach();
         }
-        self.settings.set(SettingChange::Student {
+        // Forced in memory: if the persist fails, `is_another_student` must
+        // still compare against this student, not the forgotten last one.
+        self.settings.set_even_if_not_saved(SettingChange::Student {
             value: Some(student.clone()),
         });
         if !matches!(phase, AppPhase::LoadingAccount { .. }) {
@@ -254,10 +326,25 @@ impl Core {
     }
 
     /// Whether `username` signing in replaces the student whose things are kept.
+    /// Student-bound fields with no recorded student are a previous
+    /// student's remnants too (their `Student` persist failed, a later
+    /// avatar/OTP-source persist succeeded, then the process died):
+    /// keying the forgetting only on `student` let whoever signed in
+    /// next inherit that photo, OTP source and Wrapped state. Forgetting
+    /// is the safe side even if it is the same student returning.
     pub(crate) fn is_another_student(&self, username: &str) -> bool {
-        self.settings()
-            .student
-            .is_some_and(|last| !last.eq_ignore_ascii_case(username))
+        let settings = self.settings();
+        match &settings.student {
+            Some(last) => !last.eq_ignore_ascii_case(username),
+            None => {
+                settings.avatar_path.is_some()
+                    || settings.otp_source.is_some()
+                    || settings.sync_course.is_some()
+                    || settings.outing_contact.is_some()
+                    || !settings.wrapped_seen.is_empty()
+                    || !settings.wrapped_hide_grades.is_empty()
+            }
+        }
     }
 
     /// The student who signed out or was replaced: their running page fetches and OTP prompt
@@ -266,24 +353,47 @@ impl Core {
     /// shows of them and reschedules sync. The new student's VTOP cookies are already in place on
     /// a switch, so cookies are [`Core::sign_out`]'s alone.
     pub(crate) async fn forget_student(&self, flow: &str) {
+        self.forget_student_with(flow, false).await;
+    }
+
+    /// [`Self::forget_student`] with `Shared::session_turn` already held
+    /// ([`Core::sign_out`]): the pending OTP challenge is dropped through the
+    /// in-turn cancel, since the public one would wait on the held turn forever.
+    pub(crate) async fn forget_student_in_turn(&self, flow: &str) {
+        self.forget_student_with(flow, true).await;
+    }
+
+    async fn forget_student_with(&self, flow: &str, in_turn: bool) {
+        // Their password leaves memory with them, not at process death.
+        self.shared.sealed.clear();
         self.cancel_fetches(flow.to_owned());
         #[expect(
             clippy::let_underscore_must_use,
             reason = "nothing pending, or signed out already, is fine: the call logged it"
         )]
-        let _ = self.cancel_otp(flow.to_owned()).await;
+        let _ = if in_turn {
+            self.cancel_otp_in_turn(flow.to_owned()).await
+        } else {
+            self.cancel_otp(flow.to_owned()).await
+        };
         self.gmail_disconnect(flow.to_owned()).await;
         self.push_forwarding();
         span("forget_student", flow).in_scope(|| {
-            if let Some(photo) = self.settings().avatar_path {
-                match self.shared.fs.remove_file(Path::new(&photo)) {
+            // Re-confine at the delete site, whatever is in memory: only a bare
+            // `avatar-<millis>.webp|.png` under the data dir is ever removed, never
+            // the stored string as a path (a tampered/restored `settings.json` could
+            // otherwise aim this at `settings.json` itself). Joining `dir` also fixes
+            // iOS, whose bare name previously resolved against the working directory.
+            if let Some(photo) = confined_avatar_path(self.settings().avatar_path) {
+                match self.shared.fs.remove_file(&self.dir.join(&photo)) {
                     Err(error) if error.kind() != io::ErrorKind::NotFound => {
                         warn!(%error, "photo not removed");
                     }
                     _ => {}
                 }
             }
-            self.settings.set(SettingChange::ForgetStudent);
+            self.settings
+                .set_even_if_not_saved(SettingChange::ForgetStudent);
         });
         self.platform_cleanup(PlatformCleanup::StudentForgotten);
         self.platform_cleanup(PlatformCleanup::RescheduleBackgroundSync);
@@ -316,40 +426,79 @@ impl Core {
             }
             let (wake_tx, wake_rx) = async_channel::bounded(1);
             let signal = Arc::new(AccountSignal {
-                latest: Mutex::new(None),
+                pending: Arc::new(Mutex::new(VecDeque::new())),
                 wake: wake_tx,
             });
             if let Some(status) = &watch.heard {
-                signal.push(student(status));
+                let student = student(status);
+                let demo_preview = self.is_demo_preview_status(student.as_deref());
+                signal.push(student, demo_preview);
             }
-            let me = Arc::downgrade(&self);
-            let task_signal = signal.clone();
-            self.schedule
-                .runtime
-                .spawn(&flow, async move {
-                    while wake_rx.recv().await.is_ok() {
-                        while let Some(student) = task_signal.take() {
-                            let Some(core) = me.upgrade() else { return };
-                            core.on_account(student).await;
-                        }
-                    }
-                })
-                .detach();
+            // Publish before spawning, still under the watch lock that
+            // `account_heard` is called with, so no status can slip between
+            // the initial push and the signal becoming visible. The task
+            // holds only `pending`, never the wake sender (see
+            // `AccountSignal`), so dropping the core closes the channel and
+            // ends the task instead of leaking it.
+            let pending = signal.pending.clone();
             #[expect(
                 clippy::let_underscore_must_use,
                 reason = "set under the watch's lock, after checking it was empty"
             )]
             let _ = self.phase.accounts.set(signal);
+            let me = Arc::downgrade(&self);
+            self.schedule
+                .runtime
+                .spawn(&flow, async move {
+                    while wake_rx.recv().await.is_ok() {
+                        loop {
+                            let next = pending
+                                .lock()
+                                .unwrap_or_else(PoisonError::into_inner)
+                                .pop_front();
+                            let Some((student, demo_preview)) = next else {
+                                break;
+                            };
+                            let Some(core) = me.upgrade() else { return };
+                            core.on_account(student, demo_preview).await;
+                        }
+                    }
+                })
+                .detach();
         });
     }
 
     /// The student finished the setup page: it won't open again, and the shell follows.
+    /// A stale call outside `Onboarding` (double tap racing sign-out, a
+    /// replayed FFI call while picking/signed out) is a no-op: persisting
+    /// Done there would skip the setup page for a student who never saw it.
     pub fn onboarding_done(&self, flow: String) {
         span("onboarding_done", &flow).in_scope(|| {
+            // Check, transition and persist under the phase lock: releasing
+            // it between the check and the transition let a concurrent
+            // account switch land first, after which this stale call moved
+            // the *next* student Onboarding -> Ready and persisted Done for
+            // a setup page they never saw. Lock order phase -> settings ->
+            // shell, as in `step_phase_locked`.
+            let mut phase = self
+                .phase
+                .now
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if !matches!(*phase, AppPhase::Onboarding { .. }) {
+                return;
+            }
+            let now = self.step_phase_locked(&mut phase, SessionEvent::OnboardingDone);
+            if !matches!(now, AppPhase::Ready { .. }) {
+                return;
+            }
+            // Transition first, then persist: a crash between them reopens
+            // the setup page instead of skipping it unseen. (Not merely
+            // "now Ready": demo preview is Ready with setup untouched, and
+            // a stale call there must not write settings at all.)
             info!("onboarding done");
             self.settings
-                .set(SettingChange::Setup { value: Setup::Done });
-            self.step_phase(SessionEvent::OnboardingDone);
+                .set_even_if_not_saved(SettingChange::Setup { value: Setup::Done });
         });
     }
 }

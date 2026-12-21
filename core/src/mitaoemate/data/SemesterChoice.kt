@@ -3,11 +3,11 @@ package mitaoemate.data
 import androidx.compose.runtime.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import mitaoemate.core.PageActivity
 import mitaoemate.core.SemesterState
 import mitaoemate.core.Semesters
+import mitaoemate.observability.Log
 import mitaoemate.observability.flow
 
 /**
@@ -43,12 +43,26 @@ object SemesterChoice {
         offMain("ui.semesters", "refresh", f) { AppCore.await().semesterRefresh(f, trigger) }
     }
 
-    fun pick(id: String) {
-        AppScope.launch {
-            flow("semesters.select") { f ->
-                withContext(Dispatchers.IO) { AppCore.await().semesterPick(f, id) }
-            }
-        }
+    /**
+     * Picks [id]: null when it took (or was already the pick), else the [Problem] to show.
+     * Callers must surface it — a failed pick used to vanish into [AppScope]'s log, leaving
+     * ChooseSemester's Continue looking dead and the settings sheet dismissing as if the
+     * pick had worked.
+     */
+    suspend fun pick(id: String): Problem? = flow("semesters.select") { f ->
+        attempt { withContext(Dispatchers.IO) { AppCore.await().semesterPick(f, id) } }
+            .fold(
+                {
+                    // The cold-start timetable prefetch ran for the old pick (or before any
+                    // pick); it must not seed the new semester's timetable screen.
+                    TimetablePrefetch.clear()
+                    null
+                },
+                { e ->
+                    Log.warn("ui.semesters", "pick failed: ${e::class.simpleName}", f, mapOf("semester" to id))
+                    problemOf(e, f).copy(userInitiated = true)
+                },
+            )
     }
 
 }

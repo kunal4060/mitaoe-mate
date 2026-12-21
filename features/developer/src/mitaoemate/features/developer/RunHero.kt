@@ -17,6 +17,8 @@ import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -47,7 +49,7 @@ internal fun LiveRunHero(run: Run, modifier: Modifier = Modifier) {
     }
     Surface(
         { open = !open },
-        modifier.fillMaxWidth().testTag("activity.live"),
+        modifier.fillMaxWidth().testTag("activity.live").semantics { stateDescription = if (open) "expanded" else "collapsed" },
         shape = AppTheme.shapes.card,
         color = if (waiting) scheme.surfaceContainerHigh else tones.accentTone.subtle,
         contentColor = if (waiting) scheme.onSurface else tones.accentTone.onSubtle,
@@ -67,7 +69,7 @@ internal fun LiveRunHero(run: Run, modifier: Modifier = Modifier) {
                     Text(if (waiting) "Waiting" else "Running now", Modifier.alpha(0.85f), style = MaterialTheme.typography.labelMedium)
                     Text(run.title, style = MaterialTheme.typography.titleLargeEmphasized, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                Text(clockText(now - run.startT), Modifier.align(Alignment.Top), style = MaterialTheme.typography.titleSmallEmphasized.nums())
+                Text(clockText(diffMs(now, run.startT)), Modifier.align(Alignment.Top), style = MaterialTheme.typography.titleSmallEmphasized.nums())
             }
             if (sub.isNotEmpty()) Text(sub, Modifier.padding(top = 6.dp).alpha(0.85f), style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
             HeroTrack(run, now, Modifier.padding(top = 12.dp))

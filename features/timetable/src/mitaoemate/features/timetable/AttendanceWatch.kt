@@ -7,7 +7,6 @@ import androidx.compose.ui.*
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import kotlin.math.roundToInt
 import mitaoemate.core.AttendanceCourse
 import mitaoemate.core.ClassKind
 import mitaoemate.data.Settings
@@ -16,23 +15,45 @@ import mitaoemate.ui.nums
 
 private const val MAX = 4
 
+/**
+ * Courses with a counted class, lowest first. A no-classes-yet course
+ * ([noClassesYet], incl. total > 0 with nothing counted yet) has no standing:
+ * its safe/canSkip-0 producer reading would surface here as "0% · don't skip",
+ * inflate the to-watch count, and poison the lowest-course line.
+ */
+internal fun countedCourses(records: List<AttendanceCourse>): List<AttendanceCourse> =
+    records.filter { !noClassesYet(it) }.sortedBy { it.percent }
+
+/**
+ * Courses to watch, debarred first then lowest percent. Debarred and
+ * non-finite-percent courses are always watched: a debarred course can be
+ * "safe" with skips in hand (and can even have no counted class yet), and a
+ * drifted percent has no standing — neither may hide behind the
+ * "All courses at or above 75%" line.
+ */
+internal fun watchCourses(records: List<AttendanceCourse>, skips: Boolean): List<AttendanceCourse> =
+    records.filter {
+        it.debarred || (!noClassesYet(it) && (!it.percent.isFinite() || !it.safe || (skips && it.canSkip <= 0)))
+    }.sortedWith(compareBy({ !it.debarred }, { it.percent }))
+
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun AttendanceWatch(records: List<AttendanceCourse>) {
-    val counted = records.filter { it.total > 0 }.sortedBy { it.percent }
-    if (counted.isEmpty()) return
+    val counted = countedCourses(records)
     val skips = Settings.current.effectiveSkipAdvice()
-    val watch = counted.filter { !it.safe || (skips && it.canSkip == 0) }
+    val watch = watchCourses(records, skips)
+    if (counted.isEmpty() && watch.isEmpty()) return
     val scheme = MaterialTheme.colorScheme
 
     @Composable
     fun course(c: AttendanceCourse, title: String? = null) {
         val tone = toneOf(c)
-        val code = c.code + if (c.kind == ClassKind.LAB) " lab" else ""
-        val percent = c.percent.roundToInt()
+        val code = c.code + if (c.kind == ClassKind.LAB && c.code.isNotBlank()) " lab" else ""
+        val label = code.ifBlank { c.name }.ifBlank { "Course" }
+        val percent = percentDigits(c)?.let { "$it%" } ?: "–"
         Row(verticalAlignment = Alignment.CenterVertically) {
             CircularProgressIndicator(
-                progress = { (c.percent / 100).toFloat() },
+                progress = { progressFraction(c) },
                 modifier = Modifier.size(32.dp),
                 color = tone.base,
                 trackColor = tone.subtle,
@@ -40,13 +61,18 @@ fun AttendanceWatch(records: List<AttendanceCourse>) {
             )
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
-                Text(title ?: code, style = MaterialTheme.typography.titleSmallEmphasized, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(if (title != null) "Lowest: $code · $percent%" else c.name, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(title ?: label, style = MaterialTheme.typography.titleSmallEmphasized, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(if (title != null) "Lowest: $label · $percent" else listOf(c.name, code).firstOrNull { it.isNotBlank() && it != label }.orEmpty(), style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             if (title == null) {
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    listOfNotNull("$percent%", if (!skips) null else if (!c.safe) "need ${c.mustAttend}" else "don't skip").joinToString(" · "),
+                    listOfNotNull(percent, when {
+                        c.debarred -> "debarred"
+                        !skips || !c.percent.isFinite() -> null
+                        !c.safe -> if (c.mustAttend > 0) "need ${c.mustAttend}" else "don't skip"
+                        else -> "don't skip"
+                    }).joinToString(" · "),
                     style = MaterialTheme.typography.labelLargeEmphasized.nums(),
                     color = tone.onSubtle,
                 )
@@ -59,11 +85,20 @@ fun AttendanceWatch(records: List<AttendanceCourse>) {
         Card(shape = AppTheme.shapes.extraLarge, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
             Column(Modifier.fillMaxWidth().padding(16.dp)) {
                 if (watch.isEmpty()) {
-                    course(counted.first(), title = "All courses above 75%")
+                    course(counted.first(), title = "All courses at or above 75%")
                 } else {
                     watch.take(MAX).forEachIndexed { i, c ->
                         if (i > 0) Spacer(Modifier.height(12.dp))
                         course(c)
+                    }
+                    // The header counts every course to watch; say when the card truncates.
+                    if (watch.size > MAX) {
+                        Spacer(Modifier.height(12.dp))
+                        Text(
+                            "+${watch.size - MAX} more to watch",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = scheme.onSurfaceVariant,
+                        )
                     }
                 }
             }

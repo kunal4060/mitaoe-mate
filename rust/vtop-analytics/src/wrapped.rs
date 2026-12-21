@@ -14,7 +14,7 @@ use crate::exams::Exams;
 use crate::grades_plan::{
     GradeCount, GradeHistory, GradeSession, Grades, counts, grade_points, semester_summary,
 };
-use crate::marks::{Assessment, Marks};
+use crate::marks::{Assessment, Marks, ScoreBand};
 use crate::outing::{self, OutingStanding};
 use crate::records::{
     self, Attendance, AttendanceCourse, AttendedClass, ClassKind, ClassSlot, ClassStatus, Timetable,
@@ -68,7 +68,8 @@ pub struct WrappedReport {
     pub day_half: Option<WrappedDayHalf>,
     pub time: Option<WrappedTime>,
     pub places: Option<WrappedPlaces>,
-    /// None in a first semester (no FFCS yet) or without a timetable.
+    /// The week's timetable graded; none without a timetable. (Field name is upstream's;
+    /// the slide is a timetable verdict for every semester, first included.)
     pub ffcs: Option<WrappedFfcs>,
     pub marks: Option<WrappedMarks>,
     pub full_marks: Option<WrappedFullMarks>,
@@ -356,8 +357,9 @@ pub struct WrappedHabits {
     pub last_slot_days: i32,
     /// Absences by weekday, Monday first; 7 long.
     pub misses_by_weekday: Vec<i32>,
-    /// Attended classes (a lab session once) on an average class day of each weekday, in
-    /// tenths, Monday first; 7 long, 0 for a weekday without [`QUIET_MIN_DAYS`] class days.
+    /// Counted classes (a lab session once, attended or not) on an average class day of
+    /// each weekday, in tenths, Monday first; 7 long, 0 for a weekday without
+    /// [`QUIET_MIN_DAYS`] class days.
     pub classes_per_day_tenths: Vec<i32>,
     /// 0 = Monday: the fewest of those; none with fewer than two such weekdays.
     pub quietest_weekday: Option<i32>,
@@ -377,14 +379,14 @@ pub struct WrappedDayHalf {
     pub by_hour: Vec<i32>,
 }
 
-/// Attended classes; a lab session is one class of 100 minutes.
+/// Attended classes; minutes are each class's own start-to-end when timed.
 #[derive(Debug, Clone, Default, PartialEq)]
 #[cfg_attr(feature = "ffi", boltffi::data)]
 pub struct WrappedTime {
     pub classes: i32,
     pub minutes: i32,
     pub lab_minutes: i32,
-    /// 0 = Monday.
+    /// 0 = Monday: the weekday with the most attended minutes.
     pub busiest_weekday: i32,
     /// Attended classes by weekday in VTOP's units (a lab session is two), Monday first; 7 long.
     pub classes_by_weekday: Vec<i32>,
@@ -397,7 +399,7 @@ pub struct WrappedPlaces {
     pub room: Option<String>,
     pub room_minutes: i32,
     pub faculty: Option<String>,
-    /// Attended class time with that faculty; a lab session is 100 minutes.
+    /// Attended class time with that faculty, from the timetable slot's length.
     pub faculty_minutes: i32,
 }
 
@@ -861,7 +863,7 @@ pub fn build(inputs: &WrappedInputs<'_>) -> Option<WrappedReport> {
         return None;
     };
     // From the second day after the last class: its attendance is usually posted by then.
-    if inputs.today <= last_day + 1 {
+    if inputs.today <= last_day.saturating_add(1) {
         return None;
     }
     let window_end = calendar.last_listed_day().unwrap_or(last_day);
@@ -870,6 +872,10 @@ pub fn build(inputs: &WrappedInputs<'_>) -> Option<WrappedReport> {
         .attendance
         .cloned()
         .map_or_default(|data| Attendance::from(data).courses);
+    // Only the semester window, for every class fact: a history row outside
+    // it (an earlier attempt's class) is not this semester's, as the mosaic
+    // and arc already held — it must not stretch the streak, the hours or
+    // the comeback either.
     let classes: Vec<Taken<'_>> = courses
         .iter()
         .flat_map(|course| {
@@ -878,15 +884,23 @@ pub fn build(inputs: &WrappedInputs<'_>) -> Option<WrappedReport> {
                 .get(&course.key)
                 .into_iter()
                 .flatten()
+                .filter(|class| (first_day..=window_end).contains(&class.day))
                 .cloned()
                 .map(move |class| (course, class))
         })
         .collect();
     let timetable = inputs.timetable.cloned().map(Timetable::from);
     let slots = timetable.as_ref().map_or(&[][..], |t| t.slots.as_slice());
-    let mut codes: HashSet<&str> = courses.iter().map(|c| c.code.as_str()).collect();
+    // One identity per course code, however its parts spell it: "cse1001"
+    // theory and "CSE1001" lab are one course, and a blank code is none —
+    // the count and the opening ticker must agree.
+    let code_set = |raw: &str| {
+        let code = raw.trim().to_uppercase();
+        (!code.is_empty()).then_some(code)
+    };
+    let mut codes: HashSet<String> = courses.iter().filter_map(|c| code_set(&c.code)).collect();
     if codes.is_empty() {
-        codes = slots.iter().map(|slot| slot.code.as_str()).collect();
+        codes = slots.iter().filter_map(|slot| code_set(&slot.code)).collect();
     }
     let history = inputs.grade_history;
     let own_grades = inputs.own_grades;
@@ -896,7 +910,7 @@ pub fn build(inputs: &WrappedInputs<'_>) -> Option<WrappedReport> {
         let own = own_grades
             .map(grade_codes)
             .filter(|own| !own.is_empty())
-            .unwrap_or_else(|| codes.iter().map(|c| c.trim().to_uppercase()).collect());
+            .unwrap_or_else(|| codes.clone());
         sessions(history, &own, first_day, last_day)
     });
     let grades = grades(own_grades, history, this);
@@ -930,17 +944,10 @@ pub fn build(inputs: &WrappedInputs<'_>) -> Option<WrappedReport> {
                 .cloned()
         })
         .collect();
-    // FFCS starts in the second semester: an exam session dated before this one's classes.
-    let started = day_month(first_day);
-    let first_semester = history.is_none_or(|history| {
-        !history
-            .sessions
-            .iter()
-            .any(|s| session_month(s).zip(started).is_some_and(|(m, at)| m < at))
-    });
-    let mut course_codes: Vec<String> = codes.iter().map(|c| c.trim().to_string()).collect();
+    // The timetable verdict is not an FFCS-choice verdict: every semester with a
+    // timetable gets it, first semester and missing grade history included.
+    let mut course_codes: Vec<String> = codes.iter().cloned().collect();
     course_codes.sort();
-    course_codes.dedup();
     let mut report = WrappedReport {
         semester_name: inputs.semester_name.to_string(),
         semester_id: inputs.semester_id.to_string(),
@@ -950,7 +957,7 @@ pub fn build(inputs: &WrappedInputs<'_>) -> Option<WrappedReport> {
         courses: codes.len() as i32,
         class_day_count: class_days.len() as i32,
         holidays: calendar.holidays().len() as i32,
-        span_days: window_end - first_day + 1,
+        span_days: window_end.saturating_sub(first_day).saturating_add(1),
         course_codes,
         attendance: attendance(&courses, &classes),
         mosaic: mosaic(&classes, &calendar, first_day, window_end),
@@ -965,7 +972,7 @@ pub fn build(inputs: &WrappedInputs<'_>) -> Option<WrappedReport> {
         day_half: day_half(&classes),
         time: time(&classes),
         places: places(&classes, slots),
-        ffcs: (!first_semester).then(|| ffcs(slots)).flatten(),
+        ffcs: ffcs(slots),
         marks: inputs.marks.and_then(marks),
         full_marks: inputs.marks.and_then(full_marks),
         assessments: inputs.marks.and_then(assessments),
@@ -981,14 +988,14 @@ pub fn build(inputs: &WrappedInputs<'_>) -> Option<WrappedReport> {
             inputs.general_outing,
             inputs.weekend_outing,
             first_day,
-            window_end.min(inputs.today - 1),
+            window_end.min(inputs.today.saturating_sub(1)),
             inputs.today,
-            |day| {
-                inputs
-                    .biometric_days
-                    .get(&day)
-                    .is_some_and(|day| day.complete && !day.punches.is_empty())
-            },
+            &inputs
+                .biometric_days
+                .iter()
+                .filter(|(_, day)| day.complete && !day.punches.is_empty())
+                .map(|(&day, _)| day)
+                .collect(),
         ),
         campus: campus(&biometric, class_days.len() as i32),
         hostel: hostel(&biometric),
@@ -1029,7 +1036,7 @@ pub fn wrapped_stale(
     max_age_secs: i64,
 ) -> WrappedStale {
     let stale = |updated_at: Option<i64>, missing: bool| {
-        updated_at.is_none_or(|at| missing && now_secs - at > max_age_secs)
+        updated_at.is_none_or(|at| missing && now_secs.saturating_sub(at) > max_age_secs)
     };
     WrappedStale {
         grades: stale(grades_updated_at, report.is_none_or(|r| r.grades.is_none())),
@@ -1059,6 +1066,14 @@ pub fn previous_semester(list: &SemesterData, picked: &str) -> Option<(String, S
         .map(|s| (s.id.clone(), s.name.clone()))
 }
 
+/// Whether two spellings name one course code, as the ROI pooling and the
+/// grade-session match already held. A blank code is no identity (as the
+/// course count already holds): two blank-code rows are distinct courses,
+/// not parts of one, so they never pool, exclude or match each other.
+fn same_code(a: &str, b: &str) -> bool {
+    !a.trim().is_empty() && a.trim().eq_ignore_ascii_case(b.trim())
+}
+
 /// Classes a course of this kind counts per class (VTOP counts a lab session twice).
 fn periods(course: &AttendanceCourse) -> i32 {
     if course.kind == ClassKind::Lab { 2 } else { 1 }
@@ -1078,15 +1093,38 @@ fn is_counted(class: &AttendedClass) -> bool {
 
 /// `attended` of `counted` in percent, rounded up as VTOP does; none without classes.
 fn percent(attended: i32, counted: i32) -> Option<i32> {
-    let (a, c) = (i64::from(attended), i64::from(counted));
-    (c > 0).then(|| ((a * 100 + c - 1) / c) as i32)
+    percent_wide(i64::from(attended), i64::from(counted))
+}
+
+fn percent_wide(attended: i64, counted: i64) -> Option<i32> {
+    // Impossible counts cap at counted: never over 100%.
+    let a = attended.clamp(0, counted.max(0));
+    (counted > 0).then(|| ((a * 100 + counted - 1) / counted) as i32)
+}
+
+/// A course's attended count as a percentage can use it: impossible
+/// counts (50 attended of 40 counted) cap at counted, per course.
+/// Capping only the pooled total let one course's excess mask another
+/// course's absences (50/40 beside 0/40 pooled to 63%, not 50%).
+fn capped_attended(course: &AttendanceCourse) -> i32 {
+    course.attended.clamp(0, course.counted.max(0))
 }
 
 /// The pooled percent, attended and counted across `courses`.
 fn pooled(courses: &[AttendanceCourse]) -> Option<(i32, i32, i32)> {
-    let attended = courses.iter().map(|c| c.attended).sum();
-    let counted = courses.iter().map(|c| c.counted).sum();
-    Some((percent(attended, counted)?, attended, counted))
+    // i64 sums, clamped back for the report: saturating each i32 sum
+    // separately could cap attended and counted at different points
+    // and move the percent.
+    let attended: i64 = courses.iter().map(|c| i64::from(capped_attended(c))).sum();
+    let counted: i64 = courses
+        .iter()
+        .map(|c| i64::from(c.counted.max(0)))
+        .sum();
+    // The percent comes from the wide sums, before either clamps.
+    let percent = percent_wide(attended, counted)?;
+    let attended = i32::try_from(attended).unwrap_or(i32::MAX);
+    let counted = i32::try_from(counted).unwrap_or(i32::MAX);
+    Some((percent, attended, counted))
 }
 
 /// Each key's sum, keys compared ignoring case, in the order first seen.
@@ -1094,7 +1132,7 @@ fn sums(items: impl IntoIterator<Item = (String, i32)>) -> Vec<(String, i32)> {
     let mut sums: Vec<(String, i32)> = Vec::new();
     for (key, n) in items {
         match sums.iter_mut().find(|(k, _)| k.eq_ignore_ascii_case(&key)) {
-            Some((_, sum)) => *sum += n,
+            Some((_, sum)) => *sum = sum.saturating_add(n),
             None => sums.push((key, n)),
         }
     }

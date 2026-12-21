@@ -11,7 +11,7 @@ import androidx.compose.ui.unit.*
 @Composable
 fun Dot(modifier: Modifier = Modifier, size: Dp = 5.dp, color: Color = Color.Transparent, ring: Color? = null) {
     Box(
-        modifier.size(size).background(color, CircleShape)
+        modifier.size(if (size.value.isFinite()) size.coerceAtLeast(0.dp) else 0.dp).background(color, CircleShape)
             .then(if (ring != null) Modifier.border(1.2.dp, ring, CircleShape) else Modifier),
     )
 }

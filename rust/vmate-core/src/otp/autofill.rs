@@ -195,7 +195,10 @@ impl Core {
     /// `work`'s output, or None once `deadline` (unix seconds) passes first.
     async fn before<T>(&self, deadline: u64, work: impl Future<Output = T>) -> Option<T> {
         let deadline_ms = i64::try_from(deadline.saturating_mul(1000)).unwrap_or(i64::MAX);
-        let left = u64::try_from(deadline_ms - self.shared.runtime.now_ms()).unwrap_or(0);
+        // Saturating: a deadline at i64::MAX against a negative clock
+        // reading must not overflow the subtraction.
+        let left =
+            u64::try_from(deadline_ms.saturating_sub(self.shared.runtime.now_ms())).unwrap_or(0);
         if left == 0 {
             return None;
         }
@@ -260,8 +263,20 @@ impl Wake {
         let runtime = &core.shared.runtime;
         match &self.woken {
             Some(woken) if core.events.on_screen() => {
-                if let Ok(Err(_closed)) = runtime.timeout(BACKSTOP_MS, woken.recv()).await {
-                    runtime.sleep(interval_ms).await;
+                // Never longer than the caller's interval: the backstop only
+                // caps a long interval, it must not stretch a short one
+                // (the solver pulls every 3 s) to 30 s.
+                let wait = BACKSTOP_MS.min(interval_ms);
+                let started = runtime.clock().now_ms();
+                if let Ok(Err(_closed)) = runtime.timeout(wait, woken.recv()).await {
+                    // The inbox can't be followed: sleep only what is left
+                    // of the interval. A close at the wait's end has already
+                    // spent it, and sleeping it again doubled the gap
+                    // between looks; a close at once still owes it all.
+                    let elapsed =
+                        u64::try_from(runtime.clock().now_ms().saturating_sub(started))
+                            .unwrap_or(0);
+                    runtime.sleep(interval_ms.saturating_sub(elapsed)).await;
                 }
             }
             _ => runtime.sleep(interval_ms).await,

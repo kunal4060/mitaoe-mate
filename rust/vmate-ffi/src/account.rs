@@ -4,7 +4,7 @@ use vmate_domain::account::{SavedAccount, SemesterState, SignIn};
 use vmate_domain::dev::{VtopRecentPage, WebSession};
 use vmate_domain::policy::problem::CoreError;
 
-use crate::{Core, catch_async_result, catch_async_unit};
+use crate::{Core, catch_async_result, catch_async_unit, debuggable};
 
 #[boltffi::export]
 impl Core {
@@ -32,7 +32,13 @@ impl Core {
         self.0.saved_account(flow)
     }
 
+    /// Debuggable-only (Developer → Set credentials prefill); the core
+    /// refuses in release too, this keeps the bindings surface closed even
+    /// if that check regresses.
     pub fn saved_password(&self, flow: String) -> Option<String> {
+        if !debuggable() {
+            return None;
+        }
         self.0.saved_password(flow)
     }
 

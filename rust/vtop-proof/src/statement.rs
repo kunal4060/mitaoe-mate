@@ -51,7 +51,44 @@ fn proven(req: &Found, page: &Found) -> Proven {
 }
 
 impl Statement {
-    /// Renders the request bytes for these hole and claim values.
+    /// The request half of [`Self::check_plain`]: the whole of `sent` matches
+    /// the request pattern, with no CR/LF smuggled inside a hole or claim.
+    fn check_request(&self, sent: &[u8]) -> ProofResult<Found> {
+        let req = pattern::match_plain(sent, &self.request)
+            .map_err(|e| ProofError::Statement(format!("request: {e}")))?;
+        if req.end != sent.len() {
+            return Err(ProofError::Statement(
+                "request has bytes after the pattern".into(),
+            ));
+        }
+        for (name, range) in &req.holes {
+            let hole = sent.get(range.clone()).unwrap_or_default();
+            if hole.iter().any(|&b| b == b'\r' || b == b'\n') {
+                return Err(ProofError::Statement(format!(
+                    "request hole {name} contains CR or LF"
+                )));
+            }
+        }
+        for (name, value) in &req.claims {
+            if value.bytes().any(|b| b == b'\r' || b == b'\n') {
+                return Err(ProofError::Statement(format!(
+                    "request claim {name} contains CR or LF"
+                )));
+            }
+        }
+        if let Some((n, body_start)) = req.content_length
+            && n != sent.len().saturating_sub(body_start)
+        {
+            return Err(ProofError::Statement(
+                "Content-Length does not match the body".into(),
+            ));
+        }
+        Ok(req)
+    }
+
+    /// Renders the request bytes for these hole and claim values, refusing
+    /// values the verifier's own request check would reject (wrong length or
+    /// charset, CR/LF header smuggling) instead of emitting them.
     pub fn render(&self, values: &BTreeMap<&str, &str>) -> ProofResult<Vec<u8>> {
         let mut head = Vec::new();
         let mut body = Vec::new();
@@ -88,37 +125,17 @@ impl Statement {
             head.splice(at..at, n.bytes());
         }
         head.extend_from_slice(&body);
+        self.check_request(&head)?;
         Ok(head)
     }
 
     /// Checks a plaintext request and response against this statement.
     ///
-    /// Rejects extra request bytes, CR/LF inside request holes (header smuggling),
+    /// Rejects extra request bytes, CR/LF inside request holes or claims (header smuggling),
     /// non-200 status, `Set-Cookie`, compressed or malformed HTTP responses, and
     /// any page that does not match `self.page` from body byte 0.
     pub fn check_plain(&self, sent: &[u8], recv: &[u8]) -> ProofResult<Proven> {
-        let req = pattern::match_plain(sent, &self.request)
-            .map_err(|e| ProofError::Statement(format!("request: {e}")))?;
-        if req.end != sent.len() {
-            return Err(ProofError::Statement(
-                "request has bytes after the pattern".into(),
-            ));
-        }
-        for (name, range) in &req.holes {
-            let hole = sent.get(range.clone()).unwrap_or_default();
-            if hole.iter().any(|&b| b == b'\r' || b == b'\n') {
-                return Err(ProofError::Statement(format!(
-                    "request hole {name} contains CR or LF"
-                )));
-            }
-        }
-        if let Some((n, body_start)) = req.content_length
-            && n != sent.len().saturating_sub(body_start)
-        {
-            return Err(ProofError::Statement(
-                "Content-Length does not match the body".into(),
-            ));
-        }
+        let req = self.check_request(sent)?;
 
         let framed =
             http::frame(recv).map_err(|e| ProofError::Statement(format!("response: {e}")))?;
@@ -140,5 +157,34 @@ impl Statement {
             }
         }
         Ok(proven)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::content::{Content, binding};
+
+    #[test]
+    fn render_refuses_values_the_verifier_would_reject() {
+        let stmt = Content::new(binding(
+            "00112233445566778899aabbccddeeff",
+            "0123456789abcdef0123456789abcdef",
+        ))
+        .statement()
+        .unwrap();
+        let good: BTreeMap<&str, &str> =
+            [("JSESSIONID", "0123456789ABCDEF0123456789ABCDEF")].into();
+        assert!(stmt.render(&good).is_ok());
+        // Header smuggling, a short id and a non-hex id must not render at all,
+        // not merely fail later at the verifier.
+        for bad in [
+            "0123456789ABCDEF0123456789ABCDE\r\nInjected: 1",
+            "0123456789ABCDEF",
+            "0123456789ABCDEF0123456789ABCDEZ",
+        ] {
+            let values: BTreeMap<&str, &str> = [("JSESSIONID", bad)].into();
+            assert!(stmt.render(&values).is_err(), "{bad:?}");
+        }
     }
 }

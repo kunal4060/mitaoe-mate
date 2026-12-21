@@ -99,6 +99,125 @@ class VtopIosBrowserTest {
         assertFalse("Macintosh" in ask("navigator.userAgent") as String)
     }
 
+    @Test fun onlyMainFrameOrErpDownloadsReachDocs() {
+        fun url(value: String) = NSURL.URLWithString(value)
+        // The main frame's own (a link out of ERP is opened in the browser before this gate).
+        assertTrue(vtopDownloadAllowed(mainFrame = true, url(VtopScripts.ORIGIN + "/vtop/report.pdf")))
+        assertTrue(vtopDownloadAllowed(mainFrame = true, url("blob:" + VtopScripts.ORIGIN + "/9f2c")))
+        // ERP's own from a frame, default port written or not.
+        assertTrue(vtopDownloadAllowed(mainFrame = false, url(VtopScripts.ORIGIN + "/vtop/report.pdf")))
+        assertTrue(vtopDownloadAllowed(mainFrame = false, url(VtopScripts.ORIGIN + ":443/vtop/report.pdf")))
+        // A cross-origin frame's, whatever the scheme or port.
+        assertFalse(vtopDownloadAllowed(mainFrame = false, url("https://example.com/report.pdf")))
+        assertFalse(vtopDownloadAllowed(mainFrame = false, url("blob:https://example.com/9f2c")))
+        assertFalse(vtopDownloadAllowed(mainFrame = false, url(VtopScripts.ORIGIN + ":8443/report.pdf")))
+        assertFalse(vtopDownloadAllowed(mainFrame = false, null))
+        // A payment-like download never reaches Docs, from the main frame, ERP or a frame.
+        assertFalse(vtopDownloadAllowed(mainFrame = true, url("https://securepg.hdfcbank.com/payment/receipt.pdf")))
+        assertFalse(vtopDownloadAllowed(mainFrame = true, url(VtopScripts.ORIGIN + "/vtop/pay/receipt.pdf")))
+        assertFalse(vtopDownloadAllowed(mainFrame = false, url(VtopScripts.ORIGIN + "/vtop/online-payment.pdf")))
+        // Scheme and host case do not make ERP another origin.
+        assertTrue(vtopDownloadAllowed(mainFrame = false, url("HTTPS://MITAOE.MASTERSOFTERP.IN/vtop/report.pdf")))
+    }
+
+    @Test fun aboutAndBlobNeverReplaceErp() {
+        fun url(value: String) = NSURL.URLWithString(value)!!
+        // A subframe's blank page is ERP's own furniture; the main frame's would blank ERP.
+        assertTrue(vtopInViewSchemeAllowed(url("about:blank"), mainFrame = false, download = false))
+        assertFalse(vtopInViewSchemeAllowed(url("about:blank"), mainFrame = true, download = false))
+        // ERP's own blob page loads; a foreign blob page never renders in ERP's place.
+        assertTrue(vtopInViewSchemeAllowed(url("blob:" + VtopScripts.ORIGIN + "/9f2c"), mainFrame = true, download = false))
+        assertTrue(vtopInViewSchemeAllowed(url("blob:" + VtopScripts.ORIGIN + "/9f2c"), mainFrame = false, download = false))
+        assertFalse(vtopInViewSchemeAllowed(url("blob:https://example.com/9f2c"), mainFrame = true, download = false))
+        assertFalse(vtopInViewSchemeAllowed(url("blob:null/9f2c"), mainFrame = true, download = false))
+        // A main-frame blob download still reaches the download gate; a frame's foreign one does not.
+        assertTrue(vtopInViewSchemeAllowed(url("blob:null/9f2c"), mainFrame = true, download = true))
+        assertFalse(vtopInViewSchemeAllowed(url("blob:https://example.com/9f2c"), mainFrame = false, download = true))
+        assertFalse(vtopInViewSchemeAllowed(url("data:text/html,hi"), mainFrame = true, download = true))
+    }
+
+    @Test fun onlyA200DownloadIsSaved() {
+        // A blob download has no HTTP status; every other docs fetch requires a plain 200.
+        assertTrue(vtopDownloadStatusAllowed(null))
+        assertTrue(vtopDownloadStatusAllowed(200L))
+        assertFalse(vtopDownloadStatusAllowed(204L))
+        assertFalse(vtopDownloadStatusAllowed(301L))
+        assertFalse(vtopDownloadStatusAllowed(401L))
+        assertFalse(vtopDownloadStatusAllowed(403L))
+        assertFalse(vtopDownloadStatusAllowed(500L))
+    }
+
+    @Test fun onlyASafeFinalDownloadUrlIsSaved() {
+        fun url(value: String) = NSURL.URLWithString(value)
+        // ERP itself and an ordinary safe https file a redirect may land on.
+        assertTrue(vtopDownloadFinalAllowed(url(VtopScripts.ORIGIN + "/vtop/report.pdf")))
+        assertTrue(vtopDownloadFinalAllowed(url(VtopScripts.ORIGIN + ":443/vtop/report.pdf")))
+        assertTrue(vtopDownloadFinalAllowed(url("https://files.example.org/report.pdf")))
+        // A blob the initiation gate already judged has no host to refuse.
+        assertTrue(vtopDownloadFinalAllowed(url("blob:" + VtopScripts.ORIGIN + "/9f2c")))
+        // Redirect hops the navigation policy is not re-asked about: plain
+        // http, userinfo disguise, IP/intranet hosts, non-443 ports, payment.
+        assertFalse(vtopDownloadFinalAllowed(url("http://files.example.org/report.pdf")))
+        assertFalse(vtopDownloadFinalAllowed(url("https://user@files.example.org/report.pdf")))
+        assertFalse(vtopDownloadFinalAllowed(url("https://" + VtopScripts.ORIGIN.substringAfter("://") + "@files.example.org/report.pdf")))
+        assertFalse(vtopDownloadFinalAllowed(url("https://127.0.0.1/report.pdf")))
+        assertFalse(vtopDownloadFinalAllowed(url("https://files.example.org:8443/report.pdf")))
+        assertFalse(vtopDownloadFinalAllowed(url("https://securepg.hdfcbank.com/payment/receipt.pdf")))
+        assertFalse(vtopDownloadFinalAllowed(url(VtopScripts.ORIGIN + "/vtop/pay/receipt.pdf")))
+        assertFalse(vtopDownloadFinalAllowed(url("file:///tmp/report.pdf")))
+        assertFalse(vtopDownloadFinalAllowed(null))
+    }
+
+    @Test fun onlyErpMenuUrlsAreListedRecordedOrOpened() {
+        // ERP-relative and ERP https (default port written or not) are menu pages.
+        assertTrue(vtopMenuUrlAllowed("academics/marks"))
+        assertTrue(vtopMenuUrlAllowed("/vtop/content"))
+        assertTrue(vtopMenuUrlAllowed(VtopScripts.ORIGIN + "/vtop/content"))
+        assertTrue(vtopMenuUrlAllowed(VtopScripts.ORIGIN + ":443/vtop/content"))
+        // Protocol-relative, backslash, control, non-web and off-ERP forms are not,
+        // however innocent the label beside them.
+        assertFalse(vtopMenuUrlAllowed(""))
+        assertFalse(vtopMenuUrlAllowed("//example.com/marks"))
+        assertFalse(vtopMenuUrlAllowed("\\\\example.com/marks"))
+        assertFalse(vtopMenuUrlAllowed("academics/my marks"))
+        assertFalse(vtopMenuUrlAllowed("javascript:alert(1)"))
+        assertFalse(vtopMenuUrlAllowed("https://example.com/marks"))
+        assertFalse(vtopMenuUrlAllowed(VtopScripts.ORIGIN + ":8443/vtop/content"))
+        assertFalse(vtopMenuUrlAllowed("a".repeat(2049)))
+    }
+
+    @Test fun aCommittedNonWebPageNeverReplacesErp() {
+        assertFalse(vtopMainFramePageBlocked(VtopScripts.ORIGIN + "/vtop/content"))
+        assertFalse(vtopMainFramePageBlocked("blob:" + VtopScripts.ORIGIN + "/9f2c"))
+        assertTrue(vtopMainFramePageBlocked("https://example.com/"))
+        assertTrue(vtopMainFramePageBlocked(VtopScripts.ORIGIN + "/vtop/pay"))
+        assertTrue(vtopMainFramePageBlocked("data:text/html,hi"))
+        assertTrue(vtopMainFramePageBlocked("about:blank"))
+        assertTrue(vtopMainFramePageBlocked("file:///tmp/page.html"))
+        assertTrue(vtopMainFramePageBlocked("blob:https://example.com/9f2c"))
+        assertTrue(vtopMainFramePageBlocked("blob:null/9f2c"))
+        assertFalse(vtopMainFramePageBlocked(""))
+    }
+
+    @Test fun aDownloadNameCannotSpoofItsToast() {
+        assertEquals("report.pdf", vtopDownloadName("report.pdf"))
+        assertEquals("report.pdf", vtopDownloadName("/tmp/report.pdf"))
+        assertEquals("report.pdf", vtopDownloadName("C:\\tmp\\report.pdf"))
+        // Bidi/control characters never reach the toast or the Docs id.
+        assertEquals("invoicefdp.exe", vtopDownloadName("invoice\u202Efdp.exe"))
+        assertEquals("report.pdf", vtopDownloadName("report\n.pdf"))
+        // C1 controls and bidi marks go too: Docs strips the C1s on disk, so
+        // keeping them here made the toast name differ from the saved name.
+        assertEquals("report.pdf", vtopDownloadName("report\u0085.pdf"))
+        assertEquals("invoicefdp.pdf", vtopDownloadName("invoice\u061Cfdp.pdf"))
+        assertEquals("report.pdf", vtopDownloadName("\u200Ereport\u200F.pdf"))
+        assertEquals("document", vtopDownloadName("/"))
+        assertEquals("document", vtopDownloadName("  "))
+        // The cap never splits a surrogate pair.
+        val capped = vtopDownloadName("a".repeat(119) + "\uD83D\uDE00.pdf")
+        assertEquals(119, capped.length)
+    }
+
     @Test fun loginPageIsReported() {
         show("/vtop/login")
         assertEquals(1, loginPages)

@@ -1,10 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- System CAs only, cleartext refused (manifest usesCleartextTraffic=false).
+<!-- System CAs only, cleartext refused here, not by the manifest: on API 24+
+     (minSdk 28) usesCleartextTraffic is ignored once a network security
+     config exists, so without cleartextTrafficPermitted="false" below the
+     refusal would rest only on the targetSdk >= 28 default.
      No bundled intermediate CA is shipped; if the ERP chain ever needs one,
      add it here explicitly with its source. HttpEngine (Developer →
      HttpEngine) verifies with the platform's trust and honours this file. -->
 <network-security-config>
-  <base-config>
+  <base-config cleartextTrafficPermitted="false">
     <trust-anchors>
       <certificates src="system" />
     </trust-anchors>

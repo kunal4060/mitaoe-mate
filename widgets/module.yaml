@@ -9,6 +9,11 @@ apply:
 dependencies:
   - //design
   - androidx.glance:glance-appwidget:1.2.0
+  # Widgets.kt imports androidx.collection.intSetOf directly (the category
+  # set for GlanceAppWidgetManager.setWidgetPreviews); it previously arrived
+  # only transitively through glance/compose. 1.5.0 is already in the tree,
+  # so this declares the direct use without moving resolution.
+  - androidx.collection:collection:1.5.0
 
 settings:
   android:

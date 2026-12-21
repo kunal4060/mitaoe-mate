@@ -12,9 +12,20 @@ const val DAY_MS = 86_400_000L
 // another zone; the agenda then says so (zoneNote).
 private const val IST_OFFSET_MS = 19_800_000L
 
-fun epochDayOf(ms: Long): Int = (ms + localOffsetMs(ms)).floorDiv(DAY_MS).toInt()
+// Saturating, as the Rust core's clock shift already is: a drifted
+// stamp or a huge debug shift must not wrap to the opposite end of
+// time and read as a day billions of years away in the other direction.
+private fun saturatingAdd(a: Long, b: Long): Long = when {
+    b > 0 && a > Long.MAX_VALUE - b -> Long.MAX_VALUE
+    b < 0 && a < Long.MIN_VALUE - b -> Long.MIN_VALUE
+    else -> a + b
+}
 
-fun minuteOf(ms: Long): Int = ((ms + localOffsetMs(ms)).mod(DAY_MS) / 60_000L).toInt()
+fun epochDayOf(ms: Long): Int =
+    saturatingAdd(ms, localOffsetMs(ms)).floorDiv(DAY_MS)
+        .coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong()).toInt()
+
+fun minuteOf(ms: Long): Int = (saturatingAdd(ms, localOffsetMs(ms)).mod(DAY_MS) / 60_000L).toInt()
 
 /**
  * Test hook for agents and humans: `adb shell setprop debug.mitaoemate.clock_shift_min -540`, then
@@ -23,15 +34,24 @@ fun minuteOf(ms: Long): Int = ((ms + localOffsetMs(ms)).mod(DAY_MS) / 60_000L).t
  */
 val clockShiftMin: Long = platformClockShiftMin()
 
-private fun shifted(ms: Long) = ms + clockShiftMin * 60_000L
+private fun shifted(ms: Long): Long {
+    val shiftMs = when {
+        clockShiftMin > Long.MAX_VALUE / 60_000L -> Long.MAX_VALUE
+        clockShiftMin < Long.MIN_VALUE / 60_000L -> Long.MIN_VALUE
+        else -> clockShiftMin * 60_000L
+    }
+    return saturatingAdd(ms, shiftMs)
+}
 
 fun clockMs(): Long = shifted(nowMs())
 
-fun istDay(ms: Long): Int = (shifted(ms) + IST_OFFSET_MS).floorDiv(DAY_MS).toInt()
+fun istDay(ms: Long): Int =
+    saturatingAdd(shifted(ms), IST_OFFSET_MS).floorDiv(DAY_MS)
+        .coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong()).toInt()
 
-fun istMinute(ms: Long): Int = ((shifted(ms) + IST_OFFSET_MS).mod(DAY_MS) / 60_000L).toInt()
+fun istMinute(ms: Long): Int = (saturatingAdd(shifted(ms), IST_OFFSET_MS).mod(DAY_MS) / 60_000L).toInt()
 
-fun istSecond(ms: Long): Int = ((shifted(ms) + IST_OFFSET_MS).mod(DAY_MS) / 1_000L).toInt()
+fun istSecond(ms: Long): Int = (saturatingAdd(shifted(ms), IST_OFFSET_MS).mod(DAY_MS) / 1_000L).toInt()
 
 fun zoneNote(ms: Long): String? {
     if (localOffsetMs(ms) == IST_OFFSET_MS) return null

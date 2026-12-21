@@ -396,6 +396,14 @@ impl Core {
     /// phones no longer linked; without `from`, only the latter. The number of keys moved.
     pub async fn move_keys(&self, flow: String, from: Option<String>) -> Result<u32, CoreError> {
         traced("move_keys", &flow, async {
+            // Enabling direction only: taking over keys (like making one) is
+            // refused while connected apps are off; revoking or turning a
+            // key's access off below stays allowed.
+            if !self.feature_flags().connected_apps {
+                return Err(CoreError::Other {
+                    reason: "Connected apps aren't available right now.".into(),
+                });
+            }
             let (path, action) = ("keys:move", "Move connected apps to this phone");
             let mut body = json!({});
             if let Some(from) = from {
@@ -419,6 +427,11 @@ impl Core {
         outings: bool,
     ) -> Result<(), CoreError> {
         traced("set_key_outings", &flow, async {
+            if outings && !self.feature_flags().connected_apps {
+                return Err(CoreError::Other {
+                    reason: "Connected apps aren't available right now.".into(),
+                });
+            }
             let (path, action) = ("keys:setOutings", "Change a connected app's outing access");
             let body = json!({ "id": id, "outings": outings });
             self.account_call(&flow, Kind::Mutation, path, action, true, body)
@@ -438,6 +451,11 @@ impl Core {
         session: bool,
     ) -> Result<(), CoreError> {
         traced("set_key_session", &flow, async {
+            if session && !self.feature_flags().connected_apps {
+                return Err(CoreError::Other {
+                    reason: "Connected apps aren't available right now.".into(),
+                });
+            }
             let (path, action) = (
                 "keys:setSession",
                 "Change a connected app's VTOP sign-in access",

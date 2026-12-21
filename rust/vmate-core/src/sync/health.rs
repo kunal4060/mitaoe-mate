@@ -26,9 +26,16 @@ impl Core {
         let was = self.sync_health();
         let now = next(was.clone());
         if now != was {
-            self.settings
-                .set(SettingChange::SyncHealth { value: now.clone() });
-            span("sync_health", flow).in_scope(|| info!(health = ?now, "sync health"));
+            // `set` keeps the old value in memory when persisting fails; report
+            // what actually stands, not the value that could not be saved.
+            let saved = self
+                .settings
+                .set(SettingChange::SyncHealth { value: now })
+                .sync_health;
+            if saved != was {
+                span("sync_health", flow).in_scope(|| info!(health = ?saved, "sync health"));
+            }
+            return saved;
         }
         now
     }
@@ -67,9 +74,22 @@ impl Core {
     /// health with that reason and returns it.
     pub fn pause_sync_if_blocked(&self, flow: String) -> Option<PauseReason> {
         let reason = self.autofill_state(&flow).sync_blocked()?;
-        self.change_sync_health(&flow, |_| SyncHealth::Paused {
-            reason: reason.clone(),
+        // A rejected password is the more serious pause: fixing auto-fill alone
+        // would not resume sync, so its reason must not be overwritten by this one.
+        let standing = self.change_sync_health(&flow, |health| match health {
+            SyncHealth::Paused {
+                reason: PauseReason::PasswordRejected,
+            } => health,
+            _ => SyncHealth::Paused {
+                reason: reason.clone(),
+            },
         });
-        Some(reason)
+        // Return the pause that actually stands (PasswordRejected above, or
+        // the old health when persisting failed), not the auto-fill reason
+        // the caller would otherwise act on as the blocker.
+        match standing {
+            SyncHealth::Paused { reason } => Some(reason),
+            _ => Some(reason),
+        }
     }
 }

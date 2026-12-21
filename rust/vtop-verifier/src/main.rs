@@ -29,7 +29,16 @@ async fn main() {
             std::process::exit(2);
         }
     };
+    // No redirects and no proxy: the Convex routes take the bearer token,
+    // tickets and regnos, so a 3xx must fail the call (see
+    // `convex::succeeded`) instead of re-posting that body to wherever the
+    // redirect points, and a proxy inherited from the environment
+    // (`HTTP_PROXY` and friends, reqwest's default) must not become the
+    // egress path for those calls either — least of all for a loopback
+    // `http://` Convex, where it would see the token in cleartext.
     let http = match vtop_client::client::https_client(&[])
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
         .connect_timeout(Duration::from_secs(10))
         .build()
     {

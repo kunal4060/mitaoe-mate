@@ -10,6 +10,7 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.composables.icons.lucide.CalendarRange
 import com.composables.icons.lucide.Download
@@ -19,15 +20,26 @@ import com.composables.icons.lucide.Share
 import mitaoemate.core.WrappedReport
 import mitaoemate.ui.AppTheme
 
+/**
+ * A short chip label that never invents an abbreviation: MITAOE's
+ * "Semester 5 (2026-27)" becomes "Sem 5 (2026-27)", a known season plus year
+ * ("Winter 2026-27") keeps its established short form ("Win 26-27"), and any
+ * other ERP label is shown verbatim rather than truncated mid-word.
+ */
 internal fun semesterChip(name: String): String {
-    val season = shortName(name)
-    val short = when (season.lowercase()) {
-        "winter" -> "Win"
-        "summer" -> "Sum"
-        else -> season.take(4)
+    val trimmed = name.trim().replace(Regex("\\s+"), " ")
+    Regex("(?i)^semester\\s+(\\S+)(\\s+.+)?$").matchEntire(trimmed)?.let {
+        return "Sem ${it.groupValues[1]}${it.groupValues[2]}"
     }
-    val years = name.trim().substringAfterLast(' ').removePrefix("20")
-    return if (years == name.trim()) short else "$short $years"
+    Regex("(?i)^(winter|summer|fall|spring|autumn)\\s+(\\d{4}(?:-\\d{2,4})?)$").matchEntire(trimmed)?.let {
+        val short = when (it.groupValues[1].lowercase()) {
+            "winter" -> "Win"
+            "summer" -> "Sum"
+            else -> it.groupValues[1].lowercase().replaceFirstChar { c -> c.uppercase() }
+        }
+        return "$short ${it.groupValues[2].drop(2)}"
+    }
+    return trimmed
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -37,7 +49,7 @@ internal fun outroSlide(r: WrappedReport) = Slide("outro", null, fixed = false, 
     Flow {
         H(c.name?.let { "That's a wrap,\n$it" } ?: "That's a wrap", fits(42f, 36f))
         FlowRow(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Chip(r.title.label())
+            Chip(r.shownTitle(Privacy()).label())
             r.attendance?.let { Chip("${it.percent}% attendance") }
         }
         if (LocalFrame.current.height >= 600f) Deck(r, Modifier.fillMaxWidth().weight(1f).padding(vertical = 12.dp).heightIn(min = 96.dp))
@@ -49,14 +61,20 @@ internal fun outroSlide(r: WrappedReport) = Slide("outro", null, fixed = false, 
                     Hub(m, Ink.Warning, Lucide.CalendarRange, "Switch semester", null) {
                         FlowRow(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             list.take(3).forEach { (id, name) ->
-                                Text(
-                                    semesterChip(name),
-                                    Modifier.background(MaterialTheme.colorScheme.surface.copy(alpha = 0.45f), AppTheme.shapes.tile)
+                                // 48dp touch target around the ~29dp chip visual.
+                                Box(
+                                    Modifier.minimumInteractiveComponentSize()
                                         .clickable(role = Role.Button, onClickLabel = "Switch to $name") { o.pick(id) }
-                                        .testTag("wrapped.outro.semester")
-                                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                                    color = LocalInks.current.text, style = type(11f, 700, 0f, 1.2f), maxLines = 1,
-                                )
+                                        .testTag("wrapped.outro.semester"),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        semesterChip(name),
+                                        Modifier.background(MaterialTheme.colorScheme.surface.copy(alpha = 0.45f), AppTheme.shapes.tile)
+                                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                                        color = LocalInks.current.text, style = type(11f, 700, 0f, 1.2f), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                             }
                         }
                     }
@@ -73,8 +91,7 @@ internal fun outroSlide(r: WrappedReport) = Slide("outro", null, fixed = false, 
             }
         }
         Row(
-            Modifier.fillMaxWidth().padding(top = 8.dp).height(48.dp).clickable(onClick = o.replay).testTag("wrapped.outro.replay")
-                .semantics { role = Role.Button },
+            Modifier.fillMaxWidth().padding(top = 8.dp).height(48.dp).clickable(role = Role.Button, onClick = o.replay).testTag("wrapped.outro.replay"),
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -90,7 +107,7 @@ private fun Hub(modifier: Modifier, tone: Ink, icon: ImageVector, title: String,
     val t = inks(tone)
     val compact = LocalFrame.current.compact
     var m = modifier.heightIn(min = if (compact) 104.dp else 124.dp).background(t.bg, MaterialTheme.shapes.extraLarge)
-    if (onClick != null) m = m.clickable(onClick = onClick).semantics { role = Role.Button; contentDescription = title }
+    if (onClick != null) m = m.clickable(role = Role.Button, onClick = onClick).semantics { contentDescription = title }
     androidx.compose.runtime.CompositionLocalProvider(LocalInks provides t) {
         Column(m.padding(start = 14.dp, top = 12.dp, end = 14.dp, bottom = 14.dp)) {
             Box(Modifier.size(40.dp).background(t.shape, MaterialShapes.Cookie9Sided.toShape()), Alignment.Center) {
@@ -114,7 +131,7 @@ private fun Deck(r: WrappedReport, modifier: Modifier) {
     val cards = listOfNotNull(
         r.attendance?.let { Triple(Ink.Lab, -12f, "${it.percent}%") },
         r.streak?.let { Triple(Ink.Warning, 9f, "${it.length}") },
-        r.time?.takeIf { it.minutes > 0 }?.let { Triple(Ink.Accent, 0f, "${(it.minutes + 30) / 60}h") },
+        r.time?.takeIf { it.minutes > 0 }?.let { Triple(Ink.Accent, 0f, "${hoursRounded(it.minutes)}h") },
     )
     if (cards.isEmpty()) {
         Spacer(modifier)

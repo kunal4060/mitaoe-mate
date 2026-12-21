@@ -206,7 +206,7 @@ of which **7 contribute a preset** — BuiltInExtras has no preset (§1.2). So
 "8 registered packs / 7 presets / Graphite default palette" is the exact phrasing;
 "6 themes" alone undercounts by the Expressive default + BuiltInExtras.
 
-## 3. Design-system component inventory (`design/`, 109 files, 9,415 LOC)
+## 3. Design-system component inventory (`design/`, 106 files, 9,415 LOC)
 
 `design/src/vitapmate/ui/` = 89 files / 8,598 LOC; `system/` = 7 / 2,440;
 platform actuals (`src@android`, `src@ios`) + tests make up the rest.
@@ -419,7 +419,7 @@ Settings → Haptics. **Copy as-is.**
 
 | Area | Files | LOC | Verdict |
 |---|---|---|---|
-| `design/` | 109 | 9,415 | Copy (font resource swaps) |
+| `design/` | 106 | 9,415 | Copy (font resource swaps) |
 | `themes/` (6 packs) | 34 | 14,906 | Copy |
 | `shell/` | 22 | 3,650 | Copy, adapt registry/strings |
 | `widgets/` | 7 | 930 | Adapt (mess → notices/fees or drop) |

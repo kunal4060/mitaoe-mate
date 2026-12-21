@@ -10,54 +10,50 @@ import androidx.compose.ui.geometry.*
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.rememberTextMeasurer
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.composables.icons.lucide.Lucide
-import com.composables.icons.lucide.ScanFace
 import mitaoemate.core.WrappedFfcs
 import mitaoemate.core.WrappedFfcsPart
 import mitaoemate.core.WrappedGrade
 import mitaoemate.core.WrappedReport
 import mitaoemate.ui.AppTheme
 
-private fun hours(minutes: Int) = ((minutes * 10 + 30) / 60).let { "${it / 10}.${it % 10}" }
+private fun hours(minutes: Int) = ((minutes.toLong() * 10L + 30L) / 60L).let { "${it / 10}.${it % 10}" }
 
 private fun WrappedFfcs.good(part: WrappedFfcsPart) = when (part) {
-    WrappedFfcsPart.EARLY -> if (early == 0) "no 8 AMs" else "few 8 AMs"
+    WrappedFfcsPart.EARLY -> if (early == 0) "no before-9 starts" else "few before-9 starts"
     WrappedFfcsPart.GAPS -> "short waits between classes"
     WrappedFfcsPart.LUNCH -> "lunch kept free"
-    WrappedFfcsPart.FREE_DAYS -> freeDays.singleOrNull()?.let { "${WEEKDAYS[it]}s free" } ?: "${freeDays.size} free days"
+    WrappedFfcsPart.FREE_DAYS -> freeDays.filter { it in WEEKDAYS.indices }.let { valid -> valid.singleOrNull()?.let { "${WEEKDAYS[it]}s free" } ?: "${valid.size} free days" }
 }
 
 private fun WrappedFfcs.bad(part: WrappedFfcsPart) = when (part) {
-    WrappedFfcsPart.EARLY -> "${count(early, "class at 8 AM", "classes at 8 AM")} a week"
+    WrappedFfcsPart.EARLY -> "${count(early, "class before 9 AM", "classes before 9 AM")} a week"
     WrappedFfcsPart.GAPS -> "${hours(gapMinutes)} h of waiting a week"
     WrappedFfcsPart.LUNCH -> "lunch squeezed on ${count(classDays - lunchFreeDays, "day")}"
     WrappedFfcsPart.FREE_DAYS -> "no day off"
 }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalLayoutApi::class)
-internal fun ffcsSlide(r: WrappedReport): Slide? {
+internal fun timetableSlide(r: WrappedReport): Slide? {
     val f = r.ffcs?.takeIf { it.week.isNotEmpty() } ?: return null
-    val letter = f.grade.name
-    return Slide("ffcs", Ink.Warning, tiles = listOf(Tile(Ink.Warning, letter, "FFCS verdict, ${f.score} of 100")), fixed = false) {
+    return Slide("timetable", Ink.Warning, tiles = listOf(Tile(Ink.Warning, "${f.score}", "timetable score, of 100")), fixed = false) {
         val ink = LocalInks.current
         Flow {
-            Label("FFCS verdict")
+            Label("Timetable verdict")
             Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                 val s = fits(140f, 112f)
                 Box(Modifier.size(s.dp).rotate(-4f).background(ink.shape, MaterialShapes.Cookie12Sided.toShape()), Alignment.Center) {
-                    Text(letter, color = ink.onShape, style = type(s * 0.52f, 800, -0.05f, 1f), maxLines = 1)
+                    Text("${f.score}", color = ink.onShape, style = type(s * 0.42f, 800, -0.05f, 1f), maxLines = 1)
                 }
                 Column(Modifier.weight(1f)) {
                     H(
                         when (f.grade) {
-                            WrappedGrade.S -> "You won\nslot picking"
-                            WrappedGrade.A -> "Slot picking,\nnailed"
-                            WrappedGrade.B -> "Pretty good\npicks"
-                            WrappedGrade.C -> "FFCS had\nits moments"
-                            WrappedGrade.D -> "FFCS was\nnot kind"
-                            WrappedGrade.E -> "FFCS fought\nback"
+                            WrappedGrade.S -> "A kind\ntimetable"
+                            WrappedGrade.A -> "A good\ntimetable"
+                            WrappedGrade.B -> "Pretty good\nweeks"
+                            WrappedGrade.C -> "Your timetable\nhad its moments"
+                            WrappedGrade.D -> "Your timetable\nwas not kind"
+                            WrappedGrade.E -> "Your timetable\nfought back"
                         },
                         fits(26f, 23f),
                     )
@@ -75,15 +71,16 @@ internal fun ffcsSlide(r: WrappedReport): Slide? {
                 }
             }
             FlowRow(Modifier.fillMaxWidth().padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                val freeDays = f.freeDays.filter { it in WEEKDAYS.indices }
                 Chip(
-                    when (f.freeDays.size) {
+                    when (freeDays.size) {
                         0 -> "No day off"
-                        1 -> "Free ${WEEKDAYS[f.freeDays[0]]}s"
-                        else -> "${f.freeDays.size} free days a week"
+                        1 -> "Free ${WEEKDAYS[freeDays[0]]}s"
+                        else -> "${freeDays.size} free days a week"
                     },
                 )
                 Chip(if (f.lunchFreeDays >= f.classDays) "Lunch untouched" else "Lunch free ${f.lunchFreeDays} of ${f.classDays} days")
-                Chip(if (f.early == 0) "No 8 AMs" else "${count(f.early, "class at 8 AM", "classes at 8 AM")} a week")
+                Chip(if (f.early == 0) "No before-9 starts" else "${count(f.early, "class before 9 AM", "classes before 9 AM")} a week")
             }
             MiniRow(
                 listOfNotNull(
@@ -132,55 +129,6 @@ private fun Week(f: WrappedFfcs, modifier: Modifier) {
                 drawRoundRect(if (slot.lab) lab else ink.shape, Offset(x0, y), Size((x1 - x0).coerceAtLeast(3.dp.toPx()), bar), CornerRadius(6.dp.toPx()))
             }
             if (today.isEmpty() && d < 6) label(measurer, "free, every week", bold.copy(color = ink.shape), Offset(labelW + 8.dp.toPx(), y + (bar - 13.dp.toPx()) / 2))
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalLayoutApi::class)
-internal fun trapsSlide(r: WrappedReport): Slide? {
-    val t = r.traps ?: return null
-    return Slide("traps", Ink.Danger, tiles = listOf(Tile(Ink.Danger, "${t.trapped}", "“No punch found” absences")), fixed = false) {
-        val ink = LocalInks.current
-        Flow {
-            Label("Caught by the machine")
-            Box(Modifier.padding(top = 4.dp)) { BigBeside("${t.trapped}", fits(110f, 92f), "“No punch\nfound”\nabsences", headingSize = fits(24f, 21f)) }
-            P("ERP put ${t.trapped} of your ${count(t.absences, "absence")} down to a missing face scan.", 14f, top = 6)
-            BoxWithConstraints(Modifier.fillMaxWidth().weight(1f).padding(top = 14.dp).heightIn(min = 34.dp).clipToBounds()) {
-                val cell = 30.dp
-                val perRow = ((maxWidth + 6.dp) / (cell + 6.dp)).toInt().coerceAtLeast(1)
-                val rows = ((maxHeight + 6.dp) / (cell + 6.dp)).toInt().coerceAtLeast(1)
-                val room = perRow * rows
-                val shown = if (t.trapped > room) room - 1 else t.trapped
-                FlowRow(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    repeat(shown) { i ->
-                        val hit = i < t.punched
-                        Box(Modifier.size(cell).background(if (hit) ink.shape else ink.text.copy(alpha = 0.14f), AppTheme.shapes.chip), Alignment.Center) {
-                            Icon(Lucide.ScanFace, null, Modifier.size(17.dp), tint = if (hit) ink.onShape else ink.text)
-                        }
-                    }
-                    if (shown < t.trapped) Box(Modifier.size(cell).background(ink.text.copy(alpha = 0.14f), AppTheme.shapes.chip), Alignment.Center) {
-                        Text("+${t.trapped - shown}", color = ink.text, style = type(11f, 800, 0f, 1f), maxLines = 1)
-                    }
-                }
-            }
-            if (t.punched > 0) Text(
-                "${count(t.punched, "time")}, you had actually punched in. Rude.",
-                Modifier.padding(top = 8.dp), color = ink.text, style = type(13f, 700, -0.01f, 1.3f),
-            )
-            Spacer(Modifier.heightIn(min = 6.dp))
-            t.byCourse.take(if (LocalFrame.current.compact) 2 else 3).forEachIndexed { i, c ->
-                Row(
-                    Modifier.fillMaxWidth().padding(top = 6.dp).rotate(listOf(-1.2f, 0.8f, -0.5f)[i]).background(ink.panel, AppTheme.shapes.panel).padding(horizontal = 11.dp, vertical = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    val shape = listOf(MaterialShapes.Cookie9Sided, MaterialShapes.Clover4Leaf, MaterialShapes.SoftBurst)[i]
-                    Box(Modifier.size(40.dp).background(ink.shape, shape.toShape()), Alignment.Center) {
-                        Text("${c.percent}×", color = ink.onShape, style = type(14f, 800, -0.03f, 1f), maxLines = 1)
-                    }
-                    Text(titled(c.name), Modifier.weight(1f), color = ink.text, style = type(15f, 800, -0.025f, 1.15f), maxLines = 2, overflow = TextOverflow.Ellipsis)
-                }
-            }
         }
     }
 }

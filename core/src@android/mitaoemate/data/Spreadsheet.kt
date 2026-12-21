@@ -1,5 +1,7 @@
 package mitaoemate.data
 
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.zip.ZipFile
 import javax.xml.XMLConstants
@@ -12,6 +14,10 @@ import org.xml.sax.SAXException
 
 private const val MAX_ROWS = 500
 private const val MAX_COLS = 50
+private const val MAX_SHEETS = 64
+
+/** Decompressed cap per XML part: the row/col caps apply only after a DOM parse. */
+private const val MAX_XML_BYTES = 32 * 1024 * 1024
 
 private const val FEATURE_DISALLOW_DOCTYPE = "http://apache.org/xml/features/disallow-doctype-decl"
 private const val FEATURE_EXTERNAL_GENERAL_ENTITIES = "http://xml.org/sax/features/external-general-entities"
@@ -24,7 +30,24 @@ private const val ACCESS_EXTERNAL_SCHEMA = "http://javax.xml.XMLConstants/proper
 fun readSpreadsheet(file: File): Map<String, List<List<String>>> = ZipFile(file).use { zip ->
     val builder = secureDocumentBuilder()
     fun xml(name: String): Document? = zip.getEntry(name)?.let { e ->
-        zip.getInputStream(e).use(builder::parse).also { doc ->
+        // A small .xlsx can expand to gigabytes of XML (a zip bomb): the
+        // import cap bounds the compressed file, not this. Bound the
+        // decompressed part as it streams — the central directory's size
+        // alone is a claim, and -1 when unknown — before the DOM parser
+        // allocates for all of it.
+        if (e.size > MAX_XML_BYTES) throw IllegalStateException("Spreadsheet part too large")
+        val bytes = zip.getInputStream(e).use { input ->
+            val out = ByteArrayOutputStream()
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                if (out.size() + read > MAX_XML_BYTES) throw IllegalStateException("Spreadsheet part too large")
+                out.write(buffer, 0, read)
+            }
+            out.toByteArray()
+        }
+        builder.parse(ByteArrayInputStream(bytes)).also { doc ->
             if (doc.doctype != null) throw SAXException("DOCTYPE declarations are not allowed")
         }
     }
@@ -39,6 +62,11 @@ fun readSpreadsheet(file: File): Map<String, List<List<String>>> = ZipFile(file)
         .associate { it.getAttribute("Id") to it.getAttribute("Target").removePrefix("/xl/").removePrefix("/") }
     val sheets = xml("xl/workbook.xml")?.all("sheet").orEmpty().mapNotNull { s -> targets[s.getAttribute("r:id")]?.let { s.getAttribute("name") to "xl/$it" } }
     if (sheets.isEmpty()) error("Not an .xlsx spreadsheet.")
+    // Each listed sheet is parsed whole: an unbounded list is the same
+    // decompression work multiplied, and duplicate names would silently
+    // overwrite each other in the result map (Excel forbids them).
+    check(sheets.size <= MAX_SHEETS) { "Too many sheets in spreadsheet" }
+    check(sheets.distinctBy { it.first }.size == sheets.size) { "Duplicate sheet names in spreadsheet" }
     sheets.associate { (name, path) ->
         val cells = sortedMapOf<Int, MutableMap<Int, String>>()
         xml(path)?.all("row").orEmpty().forEachIndexed { i, row ->

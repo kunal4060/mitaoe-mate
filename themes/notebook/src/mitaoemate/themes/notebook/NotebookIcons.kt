@@ -192,9 +192,9 @@ private val CoursePageIcon: ImageVector by lazy {
 }
 
 /** University hall: pediment, four columns and the steps. */
-private val VtopIcon: ImageVector by lazy {
+private val PortalIcon: ImageVector by lazy {
     penIcon(
-        "Vtop",
+        "Portal",
         listOf(
             "M3 9l9-5 9 5z",
             "M6 11.5V17.5",
@@ -220,6 +220,6 @@ internal fun notebookIcon(featureId: String): ImageVector? = when (featureId) {
     "docs" -> DocsIcon
     "profile" -> ProfileIcon
     "coursepage" -> CoursePageIcon
-    "vtop" -> VtopIcon
+    "erp", "vtop" -> PortalIcon
     else -> null
 }

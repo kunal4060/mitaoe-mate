@@ -77,7 +77,10 @@ impl ProxyCache {
     }
 
     fn insert(&mut self, key: String, etag: String, body: Vec<u8>) {
-        if body.len() > PROXY_CACHE_MAX_BYTES / 2 {
+        // The body is capped, so the key and validator must be too: a huge
+        // `ETag` header or form field would otherwise be kept (and persisted)
+        // unbounded beside a bounded body.
+        if body.len() > PROXY_CACHE_MAX_BYTES / 2 || key.len() > 8 * 1024 || etag.len() > 1024 {
             return;
         }
         if let Some((_, old)) = self.entries.remove(&key) {
@@ -129,33 +132,75 @@ impl ProxyCache {
 }
 
 /// Whether `url` is a read-only VTOP data endpoint safe for `X-Vmate-Optimize: 1` and
-/// stateless `ETag`/`304` revalidation (never login, content, logout, or downloads).
+/// stateless `ETag`/`304` revalidation. An allowlist, not a denylist: the old
+/// denylist (login/content/logout/download) also optimised the outing
+/// save/delete forms and the OTP validate/resend endpoints, so a proxy `304`
+/// could answer a mutation from cache without VTOP ever running it, and its
+/// response body was persisted in the ETag cache. A new read page simply
+/// misses the optimisation until it is listed here.
 fn is_optimizable_vtop_url(url: &str) -> bool {
+    const READ_ONLY: &[&str] = &[
+        "/vtop/academics/common/studentcoursepage",
+        "/vtop/academics/common/studenttimetable",
+        "/vtop/examinations/dosearchexamscheduleforstudent",
+        "/vtop/examinations/dostudentmarkview",
+        "/vtop/examinations/examgradeview/dostudentgradeview",
+        "/vtop/examinations/examgradeview/getgradeviewdetails",
+        "/vtop/examinations/examgradeview/studentgradehistory",
+        "/vtop/getcourseforcoursepage",
+        "/vtop/getdateforsemesterpreview",
+        "/vtop/getslotidforcoursepage",
+        "/vtop/getstudbiohistory",
+        "/vtop/hostel/studentgeneralouting",
+        "/vtop/hostel/studentvacationrequest",
+        "/vtop/hostel/studentweekendouting",
+        "/vtop/processviewattendancedetail",
+        "/vtop/processviewcalendar",
+        "/vtop/processviewstudentattendance",
+        "/vtop/processviewstudentcoursedetail",
+        "/vtop/processviewtimetable",
+        "/vtop/proctor/viewmessagessendbyproctor",
+        "/vtop/proctor/viewproctordetails",
+        "/vtop/studentsrecord/studentprofileallview",
+    ];
     let path = url
         .strip_prefix(DEFAULT_BASE_URL)
         .unwrap_or(url)
-        .split('?')
+        .split(['?', '#'])
         .next()
         .unwrap_or("")
+        .trim_end_matches('/')
         .to_ascii_lowercase();
-    !(path.starts_with("/vtop/open/")
-        || path.starts_with("/vtop/prelogin/")
-        || path.starts_with("/vtop/login")
-        || path.starts_with("/vtop/content")
-        || path.starts_with("/vtop/logout")
-        || path.contains("download"))
+    READ_ONLY.contains(&path.as_str())
+}
+
+/// Whether `url` may carry VTOP hops (cookies included) as the proxy origin:
+/// `https://authority[/path]`, no credentials, query, fragment, whitespace or
+/// controls. The URL comes from the server (`proxy:info`) or a restored
+/// `proxy.json`; an `http://` or credentialed one would send the session
+/// cookie in clear or to whoever the answer named.
+fn valid_proxy_url(url: &str) -> bool {
+    if url.len() > 2048 || url.chars().any(|ch| ch.is_whitespace() || ch.is_control()) {
+        return false;
+    }
+    let Some(rest) = url.strip_prefix("https://") else {
+        return false;
+    };
+    if rest.contains(['?', '#']) {
+        return false;
+    }
+    let authority = rest.split('/').next().unwrap_or_default();
+    !authority.is_empty() && !authority.contains('@')
 }
 
 /// Canonical cache key for a VTOP POST/GET hop: strips volatile `_csrf`, `nocache`, and `x`
 /// timestamps so ETags stay valid across session rotations and re-logins.
 fn proxy_cache_key(hop: &Hop) -> String {
-    let path = hop
-        .url
-        .strip_prefix(DEFAULT_BASE_URL)
-        .unwrap_or(&hop.url)
-        .split('?')
-        .next()
-        .unwrap_or("");
+    // The query is part of the page's identity: dropping it would let one
+    // query's ETag/body answer another query of the same path on a 304.
+    // Volatile parameters are stripped below like the body's.
+    let url = hop.url.strip_prefix(DEFAULT_BASE_URL).unwrap_or(&hop.url);
+    let (path, query) = url.split_once('?').unwrap_or((url, ""));
     let body_str = String::from_utf8_lossy(&hop.body);
     let mut parts: Vec<String> = Vec::new();
     if body_str.contains("Content-Disposition: form-data;") {
@@ -168,8 +213,10 @@ fn proxy_cache_key(hop: &Hop) -> String {
                 continue;
             }
             if let Some((_, after)) = rest.split_once("\r\n\r\n") {
-                let val = after.split("\r\n--").next().unwrap_or("").trim();
-                parts.push(format!("{name}={val}"));
+                // No trim: values differing only in surrounding whitespace
+                // are different requests and must not share an entry.
+                let val = after.split("\r\n--").next().unwrap_or("");
+                parts.push(format!("m{name}={val}"));
             }
         }
     } else {
@@ -181,11 +228,29 @@ fn proxy_cache_key(hop: &Hop) -> String {
             if matches!(name, "_csrf" | "nocache" | "x") {
                 continue;
             }
-            parts.push(pair.to_owned());
+            parts.push(format!("b{pair}"));
         }
     }
+    for pair in query.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let name = pair.split_once('=').map_or(pair, |(k, _)| k);
+        if matches!(name, "_csrf" | "nocache" | "x") {
+            continue;
+        }
+        parts.push(format!("q{pair}"));
+    }
     parts.sort();
-    format!("{}|{}|{}", hop.method, path, parts.join("&"))
+    // Length-prefixed, source-tagged parts: a plain `&` join let one
+    // request's single field (`a=b&c=d`, or a body field spelled like a
+    // query pair) collide with another request's two fields, so a 304
+    // could answer it with the other request's body.
+    let mut key = format!("{}:{}|{}:{}|", hop.method.len(), hop.method, path.len(), path);
+    for part in &parts {
+        key.push_str(&format!("{}:{};", part.len(), part));
+    }
+    key
 }
 
 /// The core's route state ([`Shared::routes`]).
@@ -197,6 +262,9 @@ pub(crate) struct State {
     logged: Option<(Option<u64>, Route)>,
     /// Bounded ETag validator cache for Proxy conditional requests.
     cache: ProxyCache,
+    /// Bumped by [`forget`]: a proxied hop that started before sign-out must
+    /// not put the old student's body back into the cleared cache (or file).
+    cache_generation: u64,
     /// On-disk persistence path (`cacheDir/proxy_http.json`).
     cache_path: Option<std::path::PathBuf>,
 }
@@ -248,12 +316,16 @@ pub(crate) fn load(core: &Core) {
     info!(?chosen, "route");
     let proxy = core
         .read::<ProxyUrl>(PROXY_FILE)
-        .filter(|proxy| proxy.server == server);
+        .filter(|proxy| proxy.server == server && valid_proxy_url(&proxy.url));
     let cache_path = core.cache.join(PROXY_CACHE_FILE);
+    // Capped like the config/settings reads: this file is at most the cache
+    // budget plus keys/validators and JSON escaping, so a far larger one is
+    // corrupt or tampered and must not be read whole at startup.
     let stored_cache = core
         .shared
         .fs
-        .read_bytes(&cache_path)
+        .read_capped_with_stamp(&cache_path, 8 * 1024 * 1024)
+        .map(|(bytes, _stamp)| bytes)
         .ok()
         .and_then(|bytes| serde_json::from_slice::<Vec<StoredProxyEntry>>(&bytes).ok())
         .unwrap_or_default();
@@ -270,6 +342,7 @@ pub(crate) fn forget(shared: &Shared) {
         let mut state = shared.routes();
         state.plan.forget();
         state.cache.clear();
+        state.cache_generation = state.cache_generation.wrapping_add(1);
         state.cache_path.clone()
     };
     if let Some(path) = path {
@@ -289,24 +362,30 @@ impl Core {
             return;
         }
         let now = self.shared.unix_now();
+        let server = self.forwarding_server();
         {
             let state = self.shared.routes();
             if state.plan.chosen() != Route::Proxy
-                || state
-                    .proxy
-                    .as_ref()
-                    .is_some_and(|proxy| now.saturating_sub(proxy.fetched) < PROXY_KEEP_SECS)
+                || state.proxy.as_ref().is_some_and(|proxy| {
+                    proxy.server == server
+                        && proxy.fetched <= now
+                        && now.saturating_sub(proxy.fetched) < PROXY_KEEP_SECS
+                })
             {
                 return;
             }
         }
-        let server = self.forwarding_server();
         match self
             .public_call(flow, Kind::Query, "proxy:info", json!({}))
             .await
         {
             Ok(info) => {
-                let Some(url) = info.get("url").and_then(Value::as_str) else {
+                let Some(url) = info
+                    .get("url")
+                    .and_then(Value::as_str)
+                    .map(|url| url.trim_end_matches('/'))
+                    .filter(|url| valid_proxy_url(url))
+                else {
                     warn!("proxy:info: unexpected answer");
                     return;
                 };
@@ -379,9 +458,16 @@ fn copy(hop: &Hop) -> Hop {
 
 /// `value` with origin `from` swapped for `to`.
 fn reorigin(value: &str, from: &str, to: &str) -> String {
+    // Boundary-checked: a bare prefix match rewrote a redirect to
+    // `https://proxy.test.evil.example/…` as
+    // `https://vtop.vitap.ac.in.evil.example/…` — a different host the
+    // next hop would then visit directly. Only the origin itself, or a
+    // path/query/fragment under it, swaps.
     match value.strip_prefix(from) {
-        Some(rest) => format!("{to}{rest}"),
-        None => value.to_string(),
+        Some(rest) if rest.is_empty() || rest.starts_with(['/', '?', '#']) => {
+            format!("{to}{rest}")
+        }
+        _ => value.to_string(),
     }
 }
 
@@ -400,6 +486,7 @@ enum ProxyTry {
 impl Routed {
     /// `hop` through the proxy at `proxy`.
     async fn proxied(&self, hop: &Hop, proxy: &str) -> ProxyTry {
+        let cache_generation = self.1.routes().cache_generation;
         let optimizable = is_optimizable_vtop_url(&hop.url);
         let cache_key = optimizable.then(|| proxy_cache_key(hop));
         let cached_etag = cache_key.as_deref().and_then(|key| {
@@ -476,23 +563,27 @@ impl Routed {
                     let headers = response.headers.clone();
                     let url = response.url.clone();
                     if let Ok(body) = response.bytes().await {
-                        let persist = {
-                            let mut state = self.1.routes();
+                        // Insert and persist under the routes lock, only in
+                        // the generation this hop started in: a sign-out in
+                        // between cleared the cache and its file, and this
+                        // body must not resurrect either. The snapshot is
+                        // small (<=512 KiB); holding the lock for its write
+                        // also stops an older snapshot overwriting a newer.
+                        let mut state = self.1.routes();
+                        if state.cache_generation == cache_generation {
                             state.cache.insert(key, etag, body.clone());
-                            state
-                                .cache_path
-                                .clone()
-                                .map(|path| (path, state.cache.snapshot_stored()))
-                        };
-                        if let Some((path, snapshot)) = persist
-                            && let Ok(bytes) = serde_json::to_vec(&snapshot)
-                        {
-                            #[expect(
-                                clippy::let_underscore_must_use,
-                                reason = "best-effort cache persistence; in-memory cache still holds the entry"
-                            )]
-                            let _ = self.1.fs.write_atomic(&path, &bytes);
+                            if let Some(path) = state.cache_path.clone()
+                                && let Ok(bytes) =
+                                    serde_json::to_vec(&state.cache.snapshot_stored())
+                            {
+                                #[expect(
+                                    clippy::let_underscore_must_use,
+                                    reason = "best-effort cache persistence; in-memory cache still holds the entry"
+                                )]
+                                let _ = self.1.fs.write_atomic(&path, &bytes);
+                            }
                         }
+                        drop(state);
                         self.1.used(Route::Proxy);
                         return ProxyTry::Answered(vtop_client::client::HopResponse::whole(
                             status, headers, url, body,

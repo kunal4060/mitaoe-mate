@@ -21,6 +21,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import mitaoemate.ui.system.SurfaceRole
 
@@ -72,8 +73,8 @@ fun Tile(
                 }
             }
             Spacer(Modifier.weight(1f).heightIn(min = 14.dp))
-            Text(title, style = MaterialTheme.typography.titleMediumEmphasized, color = contentColor)
-            Text(text, style = MaterialTheme.typography.bodySmall, color = if (primary) contentColor else scheme.onSurfaceVariant)
+            Text(title, style = MaterialTheme.typography.titleMediumEmphasized, color = contentColor, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(text, style = MaterialTheme.typography.bodySmall, color = if (primary) contentColor else scheme.onSurfaceVariant, maxLines = 3, overflow = TextOverflow.Ellipsis)
             action()
         }
     }

@@ -321,7 +321,10 @@ async fn setup_guards_sign_in_proof_demo_offline_and_device_sig() {
 
     // Offline preserves saved address across check and turn-off.
     let off_dir = TestDir::new("offline");
-    let off_core = Core::for_test(off_dir.path());
+    let off_core = Core::for_test_on(
+        off_dir.path(),
+        crate::Shared::default().debuggable_for_test(),
+    );
     off_core
         .dev_set_forwarding_server("f".into(), Some("http://127.0.0.1:9".into()))
         .unwrap();

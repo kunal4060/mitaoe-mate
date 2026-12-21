@@ -2,7 +2,7 @@ package mitaoemate.features.grades
 
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
-import kotlin.math.round
+import kotlin.math.ceil
 import mitaoemate.ui.AppTheme
 import mitaoemate.ui.Tone
 
@@ -77,5 +77,32 @@ private fun incrementDigits(digits: CharArray): CharArray {
 
 internal fun Double.fixed2(): String = fixed(2)
 
-internal fun Double.creditsLabel(): String =
-    if (this == round(this)) fixed(0) else fixed(1)
+/**
+ * Credits as counted, to three decimals with trailing zeros
+ * trimmed: 4, 1.5, 3.25. Rounding to one decimal would label a
+ * 3.25-credit course "3.3" while the planner weights it 3.25.
+ */
+internal fun Double.creditsLabel(): String {
+    // Never "Infinity cr" / "NaN cr" beside a course.
+    if (!isFinite()) return "—"
+    // Drift-scale credits (1e308) would expand fixed() into a
+    // 300-digit label that breaks every row it lands in; the
+    // scientific form stays bounded and still reads as huge.
+    if (kotlin.math.abs(this) >= 1e15) return toString()
+    return fixed(3).trimEnd('0').trimEnd('.').ifEmpty { "0" }
+}
+
+/**
+ * A needed semester GPA rounded up to hundredths, so the stated
+ * figure actually reaches the target: needing 9.504 must not
+ * read "9.50", and needing 10.004 must not read "needs 10.00"
+ * beside "out of reach".
+ */
+internal fun Double.neededLabel(): String {
+    if (!isFinite()) return fixed2()
+    // Drift-scale needs (the planner clamps them at f64::MAX) stay
+    // scientific like creditsLabel: fixed2 would expand one into a
+    // 312-digit label inside the target card.
+    if (this > 1e15 || this < -1e15) return toString()
+    return (ceil(this * 100 - 1e-7) / 100).fixed2()
+}

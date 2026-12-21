@@ -17,11 +17,24 @@ fun meeting(day: TimetableDay): List<DayClass> = day.classes.filter { it.state !
 /**
  * The attendance course for a class (same code, lab matched to lab); null when attendance has
  * no such course or ERP has not counted a class yet, so no "0%" shows for a new course.
+ * The producer keeps duplicate code+kind rows apart by course id, which a slot does not
+ * carry, so among duplicates the one whose faculty matches the slot wins over list order;
+ * with no faculty to go on (ERP timetable rows can be code-only) the first match stands.
+ * Codes compare trimmed and case-insensitively: the slot's code is ERP's raw text, the
+ * attendance code is trimmed by the producer.
  */
-fun List<AttendanceCourse>.forSlot(slot: ClassSlot): AttendanceCourse? =
-    firstOrNull { it.code == slot.code && it.kind == slot.kind && it.total > 0 }
+fun List<AttendanceCourse>.forSlot(slot: ClassSlot): AttendanceCourse? {
+    val matches = filter { it.code.trim().equals(slot.code.trim(), ignoreCase = true) && it.kind == slot.kind && it.total > 0 }
+    if (matches.size <= 1) return matches.firstOrNull()
+    val faculty = slot.faculty.trim()
+    return matches.firstOrNull { faculty.isNotEmpty() && it.faculty.trim().equals(faculty, ignoreCase = true) }
+        ?: matches.first()
+}
 
 fun classTag(slot: ClassSlot) = "timetable.class.${slot.day}.${slot.start}"
+
+/** ERP timetable rows can be code-only: a blank name falls back to the code, never a nameless card. */
+fun slotTitle(slot: ClassSlot): String = slot.name.ifBlank { slot.code }.ifBlank { "Class" }
 
 class DayOff(val mark: CalendarMark, val title: String)
 
@@ -64,18 +77,30 @@ class AgendaDay(val day: TimetableDay, today: Int, val minuteNow: Int) {
 
     val noteIsLabFat: Boolean = day.isLabFat && note != null && note == day.title
 
-    private val gaps = schedule.zipWithNext { a, b -> b.slot.start - a.slot.end }
+    // Free time before a class starts only once every earlier class has ended: with a clash
+    // (A 9-12, B 10-11, C 12:30) the gap before C is 30 minutes from A's end, not 90 from B's.
+    private val gapStarts = schedule.indices.map { i ->
+        // Only classes that meet hold the student; an OFF class in between is free time too.
+        schedule.subList(0, i).filter { it.state != ClassDay.OFF }.maxOfOrNull { it.slot.end }
+            ?: schedule[i].slot.start
+    }
 
-    fun gapBefore(i: Int): Int = if (i == 0) 0 else gaps[i - 1]
+    fun gapStartBefore(i: Int): Int = gapStarts[i]
+
+    fun gapBefore(i: Int): Int = if (i == 0) 0 else schedule[i].slot.start - gapStarts[i]
 
     fun isLastClass(c: DayClass) = c.state == ClassDay.HELD && c.lastClass
 
     fun stateOf(c: DayClass): ClassState {
         val live = isToday && c.state != ClassDay.OFF
         return when {
-            c == current -> ClassState.Now
+            // Every clashing class under way is Now, not just the first: the others have
+            // already started, so "in -30m" / a hollow Later node would be wrong.
+            live && c.slot.start <= minuteNow && c.slot.end > minuteNow -> ClassState.Now
             c == next && live -> ClassState.Next
-            past || (live && c.slot.end <= minuteNow) -> ClassState.Done
+            // An OFF class whose time has passed is Done, as on a past day; leaving it Later
+            // today made the same class change meaning at midnight.
+            past || (isToday && c.slot.end <= minuteNow) -> ClassState.Done
             else -> ClassState.Later
         }
     }

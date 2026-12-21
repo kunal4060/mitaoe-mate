@@ -174,11 +174,14 @@ impl SummaryLayout {
 /// `onclick` call such as
 /// `callStudentAttendanceDetailDisplay('sem','regno','course','type')` or
 /// `processViewAttendanceDetail('sem','regno','course','type')`.
-fn detail_args_from_onclick(onclick: &str) -> Option<(String, String)> {
+fn detail_args_from_onclick(onclick: &str, specific_only: bool) -> Option<(String, String)> {
     let args = DETAIL_CALLS
         .iter()
         .find_map(|name| js_call_args(onclick, name))
         .or_else(|| {
+            if specific_only {
+                return None;
+            }
             // Fallback for any renamed 4-arg handler in `onclick`, while still
             // ignoring other HTML attributes on the element.
             let open = onclick.find('(')?;
@@ -195,17 +198,27 @@ fn detail_args_from_onclick(onclick: &str) -> Option<(String, String)> {
 /// The cell holding the detail link, and `(course_id, course_type)` from its
 /// `onclick` call.
 fn detail_link(cells: &[&str]) -> Option<(usize, String, String)> {
-    cells.iter().enumerate().rev().find_map(|(index, cell)| {
-        for tok in Tags::new(cell) {
-            if let Tag::Start { attrs, .. } = tok
-                && let Some(onclick) = attrs.get("onclick")
-                && let Some((course_id, course_type)) = detail_args_from_onclick(&onclick)
-            {
-                return Some((index, course_id, course_type));
+    // A known detail handler anywhere in the row wins over the renamed-
+    // handler fallback: a later cell's unrelated 4-argument call (a print
+    // or share button) must not supply the course id and type.
+    for specific_only in [true, false] {
+        let found = cells.iter().enumerate().rev().find_map(|(index, cell)| {
+            for tok in Tags::new(cell) {
+                if let Tag::Start { attrs, .. } = tok
+                    && let Some(onclick) = attrs.get("onclick")
+                    && let Some((course_id, course_type)) =
+                        detail_args_from_onclick(&onclick, specific_only)
+                {
+                    return Some((index, course_id, course_type));
+                }
             }
+            None
+        });
+        if found.is_some() {
+            return found;
         }
-        None
-    })
+    }
+    None
 }
 
 pub fn parse_attendance(html: &str, sem: &str, now_unix: u64) -> AttendanceData {
@@ -296,14 +309,30 @@ fn detail_header(cells: &[&str]) -> Option<DetailColumns> {
 
 /// "01-Jul-2026", "31-10-2026", "31/10/2026" or "2026-10-31".
 fn is_date(text: &str) -> bool {
-    let mut parts = text.trim().split(['-', '/', '.', ' ']);
-    let (Some(first), Some(month), Some(last)) = (parts.next(), parts.next(), parts.next()) else {
+    let parts: Vec<&str> = text.trim().split(['-', '/', '.', ' ']).collect();
+    let [first, month, last] = parts.as_slice() else {
         return false;
     };
-    let is_number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-    is_number(first)
-        && is_number(last)
-        && (is_number(month) || crate::dates::parse_month_prefix_ci(month).is_some())
+    let number = |s: &str| {
+        (!s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| s.parse::<u32>().ok())
+            .flatten()
+    };
+    // ISO order puts the four-digit year first; the others put it last.
+    let (day, month, year) = if first.len() == 4 {
+        (number(last), number(month), number(first))
+    } else if matches!(last.len(), 2 | 4) {
+        let month = number(month).or_else(|| crate::dates::parse_month_prefix_ci(month));
+        let year = number(last).map(|year| if year < 100 { year + 2000 } else { year });
+        (number(first), month, year)
+    } else {
+        return false;
+    };
+    let (Some(day), Some(month), Some(year)) = (day, month, year) else {
+        return false;
+    };
+    crate::dates::days_in_month(i64::from(year), i64::from(month))
+        .is_some_and(|days| day >= 1 && i64::from(day) <= days)
 }
 
 fn is_serial(text: &str) -> bool {
@@ -564,8 +593,8 @@ mod tests {
 
     #[test]
     fn summary_reads_live_vtop_onclick_handler_and_renamed_handlers() {
-        let live_link = r#"<a id="studentAttendanceDetilShow_0" onclick="javascript: callStudentAttendanceDetailDisplay('AP2026275','24MIC7076','AM_CSE1006_00200','ETH');" href="javascript:void(0);"><span title="Show, details"></span></a>"#;
-        let renamed_link = r#"<button onclick="openAttendanceDetail('AP2026275','24MIC7076','AM_CSE1006_00200','ELA');">View</button>"#;
+        let live_link = r#"<a id="studentAttendanceDetilShow_0" onclick="javascript: callStudentAttendanceDetailDisplay('AP2026275','24MIC0001','AM_CSE1006_00200','ETH');" href="javascript:void(0);"><span title="Show, details"></span></a>"#;
+        let renamed_link = r#"<button onclick="openAttendanceDetail('AP2026275','24MIC0001','AM_CSE1006_00200','ELA');">View</button>"#;
         let header = [
             "Sl.No.",
             "Class Group",
@@ -618,6 +647,19 @@ mod tests {
         assert_eq!(records[0].debar_status, "-");
         assert_eq!(records[1].course_id, "AM_CSE1006_00200");
         assert_eq!(records[1].course_type, "ELA");
+    }
+
+    #[test]
+    fn detail_link_prefers_the_known_handler_over_a_later_generic_call() {
+        let generic = r#"<button onclick="share('S','R','WRONG','XXX');">Share</button>"#;
+        let found = detail_link(&[LINK, generic]).unwrap();
+        assert_eq!(
+            (found.0, found.1.as_str(), found.2.as_str()),
+            (0, "C1", "ETH")
+        );
+        // The generic fallback still applies when no known handler is present.
+        let found = detail_link(&[generic]).unwrap();
+        assert_eq!((found.1.as_str(), found.2.as_str()), ("WRONG", "XXX"));
     }
 
     #[test]
@@ -674,7 +716,18 @@ mod tests {
         for date in ["01-Jul-2026", "31-10-2026", "31/10/2026", "2026-10-31"] {
             assert!(is_date(date), "{date}");
         }
-        for text in ["", "-", "Date", "1-2", "CSE-2001-1", "1-ETH-2"] {
+        for text in [
+            "",
+            "-",
+            "Date",
+            "1-2",
+            "CSE-2001-1",
+            "1-ETH-2",
+            "99-99-2026",
+            "31-02-2026",
+            "01-13-2026",
+            "1-2-3-4",
+        ] {
             assert!(!is_date(text), "{text}");
         }
     }

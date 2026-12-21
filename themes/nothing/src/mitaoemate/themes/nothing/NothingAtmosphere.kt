@@ -37,7 +37,8 @@ object NothingMatrixAtmosphere : AtmosphereRenderer {
 
     @Composable
     override fun Overlay(modifier: Modifier, intensity: Float) {
-        val clamped = intensity.coerceIn(0f, 1f)
+        // coerceIn passes NaN through; it would reach every alpha below.
+        val clamped = if (intensity.isFinite()) intensity.coerceIn(0f, 1f) else 0f
         if (clamped <= 0.01f) return
         val scheme = MaterialTheme.colorScheme
         val dark = scheme.isNothingDark()
@@ -85,7 +86,12 @@ object NothingMatrixAtmosphere : AtmosphereRenderer {
     }
 }
 
-private fun matrixPoints(size: Size, pitch: Float): List<Offset> {
+internal fun matrixPoints(size: Size, pitch: Float): List<Offset> {
+    // An unbounded size (fillMaxSize under infinite constraints) or a
+    // non-positive pitch would loop forever building the point list.
+    if (!size.width.isFinite() || !size.height.isFinite() || !pitch.isFinite() || pitch <= 0f) {
+        return emptyList()
+    }
     val points = ArrayList<Offset>()
     var y = pitch / 2f
     while (y < size.height) {

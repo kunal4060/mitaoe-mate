@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Per-app language (Android 13+, via android:localeConfig in the manifest): the locales
+     app/res/values{,-hi,-mr} and design Strings.kt actually carry, so Hindi/Marathi are
+     pickable in system Settings without switching the whole phone's language. Keep in
+     sync with AppLanguage (design Strings.kt) and the aapt2 optimize -c list in mise.toml. -->
+<locale-config xmlns:android="http://schemas.android.com/apk/res/android">
+  <locale android:name="en" />
+  <locale android:name="hi" />
+  <locale android:name="mr" />
+</locale-config>

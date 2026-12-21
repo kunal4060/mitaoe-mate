@@ -86,17 +86,25 @@ object PlayUpdate {
                     ),
                 )
                 val host = activityRef.get()
-                if (info == null || level == Level.None || host == null || host.isFinishing) {
-                    if (level == Level.None) manager = null
+                if (info == null || level == Level.None) {
+                    manager = null
                     return@flow
                 }
+                // Only the dialog levels need the activity that asked. The
+                // pill/blocked levels are process state: dropping them because
+                // that activity rotated away during the Play call lost the
+                // update prompt for the whole process (checked stays latched).
+                // A dialog level with no live host un-latches instead, so the
+                // next activity's check asks Play again and can show it.
                 when (level) {
                     Level.None -> {}
                     Level.Ready -> pill = UpdatePill.Ready
                     Level.Pill -> pill = UpdatePill.Available
                     Level.Block -> blocked = true
-                    Level.Flexible -> startFlexible(host, created, info, f)
-                    Level.Resume, Level.Immediate -> startImmediate(host, created, info, f)
+                    Level.Flexible ->
+                        if (host == null || host.isFinishing) checked = false else startFlexible(host, created, info, f)
+                    Level.Resume, Level.Immediate ->
+                        if (host == null || host.isFinishing) checked = false else startImmediate(host, created, info, f)
                 }
             }
         }
@@ -146,7 +154,12 @@ object PlayUpdate {
                 activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=$id")))
             } catch (_: ActivityNotFoundException) {
                 runCatching {
-                    activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/apps/details?id=$id")))
+                    // BROWSABLE, as in the generic opener: only a browser (or
+                    // Play's verified app link) may take the https fallback.
+                    activity.startActivity(
+                        Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/apps/details?id=$id"))
+                            .addCategory(Intent.CATEGORY_BROWSABLE),
+                    )
                 }.onFailure { e ->
                     Log.warn("update", "open store fallback failed: ${e::class.simpleName}", f)
                 }
@@ -205,6 +218,14 @@ object PlayUpdate {
 }
 
 private suspend fun <T> Task<T>.await(): T = suspendCancellableCoroutine { c ->
-    addOnSuccessListener { c.resume(it) }
-    addOnFailureListener { c.resumeWithException(it) }
+    // Guarded resumes, as at the other suspendCancellableCoroutine sites: the
+    // caller's 5 s timeout can settle this continuation before Play answers.
+    // A cancelled Task fires neither success nor failure, so without
+    // the canceled listener it hung until that timeout instead of failing at
+    // once; IllegalStateException, not CancellationException, because the
+    // Task's cancellation is not the caller's — fresh() must log it as Play
+    // being unavailable, not silently cancel its own coroutine.
+    addOnSuccessListener { if (c.isActive) c.resume(it) }
+    addOnFailureListener { if (c.isActive) c.resumeWithException(it) }
+    addOnCanceledListener { if (c.isActive) c.resumeWithException(IllegalStateException("play task cancelled")) }
 }

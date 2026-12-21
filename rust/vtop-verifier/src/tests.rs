@@ -445,12 +445,30 @@ fn an_address_gets_its_proofs_a_minute_and_the_proxys_entry_counts() {
     assert!(!gate.allow("10.0.0.1".into(), start));
     assert!(gate.allow("10.0.0.2".into(), start), "another address");
     assert!(gate.allow("10.0.0.1".into(), start + Duration::from_secs(60)));
+    // `now` is captured before the gate's lock, so concurrent callers can
+    // arrive out of order: an earlier instant than the stored window start
+    // counts against that window instead of panicking.
+    assert!(gate.allow("10.0.0.1".into(), start));
     let mut headers = HeaderMap::new();
     headers.insert("x-forwarded-for", "1.2.3.4, 10.0.0.1".parse().unwrap());
     assert_eq!(client_address(&headers, 1, None), "10.0.0.1");
     assert_eq!(client_address(&headers, 2, None), "1.2.3.4");
-    assert_eq!(client_address(&headers, 3, None), "1.2.3.4");
+    // A chain shorter than the hop count did not come through all our
+    // proxies, so its earliest entry is client-supplied: fall back to the
+    // peer actually seen instead of keying the gate on it.
+    assert_eq!(client_address(&headers, 3, None), "direct");
+    let peer: SocketAddr = "203.0.113.10:40000".parse().unwrap();
+    assert_eq!(client_address(&headers, 3, Some(peer)), "203.0.113.10");
     assert_eq!(client_address(&HeaderMap::new(), 1, None), "direct");
+    // A non-text header value must not be dropped from the chain: dropping
+    // it shifts the hop count onto the phone's made-up first entry.
+    let mut garbled = HeaderMap::new();
+    garbled.append("x-forwarded-for", "1.2.3.4".parse().unwrap());
+    garbled.append(
+        "x-forwarded-for",
+        axum::http::HeaderValue::from_bytes(b"\xff, 10.0.0.1").unwrap(),
+    );
+    assert_eq!(client_address(&garbled, 1, Some(peer)), "203.0.113.10");
 }
 
 #[test]
@@ -551,24 +569,44 @@ async fn idle_timeout_fires_and_empty_binary_frames_do_not_reset_it() {
     });
 
     let convex = Arc::new(FakeConvex::default());
+    // Margins are wide (600 ms idle, a frame every 150 ms) so a loaded
+    // runner's scheduling stall cannot flip which timer fires.
     let timeouts = ProofTimeouts {
         dial: Duration::from_secs(2),
         relay: Duration::from_secs(5),
-        idle: Duration::from_millis(120),
-        total: Duration::from_secs(5),
+        idle: Duration::from_millis(600),
+        // Well past the wait below, so only `idle` can produce the answer.
+        total: Duration::from_secs(30),
         write: Duration::from_secs(2),
     };
     let (addr, state) =
         verifier_with(convex.clone(), queue(), vtop_addr.to_string(), timeouts).await;
-    let mut ws = open(addr, &format!("ticket={TICKET}")).await.unwrap();
-    // Spam empty binary frames faster than `idle`: they MUST NOT reset the idle timer.
-    for _ in 0..4 {
-        if ws.send(WsMessage::Binary(Vec::new().into())).await.is_err() {
-            break;
+    let ws = open(addr, &format!("ticket={TICKET}")).await.unwrap();
+    // Spam empty binary frames faster than `idle`, and keep spamming until
+    // the answer arrives: they MUST NOT reset the idle timer. (Stopping
+    // after a fixed count, as before, passed even if they did reset it —
+    // the timer then fired after the last frame instead.) If they reset
+    // it, no answer arrives while the spam runs and this times out.
+    let (mut tx, mut rx) = ws.split();
+    let spammer = tokio::spawn(async move {
+        for _ in 0..40 {
+            if tx.send(WsMessage::Binary(Vec::new().into())).await.is_err() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(150)).await;
         }
-        tokio::time::sleep(Duration::from_millis(45)).await;
-    }
-    let answer = last_text(ws).await;
+    });
+    let answer = tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some(message) = rx.next().await {
+            if let WsMessage::Text(text) = message.unwrap() {
+                return serde_json::from_str::<Value>(&text).unwrap();
+            }
+        }
+        panic!("socket closed with no answer");
+    })
+    .await
+    .expect("idle timeout fired while empty frames were still arriving");
+    spammer.abort();
     assert_eq!(answer["code"], "proof_failed");
     assert!(
         answer["error"]
@@ -594,7 +632,9 @@ async fn relay_timeout_fires_when_vtop_never_closes() {
     let convex = Arc::new(FakeConvex::default());
     let timeouts = ProofTimeouts {
         dial: Duration::from_secs(2),
-        relay: Duration::from_millis(100),
+        // 500 ms, not 100: a scheduling stall during setup must not be
+        // what the relay timer measures.
+        relay: Duration::from_millis(500),
         idle: Duration::from_secs(5),
         total: Duration::from_secs(5),
         write: Duration::from_secs(2),
@@ -631,22 +671,26 @@ async fn total_timeout_stops_trickle_peer() {
     });
 
     let convex = Arc::new(FakeConvex::default());
+    // Wide margins: with idle=120/total=180 and a byte every 50 ms, one
+    // >120 ms scheduling stall let `idle` fire first and flipped the
+    // error message this test asserts on.
     let timeouts = ProofTimeouts {
         dial: Duration::from_secs(2),
         relay: Duration::from_secs(5),
-        idle: Duration::from_millis(120),
-        total: Duration::from_millis(180),
+        idle: Duration::from_millis(600),
+        total: Duration::from_millis(900),
         write: Duration::from_secs(2),
     };
     let (addr, state) = verifier_with(convex, queue(), vtop_addr.to_string(), timeouts).await;
     let mut ws = open(addr, &format!("ticket={TICKET}")).await.unwrap();
-    // Trickle 1 byte every 50 ms (faster than `idle = 120ms`) until `total = 180ms` fires.
+    // Trickle 1 byte every 100 ms (faster than `idle = 600ms`) until
+    // `total = 900ms` fires.
     let trickler = tokio::spawn(async move {
-        for _ in 0..8 {
+        for _ in 0..20 {
             if ws.send(WsMessage::Binary(vec![0x16].into())).await.is_err() {
                 break;
             }
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
         }
         ws
     });
@@ -845,6 +889,12 @@ async fn http_convex_speaks_convexs_proof_routes() {
         .mount(&server)
         .await;
     Mock::given(method("POST"))
+        .and(path(PROOF_TICKET))
+        .and(body_json(serde_json::json!({ "ticket": "tk_big" })))
+        .respond_with(ResponseTemplate::new(200).set_body_string("x".repeat(70 * 1024)))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
         .and(path(PROOF_DONE))
         .and(body_json(
             serde_json::json!({ "ticket": TICKET, "regno": ME }),
@@ -860,6 +910,11 @@ async fn http_convex_speaks_convexs_proof_routes() {
     assert_eq!(convex.proof_ticket(TICKET).await, Ok(Some(DEVICE.into())));
     assert_eq!(convex.proof_ticket("tk_gone").await, Ok(None));
     assert_eq!(convex.proof_ticket("tk_busy").await, Err(ConvexError::Busy));
+    // An oversized answer is refused, not buffered whole.
+    assert!(matches!(
+        convex.proof_ticket("tk_big").await,
+        Err(ConvexError::Unavailable(_))
+    ));
     let proved = ProofDone {
         ticket: TICKET.into(),
         regno: Some(ME.into()),

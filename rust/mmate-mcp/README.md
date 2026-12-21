@@ -21,7 +21,10 @@ unverified parsers would export wrong numbers with false confidence.
 - **Consent gate, deny-by-default** (§4e): per-client, revocable (one
   student per server process; the client name is a self-asserted label
   for the student's own local client, bound at first `initialize` —
-  re-initialize is refused — not authentication). The binary denies every tool call unless run with
+  re-initialize is refused, and `initialize` without a usable
+  `clientInfo.name`/`protocolVersion` is refused rather than bound to
+  a shared anonymous id — not authentication). Grant/revoke/check
+  canonicalise the name exactly as `initialize` binds it. The binary denies every tool call unless run with
   `--demo`, which grants demo consent to read the mock data.
 - **Honesty envelope:** every result carries a freshness stamp
   (`erp`/`cache`/`mock`, fetch time, age, stale flag). Stale data is
@@ -30,18 +33,37 @@ unverified parsers would export wrong numbers with false confidence.
   zeroed data. `profile` is redacted; timetable is code-only (no
   invented faculty/room); attendance carries no skip verdict until the
   75% rule is sourced; results stay empty until the ERP posts them.
-- **Audit stub:** every tool call is recorded in memory (client, tool,
-  outcome — never payloads or credentials).
+- **Audit stub:** every tool-call attempt is recorded in memory
+  (client, tool, outcome — never payloads or credentials), including
+  refused ones: unknown/guessed payment tool names, calls before
+  `initialize`, malformed calls, and calls hiding behind a broken
+  JSON-RPC envelope (null/invalid id, unknown envelope keys, or a
+  batch array). (Unparseable lines and notifications execute
+  nothing and are not audited.) The log is capped at 1,000 entries;
+  evictions are counted (`audit_dropped`), never silent, and a
+  pre-`initialize` attempt records an empty client id, which no real
+  client can bind. A non-mock result with no fetch time is flagged
+  `freshness_unknown`, and a self-contradicting stamp (future/negative
+  fetch time, age disagreeing with fetch time) is flagged
+  `freshness_inconsistent` — neither is presented as stamped.
+  One bad line (bad JSON, invalid UTF-8, over the 1 MiB cap) is a
+  `-32700` parse error for that line; the server keeps serving.
 
 ## Tools (14, all read-only)
 
-`attendance`, `attendance_history` (`course_code?`, `limit?`),
-`timetable`, `today_classes`, `internal_marks`, `results`,
-`fees_readonly`, `notices` (`limit?`), `exam_schedule`,
+`attendance`, `attendance_history` (`course_code?`, `limit?`,
+newest first), `timetable`, `today_classes`, `internal_marks`,
+`results`, `fees_readonly`, `notices` (`limit?`, newest first),
+`exam_schedule`,
 `admit_card_status`, `courses`, `profile`, `placements`, `holidays`.
 
-Unknown tools (including guessed payment/write names) are JSON-RPC
-invalid-params errors; unknown arguments are rejected, not ignored.
+`ping` is answered before `initialize` (the one request MCP allows
+first); `tools/list` and `tools/call` stay gated until then. Unknown
+tools (including guessed payment/write names) are JSON-RPC
+invalid-params errors; unknown arguments, unknown top-level params
+keys (e.g. a `pay` beside `arguments`) and unknown envelope keys
+(a `pay` beside `method`) are rejected, not ignored
+(`_meta` in params is the one always-allowed extra).
 
 ## Run
 

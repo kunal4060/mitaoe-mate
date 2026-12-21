@@ -119,13 +119,41 @@ fn retry_in_secs_stays_bounded_at_extreme_timestamps() {
         "retry_in_secs at i64::MAX must stay in 1..=SKIP_S"
     );
 
+    let mut plan = RoutePlan::new();
+    plan.choose(Route::Proxy);
     plan.on_result(Route::Proxy, failed("502"), i64::MAX - 10);
     let near_max = plan.status(i64::MAX);
     assert_eq!(near_max.retry_in_secs, Some(SKIP_S - 10));
 
+    let mut plan = RoutePlan::new();
+    plan.choose(Route::Proxy);
     plan.on_result(Route::Proxy, failed("502"), i64::MIN);
     assert_eq!(plan.status(i64::MIN).retry_in_secs, Some(SKIP_S));
     assert_eq!(plan.status(i64::MIN + SKIP_S - 1).retry_in_secs, Some(1));
     assert_eq!(plan.status(i64::MIN + SKIP_S).retry_in_secs, None);
     assert_eq!(plan.status(i64::MAX).retry_in_secs, None);
+}
+
+#[test]
+fn a_stale_result_does_not_clear_or_replace_a_newer_one() {
+    let mut plan = plan(Route::Proxy);
+    plan.on_result(Route::Proxy, failed("new"), NOW + 100);
+    // An older success reporting late must not clear the newer skip.
+    plan.on_result(Route::Proxy, Outcome::Used, NOW);
+    assert!(!plan.active(Route::Proxy, NOW + 100));
+    assert_eq!(plan.status(NOW + 100).skipped[0].reason, "new");
+    // An older failure must not replace the newer one or shorten the skip.
+    plan.on_result(Route::Proxy, failed("old"), NOW);
+    assert_eq!(plan.status(NOW + 100).skipped[0].reason, "new");
+    assert_eq!(plan.status(NOW + 100).retry_in_secs, Some(SKIP_S));
+    // `last` never moves backwards either.
+    plan.on_result(Route::Direct, Outcome::Used, NOW + 200);
+    plan.on_result(Route::Proxy, Outcome::Used, NOW + 150);
+    assert_eq!(
+        plan.status(NOW + 200).last_use,
+        Some(LastRouteUse {
+            route: Route::Direct,
+            at: NOW + 200
+        })
+    );
 }

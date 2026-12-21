@@ -23,6 +23,8 @@ import android.text.TextUtils
 import androidx.core.content.FileProvider
 import java.io.File
 import java.io.FileOutputStream
+import mitaoemate.observability.Log
+import mitaoemate.platform.isShareableStagedPath
 
 object PdfExport {
     private class Canvas(private val doc: PdfDocument) : PdfCanvas {
@@ -64,10 +66,21 @@ object PdfExport {
     }
 
     fun share(context: Context, file: File) {
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.logs", file)
+        // Only the staged export write() produced under cache/share — never an
+        // arbitrary private file handed in as a path.
+        val root = File(context.cacheDir, "share").canonicalFile
+        val staged = runCatching { file.canonicalFile }.getOrNull()
+        if (staged == null || !staged.isFile ||
+            !isShareableStagedPath(staged.path, listOf(root.path)) ||
+            !staged.path.startsWith(root.path + File.separator)
+        ) {
+            Log.warn("share_pdf", "refused unstaged pdf")
+            return
+        }
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.logs", staged)
         val send = Intent(Intent.ACTION_SEND).setType("application/pdf").putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        send.clipData = ClipData.newRawUri(file.name, uri)
-        val chooser = Intent.createChooser(send, file.name)
+        send.clipData = ClipData.newRawUri(staged.name, uri)
+        val chooser = Intent.createChooser(send, staged.name)
         if (context !is Activity) chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         context.startActivity(chooser)
     }

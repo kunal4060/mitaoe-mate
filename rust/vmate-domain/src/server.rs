@@ -60,7 +60,7 @@ pub enum SignInOutcome {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "ffi", boltffi::data)]
+#[cfg_attr(all(feature = "ffi", feature = "remote-server"), boltffi::data)]
 pub struct LinkedPhone {
     pub id: String,
     pub label: Option<String>,
@@ -70,7 +70,7 @@ pub struct LinkedPhone {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "ffi", boltffi::data)]
+#[cfg_attr(all(feature = "ffi", feature = "remote-server"), boltffi::data)]
 pub struct VaultOptions {
     pub always_use_vault: bool,
     pub phone_wait_secs: u32,
@@ -102,21 +102,21 @@ pub enum ServerDevice {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "ffi", boltffi::data)]
+#[cfg_attr(all(feature = "ffi", feature = "remote-server"), boltffi::data)]
 pub enum SessionSource {
     Phone,
     Server,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "ffi", boltffi::data)]
+#[cfg_attr(all(feature = "ffi", feature = "remote-server"), boltffi::data)]
 pub enum ServerSession {
     None,
     Saved { at: i64, by: SessionSource },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "ffi", boltffi::data)]
+#[cfg_attr(all(feature = "ffi", feature = "remote-server"), boltffi::data)]
 pub struct SavedVault {
     pub at: i64,
     pub expires_at: Option<i64>,
@@ -124,7 +124,7 @@ pub struct SavedVault {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "ffi", boltffi::data)]
+#[cfg_attr(all(feature = "ffi", feature = "remote-server"), boltffi::data)]
 pub enum ServerStorage {
     Off,
     SessionOnly {
@@ -138,14 +138,14 @@ pub enum ServerStorage {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "ffi", boltffi::data)]
+#[cfg_attr(all(feature = "ffi", feature = "remote-server"), boltffi::data)]
 pub enum ServerLink {
     Unlinked,
     Linked { phones: Vec<LinkedPhone> },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "ffi", boltffi::data)]
+#[cfg_attr(all(feature = "ffi", feature = "remote-server"), boltffi::data)]
 pub struct ServerAccount {
     pub registration_number: String,
     pub created_at: Option<i64>,
@@ -157,7 +157,7 @@ pub struct ServerAccount {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "ffi", boltffi::data)]
+#[cfg_attr(all(feature = "ffi", feature = "remote-server"), boltffi::data)]
 pub struct SessionRequest {
     pub request_id: String,
     pub asked_at: Option<i64>,
@@ -167,14 +167,14 @@ pub struct SessionRequest {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "ffi", boltffi::data)]
+#[cfg_attr(all(feature = "ffi", feature = "remote-server"), boltffi::data)]
 pub struct KeyUse {
     pub at: i64,
     pub via: KeyKind,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "ffi", boltffi::data)]
+#[cfg_attr(all(feature = "ffi", feature = "remote-server"), boltffi::data)]
 pub struct AccessKey {
     pub id: String,
     pub label: String,
@@ -187,7 +187,7 @@ pub struct AccessKey {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "ffi", boltffi::data)]
+#[cfg_attr(all(feature = "ffi", feature = "remote-server"), boltffi::data)]
 pub enum KeyOwner {
     Phone {
         id: String,
@@ -198,14 +198,14 @@ pub enum KeyOwner {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "ffi", boltffi::data)]
+#[cfg_attr(all(feature = "ffi", feature = "remote-server"), boltffi::data)]
 pub struct KeyPhone {
     pub owner: KeyOwner,
     pub keys: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "ffi", boltffi::data)]
+#[cfg_attr(all(feature = "ffi", feature = "remote-server"), boltffi::data)]
 pub enum ServerPush {
     Token,
     NoToken,
@@ -213,7 +213,7 @@ pub enum ServerPush {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "ffi", boltffi::data)]
+#[cfg_attr(all(feature = "ffi", feature = "remote-server"), boltffi::data)]
 pub struct ConnectedApps {
     pub linked: bool,
     pub keys: Vec<AccessKey>,
@@ -224,7 +224,7 @@ pub struct ConnectedApps {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "ffi", boltffi::data)]
+#[cfg_attr(all(feature = "ffi", feature = "remote-server"), boltffi::data)]
 pub struct PairApp {
     pub name: String,
     pub host: String,
@@ -233,7 +233,7 @@ pub struct PairApp {
 /// Newly created access key (`key` is shown once and redacted in `Debug`).
 #[derive(Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
-#[cfg_attr(feature = "ffi", boltffi::data)]
+#[cfg_attr(all(feature = "ffi", feature = "remote-server"), boltffi::data)]
 pub struct NewKey {
     pub id: String,
     pub key: String,

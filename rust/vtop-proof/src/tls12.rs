@@ -45,6 +45,8 @@ const CT_APPLICATION_DATA: u8 = 0x17;
 const TLS_1_0: u16 = 0x0301;
 const TLS_1_2: u16 = 0x0303;
 const MAX_RECORD_LEN: usize = 16_384 + 2_048;
+/// Most certificates (leaf + intermediates) a server flight may carry.
+const MAX_CERT_CHAIN: usize = 8;
 
 const HS_CLIENT_HELLO: u8 = 0x01;
 const HS_SERVER_HELLO: u8 = 0x02;
@@ -524,6 +526,15 @@ fn parse_certificate(body: &[u8]) -> ProofResult<(CertificateDer<'_>, Vec<Certif
     cur.expect_empty("Certificate")?;
     let mut certs = Vec::new();
     while !list_cur.is_empty() {
+        // A real chain is a leaf plus one or two intermediates (the bundled
+        // Sectigo intermediate is appended by the caller on top of these).
+        // Cap the count so a transcript full of tiny entries cannot make
+        // path building scan thousands of candidates.
+        if certs.len() >= MAX_CERT_CHAIN {
+            return Err(ProofError::Certificate(
+                "certificate chain is too long".into(),
+            ));
+        }
         let len = list_cur.read_u24("cert entry length")?;
         if len == 0 {
             return Err(ProofError::Certificate("empty certificate entry".into()));

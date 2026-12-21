@@ -57,8 +57,8 @@ abstract class AssistantFunctions : AppFunctionService() {
     /**
      * The student's attendance in every course of the current semester, as ERP last showed it,
      * as a JSON array of {course, code, lab (theory and lab are counted apart), attended (classes
-     * attended), total (classes held), percent (as ERP shows it; below 75 the student can be
-     * debarred from the next exam)}.
+     * attended), total (classes held), percent (as ERP shows it; null when no class is held yet
+     * or ERP shows none; below 75 the student can be debarred from the next exam)}.
      */
     @AppFunctionDeclaration(isDescribedByKDoc = true)
     suspend fun getAttendance(): String = read("attendance", AssistantAsk.Attendance)
@@ -71,7 +71,7 @@ abstract class AssistantFunctions : AppFunctionService() {
      * semester's end), untilDate (the day counting stops before), attended and held (as ERP's
      * percentage counts them), upcoming (classes still to come before untilDate), unposted (held
      * but not posted on ERP yet), canMiss (of the upcoming and unposted, how many can be missed and
-     * still finish at 75%), mustAttend (how many must be attended; null when even all is not
+     * still finish at 75%; null when skip advice is off in settings), mustAttend (how many must be attended; null when even all is not
      * enough), bestPercent (if every remaining class is attended), advice (like "Can skip 3",
      * "Attend 2 labs" or "Don't skip"; empty when unknown), debarred (ERP debarred the student in
      * this course)}. Empty when the app has no academic calendar saved.
@@ -140,7 +140,24 @@ abstract class AssistantFunctions : AppFunctionService() {
             throw AppFunctionPermissionRequiredException("Turn on Assistant in MITAOE Mate settings first.")
         }
         AppCore.start(applicationContext)
-        withContext(Dispatchers.IO) { ask()?.let { AppCore.await().assistant(f, it) } ?: "null" }.also { Log.info("assistant", name, f) }
+        withContext(Dispatchers.IO) {
+            val question = ask() ?: return@withContext "null"
+            val core = AppCore.await()
+            // Re-check after the boot wait, and again before answering: the
+            // student may turn Assistant off while the core starts or Rust
+            // reads, and the check above alone would still hand their data
+            // to the assistant after they revoked it.
+            if (!Settings.current.assistant) {
+                Log.info("assistant", "refused: turned off", f)
+                throw AppFunctionPermissionRequiredException("Turn on Assistant in MITAOE Mate settings first.")
+            }
+            val answer = core.assistant(f, question)
+            if (!Settings.current.assistant) {
+                Log.info("assistant", "refused: turned off", f)
+                throw AppFunctionPermissionRequiredException("Turn on Assistant in MITAOE Mate settings first.")
+            }
+            answer
+        }.also { Log.info("assistant", name, f) }
     }
 }
 

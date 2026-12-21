@@ -5,6 +5,7 @@
 //! `vtop-client`'s `log` records are bridged in. Lines before [`init`]/[`obs_init`] reach the
 //! platform sink only.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::collections::hash_map::RandomState;
 use std::fmt::Write as _;
@@ -254,12 +255,17 @@ pub fn obs_init(data_dir: String) {
         )]
         let _ = tracing_log::LogTracer::init();
         // The release build unwinds, so the FFI boundary hands the host an exception for the one
-        // call; this keeps the message and file:line in app.jsonl while chaining the previous hook
-        // so test runners still capture and display panic output.
+        // call; this keeps the message and file:line in app.jsonl, scrubbed like every other
+        // line. The previous (default) hook is chained only under test, so test runners still
+        // capture and display panic output: in the app it would print the raw payload to
+        // stderr/logcat, around the scrubber the tracing line just went through.
         let previous = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
             tracing::error!(target: "panic", "{info}");
+            #[cfg(test)]
             previous(info);
+            #[cfg(not(test))]
+            let _ = &previous;
         }));
     });
     let mut log = locked(&LOG);
@@ -278,7 +284,14 @@ pub fn obs_init(data_dir: String) {
                 bytes_written,
             });
         }
-        Err(error) => platform_sink().log("error", &format!("obs log file not opened: {error}")),
+        // Straight to the sink (the file is what failed), but still through
+        // the scrubber: this is the one line that bypasses `emit`.
+        Err(error) => sink_call(|| {
+            platform_sink().log(
+                "error",
+                &scrub_text(&format!("obs log file not opened: {error}")),
+            )
+        }),
     }
 }
 
@@ -301,24 +314,43 @@ pub fn log_event(
 
 /// A Kotlin line's fields: all text, so redacted by name as `tracing`'s text fields are.
 fn kotlin_fields(flow: Option<String>, fields: HashMap<String, String>) -> Map<String, Value> {
-    let mut extra: Map<String, Value> = flow
-        .map(|flow| ("flow".to_string(), flow.into()))
-        .into_iter()
-        .collect();
-    extra.extend(fields.into_iter().map(|(key, value)| {
+    let mut extra: Map<String, Value> = Map::new();
+    for (key, value) in fields {
         let value = if secret_name(&key) {
             REDACTED.into()
         } else {
             value.into()
         };
-        (key, value)
-    }));
+        extra.insert(key, value);
+    }
+    // The call's own flow wins over a field of the same name, as `t`/`l`/
+    // `src`/`msg` win in `format_line`: a field must not spoof the flow a
+    // line is grouped under in the Inspector.
+    if let Some(flow) = flow {
+        extra.insert("flow".to_string(), flow.into());
+    }
     extra
 }
 
 /// The signed-in student's registration number, used as fallback when no span records `regno`.
 pub(crate) fn set_regno(regno: Option<String>) {
     *locked(&REGNO) = regno;
+}
+
+/// One log text value's cap: a huge server/error string (or a Kotlin
+/// field) must not make a single line dwarf the 1 MiB roll-over cap and
+/// the Inspector's read window. Truncated on a char boundary.
+const MAX_LOG_TEXT: usize = 8192;
+
+fn cap_log_text(text: &str) -> Cow<'_, str> {
+    if text.len() <= MAX_LOG_TEXT {
+        return Cow::Borrowed(text);
+    }
+    let mut end = MAX_LOG_TEXT;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    Cow::Owned(format!("{}…[truncated]", &text[..end]))
 }
 
 fn format_line(
@@ -334,11 +366,35 @@ fn format_line(
     let millis = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_millis() as u64);
+    // Name-based redaction (`secret_name`) cannot see a secret embedded in a
+    // value: an error/server message, a URL query, a cookie pair in `msg`.
+    // Scrub every text value here, the one choke point for Rust, bridged
+    // `log`, Kotlin and panic lines alike, before either sink or file.
+    let src = cap_log_text(&scrub_text(src)).into_owned();
+    let msg = cap_log_text(&scrub_text(msg)).into_owned();
+    // Field count capped too: a Kotlin caller handing over a huge map
+    // must not make one line unbounded field by field.
+    let fields: Map<String, Value> = fields
+        .into_iter()
+        .take(64)
+        .map(|(key, value)| {
+            let value = match value {
+                Value::String(text) => {
+                    Value::String(cap_log_text(&scrub_text(&text)).into_owned())
+                }
+                // A numeric secret (`otp = 123456`, `pin = 4321`) is still a
+                // secret: name-based redaction must not stop at text values.
+                Value::Number(_) if secret_name(&key) => Value::String(REDACTED.into()),
+                other => other,
+            };
+            (key, value)
+        })
+        .collect();
     let mut line = Map::new();
     line.insert("t".into(), millis.into());
     line.insert("l".into(), level.into());
-    line.insert("src".into(), src.into());
-    line.insert("msg".into(), msg.into());
+    line.insert("src".into(), src.clone().into());
+    line.insert("msg".into(), msg.clone().into());
     // Per-instance `regno` carried via span/event fields takes precedence over global `REGNO`.
     if !fields.contains_key("regno") {
         let regno = locked(&REGNO).clone();
@@ -352,9 +408,9 @@ fn format_line(
             .saturating_add(fields.len().saturating_mul(16))
             .saturating_add(2),
     );
-    sink_text.push_str(src);
+    sink_text.push_str(&src);
     sink_text.push(' ');
-    sink_text.push_str(msg);
+    sink_text.push_str(&msg);
     for (key, value) in &fields {
         sink_text.push(' ');
         sink_text.push_str(key);
@@ -371,12 +427,28 @@ fn format_line(
         }
     }
     line.extend(fields);
+    // A field may not spoof the line's own identity fields.
+    line.insert("t".into(), millis.into());
+    line.insert("l".into(), level.into());
+    line.insert("src".into(), src.clone().into());
+    line.insert("msg".into(), msg.clone().into());
     (sink_text, line)
+}
+
+/// A platform sink call, panic-contained: a Kotlin throw across FFI (or a
+/// panicking sink) must not unwind the caller that merely logged — least of
+/// all the panic hook, whose own log line would panic again inside it.
+fn sink_call(call: impl FnOnce()) {
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "a failed sink call only loses that line"
+    )]
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(call));
 }
 
 fn emit(sink: &dyn LogSink, level: &str, src: &str, msg: &str, fields: Map<String, Value>) {
     let (sink_text, line) = format_line(level, src, msg, fields);
-    sink.log(level, &sink_text);
+    sink_call(|| sink.log(level, &sink_text));
     let Ok(mut encoded) = serde_json::to_vec(&Value::Object(line)) else {
         return;
     };
@@ -451,9 +523,51 @@ struct SpanData {
 }
 
 /// Field name parts whose text values never reach a log line.
-const SECRET_PARTS: [&str; 12] = [
-    "cookie", "password", "otp", "csrf", "token", "key", "secret", "sealed", "session", "encdata",
-    "userenc", "mpin",
+const SECRET_PARTS: [&str; 41] = [
+    "cookie",
+    "password",
+    "passwd",
+    "pwd",
+    "otp",
+    "csrf",
+    "token",
+    "key",
+    "secret",
+    "sealed",
+    "session",
+    "sessionid",
+    "jsessionid",
+    "phpsessid",
+    "encdata",
+    "userenc",
+    "mpin",
+    "pin",
+    "authorization",
+    "bearer",
+    "credential",
+    "jwt",
+    "auth",
+    "private",
+    "email",
+    "phone",
+    "mobile",
+    "aadhaar",
+    "aadhar",
+    // Compound credential words the part split cannot see inside
+    // (`passphrase`, `passcode`), the captcha answer, a request signature,
+    // and the plainly personal fields a profile/outing value rides in.
+    "passphrase",
+    "passcode",
+    "captcha",
+    "signature",
+    "salt",
+    "mnemonic",
+    "totp",
+    "pan",
+    "dob",
+    "birth",
+    "address",
+    "contact",
 ];
 
 /// Parts that make a `..._code` name an ordinary code (`status_code`, `error_code`).
@@ -461,15 +575,114 @@ const PLAIN_CODES: [&str; 3] = ["status", "error", "http"];
 
 const REDACTED: &str = "[redacted]";
 
-/// Whether a field named `name` may hold a secret. It goes by the name's `_`, `.` and `-`
-/// parts in any case (plural `s` dropped), so `flow`, `status` or `keyword` stay; a lone `code` is an edge or
-/// HTTP error code, while `pair_code` or `otp_code` is a secret. Numbers and bools are never
-/// redacted (counts, lengths, times and flags), only text.
+/// Whether a field named `name` may hold a secret. It goes by the name's `_`, `.`, `-` and
+/// camelCase parts in any case (plural `s` dropped), so `flow`, `status` or `keyword` stay; a lone `code` is an edge or
+/// HTTP error code, while `pair_code`, `pairCode` or `otp_code` is a secret. Bools are never
+/// redacted (flags); text and numbers under a secret name are (an OTP or PIN is numeric).
 fn secret_name(name: &str) -> bool {
+    // A percent-encoded name (`pass%77ord`, from a URL/form body quoted in
+    // an error) is the same name once decoded; judge the decoded spelling.
+    if name.contains('%') {
+        let bytes = name.as_bytes();
+        let mut decoded = String::with_capacity(name.len());
+        let mut i = 0;
+        while i < bytes.len() {
+            let hex = (bytes[i] == b'%' && i + 2 < bytes.len())
+                .then(|| name.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(h, 16).ok()))
+                .flatten()
+                .filter(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'));
+            match hex {
+                Some(b) => {
+                    decoded.push(b as char);
+                    i += 3;
+                }
+                None => {
+                    decoded.push(bytes[i] as char);
+                    i += 1;
+                }
+            }
+        }
+        if decoded != name && secret_name(&decoded) {
+            return true;
+        }
+    }
+    // A separator-free compound (`userpassword`, `sessioncookie`,
+    // `mytokenvalue`) has no part for the split below to match, so the
+    // strong credential words also match anywhere in the name. The short
+    // parts (`key`, `pin`, `pan`) stay part-exact: `monkey`/`panel` are
+    // ordinary diagnostics, and a text field that merely mentions a token
+    // losing its value is the cheap side of this trade.
+    let lower = name.to_ascii_lowercase();
+    if [
+        "password",
+        "passwd",
+        "passphrase",
+        "passcode",
+        "credential",
+        "jsessionid",
+        "phpsessid",
+        "aadhaar",
+        "aadhar",
+        "captcha",
+        "cookie",
+        "secret",
+        "token",
+        // Separator-free compounds of the part-exact words above/below:
+        // `apikey`/`otpcode`/`useremail` have no `_`/camel boundary for
+        // the split to match, so the compound itself is the marker. The
+        // bare short words stay part-exact (`otp` alone would match
+        // `footprint`, `key` would match `monkey`).
+        "apikey",
+        "accesskey",
+        "privatekey",
+        "sessionkey",
+        "otpcode",
+        "paircode",
+        "authcode",
+        "verificationcode",
+        "resetcode",
+        "useremail",
+        "emailaddress",
+        "phonenumber",
+        "mobilenumber",
+    ]
+    .iter()
+    .any(|word| lower.contains(word))
+    {
+        return true;
+    }
+    // Whole parts first (`encData`, `userEnc` match as one part), then the
+    // camelCase split below.
+    if name.split(['_', '.', '-']).any(|part| {
+        let base = part.strip_suffix(['s', 'S']).unwrap_or(part);
+        SECRET_PARTS
+            .iter()
+            .any(|word| part.eq_ignore_ascii_case(word) || base.eq_ignore_ascii_case(word))
+    }) {
+        return true;
+    }
+    // Split camelCase too: Kotlin field names arrive as `accessToken`, not
+    // `access_token`, and a whole-name match would let them through.
+    let mut spaced = String::with_capacity(name.len().saturating_add(4));
+    let mut chars = name.chars().peekable();
+    let mut prev: Option<char> = None;
+    while let Some(c) = chars.next() {
+        let boundary = c.is_uppercase()
+            && prev.is_some_and(|p| {
+                p.is_lowercase()
+                    || p.is_ascii_digit()
+                    || (p.is_uppercase() && chars.peek().is_some_and(|n| n.is_lowercase()))
+            });
+        if boundary {
+            spaced.push('_');
+        }
+        spaced.push(c);
+        prev = Some(c);
+    }
     let mut count = 0_usize;
     let mut has_code = false;
     let mut has_plain = false;
-    for part in name.split(['_', '.', '-']) {
+    for part in spaced.split(['_', '.', '-']) {
         count = count.saturating_add(1);
         let base = part.strip_suffix(['s', 'S']).unwrap_or(part);
         let is = |word: &&str| part.eq_ignore_ascii_case(word) || base.eq_ignore_ascii_case(word);
@@ -484,6 +697,471 @@ fn secret_name(name: &str) -> bool {
         }
     }
     count > 1 && has_code && !has_plain
+}
+
+/// One URL path segment that is itself a credential or identifier (a reset
+/// token, a `;jsessionid=` matrix parameter, an email/regno-shaped segment),
+/// so keeping scheme/host/path for diagnosis does not keep the secret the
+/// path was carrying.
+fn secret_url_segment(segment: &str) -> bool {
+    if segment.contains('@') {
+        return true;
+    }
+    if let Some((name, _)) = segment.split_once('=') {
+        let name = name.rsplit(';').next().unwrap_or(name);
+        if secret_name(name) {
+            return true;
+        }
+    }
+    let bytes = segment.as_bytes();
+    let uuid = segment.len() == 36
+        && bytes.iter().enumerate().all(|(n, b)| {
+            if matches!(n, 8 | 13 | 18 | 23) {
+                *b == b'-'
+            } else {
+                b.is_ascii_hexdigit()
+            }
+        });
+    let long_hex = segment.len() >= 32 && bytes.iter().all(u8::is_ascii_hexdigit);
+    let long_mixed = segment.len() >= 40
+        && bytes.iter().any(u8::is_ascii_digit)
+        && bytes.iter().any(u8::is_ascii_uppercase)
+        && bytes.iter().any(u8::is_ascii_lowercase);
+    let digit_run = segment.len() >= 10 && bytes.iter().all(u8::is_ascii_digit);
+    uuid || long_hex || long_mixed || digit_run || pan_shaped(segment)
+}
+
+/// An Indian PAN (`ABCDE1234F`): five letters, four digits, a letter.
+fn pan_shaped(token: &str) -> bool {
+    let bytes = token.as_bytes();
+    bytes.len() == 10
+        && bytes[..5].iter().all(u8::is_ascii_alphabetic)
+        && bytes[5..9].iter().all(u8::is_ascii_digit)
+        && bytes[9].is_ascii_alphabetic()
+}
+
+/// Value-level scrub for text that reaches a log line, whatever field (or
+/// `msg`) carries it: `name=value` / `name: value` / `"name":"value"` pairs
+/// (escaped-JSON spellings included) whose name [`secret_name`] flags,
+/// `Bearer …`/`Basic …`, JWTs, emails and UPI handles, URL
+/// userinfo/query/fragment and secret path segments, UUIDs, PANs, long
+/// hex/base64 blobs and 10+ digit runs (phone/Aadhaar/card, incl.
+/// `1234 1234 1234 1234`). Ordinary diagnostics stay: regnos, course codes,
+/// paths, status codes, short counts and prose. Byte-wise: every trigger
+/// is ASCII, other bytes copy through, so UTF-8 is preserved. Returns the
+/// input borrowed when nothing matched.
+fn scrub_text(text: &str) -> Cow<'_, str> {
+    let bytes = text.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut changed = false;
+    let mut i = 0_usize;
+    let boundary = |i: usize| i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
+    while i < bytes.len() {
+        // The scan steps byte-wise, so `i` can sit inside a multi-byte
+        // character (a ₹ or a Hindi name in a log line): those bytes copy
+        // through untouched, and only a char boundary may slice `text`.
+        if !text.is_char_boundary(i) {
+            out.push(bytes[i]);
+            i += 1;
+            continue;
+        }
+        let rest = &text[i..];
+        // URL: keep scheme://host/path, drop userinfo, query and fragment.
+        // Scheme case varies in server/error text (`HTTPS://…?token=…`).
+        let url_scheme = ["https://", "http://", "wss://", "ws://"]
+            .iter()
+            .any(|scheme| {
+                rest.len() >= scheme.len()
+                    && rest.as_bytes()[..scheme.len()].eq_ignore_ascii_case(scheme.as_bytes())
+            });
+        if boundary(i) && url_scheme {
+            let end = rest
+                .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | ')' | ']'))
+                .unwrap_or(rest.len());
+            let url = &rest[..end];
+            let after_scheme = url.find("://").map_or(0, |p| p + 3);
+            // The authority ends at the first `/`, `?` or `#`: a query or
+            // fragment with no path (`https://host?token=…`) is not part of
+            // the host and must be dropped with the rest of the query.
+            let host_end = url[after_scheme..]
+                .find(|c| matches!(c, '/' | '?' | '#'))
+                .map_or(url.len(), |p| after_scheme + p);
+            let mut kept = String::with_capacity(url.len());
+            kept.push_str(&url[..after_scheme]);
+            let host = &url[after_scheme..host_end];
+            kept.push_str(host.rsplit('@').next().unwrap_or(host));
+            let path = &url[host_end..];
+            let path = path.split(['?', '#']).next().unwrap_or(path);
+            // The path itself can carry the credential (`/reset/<token>`,
+            // `/x;jsessionid=…`): redact those segments, keep the route.
+            for (n, segment) in path.split('/').enumerate() {
+                if n > 0 {
+                    kept.push('/');
+                }
+                kept.push_str(if secret_url_segment(segment) {
+                    REDACTED
+                } else {
+                    segment
+                });
+            }
+            if kept != url {
+                changed = true;
+            }
+            out.extend_from_slice(kept.as_bytes());
+            i += end;
+            continue;
+        }
+        // Bearer token (no `=`/`:` for the assignment rule to catch).
+        // `Basic …` is the same shape (base64 user:password); the length
+        // floor keeps prose ("basic setup", "bearer of news") intact.
+        // Any run of spaces/tabs may separate scheme and token in pasted
+        // headers (`Bearer\t<token>`, `Bearer  <token>`).
+        let scheme_word = if boundary(i)
+            && bytes.len() - i > 6
+            && bytes[i..i + 6].eq_ignore_ascii_case(b"bearer")
+            && matches!(bytes.get(i + 6), Some(b' ' | b'\t'))
+        {
+            Some(6)
+        } else if boundary(i)
+            && bytes.len() - i > 5
+            && bytes[i..i + 5].eq_ignore_ascii_case(b"basic")
+            && matches!(bytes.get(i + 5), Some(b' ' | b'\t'))
+        {
+            Some(5)
+        } else {
+            None
+        };
+        if let Some(scheme_word) = scheme_word {
+            let mut scheme_len = scheme_word;
+            while matches!(bytes.get(i + scheme_len), Some(b' ' | b'\t')) {
+                scheme_len += 1;
+            }
+            let token_len = rest[scheme_len..]
+                .bytes()
+                .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'~' | b'+' | b'/' | b'=' | b'-'))
+                .count();
+            if token_len >= 8 {
+                out.extend_from_slice(&bytes[i..i + scheme_len]);
+                out.extend_from_slice(REDACTED.as_bytes());
+                changed = true;
+                i += scheme_len + token_len;
+                continue;
+            }
+        }
+        if bytes[i].is_ascii_alphabetic() || bytes[i] == b'_' {
+            // Identifier, then maybe an assignment.
+            let start = i;
+            while i < bytes.len()
+                && (bytes[i].is_ascii_alphanumeric()
+                    || matches!(bytes[i], b'_' | b'.' | b'-' | b'%' | b'+'))
+            {
+                i += 1;
+            }
+            let name = &text[start..i];
+            // JWT: three base64url parts, header starts `eyJ`.
+            if name.starts_with("eyJ") {
+                let mut end = i;
+                while end < bytes.len()
+                    && (bytes[end].is_ascii_alphanumeric() || matches!(bytes[end], b'.' | b'_' | b'-'))
+                {
+                    end += 1;
+                }
+                let token = &text[start..end];
+                if token.matches('.').count() == 2 && token.len() >= 30 {
+                    out.extend_from_slice(REDACTED.as_bytes());
+                    changed = true;
+                    i = end;
+                    continue;
+                }
+            }
+            // Email or UPI handle: local@host (the identifier scan stopped
+            // at `@`). No dot required — `name@okaxis` is a payment handle,
+            // not prose — but a one/two-letter host (`a@b`, `icon@2x`)
+            // stays. Sentence punctuation after the host is not part of it.
+            if i < bytes.len() && bytes[i] == b'@' {
+                let mut end = i + 1;
+                while end < bytes.len()
+                    && (bytes[end].is_ascii_alphanumeric() || matches!(bytes[end], b'.' | b'-'))
+                {
+                    end += 1;
+                }
+                while end > i + 1 && matches!(bytes[end - 1], b'.' | b'-') {
+                    end -= 1;
+                }
+                let host = &text[i + 1..end];
+                if host.len() >= 3
+                    && host.as_bytes()[0].is_ascii_alphabetic()
+                    && !host.starts_with('.')
+                {
+                    out.extend_from_slice(REDACTED.as_bytes());
+                    changed = true;
+                    i = end;
+                    continue;
+                }
+            }
+            // Percent-encoded assignment (`password%3Dhunter2`, double-
+            // encoded `%253D` too): the identifier scan swallowed the
+            // whole pair as one name, so no `=` ever reaches the rule
+            // below and the encoded value rode through verbatim.
+            {
+                let lower_name = name.to_ascii_lowercase();
+                let encoded = ["%253d", "%253a", "%3d", "%3a"].iter().find_map(|sep| {
+                    lower_name
+                        .find(sep)
+                        .filter(|at| secret_name(&name[..*at]))
+                        .map(|at| (at, sep.len()))
+                });
+                if let Some((at, sep_len)) = encoded {
+                    let mut end = i;
+                    while end < bytes.len()
+                        && !bytes[end].is_ascii_whitespace()
+                        && !matches!(bytes[end], b';' | b',' | b'&' | b'}' | b']' | b')' | b'"' | b'\'')
+                    {
+                        end += 1;
+                    }
+                    out.extend_from_slice(&bytes[start..start + at + sep_len]);
+                    out.extend_from_slice(REDACTED.as_bytes());
+                    changed = true;
+                    i = end;
+                    continue;
+                }
+            }
+            // Assignment: name, optional closing quote (JSON, escaped or
+            // not — a server body embedded in an error string arrives as
+            // `\"password\":\"…\"`), `=`/`:`/`=>`, optional opening quote,
+            // then the value. Whitespace either side of the separator
+            // includes newlines: a pretty-printed body puts the value
+            // (or the colon) on the next line, and stopping at the
+            // newline left that value in the log whole.
+            let mut j = i;
+            if j + 1 < bytes.len() && bytes[j] == b'\\' && matches!(bytes[j + 1], b'"' | b'\'') {
+                j += 2;
+            } else if j < bytes.len() && matches!(bytes[j], b'"' | b'\'') {
+                j += 1;
+            }
+            while j < bytes.len() && matches!(bytes[j], b' ' | b'\t' | b'\r' | b'\n') {
+                j += 1;
+            }
+            if j < bytes.len()
+                && matches!(bytes[j], b'=' | b':')
+                && secret_name(name)
+            {
+                let mut k = j + 1;
+                if bytes[j] == b'=' && k < bytes.len() && bytes[k] == b'>' {
+                    k += 1;
+                }
+                while k < bytes.len() && matches!(bytes[k], b' ' | b'\t' | b'\r' | b'\n') {
+                    k += 1;
+                }
+                // The opening quote, plain or escaped; remember which, so
+                // the value scan stops at its own closing quote and not at
+                // the other quote character inside the value (an apostrophe
+                // in a quoted password used to end the redaction early and
+                // leave the rest of the password in the line).
+                let (quoted, escaped) = if k + 1 < bytes.len()
+                    && bytes[k] == b'\\'
+                    && matches!(bytes[k + 1], b'"' | b'\'')
+                {
+                    (Some(bytes[k + 1]), true)
+                } else if k < bytes.len() && matches!(bytes[k], b'"' | b'\'') {
+                    (Some(bytes[k]), false)
+                } else {
+                    (None, false)
+                };
+                if quoted.is_some() {
+                    k += if escaped { 2 } else { 1 };
+                }
+                let value_start = k;
+                if let Some(quote) = quoted {
+                    while k < bytes.len() {
+                        if escaped && bytes[k] == b'\\' && k + 1 < bytes.len() && bytes[k + 1] == quote {
+                            // `\"` closes only where a JSON value can end;
+                            // inside the value it is content, and stopping
+                            // there would leak the tail.
+                            let after = bytes[k + 2..]
+                                .iter()
+                                .find(|b| **b != b' ')
+                                .copied();
+                            if matches!(after, None | Some(b',' | b'}' | b']' | b':' | b';')) {
+                                break;
+                            }
+                            k += 2;
+                        } else if !escaped && bytes[k] == b'\\' && k + 1 < bytes.len() {
+                            k += 2;
+                        } else if bytes[k] == quote {
+                            break;
+                        } else {
+                            k += 1;
+                        }
+                    }
+                } else if ["cookie", "cookies", "set-cookie", "set_cookie", "set_cookies"]
+                    .iter()
+                    .any(|header| name.eq_ignore_ascii_case(header))
+                {
+                    // A cookie header's value is every `name=value` pair
+                    // after the colon: stopping at the first `;` (the
+                    // generic rule below) left the later pairs — often
+                    // the session one — in the line. The header owns the
+                    // rest of its line.
+                    while k < bytes.len() && bytes[k] != b'\n' {
+                        k += 1;
+                    }
+                } else {
+                    while k < bytes.len()
+                        && !bytes[k].is_ascii_whitespace()
+                        && !matches!(bytes[k], b';' | b',' | b'&' | b'}' | b']' | b')')
+                    {
+                        k += 1;
+                    }
+                }
+                // `Authorization: Bearer <token>`: the scheme word is not
+                // the secret, the token after it is.
+                if quoted.is_none()
+                    && (text[value_start..k].eq_ignore_ascii_case("bearer")
+                        || text[value_start..k].eq_ignore_ascii_case("basic"))
+                {
+                    while k < bytes.len() && matches!(bytes[k], b' ' | b'\t' | b'\r' | b'\n') {
+                        k += 1;
+                    }
+                    while k < bytes.len()
+                        && !bytes[k].is_ascii_whitespace()
+                        && !matches!(bytes[k], b';' | b',' | b'&' | b'}' | b']' | b')')
+                    {
+                        k += 1;
+                    }
+                }
+                if k > value_start {
+                    out.extend_from_slice(&bytes[start..value_start]);
+                    out.extend_from_slice(REDACTED.as_bytes());
+                    changed = true;
+                    i = k;
+                    continue;
+                }
+            }
+            // Long blob / UUID as a bare token.
+            let mut end = i;
+            while end < bytes.len()
+                && (bytes[end].is_ascii_alphanumeric() || matches!(bytes[end], b'_' | b'+' | b'/' | b'=' | b'-'))
+            {
+                end += 1;
+            }
+            let token = &text[start..end];
+            let uuid = token.len() == 36
+                && token.bytes().enumerate().all(|(n, b)| {
+                    if matches!(n, 8 | 13 | 18 | 23) {
+                        b == b'-'
+                    } else {
+                        b.is_ascii_hexdigit()
+                    }
+                });
+            let long_hex = token.len() >= 32 && token.bytes().all(|b| b.is_ascii_hexdigit());
+            let long_mixed = token.len() >= 40
+                && token.bytes().any(|b| b.is_ascii_digit())
+                && token.bytes().any(|b| b.is_ascii_uppercase())
+                && token.bytes().any(|b| b.is_ascii_lowercase());
+            if uuid || long_hex || long_mixed || pan_shaped(token) {
+                out.extend_from_slice(REDACTED.as_bytes());
+                changed = true;
+                i = end;
+                continue;
+            }
+            out.extend_from_slice(&bytes[start..end]);
+            i = end;
+            continue;
+        }
+        if bytes[i].is_ascii_digit() && boundary(i) {
+            let start = i;
+            // A digit-led token can still be a UUID, email or long blob;
+            // check the whole token before the digit-run rule below.
+            let mut end = i;
+            while end < bytes.len()
+                && (bytes[end].is_ascii_alphanumeric()
+                    || matches!(bytes[end], b'_' | b'.' | b'-' | b'%' | b'+' | b'@'))
+            {
+                end += 1;
+            }
+            let token = &text[start..end];
+            let uuid = token.len() == 36
+                && token.bytes().enumerate().all(|(n, b)| {
+                    if matches!(n, 8 | 13 | 18 | 23) {
+                        b == b'-'
+                    } else {
+                        b.is_ascii_hexdigit()
+                    }
+                });
+            let email = token
+                .split_once('@')
+                .is_some_and(|(_, host)| host.contains('.') && !host.ends_with('.'));
+            let long_hex = token.len() >= 32 && token.bytes().all(|b| b.is_ascii_hexdigit());
+            if uuid || email || long_hex {
+                out.extend_from_slice(REDACTED.as_bytes());
+                changed = true;
+                i = end;
+                continue;
+            }
+            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+            let run = i - start;
+            // Grouped digits: Aadhaar 4-4-4, a card 4-4-4-4, a phone
+            // 5-5 — but also 3-3-4, 0-prefixed 6-5, a landline 3-8, and
+            // any of them with doubled spaces or tabs between groups
+            // (`1234  1234  1234` is the same Aadhaar). The old exact
+            // 4/5-group shapes leaked every other grouping whole, so
+            // the rule is the digit total: groups joined by a run
+            // of space/tab/hyphen/dot carrying 10+ digits are one
+            // number. A date (8 digits) and ordinary counts stay; a
+            // date-plus-time or a long count list goes, the cheap side.
+            let grouped_end = {
+                let mut end = i;
+                let mut digits = run;
+                let mut groups = 1_usize;
+                loop {
+                    let mut sep_end = end;
+                    while sep_end < bytes.len()
+                        && matches!(bytes[sep_end], b' ' | b'\t' | b'-' | b'.')
+                    {
+                        sep_end += 1;
+                    }
+                    if sep_end == end
+                        || sep_end >= bytes.len()
+                        || !bytes[sep_end].is_ascii_digit()
+                    {
+                        break;
+                    }
+                    end = sep_end;
+                    while end < bytes.len() && bytes[end].is_ascii_digit() {
+                        end += 1;
+                        digits += 1;
+                    }
+                    groups += 1;
+                }
+                (groups > 1 && digits >= 10).then_some(end)
+            };
+            if let Some(end) = grouped_end {
+                out.extend_from_slice(REDACTED.as_bytes());
+                changed = true;
+                i = end;
+                continue;
+            }
+            // 10+ digits: phone, Aadhaar, card, account, IMEI. A 13-digit
+            // epoch-ms in prose goes too — the line's own `t` carries time.
+            if run >= 10 {
+                out.extend_from_slice(REDACTED.as_bytes());
+                changed = true;
+                continue;
+            }
+            out.extend_from_slice(&bytes[start..i]);
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    if changed {
+        Cow::Owned(String::from_utf8_lossy(&out).into_owned())
+    } else {
+        Cow::Borrowed(text)
+    }
 }
 
 struct Fields<'a>(&'a mut Map<String, Value>);
@@ -652,14 +1330,16 @@ impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for Pipeline {
             .get::<SpanData>()
             .and_then(|data| data.fields.get("src"))
         {
-            Some(Value::String(name)) if !name.is_empty() => self.sink.trace_begin(name),
-            Some(Value::String(_)) | None => self.sink.trace_begin(span.name()),
-            Some(other) => self.sink.trace_begin(&plain(other)),
+            Some(Value::String(name)) if !name.is_empty() => {
+                sink_call(|| self.sink.trace_begin(name))
+            }
+            Some(Value::String(_)) | None => sink_call(|| self.sink.trace_begin(span.name())),
+            Some(other) => sink_call(|| self.sink.trace_begin(&plain(other))),
         }
     }
 
     fn on_exit(&self, _id: &Id, _ctx: Context<'_, S>) {
-        self.sink.trace_end();
+        sink_call(|| self.sink.trace_end());
     }
 }
 

@@ -12,6 +12,7 @@ use tracing::{info, warn};
 
 use crate::device::EdgeError;
 use crate::remote::backend::Kind;
+use crate::remote::backend::auth::same_server;
 use crate::remote::consent;
 use crate::remote::keys::{KeyView, refused};
 use crate::{Core, traced};
@@ -264,6 +265,20 @@ fn supported(answer: Result<Value, EdgeError>, path: &str) -> Result<bool, CoreE
     }
 }
 
+/// An `account_op` the server does not offer yet is a failure, not a silent
+/// success: the caller must not tell the student a phone/password/account
+/// was removed when nothing happened.
+fn require_done(done: bool) -> Result<(), CoreError> {
+    if done {
+        Ok(())
+    } else {
+        Err(CoreError::Other {
+            reason: "MITAOE Mate's server doesn't support this yet. Try again after updating."
+                .into(),
+        })
+    }
+}
+
 /// Server account calls; each takes the caller's flow id first.
 impl Core {
     /// The student's account on the server: whether this phone is linked and the other phones,
@@ -340,12 +355,20 @@ impl Core {
     /// longer has is forgotten here and answers `ForwardingOff`.
     pub async fn forwarding_phones(&self, flow: String) -> Result<Vec<MailPhone>, CoreError> {
         traced("forwarding_phones", &flow, async {
-            let (_, id, _) = self
+            let (mailbox_server, id, _) = self
                 .saved_mailbox()
                 .ok_or_else(|| CoreError::ForwardingOff {
                     kind: ForwardingOffKind::NotSetUp,
                     reason: "Mail forwarding is off.".into(),
                 })?;
+            if !same_server(&mailbox_server, &self.forwarding_server()) {
+                // Never ask this server about another server's address: its
+                // "not found" would forget an address that still exists there.
+                return Err(CoreError::ForwardingOff {
+                    kind: ForwardingOffKind::NotSetUp,
+                    reason: "Mail forwarding is set up on another server.".into(),
+                });
+            }
             let rejoining = self.forwarding_rejoining();
             let answer = self
                 .device_call(&flow, Kind::Query, "mail:devices", json!({ "id": id }))
@@ -394,15 +417,16 @@ impl Core {
     pub async fn remove_phone(&self, flow: String, id: String) -> Result<(), CoreError> {
         let path = "account:removeDevice";
         let action = "Remove a phone from your account";
-        self.account_op(
-            "remove_phone",
-            Some(action),
-            flow,
-            path,
-            json!({ "id": id }),
+        require_done(
+            self.account_op(
+                "remove_phone",
+                Some(action),
+                flow,
+                path,
+                json!({ "id": id }),
+            )
+            .await?,
         )
-        .await
-        .map(drop)
     }
 
     /// Tells the server the semester picked here, so connected apps read the same one. Does
@@ -432,6 +456,14 @@ impl Core {
     /// and its MCP copies; on keeps the sessions phones hand over from then on.
     pub async fn set_server_storage(&self, flow: String, enabled: bool) -> Result<(), CoreError> {
         traced("set_server_storage", &flow, async {
+            // Turning storage on (like saving the password below) is refused
+            // while connected apps are off; turning it off — deleting what
+            // the server keeps — stays allowed.
+            if enabled && !self.feature_flags().connected_apps {
+                return Err(CoreError::Other {
+                    reason: "Connected apps aren't available right now.".into(),
+                });
+            }
             let action = if enabled {
                 "Stay signed in for connected apps"
             } else {
@@ -459,9 +491,10 @@ impl Core {
         let path = "account:setSettings";
         let action = "Change how the server uses your password";
         let body = settings_body(None, &options);
-        self.account_op("set_vault_options", Some(action), flow, path, body)
-            .await
-            .map(drop)
+        require_done(
+            self.account_op("set_vault_options", Some(action), flow, path, body)
+                .await?,
+        )
     }
 
     /// Hands the server this phone's VTOP password, sealed, so it signs in for connected apps
@@ -474,8 +507,13 @@ impl Core {
         gmail: Option<GmailGrant>,
     ) -> Result<(), CoreError> {
         traced("save_server_password", &flow, async {
+            if !self.feature_flags().connected_apps {
+                return Err(CoreError::Other {
+                    reason: "Connected apps aren't available right now.".into(),
+                });
+            }
             let action = "Save your VTOP password for offline sign-in";
-            self.save_password_with(&flow, action, true, gmail).await
+            self.save_password_with(&flow, action, true, true, gmail).await
         })
         .await
     }
@@ -504,7 +542,10 @@ impl Core {
             if account.get("savedCredentials") != Some(&json!(true)) {
                 return Ok(false);
             }
-            match self.save_password_with(&flow, action, true, gmail).await {
+            // Consented when first saved, but never prove for a resend: the
+            // `ask` that skips the consent sheet must not also start a proof
+            // (or the regno sheet) if the identity dropped since the view.
+            match self.save_password_with(&flow, action, true, false, gmail).await {
                 Err(CoreError::ConsentDenied | CoreError::RegnoNotShared) => Ok(false),
                 saved => saved.map(|()| true),
             }
@@ -516,15 +557,16 @@ impl Core {
     pub async fn forget_server_password(&self, flow: String) -> Result<(), CoreError> {
         let path = "account:forgetCredentials";
         let action = "Drop your password from the server";
-        self.account_op(
-            "forget_server_password",
-            Some(action),
-            flow,
-            path,
-            json!({}),
+        require_done(
+            self.account_op(
+                "forget_server_password",
+                Some(action),
+                flow,
+                path,
+                json!({}),
+            )
+            .await?,
         )
-        .await
-        .map(drop)
     }
 
     /// Signs this install out of the server, before [`Core::sign_out`]: stops its live watches,
@@ -540,7 +582,12 @@ impl Core {
         traced("sign_out_of_server", &flow, async {
             self.stop_live_watches();
             self.leave_with_identity(&flow).await;
-            if let Some((_, id, _)) = self.saved_mailbox() {
+            // Only this server's address can be left here; another server's
+            // stays saved for when that server is configured again.
+            if let Some((_, id, _)) = self
+                .saved_mailbox()
+                .filter(|(server, ..)| same_server(server, &self.forwarding_server()))
+            {
                 let body = json!({ "id": id });
                 match self
                     .device_call(&flow, Kind::Mutation, "mail:leave", body)
@@ -564,7 +611,20 @@ impl Core {
                 }
                 Err(error) if crate::remote::backend::identity::signed_out_already(&error) => {
                     info!(code = error.code(), "already signed out of the server");
-                    self.forget_identity();
+                    // `device_call` also answers `unauthenticated` locally
+                    // when no identity may be taken unasked (sharing
+                    // revoked, consent denied): the server never heard the
+                    // sign-out, so a refresh token still held is kept aside
+                    // for later instead of forgotten with `everywhere`
+                    // lost. A genuinely signed-out install has no refresh
+                    // token left (a refused one was already dropped), and a
+                    // kept retry that the server refuses as signed out
+                    // clears itself in `send_kept_sign_out`.
+                    if self.device().refresh.is_some() {
+                        self.set_aside_sign_out(everywhere);
+                    } else {
+                        self.forget_identity();
+                    }
                 }
                 // Offline: the refresh token is kept aside with `everywhere`, and the next
                 // leave_old_forwarding (or identity) signs this install out with it, so it stops
@@ -596,11 +656,10 @@ impl Core {
             path,
             json!({}),
         );
-        if deleted.await? {
-            self.forget_identity();
-            self.forget_any_forwarding();
-            self.stop_sharing_after_delete(&flow).await;
-        }
+        require_done(deleted.await?)?;
+        self.forget_identity();
+        self.forget_any_forwarding();
+        self.stop_sharing_after_delete(&flow).await;
         Ok(())
     }
 
@@ -631,6 +690,7 @@ impl Core {
         traced("remove_forwarding_phone", &flow, async {
             let (_, mailbox, _) = self
                 .saved_mailbox()
+                .filter(|(server, ..)| same_server(server, &self.forwarding_server()))
                 .ok_or_else(|| CoreError::ForwardingOff {
                     kind: ForwardingOffKind::NotSetUp,
                     reason: "Mail forwarding is off.".into(),
@@ -666,7 +726,7 @@ impl Core {
             let mut body = json!({});
             let mailbox = self
                 .saved_mailbox()
-                .filter(|(on, ..)| *on == server)
+                .filter(|(on, ..)| same_server(on, &server))
                 .map(|(_, id, _)| id);
             if let Some(id) = &mailbox {
                 crate::json_set(&mut body, "mailbox", json!(id));
@@ -743,19 +803,23 @@ impl Core {
         }
     }
 
-    /// [`Core::save_server_password`], as an account call for `action` (proving first only
-    /// when `ask`).
+    /// [`Core::save_server_password`], as an account call for `action`.
+    /// `consented`: the student already agreed to the password leaving
+    /// (Connected apps' save dialog, or the earlier save a resend repeats);
+    /// without it only a remembered yes sends. `prove`: a proof (and the
+    /// regno sheet) may run first to get an identity. The two are separate:
+    /// a consented resend must not prove unasked.
     async fn save_password_with(
         &self,
         flow: &str,
         action: &str,
-        ask: bool,
+        consented: bool,
+        prove: bool,
         gmail: Option<GmailGrant>,
     ) -> Result<(), CoreError> {
         // The password leaves the phone whatever carries the call (a kept JWT or a proof,
-        // neither of which asks). Asked, Connected apps' own "Save your password on the
-        // server?" is the consent; unasked, only a remembered yes sends.
-        if !ask {
+        // neither of which asks).
+        if !consented {
             let host = consent::host(&self.forwarding_server());
             if !consent::allowed(
                 &self.shared,
@@ -799,7 +863,7 @@ impl Core {
         let body = json!({ "label": label(&self.shared), "credentials": credentials });
         let path = "account:saveCredentials";
         let answer = self
-            .account_call(flow, Kind::Action, path, action, ask, body)
+            .account_call(flow, Kind::Action, path, action, prove, body)
             .await?
             .map_err(refused)?;
         if answer.get("savedCredentials") != Some(&json!(true)) {

@@ -19,10 +19,12 @@ import mitaoemate.ui.nums
 internal fun DayHeader(day: Int, today: Int, count: Int, modifier: Modifier = Modifier) {
     val tones = AppTheme.tones
     val scheme = MaterialTheme.colorScheme
-    val (label, tone) = when (val days = day - today) {
-        0 -> "Today" to tones.danger
-        1 -> "Tomorrow" to tones.warning
-        else -> "In $days days" to tones.accentTone
+    // Long diff: Int subtraction wraps for corrupt extreme days.
+    val (label, tone) = when (val days = day.toLong() - today.toLong()) {
+        0L -> "Today" to tones.danger
+        1L -> "Tomorrow" to tones.warning
+        -1L -> "Yesterday" to tones.accentTone
+        else -> if (days > 0) "In $days days" to tones.accentTone else "${-days} days ago" to tones.accentTone
     }
     Row(
         modifier.fillMaxWidth().padding(start = 2.dp, top = Space.md, end = 2.dp, bottom = Space.xs).testTag("exams.day.$day"),

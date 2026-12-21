@@ -48,7 +48,9 @@ pub enum PunchKind {
 
 /// `from..=to`, checked to be 1..=[`MAX_RANGE_DAYS`] days.
 pub fn validate_range(from: i32, to: i32) -> VtopResult<std::ops::RangeInclusive<i32>> {
-    if to < from || to - from >= MAX_RANGE_DAYS {
+    // i64 arithmetic: `to - from` overflows (panics in debug) for
+    // extreme caller-supplied endpoints such as i32::MIN..=i32::MAX.
+    if to < from || i64::from(to) - i64::from(from) >= i64::from(MAX_RANGE_DAYS) {
         return Err(VtopError::ConfigurationError(format!(
             "Pick a range between 1 and {MAX_RANGE_DAYS} days."
         )));
@@ -62,9 +64,12 @@ pub fn vtop_date(day: i32) -> String {
     format!("{date:02}/{month:02}/{year:04}")
 }
 
-/// Fetched once `day` was over in India.
+/// Fetched once `day` was over in India. An `update_time` past
+/// `i64::MAX` is corrupt, not proof of a fetch after the day: treating
+/// it as the far future would serve the day from cache forever.
 pub fn is_complete(day: i32, data: &BiometricData) -> bool {
-    dates::ist_day_from_secs(data.update_time as i64) > i64::from(day)
+    i64::try_from(data.update_time)
+        .is_ok_and(|secs| dates::ist_day_from_secs(secs) > i64::from(day))
 }
 
 impl BiometricDay {
@@ -79,7 +84,7 @@ impl BiometricDay {
         let count = |kind| punches.iter().filter(|punch| punch.kind == kind).count() as i32;
         Self {
             day,
-            updated_at: data.update_time as i64,
+            updated_at: i64::try_from(data.update_time).unwrap_or(i64::MAX),
             complete: is_complete(day, data),
             entries: count(PunchKind::Entry),
             exits: count(PunchKind::Exit),
@@ -97,12 +102,12 @@ impl From<&BiometricRecord> for Punch {
                 .split(|c: char| !c.is_ascii_alphanumeric())
                 .any(|token| token == want)
         };
-        let kind = if has_token("OUT") {
-            PunchKind::Exit
-        } else if has_token("IN") {
-            PunchKind::Entry
-        } else {
-            PunchKind::Other
+        // Both tokens ("IN-OUT GATE") name a place, not a direction:
+        // guessing Exit would skew the entry/exit counts.
+        let kind = match (has_token("IN"), has_token("OUT")) {
+            (true, false) => PunchKind::Entry,
+            (false, true) => PunchKind::Exit,
+            _ => PunchKind::Other,
         };
         Self {
             minute: minute(&record.punch_time),
@@ -120,20 +125,49 @@ impl From<&BiometricRecord> for Punch {
 }
 
 /// "13:16:05" → 796; VTOP sometimes drops the minute's leading zero ("13:1").
+/// A present-but-invalid seconds field ("13:16:99") or extra fields make
+/// the whole time unreadable, not a valid minute.
 fn minute(time: &str) -> Option<i32> {
-    let mut parts = time.trim().split(':');
-    let hour: i32 = parts.next()?.trim().parse().ok()?;
-    let minute: i32 = parts.next()?.trim().parse().ok()?;
-    ((0..24).contains(&hour) && (0..60).contains(&minute)).then_some(hour * 60 + minute)
+    let (hour, minute, _) = parse_time(time)?;
+    Some(hour * 60 + minute)
 }
 
-/// Seconds since midnight, for ordering; unreadable parts count as 0.
+/// `HH:MM[:SS]`, each field one or two digits. Signed fields
+/// ("+13:+05", "-0:00") parse as integers but are not times VTOP
+/// writes; accepting them invents a minute for a corrupt punch.
+fn parse_time(time: &str) -> Option<(i32, i32, i32)> {
+    let field = |part: &str| {
+        let part = part.trim();
+        (!part.is_empty()
+            && part.len() <= 2
+            && part.bytes().all(|byte| byte.is_ascii_digit()))
+        .then(|| part.parse::<i32>().ok())
+        .flatten()
+    };
+    let mut parts = time.trim().split(':');
+    let hour = field(parts.next()?)?;
+    let minute = field(parts.next()?)?;
+    let second = match parts.next() {
+        Some(second) => field(second)?,
+        None => 0,
+    };
+    if parts.next().is_some()
+        || !(0..24).contains(&hour)
+        || !(0..60).contains(&minute)
+        || !(0..60).contains(&second)
+    {
+        return None;
+    }
+    Some((hour, minute, second))
+}
+
+/// Seconds since midnight, for ordering. Unreadable or out-of-range
+/// times ("?", "25:99:99") sort last (-1), never ahead of a real
+/// late punch or tied with a real midnight punch.
 fn seconds(time: &str) -> i32 {
-    let mut parts = time
-        .trim()
-        .split(':')
-        .map(|part| part.trim().parse::<i32>().unwrap_or(0));
-    (0..3).fold(0, |total, _| total * 60 + parts.next().unwrap_or(0))
+    parse_time(time).map_or(-1, |(hour, minute, second)| {
+        hour * 3600 + minute * 60 + second
+    })
 }
 
 #[cfg(test)]
@@ -208,6 +242,7 @@ mod tests {
             ("OUT-GATE", PunchKind::Exit),
             ("MAIN-GATE", PunchKind::Other),
             ("ADMIN-BLOCK", PunchKind::Other),
+            ("MH2-IN-OUT-GATE", PunchKind::Other),
         ] {
             let punch = Punch::from(&record("10:00", venue));
             assert_eq!(punch.kind, expected, "{venue}");
@@ -228,5 +263,38 @@ mod tests {
         assert_eq!(validate_range(DAY, DAY + 13).unwrap().count(), 14);
         assert!(validate_range(DAY, DAY + 14).is_err());
         assert!(validate_range(DAY, DAY - 1).is_err());
+        // Extreme endpoints must error, not overflow.
+        assert!(validate_range(i32::MIN, i32::MAX).is_err());
+    }
+
+    #[test]
+    fn unreadable_times_sort_after_midnight_not_before_late_punches() {
+        let day = BiometricDay::new(
+            DAY,
+            &data(
+                vec![
+                    record("?", "LIBRARY"),
+                    record("00:00:00", "MH2-IN-1"),
+                    record("25:99:99", "MH2-OUT-1"),
+                    record("23:59:59", "MH2-OUT-2"),
+                    record("13:16:99", "MH2-IN-2"),
+                ],
+                0,
+            ),
+        );
+        let times: Vec<_> = day.punches.iter().map(|p| p.time.as_str()).collect();
+        assert_eq!(times[0], "23:59:59");
+        assert_eq!(times[1], "00:00:00");
+        assert!(day.punches[2..].iter().all(|p| p.minute.is_none()));
+    }
+
+    #[test]
+    fn signed_fields_are_not_times_and_a_corrupt_stamp_is_not_complete() {
+        for time in ["+13:+05", "-0:00", "13:-1", "013:16"] {
+            assert_eq!(minute(time), None, "{time}");
+            assert_eq!(seconds(time), -1, "{time}");
+        }
+        assert_eq!(minute("13:1"), Some(781));
+        assert!(!is_complete(DAY, &data(vec![], u64::MAX)));
     }
 }

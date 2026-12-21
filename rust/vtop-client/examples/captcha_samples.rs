@@ -30,19 +30,32 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .unwrap_or(50);
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../vtop-proto/tests/captchas");
     std::fs::create_dir_all(&dir)?;
+    if count == 0 {
+        return Ok(());
+    }
     let mut answers = BTreeMap::new();
     let mut n = 0;
+    let mut failures = 0;
     while n < count {
         tokio::time::sleep(Duration::from_millis(1200)).await;
         match sample().await {
             Ok((bytes, answer)) => {
+                failures = 0;
                 n += 1;
                 let name = format!("{n}.jpg");
                 std::fs::write(dir.join(&name), bytes)?;
                 println!("{name}: {answer}");
                 answers.insert(name, answer);
             }
-            Err(error) => eprintln!("sample failed: {error}"),
+            Err(error) => {
+                eprintln!("sample failed: {error}");
+                failures += 1;
+                if failures >= 10 {
+                    // A down VTOP must not spin forever, and the samples
+                    // already saved keep their answers.
+                    break;
+                }
+            }
         }
     }
     std::fs::write(
@@ -70,7 +83,10 @@ async fn sample() -> Result<(Vec<u8>, String), Box<dyn std::error::Error>> {
     let prelogin = http
         .post(format!("{BASE}/vtop/prelogin/setup"))
         .header("Content-Type", "application/x-www-form-urlencoded")
-        .body(format!("_csrf={csrf}&flag=VTOP"))
+        .body(format!(
+            "_csrf={}&flag=VTOP",
+            vtop_client::http::url_encode(&csrf)
+        ))
         .send()
         .await?
         .error_for_status()?

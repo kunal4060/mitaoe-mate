@@ -1,5 +1,21 @@
 # MITAOE Mate — Red-Team 2 (fresh eyes, 4 loops)
 
+> **⚠️ Superseded in part — snapshot of 21 Dec 2026 (~16:40 IST), banner
+> added 21 Dec 2026.** This report describes the tree as it was during the
+> review; fixes landed the same day, so individual claims below may no
+> longer match the current tree. Known-superseded examples: the workspace
+> is now **17 members**, not 14 (`erp-proto`, `public-proto` and
+> `mmate-mcp` have joined `rust/Cargo.toml`); the one backed-up file is
+> now **`files/settings.json`** (settings-only, per
+> `app/res/xml/data_extraction_rules.xml`/`backup_rules.xml`), not
+> `settings.xml` legacy prefs; and `scripts/check-changed.sh` no longer
+> breaks on `erp-proto` (now a workspace member, covered by its checks).
+> Likewise, `vmate-core`'s convex-client/vitian-proto/vtop-proof
+> dependencies are now optional and off by default. Treat every finding
+> below as historical until re-verified against the current tree and
+> `docs/PLAN.md`; do not act on a claim here without that check. Findings
+> not listed above are not thereby declared fixed.
+
 21 Dec 2026. Kunal's order: like the design review caught mistakes, hunt what
 else could be wrong that nobody has checked yet, in 3–4 loops. Previous
 checks (plan review 31 findings, design review P0×4/P1×12, ERP recon, web

@@ -118,7 +118,23 @@ impl fmt::Debug for FileLink {
 
 impl CourseView {
     pub fn add_plan(&mut self, detail: CoursePageDetail) {
-        self.updated_at = self.updated_at.min(detail.update_time as i64);
+        // A plan naming another class (a stale cache file, a VTOP
+        // response for the wrong section) is not the selected
+        // section's plan; showing its lectures under this section
+        // would mislead. A blank class id names nothing either way.
+        let named = detail.class.class_id.trim();
+        // With nothing selected there is no section this plan is
+        // "the selected section's" plan for; attaching a named one
+        // would show its lectures under no (or a later-picked) section.
+        if !named.is_empty()
+            && self
+                .selected
+                .as_deref()
+                .is_none_or(|selected| selected.trim() != named)
+        {
+            return;
+        }
+        self.updated_at = self.updated_at.min(i64::try_from(detail.update_time).unwrap_or(i64::MAX));
         self.plan = Some(CoursePlan {
             class_id: detail.class.class_id,
             syllabus_path: detail.syllabus_path,
@@ -152,7 +168,11 @@ impl From<CoursePageCourses> for CoursePage {
         let mut groups: Vec<CourseGroup> = Vec::new();
         for course in data.courses {
             let part = CoursePart::from(course);
-            match groups.iter_mut().find(|group| group.code == part.code) {
+            // A blank code identifies nothing: blank-coded courses are
+            // each their own group, not one merged pseudo-course.
+            match groups.iter_mut().find(|group| {
+                !part.code.is_empty() && group.code.eq_ignore_ascii_case(&part.code)
+            }) {
                 Some(group) => group.parts.push(part),
                 None => groups.push(CourseGroup {
                     code: part.code.clone(),
@@ -163,7 +183,7 @@ impl From<CoursePageCourses> for CoursePage {
         }
         Self {
             semester_id: data.semester_id,
-            updated_at: data.update_time as i64,
+            updated_at: i64::try_from(data.update_time).unwrap_or(i64::MAX),
             groups,
         }
     }
@@ -196,6 +216,11 @@ fn material_label(label: &str) -> String {
     }
 }
 
+/// A faculty name without VTOP's " - SCHOOL" suffix, normalised.
+fn faculty_norm(value: &str) -> String {
+    norm(value.split(" - ").next().unwrap_or_default())
+}
+
 fn norm(value: &str) -> String {
     value
         .split_whitespace()
@@ -222,35 +247,49 @@ pub fn my_class<'a>(
     timetable: Option<&TimetableData>,
 ) -> Option<&'a CoursePageClass> {
     let (timetable, first) = (timetable?, classes.first()?);
+    // A blank code would match every blank-coded timetable slot.
+    if first.course_code.trim().is_empty() {
+        return None;
+    }
     let mine: Vec<_> = timetable
         .slots
         .iter()
-        .filter(|slot| slot.course_code.trim() == first.course_code.trim())
+        .filter(|slot| {
+            slot.course_code
+                .trim()
+                .eq_ignore_ascii_case(first.course_code.trim())
+        })
         .collect();
     if mine.is_empty() {
         return None;
     }
     let faculty: HashSet<String> = mine
         .iter()
-        .map(|slot| norm(slot.faculty.split(" - ").next().unwrap_or_default()))
+        .map(|slot| faculty_norm(&slot.faculty))
+        .filter(|name| !name.is_empty())
         .collect();
     let slots: HashSet<String> = mine
         .iter()
         .flat_map(|slot| slot_tokens(&slot.slot))
         .collect();
+    // Only sections of this course, taught by the timetable's faculty.
+    // Falling back to slot alone when no faculty matches can pick a
+    // different teacher's section that merely shares the slot; the
+    // doc's contract is same code and faculty, else unsettled.
     let by_faculty: Vec<_> = classes
         .iter()
-        .filter(|class| faculty.contains(&norm(&class.faculty)))
+        .filter(|class| {
+            class
+                .course_code
+                .trim()
+                .eq_ignore_ascii_case(first.course_code.trim())
+                && faculty.contains(&faculty_norm(&class.faculty))
+        })
         .collect();
     if let [only] = by_faculty.as_slice() {
         return Some(only);
     }
-    let pool = if by_faculty.is_empty() {
-        classes.iter().collect()
-    } else {
-        by_faculty
-    };
-    let by_slot: Vec<_> = pool
+    let by_slot: Vec<_> = by_faculty
         .into_iter()
         .filter(|class| !slot_tokens(&class.slot).is_disjoint(&slots))
         .collect();

@@ -11,13 +11,22 @@ import org.xml.sax.SAXException
 
 class SpreadsheetTest {
     private fun xlsx(entries: Map<String, String>): File {
-        val file = Files.createTempFile("spreadsheet-test-", ".xlsx").toFile()
-        ZipOutputStream(file.outputStream()).use { zip ->
-            for ((name, content) in entries) {
-                zip.putNextEntry(ZipEntry(name))
-                zip.write(content.encodeToByteArray())
-                zip.closeEntry()
+        // deleteOnExit is the backstop for the finally-delete() calls below,
+        // whose result is deliberately unchecked (asserting in a finally
+        // would mask the real failure); a zip write that throws must not
+        // leak the temp file either.
+        val file = Files.createTempFile("spreadsheet-test-", ".xlsx").toFile().apply { deleteOnExit() }
+        try {
+            ZipOutputStream(file.outputStream()).use { zip ->
+                for ((name, content) in entries) {
+                    zip.putNextEntry(ZipEntry(name))
+                    zip.write(content.encodeToByteArray())
+                    zip.closeEntry()
+                }
             }
+        } catch (e: Throwable) {
+            file.delete()
+            throw e
         }
         return file
     }
@@ -78,20 +87,24 @@ class SpreadsheetTest {
 
     @Test
     fun `rejects XXE DOCTYPE declarations`() {
-        val secret = Files.createTempFile("xxe-secret-", ".txt").toFile().apply { writeText("TOP_SECRET") }
-        val file = xlsx(
-            workbookEntries(
-                sheetXml = """<?xml version="1.0" encoding="UTF-8"?>
-                <!DOCTYPE worksheet [<!ENTITY xxe SYSTEM "${secret.toURI()}">]>
-                <worksheet><sheetData>
-                  <row r="1"><c r="A1" t="inlineStr"><is><t>&xxe;</t></is></c></row>
-                </sheetData></worksheet>""",
-            ),
-        )
+        val secret = Files.createTempFile("xxe-secret-", ".txt").toFile().apply { deleteOnExit(); writeText("TOP_SECRET") }
         try {
-            assertFailsWith<SAXException> { readSpreadsheet(file) }
+            val file = xlsx(
+                workbookEntries(
+                    sheetXml = """<?xml version="1.0" encoding="UTF-8"?>
+                    <!DOCTYPE worksheet [<!ENTITY xxe SYSTEM "${secret.toURI()}">]>
+                    <worksheet><sheetData>
+                      <row r="1"><c r="A1" t="inlineStr"><is><t>&xxe;</t></is></c></row>
+                    </sheetData></worksheet>""",
+                ),
+            )
+            try {
+                assertFailsWith<SAXException> { readSpreadsheet(file) }
+            } finally {
+                file.delete()
+            }
         } finally {
-            file.delete()
+            // Even if building the workbook above throws.
             secret.delete()
         }
     }
@@ -122,6 +135,51 @@ class SpreadsheetTest {
             assertEquals(mapOf("Menu" to listOf(listOf("Safe"))), tables)
         } finally {
             file.delete()
+        }
+    }
+
+    @Test
+    fun `rejects a zip-bomb XML part instead of parsing it into memory`() {
+        // ~33 MiB of one repeated byte compresses to almost nothing, so the
+        // compressed import cap never sees it; the row/col caps apply only
+        // after a DOM parse that would already have allocated for all of it.
+        val file = xlsx(
+            workbookEntries(
+                sheetXml = "<worksheet><!--" + "x".repeat(33 * 1024 * 1024) + "--></worksheet>",
+            ),
+        )
+        try {
+            val error = assertFailsWith<IllegalStateException> { readSpreadsheet(file) }
+            assertEquals("Spreadsheet part too large", error.message)
+        } finally {
+            file.delete()
+        }
+    }
+
+    @Test
+    fun `rejects too many sheets and duplicate sheet names`() {
+        fun workbook(sheets: String): Map<String, String> = mapOf(
+            "xl/workbook.xml" to
+                """<workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>$sheets</sheets></workbook>""",
+            "xl/_rels/workbook.xml.rels" to
+                """<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>""",
+            "xl/worksheets/sheet1.xml" to "<worksheet><sheetData/></worksheet>",
+        )
+        // Every listed sheet is parsed whole, so the list itself is bounded.
+        val many = xlsx(workbook((1..65).joinToString("") { """<sheet name="S$it" sheetId="$it" r:id="rId1"/>""" }))
+        try {
+            assertFailsWith<IllegalStateException> { readSpreadsheet(many) }
+        } finally {
+            many.delete()
+        }
+        // Duplicate names would silently overwrite each other in the map.
+        val duplicate = xlsx(
+            workbook("""<sheet name="Menu" sheetId="1" r:id="rId1"/><sheet name="Menu" sheetId="2" r:id="rId1"/>"""),
+        )
+        try {
+            assertFailsWith<IllegalStateException> { readSpreadsheet(duplicate) }
+        } finally {
+            duplicate.delete()
         }
     }
 }

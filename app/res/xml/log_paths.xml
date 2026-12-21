@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- What the ".logs" FileProvider may share: the log files and exports made from them, and
-     Docs files opened in another app (course page files). -->
+<!-- What the ".logs" FileProvider may share: files staged under cache/share (the Inspector's
+     log export, PDFs, Wrapped images, staged Docs/course files) and legacy Docs files under
+     files/docs opened in another app. The raw logs live in cache/logs and are deliberately
+     not a root here: only the staged export in cache/share may leave the app. -->
 <paths>
-  <files-path name="logs" path="logs/" />
   <cache-path name="share" path="share/" />
   <files-path name="docs" path="docs/" />
 </paths>

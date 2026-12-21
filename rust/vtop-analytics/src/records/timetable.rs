@@ -54,15 +54,23 @@ pub fn timetable_days(
     };
     let last_day = calendar.and_then(SemesterCalendar::last_class_day);
     // Days from `from_day` to the last class day on which a class meets.
-    let class_days: Vec<i32> = last_day.map_or_else(Vec::new, |last| {
-        (from_day..=last)
+    // Walk the listed class days, not the raw range: off them every
+    // slot is Off (the range ends at a listed day, so the calendar
+    // covers it), and a drifted far-future last day would otherwise
+    // iterate billions of empty days.
+    let class_days: Vec<i32> = match (calendar, last_day) {
+        (Some(calendar), Some(last)) => calendar
+            .class_days()
+            .into_iter()
+            .filter(|&day| (from_day..=last).contains(&day))
             .filter(|&day| {
                 schedule(day)
                     .iter()
                     .any(|slot| state(slot, day) != ClassDay::Off)
             })
-            .collect()
-    });
+            .collect(),
+        _ => Vec::new(),
+    };
     // The day each course (code, kind) meets for the last time, looking back
     // from the last class day.
     let mut last_class: HashMap<(&str, ClassKind), i32> = HashMap::new();
@@ -75,19 +83,30 @@ pub fn timetable_days(
             .map(|slot| (slot.code.as_str(), slot.kind))
             .collect::<HashSet<_>>()
             .len();
-        let mut day = last;
-        while day >= first && last_class.len() < courses {
-            for slot in schedule(day) {
-                if state(slot, day) == ClassDay::Held {
-                    last_class
-                        .entry((slot.code.as_str(), slot.kind))
-                        .or_insert(day);
+        // Listed class days only, newest first (Held happens nowhere
+        // else at or before the last class day): the raw day-by-day
+        // walk back is unbounded on a drifted calendar.
+        if let Some(calendar) = calendar {
+            for day in calendar
+                .class_days()
+                .into_iter()
+                .rev()
+                .filter(|&day| (first..=last).contains(&day))
+            {
+                if last_class.len() >= courses {
+                    break;
+                }
+                for slot in schedule(day) {
+                    if state(slot, day) == ClassDay::Held {
+                        last_class
+                            .entry((slot.code.as_str(), slot.kind))
+                            .or_insert(day);
+                    }
                 }
             }
-            day -= 1;
         }
     }
-    (from_day..from_day + count.max(0))
+    (from_day..from_day.saturating_add(count.max(0)))
         .map(|day| {
             let classes: Vec<DayClass> = schedule(day)
                 .into_iter()
@@ -143,8 +162,14 @@ pub fn next_classes(
     calendar: Option<&SemesterCalendar>,
 ) -> Vec<NextClass> {
     let calendar = calendar.filter(|calendar| !calendar.is_empty());
-    let local = now_unix + i64::from(utc_offset_minutes) * 60;
-    let today = local.div_euclid(86_400) as i32;
+    // Saturating and clamped: an extreme now/offset must not overflow
+    // (panic in debug, wrap in release) or cast-wrap to a wrong day.
+    let local = now_unix.saturating_add(i64::from(utc_offset_minutes) * 60);
+    let today = i32::try_from(local.div_euclid(86_400)).unwrap_or(if local < 0 {
+        i32::MIN
+    } else {
+        i32::MAX
+    });
     let minute = (local.rem_euclid(86_400) / 60) as i32;
     let lab_days = |code: &str| -> Vec<i32> {
         slots
@@ -155,7 +180,7 @@ pub fn next_classes(
     };
     let mut next: Vec<NextClass> = Vec::new();
     for days_ahead in 0..=if calendar.is_some() { 28 } else { 7 } {
-        let day = today + days_ahead;
+        let day = today.saturating_add(days_ahead);
         let order = calendar.map_or_else(
             || i32::from(dates::weekday(i64::from(day)).mon0()),
             |calendar| calendar.weekday_of(day),
@@ -220,10 +245,17 @@ impl From<TimetableData> for Timetable {
                     })
                     .and_then(|course| credits(&course.credits))
                     .or_else(|| credits(&slot.credits));
+                let start = minutes(&slot.start_time)?;
+                let end = minutes(&slot.end_time)?;
+                // A reversed/zero range is not a class: keeping it poisons every
+                // remaining/countdown/duration computed from it downstream.
+                if end <= start {
+                    return None;
+                }
                 Some(ClassSlot {
                     day: i32::from(Weekday::parse_short_ascii_ci(slot.day.trim())?.mon0()),
-                    start: minutes(&slot.start_time)?,
-                    end: minutes(&slot.end_time)?,
+                    start,
+                    end,
                     code: slot.course_code,
                     name: slot.name,
                     kind: slot.kind.into(),
@@ -236,7 +268,10 @@ impl From<TimetableData> for Timetable {
             })
             .collect();
         slots.sort_by_key(|slot| (slot.day, slot.start));
-        // Join back-to-back periods of the same lab into one session.
+        // Join back-to-back periods of the same lab into one session. Only truly
+        // contiguous periods in the same room with the same faculty merge: the same
+        // lab code again in the afternoon (or in another room) is a second session,
+        // and merging across the gap would invent one mega-session covering the break.
         let mut merged: Vec<ClassSlot> = Vec::with_capacity(slots.len());
         for slot in slots {
             match merged.last_mut() {
@@ -244,7 +279,11 @@ impl From<TimetableData> for Timetable {
                     if prev.day == slot.day
                         && prev.kind == ClassKind::Lab
                         && slot.kind == ClassKind::Lab
-                        && prev.code == slot.code =>
+                        && prev.code == slot.code
+                        && prev.end == slot.start
+                        && prev.room == slot.room
+                        && prev.block == slot.block
+                        && prev.faculty == slot.faculty =>
                 {
                     prev.end = slot.end;
                     prev.slot = format!("{}+{}", prev.slot, slot.slot);
@@ -270,7 +309,7 @@ impl From<TimetableData> for Timetable {
             .collect();
         Self {
             semester_id: data.semester_id,
-            updated_at: data.update_time as i64,
+            updated_at: i64::try_from(data.update_time).unwrap_or(0),
             slots: merged,
             courses,
         }

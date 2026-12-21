@@ -8,9 +8,9 @@ use vmate_domain::forwarding::{
     ForwardingReadiness, InboxUpdate, MailPayload, Mailbox, MailboxState, Progress, Setup,
 };
 use vmate_domain::policy::consent::{
-    ConsentAnswer, ConsentAsk, ConsentDecision, ConsentEffect, ConsentMachine, CookieAnswer,
-    CookieGateCheck, CookieKind, CookiePayload, DeniedWhy, HandoverAnswer, HandoverSheetPhase,
-    RegnoAnswer, SentWhy,
+    ConsentAnswer, ConsentAsk, ConsentDecision, ConsentEffect, ConsentMachine, ConsentScope,
+    CookieAnswer, CookieGateCheck, CookieKind, CookiePayload, DeniedWhy, HandoverAnswer,
+    HandoverSheetPhase, RegnoAnswer, SentWhy,
 };
 use vmate_domain::policy::handover_board::{
     Board, HandoverAsk, HandoverEvent, HandoverStatus, Request, Start,
@@ -25,6 +25,11 @@ use vmate_domain::policy::queue::{
 };
 use vmate_domain::policy::route_plan::{Outcome, Route, RoutePlan, SKIP_S};
 use vmate_domain::policy::tries::TriesState;
+
+/// The one scope the consent proptest drives per kind (grants are scope-exact).
+fn consent_scope(kind: CookieKind) -> ConsentScope {
+    ConsentScope::new(kind, CookiePayload::Cookie, "sync", "vmate.example")
+}
 
 fn run_key_strategy() -> impl Strategy<Value = RunKey> {
     prop_oneof![
@@ -661,7 +666,14 @@ proptest! {
 
             match op {
                 ConsentOp::BeginCheck { flow, kind, ask, attended } => {
-                    let check = machine.begin_cookie_check(flow, kind, ask, true, attended, now_s);
+                    let check = machine.begin_cookie_check(
+                        flow,
+                        &consent_scope(kind),
+                        ask,
+                        true,
+                        attended,
+                        now_s,
+                    );
                     if flow.is_empty() {
                         prop_assert_eq!(
                             check,
@@ -672,7 +684,7 @@ proptest! {
                             check,
                             CookieGateCheck::Decided(ConsentDecision::Denied(DeniedWhy::Unattended))
                         );
-                    } else if machine.is_remembered(kind) {
+                    } else if machine.is_remembered(&consent_scope(kind)) {
                         prop_assert_eq!(
                             check,
                             CookieGateCheck::Decided(ConsentDecision::Sent(SentWhy::Remembered))
@@ -693,21 +705,24 @@ proptest! {
                     }
                 }
                 ConsentOp::FinishCheck { flow, kind, answer } => {
-                    let finished = machine.finish_cookie_check(flow, kind, answer, now_s);
+                    let finished =
+                        machine.finish_cookie_check(flow, &consent_scope(kind), answer, now_s);
+                    let had_leader = in_flight_waiters.contains_key(&(flow.to_owned(), kind));
                     let expected_waiters = in_flight_waiters
                         .remove(&(flow.to_owned(), kind))
                         .unwrap_or_default();
                     prop_assert_eq!(finished.waiter_ids, expected_waiters);
+                    // A finish with no in-flight leader records and sends nothing.
                     prop_assert_eq!(
                         finished.save_remembered,
-                        matches!(answer, CookieAnswer::Allow { remember: true })
+                        had_leader && matches!(answer, CookieAnswer::Allow { remember: true })
                     );
-                    let allow = matches!(answer, CookieAnswer::Allow { .. });
+                    let allow = had_leader && matches!(answer, CookieAnswer::Allow { .. });
                     prop_assert_eq!(finished.leader_decision.is_sent(), allow);
                     prop_assert_eq!(finished.waiter_decision.is_sent(), allow);
                 }
                 ConsentOp::CancelCheck { flow, kind } => {
-                    let cancelled = machine.cancel_cookie_check(flow, kind);
+                    let cancelled = machine.cancel_cookie_check(flow, &consent_scope(kind));
                     let expected_waiters = in_flight_waiters
                         .remove(&(flow.to_owned(), kind))
                         .unwrap_or_default();
@@ -845,12 +860,28 @@ proptest! {
         } else {
             CookieAnswer::Deny
         };
-        let finished = machine.finish_cookie_check("f-back", back_kind, back_answer, recorded_at);
+        prop_assert_eq!(
+            machine.begin_cookie_check(
+                "f-back",
+                &consent_scope(back_kind),
+                true,
+                true,
+                true,
+                recorded_at,
+            ),
+            CookieGateCheck::AskLeader
+        );
+        let finished = machine.finish_cookie_check(
+            "f-back",
+            &consent_scope(back_kind),
+            back_answer,
+            recorded_at,
+        );
         prop_assert_eq!(finished.leader_decision.is_sent(), back_allow);
         prop_assert!(!finished.save_remembered);
         let check = machine.begin_cookie_check(
             "f-back",
-            back_kind,
+            &consent_scope(back_kind),
             false,
             true,
             true,

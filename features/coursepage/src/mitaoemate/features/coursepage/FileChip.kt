@@ -6,6 +6,9 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.style.TextOverflow
 import mitaoemate.ui.AppTheme
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -16,8 +19,11 @@ internal fun FileChip(icon: ImageVector, label: String, busy: Boolean, onPress: 
     val (fill, onFill) = if (solid) tones.accent to tones.onAccent else tones.accentTone.subtle to tones.accentTone.onSubtle
     AssistChip(
         { if (!busy) onPress() },
-        { Text(label, style = MaterialTheme.typography.labelLarge) },
-        modifier,
+        // One line: an ERP material label can be filename-long, and a wrapping
+        // chip would grow taller than its FlowRow neighbours.
+        { Text(label, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        // Busy stays enabled (no grey-out mid-download) but is announced, and taps no-op.
+        modifier.semantics { if (busy) stateDescription = "Downloading" },
         leadingIcon = {
             AnimatedContent(busy, transitionSpec = { (fadeIn(motion.fastEffectsSpec()) + scaleIn(motion.fastSpatialSpec())) togetherWith fadeOut(motion.fastEffectsSpec()) }, label = "file-chip") { loading ->
                 if (loading) LoadingIndicator(Modifier.size(AssistChipDefaults.IconSize), if (solid) onFill else LoadingIndicatorDefaults.indicatorColor)

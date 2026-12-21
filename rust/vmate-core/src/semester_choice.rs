@@ -13,11 +13,13 @@ use vmate_domain::policy::problem::Problem;
 use vtop_analytics::records::Semesters;
 
 #[derive(Debug, Clone)]
+/// Cache reads and the refresh transitions [`Inner::finished`] does not
+/// supersede; a refresh success is applied there, never as an event, so a
+/// late older list cannot overwrite a newer one.
 pub(crate) enum SemesterEvent {
     /// The cached list (None: none, e.g. after sign-out).
     CacheRead(Option<Semesters>),
     RefreshStarted,
-    RefreshSucceeded(Semesters),
     RefreshFailed(Problem),
     /// The refresh stopped without an answer (its screen went).
     RefreshCancelled,
@@ -29,6 +31,21 @@ pub(crate) fn next(state: SemesterState, event: SemesterEvent) -> SemesterState 
     use SemesterEvent as E;
     use SemesterState as S;
     match (state, event) {
+        // A cache read that started before a refresh landed can finish after
+        // it, carrying the older list (and the pick as it then was): it must
+        // not clobber the newer list shown, the same guard a refresh success
+        // gets in `Inner::finished`. Equal timestamps still apply — a pick
+        // re-reads the same list with the new selection.
+        (
+            S::Ready {
+                semesters: shown,
+                activity,
+            },
+            E::CacheRead(Some(semesters)),
+        ) if semesters.updated_at < shown.updated_at => S::Ready {
+            semesters: shown,
+            activity,
+        },
         (state, E::CacheRead(Some(semesters))) => S::Ready {
             semesters,
             activity: match state {
@@ -43,16 +60,16 @@ pub(crate) fn next(state: SemesterState, event: SemesterEvent) -> SemesterState 
             PageActivity::Refreshing { .. } => S::Loading,
             _ => S::None,
         },
+        // No cached list: a past refresh failure was about the list/account that
+        // just went, so it must not greet the next account's picker as its own.
+        // Loading stays: a refresh is still in flight and may bring a list.
+        (S::Failed { .. }, E::CacheRead(None)) => S::None,
         (state, E::CacheRead(None)) => state,
         (S::Ready { semesters, .. }, E::RefreshStarted) => S::Ready {
             semesters,
             activity: REFRESHING,
         },
         (_, E::RefreshStarted) => S::Loading,
-        (_, E::RefreshSucceeded(semesters)) => S::Ready {
-            semesters,
-            activity: PageActivity::Idle,
-        },
         (S::Ready { semesters, .. }, E::RefreshFailed(problem)) => S::Ready {
             semesters,
             activity: PageActivity::Stale { problem },
@@ -74,31 +91,138 @@ pub(crate) fn next(state: SemesterState, event: SemesterEvent) -> SemesterState 
 }
 
 /// The state, changed by one event at a time.
+#[derive(Default)]
 pub(crate) struct Choice {
-    state: Mutex<SemesterState>,
+    inner: Mutex<Inner>,
 }
 
-impl Default for Choice {
-    fn default() -> Self {
-        Self {
-            state: Mutex::new(SemesterState::None),
+/// How one refresh ended.
+enum RefreshOutcome {
+    Succeeded(Semesters),
+    Failed(Problem),
+    Cancelled,
+}
+
+/// The state plus which refreshes are still out. Refreshes overlap in practice
+/// (the picker, Settings and a page can all ask at once, and a retry tap used
+/// to spawn another), and they finish out of order: without this, an older
+/// refresh finishing late overwrote a newer list, its failure bannered over a
+/// fresh success, and one refresh being dropped settled the spinner while
+/// another was still loading.
+#[derive(Default)]
+struct Inner {
+    state: SemesterState,
+    /// Refreshes started and not yet finished.
+    in_flight: usize,
+    /// Sequence number of the last refresh started (0: none yet).
+    started: u64,
+    /// Sequence number of the last refresh whose list was applied.
+    applied: u64,
+}
+
+impl Inner {
+    /// A refresh starts; its sequence number, to hand back to [`Inner::finished`].
+    fn started(&mut self) -> u64 {
+        self.started += 1;
+        self.in_flight += 1;
+        self.state = next(
+            std::mem::replace(&mut self.state, SemesterState::None),
+            SemesterEvent::RefreshStarted,
+        );
+        self.started
+    }
+
+    /// Refresh `seq` ended. A success applies only if no newer-started refresh
+    /// already applied one and it is not older than the list shown; a failure
+    /// surfaces only once nothing is still loading and no newer-started
+    /// refresh already succeeded; a cancellation settles only the last one out.
+    fn finished(&mut self, seq: u64, outcome: RefreshOutcome) {
+        self.in_flight = self.in_flight.saturating_sub(1);
+        let still_loading = self.in_flight > 0;
+        match outcome {
+            RefreshOutcome::Succeeded(fresh) => {
+                let older_than_shown = matches!(
+                    &self.state,
+                    SemesterState::Ready { semesters, .. } if fresh.updated_at < semesters.updated_at
+                );
+                if seq < self.applied || older_than_shown {
+                    self.settle(still_loading);
+                } else {
+                    self.applied = seq;
+                    self.state = SemesterState::Ready {
+                        semesters: fresh,
+                        activity: if still_loading {
+                            REFRESHING
+                        } else {
+                            PageActivity::Idle
+                        },
+                    };
+                }
+            }
+            RefreshOutcome::Failed(problem) => {
+                if still_loading || seq < self.applied {
+                    self.settle(still_loading);
+                } else {
+                    self.state = next(
+                        std::mem::replace(&mut self.state, SemesterState::None),
+                        SemesterEvent::RefreshFailed(problem),
+                    );
+                }
+            }
+            RefreshOutcome::Cancelled => {
+                if still_loading {
+                    self.settle(true);
+                } else {
+                    self.state = next(
+                        std::mem::replace(&mut self.state, SemesterState::None),
+                        SemesterEvent::RefreshCancelled,
+                    );
+                }
+            }
+        }
+    }
+
+    /// Keeps the list shown, with the activity the remaining refreshes imply:
+    /// still refreshing while any is out, settled once none is. A stale
+    /// problem is dropped when settling — the refresh that just ended was
+    /// superseded by a success, so its failure is not news.
+    fn settle(&mut self, still_loading: bool) {
+        if let SemesterState::Ready { activity, .. } = &mut self.state {
+            *activity = if still_loading {
+                REFRESHING
+            } else {
+                PageActivity::Idle
+            };
+        } else if !still_loading && matches!(self.state, SemesterState::Loading) {
+            self.state = SemesterState::None;
         }
     }
 }
 
 impl Core {
-    /// Applies `event` and puts it in the shell, dropping `sync.choice.state` before calling
+    /// Applies `event` and puts it in the shell, dropping the choice lock before calling
     /// `pick_changed` (which acquires `Core::phase` and may write `SettingsStore`).
     fn on_semesters(&self, event: SemesterEvent) -> SemesterState {
+        self.apply_choice(|inner| {
+            inner.state = next(
+                std::mem::replace(&mut inner.state, SemesterState::None),
+                event,
+            );
+        })
+    }
+
+    /// Mutates the choice under its lock, pushes the result to the shell, then
+    /// lets the phase follow — the lock is dropped before `pick_changed`.
+    fn apply_choice(&self, mutate: impl FnOnce(&mut Inner)) -> SemesterState {
         let now = {
-            let mut state = self
+            let mut inner = self
                 .sync
                 .choice
-                .state
+                .inner
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
-            *state = next(std::mem::replace(&mut *state, SemesterState::None), event);
-            let now = state.clone();
+            mutate(&mut inner);
+            let now = inner.state.clone();
             self.events
                 .shell
                 .update(|view| view.semesters = now.clone());
@@ -106,6 +230,16 @@ impl Core {
         };
         self.pick_changed(&now);
         now
+    }
+
+    fn refresh_started(&self) -> u64 {
+        let mut seq = 0;
+        self.apply_choice(|inner| seq = inner.started());
+        seq
+    }
+
+    fn refresh_finished(&self, seq: u64, outcome: RefreshOutcome) {
+        self.apply_choice(|inner| inner.finished(seq, outcome));
     }
 
     /// The semester pages show: the pick, if the cached list still has it.
@@ -117,13 +251,15 @@ impl Core {
 /// Ends a refresh dropped before its answer as cancelled.
 struct Refreshing<'a> {
     core: &'a Core,
+    seq: u64,
     armed: bool,
 }
 
 impl Drop for Refreshing<'_> {
     fn drop(&mut self) {
         if self.armed {
-            self.core.on_semesters(SemesterEvent::RefreshCancelled);
+            self.core
+                .refresh_finished(self.seq, RefreshOutcome::Cancelled);
         }
     }
 }
@@ -138,9 +274,10 @@ impl Core {
 
     /// Fetches the list from VTOP; a failure is kept in the state.
     pub async fn semester_refresh(&self, flow: String, trigger: String) {
-        self.on_semesters(SemesterEvent::RefreshStarted);
+        let seq = self.refresh_started();
         let mut guard = Refreshing {
             core: self,
+            seq,
             armed: true,
         };
         let fetched = self
@@ -156,7 +293,7 @@ impl Core {
         match fetched {
             Ok(fresh) => {
                 let count = fresh.items.len().to_string();
-                self.on_semesters(SemesterEvent::RefreshSucceeded(fresh));
+                self.refresh_finished(seq, RefreshOutcome::Succeeded(fresh));
                 log_ui(
                     "info",
                     &flow,
@@ -167,7 +304,7 @@ impl Core {
             Err(error) => {
                 let problem = Problem::of(&error, &flow, false);
                 let kind = format!("{:?}", problem.kind);
-                self.on_semesters(SemesterEvent::RefreshFailed(problem));
+                self.refresh_finished(seq, RefreshOutcome::Failed(problem));
                 log_ui(
                     "warn",
                     &flow,

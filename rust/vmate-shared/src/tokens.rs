@@ -7,13 +7,21 @@ pub fn hash(secret: &str) -> String {
     hex::encode(Sha256::digest(secret.as_bytes()))
 }
 
-/// Compares two hashes without an early exit.
+/// Compares two hashes without an early exit, and without the length
+/// check short-circuiting before the bytes are looked at: the loop runs
+/// over the longer input (zero-padding the shorter) and the length
+/// difference is folded into the same accumulator.
 pub fn hashes_equal(a: &str, b: &str) -> bool {
-    a.len() == b.len()
-        && a.bytes()
-            .zip(b.bytes())
-            .fold(0u8, |acc, (x, y)| acc | (x ^ y))
-            == 0
+    let mut diff = a.len() ^ b.len();
+    let pairs = a
+        .bytes()
+        .chain(std::iter::repeat(0))
+        .zip(b.bytes().chain(std::iter::repeat(0)))
+        .take(a.len().max(b.len()));
+    for (x, y) in pairs {
+        diff |= usize::from(x ^ y);
+    }
+    diff == 0
 }
 
 #[cfg(test)]
@@ -37,5 +45,9 @@ mod tests {
         assert!(hashes_equal(&hash("a"), &hash("a")));
         assert!(!hashes_equal(&hash("a"), &hash("b")));
         assert!(!hashes_equal("ab", "abc"));
+        assert!(hashes_equal("", ""));
+        // Zero-padding must not make a prefix equal to the whole string.
+        assert!(!hashes_equal("a", "a\0"));
+        assert!(!hashes_equal("", "\0"));
     }
 }

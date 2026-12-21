@@ -8,6 +8,11 @@ import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -27,15 +32,20 @@ internal fun PlanCalendar(
     onTap: (Int) -> Unit,
     modifier: Modifier = Modifier,
     shape: Shape = AppTheme.shapes.pill,
+    // What a marked day means ("attending", "skipping"), for TalkBack: the
+    // tone alone does not say it.
+    labelOf: (Int) -> String? = { null },
     corner: @Composable BoxScope.(day: Int, tone: Tone?) -> Unit = { _, _ -> },
 ) {
     val scheme = MaterialTheme.colorScheme
     val open = days.toSet()
     Column(modifier, verticalArrangement = Arrangement.spacedBy(Space.md)) {
-        for (first in days.map { firstOfMonth(it) }.distinct()) {
+        // Sorted: an unsorted plan must not render February above January,
+        // and the year belongs in the title across a December–January plan.
+        for (first in days.map { firstOfMonth(it) }.distinct().sorted()) {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(formatDay(first, "MMMM"), style = MaterialTheme.typography.labelLarge, color = scheme.onSurfaceVariant)
-                Row(Modifier.fillMaxWidth()) {
+                Text(formatDay(first, "MMMM yyyy"), style = MaterialTheme.typography.labelLarge, color = scheme.onSurfaceVariant)
+                Row(Modifier.fillMaxWidth().clearAndSetSemantics { }) {
                     for (d in listOf("M", "T", "W", "T", "F", "S", "S")) {
                         Text(d, Modifier.weight(1f), style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant, textAlign = TextAlign.Center)
                     }
@@ -46,11 +56,16 @@ internal fun PlanCalendar(
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         for (col in 0 until 7) {
                             val n = week * 7 + col - leading
-                            val day = first + n
-                            val usable = n in 0 until length && day in open
-                            val tone = if (usable) toneOf(day) else null
+                            // Long: first + n wraps past Int.MAX_VALUE for
+                            // a corrupt extreme month, and the wrapped day
+                            // could match a real open day and tap it.
+                            val day = (first.toLong() + n)
+                                .takeIf { it in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong() }
+                                ?.toInt()?.takeIf { n in 0 until length && it in open }
+                            val usable = day != null
+                            val tone = day?.let { toneOf(it) }
                             Box(
-                                Modifier.weight(1f).height(44.dp)
+                                Modifier.weight(1f).height(48.dp)
                                     .then(
                                         when {
                                             tone != null -> Modifier.background(tone.subtle, shape).border(1.5.dp, tone.base, shape)
@@ -58,11 +73,20 @@ internal fun PlanCalendar(
                                             else -> Modifier
                                         },
                                     )
-                                    .then(if (usable) Modifier.clip(shape).clickable { onTap(day) }.testTag("$tag.$day") else Modifier),
+                                    .then(
+                                        day?.let { d ->
+                                            Modifier.clip(shape).clickable(role = Role.Button) { onTap(d) }.testTag("$tag.$d")
+                                                .semantics(mergeDescendants = true) {
+                                                    contentDescription = formatDay(d, "EEEE d MMMM") +
+                                                        (labelOf(d)?.let { ", $it" } ?: "")
+                                                    selected = tone != null
+                                                }
+                                        } ?: Modifier.clearAndSetSemantics { },
+                                    ),
                                 Alignment.Center,
                             ) {
                                 if (n !in 0 until length) return@Box
-                                if (usable) corner(day, tone)
+                                day?.let { corner(it, tone) }
                                 Text(
                                     "${n + 1}",
                                     style = MaterialTheme.typography.labelLarge.nums(),

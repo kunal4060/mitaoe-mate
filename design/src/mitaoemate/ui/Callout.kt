@@ -20,7 +20,7 @@ fun Callout(
     text: String,
     modifier: Modifier = Modifier,
     title: String? = null,
-    extra: @Composable () -> Unit = {},
+    extra: (@Composable () -> Unit)? = null,
 ) {
     val design = AppTheme.design
     design.surface.Container(
@@ -36,12 +36,17 @@ fun Callout(
             Row(horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
                 Icon(icon, null, Modifier.padding(top = 1.dp).size(18.dp), tint = tone.base)
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    title?.let { Text(it, style = MaterialTheme.typography.titleSmallEmphasized, color = tone.onSubtle) }
-                    Text(text, style = MaterialTheme.typography.bodySmall, color = tone.onSubtle)
+                    // Blank title/text rendered empty lines (plus their spacing).
+                    title?.takeIf { it.isNotBlank() }?.let { Text(it, style = MaterialTheme.typography.titleSmallEmphasized, color = tone.onSubtle) }
+                    if (text.isNotBlank()) Text(text, style = MaterialTheme.typography.bodySmall, color = tone.onSubtle)
                 }
             }
-            Spacer(Modifier.height(Space.xs))
-            extra()
+            // Only with an extra: the spacer alone added dead space under
+            // every plain callout (all current callers pass no extra).
+            extra?.let {
+                Spacer(Modifier.height(Space.xs))
+                it()
+            }
         }
     }
 }

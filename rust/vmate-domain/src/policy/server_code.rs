@@ -86,7 +86,12 @@ impl ServerCode {
             "not_invited" => Self::NotInvited,
             "server_error" => Self::ServerError,
             "identity_failed" => Self::IdentityFailed,
-            other => Self::Unknown(other.to_string()),
+            // The unknown code is logged (`code = code.as_str()`), so only a
+            // short token-shaped value is kept: a server answering with
+            // newlines or a huge string must not forge log lines or bloat
+            // them. Anything else collapses to a fixed marker.
+            other if is_token_shaped(other) => Self::Unknown(other.to_string()),
+            _ => Self::Unknown("unknown".to_string()),
         }
     }
 
@@ -132,6 +137,21 @@ impl ServerCode {
     }
 }
 
+/// Whether `code` looks like one of the contract's codes (`snake_case`
+/// tokens): 1–64 ASCII alphanumerics, `_`, `-` or `.`, starting with an
+/// alphanumeric. Everything the shared list names matches this.
+fn is_token_shaped(code: &str) -> bool {
+    !code.is_empty()
+        && code.len() <= 64
+        && code
+            .bytes()
+            .next()
+            .is_some_and(|first| first.is_ascii_alphanumeric())
+        && code
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
+}
+
 impl std::fmt::Display for ServerCode {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(self.as_str())
@@ -154,6 +174,31 @@ mod tests {
         let other = ServerCode::parse("future_code");
         assert_eq!(other, ServerCode::Unknown("future_code".into()));
         assert_eq!(other.as_str(), "future_code");
+    }
+
+    #[test]
+    fn unknown_codes_that_are_not_token_shaped_are_not_kept_verbatim() {
+        // Logged verbatim elsewhere: newlines/spaces/huge values from a
+        // misbehaving server must collapse to the fixed marker.
+        for raw in [
+            "",
+            "future code",
+            "future\ncode",
+            "future\r\nINFO forged log line",
+            "code;drop",
+            "_leading_underscore",
+            &"x".repeat(65),
+        ] {
+            assert_eq!(
+                ServerCode::parse(raw),
+                ServerCode::Unknown("unknown".into()),
+                "{raw:?}"
+            );
+        }
+        // Token-shaped future codes still round-trip for the logs.
+        for raw in ["mailbox_full", "quota-2.exceeded", &"x".repeat(64)] {
+            assert_eq!(ServerCode::parse(raw).as_str(), raw);
+        }
     }
 
     #[test]

@@ -162,6 +162,22 @@ fn attendance_without_registered_courses() {
     assert_same(&vtop, &page);
 }
 
+/// A slot change with no room named keeps only the saved room, not the
+/// saved slot: the old code would hide the change.
+#[test]
+fn attendance_slot_change_without_a_room() {
+    let vtop = vtop_attendance();
+    let none = read(json!({"coursePage": null}));
+    let mut resp = vitian_attendance();
+    for row in &mut resp.view_attendance_cal {
+        if &*row.course_code == "CSE4007" {
+            row.slot_name.0 = "C1+TC1".into();
+        }
+    }
+    let (page, _) = map_attendance(&resp, &none, FALL, Some(&vtop), 1).expect("fall");
+    assert_eq!(page.records[0].course_code, "AP2026272000055 - C1+TC1 - 315");
+}
+
 #[test]
 fn full_attendance() {
     let vtop: FullAttendanceData = read(json!({

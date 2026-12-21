@@ -331,15 +331,48 @@ struct SecretBoxAdapter {
 }
 
 impl SecretBoxAdapter {
-    fn path(&self, name: &str) -> PathBuf {
-        self.data_dir.join(format!("{name}.sealed"))
+    /// `<data_dir>/<name>.sealed`, with `name` confined to a bare token.
+    /// Today's names are constants ("gmail", "vitian_session"), but the
+    /// name was joined unchecked: a future caller feeding it anything
+    /// derived ("../settings", "/abs/path") would write, read and
+    /// `remove` a `.sealed` file outside the data dir — and mint a
+    /// Keystore key under that alias. Refuse, never rewrite.
+    fn path(&self, name: &str) -> Result<PathBuf, SecretError> {
+        let usable = (1..=64).contains(&name.len())
+            && !name.starts_with('.')
+            && !name.ends_with('.')
+            && !name.contains("..")
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+        if !usable {
+            return Err(SecretError::Unavailable {
+                reason: "bad secret name".into(),
+            });
+        }
+        Ok(self.data_dir.join(format!("{name}.sealed")))
     }
 }
 
+/// Sealed secrets are tokens/session JSON (a few KB); a `.sealed` file far
+/// past this is tampered or restored garbage and must not be read whole
+/// into memory (or handed to the Keystore) on every load.
+const MAX_SEALED_BYTES: usize = 1024 * 1024;
+/// Sealing adds IV/tag overhead, so a plain secret at the cap seals to
+/// slightly more: opening must accept that, or the secret just written
+/// could never be read back.
+const MAX_SEALED_FILE_BYTES: usize = MAX_SEALED_BYTES + 64 * 1024;
+
 impl SecretBox for SecretBoxAdapter {
     fn seal(&self, name: String, bytes: Vec<u8>) -> Result<(), SecretError> {
+        // Path first: a refused name must not mint a key either.
+        let path = self.path(&name)?;
+        if bytes.len() > MAX_SEALED_BYTES {
+            return Err(SecretError::Unavailable {
+                reason: "secret too large".into(),
+            });
+        }
         let sealed = self.secrets.seal(name.clone(), bytes)?;
-        let path = self.path(&name);
         if let Some(parent) = path.parent() {
             self.fs
                 .create_dir_all(parent)
@@ -355,9 +388,9 @@ impl SecretBox for SecretBoxAdapter {
     }
 
     fn open(&self, name: String) -> Result<Option<Vec<u8>>, SecretError> {
-        let path = self.path(&name);
-        let sealed = match self.fs.read_bytes(&path) {
-            Ok(bytes) => bytes,
+        let path = self.path(&name)?;
+        let sealed = match self.fs.read_capped_with_stamp(&path, MAX_SEALED_FILE_BYTES) {
+            Ok((bytes, _stamp)) => bytes,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => {
                 return Err(SecretError::Unavailable {
@@ -373,7 +406,7 @@ impl SecretBox for SecretBoxAdapter {
     }
 
     fn remove(&self, name: String) -> Result<(), SecretError> {
-        let path = self.path(&name);
+        let path = self.path(&name)?;
         match self.fs.remove_file(&path) {
             Ok(()) => Ok(()),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),

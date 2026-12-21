@@ -15,13 +15,16 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.composables.icons.lucide.Bell
 import com.composables.icons.lucide.BookOpenCheck
@@ -44,6 +47,8 @@ import mitaoemate.core.ChangeTone
 import mitaoemate.core.ChangesAction
 import mitaoemate.data.AppCore
 import mitaoemate.data.AppStore
+import mitaoemate.data.Problem
+import mitaoemate.data.ProblemKind
 import mitaoemate.data.attempt
 import mitaoemate.data.coreFlow
 import mitaoemate.data.epochDayOf
@@ -53,6 +58,7 @@ import mitaoemate.data.orNull
 import mitaoemate.observability.Log
 import mitaoemate.observability.flow
 import mitaoemate.observability.logAction
+import mitaoemate.platform.nanoTime
 import mitaoemate.platform.nowMs
 import mitaoemate.ui.AppDialog
 import mitaoemate.ui.AppTheme
@@ -63,8 +69,11 @@ import mitaoemate.ui.GroupItem
 import mitaoemate.ui.INBOX
 import mitaoemate.ui.LocalNav
 import mitaoemate.ui.Page
+import mitaoemate.ui.ProblemView
 import mitaoemate.ui.Route
 import mitaoemate.ui.StatusChip
+import mitaoemate.ui.ToastTone
+import mitaoemate.ui.showToast
 import mitaoemate.ui.Tone
 import mitaoemate.ui.clock
 import mitaoemate.ui.formatDay
@@ -76,13 +85,130 @@ import mitaoemate.ui.rememberHaptics
 import mitaoemate.ui.tappable
 
 /**
- * A screen to open from outside (a change notification, a launcher shortcut); the shell opens it
- * and clears it. One per activity: a launcher shortcut clears the task, and the activity on its way
- * out must not take the new one's request.
+ * A screen to open from outside (a change notification, a launcher shortcut, a finished
+ * shared-file import); the shell opens it and clears it. One per task: a launcher shortcut
+ * clears the task, and the activity on its way out must not take the new one's request, while
+ * a same-process recreation of the same activity record adopts the previous instance's holder
+ * (MainActivity.onCreate) so a request still waiting for the shell survives it.
+ *
+ * A request is not a standing order. It expires ([Pending.expiresAtMs]): one made while no shell
+ * is composed (booting, signed out, onboarding) must not yank the student to that screen whenever
+ * the shell eventually appears, however much later that is. A conditional request (an import
+ * finishing) also names the screen the student was on when the work started
+ * ([Pending.expectedTopKey], null when no shell was up then): it lands only if they are still
+ * there — or already on the target — when it completes, so a slow copy, a download-folder prompt
+ * or a queued batch finishing after the student moved on to something else never hijacks their
+ * navigation. The shell drops a request that does not land, showing its dropped toast instead
+ * when it carries one. Main thread only: the activity makes requests, the shell consumes them.
  */
+/**
+ * Monotonic ms for [OpenRequest] expiry: the wall clock can step (NTP, the student
+ * fixing the time), and a step backwards would keep a stale request alive to yank
+ * navigation whenever the shell eventually appears, while a step forwards would
+ * drop a fresh one. Same source the developer-tap window uses.
+ */
+internal fun monotonicMs(): Long = nanoTime() / 1_000_000
+
+/** The shell's name for the same monotonic source [OpenRequest] expiry is judged against. */
+internal fun openRequestNowMs(): Long = monotonicMs()
+
 class OpenRequest {
-    var screen by mutableStateOf<String?>(null)
+    data class Pending(
+        val id: Long,
+        val screen: String,
+        val expiresAtMs: Long,
+        val expectedTopKey: String?,
+        val conditional: Boolean,
+        val droppedTitle: String?,
+        val droppedBody: String?,
+    )
+
+    var pending by mutableStateOf<Pending?>(null)
+        private set
+
+    /**
+     * The shell's top route key while it is composed, published by the shell; null while no shell
+     * is up (boot, login, onboarding). A plain var, not snapshot state: the activity reads it on
+     * the main thread when a share arrives, and publishing it must not recompose anything.
+     */
+    var currentTopKey: String? = null
+
+    private var nextId = 0L
+
+    /**
+     * Dropped toasts of conditional requests that never reached the shell: replaced by a
+     * newer request, or suppressed by a waiting outside open. The shell only toasts a
+     * dropped request it consumes, so without this queue the completion a single-file
+     * import carries its toast for was silently lost whenever another request landed
+     * first (a notification tap during boot, a second import finishing). The shell
+     * flushes these when it next consumes a request. Capped, oldest first out, and
+     * consecutive duplicates collapse: a burst of imports while no shell is up must
+     * not queue a burst of identical toasts (or grow without bound).
+     */
+    private val orphanedToasts = mutableListOf<Pair<String, String>>()
+
+    private fun orphanToast(title: String?, body: String?) {
+        if (title == null) return
+        val toast = title to body.orEmpty()
+        if (orphanedToasts.lastOrNull() == toast) return
+        orphanedToasts += toast
+        while (orphanedToasts.size > MAX_ORPHANED_TOASTS) orphanedToasts.removeAt(0)
+    }
+
+    /** The pending request is about to be replaced: its dropped toast, if any, is owed. */
+    private fun orphanPendingToast() = pending?.let { orphanToast(it.droppedTitle, it.droppedBody) }
+
+    /** The queued dropped toasts, oldest first; taking them clears the queue. */
+    internal fun takeOrphanedToasts(): List<Pair<String, String>> =
+        orphanedToasts.toList().also { orphanedToasts.clear() }
+
+    /** An outside open (notification, shortcut, widget): lands if the shell is up, or reaches Ready promptly. */
+    fun request(screen: String) {
+        orphanPendingToast()
+        pending = Pending(++nextId, screen, monotonicMs() + EXTERNAL_TTL_MS, null, false, null, null)
+    }
+
+    /**
+     * Work the student started from [expectedTopKey] has finished and wants to land on [screen]:
+     * only if they are still on that screen (or no shell was up when it started and one appears
+     * promptly). [droppedTitle]/[droppedBody] are toasted instead when it does not land, for a
+     * completion the student would otherwise never hear about; null when a summary follows anyway.
+     */
+    fun requestIfStillOn(screen: String, expectedTopKey: String?, droppedTitle: String?, droppedBody: String?) {
+        // An explicit outside open still waiting for the shell (notification/shortcut tap
+        // during boot) outranks a conditional import landing: replacing it would silently
+        // lose the screen the student just asked for. The import does not land, but its
+        // dropped toast is queued (see orphanedToasts), not lost with it.
+        val waiting = pending
+        if (waiting != null && !waiting.conditional && monotonicMs() <= waiting.expiresAtMs) {
+            orphanToast(droppedTitle, droppedBody)
+            return
+        }
+        orphanPendingToast()
+        pending = Pending(++nextId, screen, monotonicMs() + IMPORT_TTL_MS, expectedTopKey, true, droppedTitle, droppedBody)
+    }
+
+    /** Clears [request] if it is still the pending one; a newer request that replaced it stays. */
+    fun consume(request: Pending) {
+        if (pending?.id == request.id) pending = null
+    }
+
+    companion object {
+        /** Long enough for a cold start to reach the shell, far too short to survive a sign-in. */
+        const val EXTERNAL_TTL_MS = 60_000L
+
+        /** The shell normally consumes at once; this only bounds a request made before it was up. */
+        const val IMPORT_TTL_MS = 120_000L
+
+        /** Bound on queued dropped toasts (see orphanedToasts); the toast host buffers 8. */
+        const val MAX_ORPHANED_TOASTS = 4
+    }
 }
+
+/** Whether [request] may still navigate, judged when the shell consumes it against its top route. */
+internal fun openRequestLands(request: OpenRequest.Pending, topKey: String, now: Long): Boolean =
+    now <= request.expiresAtMs &&
+        (!request.conditional || request.expectedTopKey == null || request.expectedTopKey == topKey || topKey == request.screen)
 
 val LocalOpenRequest = staticCompositionLocalOf { OpenRequest() }
 
@@ -92,7 +218,8 @@ suspend fun pageOpened(page: String) {
 }
 
 @Composable
-fun rememberUnseenChanges(): Int = AppStore.view.unseenChanges.toInt()
+fun rememberUnseenChanges(): Int =
+    AppStore.view.unseenChanges.coerceAtMost(Int.MAX_VALUE.toULong()).toInt()
 
 @Composable
 fun InboxRow(count: Int) {
@@ -129,31 +256,110 @@ private fun InboxFilter.keeps(change: Change): Boolean = when (this) {
     is InboxFilter.Of -> change.kind == kind
 }
 
+/**
+ * The ids to mark new on this visit: the unseen ids, plus any change that arrived
+ * after the first fetch but before MarkAllSeen landed (it is in [shownIds] but was
+ * not in [firstIds]) — the blanket mark-seen already counted it as seen, so without
+ * this it would lose its new mark and its badge without ever being shown as new.
+ * Intersected with what is actually shown, so a since-cleared id cannot put more
+ * new than total in the summary.
+ */
+internal fun inboxFreshIds(unseen: Set<String>, firstIds: Set<String>, shownIds: Set<String>): Set<String> =
+    (unseen + (shownIds - firstIds)) intersect shownIds
+
+/**
+ * Whether a change recorded while the inbox is open must reload it: only once the
+ * first load has landed (that load's own fetch/mark-seen already accounts for
+ * anything arriving during it, and the loaded flag flipping re-judges a badge
+ * that rose meanwhile). Without this the open list — empty state included —
+ * stayed stale under a rising badge until the student left and re-entered.
+ */
+internal fun inboxShouldReload(unseen: ULong, loaded: Boolean): Boolean = loaded && unseen > 0u
+
+
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun InboxScreen() {
     val nav = LocalNav.current
     val scope = rememberCoroutineScope()
     var changes by remember { mutableStateOf<List<Change>?>(null) }
+    var problem by remember { mutableStateOf<Problem?>(null) }
+    var round by remember { mutableIntStateOf(0) }
     var fresh by remember { mutableStateOf(emptySet<String>()) }
     var filter by remember { mutableStateOf<InboxFilter>(InboxFilter.All) }
     var menu by remember { mutableStateOf(false) }
     var confirmClear by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) {
+    var clearing by remember { mutableStateOf(false) }
+    val unseenCount = AppStore.view.unseenChanges
+    // Not while a clear is in flight: its re-fetch already accounts for what
+    // survives it, and a reload racing it would mark seen a change the blanket
+    // Clear is about to delete. The clearing flag flipping re-judges the badge.
+    LaunchedEffect(unseenCount, changes != null, clearing) {
+        if (!clearing && inboxShouldReload(unseenCount, changes != null)) round++
+    }
+    LaunchedEffect(round) {
+        problem = null
         flow("inbox.open") { id ->
-            val (unseen, all) = offMain("ui.inbox", "open", id) {
+            val loaded = offMain("ui.inbox", "open", id) {
                 val core = AppCore.await()
-                (core.unseenChangeIds(id).toSet() to core.changes(id)).also { core.changesAction(id, ChangesAction.MarkAllSeen) }
-            } ?: (emptySet<String>() to emptyList())
-            fresh = unseen
+                // Changes first, then unseen: a change landing between the two is
+                // named by unseen (and picked up by the re-fetch below), instead of
+                // sitting in the list unmarked while the summary says caught up.
+                val first = core.changes(id)
+                core.unseenChangeIds(id).toSet() to first
+            }
+            if (loaded == null) {
+                // offMain already logged the failure; a failed load is not an empty inbox,
+                // and nothing is marked seen, so a retry still shows what is new.
+                problem = Problem(ProblemKind.UNEXPECTED, "Couldn't load changes", "Please try again.", id, retryable = true, userInitiated = true, scope = null)
+                // A live-arrival reload failing over a list already on screen:
+                // the problem view only renders with no list, so without this
+                // the stale list reads as current and the arrival stays hidden.
+                if (changes != null) showToast("Couldn't load changes", "Please try again.", tone = ToastTone.Error)
+                return@flow
+            }
+            val (unseen, loadedAll) = loaded
+            // The list keys rows by id and groups by day: a duplicated id would crash the
+            // LazyColumn and an out-of-order batch would scramble the day headers (and the
+            // spotlight's "newest urgent" lead). Normalise here, whatever the store handed up.
+            // Sorted first, so a duplicated id keeps its newest copy, not whichever
+            // stale copy the store happened to hand up first.
+            val first = loadedAll.sortedByDescending { it.atMs }.distinctBy { it.id }
+            // Marking seen is its own offMain call: if it fails (logged there), the changes
+            // just fetched still show, with their new marks, instead of being discarded.
+            // Re-fetch in the same call, after the mark: MarkAllSeen is a blanket
+            // watermark, so a change a sync recorded between the first fetch and the
+            // mark is already counted seen — the re-fetch is what still shows it,
+            // marked new for this visit (see inboxFreshIds). Anything arriving after
+            // the mark keeps its badge as usual. A failed re-fetch falls back to the
+            // first list rather than discarding it.
+            val refetched = offMain("ui.inbox", "mark seen", id) {
+                val core = AppCore.await()
+                core.changesAction(id, ChangesAction.MarkAllSeen)
+                core.changes(id)
+            }
+            val all = refetched?.sortedByDescending { it.atMs }?.distinctBy { it.id } ?: first
+            // Union with this visit's earlier new marks: a live-arrival reload
+            // must not strip the New mark from changes that were new when the
+            // student opened the inbox. Intersected with what is shown now, so
+            // a since-cleared id cannot inflate the summary.
+            fresh = (fresh + inboxFreshIds(
+                unseen,
+                first.mapTo(mutableSetOf()) { it.id },
+                all.mapTo(mutableSetOf()) { it.id },
+            )) intersect all.mapTo(mutableSetOf()) { it.id }
             changes = all
             Log.info("ui.inbox", "open", id, mapOf("changes" to "${changes?.size}", "new" to "${fresh.size}"))
         }
     }
     val open: (Change) -> Unit = { change ->
-        scope.logAction("inbox.open_change", "ui.inbox", "open ${change.kind.name.lowercase()}")
         val target = pageOf(change.kind)
-        if (target in navTabs) nav.goTab(target) else nav.push(Route.Screen(target))
+        // A kind with no page of its own (OUTING: MITAOE has no such module) maps back to
+        // the inbox itself; tapping it must do nothing, not log an open and re-push inbox.
+        if (target != INBOX) {
+            scope.logAction("inbox.open_change", "ui.inbox", "open ${change.kind.name.lowercase()}")
+            if (target in navTabs) nav.goTab(target) else nav.push(Route.Screen(target))
+        }
     }
     Page("Changes", INBOX, actions = {
         if (!changes.isNullOrEmpty()) {
@@ -165,12 +371,23 @@ fun InboxScreen() {
                         { menu = false; confirmClear = true },
                         Modifier.testTag("inbox.clear"),
                         leadingIcon = { Icon(Lucide.Trash2, null, tint = MaterialTheme.colorScheme.error) },
+                        // A clear already in flight must not be confirmed again: the
+                        // second blanket Clear would delete changes that arrived
+                        // after the first, which the student never saw or approved.
+                        enabled = !clearing,
                     )
                 }
             }
         }
     }) { padding ->
-        val list = changes ?: return@Page
+        val list = changes
+        if (list == null) {
+            Box(Modifier.fillMaxSize().padding(padding), Alignment.Center) {
+                problem?.let { ProblemView(it, { round++ }, Modifier.testTag("inbox.error")) }
+                    ?: LoadingIndicator(Modifier.testTag("inbox.loading"))
+            }
+            return@Page
+        }
         if (list.isEmpty()) {
             Box(Modifier.fillMaxSize().padding(padding), Alignment.Center) { EmptyView(Lucide.Bell, "No changes yet", Modifier.testTag("inbox.empty")) }
             return@Page
@@ -185,14 +402,18 @@ fun InboxScreen() {
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = padding.calculateTopPadding(), bottom = padding.calculateBottomPadding() + 16.dp),
             verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap),
         ) {
-            item("summary") { InboxSummary(newIds.size, list.size) }
+            // Intersect with the rows shown: unseen ids fetched a moment earlier can
+            // name a change since trimmed/cleared, and "5 new · 3 total" must not render.
+            item("summary") { InboxSummary(list.count { it.id in newIds }, list.size) }
             if (shownFilter == InboxFilter.All && urgent.isNotEmpty()) {
                 item("spotlight") { Spotlight(urgent, Modifier.padding(top = 12.dp), open) }
             }
             item("filters") { InboxFilters(list, urgent.size, shownFilter) { filter = it } }
             shown.groupBy { epochDayOf(it.atMs) }.forEach { (day, items) ->
                 item("day.$day") { DayHeader(dayLabel(day, today), items.count { it.id in newIds }, items.size) }
-                itemsIndexed(items, key = { _, c -> c.id }) { i, change ->
+                // Namespaced: a restored change id ("summary", "day.5") must not collide
+                // with this list's own static/day keys and crash the LazyColumn.
+                itemsIndexed(items, key = { _, c -> "change.${c.id}" }) { i, change ->
                     ChangeRow(change, change.id in newIds, ListItemDefaults.segmentedShapes(i, items.size).shape) { open(change) }
                 }
             }
@@ -207,20 +428,51 @@ fun InboxScreen() {
             onDismiss = { confirmClear = false },
         ) {
             confirmClear = false
-            scope.launch {
-                if (attempt { coreFlow("inbox.clear") { c, f -> c.changesAction(f, ChangesAction.Clear) } }.isSuccess) {
-                    changes = emptyList()
-                    filter = InboxFilter.All
+            if (!clearing) {
+                clearing = true
+                val clearedIds = list.mapTo(mutableSetOf()) { it.id }
+                scope.launch {
+                    try {
+                        if (attempt { coreFlow("inbox.clear") { c, f -> c.changesAction(f, ChangesAction.Clear) } }.isSuccess) {
+                            // Re-fetch, like the mark-seen path: a change recorded
+                            // after the clear (or surviving it) must show instead of
+                            // the list claiming empty while the badge disagrees.
+                            val remaining = offMain("ui.inbox", "clear re-fetch") {
+                                coreFlow("inbox.clear_refetch") { c, f -> c.changes(f) }
+                            }?.sortedByDescending { it.atMs }?.distinctBy { it.id }
+                            changes = remaining ?: emptyList()
+                            fresh = inboxFreshIds(
+                                emptySet(),
+                                clearedIds,
+                                changes.orEmpty().mapTo(mutableSetOf()) { it.id },
+                            )
+                            if (changes.isNullOrEmpty()) filter = InboxFilter.All
+                        } else {
+                            // The dialog already closed; without this the unchanged list reads as
+                            // a clear that silently did not happen.
+                            showToast("Couldn't clear changes", "Please try again.", tone = ToastTone.Error)
+                        }
+                    } finally {
+                        clearing = false
+                    }
                 }
             }
         }
     }
 }
 
-private fun dayLabel(day: Int, today: Int): String = when (today - day) {
-    0 -> "Today"
-    1 -> "Yesterday"
-    else -> formatDay(day, "EEEE, d MMMM")
+internal fun dayLabel(day: Int, today: Int): String = when (val diff = today.toLong() - day.toLong()) {
+    // Long diff: epochDayOf saturates an extreme atMs to Int.MIN/MAX_VALUE, so
+    // the Int subtraction overflowed (the wrapped value happened to stay in the
+    // year branch, but the maths must not rely on that).
+    0L -> "Today"
+    1L -> "Yesterday"
+    // A future-dated change (clock skew on the ERP side) is tomorrow, not a bare weekday.
+    -1L -> "Tomorrow"
+    // Within the week the weekday is unambiguous; older (or further future) needs
+    // the year, or last January reads as this January.
+    in 2L..6L, in -6L..-2L -> formatDay(day, "EEEE, d MMMM")
+    else -> formatDay(day, "EEEE, d MMMM yyyy")
 }
 
 /** "5 new · 14 total" under the title, or "14 total · all caught up". */
@@ -265,31 +517,46 @@ private fun Spotlight(urgent: List<Change>, modifier: Modifier = Modifier, open:
             KindBadge(lead.kind, danger, 48.dp)
             Column(Modifier.weight(1f).padding(start = 12.dp)) {
                 Text(lead.title, style = MaterialTheme.typography.titleMedium, color = danger.onSubtle)
-                Text(lead.body, Modifier.padding(top = 2.dp), style = MaterialTheme.typography.bodyMedium, color = danger.onSubtle.copy(alpha = 0.85f))
+                Text(lead.body, Modifier.padding(top = 2.dp), style = MaterialTheme.typography.bodyMedium, color = danger.onSubtle)
                 lead.delta?.let { DeltaPill(it, Modifier.padding(top = 10.dp).testTag("inbox.spotlight.delta"), large = true) }
             }
         }
-        Button(
-            { open(lead) },
-            Modifier.padding(top = 14.dp).testTag("inbox.spotlight.open"),
-            colors = ButtonDefaults.buttonColors(scheme.error, scheme.onError),
-        ) {
-            Icon(iconOf(lead.kind), null, Modifier.size(ButtonDefaults.IconSize))
-            Text("Open ${pageNameOf(lead.kind)}", Modifier.padding(start = ButtonDefaults.IconSpacing))
+        if (pageOf(lead.kind) != INBOX) {
+            Button(
+                { open(lead) },
+                Modifier.padding(top = 14.dp).testTag("inbox.spotlight.open"),
+                colors = ButtonDefaults.buttonColors(scheme.error, scheme.onError),
+            ) {
+                Icon(iconOf(lead.kind), null, Modifier.size(ButtonDefaults.IconSize))
+                Text("Open ${pageNameOf(lead.kind)}", Modifier.padding(start = ButtonDefaults.IconSpacing))
+            }
         }
-        urgent.drop(1).forEach { change ->
+        // Capped: the spotlight is one LazyColumn item, so rendering every urgent
+        // change here defeats lazy composition when a sync lands dozens. The rest
+        // are in the day list directly below, under the Urgent filter too.
+        urgent.drop(1).take(2).forEach { change ->
             HorizontalDivider(Modifier.padding(top = 12.dp), color = danger.base.copy(alpha = 0.22f))
             Row(
-                Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium).tappable({ open(change) }, change.title).padding(vertical = 10.dp).testTag("inbox.spotlight.item"),
+                Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium)
+                    .then(if (pageOf(change.kind) != INBOX) Modifier.tappable({ open(change) }, change.title, Role.Button) else Modifier)
+                    .padding(vertical = 10.dp).testTag("inbox.spotlight.item"),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 KindBadge(change.kind, danger, 32.dp)
                 Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
                     Text(change.title, style = MaterialTheme.typography.titleSmall, color = danger.onSubtle, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(change.body, style = MaterialTheme.typography.bodySmall, color = danger.onSubtle.copy(alpha = 0.8f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(change.body, style = MaterialTheme.typography.bodySmall, color = danger.onSubtle, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                Chevron()
+                if (pageOf(change.kind) != INBOX) Chevron()
             }
+        }
+        if (urgent.size > 3) {
+            Text(
+                "+${urgent.size - 3} more below",
+                Modifier.padding(top = 10.dp).testTag("inbox.spotlight.more"),
+                style = MaterialTheme.typography.labelLarge.nums(),
+                color = danger.base,
+            )
         }
     }
 }
@@ -308,7 +575,9 @@ private fun InboxFilters(list: List<Change>, urgent: Int, picked: InboxFilter, o
         Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 4.dp).testTag("inbox.filters"),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        items(chips, key = { it.second }) { (filter, label, count) ->
+        // Keyed by the filter, not its label: two kinds can share a label (the
+        // else-branch "Update"), and duplicate LazyRow keys crash.
+        items(chips, key = { it.first.toString() }) { (filter, label, count) ->
             val selected = filter == picked
             val danger = filter == InboxFilter.Urgent
             val tag = when (filter) {
@@ -368,6 +637,7 @@ private fun ChangeRow(change: Change, new: Boolean, shape: Shape, onClick: () ->
     val scheme = MaterialTheme.colorScheme
     val tones = AppTheme.tones
     val accent = tones.accent
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val badge = when {
         change.urgent -> tones.danger
         new -> tones.accentTone
@@ -381,10 +651,12 @@ private fun ChangeRow(change: Change, new: Boolean, shape: Shape, onClick: () ->
                 // The accent edge marks what came since the last visit, for the whole visit.
                 if (new) Modifier.drawBehind {
                     val w = 3.dp.toPx()
-                    drawRoundRect(accent, Offset(0f, 10.dp.toPx()), Size(w, size.height - 20.dp.toPx()), CornerRadius(w, w))
+                    // Start edge, not physical left: in RTL the row starts at the right.
+                    val x = if (rtl) size.width - w else 0f
+                    drawRoundRect(accent, Offset(x, 10.dp.toPx()), Size(w, size.height - 20.dp.toPx()), CornerRadius(w, w))
                 } else Modifier,
             )
-            .tappable(onClick, change.title)
+            .then(if (pageOf(change.kind) != INBOX) Modifier.tappable(onClick, change.title, Role.Button) else Modifier)
             .padding(start = 12.dp, top = 12.dp, end = 14.dp, bottom = 12.dp)
             .testTag("inbox.change"),
         verticalAlignment = Alignment.Top,
@@ -424,7 +696,7 @@ private fun DeltaPill(delta: ChangeDelta, modifier: Modifier = Modifier, large: 
     Text(
         buildAnnotatedString {
             delta.before?.let { before ->
-                withStyle(SpanStyle(color = fg.copy(alpha = 0.7f), fontWeight = FontWeight.Medium)) { append(before) }
+                withStyle(SpanStyle(color = fg, fontWeight = FontWeight.Medium)) { append(before) }
                 append(" → ")
             }
             append(delta.after)
@@ -491,6 +763,7 @@ private fun labelOf(kind: ChangeKind): String = when (kind) {
     ChangeKind.GRADES -> "Grades"
     ChangeKind.FILES -> "Files"
     ChangeKind.CALENDAR -> "Calendar"
+    ChangeKind.OUTING -> "Outing"
     else -> "Update"
 }
 

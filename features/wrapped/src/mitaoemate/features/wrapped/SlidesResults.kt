@@ -14,8 +14,6 @@ import mitaoemate.core.WrappedReport
 import mitaoemate.ui.AppTheme
 import mitaoemate.ui.isoWeekday
 
-private fun cat(exam: String) = exam.replace("CAT-II", "CAT-2").replace("CAT-I", "CAT-1")
-
 @OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalLayoutApi::class)
 internal fun marksSlide(r: WrappedReport): Slide? {
     val m = r.marks
@@ -27,9 +25,9 @@ internal fun marksSlide(r: WrappedReport): Slide? {
     val f = r.fullMarks
     if (best == null && course == null && change == null && rise == null && a == null) return null
     val tile = when {
-        best != null -> Tile(Ink.Lab, "${best.percent}%", "best CAT", key = true, grades = true)
+        best != null -> Tile(Ink.Lab, "${best.percent}%", "best assessment", key = true, grades = true)
         course != null -> Tile(Ink.Lab, "${m.bestCoursePercent}%", "best course by marks", key = true, grades = true)
-        change != null -> Tile(Ink.Lab, "+$change", "points, CAT-1 to CAT-2", key = true, grades = true)
+        change != null -> Tile(Ink.Lab, "+$change", "points between assessments", key = true, grades = true)
         rise != null -> Tile(Ink.Lab, "+${rise.points}", "points in ${titled(rise.course)}", key = true, grades = true)
         else -> null
     }
@@ -43,16 +41,16 @@ internal fun marksSlide(r: WrappedReport): Slide? {
                     Text("${best.percent}%", Modifier.offset(x = 10.dp), color = ink.onShape, style = type(s * 0.3f, 800, -0.05f, 1f), maxLines = 1)
                 }
                 Column(Modifier.weight(1f).offset(x = (-40).dp)) {
-                    H("Your best CAT", fits(26f, 23f))
-                    P("${cat(best.exam)} in ${titled(best.course)}", 13f, top = 6)
+                    H("Your best assessment", fits(26f, 23f))
+                    P("${genericExamLabel(best.exam)} in ${titled(best.course)}", 13f, top = 6)
                 }
             } else H("Your marks", fits(34f, 28f))
             Spacer(Modifier.weight(1f).heightIn(min = 10.dp))
             val rows = listOfNotNull(
                 course?.let { Triple("${m.bestCoursePercent}%", "Best course by marks", titled(it)) },
-                change?.let { Triple("+$it", "points from CAT-1 to CAT-2, on average", rise?.let { s -> "Most in ${titled(s.course)}, up ${s.points}" }) },
+                change?.let { Triple("+$it", "points between assessments, on average", rise?.let { s -> "Most in ${titled(s.course)}, up ${s.points}" }) },
                 // The biggest jump shows even when the average fell.
-                rise?.takeIf { change == null }?.let { Triple("+${it.points}", "points from CAT-1 to CAT-2, your biggest jump", titled(it.course)) },
+                rise?.takeIf { change == null }?.let { Triple("+${it.points}", "points between assessments, your biggest jump", titled(it.course)) },
                 a?.let { all ->
                     val full = f?.count ?: 0
                     Triple("$full", (if (full == 1) "full mark" else "full marks") + " of ${count(all.total, "assessment")}", f?.topCourse?.takeIf { it.isNotBlank() && full > 1 }?.let { "${f.topCount} in ${titled(it)}" })
@@ -60,7 +58,7 @@ internal fun marksSlide(r: WrappedReport): Slide? {
             )
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { rows.forEach { (value, line, name) -> Wide(value, line, name) } }
             if (a != null && a.byKind.isNotEmpty()) FlowRow(Modifier.fillMaxWidth().padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                a.byKind.take(if (LocalFrame.current.compact) 2 else 3).forEach { Chip("${it.count} ${it.kind}") }
+                a.byKind.take(if (LocalFrame.current.compact) 2 else 3).forEach { Chip("${it.count} ${genericExamLabel(it.kind)}") }
             }
         }
     }
@@ -87,7 +85,7 @@ internal fun examsSlide(r: WrappedReport): Slide? {
     val e = r.exams?.takeIf { it.cats + it.fats > 0 } ?: return null
     val c = r.crunch
     val total = e.cats + e.fats
-    val hours = (e.minutes + 30) / 60
+    val hours = hoursRounded(e.minutes)
     val venue = e.topVenue?.takeIf { it.isNotBlank() && it != "-" }
     val weekday = { d: Int -> isoWeekday(d) - 1 }
     return Slide("exams", Ink.Danger, tiles = listOf(Tile(Ink.Danger, "$total", (if (total == 1) "exam" else "exams") + if (hours > 0) ", $hours h in halls" else "")), fixed = false) {
@@ -96,8 +94,8 @@ internal fun examsSlide(r: WrappedReport): Slide? {
             BigBeside("$total", fits(124f, 100f), if (total == 1) "exam\nsat" else "exams\nsat")
             P(
                 listOfNotNull(
-                    e.cats.takeIf { it > 0 }?.let { count(it, "CAT") },
-                    e.fats.takeIf { it > 0 }?.let { count(it, "FAT") },
+                    e.cats.takeIf { it > 0 }?.let { count(it, "internal assessment") },
+                    e.fats.takeIf { it > 0 }?.let { count(it, "final exam") },
                 ).joinToString(" and ") + if (hours > 0) ", ${count(hours, "hour")} under the clock" else "",
                 14f, top = 4,
             )
@@ -105,10 +103,16 @@ internal fun examsSlide(r: WrappedReport): Slide? {
                 val w = maxWidth
                 val size = minOf(maxHeight, w * 0.32f)
                 if (e.cats > 0) Box(Modifier.size(size).background(ink.shape, MaterialShapes.Clover8Leaf.toShape()), Alignment.Center) {
-                    Text("${e.cats} CAT", color = ink.onShape, style = type(20f, 800, -0.03f, 1f), maxLines = 1)
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("${e.cats}", color = ink.onShape, style = type(22f, 800, -0.03f, 1f), maxLines = 1)
+                        Text("internal", color = ink.onShape, style = type(11f, 700, 0f, 1.1f), maxLines = 1)
+                    }
                 }
                 if (e.fats > 0) Box(Modifier.offset(x = size * 0.96f, y = size * 0.08f).size(size * 0.88f).background(ink.mid, MaterialShapes.Cookie6Sided.toShape()), Alignment.Center) {
-                    Text("${e.fats} FAT", color = ink.text, style = type(18f, 800, -0.03f, 1f), maxLines = 1)
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("${e.fats}", color = ink.text, style = type(20f, 800, -0.03f, 1f), maxLines = 1)
+                        Text("finals", color = ink.text, style = type(11f, 700, 0f, 1.1f), maxLines = 1)
+                    }
                 }
                 if (hours > 0) Column(Modifier.align(Alignment.TopEnd).width(w * 0.34f), horizontalAlignment = Alignment.End) {
                     Box(Modifier.fillMaxWidth().height(size * 0.56f).rotate(-8f).background(ink.shape, CircleShape), Alignment.Center) {
@@ -159,25 +163,37 @@ internal fun examsSlide(r: WrappedReport): Slide? {
 internal fun gradesSlide(r: WrappedReport): Slide? {
     val g = r.grades ?: return null
     val s = g.sCount.takeIf { it > 0 }
-    val earned = r.cgpa?.creditsSemester?.takeIf { it > 0 && degreeSlide(r) == null }
-    return Slide("grades", Ink.Success, grades = true, shareable = { !it.grades }, tiles = listOf(Tile(Ink.Success, gpa(g.gpa), "GPA" + (s?.let { ", ${count(it, "S grade")}" } ?: ""), key = true, grades = true))) {
+    val mix = g.mix.filter { it.count > 0 }
+    // Long sum: each count is an i32 parse, so an Int sum of
+    // drift-scale grade counts wraps negative ("-3 grades"), as
+    // GradeMix's bar total already guards.
+    val mixTotal = mix.sumOf { it.count.toLong() }
+    // Unsourced GPA semantics stay gated (see GPA_SEMANTICS_SOURCED): without a grade
+    // mix there is nothing honest left to show, and credits earned are not asserted.
+    if (!GPA_SEMANTICS_SOURCED && mix.isEmpty()) return null
+    val earned = if (GPA_SEMANTICS_SOURCED) r.cgpa?.creditsSemester?.takeIf { it > 0 && degreeSlide(r) == null } else null
+    val tile = when {
+        GPA_SEMANTICS_SOURCED -> Tile(Ink.Success, gpa(g.gpa), "GPA" + (s?.let { ", ${count(it, "top grade")}" } ?: ""), key = true, grades = true)
+        s != null -> Tile(Ink.Success, "$s", if (s == 1) "top grade" else "top grades", key = true, grades = true)
+        else -> Tile(Ink.Success, "$mixTotal", "grades this semester", key = true, grades = true)
+    }
+    return Slide("grades", Ink.Success, grades = true, shareable = { !it.grades }, tiles = listOf(tile)) {
         val ink = LocalInks.current
-        Shaped(MaterialShapes.Clover4Leaf.toShape(), 35, 52, 290, text = gpa(g.gpa), size = 88f, shapeRotate = 45f)
-        Txt(352) { H("Semester GPA") }
-        val mix = g.mix.filter { it.count > 0 }
+        Shaped(MaterialShapes.Clover4Leaf.toShape(), 35, 52, 290, text = if (GPA_SEMANTICS_SOURCED) gpa(g.gpa) else "${s ?: mixTotal}", size = 88f, shapeRotate = 45f)
+        Txt(352) { H(when { GPA_SEMANTICS_SOURCED -> "Semester GPA"; s != null -> "Top grades"; else -> "Your grades" }) }
         if (mix.isNotEmpty()) {
             val shades = listOf(0f, 0.28f, 0.54f, 0.7f, 0.8f, 0.86f, 0.9f)
             SplitBar(
                 404, 48,
                 mix.mapIndexed { i, m ->
                     val shade = shades[i.coerceAtMost(shades.lastIndex)]
-                    Triple("${m.grade} ×${m.count}", m.count.toFloat(), lerp(ink.shape, ink.bg, shade) to if (shade < 0.5f) ink.onShape else ink.text)
+                    Triple("${gradeLabel(m.grade)} ×${m.count}", m.count.toFloat(), lerp(ink.shape, ink.bg, shade) to if (shade < 0.5f) ink.onShape else ink.text)
                 },
             )
         }
         if (s != null || earned != null) Txt(470) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (s != null) Chip(if (g.sRecord) "${count(s, "S grade")}, your most in a semester" else count(s, "S grade"))
+                if (s != null) Chip(if (g.sRecord) "${count(s, "top grade")}, your most in a semester" else count(s, "top grade"))
                 if (earned != null) Chip("${credits(earned)} credits earned")
             }
         }
@@ -187,7 +203,7 @@ internal fun gradesSlide(r: WrappedReport): Slide? {
 internal fun previousSlide(r: WrappedReport): Slide? {
     val p = r.previous ?: return null
     val attendance = p.attendanceChange?.let { change -> r.attendance?.let { it.percent to change } }
-    val gpaPair = p.gpaChange?.takeIf { degreeSlide(r) == null }?.let { change -> r.grades?.let { it.gpa to change } }
+    val gpaPair = p.gpaChange?.takeIf { GPA_SEMANTICS_SOURCED && degreeSlide(r) == null }?.let { change -> r.grades?.let { it.gpa to change } }
     if (attendance == null && gpaPair == null) return null
     val tile = when {
         attendance != null -> Tile(Ink.Success, "+${attendance.second}%", "attendance on last semester")
@@ -223,7 +239,7 @@ internal fun previousSlide(r: WrappedReport): Slide? {
                 MiniRow(
                     listOfNotNull(
                         a?.let { "${it.attended}" to "classes attended this semester" },
-                        r.streak?.let { "${it.length}" to "in a row, your longest run" } ?: r.time?.let { "${(it.minutes + 30) / 60} h" to "in class" },
+                        r.streak?.let { "${it.length}" to "in a row, your longest run" } ?: r.time?.let { "${hoursRounded(it.minutes)} h" to "in class" },
                     ),
                     Modifier.padding(top = 14.dp),
                     columns = 2,
@@ -249,7 +265,9 @@ private fun Compare(label: String, before: String, after: String, change: String
     Column(Modifier.fillMaxWidth()) {
         Label(label)
         Box(
-            Modifier.padding(top = 10.dp).fillMaxWidth(ratio.coerceIn(0.45f, 0.9f)).height(34.dp).background(lerp(ink.bg, ink.shape, 0.4f), RoundedCornerShape(AppTheme.shapes.cornerRadius(17.dp))).padding(start = 14.dp),
+            // coerceIn passes NaN through (a 0/0 before/after ratio
+            // from a drifted report), and fillMaxWidth(NaN) throws.
+            Modifier.padding(top = 10.dp).fillMaxWidth(if (ratio.isFinite()) ratio.coerceIn(0.45f, 0.9f) else 0.45f).height(34.dp).background(lerp(ink.bg, ink.shape, 0.4f), RoundedCornerShape(AppTheme.shapes.cornerRadius(17.dp))).padding(start = 14.dp),
             Alignment.CenterStart,
         ) { Text(before, color = ink.text, style = type(13f, 700, -0.01f, 1.2f), maxLines = 1) }
         Row(

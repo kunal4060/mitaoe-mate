@@ -48,26 +48,36 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.composables.icons.lucide.ArrowRight
 import com.composables.icons.lucide.Check
 import com.composables.icons.lucide.Lucide
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import mitaoemate.ui.AppTheme
+import mitaoemate.ui.autoMirrored
 import mitaoemate.ui.ButtonSize
+import mitaoemate.ui.confirmKeys
+import mitaoemate.ui.sliderKeys
 import mitaoemate.ui.rememberHaptics
 import mitaoemate.ui.system.ActionPhase
 import mitaoemate.ui.system.ButtonKind
@@ -240,7 +250,7 @@ internal fun NothingButtonImpl(
             .graphicsLayer {
                 scaleX = scale.value
                 scaleY = scale.value
-                alpha = if (enabled) 1f else 0.4f
+                alpha = if (enabled) 1f else 0.55f
             }
             .clip(CircleShape)
             .background(fill, CircleShape)
@@ -382,12 +392,12 @@ internal fun NothingIconActionImpl(
 
     Box(
         modifier = modifier
-            .size(44.dp)
+            .size(48.dp) // 48dp touch target (DESIGN-REVIEW P1 #10, as in Expressive)
             .semantics { contentDescription = label }
             .graphicsLayer {
                 scaleX = scale.value
                 scaleY = scale.value
-                alpha = if (enabled) 1f else 0.4f
+                alpha = if (enabled) 1f else 0.55f
             }
             .clip(CircleShape)
             .background(fill, CircleShape)
@@ -429,7 +439,7 @@ internal fun NothingChoiceChipImpl(
             .graphicsLayer {
                 scaleX = scale.value
                 scaleY = scale.value
-                alpha = if (enabled) 1f else 0.4f
+                alpha = if (enabled) 1f else 0.55f
             }
             .clip(CircleShape)
             .background(fill, CircleShape)
@@ -450,9 +460,10 @@ internal fun NothingChoiceChipImpl(
                 interactionSource = interaction,
                 indication = null,
                 enabled = enabled,
-                role = Role.Tab,
+                role = Role.Checkbox,
                 onClick = onClick,
             )
+            .semantics { toggleableState = if (selected) ToggleableState.On else ToggleableState.Off }
             .padding(horizontal = 14.dp, vertical = 7.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically,
@@ -483,9 +494,13 @@ internal fun NothingSwitchImpl(
     val reduced = isReducedMotion()
     val thumb by animateFloatAsState(
         targetValue = if (checked) 1f else 0f,
-        animationSpec = design.motion.fastSpatialSpec(),
+        animationSpec = if (reduced) tween(1) else design.motion.fastSpatialSpec(),
         label = "nothing.switch.thumb",
     )
+    // Fluid/gentle motion springs overshoot past 0..1: unclamped, the knob
+    // leaves the track, its radius grows past the pad and the outline alpha
+    // goes negative.
+    val thumbClamped = thumb.coerceIn(0f, 1f)
     val trackFill by animateColorAsState(
         if (checked) scheme.primary else scheme.surfaceContainerHigh,
         label = "nothing.switch.track",
@@ -494,7 +509,7 @@ internal fun NothingSwitchImpl(
         if (checked) scheme.onPrimary else scheme.onSurfaceVariant,
         label = "nothing.switch.knob",
     )
-    val outline = scheme.onSurface.copy(alpha = (0.22f + 0.45f * tuning.dots) * (1f - thumb))
+    val outline = scheme.onSurface.copy(alpha = (0.22f + 0.45f * tuning.dots) * (1f - thumbClamped))
     // A brief LED flare when the switch turns on, sized by the Glyph pulse knob.
     val flare = remember { Animatable(0f) }
     var last by remember { mutableStateOf(checked) }
@@ -502,39 +517,61 @@ internal fun NothingSwitchImpl(
         if (checked && !last && !reduced && tuning.glyph > 0.01f) {
             flare.snapTo(1f)
             flare.animateTo(0f, tween(520, easing = FastOutSlowInEasing))
+        } else if (!checked) {
+            // Turning off mid-flare cancels animateTo; without this the flare
+            // froze part-way and the next on-crossing drew an oversized LED.
+            flare.snapTo(0f)
         }
         last = checked
     }
     val toggle = if (onCheckedChange != null) {
         Modifier.toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onCheckedChange)
     } else {
-        Modifier
+        // Read-only switch: still announce role + state to TalkBack.
+        Modifier.semantics {
+            role = Role.Switch
+            toggleableState = if (checked) ToggleableState.On else ToggleableState.Off
+            if (!enabled) disabled()
+        }
     }
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
 
-    Canvas(
+    // 48dp minimum touch target around the 30dp track (M3 Switch gets this from
+    // minimumInteractiveComponentSize internally; a custom track must add it).
+    Box(
         modifier
-            .size(width = 52.dp, height = 30.dp)
-            .graphicsLayer { alpha = if (enabled) 1f else 0.4f }
+            .minimumInteractiveComponentSize()
+            .graphicsLayer { alpha = if (enabled) 1f else 0.55f }
             .then(toggle),
+        contentAlignment = Alignment.Center,
     ) {
-        val h = size.height
-        drawRoundRect(trackFill, cornerRadius = CornerRadius(h / 2f, h / 2f))
-        val dot = 1.4.dp.toPx()
-        drawPerforatedPill(Offset(dot / 2f, dot / 2f), Size(size.width - dot, h - dot), outline, dot, 2.6.dp.toPx())
-        val pad = 4.dp.toPx()
-        val onR = h / 2f - pad
-        val radius = lerp(onR * 0.62f, onR, thumb)
-        val cx = lerp(pad + onR, size.width - pad - onR, thumb)
-        val c = Offset(cx, h / 2f)
-        drawCircle(thumbFill, radius, c)
-        if (thumb > 0.5f) {
-            val ledR = 2.4.dp.toPx() * (1f + 0.6f * flare.value * tuning.glyph)
-            drawLed(c, ledR, tuning.red.coerceAtLeast(0.3f) * ((thumb - 0.5f) * 2f), tuning.glyph * 0.6f)
+        Canvas(Modifier.size(width = 52.dp, height = 30.dp)) {
+            val h = size.height
+            drawRoundRect(trackFill, cornerRadius = CornerRadius(h / 2f, h / 2f))
+            val dot = 1.4.dp.toPx()
+            drawPerforatedPill(Offset(dot / 2f, dot / 2f), Size(size.width - dot, h - dot), outline, dot, 2.6.dp.toPx())
+            val pad = 4.dp.toPx()
+            val onR = h / 2f - pad
+            val radius = lerp(onR * 0.62f, onR, thumbClamped)
+            val cx = lerp(pad + onR, size.width - pad - onR, if (rtl) 1f - thumbClamped else thumbClamped)
+            val c = Offset(cx, h / 2f)
+            drawCircle(thumbFill, radius, c)
+            if (thumbClamped > 0.5f) {
+                val ledR = 2.4.dp.toPx() * (1f + 0.6f * flare.value * tuning.glyph)
+                drawLed(c, ledR, tuning.red * ((thumbClamped - 0.5f) * 2f), tuning.glyph * 0.6f)
+            }
         }
     }
 }
 
 private fun lerp(start: Float, stop: Float, fraction: Float): Float = start + (stop - start) * fraction
+
+/** Finite, sorted slider bounds: a reversed/NaN/∞ range must not reach geometry or semantics. */
+private fun ClosedFloatingPointRange<Float>.safeBounds(): Pair<Float, Float> {
+    val lo = minOf(start, endInclusive).takeIf { it.isFinite() } ?: 0f
+    val hi = maxOf(start, endInclusive).takeIf { it.isFinite() } ?: 1f
+    return lo to maxOf(hi, lo)
+}
 
 @Composable
 internal fun NothingSliderImpl(
@@ -547,35 +584,55 @@ internal fun NothingSliderImpl(
 ) {
     val scheme = MaterialTheme.colorScheme
     val tuning = LocalDesign.current.nothingTuning()
-    val span = (valueRange.endInclusive - valueRange.start).coerceAtLeast(1e-6f)
-    val fraction = ((value - valueRange.start) / span).coerceIn(0f, 1f)
+    val (lo, hi) = valueRange.safeBounds()
+    // Double span: a finite Float range wider than Float.MAX_VALUE (e.g.
+    // -3e38..3e38) overflows hi - lo to infinity, pinning the fraction to 0
+    // and handing NaN (0 * infinity) to onValueChange, as in the sibling packs.
+    val span = hi.toDouble() - lo.toDouble()
+    // NaN value would survive coerceIn and reach the canvas as NaN geometry.
+    val fraction = if (value.isFinite() && span > 0.0) {
+        ((value.toDouble() - lo.toDouble()) / span).coerceIn(0.0, 1.0).toFloat()
+    } else {
+        0f
+    }
+    fun valueAt(norm: Float, rangeLo: Float, rangeHi: Float): Float {
+        val n = if (norm.isFinite()) norm.coerceIn(0f, 1f).toDouble() else 0.0
+        return (rangeLo.toDouble() + n * (rangeHi.toDouble() - rangeLo.toDouble()))
+            .coerceIn(rangeLo.toDouble(), rangeHi.toDouble()).toFloat()
+    }
     val latestOnValueChange by rememberUpdatedState(onValueChange)
     val latestOnFinished by rememberUpdatedState(onValueChangeFinished)
     val latestRange by rememberUpdatedState(valueRange)
     var widthPx by remember { mutableFloatStateOf(1f) }
     val thumbPx = with(LocalDensity.current) { 22.dp.toPx() }
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
 
     fun dispatchAtX(x: Float) {
         val usable = (widthPx - thumbPx).coerceAtLeast(1f)
-        val norm = ((x - thumbPx / 2f) / usable).coerceIn(0f, 1f)
-        val range = latestRange
-        latestOnValueChange((range.start + norm * (range.endInclusive - range.start)).coerceIn(range.start, range.endInclusive))
+        val rawNorm = ((x - thumbPx / 2f) / usable).coerceIn(0f, 1f)
+        val norm = if (rtl) 1f - rawNorm else rawNorm
+        if (!x.isFinite()) return
+        val (rangeLo, rangeHi) = latestRange.safeBounds()
+        latestOnValueChange(valueAt(norm, rangeLo, rangeHi))
     }
 
     val lit = scheme.primary
     val hole = scheme.onSurfaceVariant.copy(alpha = 0.35f)
     val core = lerp(scheme.onPrimary, NothingRed, tuning.red)
+    val clampedValue = if (value.isFinite()) value.coerceIn(lo, hi) else lo
 
     Canvas(
         modifier
             .fillMaxWidth()
-            .height(36.dp)
-            .graphicsLayer { alpha = if (enabled) 1f else 0.4f }
+            .height(48.dp)
+            .graphicsLayer { alpha = if (enabled) 1f else 0.55f }
             .semantics {
-                progressBarRangeInfo = ProgressBarRangeInfo(value.coerceIn(valueRange.start, valueRange.endInclusive), valueRange)
+                progressBarRangeInfo = ProgressBarRangeInfo(clampedValue, lo..hi)
                 if (enabled) {
                     setProgress { target ->
-                        latestOnValueChange(target.coerceIn(latestRange.start, latestRange.endInclusive))
+                        // coerceIn passes NaN through to the caller otherwise.
+                        if (!target.isFinite()) return@setProgress false
+                        latestOnValueChange(target.coerceIn(lo, hi))
                         latestOnFinished?.invoke()
                         true
                     }
@@ -584,14 +641,21 @@ internal fun NothingSliderImpl(
                 }
             }
             .onSizeChanged { widthPx = it.width.toFloat().coerceAtLeast(1f) }
-            .pointerInput(enabled) {
+            .sliderKeys(enabled, rtl) { delta ->
+                val target = valueAt(fraction + delta, lo, hi)
+                if (target != clampedValue) {
+                    latestOnValueChange(target)
+                    latestOnFinished?.invoke()
+                }
+            }
+            .pointerInput(enabled, rtl) {
                 if (!enabled) return@pointerInput
                 detectTapGestures { offset ->
                     dispatchAtX(offset.x)
                     latestOnFinished?.invoke()
                 }
             }
-            .pointerInput(enabled) {
+            .pointerInput(enabled, rtl) {
                 if (!enabled) return@pointerInput
                 detectHorizontalDragGestures(
                     onDragStart = { offset -> dispatchAtX(offset.x) },
@@ -601,7 +665,9 @@ internal fun NothingSliderImpl(
                     change.consume()
                     dispatchAtX(change.position.x)
                 }
-            },
+            }
+            // Innermost layer: drawing mirrors, pointer/semantics above stay physical.
+            .graphicsLayer { scaleX = if (rtl) -1f else 1f },
     ) {
         val cy = size.height / 2f
         val padX = thumbPx / 2f
@@ -642,14 +708,68 @@ internal fun NothingSlideToConfirmImpl(
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
     val latestOnConfirm by rememberUpdatedState(onConfirm)
+    val latestConfirmed by rememberUpdatedState(confirmed)
     val progress = remember { Animatable(if (confirmed) 1f else 0f) }
+    // Thumb sits at CenterStart (right in RTL); offset/drag are physical, so both flip sign in RTL.
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    var dragging by remember { mutableStateOf(false) }
+    var dragProgress by remember { mutableFloatStateOf(0f) }
+    // One confirm per arming: until the parent flips `confirmed` (or the reset
+    // below re-arms after a rejection), a second slide or TalkBack double-tap
+    // must not fire onConfirm again (same latch as Expressive's slide).
+    var fired by remember { mutableStateOf(false) }
     var travelPx by remember { mutableFloatStateOf(1f) }
     val thumbSize = 46.dp
     val pad = 5.dp
     val thumbPx = with(density) { thumbSize.toPx() }
     val padPx = with(density) { pad.toPx() }
+    val latestReduced by rememberUpdatedState(reduced)
+    // pointerInput below is keyed only on enabled/confirmed/rtl, so a motion
+    // change in Theme Studio would otherwise leave settle on the old spec.
+    val latestDesign by rememberUpdatedState(design)
+    // Reduced motion: settle instantly instead of springing across the track.
+    suspend fun settle(target: Float, fast: Boolean) {
+        if (latestReduced) {
+            progress.snapTo(target)
+        } else {
+            progress.animateTo(
+                target,
+                if (fast) latestDesign.motion.fastSpatialSpec() else latestDesign.motion.defaultSpatialSpec(),
+            )
+        }
+    }
+    fun fire(): Boolean {
+        if (fired) return false
+        fired = true
+        latestOnConfirm()
+        return true
+    }
+    // Controlled component: if the parent never flips `confirmed` (rejected /
+    // async failure), the thumb must not stay parked at the end under an
+    // unconfirmed label. Give a synchronous flip a beat to land first.
+    suspend fun resetIfUnconfirmed() {
+        delay(400)
+        if (!latestConfirmed && !dragging) {
+            settle(0f, fast = false)
+            fired = false
+        }
+    }
 
-    LaunchedEffect(confirmed) { progress.animateTo(if (confirmed) 1f else 0f, design.motion.fastSpatialSpec()) }
+    LaunchedEffect(confirmed) {
+        // Confirming mid-drag restarts pointerInput without onDragCancel;
+        // clear the drag or snapTo launches keep fighting the settle.
+        if (confirmed) dragging = false
+        // Parent reset (confirmed true -> false) re-arms; initial false is a no-op.
+        if (!confirmed) fired = false
+        if (!dragging) settle(if (confirmed) 1f else 0f, fast = true)
+    }
+    LaunchedEffect(enabled) {
+        // Disabling mid-drag likewise strands the thumb mid-track.
+        if (!enabled && dragging) {
+            dragging = false
+            settle(if (latestConfirmed) 1f else 0f, fast = false)
+        }
+    }
 
     val wave: State<Float> = if (reduced || confirmed || !enabled) {
         remember { mutableFloatStateOf(-1f) }
@@ -678,6 +798,21 @@ internal fun NothingSlideToConfirmImpl(
             .fillMaxWidth()
             .height(56.dp)
             .graphicsLayer { alpha = if (enabled) 1f else 0.5f }
+            .semantics(mergeDescendants = true) {
+                contentDescription = if (confirmed) confirmedLabel else label
+                if (!enabled) disabled()
+                // TalkBack path: the slide gesture alone is not operable (DESIGN-REVIEW P2 #17).
+                // Role.Button so it is announced as a button; onClick label null, else
+                // TalkBack repeats the contentDescription as the action.
+                if (enabled && !confirmed) {
+                    role = Role.Button
+                    onClick(label = null) {
+                        if (fire()) scope.launch { resetIfUnconfirmed() }
+                        true
+                    }
+                }
+            }
+            .confirmKeys(enabled, confirmed) { if (fire()) scope.launch { resetIfUnconfirmed() } }
             .clip(CircleShape)
             .background(trackFill, CircleShape)
             .perforatedOutline(CircleShape, outline)
@@ -685,9 +820,9 @@ internal fun NothingSlideToConfirmImpl(
                 val p = progress.value.coerceIn(0f, 1f)
                 val trailW = padPx + thumbPx + travelPx * p
                 if (p > 0.01f) {
-                    drawRoundRect(trail, Offset.Zero, Size(trailW, size.height), CornerRadius(size.height / 2f, size.height / 2f))
+                    drawRoundRect(trail, Offset(if (rtl) size.width - trailW else 0f, 0f), Size(trailW, size.height), CornerRadius(size.height / 2f, size.height / 2f))
                 }
-                drawDotChevrons(wave.value, 1f - p, chevron, tuning.red)
+                drawDotChevrons(wave.value, 1f - p, chevron, tuning.red, rtl)
             }
             .onSizeChanged { travelPx = (it.width - thumbPx - padPx * 2f).coerceAtLeast(1f) },
         contentAlignment = Alignment.Center,
@@ -705,34 +840,59 @@ internal fun NothingSlideToConfirmImpl(
             modifier = Modifier
                 .align(Alignment.CenterStart)
                 .padding(pad)
-                .offset { IntOffset((progress.value * travelPx).roundToInt(), 0) }
+                // Clamp spring overshoot: past 1 the thumb slides out of the clipped track.
+                .offset { IntOffset(((if (rtl) -1f else 1f) * progress.value.coerceIn(0f, 1f) * travelPx).roundToInt(), 0) }
                 .size(thumbSize)
                 .clip(CircleShape)
                 .background(thumbFill, CircleShape)
-                .pointerInput(enabled, confirmed) {
+                .pointerInput(enabled, confirmed, rtl) {
                     if (!enabled || confirmed) return@pointerInput
                     detectHorizontalDragGestures(
+                        onDragStart = { dragging = true; dragProgress = progress.value.coerceIn(0f, 1f) },
                         onDragEnd = {
+                            dragging = false
+                            val finalProgress = dragProgress
                             scope.launch {
-                                if (progress.value >= 0.82f) {
+                                if (latestConfirmed) {
+                                    settle(1f, fast = true)
+                                } else if (finalProgress >= 0.82f) {
                                     haptics.confirm()
-                                    progress.animateTo(1f, design.motion.fastSpatialSpec())
-                                    latestOnConfirm()
+                                    settle(1f, fast = true)
+                                    // Reset even when fire() is false: an earlier
+                                    // TalkBack/keyboard fire whose reset was skipped
+                                    // because this drag was running would otherwise
+                                    // leave the thumb parked at the end, latched,
+                                    // under an unconfirmed label.
+                                    fire()
+                                    resetIfUnconfirmed()
                                 } else {
-                                    progress.animateTo(0f, design.motion.defaultSpatialSpec())
+                                    settle(0f, fast = false)
+                                    // A re-drag below the threshold after firing re-arms.
+                                    if (!latestConfirmed) fired = false
                                 }
                             }
                         },
-                        onDragCancel = { scope.launch { progress.animateTo(0f, design.motion.defaultSpatialSpec()) } },
+                        onDragCancel = {
+                            dragging = false
+                            scope.launch {
+                                settle(if (latestConfirmed) 1f else 0f, fast = false)
+                                if (!latestConfirmed) fired = false
+                            }
+                        },
                     ) { change, drag ->
                         change.consume()
-                        scope.launch { progress.snapTo((progress.value + drag / travelPx).coerceIn(0f, 1f)) }
+                        // Accumulate synchronously: queued snapTo launches can run after
+                        // onDragEnd, which must decide from the final position, and a stale
+                        // snap must not cancel the settle animation.
+                        dragProgress = (dragProgress + (if (rtl) -drag else drag) / travelPx).coerceIn(0f, 1f)
+                        val target = dragProgress
+                        scope.launch { if (dragging) progress.snapTo(target) }
                     }
                 },
             contentAlignment = Alignment.Center,
         ) {
             Icon(
-                imageVector = if (confirmed) Lucide.Check else Lucide.ArrowRight,
+                imageVector = if (confirmed) Lucide.Check else Lucide.ArrowRight.autoMirrored(),
                 contentDescription = null,
                 modifier = Modifier.size(20.dp),
                 tint = if (confirmed) (if (dark) Color.Black else Color.White) else scheme.onPrimary,
@@ -742,16 +902,17 @@ internal fun NothingSlideToConfirmImpl(
 }
 
 /** Three dot-matrix chevrons near the track end; a light wave runs through them toward the goal. */
-private fun DrawScope.drawDotChevrons(wave: Float, visibility: Float, color: Color, red: Float) {
+private fun DrawScope.drawDotChevrons(wave: Float, visibility: Float, color: Color, red: Float, rtl: Boolean) {
     if (visibility <= 0.02f) return
     val u = 2.4.dp.toPx()
     val r = 1.1.dp.toPx()
-    val endX = size.width - 22.dp.toPx()
+    val sign = if (rtl) -1f else 1f
+    val endX = if (rtl) 22.dp.toPx() else size.width - 22.dp.toPx()
     val cy = size.height / 2f
     // Each chevron is five dots: two arms meeting at a tip.
     val shape = floatArrayOf(-1f, -2f, 0f, -1f, 1f, 0f, 0f, 1f, -1f, 2f)
     for (c in 0 until 3) {
-        val tipX = endX - (2 - c) * u * 2.6f
+        val tipX = endX - sign * (2 - c) * u * 2.6f
         val glow = if (wave < 0f) {
             0.55f
         } else {
@@ -762,7 +923,7 @@ private fun DrawScope.drawDotChevrons(wave: Float, visibility: Float, color: Col
         for (k in shape.indices step 2) {
             val tip = k == 4
             val base = if (tip && c == 2) lerp(color, NothingRed, red) else color
-            drawCircle(base.copy(alpha = alpha), r, Offset(tipX + shape[k] * u, cy + shape[k + 1] * u))
+            drawCircle(base.copy(alpha = alpha), r, Offset(tipX + sign * shape[k] * u, cy + shape[k + 1] * u))
         }
     }
 }
@@ -781,13 +942,27 @@ internal fun NothingProgressTrackImpl(
     val tuning = LocalDesign.current.nothingTuning()
     val ink = MaterialTheme.colorScheme.onSurface
     val markerColor = lerp(ink, NothingRed, tuning.red)
-    val clamped = progress.coerceIn(0f, 1f)
-    val extra = if (threshold != null || marker != null) 8.dp else 0.dp
-    val dotDp = height.coerceIn(4.dp, 10.dp)
+    // coerceIn passes NaN through; (NaN * count).roundToInt() below would throw.
+    val clamped = if (progress.isFinite()) progress.coerceIn(0f, 1f) else 0f
+    // A NaN threshold/marker draws nothing below; it must not reserve the
+    // extra tick height either (layout jump for a value that never renders).
+    val safeThreshold = threshold?.takeIf { it.isFinite() }
+    val safeMarker = marker?.takeIf { it.isFinite() }
+    val extra = if (safeThreshold != null || safeMarker != null) 8.dp else 0.dp
+    // Dp.coerceIn passes NaN through to the Canvas height.
+    val dotDp = if (height.value.isFinite()) height.coerceIn(4.dp, 10.dp) else 8.dp
+    // Mirror in RTL like the slider: lit dots grow from the start (right) edge.
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
 
-    Canvas(modifier.fillMaxWidth().height(dotDp + extra)) {
+    Canvas(
+        modifier
+            .fillMaxWidth()
+            .height(dotDp + extra)
+            .graphicsLayer { scaleX = if (rtl) -1f else 1f },
+    ) {
         val d = dotDp.toPx()
-        if (size.width < d * 3f) return@Canvas
+        // Unbounded width would make the dot count (and loop) effectively endless.
+        if (!size.width.isFinite() || size.width < d * 3f) return@Canvas
         val gap = max(d * 0.55f, 2.dp.toPx())
         val count = ((size.width + gap) / (d + gap)).toInt().coerceAtLeast(2)
         val step = (size.width - d) / (count - 1)
@@ -801,14 +976,14 @@ internal fun NothingProgressTrackImpl(
             val c = Offset(d / 2f + step * i, cy)
             if (i < litCount) drawCircle(color, d / 2f, c) else drawCircle(trackColor, d / 2f * 0.72f, c)
         }
-        threshold?.let { t ->
+        safeThreshold?.let { t ->
             val x = d / 2f + (size.width - d) * t.coerceIn(0f, 1f)
             val cap = 1.5.dp.toPx()
             drawLine(haloColor, Offset(x, cap), Offset(x, size.height - cap), 6.dp.toPx(), StrokeCap.Round)
             val tickR = 1.2.dp.toPx()
             for (y in floatArrayOf(cap + tickR, cy, size.height - cap - tickR)) drawCircle(ink, tickR, Offset(x, y))
         }
-        marker?.let { m ->
+        safeMarker?.let { m ->
             val index = (m.coerceIn(0f, 1f) * (count - 1)).roundToInt()
             val c = Offset(d / 2f + step * index, cy)
             drawCircle(haloColor, d / 2f + 2.5.dp.toPx(), c)
@@ -823,7 +998,7 @@ internal fun NothingSegmentedChromeImpl(modifier: Modifier, content: @Composable
     val scheme = MaterialTheme.colorScheme
     val tuning = LocalDesign.current.nothingTuning()
     val rail = scheme.surfaceContainerHigh
-    // TopStart keeps ConnectedChoice's offset-positioned pill aligned with its first segment.
+    // TopStart anchors the logical row; ConnectedChoice's pill aligns AbsoluteTopLeft (physical offset).
     Box(
         modifier = modifier
             .clip(CircleShape)

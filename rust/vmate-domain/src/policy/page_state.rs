@@ -313,6 +313,23 @@ pub fn next(status: PageStatus, event: PageEvent) -> PageStatus {
             activity: activity.waiting(text),
         },
         (failed @ S::Failed { .. }, PageEvent::WaitingChanged(_)) => failed,
+        // A stale fetch finishing after a newer one must not regress the
+        // page to its older data (concurrent fetches complete out of order):
+        // keep the newer copy, only the refresh activity settles.
+        (
+            S::Ready {
+                updated_at,
+                count,
+                flow,
+                ..
+            },
+            PageEvent::FetchSucceeded { data, .. },
+        ) if data.updated_at < updated_at => S::Ready {
+            updated_at,
+            count,
+            flow,
+            activity: PageActivity::Idle,
+        },
         (_, PageEvent::FetchSucceeded { data, flow }) => ready(data, flow, PageActivity::Idle),
         (
             S::Ready {
@@ -437,7 +454,15 @@ fn page_display_name(id: &str) -> String {
 
 /// "Waiting for Attendance to finish" behind the page ids holding the lanes; None with none.
 pub fn waiting_for(pages: &[String]) -> Option<String> {
-    match pages {
+    // Blank ids name nothing and a page holding two lanes is still one page.
+    let mut distinct: Vec<&str> = Vec::new();
+    for page in pages {
+        let page = page.trim();
+        if !page.is_empty() && !distinct.contains(&page) {
+            distinct.push(page);
+        }
+    }
+    match distinct.as_slice() {
         [] => None,
         [page] => Some(format!("Waiting for {} to finish", page_display_name(page))),
         _ => Some("Waiting for other pages to finish".into()),
@@ -571,6 +596,21 @@ mod tests {
         assert_eq!(
             next(PageStatus::Failed { problem: offline() }, cache(10)),
             ready(10, stale())
+        );
+    }
+
+    #[test]
+    fn a_stale_fetch_finishing_late_does_not_regress_newer_data() {
+        let current = ready(20, refreshing(None));
+        assert_eq!(next(current, fresh(10)), ready(20, PageActivity::Idle));
+        // Same-age or newer data still lands.
+        assert_eq!(
+            next(ready(20, refreshing(None)), fresh(20)),
+            ready(20, PageActivity::Idle)
+        );
+        assert_eq!(
+            next(ready(20, refreshing(None)), fresh(30)),
+            ready(30, PageActivity::Idle)
         );
     }
 
@@ -744,6 +784,15 @@ mod tests {
                 }
             ),
             None
+        );
+    }
+
+    #[test]
+    fn waiting_ignores_blank_and_duplicate_pages() {
+        assert_eq!(waiting_for(&["".into(), "  ".into()]), None);
+        assert_eq!(
+            waiting_for(&["marks".into(), "marks".into()]).as_deref(),
+            Some("Waiting for Marks to finish")
         );
     }
 }

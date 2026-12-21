@@ -58,7 +58,14 @@ impl GmailAccess {
     /// True when the token is expired or will be within `margin` at `now_unix`.
     pub fn expires_within_at(&self, now_unix: u64, margin: Duration) -> bool {
         self.expires_at
-            .is_some_and(|expires_at| expires_at <= now_unix.saturating_add(margin.as_secs()))
+            .is_some_and(|expires_at| {
+                expires_at
+                    <= now_unix.saturating_add(
+                        margin
+                            .as_secs()
+                            .saturating_add(u64::from(margin.subsec_nanos() > 0)),
+                    )
+            })
     }
 
     /// True when the token is expired or will be within `margin`.
@@ -228,9 +235,12 @@ impl GmailClient {
         self
     }
 
-    /// Sets the per-request HTTP and connect timeout.
+    /// Sets the per-request HTTP and connect timeout. A zero timeout is
+    /// ignored (it would fail every request at once, not mean "no timeout").
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
-        self.timeout = timeout;
+        if !timeout.is_zero() {
+            self.timeout = timeout;
+        }
         self
     }
 
@@ -269,7 +279,7 @@ impl GmailClient {
         }
         let body = self
             .post_form(
-                &self.token_url,
+                self.checked_token_url()?,
                 &[
                     ("code", Some(code)),
                     ("client_id", Some(client_id)),
@@ -280,14 +290,23 @@ impl GmailClient {
                 ],
             )
             .await?;
-        let wire = serde_json::from_value::<Wire>(body).unwrap_or_default();
+        let wire = serde_json::from_value::<Wire>(body)
+            .map_err(|_| GmailApiError::Malformed("token reply had unexpected fields"))?;
+        if wire.access_token.trim().is_empty() {
+            return Err(GmailApiError::Malformed("no access_token in reply"));
+        }
         Ok(TokenExchange {
-            access_token: wire.access_token,
-            refresh_token: wire.refresh_token,
-            expires_in_secs: wire.expires_in.unwrap_or(DEFAULT_EXPIRES_IN_SECS),
+            access_token: wire.access_token.trim().to_string(),
+            // An empty string is no token: storing it would only fail the
+            // next refresh as a dead grant instead of "none was issued".
+            refresh_token: wire.refresh_token.map(|token| token.trim().to_string()).filter(|token| !token.is_empty()),
+            expires_in_secs: wire
+                .expires_in
+                .filter(|&secs| secs > 0)
+                .unwrap_or(DEFAULT_EXPIRES_IN_SECS),
             refresh_token_expires_in_secs: wire.refresh_token_expires_in.filter(|&s| s > 0),
             scope: wire.scope,
-            id_token: wire.id_token,
+            id_token: wire.id_token.map(|token| token.trim().to_string()).filter(|token| !token.is_empty()),
         })
     }
 
@@ -300,7 +319,7 @@ impl GmailClient {
     ) -> Result<RefreshedToken, GmailApiError> {
         let body = self
             .post_form(
-                &self.token_url,
+                self.checked_token_url()?,
                 &[
                     ("refresh_token", Some(refresh_token)),
                     ("client_id", Some(client_id)),
@@ -312,12 +331,13 @@ impl GmailClient {
         let access_token = body
             .get("access_token")
             .and_then(Value::as_str)
-            .filter(|token| !token.is_empty())
+            .filter(|token| !token.trim().is_empty())
             .ok_or(GmailApiError::Malformed("no access_token in reply"))?
             .to_owned();
         let expires_in_secs = body
             .get("expires_in")
             .and_then(Value::as_u64)
+            .filter(|&secs| secs > 0)
             .unwrap_or(DEFAULT_EXPIRES_IN_SECS);
         Ok(RefreshedToken {
             access_token,
@@ -358,9 +378,12 @@ impl GmailClient {
         tried: &HashSet<String>,
     ) -> Result<Option<GmailOtp>, GmailApiError> {
         let q = format!("from:{SENDER} after:{since_secs}");
+        // Ask for enough that already-tried messages cannot fill the whole
+        // page and hide the next candidate forever.
+        let max_results = (tried.len() + 10).min(100).to_string();
         let list_url = format!(
             "{API_BASE}/messages?{}",
-            encode_query(&[("maxResults", "3"), ("q", &q)])
+            encode_query(&[("maxResults", &max_results), ("q", &q)])
         );
         let list = self
             .send_json("GET", &list_url, Some(access_token), None)
@@ -374,13 +397,33 @@ impl GmailClient {
             .filter(|id| !id.is_empty() && !tried.contains(*id))
             .map(str::to_owned)
             .collect();
+        let mut seen_ids = HashSet::new();
+        let ids: Vec<String> = ids
+            .into_iter()
+            .filter(|id| seen_ids.insert(id.clone()))
+            .collect();
 
         for id in ids {
             let encoded_id = vtop_proto::http::url_encode(&id);
             let msg_url = format!("{API_BASE}/messages/{encoded_id}?format=full");
-            let raw = self
+            let raw = match self
                 .send_json("GET", &msg_url, Some(access_token), None)
-                .await?;
+                .await
+            {
+                Ok(raw) => raw,
+                // One deleted/unreadable message must not hide the others;
+                // an auth failure still aborts at once.
+                Err(
+                    error @ (GmailApiError::Unauthorized
+                    | GmailApiError::Forbidden { .. }
+                    | GmailApiError::Http {
+                        status: 403 | 429, ..
+                    }),
+                ) => {
+                    return Err(error);
+                }
+                Err(_) => continue,
+            };
             if let Ok(message) = serde_json::from_value::<Message>(raw)
                 && let Some(code) = otp(&message, since_secs)
             {
@@ -422,20 +465,39 @@ impl GmailClient {
         let deadline_unix = self
             .clock
             .as_ref()
-            .map(|clock| clock.now_unix().saturating_add(wait.as_secs()));
-        let deadline = deadline_unix.is_none().then(|| Instant::now() + wait);
+            .map(|clock| {
+                clock.now_unix().saturating_add(
+                    wait.as_secs()
+                        .saturating_add(u64::from(wait.subsec_nanos() > 0)),
+                )
+            });
+        let deadline = if deadline_unix.is_none() {
+            Instant::now().checked_add(wait)
+        } else {
+            None
+        };
+        // A transient failure (network blip, Gmail 429/5xx) is retried
+        // until the deadline like an empty mailbox; only a refused token
+        // ends the wait at once. The last transient error is what the
+        // caller hears if the deadline runs out on one.
+        let mut last_transient: Option<GmailOtpError> = None;
         loop {
-            if let Some(found) = self
+            match self
                 .find_otp_with_access(access, issued_at_secs, tried)
-                .await?
+                .await
             {
-                return Ok(found);
+                Ok(Some(found)) => return Ok(found),
+                Ok(None) => last_transient = None,
+                Err(error @ (GmailOtpError::Unauthorized | GmailOtpError::Forbidden)) => {
+                    return Err(error);
+                }
+                Err(error) => last_transient = Some(error),
             }
             if let Some(clock) = &self.clock {
                 if deadline_unix
                     .is_some_and(|end| clock.now_unix().saturating_add(POLL_EVERY.as_secs()) > end)
                 {
-                    return Err(GmailOtpError::NotFound);
+                    return Err(last_transient.unwrap_or(GmailOtpError::NotFound));
                 }
                 // Stop before the token lapses rather than failing mid-poll.
                 if access.expires_within_at(clock.now_unix(), POLL_EVERY + Duration::from_secs(5)) {
@@ -443,8 +505,12 @@ impl GmailClient {
                 }
                 clock.sleep(POLL_EVERY).await;
             } else {
-                if deadline.is_some_and(|end| Instant::now() + POLL_EVERY > end) {
-                    return Err(GmailOtpError::NotFound);
+                if deadline.is_some_and(|end| {
+                    Instant::now()
+                        .checked_add(POLL_EVERY)
+                        .is_some_and(|next| next > end)
+                }) {
+                    return Err(last_transient.unwrap_or(GmailOtpError::NotFound));
                 }
                 // Stop before the token lapses rather than failing mid-poll.
                 if access.expires_within_at(crate::now_unix(), POLL_EVERY + Duration::from_secs(5))
@@ -482,6 +548,42 @@ impl GmailClient {
         Ok(())
     }
 
+    /// The token endpoint receives the client secret / refresh token, so
+    /// an override may only name Google's HTTPS endpoint or a loopback
+    /// mock: anything else would hand the grant to a third party (or
+    /// send it in cleartext).
+    fn checked_token_url(&self) -> Result<&str, GmailApiError> {
+        let url = self.token_url.trim();
+        let (scheme, rest) = url
+            .split_once("://")
+            .ok_or(GmailApiError::Malformed("bad token url"))?;
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+        let host = match authority.strip_prefix('[') {
+            Some(v6) => v6.split(']').next().unwrap_or_default(),
+            None => authority.split(':').next().unwrap_or_default(),
+        }
+        .to_ascii_lowercase();
+        // `127.` alone is not loopback: `127.evil.example` is a DNS name.
+        let loopback = matches!(host.as_str(), "localhost" | "::1")
+            || (host.starts_with("127.")
+                && host.split('.').count() == 4
+                && host
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || byte == b'.'));
+        let ok = !authority.contains('@')
+            && !url.contains(['?', '#', '\\'])
+            && !url.bytes().any(|byte| byte <= b' ' || byte == 0x7f)
+            && ((scheme.eq_ignore_ascii_case("https") && host == "oauth2.googleapis.com")
+                || (loopback
+                    && (scheme.eq_ignore_ascii_case("http")
+                        || scheme.eq_ignore_ascii_case("https"))));
+        if ok {
+            Ok(url)
+        } else {
+            Err(GmailApiError::Malformed("bad token url"))
+        }
+    }
+
     async fn post_form(
         &self,
         url: &str,
@@ -508,10 +610,15 @@ impl GmailClient {
         let started = Instant::now();
         let mut headers = Vec::new();
         if let Some(token) = bearer {
-            headers.push((
-                "Authorization".to_owned(),
-                format!("Bearer {}", token.trim()),
-            ));
+            let token = token.trim();
+            if token.is_empty()
+                || !token
+                    .bytes()
+                    .all(|byte| byte.is_ascii_graphic() && byte != b'"')
+            {
+                return Err(GmailApiError::Unauthorized);
+            }
+            headers.push(("Authorization".to_owned(), format!("Bearer {token}")));
         }
         let body_bytes = match body {
             Some((content_type, bytes)) => {
@@ -541,10 +648,13 @@ impl GmailClient {
             }
         };
         let status = response.status;
-        let bytes = response.bytes().await.map_err(|error| {
-            log::warn!(target: NETWORK, "gmail {method} {path} read failed: {error}");
-            GmailApiError::Transport(error.to_string())
-        })?;
+        let bytes = response
+            .bytes_limited(8 * 1024 * 1024)
+            .await
+            .map_err(|error| {
+                log::warn!(target: NETWORK, "gmail {method} {path} read failed: {error}");
+                GmailApiError::Transport(error.to_string())
+            })?;
         log::info!(
             target: NETWORK,
             "gmail {method} {path} {status} {}ms",
@@ -564,17 +674,54 @@ impl GmailClient {
     }
 }
 
+/// A server-supplied error code, kept only when it looks like one: these
+/// strings reach logs and API replies, so an endpoint echoing a token or a
+/// paragraph must not ride along.
+fn error_code(value: Option<&str>) -> Option<String> {
+    value
+        .filter(|code| {
+            !code.is_empty()
+                && code.len() <= 64
+                && code
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
+        })
+        .map(str::to_owned)
+}
+
 fn classify_error(status: u16, body: &Value) -> GmailApiError {
     if status == 401 {
         return GmailApiError::Unauthorized;
     }
     if status == 403 {
-        let err_status = body
+        let err_status = error_code(
+            body.get("error")
+                .and_then(|e| e.get("status"))
+                .and_then(Value::as_str),
+        )
+        .unwrap_or_else(|| "403".to_string());
+        // Gmail also answers quota/rate limits with 403
+        // (`rateLimitExceeded` / `userRateLimitExceeded`, status
+        // `RESOURCE_EXHAUSTED`): transient, like a 429, not a refused
+        // token — polling must retry it, not give up as Forbidden.
+        let reason = body
             .get("error")
-            .and_then(|e| e.get("status"))
-            .and_then(Value::as_str)
-            .unwrap_or("403")
-            .to_owned();
+            .and_then(|e| e.get("errors"))
+            .and_then(Value::as_array)
+            .and_then(|errors| errors.first())
+            .and_then(|first| first.get("reason"))
+            .and_then(Value::as_str);
+        if err_status == "RESOURCE_EXHAUSTED"
+            || matches!(
+                reason,
+                Some("rateLimitExceeded" | "userRateLimitExceeded" | "quotaExceeded")
+            )
+        {
+            return GmailApiError::Http {
+                status,
+                error: error_code(reason).or(Some(err_status)),
+            };
+        }
         return GmailApiError::Forbidden { status: err_status };
     }
     match body.get("error").and_then(Value::as_str) {
@@ -582,7 +729,7 @@ fn classify_error(status: u16, body: &Value) -> GmailApiError {
         Some("invalid_client") => GmailApiError::InvalidClient,
         other => GmailApiError::Http {
             status,
-            error: other.map(str::to_owned),
+            error: error_code(other),
         },
     }
 }
@@ -594,7 +741,7 @@ pub fn encode_query(pairs: &[(&str, &str)]) -> String {
         if !out.is_empty() {
             out.push('&');
         }
-        out.push_str(key);
+        out.push_str(&vtop_proto::http::url_encode(key));
         out.push('=');
         out.push_str(&vtop_proto::http::url_encode(value));
     }
@@ -610,7 +757,7 @@ fn encode_form(fields: &[(&str, Option<&str>)]) -> String {
 }
 
 fn url_path(url: &str) -> &str {
-    let without_query = url.split('?').next().unwrap_or(url);
+    let without_query = url.split(['?', '#']).next().unwrap_or(url);
     let after_scheme = without_query
         .split_once("://")
         .map_or(without_query, |(_, rest)| rest);
@@ -622,18 +769,23 @@ fn url_path(url: &str) -> &str {
 
 /// A shared `reqwest`-backed [`GmailClient`] for server callers.
 #[cfg(feature = "reqwest")]
-fn default_client() -> Result<&'static GmailClient, GmailOtpError> {
-    static CLIENT: OnceLock<Option<GmailClient>> = OnceLock::new();
-    CLIENT
-        .get_or_init(|| {
-            crate::client::https_client(&[])
-                .timeout(DEFAULT_TIMEOUT)
-                .build()
-                .ok()
-                .map(GmailClient::from_reqwest)
-        })
-        .as_ref()
-        .ok_or(GmailOtpError::Unavailable)
+fn default_client() -> Result<GmailClient, GmailOtpError> {
+    static CLIENT: OnceLock<std::sync::Mutex<Option<GmailClient>>> = OnceLock::new();
+    let cell = CLIENT.get_or_init(|| std::sync::Mutex::new(None));
+    let mut client = cell.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if client.is_none() {
+        // A build failure is retried on the next call, not cached forever.
+        *client = crate::client::https_client(&[])
+            // Never follow a redirect with a token request's body (refresh
+            // token, client secret) or a bearer header attached: Google's
+            // endpoints answer directly, so a 3xx is an error to classify.
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(DEFAULT_TIMEOUT)
+            .build()
+            .ok()
+            .map(GmailClient::from_reqwest);
+    }
+    client.clone().ok_or(GmailOtpError::Unavailable)
 }
 
 /// One look at the mailbox over the shared `reqwest` client: the newest OTP
@@ -990,6 +1142,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn wait_for_otp_retries_a_transient_failure() {
+        let transport = Arc::new(MockTransport::default());
+        let client = GmailClient::new(transport.clone());
+        let issued_at: u64 = 1_763_700_000;
+
+        // First poll: Gmail 500. Second poll: found. The wait must not
+        // give up on the blip.
+        transport.push_empty(500);
+        transport.push_json(200, json!({ "messages": [{ "id": "m1" }] }));
+        transport.push_json(200, message_json("m1", issued_at * 1000, "135790"));
+
+        let access = GmailAccess {
+            access_token: "ya29.tok".into(),
+            delete_after_reading: false,
+            expires_at: Some(crate::now_unix() + 3600),
+        };
+        let found = client
+            .wait_for_otp(&access, issued_at, Duration::from_secs(30), &HashSet::new())
+            .await
+            .unwrap();
+        assert_eq!(found.code, "135790");
+        assert_eq!(transport.pauses.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
     async fn profile_email_and_revoke() {
         let transport = Arc::new(MockTransport::default());
         let client = GmailClient::new(transport.clone());
@@ -1062,5 +1239,43 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(err, GmailOtpError::Unauthorized);
+    }
+
+    #[test]
+    fn token_url_override_cannot_exfiltrate_the_grant() {
+        let client = |url: &str| {
+            GmailClient::new(Arc::new(MockTransport::default())).with_token_url(url.to_string())
+        };
+        assert!(client(TOKEN_URL).checked_token_url().is_ok());
+        assert!(client("http://127.0.0.1:8080/token").checked_token_url().is_ok());
+        assert!(client("http://[::1]:8080/token").checked_token_url().is_ok());
+        for bad in [
+            "https://evil.example/token",
+            "http://oauth2.googleapis.com/token",
+            "https://oauth2.googleapis.com@evil.example/token",
+            "https://oauth2.googleapis.com/token?next=evil",
+        ] {
+            assert!(client(bad).checked_token_url().is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_403_rate_limit_is_transient_not_forbidden() {
+        let body = json!({ "error": {
+            "status": "RESOURCE_EXHAUSTED",
+            "errors": [{ "reason": "userRateLimitExceeded" }],
+        }});
+        assert_eq!(
+            classify_error(403, &body),
+            GmailApiError::Http {
+                status: 403,
+                error: Some("userRateLimitExceeded".into()),
+            }
+        );
+        let denied = json!({ "error": { "status": "PERMISSION_DENIED" } });
+        assert!(matches!(
+            classify_error(403, &denied),
+            GmailApiError::Forbidden { .. }
+        ));
     }
 }

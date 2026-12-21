@@ -25,15 +25,17 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use futures::FutureExt;
 
 use vmate_domain::dev::PlatformConfig;
 use vmate_domain::policy::inspector_runs::{
-    FlowDetail, FlowFilter, FlowList, LineSource, LogLevel, Run,
+    FlowDetail, FlowFilter, FlowList, LineSource, LogLevel, Run, SLOW_MS,
 };
 use vmate_domain::policy::page_state::PageId;
 use vmate_domain::policy::problem::CoreError;
+use vmate_domain::policy::settings_rows::rows::SwitchKey;
 use vmate_domain::policy::settings_rows::{SettingChange, Settings};
 use vmate_domain::shell::OtpEntryView;
 
@@ -42,7 +44,9 @@ pub use host::{
     PageListener, SecretPort, ShellListener, SystemPort,
 };
 pub use pages::{ChangesAction, OutingAction};
-pub use remote::{ForwardingAction, KeyAction, ServerAction, VitianAction};
+pub use remote::{ForwardingAction, VitianAction};
+#[cfg(feature = "remote-server")]
+pub use remote::{KeyAction, ServerAction};
 pub use tools::{
     DevAction, DevOutcome, DocAction, DownloadAction, activity_save, attendance_threshold,
     biometric_backoff_secs, default_server, gmail_parse_client, log_event, obs_init,
@@ -52,14 +56,73 @@ pub use tools::{
 
 boltffi::scaffolding!();
 
+/// Panic payloads are diagnostics, not data: cap them before they are cloned
+/// into the log line and the `CoreError` handed back to Kotlin, and flatten
+/// control characters so a payload cannot forge extra logcat lines or carry
+/// a multi-megabyte string across the boundary. (The obs pipeline scrubs
+/// secrets from the logged copy; the returned reason gets this bound.)
+const PANIC_REASON_MAX_CHARS: usize = 256;
+
+fn sanitize_panic_reason(raw: &str) -> String {
+    // Bidi overrides/isolates and other format chars are not `is_control`,
+    // but they reorder or hide text in logcat and in the Kotlin error, so
+    // they can forge a line just as a newline can; flatten them too.
+    fn is_format(c: char) -> bool {
+        matches!(
+            c,
+            '\u{061c}'
+                | '\u{180e}'
+                | '\u{200b}'..='\u{200f}'
+                | '\u{202a}'..='\u{202e}'
+                | '\u{2060}'..='\u{2064}'
+                | '\u{2066}'..='\u{206f}'
+                | '\u{feff}'
+        )
+    }
+    let cleaned: String = raw
+        .chars()
+        .take(PANIC_REASON_MAX_CHARS)
+        .map(|c| {
+            if c.is_control() || is_format(c) {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect();
+    if cleaned.trim().is_empty() {
+        "panic across FFI".to_owned()
+    } else {
+        cleaned
+    }
+}
+
 fn panic_message(payload: Box<dyn std::any::Any + Send>) -> String {
     if let Some(s) = payload.downcast_ref::<&str>() {
-        (*s).to_owned()
+        sanitize_panic_reason(s)
     } else if let Some(s) = payload.downcast_ref::<String>() {
-        s.clone()
+        sanitize_panic_reason(s)
     } else {
         "panic across FFI".to_owned()
     }
+}
+
+/// A directory argument the core may write under: it must be the absolute
+/// platform files/cache dir the caller resolved. Blank means the caller
+/// never resolved it, and joining file names onto a blank or relative dir
+/// would silently write relative to the process working directory (and,
+/// for `obs_init`, latch the log file there for the process life); a
+/// `..`/`.` component or an embedded control character is the same class
+/// of caller bug. Mirrors the Kotlin `Settings` files-dir predicate, so
+/// the bindings refuse what the shell already refuses. Every real caller
+/// passes an absolute path (Android `filesDir`/`cacheDir`, iOS Documents/
+/// Caches), so nothing legit is refused.
+pub(crate) fn dir_is_usable(dir: &str) -> bool {
+    dir.len() > 1
+        && dir.starts_with('/')
+        && !dir.starts_with("//")
+        && !dir.chars().any(char::is_control)
+        && !dir.split('/').any(|part| part == "." || part == "..")
 }
 
 fn log_async_panic(reason: &str) {
@@ -138,6 +201,80 @@ where
     }
 }
 
+/// Whether the running app said it is a debuggable build, recorded by
+/// [`Core::new`] from `PlatformConfig.dev.debuggable` (Kotlin derives it from
+/// `ApplicationInfo.FLAG_DEBUGGABLE`; iOS from its debug flag). The core
+/// re-checks the same flag on every `dev_*` entry point
+/// (`dev::require_debuggable` in vmate-core); this copy gates the dev-only
+/// exports that have no core counterpart — the config preview, the
+/// Inspector's flow reads, and enabling developer settings — so the bindings
+/// surface itself fails closed in release instead of trusting the Kotlin
+/// `DeveloperGate` alone. One `Core` per process in production, and the
+/// latch only ever closes: once any successfully started core said
+/// non-debuggable, a later `Core::new` claiming debuggable cannot reopen
+/// the gate for the process (mixed flags mean a caller bug or spoof, and
+/// the safe reading wins). Defaults to closed before any `Core` exists.
+/// States: 0 = no core yet, 1 = debuggable, 2 = non-debuggable; `fetch_max`
+/// makes 2 dominate 1 dominate 0 without a lock.
+static DEBUGGABLE_STATE: AtomicU8 = AtomicU8::new(0);
+
+fn debuggable_state_after(current: u8, debuggable: bool) -> u8 {
+    current.max(if debuggable { 1 } else { 2 })
+}
+
+fn record_debuggable(debuggable: bool) {
+    DEBUGGABLE_STATE.fetch_max(if debuggable { 1 } else { 2 }, Ordering::AcqRel);
+}
+
+pub(crate) fn debuggable() -> bool {
+    DEBUGGABLE_STATE.load(Ordering::Acquire) == 1
+}
+
+/// The bindings-side gate, with the core gate's exact refusal message.
+pub(crate) fn require_debuggable() -> Result<(), CoreError> {
+    if debuggable() {
+        Ok(())
+    } else {
+        Err(CoreError::Other {
+            reason: "Developer tools are only available in debuggable builds.".to_string(),
+        })
+    }
+}
+
+/// A non-debuggable build gets the fresh-install developer defaults, whatever
+/// the host handed over: a persisted tunable or the `debug.*` clock-shift
+/// property from a debug install must not steer a release core (session
+/// reuse, request timeout, shifted clock). Defaults match the tunable specs
+/// (`SessionReuse` 0 = any age, `VtopTimeout` 30 s).
+fn sanitize_dev_config(config: &mut PlatformConfig) {
+    if !config.dev.debuggable {
+        config.dev.session_reuse_minutes = 0;
+        config.dev.request_timeout_s = 30;
+        config.dev.clock_shift_min = 0;
+    }
+}
+
+/// Developer-only settings a release caller must not switch on through the
+/// bindings: the persisted developer unlock, Inspect Traffic (system proxy +
+/// user CAs from the next launch), and tuned developer numbers. Switching
+/// any of them off, and resetting a tunable, stays allowed in every build —
+/// the release Developer screen clears a persisted unlock exactly that way.
+/// `HttpEngine` is not gated: it is a transport choice the release build
+/// already honours when persisted, not a trust downgrade.
+fn dev_change_blocked(change: &SettingChange, debuggable: bool) -> bool {
+    !debuggable
+        && matches!(
+            change,
+            SettingChange::DeveloperEnabled { value: true }
+                | SettingChange::InspectTraffic { value: true }
+                | SettingChange::Switch {
+                    key: SwitchKey::InspectTraffic,
+                    value: true,
+                }
+                | SettingChange::Tunable { value: Some(_), .. }
+        )
+}
+
 #[boltffi::export]
 pub struct Core(pub(crate) Arc<vmate_core::Core>);
 
@@ -169,17 +306,20 @@ impl Core {
         flow: String,
         data_dir: String,
         cache_dir: String,
-        config: PlatformConfig,
+        mut config: PlatformConfig,
         net: Arc<dyn NetPort>,
         cookies: Arc<dyn CookiePort>,
         secrets: Arc<dyn SecretPort>,
         system: Arc<dyn SystemPort>,
     ) -> Result<Self, CoreError> {
-        debug_assert!(
-            !data_dir.is_empty() && !cache_dir.is_empty(),
-            "Core::new requires non-empty data_dir and cache_dir"
-        );
+        if !dir_is_usable(&data_dir) || !dir_is_usable(&cache_dir) {
+            return Err(CoreError::Other {
+                reason: "Core::new requires absolute data_dir and cache_dir".to_string(),
+            });
+        }
         android_log::ensure_sink();
+        sanitize_dev_config(&mut config);
+        let debuggable = config.dev.debuggable;
         let core = vmate_core::Core::new(
             flow,
             data_dir,
@@ -190,6 +330,9 @@ impl Core {
             host::secret_port(secrets),
             host::system_port(system),
         )?;
+        // Only a core that actually started may open the bindings-side gate,
+        // and only if no earlier core already closed it (see the latch).
+        record_debuggable(debuggable);
         Ok(Self(core))
     }
 
@@ -246,9 +389,13 @@ impl Core {
 #[boltffi::export]
 impl SettingsStore {
     pub fn open(dir: String) -> Self {
-        debug_assert!(
-            !dir.is_empty(),
-            "SettingsStore::open requires non-empty dir"
+        // Infallible export, so a blank dir cannot be refused like
+        // `Core::new` refuses it: fail fast instead of silently reading
+        // and writing `settings.json` relative to the working directory
+        // in release (whitespace-only was not even debug-asserted).
+        assert!(
+            dir_is_usable(&dir),
+            "SettingsStore::open requires an absolute dir"
         );
         Self(vmate_core::SettingsStore::open(dir))
     }
@@ -257,8 +404,15 @@ impl SettingsStore {
         self.0.get()
     }
 
-    pub fn set(&self, change: SettingChange) -> Settings {
-        self.0.set(change)
+    /// `None` when the change did not land — refused below, or persisting
+    /// failed (`set_checked`) — so the shell's `apply` cannot report a
+    /// refused or unsaved write as landed. `Some` carries the snapshot
+    /// after the write, a no-op write included.
+    pub fn set(&self, change: SettingChange) -> Option<Settings> {
+        if dev_change_blocked(&change, debuggable()) {
+            return None;
+        }
+        self.0.set_checked(change)
     }
 }
 
@@ -307,9 +461,11 @@ impl LiveWatch {
 #[boltffi::export]
 impl LogView {
     pub fn new(cache_dir: String, max: u32) -> Self {
-        debug_assert!(
-            !cache_dir.is_empty(),
-            "LogView::new requires non-empty cache_dir"
+        // As `SettingsStore::open`: fail fast on a blank dir rather than
+        // reading `logs/app.jsonl` relative to the working directory.
+        assert!(
+            dir_is_usable(&cache_dir),
+            "LogView::new requires an absolute cache_dir"
         );
         Self(vmate_core::LogView::new(cache_dir, max))
     }
@@ -318,7 +474,20 @@ impl LogView {
         self.0.poll()
     }
 
+    /// Inspector only, debuggable-only: raw flow lines are an exfiltration
+    /// surface in release. `runs` below stays open — it backs the
+    /// user-facing Activity sheet.
     pub fn flows(&self, min: LogLevel, text: String, filter: FlowFilter, since: i64) -> FlowList {
+        if !debuggable() {
+            return FlowList {
+                flows: Vec::new(),
+                total: 0,
+                failed: 0,
+                running: 0,
+                slow: 0,
+                slow_ms: SLOW_MS,
+            };
+        }
         self.0.flows(min, text, filter, since)
     }
 
@@ -330,6 +499,9 @@ impl LogView {
         source: LineSource,
         since: i64,
     ) -> Option<FlowDetail> {
+        if !debuggable() {
+            return None;
+        }
         self.0.flow(id, min, text, source, since)
     }
 
@@ -374,5 +546,129 @@ impl OtpEntry {
 
     pub fn reissued(&self, issued_at: u64) {
         self.0.reissued(issued_at);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        debuggable_state_after, dev_change_blocked, dir_is_usable, sanitize_dev_config,
+        sanitize_panic_reason,
+    };
+    use vmate_domain::dev::PlatformConfig;
+    use vmate_domain::policy::settings_rows::rows::SwitchKey;
+    use vmate_domain::policy::settings_rows::{SettingChange, TunableKey};
+
+    #[test]
+    fn release_config_gets_fresh_install_dev_defaults() {
+        let mut config = PlatformConfig::default();
+        config.dev.session_reuse_minutes = 10_080;
+        config.dev.request_timeout_s = 180;
+        config.dev.clock_shift_min = -540;
+        sanitize_dev_config(&mut config);
+        assert_eq!(config.dev.session_reuse_minutes, 0);
+        assert_eq!(config.dev.request_timeout_s, 30);
+        assert_eq!(config.dev.clock_shift_min, 0);
+    }
+
+    #[test]
+    fn debuggable_config_is_left_alone() {
+        let mut config = PlatformConfig::default();
+        config.dev.debuggable = true;
+        config.dev.session_reuse_minutes = 60;
+        config.dev.request_timeout_s = 5;
+        config.dev.clock_shift_min = -540;
+        sanitize_dev_config(&mut config);
+        assert_eq!(config.dev.session_reuse_minutes, 60);
+        assert_eq!(config.dev.request_timeout_s, 5);
+        assert_eq!(config.dev.clock_shift_min, -540);
+    }
+
+    #[test]
+    fn release_cannot_enable_developer_settings() {
+        for change in [
+            SettingChange::DeveloperEnabled { value: true },
+            SettingChange::InspectTraffic { value: true },
+            SettingChange::Switch {
+                key: SwitchKey::InspectTraffic,
+                value: true,
+            },
+            SettingChange::Tunable {
+                key: TunableKey::FetchLanes,
+                value: Some(40),
+            },
+        ] {
+            assert!(dev_change_blocked(&change, false), "{change:?}");
+            assert!(!dev_change_blocked(&change, true), "{change:?}");
+        }
+    }
+
+    #[test]
+    fn release_can_still_turn_developer_settings_off() {
+        for change in [
+            SettingChange::DeveloperEnabled { value: false },
+            SettingChange::InspectTraffic { value: false },
+            SettingChange::Switch {
+                key: SwitchKey::InspectTraffic,
+                value: false,
+            },
+            SettingChange::Tunable {
+                key: TunableKey::FetchLanes,
+                value: None,
+            },
+            SettingChange::HttpEngine { value: true },
+        ] {
+            assert!(!dev_change_blocked(&change, false), "{change:?}");
+        }
+    }
+
+    #[test]
+    fn panic_reason_is_capped_and_flattened() {
+        let long = "x".repeat(10_000);
+        assert_eq!(sanitize_panic_reason(&long).chars().count(), 256);
+        assert_eq!(
+            sanitize_panic_reason("boom\nforged log line\r\t"),
+            "boom forged log line  "
+        );
+        // Bidi override / zero-width format chars flatten like controls.
+        assert_eq!(
+            sanitize_panic_reason("boom\u{202e}desrever\u{200b}line"),
+            "boom desrever line"
+        );
+        assert_eq!(sanitize_panic_reason(""), "panic across FFI");
+        assert_eq!(sanitize_panic_reason(" \n "), "panic across FFI");
+    }
+
+    #[test]
+    fn debuggable_latch_only_closes() {
+        // Unset: the first core decides.
+        assert_eq!(debuggable_state_after(0, true), 1);
+        assert_eq!(debuggable_state_after(0, false), 2);
+        // A later debuggable claim cannot reopen a closed gate.
+        assert_eq!(debuggable_state_after(2, true), 2);
+        // A later non-debuggable core closes an open gate.
+        assert_eq!(debuggable_state_after(1, false), 2);
+        assert_eq!(debuggable_state_after(1, true), 1);
+    }
+
+    #[test]
+    fn blank_and_relative_dirs_are_not_usable() {
+        assert!(!dir_is_usable(""));
+        assert!(!dir_is_usable("  "));
+        assert!(!dir_is_usable("/"));
+        assert!(!dir_is_usable("//data/user/0/app/files"));
+        // Relative or traversing dirs write under the working directory or
+        // outside the app sandbox, exactly what the blank check exists to
+        // prevent; a control character can never be a real platform dir.
+        assert!(!dir_is_usable("files"));
+        assert!(!dir_is_usable("./files"));
+        assert!(!dir_is_usable("../files"));
+        assert!(!dir_is_usable("/data/../etc"));
+        assert!(!dir_is_usable("/data/./files"));
+        assert!(!dir_is_usable("/data/user/0/app/files\0"));
+        assert!(!dir_is_usable("/data/user/0/app/files\n"));
+        assert!(dir_is_usable("/data/user/0/app/files"));
+        assert!(dir_is_usable("/var/mobile/Containers/Data/Application/x/Documents"));
+        assert!(dir_is_usable("/data/user/0/app/cache/"));
     }
 }

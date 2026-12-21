@@ -122,7 +122,13 @@ struct Entry {
 impl Entry {
     fn of(entry: &CalendarEntry, day: i32) -> Self {
         let raw = entry.kind.trim();
-        let kind = raw.to_lowercase();
+        // Collapse internal runs of whitespace: "Instructional  Day"
+        // is the same kind as "Instructional Day".
+        let kind = raw
+            .to_lowercase()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
         let note = entry.note.trim();
         let note_lower = note.to_lowercase();
         let plain_note =
@@ -131,7 +137,7 @@ impl Entry {
             let today_wd = dates::weekday(i64::from(day));
             let follows =
                 day_order(&note_lower).filter(|&order| order != i32::from(today_wd.mon0()));
-            if note_lower.contains("lab fat") {
+            if contains_phrase(&note_lower, "lab fat") {
                 (
                     CalendarKind::LabFat,
                     CalendarMark::LabFat,
@@ -175,7 +181,7 @@ impl Entry {
                 CalendarMark::NoClasses,
                 title.to_string(),
             )
-        } else if is_exam(&kind) || note_lower.contains("exam") {
+        } else if is_exam(&kind) || contains_phrase(&note_lower, "exam") {
             let name = exam_name(raw);
             (
                 CalendarKind::Exam { name: name.clone() },
@@ -210,7 +216,10 @@ impl Entry {
     /// A day off with its own name, not the weekly "Holiday" Sunday or a
     /// plain "No instructional day".
     fn named(&self) -> bool {
-        !matches!(self.title.as_str(), "Holiday" | "No instructional day")
+        !matches!(
+            self.title.trim().to_lowercase().as_str(),
+            "holiday" | "no instructional day" | "no instructional" | "working day"
+        )
     }
 
     /// Which day of a run of days off names it: a named holiday, then a
@@ -234,6 +243,19 @@ fn day_order(note: &str) -> Option<i32> {
         .map(|day| i32::from(day.mon0()))
 }
 
+/// Whether `phrase` occurs in `text` on word boundaries, so "example"
+/// is not an exam and "lab fatality" is not a Lab FAT.
+fn contains_phrase(text: &str, phrase: &str) -> bool {
+    let boundary = |c: Option<char>| c.is_none_or(|c| !c.is_ascii_alphanumeric());
+    text.match_indices(phrase).any(|(at, _)| {
+        boundary(text.get(..at).and_then(|head| head.chars().next_back()))
+            && boundary(
+                text.get(at + phrase.len()..)
+                    .and_then(|tail| tail.chars().next()),
+            )
+    })
+}
+
 fn is_exam(kind: &str) -> bool {
     let words: Vec<&str> = kind
         .split(|c: char| !c.is_ascii_alphanumeric())
@@ -243,14 +265,22 @@ fn is_exam(kind: &str) -> bool {
         matches!(
             *word,
             "cat" | "fat" | "exam" | "exams" | "assessment" | "test"
-        )
-    }) || kind.starts_with("cat")
+        ) || word.strip_prefix("cat").is_some_and(|rest| {
+            // "CAT1" / "CATII" are exams; "catalogue" is not.
+            !rest.is_empty()
+                && (rest.chars().all(|c| c.is_ascii_digit())
+                    || matches!(rest, "i" | "ii" | "iii" | "iv" | "v"))
+        })
+    })
 }
 
 /// One name for an exam: the calendar's "CAT - II" or "Final Assessment
 /// Test", the exam schedule's "CAT2" or "FAT", all read "CAT-II" / "FAT".
 pub fn exam_name(raw: &str) -> String {
-    let kind = raw.trim();
+    // Collapse whitespace runs: "Final  Assessment Test" is the FAT,
+    // not a separate exam group from "Final Assessment Test".
+    let kind = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    let kind = kind.as_str();
     let lower = kind.to_lowercase();
     if lower == "final assessment test" || lower == "fat" {
         return "FAT".to_string();
@@ -262,12 +292,13 @@ pub fn exam_name(raw: &str) -> String {
             "2" => Some("II"),
             "3" => Some("III"),
             "4" => Some("IV"),
+            "5" => Some("V"),
             _ => None,
         };
         if let Some(roman) = roman {
             return format!("CAT-{roman}");
         }
-        if !number.is_empty() && number.chars().all(|c| matches!(c, 'i' | 'v' | 'x')) {
+        if matches!(number, "i" | "ii" | "iii" | "iv" | "v") {
             return format!("CAT-{}", number.to_uppercase());
         }
     }
@@ -297,7 +328,12 @@ impl SemesterCalendar {
         let general: Vec<&CalendarEntry> = data
             .entries
             .iter()
-            .filter(|entry| entry.group.to_lowercase().starts_with("general"))
+            .filter(|entry| {
+                let group = entry.group.trim().to_lowercase();
+                group == "general"
+                    || group.starts_with("general ")
+                    || group.starts_with("general(")
+            })
             .collect();
         let entries = if general.is_empty() {
             data.entries.iter().collect()
@@ -311,14 +347,24 @@ impl SemesterCalendar {
                 continue;
             };
             let entry = Entry::of(raw, day);
-            if raw.kind.trim().eq_ignore_ascii_case("instructional day") {
+            // Entry::of collapses whitespace in the kind ("Instructional
+            //  Day"); keying off the raw text here would classify such a
+            // day LabFat/WorkingDay yet never register it as a class day.
+            if matches!(
+                entry.kind,
+                CalendarKind::Instructional
+                    | CalendarKind::WorkingDay { .. }
+                    | CalendarKind::LabFat
+            ) {
                 calendar.instructional.insert(day);
                 if entry.kind == CalendarKind::LabFat {
                     calendar.lab_fat_days.insert(day);
                 }
-                if let CalendarKind::WorkingDay {
-                    follows: Some(order),
-                } = entry.kind
+                // A Lab FAT day can also follow another weekday's
+                // timetable ("LAB FAT - Monday Day Order"); its kind
+                // is LabFat, so read the order from the note itself.
+                if let Some(order) = day_order(&raw.note.to_lowercase())
+                    .filter(|&order| order != i32::from(dates::weekday(i64::from(day)).mon0()))
                 {
                     calendar.follows.insert(day, order);
                 }
@@ -421,7 +467,16 @@ impl SemesterCalendar {
     /// Whether classes of this kind are held on `day`: on class days, and
     /// for labs only before the first Lab FAT day.
     pub fn holds_classes(&self, day: i32, lab: bool) -> bool {
+        // VTOP can list a day as both instructional and a holiday or
+        // exam; the more notable entry (entry_on's priority) decides.
+        let blocked = self.entry_on(day).is_some_and(|entry| {
+            matches!(
+                entry.mark,
+                CalendarMark::Holiday | CalendarMark::NoClasses | CalendarMark::Exam
+            )
+        });
         self.instructional.contains(&day)
+            && !blocked
             && (!lab || self.lab_fat_days.first().is_none_or(|&start| day < start))
     }
 
@@ -432,11 +487,32 @@ impl SemesterCalendar {
         if !self.covers(day) {
             return ClassDay::Held;
         }
+        // A Lab FAT day also listed as a holiday/exam is off, not the
+        // lab exam: the more notable entry decides, as in holds_classes.
+        if self.entry_on(day).is_some_and(|entry| {
+            matches!(
+                entry.mark,
+                CalendarMark::Holiday | CalendarMark::NoClasses | CalendarMark::Exam
+            )
+        }) {
+            return ClassDay::Off;
+        }
         if lab && self.lab_fat_days.contains(&day) {
-            let first = self
-                .lab_fat_days
-                .iter()
-                .find(|&&fat| lab_weekdays.contains(&self.weekday_of(fat)));
+            // A Lab FAT day also listed as a holiday/exam holds no lab
+            // exam (above), so it cannot be a course's first one
+            // either: the course's exam moves to its next lab day in
+            // the run instead of vanishing altogether.
+            let first = self.lab_fat_days.iter().find(|&&fat| {
+                lab_weekdays.contains(&self.weekday_of(fat))
+                    && !self.entry_on(fat).is_some_and(|entry| {
+                        matches!(
+                            entry.mark,
+                            CalendarMark::Holiday
+                                | CalendarMark::NoClasses
+                                | CalendarMark::Exam
+                        )
+                    })
+            });
             return if first == Some(&day) {
                 ClassDay::LabFat
             } else {
@@ -450,9 +526,14 @@ impl SemesterCalendar {
         }
     }
 
-    /// Every class day, in date order.
+    /// Every class day, in date order. A day also listed as a holiday
+    /// or exam holds no classes (see `holds_classes`), so it is not one.
     pub fn class_days(&self) -> Vec<i32> {
-        self.instructional.iter().copied().collect()
+        self.instructional
+            .iter()
+            .copied()
+            .filter(|&day| self.holds_classes(day, false))
+            .collect()
     }
 
     /// Weekday holidays (Sundays left out), in date order.
@@ -466,12 +547,19 @@ impl SemesterCalendar {
     }
 
     pub fn first_class_day(&self) -> Option<i32> {
-        self.instructional.first().copied()
+        self.instructional
+            .iter()
+            .copied()
+            .find(|&day| self.holds_classes(day, false))
     }
 
     /// The last day theory classes meet.
     pub fn last_class_day(&self) -> Option<i32> {
-        self.instructional.last().copied()
+        self.instructional
+            .iter()
+            .rev()
+            .copied()
+            .find(|&day| self.holds_classes(day, false))
     }
 
     /// The first exam starting after `day`, whether or not classes come
@@ -487,8 +575,28 @@ impl SemesterCalendar {
         if let (Some(&first), Some(&last)) =
             (self.entries.keys().next(), self.entries.keys().next_back())
         {
-            let mut start = month_start(first);
-            while start <= last {
+            // A semester spans months, not millennia: a corrupt entry
+            // dated year 999999 beside a real one must not make the
+            // view build every month (and day) in between. Past a
+            // generous contiguous span, only months holding entries
+            // are built, so work stays proportional to the input.
+            let starts: Vec<i32> = if i64::from(last) - i64::from(first) <= 800 {
+                let mut starts = Vec::new();
+                let mut start = month_start(first);
+                while start <= last {
+                    starts.push(start);
+                    start = month_start(start + 31);
+                }
+                starts
+            } else {
+                self.entries
+                    .keys()
+                    .map(|&day| month_start(day))
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .collect()
+            };
+            for start in starts {
                 let next = month_start(start + 31);
                 months.push(CalendarMonth {
                     month: {
@@ -502,15 +610,18 @@ impl SemesterCalendar {
                         .cloned()
                         .collect(),
                 });
-                start = next;
             }
         }
         AcademicCalendar {
             semester_id: data.semester_id.clone(),
-            updated_at: data.update_time as i64,
+            updated_at: i64::try_from(data.update_time).unwrap_or(i64::MAX),
             today,
             months,
-            days_left: self.instructional.range(today + 1..).count() as i32,
+            days_left: self
+                .instructional
+                .range(today.saturating_add(1)..)
+                .filter(|&&day| self.holds_classes(day, false))
+                .count() as i32,
             next_holiday: self
                 .holidays
                 .iter()
@@ -542,14 +653,27 @@ impl SemesterCalendar {
     /// Whether a class day lies strictly between `a` and `b`, so two exam
     /// blocks around a class week stay separate rows.
     fn class_day_between(&self, a: i32, b: i32) -> bool {
-        (a + 1..b).any(|day| {
-            self.entry_on(day).is_some_and(|entry| {
-                matches!(
-                    entry.mark,
-                    CalendarMark::Classes | CalendarMark::Special | CalendarMark::LabFat
-                )
+        // Walk the listed days in between, not every day number: a
+        // corrupt calendar spanning millennia would otherwise make
+        // `events` iterate hundreds of millions of empty days.
+        let Some(next) = a.checked_add(1).filter(|&next| next < b) else {
+            return false;
+        };
+        self.entries
+            .range(next..b)
+            .any(|(_, entries)| {
+                entries
+                    .iter()
+                    .min_by_key(|entry| entry.mark as u8)
+                    .is_some_and(|entry| {
+                        matches!(
+                            entry.mark,
+                            CalendarMark::Classes
+                                | CalendarMark::Special
+                                | CalendarMark::LabFat
+                        )
+                    })
             })
-        })
     }
 
     /// The semester's notable days as rows, in date order: holidays, exams,
@@ -575,8 +699,18 @@ impl SemesterCalendar {
                         Some(row) if day - row.last <= 1 => {
                             row.last = day;
                             match row.parts.last_mut() {
+                                // Two entries for the same day (a holiday
+                                // and a no-class note) are one day, not
+                                // a "2 days off" run: keep the more
+                                // telling reason for that day.
+                                Some(part) if part.1 == day => {
+                                    if entry.day_off_rank() < part.2.day_off_rank() {
+                                        part.2 = entry.clone();
+                                    }
+                                }
                                 Some(part)
-                                    if part.2.title == entry.title && part.2.mark == entry.mark =>
+                                    if part.2.title.eq_ignore_ascii_case(&entry.title)
+                                        && part.2.mark == entry.mark =>
                                 {
                                     part.1 = day;
                                 }
@@ -597,7 +731,8 @@ impl SemesterCalendar {
                 }
                 // The latest row of the same kind, even with a holiday row after it.
                 let previous = rows.iter().rposition(|row| {
-                    row.entry.mark == entry.mark && row.entry.title == entry.title
+                    row.entry.mark == entry.mark
+                        && row.entry.title.eq_ignore_ascii_case(&entry.title)
                 });
                 match previous.and_then(|index| rows.get_mut(index)) {
                     Some(row) if !self.class_day_between(row.last, day) => {
@@ -630,7 +765,7 @@ impl SemesterCalendar {
                 } else {
                     (row.entry.kind.clone(), row.entry.mark)
                 };
-                let title = if row.parts.len() > 1 {
+                let title = if row.parts.len() > 1 && days > 1 {
                     format!("{days} days off")
                 } else {
                     row.entry.title.clone()
@@ -762,7 +897,9 @@ pub(crate) mod tests {
         assert_eq!(exam_name("CAT - I"), "CAT-I");
         assert_eq!(exam_name("CAT2"), "CAT-II");
         assert_eq!(exam_name("cat-iii"), "CAT-III");
+        assert_eq!(exam_name("CAT5"), "CAT-V");
         assert_eq!(exam_name("Final Assessment Test"), "FAT");
+        assert_eq!(exam_name("Final  Assessment\tTest"), "FAT");
         assert_eq!(exam_name("Mid - Term"), "Mid-Term");
         assert_eq!(day_order("working day - tue timetable"), Some(1));
         assert_eq!(day_order("saturday"), Some(5));
@@ -926,5 +1063,132 @@ pub(crate) mod tests {
                 "Vijaya Dashami / Dussehra"
             ]
         );
+    }
+
+    #[test]
+    fn lookalike_words_are_not_exams_or_lab_fats() {
+        let of = |kind, note| {
+            let raw = entry("2026-11-05", kind, note);
+            Entry::of(&raw, day("2026-11-05")).kind
+        };
+        assert_eq!(of("Catalogue Day", "Example day"), CalendarKind::Other);
+        assert_eq!(
+            of("Instructional Day", "Lab safety talk"),
+            CalendarKind::Instructional
+        );
+        assert!(matches!(of("CAT1", ""), CalendarKind::Exam { .. }));
+        assert_eq!(exam_name("CAT-IIII"), "CAT-IIII");
+    }
+
+    #[test]
+    fn lab_fat_day_can_follow_another_weekday_and_holiday_wins() {
+        // 2026-11-14 is a Saturday following Monday, Lab FAT included;
+        // 2026-11-16 is listed as both instructional and a holiday.
+        let data = AcademicCalendarData {
+            entries: vec![
+                entry(
+                    "2026-11-14",
+                    "Instructional  Day",
+                    "LAB FAT - Monday Day Order",
+                ),
+                entry("2026-11-16", "Instructional Day", "WorkingDay"),
+                entry("2026-11-16", "Holiday", "holiday"),
+                entry("2026-11-17", "Instructional Day", "WorkingDay"),
+            ],
+            semester_id: "S".into(),
+            update_time: 1,
+        };
+        let calendar = SemesterCalendar::of(&data);
+        assert_eq!(calendar.weekday_of(day("2026-11-14")), 0);
+        // The double-space kind still registers as a Lab FAT class day,
+        // and the dual-listed holiday is not a class day.
+        assert_eq!(
+            calendar.class_day(day("2026-11-14"), true, &[0]),
+            ClassDay::LabFat
+        );
+        assert_eq!(
+            calendar.class_days(),
+            [day("2026-11-14"), day("2026-11-17")]
+        );
+        assert!(!calendar.holds_classes(day("2026-11-16"), false));
+        assert_eq!(calendar.last_class_day(), Some(day("2026-11-17")));
+        let view = calendar.view(&data, day("2026-11-15"));
+        assert_eq!(view.days_left, 1);
+        // A Lab FAT day that is also a holiday holds no lab exam.
+        let data = AcademicCalendarData {
+            entries: vec![
+                entry("2026-11-14", "Instructional Day", "LAB FAT"),
+                entry("2026-11-14", "Holiday", "Deepavali"),
+            ],
+            semester_id: "S".into(),
+            update_time: 1,
+        };
+        let calendar = SemesterCalendar::of(&data);
+        assert_eq!(
+            calendar.class_day(day("2026-11-14"), true, &[5]),
+            ClassDay::Off
+        );
+        assert!(calendar.class_days().is_empty());
+        // The blocked Saturday cannot be a Saturday lab's Lab FAT:
+        // its exam is the next Saturday in the run, not nothing.
+        let data = AcademicCalendarData {
+            entries: vec![
+                entry("2026-11-14", "Instructional Day", "LAB FAT"),
+                entry("2026-11-14", "Holiday", "Deepavali"),
+                entry("2026-11-21", "Instructional Day", "LAB FAT"),
+            ],
+            semester_id: "S".into(),
+            update_time: 1,
+        };
+        let calendar = SemesterCalendar::of(&data);
+        assert_eq!(
+            calendar.class_day(day("2026-11-21"), true, &[5]),
+            ClassDay::LabFat
+        );
+    }
+
+    #[test]
+    fn two_day_off_entries_on_one_day_are_one_day() {
+        let data = AcademicCalendarData {
+            entries: vec![
+                entry("2026-10-20", "No Instructional Day", "No Instructional Day"),
+                entry("2026-10-20", "Holiday", "Vijaya Dashami"),
+            ],
+            semester_id: "S".into(),
+            update_time: 1,
+        };
+        let events = SemesterCalendar::of(&data).events();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].title, "Vijaya Dashami");
+        assert_eq!(events[0].parts.len(), 1);
+        // Letter-case jitter in a run's reason is one part, named by
+        // the festival, not a "2 days off" run of two reasons.
+        let data = AcademicCalendarData {
+            entries: vec![
+                entry("2026-10-20", "Holiday", "Deepavali"),
+                entry("2026-10-21", "Holiday", "deepavali"),
+            ],
+            semester_id: "S".into(),
+            update_time: 1,
+        };
+        let events = SemesterCalendar::of(&data).events();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].title, "Deepavali");
+        assert_eq!(events[0].parts.len(), 1);
+    }
+
+    #[test]
+    fn a_corrupt_far_entry_does_not_build_every_month_between() {
+        let data = AcademicCalendarData {
+            entries: vec![
+                entry("2026-11-05", "Instructional Day", "WorkingDay"),
+                entry("999999-01-01", "Holiday", "Far future"),
+            ],
+            semester_id: "S".into(),
+            update_time: 1,
+        };
+        let view = SemesterCalendar::of(&data).view(&data, day("2026-11-05"));
+        assert_eq!(view.months.len(), 2);
+        assert_eq!(view.months[0].month, "2026-11");
     }
 }

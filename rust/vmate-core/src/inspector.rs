@@ -15,8 +15,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
 use vmate_domain::policy::inspector_runs::{
-    FlowDetail, FlowFilter, FlowList, LineSource, LogLevel, LogLine, Run, flow_detail, group_flows,
-    list_flows, runs_of, settle_otp,
+    FlowDetail, FlowFilter, FlowList, LineSource, LogLevel, LogLine, Run, StepState, flow_detail,
+    group_flows, list_flows, runs_of, settle_otp,
 };
 
 fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -39,8 +39,6 @@ struct Tail {
     offset: Option<u64>,
     /// `app.jsonl.1`'s length and change time: a new one means the log rolled over.
     rolled: (u64, Option<SystemTime>),
-    /// The saved history, read once.
-    history: Option<Vec<Run>>,
 }
 
 impl LogView {
@@ -67,12 +65,19 @@ impl LogView {
 
     /// The lines from `offset` to the last whole line; moves `offset` past them.
     fn read_new(&self, offset: &mut u64) -> Vec<LogLine> {
+        // The log rolls at 1 MiB, so a far larger span is a tampered or
+        // restored file: read only its tail (the partial first line simply
+        // fails to parse) instead of the whole thing into memory.
+        const MAX_READ: u64 = 4 * 1024 * 1024;
         let mut bytes = Vec::new();
         let read = File::open(self.current()).and_then(|mut file| {
-            if file.metadata()?.len() <= *offset {
+            let len = file.metadata()?.len();
+            if len <= *offset {
                 return Ok(());
             }
-            file.seek(SeekFrom::Start(*offset))?;
+            let start = (*offset).max(len.saturating_sub(MAX_READ));
+            *offset = start;
+            file.seek(SeekFrom::Start(start))?;
             file.read_to_end(&mut bytes).map(drop)
         });
         if read.is_err() {
@@ -86,6 +91,22 @@ impl LogView {
         *offset = offset.saturating_add(end as u64);
         last_lines(&bytes, self.max)
     }
+}
+
+/// The last few MiB of `path` (the rolled log is ~1 MiB by construction;
+/// a tampered one must not be read whole).
+fn read_tail(path: &Path) -> Vec<u8> {
+    const MAX_READ: u64 = 4 * 1024 * 1024;
+    let mut bytes = Vec::new();
+    let read = File::open(path).and_then(|mut file| {
+        let len = file.metadata()?.len();
+        file.seek(SeekFrom::Start(len.saturating_sub(MAX_READ)))?;
+        file.read_to_end(&mut bytes).map(drop)
+    });
+    if read.is_err() {
+        return Vec::new();
+    }
+    bytes
 }
 
 /// The last `n` parsed lines of `bytes`, split on `\n` bytes so UTF-8 stays whole.
@@ -109,6 +130,11 @@ impl LogView {
 
     /// Reads what was appended; true when the lines changed.
     pub fn poll(&self) -> bool {
+        // No cache dir (a caller before attach): `logs/app.jsonl` relative
+        // to the process cwd is not the app's log — read nothing.
+        if self.cache.as_os_str().is_empty() || self.max == 0 {
+            return false;
+        }
         let current = self.current();
         let rolled_path = current.with_extension("jsonl.1");
         let rolled =
@@ -120,10 +146,7 @@ impl LogView {
             offset = 0;
             let new = self.read_new(&mut offset);
             let mut lines = if new.len() < self.max {
-                last_lines(
-                    &fs::read(&rolled_path).unwrap_or_default(),
-                    self.max - new.len(),
-                )
+                last_lines(&read_tail(&rolled_path), self.max - new.len())
             } else {
                 Vec::new()
             };
@@ -184,20 +207,43 @@ impl LogView {
         if !older {
             runs.retain(|run| run.start_t >= since);
         }
-        settle_otp(&mut runs, otp_pending, since);
-        if older {
-            let mut tail = locked(&self.tail);
-            let saved = tail
-                .history
-                .get_or_insert_with(|| history::load(&self.cache));
+        if older && !self.cache.as_os_str().is_empty() {
+            // Read fresh: `activity_save`/`activity_trim` rewrite the file
+            // in this process, so a cached copy would hide new runs and
+            // resurrect trimmed ones until restart.
+            let saved = history::load(&self.cache);
             let shown: HashSet<&str> = runs.iter().map(|run| run.id.as_str()).collect();
             let older: Vec<Run> = saved
-                .iter()
+                .into_iter()
                 .filter(|run| !shown.contains(run.id.as_str()))
-                .cloned()
+                .map(settle_saved)
                 .collect();
             runs.extend(older);
         }
+        // After the merge: a saved (legacy) OTP step the prompt no longer
+        // holds settles exactly like a log one, instead of waiting forever.
+        settle_otp(&mut runs, otp_pending, since);
         runs
     }
+}
+
+/// A saved run is finished by construction (`activity_save` only archives
+/// settled runs), so a step still reading Running in the file is legacy
+/// history from a process that closed under it: interrupted, not live
+/// forever (a spinner, an ever-growing duration, a sheet slot it never
+/// leaves). WaitingOtp steps settle in [`LogView::runs`] with the log runs.
+fn settle_saved(mut run: Run) -> Run {
+    let mut changed = false;
+    for step in &mut run.steps {
+        if step.state == StepState::Running {
+            step.state = StepState::Skipped;
+            step.reason = Some("Interrupted".into());
+            step.end_t.get_or_insert(step.start_t);
+            changed = true;
+        }
+    }
+    if changed {
+        run = run.derive();
+    }
+    run
 }

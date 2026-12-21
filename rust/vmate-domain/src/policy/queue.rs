@@ -548,6 +548,19 @@ impl FetchQueue {
     pub fn next(self, event: QueueEvent, now: i64, config: QueueConfig) -> QueueStep {
         match event {
             QueueEvent::Start(t) => {
+                // A second Start for a key already queued/running must not
+                // overwrite the live ticket: the overwritten run would lose
+                // its Go/Drop/Cancel and its Finished would never match, so
+                // two fetches for one key could run at once. Drop the
+                // duplicate instead; the live run is untouched.
+                if self.active(&t.key).is_some() {
+                    let mut q = self;
+                    q.next_id = q.next_id.max(t.id.saturating_add(1));
+                    return QueueStep {
+                        queue: q,
+                        effects: vec![QueueEffect::Drop(t.id)],
+                    };
+                }
                 let before = match self.slots.get(&t.key) {
                     Some(Slot::Cooldown { succeeded_at }) => Some(*succeeded_at),
                     _ => None,
@@ -657,10 +670,16 @@ impl FetchQueue {
             }
             QueueEvent::Fetched { flow, ms } => {
                 let mut q = self;
-                q.took.push(ms);
-                let extra = q.took.len().saturating_sub(RECENT);
-                q.took.drain(..extra);
-                q.adapt(config, ms <= config.slow_fetch_ms);
+                // A negative duration (clock step) is unknown, not a quick
+                // fetch: clamping it to 0 put the fastest possible sample
+                // in the median and grew the lanes. It neither adapts the
+                // limit nor enters `took`.
+                if ms >= 0 {
+                    q.took.push(ms);
+                    let extra = q.took.len().saturating_sub(RECENT);
+                    q.took.drain(..extra);
+                    q.adapt(config, ms <= config.slow_fetch_ms);
+                }
                 q.pump(&flow, now, config)
             }
             QueueEvent::Finished {
@@ -669,14 +688,22 @@ impl FetchQueue {
                 flow,
                 outcome,
             } => {
+                // Only a run that held a lane can succeed or adapt the
+                // lanes: a queued ticket reported finished (cancel race)
+                // never fetched. It still leaves the queue, or its slot
+                // would wedge and later start a dead run.
+                let ran = matches!(
+                    self.slots.get(&key),
+                    Some(Slot::Running { ticket, .. }) if ticket.id == ticket_id
+                );
                 let mine = self.active(&key).is_some_and(|t| t.id == ticket_id);
                 let mut q = self;
-                if mine && outcome == Outcome::Offline && key.uses_lane() {
+                if ran && outcome == Outcome::Offline && key.uses_lane() {
                     q.adapt(config, false);
                 }
                 if mine {
                     let before = q.slots.get(&key).and_then(Slot::succeeded_at);
-                    if outcome == Outcome::Succeeded {
+                    if ran && outcome == Outcome::Succeeded {
                         q.slots.insert(key, Slot::Cooldown { succeeded_at: now });
                     } else if let Some(succeeded_at) = before {
                         q.slots.insert(key, Slot::Cooldown { succeeded_at });

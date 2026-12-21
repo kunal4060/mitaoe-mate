@@ -32,6 +32,10 @@ import mitaoemate.ui.tappable
 @Composable
 internal fun BarStage(tabs: List<Feature>, active: Int, onPick: (Int) -> Unit) {
     val scheme = MaterialTheme.colorScheme
+    // One coerced index for title and pill: the pill coerced but the title
+    // read tabs[active] raw, so an out-of-range active (tabs shrank under a
+    // stale index) showed an empty title over a pill on the last tab.
+    val safeActive = if (tabs.isEmpty()) 0 else active.coerceIn(0, tabs.lastIndex)
     val fade = MaterialTheme.motionScheme.fastEffectsSpec<Float>()
     val frame = AppTheme.shapes.panel
     Column(
@@ -46,7 +50,7 @@ internal fun BarStage(tabs: List<Feature>, active: Int, onPick: (Int) -> Unit) {
         Box(Modifier.fillMaxWidth().height(184.dp).clip(frame).background(scheme.background).border(1.dp, scheme.outlineVariant, frame)) {
             Column(Modifier.padding(start = 14.dp, end = 14.dp, top = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 AnimatedContent(
-                    tabs.getOrNull(active)?.label.orEmpty(),
+                    tabs.getOrNull(safeActive)?.label.orEmpty(),
                     transitionSpec = { fadeIn(fade) togetherWith fadeOut(fade) },
                     label = "tabs.preview.title",
                 ) { Text(it, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, color = scheme.onSurface, maxLines = 1) }
@@ -56,7 +60,11 @@ internal fun BarStage(tabs: List<Feature>, active: Int, onPick: (Int) -> Unit) {
                 Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(96.dp)
                     .background(Brush.verticalGradient(0f to Color.Transparent, 0.7f to scheme.background)),
             )
-            PreviewBar(tabs, active, onPick, Modifier.align(Alignment.BottomCenter).padding(bottom = 16.dp))
+            // No visible tabs (every saved id unknown/unavailable in this build):
+            // nav-bar renderers assume at least one tab to place the pill on.
+            if (tabs.isNotEmpty()) {
+                PreviewBar(tabs, safeActive, onPick, Modifier.align(Alignment.BottomCenter).padding(bottom = 16.dp))
+            }
             Box(
                 Modifier.align(Alignment.BottomCenter).padding(bottom = 5.dp).size(64.dp, 3.dp)
                     .background(scheme.onSurface.copy(alpha = 0.4f), AppTheme.shapes.pill),

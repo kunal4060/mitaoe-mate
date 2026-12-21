@@ -40,7 +40,20 @@ pub fn calendar_diff(rows: Vec<CalendarRow>, wanted: Vec<SyncEvent>, from: i64) 
     // By key, the last of a key wins, in the order keys first came.
     let mut order: Vec<String> = Vec::new();
     let mut want: HashMap<String, SyncEvent> = HashMap::new();
-    for event in wanted.into_iter().filter(|event| event.end >= from) {
+    for event in wanted {
+        // An empty (or whitespace-only) key identifies nothing; it
+        // must not match rows.
+        if event.key.trim().is_empty() {
+            continue;
+        }
+        // The last of a key wins even when it is the past copy: a
+        // later past event retracts an earlier future one. An
+        // end-before-start event is likewise a retraction, never an
+        // insert the calendar provider would reject.
+        if event.end < from || event.end < event.start {
+            want.remove(&event.key);
+            continue;
+        }
         if !want.contains_key(&event.key) {
             order.push(event.key.clone());
         }
@@ -49,10 +62,14 @@ pub fn calendar_diff(rows: Vec<CalendarRow>, wanted: Vec<SyncEvent>, from: i64) 
     let mut seen: HashSet<String> = HashSet::new();
     let mut diff = CalendarDiff::default();
     for CalendarRow { id, event: row } in rows {
-        match row.map(|row| (want.get(&row.key), row)) {
-            Some((None, row)) if row.end < from => {
-                seen.insert(row.key);
-            }
+        // A row with an empty key is a row without a key: it goes.
+        match row
+            .filter(|row| !row.key.trim().is_empty())
+            .map(|row| (want.get(&row.key), row))
+        {
+            // A past row stays, but only the first of its key: a second
+            // row with the same key goes, past or not (as documented).
+            Some((None, row)) if row.end < from && seen.insert(row.key.clone()) => {}
             Some((Some(wanted), row)) if seen.insert(row.key.clone()) => {
                 if *wanted != row {
                     diff.update.push(CalendarRow {

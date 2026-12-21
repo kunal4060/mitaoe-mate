@@ -55,7 +55,8 @@ pub fn otp_clipboard_candidate(raw: String) -> Option<String> {
     vmate_domain::policy::otp_autofill::clipboard_otp_candidate(&raw)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// `Debug` hides the code being submitted.
+#[derive(Clone, PartialEq, Eq)]
 enum Phase {
     Active {
         remaining: u32,
@@ -70,8 +71,28 @@ enum Phase {
     Done,
 }
 
-/// One prompt's state, across its resent codes.
-#[derive(Debug, Clone, PartialEq, Eq)]
+impl std::fmt::Debug for Phase {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Active { remaining } => f
+                .debug_struct("Active")
+                .field("remaining", remaining)
+                .finish(),
+            Self::Submitting { remaining, .. } => f
+                .debug_struct("Submitting")
+                .field("remaining", remaining)
+                .field("code", &"[REDACTED]")
+                .finish(),
+            Self::Expired => f.write_str("Expired"),
+            Self::Resending => f.write_str("Resending"),
+            Self::Done => f.write_str("Done"),
+        }
+    }
+}
+
+/// One prompt's state, across its resent codes. `Debug` shows only how many
+/// codes were rejected/auto-filled, never the codes.
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Entry {
     phase: Phase,
     message: String,
@@ -90,6 +111,24 @@ pub(crate) struct Entry {
     watching: Option<OtpSource>,
     /// What filled in the code, or what is watched for it, for the sheet.
     source: Option<String>,
+}
+
+impl std::fmt::Debug for Entry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Entry")
+            .field("phase", &self.phase)
+            .field("message", &self.message)
+            .field("error", &self.error)
+            .field("issued_at", &self.issued_at)
+            .field("round", &self.round)
+            .field("autofill", &self.autofill)
+            .field("auto_resent", &self.auto_resent)
+            .field("rejected_count", &self.rejected.len())
+            .field("autofilled_count", &self.autofilled.len())
+            .field("watching", &self.watching)
+            .field("source", &self.source)
+            .finish()
+    }
 }
 
 pub(crate) enum Event {
@@ -120,9 +159,12 @@ pub(crate) enum Event {
     ResendFailed {
         message: String,
     },
-    /// Auto-fill found `code` in the mail.
+    /// Auto-fill found `code` in the mail, looking for round `round`'s code: a look
+    /// that was in flight while a resend/reissue moved the entry to a newer round
+    /// must not fill the old round's code into it.
     Found {
         code: String,
+        round: u32,
     },
     /// This round's auto-fill: the source in use, or none (`gmail_reconnect`: Gmail is the
     /// pick but needs reconnecting).
@@ -140,9 +182,16 @@ pub(crate) enum Event {
     Reissued {
         issued_at: u64,
     },
+    /// The countdown (re)starts at `now` (unix seconds): the remaining time
+    /// is the code's lifetime from `issued_at`, not a fresh lifetime from
+    /// whenever the sheet happened to open.
+    Sync {
+        now: u64,
+    },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// `Debug` hides the code `Submit` carries.
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) enum Effect {
     None,
     /// Send `code` to VTOP.
@@ -156,6 +205,18 @@ pub(crate) enum Effect {
     NoteTyped {
         at: u64,
     },
+}
+
+impl std::fmt::Debug for Effect {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::None => f.write_str("None"),
+            Self::Submit(_) => f.debug_tuple("Submit").field(&"[REDACTED]").finish(),
+            Self::Resend => f.write_str("Resend"),
+            Self::Fill => f.write_str("Fill"),
+            Self::NoteTyped { at } => f.debug_struct("NoteTyped").field("at", at).finish(),
+        }
+    }
 }
 
 impl Entry {
@@ -296,6 +357,14 @@ pub(crate) fn next(mut entry: Entry, event: Event) -> (Entry, Effect) {
                 _ => Effect::None,
             }
         }
+        // A late answer for a code no longer with VTOP (already accepted, or
+        // settled by an earlier answer) must not resurrect a Done/Expired
+        // entry into Resending or overwrite its state.
+        Event::Rejected { .. } | Event::Unreachable { .. } | Event::Failed
+            if !matches!(entry.phase, Phase::Submitting { .. }) =>
+        {
+            Effect::None
+        }
         Event::Rejected { reason, expired } => {
             if let Phase::Submitting { code, .. } = &entry.phase {
                 entry.rejected.insert(code.clone());
@@ -324,11 +393,19 @@ pub(crate) fn next(mut entry: Entry, event: Event) -> (Entry, Effect) {
             Effect::Resend
         }
         Event::Resend => Effect::None,
+        // Only a resend this entry asked for lands: a duplicate/stale answer
+        // must not reset the countdown or round of a live (or Done) code.
+        Event::Resent { .. } | Event::ResendFailed { .. }
+            if entry.phase != Phase::Resending =>
+        {
+            Effect::None
+        }
         Event::Resent { sent_at } => {
             if let Some(at) = sent_at {
                 entry.issued_at = at;
             }
             entry.message = RESENT_MESSAGE.into();
+            entry.error = None;
             entry.phase = Phase::Active {
                 remaining: LIFETIME_S,
             };
@@ -337,14 +414,19 @@ pub(crate) fn next(mut entry: Entry, event: Event) -> (Entry, Effect) {
         }
         Event::ResendFailed { message } => {
             entry.error = Some(message);
-            if entry.phase == Phase::Resending {
-                entry.phase = Phase::Expired;
-            }
+            entry.phase = Phase::Expired;
             Effect::None
         }
-        Event::Found { code } => {
-            let fresh = !entry.rejected.contains(&code) && !entry.autofilled.contains(&code);
-            let live = !matches!(entry.phase, Phase::Submitting { .. } | Phase::Done);
+        Event::Found { code, round } => {
+            let fresh = round == entry.round
+                && !entry.rejected.contains(&code)
+                && !entry.autofilled.contains(&code);
+            // Not while Resending: a code found then is the old round's, and
+            // filling it invites submitting a code VTOP is replacing.
+            let live = !matches!(
+                entry.phase,
+                Phase::Submitting { .. } | Phase::Resending | Phase::Done
+            );
             if fresh && live {
                 entry.autofilled.insert(code);
                 if let Some(source) = entry.watching {
@@ -364,7 +446,9 @@ pub(crate) fn next(mut entry: Entry, event: Event) -> (Entry, Effect) {
             match source {
                 Some(source) => entry.source = Some(format!("Watching your {}…", from(source))),
                 None if gmail_reconnect => entry.source = Some(RECONNECT_GMAIL.into()),
-                None => {}
+                // No source this round: last round's "Watching…"/"From…"
+                // must not stay up claiming mail is still followed.
+                None => entry.source = None,
             }
             Effect::None
         }
@@ -374,11 +458,58 @@ pub(crate) fn next(mut entry: Entry, event: Event) -> (Entry, Effect) {
             Effect::None
         }
         Event::AutofillFailed { message } => {
-            entry.error = Some(message);
+            if entry.phase != Phase::Done {
+                entry.error = Some(message);
+            }
             Effect::None
         }
         Event::Reissued { issued_at } => {
-            entry.issued_at = issued_at;
+            // A genuinely newer code under the same prompt is a new round:
+            // fresh countdown/message, no stale error. A stale or duplicate
+            // notice (issued_at not newer) and a Done entry stay as they are,
+            // so out-of-order calls cannot extend or resurrect a code.
+            if entry.phase != Phase::Done && issued_at > entry.issued_at {
+                entry.issued_at = issued_at;
+                entry.message = RESENT_MESSAGE.into();
+                entry.error = None;
+                entry.round = entry.round.saturating_add(1);
+                entry.phase = match entry.phase {
+                    Phase::Submitting { code, .. } => Phase::Submitting {
+                        remaining: LIFETIME_S,
+                        code,
+                    },
+                    _ => Phase::Active {
+                        remaining: LIFETIME_S,
+                    },
+                };
+            }
+            Effect::None
+        }
+        Event::Sync { now } => {
+            // Only ever shorten: a code issued in the future (VTOP's clock
+            // ahead) or an unknown `issued_at` (0) keeps the countdown it
+            // has, and an already-expired code lands on one second so the
+            // next tick expires it through the usual path (auto-resend
+            // included) instead of this event having to ask for a code.
+            let remaining = entry.remaining();
+            if entry.issued_at > 0 && remaining > 0 {
+                let left = entry
+                    .issued_at
+                    .saturating_add(OTP_LIFETIME_S)
+                    .saturating_sub(now);
+                let left = u32::try_from(left)
+                    .unwrap_or(u32::MAX)
+                    .min(LIFETIME_S)
+                    .clamp(1, remaining);
+                entry.phase = match entry.phase {
+                    Phase::Submitting { code, .. } => Phase::Submitting {
+                        remaining: left,
+                        code,
+                    },
+                    Phase::Active { .. } => Phase::Active { remaining: left },
+                    phase => phase,
+                };
+            }
             Effect::None
         }
     };
@@ -413,10 +544,16 @@ pub struct OtpEntry {
     entry: Mutex<EntryState>,
     listener: Arc<dyn OtpEntryListener>,
     countdown: Mutex<Option<async_executor::Task<()>>>,
+    /// Bumped on every start/stop: a countdown task replaced while it was
+    /// already awake must not tick the new round a second time.
+    countdown_gen: Mutex<u64>,
     /// Flow passed to [`OtpEntry::start`], remembered so a manual resend after `Phase::Expired`
     /// resumes the 1s countdown.
     countdown_flow: Mutex<Option<String>>,
     autofill: Mutex<Option<async_executor::Task<()>>>,
+    /// Bumped on every autofill/stop: a watch replaced mid-pull must not
+    /// fill the new round with the old round's code or end it.
+    autofill_gen: Mutex<u64>,
     /// The Gmail message auto-fill last found, tidied once VTOP takes its code.
     gmail: Mutex<Option<GmailOtp>>,
 }
@@ -432,8 +569,10 @@ impl OtpEntry {
             }),
             listener,
             countdown: Mutex::new(None),
+            countdown_gen: Mutex::new(0),
             countdown_flow: Mutex::new(None),
             autofill: Mutex::new(None),
+            autofill_gen: Mutex::new(0),
             gmail: Mutex::new(None),
         })
     }
@@ -442,54 +581,123 @@ impl OtpEntry {
         self.lock().entry.view()
     }
 
+    fn bump_gen(counter: &Mutex<u64>) -> u64 {
+        let mut generation = counter.lock().unwrap_or_else(PoisonError::into_inner);
+        *generation = generation.saturating_add(1);
+        *generation
+    }
+
+    fn gen_current(counter: &Mutex<u64>, generation: u64) -> bool {
+        *counter.lock().unwrap_or_else(PoisonError::into_inner) == generation
+    }
+
+    /// Bumps `counter`, spawns its task and installs it in `slot` as one
+    /// step under the slot lock. Bump-then-spawn-then-store unlocked lets
+    /// two concurrent starts interleave so the older start stores last:
+    /// it cancels the newer task (dropping its handle) while its own
+    /// generation is already stale, leaving no countdown/autofill running.
+    /// The replaced handle drops after the lock, so cancelling it cannot
+    /// run destructors under the slot lock.
+    fn install(
+        slot: &Mutex<Option<async_executor::Task<()>>>,
+        counter: &Mutex<u64>,
+        spawn: impl FnOnce(u64) -> async_executor::Task<()>,
+    ) {
+        let old = {
+            let mut slot = slot.lock().unwrap_or_else(PoisonError::into_inner);
+            let generation = Self::bump_gen(counter);
+            slot.replace(spawn(generation))
+        };
+        drop(old);
+    }
+
+    /// [`Self::install`]'s counterpart: bump and take under the slot lock,
+    /// so a `stop` racing a start cannot take the new task while leaving
+    /// its generation current (or bump past a task it never took).
+    fn uninstall(slot: &Mutex<Option<async_executor::Task<()>>>, counter: &Mutex<u64>) {
+        let old = {
+            let mut slot = slot.lock().unwrap_or_else(PoisonError::into_inner);
+            Self::bump_gen(counter);
+            slot.take()
+        };
+        drop(old);
+    }
+
     /// Starts the countdown on `core`'s shared runtime; an auto-resend goes to `core` in flow
     /// `flow`. Later calls restart it. Stops on [`OtpEntry::stop`], `Phase::Done`, `Phase::Expired`,
     /// or once the sheet lets go of the entry.
     pub fn start(self: Arc<Self>, core: Arc<Core>, flow: String) {
-        *self
-            .countdown_flow
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(flow.clone());
+        // A first start (or one after `stop`) syncs the countdown to the
+        // code's age: the sheet may open well after VTOP mailed it. The
+        // restart after a manual resend keeps its flow, so it is not
+        // synced against the previous round's `issued_at`.
+        let first = {
+            let mut countdown_flow = self
+                .countdown_flow
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let first = countdown_flow.is_none();
+            *countdown_flow = Some(flow.clone());
+            first
+        };
+        if first
+            && let Ok(now) = u64::try_from(core.shared.runtime.clock().now_ms() / 1000)
+            && now > 0
+        {
+            self.apply(Event::Sync { now });
+        }
         let entry = Arc::downgrade(&self);
         let runtime = core.shared.runtime.clone();
         let clock = runtime.clock().clone();
-        let task = runtime.spawn(&flow.clone(), async move {
-            loop {
-                {
+        Self::install(&self.countdown, &self.countdown_gen, move |generation| {
+            runtime.spawn(&flow.clone(), async move {
+                loop {
+                    {
+                        let Some(entry) = Weak::upgrade(&entry) else {
+                            return;
+                        };
+                        if !Self::gen_current(&entry.countdown_gen, generation)
+                            || matches!(entry.phase(), Phase::Done | Phase::Expired)
+                        {
+                            return;
+                        }
+                    }
+                    clock.sleep(1000).await;
                     let Some(entry) = Weak::upgrade(&entry) else {
                         return;
                     };
+                    if !Self::gen_current(&entry.countdown_gen, generation) {
+                        return;
+                    }
+                    if entry.apply(Event::Tick) == Effect::Resend {
+                        entry.resent(&core, &flow).await;
+                    }
+                    // Ticks count sleeps, not wall time: a frozen/backgrounded
+                    // app (or a slow listener) would otherwise show minutes
+                    // left on a code VTOP already expired, with Resend locked.
+                    // Sync after the tick only ever shortens to the code's
+                    // true age, so an on-time tick is unchanged.
+                    if let Ok(now) = u64::try_from(clock.now_ms() / 1000)
+                        && now > 0
+                    {
+                        entry.apply(Event::Sync { now });
+                    }
                     if matches!(entry.phase(), Phase::Done | Phase::Expired) {
                         return;
                     }
                 }
-                clock.sleep(1000).await;
-                let Some(entry) = Weak::upgrade(&entry) else {
-                    return;
-                };
-                if entry.apply(Event::Tick) == Effect::Resend {
-                    entry.resent(&core, &flow).await;
-                }
-                if matches!(entry.phase(), Phase::Done | Phase::Expired) {
-                    return;
-                }
-            }
+            })
         });
-        *self
-            .countdown
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(task);
     }
 
     /// Stops the countdown and auto-fill.
     pub fn stop(&self) {
+        Self::uninstall(&self.countdown, &self.countdown_gen);
+        Self::uninstall(&self.autofill, &self.autofill_gen);
         self.countdown_flow
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take();
-        for task in [&self.countdown, &self.autofill] {
-            task.lock().unwrap_or_else(PoisonError::into_inner).take();
-        }
     }
 
     /// Submits `code` in flow `flow`: true once VTOP accepts it; false when it turned it down,
@@ -573,8 +781,10 @@ impl OtpEntry {
     /// it for each round; it replaces the last round's, and [`OtpEntry::stop`] stops it.
     pub fn autofill(self: Arc<Self>, core: Arc<Core>, src: String) {
         let runtime = core.shared.runtime.clone();
-        let task = runtime.spawn(&src.clone(), watch(Arc::downgrade(&self), core, src));
-        *self.autofill.lock().unwrap_or_else(PoisonError::into_inner) = Some(task);
+        let entry = Arc::downgrade(&self);
+        Self::install(&self.autofill, &self.autofill_gen, move |generation| {
+            runtime.spawn(&src.clone(), watch(entry, core, src, generation))
+        });
     }
 
     /// A fresh sign-in under the same prompt mailed a code at `issued_at`.
@@ -586,17 +796,26 @@ impl OtpEntry {
 /// One round of [`OtpEntry::autofill`]. Polling goes on after a fill: an older code (sent up to
 /// a minute before this round) can come first and be turned down, and the right one comes a
 /// moment later.
-async fn watch(entry: Weak<OtpEntry>, core: Arc<Core>, src: String) {
+async fn watch(entry: Weak<OtpEntry>, core: Arc<Core>, src: String, generation: u64) {
     let flow = flow_id();
     let state = core.autofill_state(&flow);
     let in_use = state.in_use();
     let gmail_reconnect = state.selected() == OtpSource::Gmail && state.gmail_needs_reconnect();
     let Some(this) = entry.upgrade() else { return };
+    if !OtpEntry::gen_current(&this.autofill_gen, generation) {
+        return;
+    }
     this.apply(Event::Autofill {
         source: in_use,
         gmail_reconnect,
     });
-    let Some(source) = in_use else { return };
+    let Some(source) = in_use else {
+        // Nothing is watched this round (not set up, or the source went
+        // away between rounds): say so, or a sheet left as its pill by the
+        // last round waits for a code nobody is looking for.
+        this.tell_autofill(AutofillStep::Ended { open: true });
+        return;
+    };
     this.tell_autofill(AutofillStep::Watching);
     let issued_at = this.view().issued_at;
     drop(this);
@@ -625,6 +844,9 @@ async fn watch(entry: Weak<OtpEntry>, core: Arc<Core>, src: String) {
     let mut read = Vec::new();
     loop {
         let Some(this) = entry.upgrade() else { return };
+        if !OtpEntry::gen_current(&this.autofill_gen, generation) {
+            return;
+        }
         let view = this.view();
         // Drop the upgraded Arc before awaiting network/timeout I/O so dropping the sheet releases
         // `OtpEntry` promptly instead of pinning it for up to `PULL_TIMEOUT_MS`.
@@ -640,6 +862,9 @@ async fn watch(entry: Weak<OtpEntry>, core: Arc<Core>, src: String) {
         let look = core.pull_otp(&flow, source, since, &read);
         let pull_result = core.shared.runtime.timeout(PULL_TIMEOUT_MS, look).await;
         let Some(this) = entry.upgrade() else { return };
+        if !OtpEntry::gen_current(&this.autofill_gen, generation) {
+            return;
+        }
         let found = match pull_result {
             Ok(Ok(found)) => found,
             Ok(Err(PullError::Retry)) | Err(_) => None,
@@ -663,11 +888,21 @@ async fn watch(entry: Weak<OtpEntry>, core: Arc<Core>, src: String) {
             if let Some(otp) = &found.gmail {
                 read.push(otp.message_id.clone());
             }
-            *this.gmail.lock().unwrap_or_else(PoisonError::into_inner) = found.gmail;
+            // `view` is the round this look was for: if a resend/reissue landed
+            // while it was in flight, `next` drops the old round's code instead
+            // of filling it into the new round (the Gmail message is still
+            // recorded as read above, so the next look does not offer it again
+            // inside the since-slack window).
             if this.apply(Event::Found {
                 code: found.code.clone(),
+                round: view.round,
             }) == Effect::Fill
             {
+                // Only the code actually filled is tidied up later: storing
+                // every found mail replaced the filled code's message with
+                // a later duplicate/rejected one, which then got trashed
+                // while the used OTP mail stayed in the inbox.
+                *this.gmail.lock().unwrap_or_else(PoisonError::into_inner) = found.gmail;
                 filled = filled.saturating_add(1);
                 log(
                     "info",
@@ -700,11 +935,15 @@ async fn watch(entry: Weak<OtpEntry>, core: Arc<Core>, src: String) {
         // whoever hears the round end can already rely on the clean-up having run.
         core.platform_cleanup(PlatformCleanup::MailSourcesChanged);
     }
-    if let Some(this) = entry.upgrade() {
+    if let Some(this) = entry.upgrade()
+        && OtpEntry::gen_current(&this.autofill_gen, generation)
+    {
         this.apply(Event::Unwatched);
         let now = this.view();
         // Nothing will come this round or the next: open, so the student types the code.
-        let open = off || (!now.resending && !now.will_auto_resend);
+        // Never after Done: a code accepted while this watch slept must not
+        // reopen the sheet it just closed.
+        let open = !now.done && (off || (!now.resending && !now.will_auto_resend));
         this.tell_autofill(AutofillStep::Ended { open });
     }
     log("info", "flow", &flow, &format!("{name} done"), step("done"));

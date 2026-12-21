@@ -7,6 +7,30 @@
 
 use serde::Serialize;
 
+use crate::consent::is_unsafe_display_char;
+
+/// Bound and sanitise a core-supplied string before it reaches the MCP
+/// client, a transcript or a log. Core error details are the one echo
+/// path that was neither capped nor control-stripped: a buggy core
+/// returning a megabyte detail (or one carrying newlines/bidi marks)
+/// would pin memory in the client and forge log lines. This does not
+/// redact secrets — the contract that details never contain
+/// credentials, cookies or tokens still stands — it only bounds size
+/// and display safety, like every client-controlled echo in the server.
+fn bounded(raw: &str) -> String {
+    const MAX_CHARS: usize = 512;
+    // Ellipsis iff displayable content was actually cut. Counting the
+    // raw string instead appended '…' to short messages padded with
+    // >512 stripped controls (claiming truncation that never
+    // happened) and rescanned the whole detail just to decide.
+    let mut displayable = raw.chars().filter(|c| !is_unsafe_display_char(*c));
+    let mut out: String = displayable.by_ref().take(MAX_CHARS).collect();
+    if displayable.next().is_some() {
+        out.push('…');
+    }
+    out
+}
+
 /// Everything a [`crate::core::CoreData`] implementation (or the consent
 /// gate) can refuse a read with.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,15 +99,20 @@ impl CoreError {
     pub fn message(&self) -> String {
         match self {
             CoreError::ConsentRequired { client_id } => {
-                format!("client '{client_id}' has no read consent from the student")
+                format!(
+                    "client '{}' has no read consent from the student",
+                    bounded(client_id)
+                )
             }
             CoreError::SessionExpired => "ERP session expired".to_string(),
             CoreError::ParserDrift { page, detail } => {
-                format!("parser drift on {page}: {detail}")
+                format!("parser drift on {}: {}", bounded(page), bounded(detail))
             }
-            CoreError::NotAvailable { what } => format!("{what} is not available yet"),
-            CoreError::InvalidArgument { detail } => detail.clone(),
-            CoreError::Internal { detail } => detail.clone(),
+            CoreError::NotAvailable { what } => {
+                format!("{} is not available yet", bounded(what))
+            }
+            CoreError::InvalidArgument { detail } => bounded(detail),
+            CoreError::Internal { detail } => bounded(detail),
         }
     }
 

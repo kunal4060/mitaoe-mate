@@ -55,7 +55,12 @@ fun CoursePageScreen() {
             ),
             verticalArrangement = Arrangement.spacedBy(Space.sm),
         ) {
-            items(data.groups, key = { it.code }) { group ->
+            item("demo_label") { DemoDataLabel() }
+            // Not keyed by code alone: blank-coded courses are each their own
+            // group, so several groups can share the empty code and a duplicate
+            // LazyColumn key crashes composition.
+            val groupKeys = occurrenceKeys(data.groups.map { it.code })
+            itemsIndexed(data.groups, key = { i, _ -> groupKeys[i] }) { _, group ->
                 CourseCard(
                     group,
                     onOpen = { part ->

@@ -1,9 +1,9 @@
 [package]
 name = "mmate-mcp"
-version = "0.1.0"
-edition = "2024"
-license = "MIT"
-publish = false
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
 description = "MITAOE Mate MCP server skeleton: local stdio, read-only tools over a core-data trait (mock core; no network, no credentials, no payment tool ever)"
 
 # Deliberately minimal: JSON only. No HTTP client, no async runtime, no

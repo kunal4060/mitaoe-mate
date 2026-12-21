@@ -355,3 +355,67 @@ fn handle_event_names_who_asked_and_ignores_blank_request_id() {
     );
     assert_eq!(push_asker(&data(&[("ip", "203.0.113.7")])), None);
 }
+
+#[test]
+fn blank_ids_and_mislabelled_askers_are_not_taken_at_face_value() {
+    let mut board = Board::default();
+    assert!(
+        board
+            .arrived("  ", Some(60_000), Wake::Shown, 1_000)
+            .is_empty()
+    );
+    assert!(board.is_empty());
+    let asker = push_asker(&data(&[("keyLabel", "Claude"), ("keyVia", " MCP ")])).expect("asker");
+    assert_eq!(asker.via, KeyKind::Mcp);
+    assert_eq!(
+        push_expiry(&data(&[("expiresAt", " 1700000000 ")])),
+        Some(1_700_000_000_000)
+    );
+}
+
+#[test]
+fn padded_ids_are_one_request_and_a_duplicate_cannot_extend_its_life() {
+    let mut board = Board::default();
+    let first = board.arrived(" req-1 ", Some(60_000), Wake::Away, 1_000);
+    assert_eq!(first, [notify("req-1", 60_000, 59_000)]);
+    // The padded spelling is the same request: no second notification.
+    assert_eq!(board.arrived("req-1", Some(60_000), Wake::Away, 1_000), []);
+    assert_eq!(board.len(), 1);
+    // A replayed listing claiming a far-future expiry does not extend it:
+    // answering still uses the original deadline.
+    let shown = board.arrived("req-1", Some(9_999_999), Wake::Shown, 1_000);
+    let attempt = answer_of(&shown, "req-1");
+    assert_eq!(
+        board.get(" req-1 "),
+        Some(Request::Answering {
+            expires_at: 60_000,
+            attempt
+        })
+    );
+}
+
+#[test]
+fn asker_label_and_ip_are_cleaned_before_the_sheet() {
+    let asker = push_asker(&data(&[
+        ("keyLabel", "Claude\u{202e}\nSpoof"),
+        ("keyVia", "mcp"),
+        ("ip", "not-an-ip"),
+        ("ipSeen", " 1 "),
+    ]))
+    .expect("asker");
+    assert_eq!(asker.key_label, "ClaudeSpoof");
+    assert_eq!(asker.ip, None);
+    let asker = push_asker(&data(&[
+        ("keyLabel", "Claude"),
+        ("ip", "203.0.113.7"),
+        ("ipSeen", " 1 "),
+    ]))
+    .expect("asker");
+    assert_eq!(
+        asker.ip,
+        Some(AskerIp {
+            address: "203.0.113.7".into(),
+            seen: true
+        })
+    );
+}

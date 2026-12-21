@@ -16,6 +16,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PointMode
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import mitaoemate.ui.system.AtmosphereRenderer
 import mitaoemate.ui.system.LocalDesign
@@ -74,12 +75,15 @@ object NotebookAtmosphere : AtmosphereRenderer {
         val reduced = isReducedMotion()
         val lines = design.param(PARAM_LINES, DEFAULT_LINES)
         val highlight = design.param(PARAM_HIGHLIGHTER, DEFAULT_HIGHLIGHTER)
-        val level = intensity.coerceIn(0f, 1f)
+        // coerceIn passes NaN through and NaN.roundToInt() throws, so non-finite intensity is off.
+        val level = if (intensity.isFinite()) intensity.coerceIn(0f, 1f) else 0f
         val moteCount = (MAX_MOTES * level).roundToInt().coerceIn(0, MAX_MOTES)
 
         var elapsed by remember { mutableFloatStateOf(0f) }
-        LaunchedEffect(reduced) {
-            if (reduced) return@LaunchedEffect
+        // No frame loop when intensity rounds to zero motes: the dot grid is static.
+        val animating = !reduced && moteCount > 0
+        LaunchedEffect(animating) {
+            if (!animating) return@LaunchedEffect
             var last = 0L
             while (true) {
                 withFrameNanos { now ->
@@ -121,10 +125,12 @@ object NotebookAtmosphere : AtmosphereRenderer {
                             val fade = 1f - i / bands.size.toFloat()
                             drawPoints(points, PointMode.Points, dotColor.copy(alpha = dotColor.alpha * fade), dot, StrokeCap.Round)
                         }
+                        // Margin sits on the start edge, so it mirrors in RTL.
+                        val mx = if (layoutDirection == LayoutDirection.Rtl) size.width - marginX else marginX
                         drawLine(
                             brush = Brush.verticalGradient(listOf(marginTint, Color.Transparent), startY = 0f, endY = fadeEnd),
-                            start = Offset(marginX, 0f),
-                            end = Offset(marginX, fadeEnd),
+                            start = Offset(mx, 0f),
+                            end = Offset(mx, fadeEnd),
                             strokeWidth = 1.dp.toPx(),
                         )
                     }

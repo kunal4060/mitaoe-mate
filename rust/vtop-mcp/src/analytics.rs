@@ -101,6 +101,10 @@ fn outing_standing_str(standing: OutingStanding) -> &'static str {
 }
 
 fn format_hhmm(minutes: i32) -> String {
+    // 1440 is a real end-of-day (an exam/reporting end), not 00:00.
+    if (0..=1440).contains(&minutes) {
+        return format!("{:02}:{:02}", minutes / 60, minutes % 60);
+    }
     let clamped = minutes.rem_euclid(1440);
     format!("{:02}:{:02}", clamped / 60, clamped % 60)
 }
@@ -113,7 +117,30 @@ fn weekday_name_mon0(mon0: i32) -> &'static str {
 }
 
 fn round2(value: f64) -> f64 {
-    (value * 100.0).round() / 100.0
+    // Non-finite would serialize as JSON null in a numeric field; -0.0
+    // would read as a negative zero percent/GPA.
+    if !value.is_finite() || value == 0.0 {
+        return 0.0;
+    }
+    // Past 1e15 an f64 has no fractional part left to round, and
+    // value * 100 would overflow to infinity for very large inputs.
+    if value.abs() >= 1e15 {
+        return value;
+    }
+    let rounded = (value * 100.0).round() / 100.0;
+    if rounded == 0.0 { 0.0 } else { rounded }
+}
+
+/// A finite number for a numeric field, 0 for NaN/infinity (which would
+/// serialize as JSON null and read as missing).
+fn finite(value: f64) -> f64 {
+    if value.is_finite() { value } else { 0.0 }
+}
+
+/// An optional number stays absent when non-finite: `round2` alone would
+/// turn a NaN/infinite GPA or percent into a real-looking 0.0.
+fn finite_opt(value: Option<f64>) -> Option<f64> {
+    value.filter(|n| n.is_finite())
 }
 
 // ---------------------------------------------------------------------------
@@ -235,7 +262,7 @@ pub fn enrich_attendance(data: AttendanceData) -> Enriched<AttendanceData, Atten
                 sessions_held: course.sessions_held,
                 sessions_unposted: course.sessions_unposted,
                 vtop_percent: round2(course.percent),
-                reported_percent: course.reported_percent,
+                reported_percent: finite_opt(course.reported_percent).map(round2),
                 exact_percent: round2(current.base_percent),
                 exact_label: current.base_label,
                 safe: course.safe,
@@ -398,12 +425,14 @@ pub fn enrich_grades(
     let history = history.map(GradeHistory::from);
     let summary = semester_summary(grades.courses.clone(), history);
     let (passed_courses, failed_courses) = pass_fail_counts(&summary.counts);
+    let course_credits = summary.course_credits;
     let courses: Vec<GradeCourseAnalytics> = grades
         .courses
         .into_iter()
-        .zip(summary.course_credits)
-        .map(|(course, credits)| GradeCourseAnalytics {
-            grade_points: grade_points(&course.grade),
+        .enumerate()
+        // Index, not zip: a shorter credits list must not drop courses.
+        .map(|(index, course)| GradeCourseAnalytics {
+            grade_points: finite_opt(grade_points(&course.grade)),
             course_id: course.course_id,
             code: course.code,
             title: course.title,
@@ -411,7 +440,7 @@ pub fn enrich_grades(
             grading_type: course.grading_type,
             total: course.total,
             grade: course.grade,
-            credits,
+            credits: finite_opt(course_credits.get(index).copied().flatten()),
         })
         .collect();
     let counts = summary
@@ -423,9 +452,11 @@ pub fn enrich_grades(
         })
         .collect();
     let analytics = GradesAnalytics {
-        gpa: summary.gpa.map(round2),
-        letter: summary.gpa.map(|gpa| letter_for(gpa).to_string()),
-        credits: summary.credits,
+        gpa: finite_opt(summary.gpa).map(round2),
+        // The letter of the GPA as shown: 8.995 displays as 9.0, and its
+        // letter must not be the one for 8.995.
+        letter: finite_opt(summary.gpa).map(|gpa| letter_for(round2(gpa)).to_string()),
+        credits: finite(summary.credits),
         total_courses: courses.len(),
         passed_courses,
         failed_courses,
@@ -500,7 +531,7 @@ pub fn enrich_grade_details(
                         max: mark.max,
                         weighted: mark.weighted,
                         weightage: mark.weightage,
-                        percent: mark.percent.map(round2),
+                        percent: finite_opt(mark.percent).map(round2),
                         band: score_band_str(mark.band),
                     })
                     .collect(),
@@ -556,7 +587,10 @@ pub fn enrich_grade_history(
                 .iter()
                 .filter_map(|course| {
                     let credit = course.credits?;
-                    (course.grade != "N" && grade_points(&course.grade).is_some() && credit > 0.0)
+                    (course.grade != "N"
+                        && grade_points(&course.grade).is_some()
+                        && credit.is_finite()
+                        && credit > 0.0)
                         .then_some(credit)
                 })
                 .sum();
@@ -564,9 +598,9 @@ pub fn enrich_grade_history(
                 month: session.month,
                 label: session.label,
                 short: session.short,
-                gpa: session.gpa.map(round2),
-                letter: session.gpa.map(|gpa| letter_for(gpa).to_string()),
-                credits,
+                gpa: finite_opt(session.gpa).map(round2),
+                letter: finite_opt(session.gpa).map(|gpa| letter_for(round2(gpa)).to_string()),
+                credits: finite(credits),
                 course_count: session.courses.len(),
                 passed_courses: passed,
                 failed_courses: failed,
@@ -685,7 +719,7 @@ impl From<&ClassSlot> for TimetableSlotAnalytics {
             room: slot.room.clone(),
             block: slot.block.clone(),
             faculty: slot.faculty.clone(),
-            credits: slot.credits,
+            credits: finite_opt(slot.credits),
         }
     }
 }
@@ -695,15 +729,19 @@ pub fn enrich_timetable(
     now_unix: i64,
 ) -> Enriched<TimetableData, TimetableAnalytics> {
     let timetable = Timetable::from(data.clone());
-    let (today_day, _) = ist_at(now_unix * 1000);
+    let (today_day, _) = ist_at(now_unix.saturating_mul(1000));
     let planned = plan_courses(&data);
-    let total_credits: f64 = planned.iter().map(|course| course.credits).sum();
+    // Saturate like the planner's own total: two drift-scale courses
+    // sum past f64::MAX, and `finite` would report that as 0 credits.
+    let total_credits: f64 = planned
+        .iter()
+        .fold(0.0, |total, course| (total + finite(course.credits)).min(f64::MAX));
     let courses = planned
         .into_iter()
         .map(|course| PlannedCourseSummary {
             code: course.code,
             name: course.name,
-            credits: course.credits,
+            credits: finite(course.credits),
         })
         .collect();
     let days = Weekday::ALL
@@ -739,7 +777,7 @@ pub fn enrich_timetable(
     let next_classes = next_classes(&timetable.slots, now_unix, IST_OFFSET_MINUTES, None)
         .into_iter()
         .map(|next| {
-            let target_day = i64::from(today_day + next.days_ahead);
+            let target_day = i64::from(today_day.saturating_add(next.days_ahead));
             NextClassAnalytics {
                 code: next.code,
                 kind: class_kind_str(next.kind),
@@ -819,22 +857,22 @@ pub fn enrich_marks(data: MarksData) -> Enriched<MarksData, MarksAnalytics> {
             course_type: course.course_type,
             faculty: course.faculty,
             slot: course.slot,
-            weighted: course.weighted,
-            max_weighted: course.max_weighted,
+            weighted: finite(course.weighted),
+            max_weighted: finite(course.max_weighted),
             remaining_weightage: round2((100.0 - course.max_weighted).max(0.0)),
-            percent: course.percent.map(round2),
+            percent: finite_opt(course.percent).map(round2),
             band: score_band_str(course.band),
             assessments: course
                 .assessments
                 .into_iter()
                 .map(|assessment| AssessmentAnalytics {
                     title: assessment.title,
-                    scored: assessment.scored,
-                    max: assessment.max,
-                    weightage: assessment.weightage,
-                    weighted: assessment.weighted,
-                    reported_weighted: assessment.reported_weighted,
-                    percent: assessment.percent.map(round2),
+                    scored: finite_opt(assessment.scored),
+                    max: finite(assessment.max),
+                    weightage: finite_opt(assessment.weightage),
+                    weighted: finite_opt(assessment.weighted),
+                    reported_weighted: finite_opt(assessment.reported_weighted),
+                    percent: finite_opt(assessment.percent).map(round2),
                     band: score_band_str(assessment.band),
                     status: assessment.status,
                     remark: assessment.remark,
@@ -926,7 +964,7 @@ pub fn enrich_exam_schedule(
     data: ExamScheduleData,
     now_unix: i64,
 ) -> Enriched<ExamScheduleData, ExamScheduleAnalytics> {
-    let now_ist = ist_at(now_unix * 1000);
+    let now_ist = ist_at(now_unix.saturating_mul(1000));
     let exams = Exams::new(data.clone(), now_ist);
     let next_group = exams
         .groups
@@ -941,7 +979,17 @@ pub fn enrich_exam_schedule(
                 .iter()
                 .map(move |paper| (group.name.as_str(), paper))
         })
-        .find(|(_, paper)| !paper.done(now_ist))
+        // The next dated paper still to come; an undated one (which
+        // never reads as done) only when nothing dated remains.
+        .filter(|(_, paper)| !paper.done(now_ist))
+        // First minimum wins a tie (min_by_key would return the last).
+        .fold(None, |best: Option<(&str, &ScheduledPaper)>, item| {
+            let key = |paper: &ScheduledPaper| (paper.day.is_none(), paper.day, paper.start);
+            match best {
+                Some(kept) if key(kept.1) <= key(item.1) => Some(kept),
+                _ => Some(item),
+            }
+        })
         .map(|(exam, paper)| NextExamPaperAnalytics {
             exam: exam.to_string(),
             code: paper.code.clone(),
@@ -1039,7 +1087,7 @@ pub fn enrich_academic_calendar(
     data: AcademicCalendarData,
     now_unix: i64,
 ) -> Enriched<AcademicCalendarData, AcademicCalendarAnalytics> {
-    let today = ist_day(now_unix * 1000);
+    let today = ist_day(now_unix.saturating_mul(1000));
     let calendar = SemesterCalendar::of(&data);
     let view = calendar.view(&data, today);
     let (mark, title) = calendar
@@ -1127,14 +1175,33 @@ pub struct BiometricPunchAnalytics {
 }
 
 fn parse_dmy_day(raw: &str) -> Option<i32> {
+    // Exactly DD/MM/YYYY and a real calendar date: 31/02 must not roll
+    // into March, and a trailing "/extra" or a huge year must not parse.
     let mut parts = raw.trim().split('/');
-    let day: i64 = parts.next()?.parse().ok()?;
-    let month: i64 = parts.next()?.parse().ok()?;
-    let year: i64 = parts.next()?.parse().ok()?;
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+    let (day, month, year) = (parts.next()?, parts.next()?, parts.next()?);
+    if parts.next().is_some()
+        || ![day, month, year]
+            .iter()
+            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+    {
         return None;
     }
-    Some(dates::day_number(day, month, year) as i32)
+    let (day, month, year): (i64, i64, i64) =
+        (day.parse().ok()?, month.parse().ok()?, year.parse().ok()?);
+    if !(1900..=2200).contains(&year) || !(1..=12).contains(&month) {
+        return None;
+    }
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days_in_month = match month {
+        2 if leap => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    };
+    if !(1..=days_in_month).contains(&day) {
+        return None;
+    }
+    i32::try_from(dates::day_number(day, month, year)).ok()
 }
 
 pub fn enrich_biometric(data: BiometricData) -> Enriched<BiometricData, BiometricDayAnalytics> {
@@ -1282,7 +1349,7 @@ pub fn enrich_general_outing(
     data: GeneralOutingData,
     now_unix: i64,
 ) -> Enriched<GeneralOutingData, GeneralOutingAnalytics> {
-    let now_ms = now_unix * 1000;
+    let now_ms = now_unix.saturating_mul(1000);
     let now_ist = ist_at(now_ms);
     let view = GeneralOuting::new(kind, data.clone(), now_ist);
     let defaults = general_outing_times(view.rules.clone(), now_ms);
@@ -1328,7 +1395,7 @@ pub fn enrich_weekend_outing(
     data: WeekendOutingData,
     now_unix: i64,
 ) -> Enriched<WeekendOutingData, WeekendOutingAnalytics> {
-    let now_ist = ist_at(now_unix * 1000);
+    let now_ist = ist_at(now_unix.saturating_mul(1000));
     let view = WeekendOuting::new(data.clone(), now_ist);
     let pending_count = view
         .requests
@@ -1395,6 +1462,28 @@ mod tests {
     fn ist_unix(iso: &str, hour: i32, minute: i32) -> i64 {
         let day = dates::parse_iso_date(iso).unwrap();
         ist_unix_ms(day, hour * 60 + minute) / 1_000
+    }
+
+    #[test]
+    fn dmy_dates_are_real_calendar_dates() {
+        assert!(parse_dmy_day("29/02/2028").is_some());
+        for bad in [
+            "29/02/2026",
+            "31/04/2026",
+            "01/02/2026/extra",
+            "01/02/99999",
+            "+1/02/2026",
+            "01/13/2026",
+        ] {
+            assert_eq!(parse_dmy_day(bad), None, "{bad}");
+        }
+        assert_eq!(format_hhmm(1440), "24:00");
+        assert_eq!(round2(f64::NAN), 0.0);
+        assert_eq!(round2(1e308), 1e308);
+        assert_eq!(finite(f64::INFINITY), 0.0);
+        assert_eq!(finite_opt(Some(f64::NAN)), None);
+        assert_eq!(finite_opt(Some(f64::INFINITY)).map(round2), None);
+        assert!(!round2(-0.001).is_sign_negative());
     }
 
     #[test]

@@ -156,7 +156,7 @@ pub fn earliest_leaving(rules: &GeneralOutingRules, (today, minute): (i32, i32))
             minute: earliest,
         },
         Some((earliest, latest)) if minute > latest => OutingMoment {
-            day: day + 1,
+            day: day.saturating_add(1),
             minute: earliest,
         },
         _ => OutingMoment { day, minute },
@@ -174,7 +174,7 @@ pub fn default_return(rules: &GeneralOutingRules, leaving: OutingMoment) -> Outi
         same_day
     } else {
         OutingMoment {
-            day: leaving.day + 1,
+            day: leaving.day.saturating_add(1),
             minute: latest,
         }
     }

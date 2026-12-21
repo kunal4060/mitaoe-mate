@@ -11,7 +11,6 @@ import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Rect
-import android.graphics.RectF
 import android.graphics.drawable.Drawable
 import android.view.View
 import android.view.ViewGroup
@@ -29,19 +28,19 @@ import mitaoemate.features.settings.AppIcon
 
 private const val OPEN_MS = 260L
 
-/** Of [OPEN_MS]: the mascot's head and face fade within the first ~94 ms, leaving a clear window. */
-private const val FACE_FADE = 0.36f
+/** Of [OPEN_MS]: the badge fades within the first ~94 ms, leaving a clear window. */
+private const val BADGE_FADE = 0.36f
 
-/** The launcher mascot's tilt (ic_launcher_foreground.xml); the window straightens as it opens. */
-private const val TILT = -5f
-
-/** The mascot's 108-unit viewport and its head, as drawn in ic_launcher_foreground.xml. */
+/** The badge's 108-unit viewport, as drawn in ic_launcher_foreground.xml. */
 private const val VIEWPORT = 108f
-private const val HEAD_RADIUS = 14.5f
-private val HEAD = RectF(29f, 33.5f, 79f, 74.5f)
 
-/** Half the head's height: the largest circle inside it, whatever its rotation. */
-private val HEAD_INNER = HEAD.height() / 2
+/**
+ * Radius of the largest circle inside the upright cookie badge (rotation 0 in
+ * ic_launcher_foreground.xml / splash_badge.xml): its scalloped edge reaches
+ * 21.23 units from the viewport centre at its nearest, so the opening stays
+ * just inside the badge and never peeks past a scallop valley.
+ */
+private const val BADGE_RADIUS = 21.2f
 
 /**
  * The system lays an animated splash icon's 108-unit viewport over 1.5 times the icon view, which
@@ -54,9 +53,9 @@ private const val FOREGROUND_PER_ICON = 1.5f
 private val Grow = PathInterpolator(0.4f, 0f, 0.2f, 1f)
 
 /**
- * The splash's exit (API 31+): the mascot's head grows from its place on the splash into a window
+ * The splash's exit (API 31+): the cookie badge grows from its place on the splash into a window
  * onto the app, which stays still underneath. The overlay draws the splash's own background and
- * the system's icon disc around the head, and the launcher mascot inside it, at the icon view's
+ * the system's icon disc around the badge, and the launcher badge inside it, at the icon view's
  * exact place and scale, so nothing moves when it takes over from the splash.
  */
 @RequiresApi(31)
@@ -69,11 +68,11 @@ internal fun openSplash(splash: SplashScreenView) {
     val top = at[1] - origin[1]
     val iconRect = Rect(left, top, left + icon.width, top + icon.height)
     val disc = icon.background
-    // The head's colour follows the app icon picked (AppIcon), read off the disc the system drew.
-    val lightHead = disc?.let { d -> AppIcon.entries.firstOrNull { it.background.toArgb() == d.centerColor(iconRect) }?.lightHead } ?: false
-    val face = splash.context.getDrawable(if (lightHead) R.drawable.ic_launcher_foreground_light else R.drawable.ic_launcher_foreground)?.mutate()
+    // The badge's colour follows the app icon picked (AppIcon), read off the disc the system drew.
+    val lightBadge = disc?.let { d -> AppIcon.entries.firstOrNull { it.background.toArgb() == d.centerColor(iconRect) }?.lightBadge } ?: false
+    val badge = splash.context.getDrawable(if (lightBadge) R.drawable.ic_launcher_foreground_light else R.drawable.ic_launcher_foreground)?.mutate()
         ?: return splash.remove()
-    val window = HeadWindow(splash.context, splash.background, disc, face, iconRect, splash.width, splash.height)
+    val window = BadgeWindow(splash.context, splash.background, disc, badge, iconRect, splash.width, splash.height)
     // The overlay draws them from here on; the icon stays attached until remove() so its disc
     // bitmap isn't recycled under the overlay.
     splash.background = null
@@ -81,7 +80,7 @@ internal fun openSplash(splash: SplashScreenView) {
     splash.addView(window, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
     val animator = ValueAnimator.ofFloat(0f, 1f).apply {
         duration = OPEN_MS
-        // Linear time: the zoom and the fade ease on their own in HeadWindow.
+        // Linear time: the zoom and the fade ease on their own in BadgeWindow.
         interpolator = LinearInterpolator()
         addUpdateListener { window.progress = it.animatedValue as Float }
         // Also after a cancel: the splash never outlives its exit.
@@ -116,11 +115,11 @@ private fun Drawable.centerColor(rect: Rect): Int {
 }
 
 @SuppressLint("ViewConstructor")
-private class HeadWindow(
+private class BadgeWindow(
     context: Context,
     private val background: Drawable?,
     private val disc: Drawable?,
-    face: Drawable,
+    badge: Drawable,
     private val iconRect: Rect,
     width: Int,
     height: Int,
@@ -131,22 +130,21 @@ private class HeadWindow(
     /** Screen pixels per viewport unit at the start, the icon's own scale. */
     private val unit = iconRect.width() * FOREGROUND_PER_ICON / VIEWPORT
 
-    /** How far the head grows: until its inner circle reaches the splash's farthest corner. */
-    private val logMaxScale = ln(maxOf(hypot(cx, cy), hypot(width - cx, cy), hypot(cx, height - cy), hypot(width - cx, height - cy)) / (HEAD_INNER * unit))
+    /** How far the badge grows: until its circle reaches the splash's farthest corner. */
+    private val logMaxScale = ln(maxOf(hypot(cx, cy), hypot(width - cx, cy), hypot(cx, height - cy), hypot(width - cx, height - cy)) / (BADGE_RADIUS * unit))
 
     private val matrix = Matrix()
-    private val head = Path()
-    private val hole = RectF()
+    private val opening = Path()
 
     /**
-     * The mascot drawn once at the icon's own size, as the system drew it; scaled up from there while
+     * The badge drawn once at the icon's own size, as the system drew it; scaled up from there while
      * it fades, where re-rendering the vector at every larger size would cost a bitmap per frame.
      */
-    private val faceBitmap = Bitmap.createBitmap((VIEWPORT * unit).roundToInt(), (VIEWPORT * unit).roundToInt(), Bitmap.Config.ARGB_8888).also {
-        face.setBounds(0, 0, it.width, it.height)
-        face.draw(Canvas(it))
+    private val badgeBitmap = Bitmap.createBitmap((VIEWPORT * unit).roundToInt(), (VIEWPORT * unit).roundToInt(), Bitmap.Config.ARGB_8888).also {
+        badge.setBounds(0, 0, it.width, it.height)
+        badge.draw(Canvas(it))
     }
-    private val facePaint = Paint(Paint.FILTER_BITMAP_FLAG)
+    private val badgePaint = Paint(Paint.FILTER_BITMAP_FLAG)
 
     var progress = 0f
         set(value) {
@@ -162,31 +160,27 @@ private class HeadWindow(
     override fun onDraw(canvas: Canvas) {
         val grown = Grow.getInterpolation(progress)
         val scale = unit * exp(logMaxScale * grown)
-        val tilt = TILT * (1 - grown)
-        // The hole sits a pixel inside the head, so the head's soft edge falls on the splash, not the app.
+        // The opening sits a pixel inside the badge, so the badge's soft edge falls on the splash, not the app.
         val inset = 1f / scale
-        hole.set(HEAD.left + inset, HEAD.top + inset, HEAD.right - inset, HEAD.bottom - inset)
-        head.rewind()
-        head.addRoundRect(hole, HEAD_RADIUS - inset, HEAD_RADIUS - inset, Path.Direction.CW)
+        opening.rewind()
+        opening.addCircle(VIEWPORT / 2, VIEWPORT / 2, BADGE_RADIUS - inset, Path.Direction.CW)
         matrix.setTranslate(-VIEWPORT / 2, -VIEWPORT / 2)
         matrix.postScale(scale, scale)
-        matrix.postRotate(tilt)
         matrix.postTranslate(cx, cy)
-        head.transform(matrix)
+        opening.transform(matrix)
         canvas.save()
-        canvas.clipOutPath(head)
+        canvas.clipOutPath(opening)
         background?.setBounds(0, 0, width, height)
         background?.draw(canvas)
         disc?.draw(canvas)
         canvas.restore()
-        val faceAlpha = 1 - progress / FACE_FADE
-        if (faceAlpha <= 0f) return
-        // The bitmap carries the launcher's tilt; the canvas turns it the rest of the way.
-        facePaint.alpha = (faceAlpha * 255).roundToInt()
-        matrix.setTranslate(-faceBitmap.width / 2f, -faceBitmap.height / 2f)
+        val badgeAlpha = 1 - progress / BADGE_FADE
+        if (badgeAlpha <= 0f) return
+        // The badge is upright (rotation 0); the bitmap only scales, never turns.
+        badgePaint.alpha = (badgeAlpha * 255).roundToInt()
+        matrix.setTranslate(-badgeBitmap.width / 2f, -badgeBitmap.height / 2f)
         matrix.postScale(scale / unit, scale / unit)
-        matrix.postRotate(tilt - TILT)
         matrix.postTranslate(cx, cy)
-        canvas.drawBitmap(faceBitmap, matrix, facePaint)
+        canvas.drawBitmap(badgeBitmap, matrix, badgePaint)
     }
 }

@@ -54,7 +54,8 @@ impl std::fmt::Debug for FunctionResult {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             FunctionResult::Value(value) => f.debug_tuple("Value").field(value).finish(),
-            FunctionResult::ErrorMessage(error) => write!(f, "{error}"),
+            // Server error text can quote student data, as the value can.
+            FunctionResult::ErrorMessage(_) => f.write_str("ErrorMessage(<redacted>)"),
             FunctionResult::ConvexError(error) => {
                 f.debug_tuple("ConvexError").field(error).finish()
             }

@@ -5,13 +5,20 @@
   <string name="shortcut_timetable">वेळापत्रक</string>
   <string name="shortcut_attendance">हजेरी</string>
   <string name="shortcut_exams">परीक्षा</string>
+  <string name="shortcut_timetable_long">वेळापत्रक उघडा</string>
+  <string name="shortcut_attendance_long">हजेरी उघडा</string>
+  <string name="shortcut_exams_long">परीक्षा उघडा</string>
+  <string name="shortcut_disabled">हा शॉर्टकट आता उपलब्ध नाही. MITAOE Mate उघडून तो पुन्हा पिन करा.</string>
   <string name="widget_timetable_description">तुमचा पुढचा वर्ग आणि आजचे वेळापत्रक</string>
-  <string name="widget_attendance_description">हजेरी मर्यादेच्या सर्वात जवळचे कोर्स, किती वर्ग हजर राहायचे किंवा सोडायचे</string>
+  <string name="widget_attendance_description">हजेरी मर्यादेच्या सर्वात जवळचे कोर्स, किती वर्गांना हजर राहायचे किंवा किती सोडायचे</string>
   <string name="widget_exams">परीक्षा</string>
   <string name="widget_exams_description">तुमच्या पुढच्या परीक्षेची उलटी गणना, ठिकाण आणि आसनासह</string>
-  <!-- Core UI strings, mirrored from design Strings.kt (nav, attendance, timetable,
-       login, settings). Compose reads the typed table; these serve Android-side
-       surfaces and keep the translations reviewable as resources. Keep in sync. -->
+  <!-- Core UI strings: the 99 below mirror design Strings.kt (nav, attendance,
+       timetable, login, settings) exactly, per locale; the 13 above/below them
+       (app_name, shortcut_*, widget_*, tile_in_class) are Android-only.
+       Compose reads the typed table; only the 13 Android-only ones are referenced
+       by Android-side surfaces, the 99 mirrored ones keep the translations
+       reviewable as resources. Keep in sync. -->
   <string name="timetable">वेळापत्रक</string>
   <string name="attendance">हजेरी</string>
   <string name="more">अधिक</string>
@@ -85,6 +92,9 @@
   <string name="login_disclaimer">अनधिकृत अ‍ॅप: MITAOE Mate चा MITAOE किंवा MasterSoft शी कोणताही संबंध नाही.\n\nERP लॉगिन लवकरच येत आहे — या बिल्डमध्ये फक्त डेमो आहे. हे बिल्ड तुमचे MITAOE ERP युजरनेम किंवा पासवर्ड कधीही मागत नाही, आणि कोणतेही ERP सत्र बनवत नाही. कृपया या अ‍ॅपमध्ये कुठेही तुमचा ERP पासवर्ड टाकू नका.\n\nडेमो नमुना डेटा उघडतो जेणेकरून तुम्ही पाहू शकता. ते तुमचे ERP खाते नाही आणि तुमचे खरे वेळापत्रक, हजेरी किंवा गुण दाखवत नाही.</string>
   <string name="choose_semester">तुमचा सेमिस्टर निवडा</string>
   <string name="choose_semester_body">अ‍ॅप या सेमिस्टरचे वेळापत्रक, हजेरी आणि गुण दाखवतो. तुम्ही नंतर सेटिंग्जमध्ये ते बदलू शकता.</string>
+  <string name="demo_sample_label">डेमो खाते · नमुना डेटा</string>
+  <string name="no_semesters">एकही सेमिस्टर उपलब्ध नाही</string>
+  <string name="no_semesters_body">या खात्यासाठी अजून एकही सेमिस्टर उपलब्ध नाही. रिफ्रेश करा, तपासण्यासाठी ERP उघडा, किंवा साइन आउट करून दुसरे खाते वापरा.</string>
   <string name="appearance">रूप</string>
   <string name="language">भाषा</string>
   <string name="theme">थीम</string>

@@ -1,5 +1,11 @@
 # MITAOE Mate — Design/UI/UX Review (3-loop critic pass, 21 Dec 2026)
 
+> **Snapshot review — several findings have since been fixed** (demo-only
+> login hard-disabled, payment surface removed, Hindi/Marathi string table
+> in `app/res/values{,-hi,-mr}` + design `Strings.kt`, 3 widgets declared).
+> Current state of record: docs/COORDINATION.md "Current state"; where this
+> review's counts/copy disagree with it, this review is history.
+
 Kunal asked: are we forgetting anything about design/UI/UX? Three loops:
 Loop 1 completeness audit vs Vitap Mate design, Loop 2 self-attack
 (MITAOE realities + accessibility/edge cases), Loop 3 this prioritised fix

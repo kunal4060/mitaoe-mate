@@ -167,8 +167,14 @@ impl From<VtopError> for CoreError {
 
 #[cfg(feature = "ffi")]
 impl From<boltffi::UnexpectedFfiCallbackError> for CoreError {
-    fn from(error: boltffi::UnexpectedFfiCallbackError) -> Self {
-        Self::Other { reason: error.0 }
+    fn from(_error: boltffi::UnexpectedFfiCallbackError) -> Self {
+        // As in `host`'s Transport/Secret errors: the callback's message is
+        // platform exception text and can embed the request URL, a cookie
+        // or an OTP; `reason` is shown to the student for server flows and
+        // logged, so it must never carry that text verbatim.
+        Self::Other {
+            reason: "callback failed".into(),
+        }
     }
 }
 

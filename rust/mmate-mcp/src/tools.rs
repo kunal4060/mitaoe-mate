@@ -4,6 +4,7 @@
 
 use serde_json::{Map, Value, json};
 
+use crate::consent::{bounded_display_label, is_unsafe_display_char};
 use crate::core::{AttendanceHistoryArgs, CoreData, NoticesArgs, Snapshot};
 use crate::error::CoreError;
 
@@ -61,7 +62,7 @@ pub fn tool_definitions() -> Value {
             json!({
                 "type": "object",
                 "properties": {
-                    "course_code": {"type": "string"},
+                    "course_code": {"type": "string", "minLength": 1, "maxLength": 128, "pattern": "\\S"},
                     "limit": {"type": "integer", "minimum": 1, "maximum": 500}
                 },
                 "additionalProperties": false
@@ -101,8 +102,9 @@ pub fn tool_definitions() -> Value {
         ),
         tool(
             "notices",
-            "Notices, announcements and notifications with attachment \
-             metadata. Attachment downloads stay in the app.",
+            "Notices, announcements and notifications, newest first, \
+             optionally limited, with attachment metadata. Attachment \
+             downloads stay in the app.",
             json!({
                 "type": "object",
                 "properties": {
@@ -161,7 +163,12 @@ fn invalid(detail: impl Into<String>) -> CoreError {
 fn check_keys(args: &Map<String, Value>, allowed: &[&str]) -> Result<(), CoreError> {
     for key in args.keys() {
         if !allowed.contains(&key.as_str()) {
-            return Err(invalid(format!("unknown argument '{key}'")));
+            // Echo only a bounded, display-safe label: argument
+            // names are client-controlled and errors are logged/shown.
+            return Err(invalid(format!(
+                "unknown argument '{}'",
+                bounded_display_label(key)
+            )));
         }
     }
     Ok(())
@@ -170,7 +177,23 @@ fn check_keys(args: &Map<String, Value>, allowed: &[&str]) -> Result<(), CoreErr
 fn opt_string(args: &Map<String, Value>, key: &str) -> Result<Option<String>, CoreError> {
     match args.get(key) {
         None | Some(Value::Null) => Ok(None),
-        Some(Value::String(s)) => Ok(Some(s.clone())),
+        Some(Value::String(s)) => {
+            // Bounded, trimmed, control-free: an unbounded string
+            // argument is a memory/log vector into the core, and a
+            // whitespace-only filter silently matching nothing reads
+            // as "no history" instead of a bad argument.
+            let trimmed = s.trim();
+            if trimmed.is_empty()
+                || trimmed.chars().count() > 128
+                || trimmed.chars().any(is_unsafe_display_char)
+            {
+                Err(invalid(format!(
+                    "argument '{key}' must be a non-empty string of at most 128 characters"
+                )))
+            } else {
+                Ok(Some(trimmed.to_string()))
+            }
+        }
         Some(_) => Err(invalid(format!("argument '{key}' must be a string"))),
     }
 }
@@ -267,6 +290,9 @@ pub fn call_tool(
             no_args(args)?;
             core.holidays()
         }
-        other => Err(invalid(format!("unknown tool '{other}'"))),
+        other => Err(invalid(format!(
+            "unknown tool '{}'",
+            bounded_display_label(other)
+        ))),
     }
 }

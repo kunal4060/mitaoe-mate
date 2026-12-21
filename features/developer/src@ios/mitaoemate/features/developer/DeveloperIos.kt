@@ -1,3 +1,5 @@
+@file:OptIn(kotlin.experimental.ExperimentalNativeApi::class)
+
 package mitaoemate.features.developer
 
 import androidx.compose.runtime.Composable
@@ -17,7 +19,6 @@ import mitaoemate.observability.Inspector
 import mitaoemate.observability.Log
 import mitaoemate.observability.StateRegistry
 import mitaoemate.platform.Platform
-import mitaoemate.platform.fileExists
 import mitaoemate.platform.nowMs
 import mitaoemate.platform.writeFileBytes
 import mitaoemate.ui.ToastTone
@@ -25,13 +26,18 @@ import mitaoemate.ui.showToast
 
 internal actual fun clearWebViewCookies() = IosCookiePort.clear()
 
+// Fully qualified: mitaoemate.platform.Platform is already imported above.
+@Composable
+internal actual fun isDebugBuild(): Boolean = kotlin.native.Platform.isDebugBinary
+
 internal actual suspend fun exportLogsPath(): String? = attempt {
     withContext(Dispatchers.IO) {
-        runCatching { Inspector.exportFile().path }
-            .getOrElse { "${iosCacheDir()}/logs/app.jsonl".takeIf(::fileExists) }
+        // Only the staged, field-redacted export under cache/share is shareable;
+        // the raw logs/ directory never goes on a share sheet.
+        Inspector.exportFile().path
     }
 }.getOrElse {
-    Log.error("ui.inspector", "export failed: $it")
+    Log.error("ui.inspector", "export failed: ${it::class.simpleName}")
     null
 }
 
@@ -41,8 +47,11 @@ internal actual fun rememberStateDumpAction(): () -> Unit {
     return remember(scope) {
         {
             scope.launch {
-                val path = "${iosCacheDir()}/state.json"
                 attempt {
+                    // Staged under cache/share, the generic share path's root
+                    // (writeFileBytes creates the folder). Inside the attempt:
+                    // iosCacheDir() throwing outside it crashed the scope.
+                    val path = "${iosCacheDir()}/share/state.json"
                     val registry = StateRegistry.snapshot()
                     val payload = mapOf(
                         "t" to nowMs(),
@@ -52,12 +61,19 @@ internal actual fun rememberStateDumpAction(): () -> Unit {
                         "reported" to registry.filterKeys { it != "route" && !it.startsWith("page.") },
                     )
                     val text = encodeJson(payload)
-                    withContext(Dispatchers.IO) { writeFileBytes(path, text.encodeToByteArray()) }
-                    Log.info("state", "state dumped", fields = mapOf("path" to path, "bytes" to "${text.length}"))
-                    Platform.actions.shareFile(path, "application/json", "State dump")
+                    val bytes = text.encodeToByteArray()
+                    withContext(Dispatchers.IO) { writeFileBytes(path, bytes) }
+                    // No path field: the full cache path has no business in
+                    // the log a later share hands out. Bytes, not chars.
+                    Log.info("state", "state dumped", fields = mapOf("bytes" to "${bytes.size}"))
+                    if (!Platform.actions.shareFile(path, "application/json", "State dump")) {
+                        showToast("State dump failed", "Couldn't share state.json.", tone = ToastTone.Error)
+                    }
                 }.onFailure { err ->
-                    Log.error("state", "state dump failed: $err")
-                    showToast("State dump failed", err.message.orEmpty().ifBlank { "Couldn't write state.json." }, tone = ToastTone.Error)
+                    // Class only, as everywhere else: exception text can
+                    // carry paths, and this log is itself shareable.
+                    Log.error("state", "state dump failed: ${err::class.simpleName}")
+                    showToast("State dump failed", "Couldn't write state.json.", tone = ToastTone.Error)
                 }
             }
         }
@@ -68,11 +84,19 @@ private fun iosCacheDir(): String =
     NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, true).first() as String
 
 private fun encodeJson(value: Any?, indent: Int = 0): String {
+    // Depth cap: registry values are screen-reported, and a cyclic or
+    // pathologically nested map/list recursed until the stack went.
+    if (indent > 64) return "\"…\""
     val pad = "  ".repeat(indent)
     val childPad = "  ".repeat(indent + 1)
     return when (value) {
         null -> "null"
-        is Boolean, is Number -> value.toString()
+        is Boolean -> value.toString()
+        // NaN/Infinity are not JSON numbers: written raw they made the
+        // whole dump unparseable for the agent reading it.
+        is Double -> if (value.isFinite()) value.toString() else "null"
+        is Float -> if (value.isFinite()) value.toString() else "null"
+        is Number -> value.toString()
         is String -> buildString(value.length + 2) {
             append('"')
             for (ch in value) {

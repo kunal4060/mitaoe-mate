@@ -1,6 +1,7 @@
 package mitaoemate.data
 
 import androidx.compose.runtime.*
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -26,7 +27,12 @@ import mitaoemate.platform.withPlatformLock
 /** Whether the screen hosting a [rememberPage] watch is currently visible to the user. */
 val LocalPageVisible = compositionLocalOf { true }
 
-internal data class PageCacheKey(val page: PageId, val item: String, val semester: String?)
+// Account-scoped, like NoticeReadState: without the account in the key, a snapshot
+// already queued on Main when the student signs out / switches could land after
+// Histories.clear() and be read back as the next student's Ready page (same
+// page/item/semester). Keying by account makes that late put unreachable for
+// anyone else, with no first-frame window.
+internal data class PageCacheKey(val page: PageId, val item: String, val semester: String?, val account: String?)
 internal data class CachedPage(val data: Any, val updatedAt: Long)
 
 /** Bounded process-local LRU mirror of Ready pages so revisits open directly in [PageState.Ready]. */
@@ -139,7 +145,14 @@ class PageHandle<T> internal constructor(
     }
 
     internal fun failOpen(cause: Throwable) {
-        watch.completeExceptionally(cause)
+        // As in CoreHolder.failBoot: an opener's CancellationException is a
+        // failed open, not a refresh caller's cancellation — completing the
+        // watch with it as-is made refresh()/reloadCache()'s attempt()
+        // rethrow it and cancel the caller's scope instead of leaving the
+        // failure in the page state.
+        watch.completeExceptionally(
+            if (cause is CancellationException) IllegalStateException("page watch open cancelled", cause) else cause,
+        )
     }
 
     internal fun close() {
@@ -264,10 +277,13 @@ inline fun <reified T> rememberPage(page: PageId, item: String = ""): PageHandle
 internal fun <T> rememberPageHandle(page: PageId, item: String, extract: (PageContent) -> T?): PageHandle<T> {
     val scope = rememberCoroutineScope()
     // A new watch per semester: picking another one reads that semester's cache and fetches it.
+    // Per account too (see PageCacheKey): a switch must not inherit the last
+    // student's cached page, even for the same semester.
     val semester = SemesterChoice.selected
+    val account = AppStore.view.account.username?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
     val visible = LocalPageVisible.current
-    val handle = remember(page, item, semester) {
-        val key = PageCacheKey(page, item, semester)
+    val handle = remember(page, item, semester, account) {
+        val key = PageCacheKey(page, item, semester, account)
         val cached = PageMemoryCache.get(key)
         @Suppress("UNCHECKED_CAST")
         val initial = cached?.data as? T
@@ -300,10 +316,30 @@ internal fun <T> rememberPageHandle(page: PageId, item: String, extract: (PageCo
 object Histories {
     val arrived = mutableStateMapOf<String, Int>()
 
+    // Bumped by clear() (sign-out / account or semester switch): a sync that
+    // started for the last student and finishes after the clear must not
+    // repopulate arrived for the next one — the same course key would inherit
+    // the departed student's count and skew their outlook. Guarded by lock,
+    // with the apply, so the check and the write are one step against clear.
+    private val lock = PlatformLock()
+    private var generation = 0L
+
     internal fun clear() {
-        arrived.clear()
+        withPlatformLock(lock) {
+            generation++
+            arrived.clear()
+        }
         PageMemoryCache.clear()
         TimetablePrefetch.clear()
+    }
+
+    internal fun generation(): Long = withPlatformLock(lock) { generation }
+
+    /** Applies [got] only if no [clear] landed since [started]; false when dropped. */
+    internal fun applyArrived(started: Long, got: List<String>): Boolean = withPlatformLock(lock) {
+        if (started != generation) return@withPlatformLock false
+        got.forEach { arrived[it] = (arrived[it] ?: 0) + 1 }
+        true
     }
 
     /**
@@ -311,8 +347,10 @@ object Histories {
      * arrived. With [semester], each course is tried at most once per 15 minutes in it.
      */
     suspend fun sync(src: String, semester: String? = null, due: (Core, String) -> List<String>): Int = flow("$src.histories") { id ->
+        val started = generation()
         val got = offMain("ui.$src", "histories", id) { AppCore.await().let { core -> core.historiesRefresh(id, src, semester, due(core, id)) } } ?: return@flow 0
-        withContext(Dispatchers.Main) { got.forEach { arrived[it] = (arrived[it] ?: 0) + 1 } }
-        got.size
+        // Dropped whole after a clear: reporting the count would make the
+        // caller re-read arrived as if this student's histories had landed.
+        if (withContext(Dispatchers.Main) { applyArrived(started, got) }) got.size else 0
     }
 }

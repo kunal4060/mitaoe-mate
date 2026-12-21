@@ -6,7 +6,9 @@
 #[cfg(test)]
 mod tests;
 
+use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -31,6 +33,47 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const TIMEOUT: Duration = Duration::from_secs(15);
 /// Hard cap on a single guide JSON or image download (2 MiB).
 const MAX_GUIDE_BYTES: usize = 2 * 1024 * 1024;
+/// An ETag is a short opaque token; anything longer (or carrying control
+/// characters, which would splice into the `If-None-Match` header) is not
+/// kept or sent.
+const MAX_ETAG_BYTES: usize = 1024;
+
+fn usable_etag(etag: &str) -> bool {
+    !etag.is_empty()
+        && etag.len() <= MAX_ETAG_BYTES
+        && !etag.chars().any(|c| c.is_control())
+}
+
+/// One refresh at a time per guide path, process-wide: the file and its
+/// `.etag` are two writes, and two concurrent refreshes of one path could
+/// interleave them into a stale file carrying the new ETag — every later
+/// conditional request then answers 304 and the stale copy never updates.
+fn guide_locks() -> &'static Mutex<HashMap<String, Arc<futures::lock::Mutex<()>>>> {
+    static LOCKS: OnceLock<Mutex<HashMap<String, Arc<futures::lock::Mutex<()>>>>> =
+        OnceLock::new();
+    LOCKS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn guide_lock(path: &str) -> Arc<futures::lock::Mutex<()>> {
+    let locks = guide_locks();
+    let mut map = locks.lock().unwrap_or_else(PoisonError::into_inner);
+    map.entry(path.to_owned())
+        .or_insert_with(|| Arc::new(futures::lock::Mutex::new(())))
+        .clone()
+}
+
+/// Drops `path`'s lock entry once no waiter holds it, so the map stays
+/// bounded by the paths actually being refreshed.
+fn guide_unlock(path: &str, lock: &Arc<futures::lock::Mutex<()>>) {
+    let locks = guide_locks();
+    let mut map = locks.lock().unwrap_or_else(PoisonError::into_inner);
+    // Map + caller = 2: nobody else is waiting on this lock.
+    if Arc::strong_count(lock) == 2
+        && map.get(path).is_some_and(|held| Arc::ptr_eq(held, lock))
+    {
+        map.remove(path);
+    }
+}
 
 #[derive(Deserialize)]
 struct WireUpdates {
@@ -138,12 +181,34 @@ struct WireBlocks {
     blocks: Vec<Value>,
 }
 
-/// `path` as a file under the guides folder; None for one that would leave it.
+/// `path` as a file under the guides folder; None for one that would leave it
+/// or change the request URL's meaning (`?`, `#`, `%`-escapes, backslashes).
 fn safe(path: &str) -> Option<&str> {
     let bad = path.is_empty()
         || path.starts_with('/')
-        || path.split('/').any(|part| part.is_empty() || part == "..");
+        || path
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '\\' | '?' | '#' | '%'))
+        || path
+            .split('/')
+            .any(|part| part.is_empty() || part == "." || part == "..");
     (!bad).then_some(path)
+}
+
+/// `path` percent-encoded for the request URL, segment by segment: `safe`
+/// lets spaces, `@`, `:` and non-ASCII through (they are fine file names),
+/// but spliced into the URL raw they change its meaning or make it invalid.
+fn encode_path(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    for byte in path.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' => {
+                out.push(byte as char);
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
 }
 
 impl Core {
@@ -202,15 +267,22 @@ impl Core {
     }
 
     fn kept_guide(&self, path: &str) -> Option<Value> {
-        serde_json::from_slice(&self.shared.fs.read_bytes(&self.guide_file(path)?).ok()?).ok()
+        // Capped like the download: a tampered/restored cache file far past
+        // the guide cap must not be read whole into memory on every screen.
+        let (bytes, _stamp) = self
+            .shared
+            .fs
+            .read_capped_with_stamp(&self.guide_file(path)?, MAX_GUIDE_BYTES)
+            .ok()?;
+        serde_json::from_slice(&bytes).ok()
     }
 
     async fn fetched_guide(&self, flow: &str, path: &str) -> Result<Value, GuideError> {
         let file = self.refresh_guide(flow, path).await?;
-        let bytes = self
+        let (bytes, _stamp) = self
             .shared
             .fs
-            .read_bytes(&file)
+            .read_capped_with_stamp(&file, MAX_GUIDE_BYTES)
             .map_err(|_| GuideError::Unreachable)?;
         serde_json::from_slice(&bytes).map_err(|_| GuideError::Unreachable)
     }
@@ -218,17 +290,35 @@ impl Core {
     /// `path` as the server has it now: downloaded when the kept copy is missing or out of date
     /// (its ETag no longer matches), else the kept copy.
     async fn refresh_guide(&self, flow: &str, path: &str) -> Result<PathBuf, GuideError> {
+        // Refuse before taking a lock keyed by the caller's path: an
+        // arbitrary/long path must not clone itself into the lock map.
+        if safe(path).is_none() {
+            return Err(GuideError::Unreachable);
+        }
         let span = span("fetch_guide", flow);
-        async {
+        let lock = guide_lock(path);
+        let _held = lock.lock().await;
+        let result = async {
             let file = self.guide_file(path).ok_or(GuideError::Unreachable)?;
             let mut tag_name = file.clone().into_os_string();
             tag_name.push(".etag");
             let tag = PathBuf::from(tag_name);
             let transport = self.shared.http.clone().ok_or(GuideError::Unreachable)?;
             let mut headers = vec![("x-request-id".to_owned(), flow.to_owned())];
-            if self.shared.fs.exists(&file)
-                && let Ok(bytes) = self.shared.fs.read_bytes(&tag)
+            // A kept copy truncated to empty (external clear, torn
+            // restore) must not revalidate: its ETag would answer 304
+            // and the empty file would be served forever.
+            if self
+                .shared
+                .fs
+                .stat(&file)
+                .is_ok_and(|meta| meta.len > 0)
+                && let Ok((bytes, _stamp)) = self
+                    .shared
+                    .fs
+                    .read_capped_with_stamp(&tag, MAX_ETAG_BYTES)
                 && let Ok(etag) = String::from_utf8(bytes)
+                && usable_etag(&etag)
             {
                 headers.push(("If-None-Match".to_owned(), etag));
             }
@@ -236,7 +326,7 @@ impl Core {
             let started = self.shared.runtime.clock().now_ms();
             let hop = Hop {
                 method: "GET".to_owned(),
-                url: format!("{server}/guides/{path}"),
+                url: format!("{server}/guides/{}", encode_path(path)),
                 headers,
                 body: Vec::new(),
                 timeout: TIMEOUT,
@@ -251,9 +341,19 @@ impl Core {
             let ms = self.shared.runtime.clock().now_ms() - started;
             info!(path, status, ms, "guide");
             match status {
-                304 if self.shared.fs.exists(&file) => Ok(file),
+                304 if self
+                    .shared
+                    .fs
+                    .stat(&file)
+                    .is_ok_and(|meta| meta.len > 0) =>
+                {
+                    Ok(file)
+                }
                 200 => {
-                    let etag = response.header("ETag").map(str::to_owned);
+                    let etag = response
+                        .header("ETag")
+                        .map(str::to_owned)
+                        .filter(|etag| usable_etag(etag));
                     if response
                         .content_length()
                         .is_some_and(|len| len > MAX_GUIDE_BYTES as u64)
@@ -300,6 +400,9 @@ impl Core {
             }
         }
         .instrument(span)
-        .await
+        .await;
+        drop(_held);
+        guide_unlock(path, &lock);
+        result
     }
 }

@@ -17,11 +17,22 @@ pub const SENDER: &str = crate::VTOP_OTP_SENDER;
 pub const GMAIL_FORWARDING_SENDER: &str = "forwarding-noreply@google.com";
 
 /// A Gmail forwarding confirmation email parsed from [`GMAIL_FORWARDING_SENDER`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// `Debug` hides the confirmation code and link.
+#[derive(Clone, PartialEq, Eq)]
 pub struct GmailConfirm {
     pub code: Option<String>,
     pub link: Option<String>,
     pub requester: Option<String>,
+}
+
+impl std::fmt::Debug for GmailConfirm {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GmailConfirm")
+            .field("code", &self.code.as_ref().map(|_| "<redacted>"))
+            .field("link", &self.link.as_ref().map(|_| "<redacted>"))
+            .field("requester", &self.requester)
+            .finish()
+    }
 }
 
 /// The fields of a Gmail API message the OTP is read from. No `Debug`: it
@@ -96,11 +107,15 @@ pub fn gmail_confirm(message: &Message, since: u64) -> Option<GmailConfirm> {
 }
 
 fn received_since(message: &Message, since: u64) -> bool {
-    let received_ms = message
+    // No (or unparsable) date is not "received at the epoch": with
+    // `since == 0` an undated mail would otherwise pass as fresh.
+    let Some(received_ms) = message
         .internal_date
         .as_deref()
         .and_then(|value| value.parse::<u64>().ok())
-        .unwrap_or(0);
+    else {
+        return false;
+    };
     received_ms >= since.saturating_mul(1000)
 }
 
@@ -120,33 +135,47 @@ fn header_value<'a>(message: &'a Message, name: &str) -> Option<&'a str> {
         .and_then(|header| header.value.as_deref())
 }
 
-/// A `From` header (any case) whose address is exactly `expected` (any case).
+/// A single `From` header (any case) whose address is exactly `expected`
+/// (any case). Two `From` headers are malformed mail, not two chances to
+/// match: one real sender plus one planted exact address must not pass.
 fn from_sender(message: &Message, expected: &str) -> bool {
-    message
+    let mut from = message
         .payload
         .as_ref()
         .and_then(|payload| payload.headers.as_deref())
         .unwrap_or_default()
         .iter()
-        .any(|header| {
+        .filter(|header| {
             header
                 .name
                 .as_deref()
                 .is_some_and(|name| name.eq_ignore_ascii_case("from"))
-                && header
-                    .value
-                    .as_deref()
-                    .is_some_and(|value| address(value).eq_ignore_ascii_case(expected))
-        })
+        });
+    let Some(only) = from.next() else {
+        return false;
+    };
+    from.next().is_none()
+        && only
+            .value
+            .as_deref()
+            .is_some_and(|value| address(value).eq_ignore_ascii_case(expected))
 }
 
-/// The address in a `From` value: inside the last `<...>` when there is
-/// one, else the whole value, trimmed.
+/// The address in a `From` value: inside its one `<...>` when there is
+/// one, else the whole value, trimmed. A second bracketed address or junk
+/// after the `>` makes the whole value the "address", which then matches
+/// no expected sender: `x <attacker> <expected>` must not read as expected.
 pub fn address(from: &str) -> &str {
-    from.rsplit_once('<')
-        .and_then(|(_, rest)| rest.split_once('>'))
-        .map_or(from, |(address, _)| address)
-        .trim()
+    let from = from.trim();
+    match from.split_once('<') {
+        Some((_, rest)) => match rest.split_once('>') {
+            Some((address, after)) if !address.contains(['<', '>']) && after.trim().is_empty() => {
+                address.trim()
+            }
+            _ => from,
+        },
+        None => from,
+    }
 }
 
 fn is_quoted_printable(part: &Part) -> bool {
@@ -169,9 +198,27 @@ fn is_quoted_printable(part: &Part) -> bool {
 /// Every decoded body part (quoted-printable decoded only when declared by
 /// `Content-Transfer-Encoding: quoted-printable`); HTML parts as their text.
 fn payload_text(message: &Message) -> String {
-    fn append(part: &Part, out: &mut String) {
+    fn append(part: &Part, out: &mut String, depth: usize) {
+        // The part tree is sender-shaped; cap the walk so a deeply nested
+        // message cannot overflow the stack. Real mail nests a few levels.
+        if depth > 32 {
+            return;
+        }
+        // Only text parts are mail text. An attachment (a PDF, an image)
+        // decoded as lossy text can hold a six-digit run that would be
+        // read as the code ahead of the real one in the body. A part
+        // with no declared type is read as before; children are walked
+        // either way (`message/rfc822` nests the real parts).
+        let mime = part
+            .mime_type
+            .as_deref()
+            .map(|mime| mime.split(';').next().unwrap_or_default().trim());
+        let is_text = mime.is_none_or(|mime| {
+            mime.eq_ignore_ascii_case("text/plain") || mime.eq_ignore_ascii_case("text/html")
+        });
         let data = part.body.as_ref().and_then(|body| body.data.as_deref());
-        if let Some(data) = data.filter(|data| !data.is_empty())
+        if is_text
+            && let Some(data) = data.filter(|data| !data.is_empty())
             && let Some(bytes) = base64_url(data.trim_end_matches('=').as_bytes())
         {
             let raw = String::from_utf8_lossy(&bytes);
@@ -180,20 +227,17 @@ fn payload_text(message: &Message) -> String {
             } else {
                 raw.into_owned()
             };
-            let html = part
-                .mime_type
-                .as_deref()
-                .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/html"));
+            let html = mime.is_some_and(|mime| mime.eq_ignore_ascii_case("text/html"));
             out.push_str(&if html { html_text(&text) } else { text });
             out.push('\n');
         }
         for child in part.parts.as_deref().unwrap_or_default() {
-            append(child, out);
+            append(child, out, depth + 1);
         }
     }
     let mut text = String::new();
     if let Some(payload) = &message.payload {
-        append(payload, &mut text);
+        append(payload, &mut text, 0);
     }
     text
 }
@@ -226,9 +270,10 @@ fn html_text(html: &str) -> String {
         let after = if let Some(comment) = tag.strip_prefix("!--") {
             comment.split_once("-->").map(|(_, after)| after)
         } else if name == "style" || name == "script" {
-            after_closing(tag, &name)
+            // The opening tag itself may carry a quoted `>` in an attribute.
+            after_tag(tag).and_then(|body| after_closing(body, &name))
         } else {
-            tag.split_once('>').map(|(_, after)| after)
+            after_tag(tag)
         };
         let Some(after) = after else {
             return crate::parser::html::decode_entities(&out).into_owned();
@@ -239,16 +284,43 @@ fn html_text(html: &str) -> String {
     crate::parser::html::decode_entities(&out).into_owned()
 }
 
-/// What follows the first `</name ...>` (any case) in `html`.
+/// What follows a tag's closing `>`, ignoring `>` inside quoted attributes
+/// (their text must not leak into the mail text a code is read from).
+fn after_tag(tag: &str) -> Option<&str> {
+    let mut quote = None;
+    let mut previous = 0_u8;
+    for (index, byte) in tag.bytes().enumerate() {
+        match (quote, byte) {
+            (Some(open), byte) if byte == open => quote = None,
+            // A quote only opens an attribute value after `=`; an apostrophe
+            // in an unquoted value (`title=don't`) is literal text.
+            (None, b'"' | b'\'') if previous == b'=' => quote = Some(byte),
+            (None, b'>') => return tag.get(index + 1..),
+            _ => {}
+        }
+        if !byte.is_ascii_whitespace() {
+            previous = byte;
+        }
+    }
+    None
+}
+
+/// What follows the first `</name ...>` (any case) in `html`. `</scriptx>`
+/// does not close a script.
 fn after_closing<'a>(html: &'a str, name: &str) -> Option<&'a str> {
     let mut rest = html;
     loop {
         let (_, after) = rest.split_once("</")?;
-        if after
-            .get(..name.len())
-            .is_some_and(|tag| tag.eq_ignore_ascii_case(name))
+        let boundary = after
+            .get(name.len()..)
+            .and_then(|tail| tail.chars().next())
+            .is_some_and(|c| c.is_whitespace() || matches!(c, '/' | '>'));
+        if boundary
+            && after
+                .get(..name.len())
+                .is_some_and(|tag| tag.eq_ignore_ascii_case(name))
         {
-            return after.split_once('>').map(|(_, after)| after);
+            return after_tag(after);
         }
         rest = after;
     }
@@ -345,14 +417,10 @@ fn is_plain_prose(token: &str) -> bool {
     if word.is_empty() {
         return true;
     }
-    let bytes = word.as_bytes();
-    let all_lower = bytes.iter().all(u8::is_ascii_lowercase);
-    let title_case = bytes.len() >= 2
-        && bytes.first().is_some_and(u8::is_ascii_uppercase)
-        && bytes
-            .get(1..)
-            .is_some_and(|rest| rest.iter().all(u8::is_ascii_lowercase));
-    all_lower || title_case
+    // VTOP's codes carry a digit or a symbol; a purely alphabetic token
+    // after the label is a word of the sentence ("expired", "Request",
+    // "EXPIRED"), whatever its case.
+    word.bytes().all(|byte| byte.is_ascii_alphabetic())
 }
 
 fn trim_otp_separator(s: &str) -> &str {
@@ -362,10 +430,25 @@ fn trim_otp_separator(s: &str) -> &str {
 /// Digits immediately following `label` (case-insensitive), after optional whitespace.
 fn digits_after(text: &str, label: &str) -> Option<String> {
     let lower = text.to_ascii_lowercase();
-    let start = lower.find(label)?;
-    let after = text.get(start + label.len()..)?.trim_start();
-    let digits: String = after.chars().take_while(char::is_ascii_digit).collect();
-    (!digits.is_empty()).then_some(digits)
+    let mut offset = 0;
+    while let Some(rel) = lower.get(offset..).and_then(|s| s.find(label)) {
+        let start = offset + rel + label.len();
+        offset = start;
+        let Some(after) = text.get(start..) else {
+            continue;
+        };
+        let digits: String = after
+            .trim_start()
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect();
+        // Gmail's codes are 9 digits; a longer run is some other number
+        // (a phone, an id), not a confirmation code to hand back.
+        if (1..=12).contains(&digits.len()) {
+            return Some(digits);
+        }
+    }
+    None
 }
 
 /// Extracts an `https://(<subdomain>.)*google.com/mail/vf-<token>` confirmation URL.
@@ -387,18 +470,41 @@ pub fn confirm_link(text: &str) -> Option<String> {
         let Some(after_vf) = after_host.strip_prefix(PATH_PREFIX) else {
             continue;
         };
-        let token_len = after_vf
+        let mut token_len = after_vf
             .bytes()
             .take_while(|b| {
                 b.is_ascii_alphanumeric() || matches!(b, b'%' | b'.' | b'_' | b'~' | b'-')
             })
             .count();
+        // A sentence-ending full stop after the link is not part of it.
+        while token_len > 0 && after_vf.get(token_len - 1..token_len) == Some(".") {
+            token_len -= 1;
+        }
         if token_len == 0 {
+            continue;
+        }
+        // Every `%` must be a real percent-escape.
+        let token = after_vf.get(..token_len).unwrap_or_default();
+        let mut bytes = token.bytes();
+        let mut escapes_ok = true;
+        while let Some(byte) = bytes.next() {
+            if byte == b'%'
+                && !(bytes.next().is_some_and(|b| b.is_ascii_hexdigit())
+                    && bytes.next().is_some_and(|b| b.is_ascii_hexdigit()))
+            {
+                escapes_ok = false;
+                break;
+            }
+        }
+        if !escapes_ok {
             continue;
         }
         if let Some(next) = after_vf.get(token_len..).and_then(|s| s.chars().next())
             && !next.is_whitespace()
-            && !matches!(next, '"' | '\'' | '<' | '>')
+            && !matches!(
+                next,
+                '"' | '\'' | '<' | '>' | '.' | ',' | ';' | ')' | ']' | '}'
+            )
         {
             continue;
         }
@@ -567,6 +673,19 @@ mod tests {
     }
 
     #[test]
+    fn an_attachment_is_not_read_as_the_body() {
+        let message = mail(
+            VTOP,
+            "",
+            serde_json::json!([
+                {"mimeType": "application/pdf", "body": {"data": encode("ref 111111")}},
+                {"mimeType": "text/plain; charset=UTF-8", "body": {"data": encode("Your OTP is 401295")}}
+            ]),
+        );
+        assert_eq!(otp(&message, SINCE).as_deref(), Some("401295"));
+    }
+
+    #[test]
     fn wrong_sender() {
         let message = mail(
             "someone@example.com",
@@ -625,6 +744,23 @@ mod tests {
     }
 
     #[test]
+    fn html_attributes_and_lookalike_closers_do_not_leak() {
+        // A `>` inside a quoted attribute does not end the tag, and
+        // `</scriptx>` does not end a script.
+        let html = "<p title=\"a > 111111\">Your OTP is <b>482913</b></p>\
+                    <script>var x = 222222;</scriptx>var y = 333333;</script>";
+        assert_eq!(
+            extract_otp_code(&html_text(html)).as_deref(),
+            Some("482913")
+        );
+        // An all-caps word after the label is prose, not the code.
+        assert_eq!(
+            extract_otp_code("Your OTP EXPIRED. Your new code is 401295").as_deref(),
+            Some("401295")
+        );
+    }
+
+    #[test]
     fn mail_with_no_code() {
         let message = mail(
             VTOP,
@@ -632,6 +768,34 @@ mod tests {
             serde_json::json!([{"body": {"data": encode("ref 12345 and 1234567")}}]),
         );
         assert_eq!(otp(&message, SINCE), None);
+    }
+
+    #[test]
+    fn planted_second_from_or_second_address_is_rejected() {
+        let mut message = mail(VTOP, "Your OTP is 401295", serde_json::json!([]));
+        message
+            .payload
+            .as_mut()
+            .unwrap()
+            .headers
+            .as_mut()
+            .unwrap()
+            .push(Header {
+                name: Some("From".into()),
+                value: Some("someone@example.com".into()),
+            });
+        assert_eq!(otp(&message, SINCE), None);
+        for from in [
+            "x <someone@example.com> <noreply.sdc@vitap.ac.in>",
+            "VTOP <noreply.sdc@vitap.ac.in> trailing",
+        ] {
+            let message = mail(from, "Your OTP is 401295", serde_json::json!([]));
+            assert_eq!(otp(&message, SINCE), None, "{from}");
+        }
+        // Undated mail is not fresh even when `since` is 0.
+        let mut message = mail(VTOP, "Your OTP is 401295", serde_json::json!([]));
+        message.internal_date = None;
+        assert_eq!(otp(&message, 0), None);
     }
 
     #[test]
@@ -652,6 +816,18 @@ mod tests {
             ]),
         );
         assert_eq!(otp(&message, SINCE).as_deref(), Some("990011"));
+    }
+
+    #[test]
+    fn confirm_link_survives_sentence_punctuation() {
+        assert_eq!(
+            confirm_link("(https://mail.google.com/mail/vf-abc123), then confirm").as_deref(),
+            Some("https://mail.google.com/mail/vf-abc123")
+        );
+        assert_eq!(
+            confirm_link("open https://mail.google.com/mail/vf-abc123; it expires").as_deref(),
+            Some("https://mail.google.com/mail/vf-abc123")
+        );
     }
 
     #[test]

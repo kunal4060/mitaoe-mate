@@ -37,12 +37,12 @@ pub fn parse_messages(html: &str) -> Vec<MentorMessage> {
                     headings = Some(values);
                     return;
                 };
-                let fields = values
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, value)| ProfileField {
+                let width = heading_row.len().max(values.len());
+                let mut values = values.into_iter();
+                let fields = (0..width)
+                    .map(|index| ProfileField {
                         label: heading_row.get(index).cloned().unwrap_or_default(),
-                        value,
+                        value: values.next().unwrap_or_default(),
                     })
                     .collect();
                 messages.push(MentorMessage { fields });

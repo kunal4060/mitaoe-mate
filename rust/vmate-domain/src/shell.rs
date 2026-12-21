@@ -10,6 +10,7 @@ use crate::forwarding::Forwarding;
 use crate::foundations::docs::Doc;
 use crate::foundations::session_phase::AppPhase;
 use crate::gmail::GmailAccount;
+#[cfg(feature = "remote-server")]
 use crate::policy::consent::ConsentAsk;
 use crate::policy::otp_autofill::AutofillState;
 use crate::policy::settings_rows::Settings;
@@ -80,7 +81,11 @@ impl FeatureFlags {
 
     /// True when at least one server-backed capability is enabled.
     pub const fn any_server(&self) -> bool {
-        self.connected_apps || self.account_sync || self.mail_forwarding || self.proxy
+        self.connected_apps
+            || self.account_sync
+            || self.mail_forwarding
+            || self.proxy
+            || self.vitian_backup
     }
 }
 
@@ -170,7 +175,9 @@ pub struct ShellView {
     pub activity: Vec<ActivityEntry>,
     /// Changes that came after the inbox (or their page) was last seen.
     pub unseen_changes: u32,
-    /// The consent prompt open now.
+    /// The consent prompt open now. Frozen server credential-custody surface:
+    /// absent from the default (local-only) build, pending D1 delete-vs-freeze.
+    #[cfg(feature = "remote-server")]
     pub consent: ConsentAsk,
     /// The OTP prompt open now.
     pub otp: Option<OtpChallenge>,
@@ -209,6 +216,7 @@ pub fn shell_boot(settings: Settings) -> ShellView {
         fetch_all_status: None,
         activity: Vec::new(),
         unseen_changes: 0,
+        #[cfg(feature = "remote-server")]
         consent: ConsentAsk::None,
         otp: None,
         docs: Vec::new(),
@@ -299,6 +307,13 @@ mod tests {
             FeatureFlags::resolve(true, false, &empty)
         );
         assert!(!FeatureFlags::server_only().any_server());
+        // The backup flag alone is a server-backed capability (cached flag
+        // bits can carry it without the others), so proof/admission must run.
+        assert!(FeatureFlags {
+            vitian_backup: true,
+            ..FeatureFlags::server_only()
+        }
+        .any_server());
 
         let enabled = FeatureFlags::resolve(true, true, &empty);
         assert_eq!(enabled, FeatureFlags::all_enabled());

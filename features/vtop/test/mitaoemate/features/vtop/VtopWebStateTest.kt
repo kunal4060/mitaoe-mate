@@ -4,14 +4,15 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import mitaoemate.core.WebSession
 import mitaoemate.data.Problem
 import mitaoemate.data.ProblemKind
 
 class VtopWebStateTest {
-    private val session1 = WebSession(baseUrl = "https://vtop.vitap.ac.in", startUrl = "https://vtop.vitap.ac.in/vtop/content")
-    private val session2 = WebSession(baseUrl = "https://vtop.vitap.ac.in", startUrl = "https://vtop.vitap.ac.in/vtop/content?2")
+    private val session1 = WebSession(baseUrl = "https://mitaoe.mastersofterp.in", startUrl = "https://mitaoe.mastersofterp.in/vtop/content")
+    private val session2 = WebSession(baseUrl = "https://mitaoe.mastersofterp.in", startUrl = "https://mitaoe.mastersofterp.in/vtop/content?2")
 
     // Rust maps a CoreError (problemOf), and host tests load no Rust library.
     private val offlineProblem = Problem(ProblemKind.OFFLINE, "No internet connection", "Check your connection.", "f1", retryable = true, userInitiated = true, scope = null)
@@ -271,6 +272,12 @@ class VtopWebStateTest {
         assertEquals("1 KB", formatBytes(1_000L))
         assertEquals("1.5 KB", formatBytes(1_540L))
         assertEquals("123 KB", formatBytes(123_456L))
+        // The band just under a boundary rounds up into the next unit, never
+        // to "1000 KB" / "1000 MB".
+        assertEquals("999 KB", formatBytes(999_949L))
+        assertEquals("1 MB", formatBytes(999_950L))
+        assertEquals("1 MB", formatBytes(999_999L))
+        assertEquals("1 GB", formatBytes(999_950_000L))
         assertEquals("1.5 MB", formatBytes(1_500_000L))
         assertEquals("15.4 MB", formatBytes(15_400_000L))
         assertEquals("1.2 GB", formatBytes(1_200_000_000L))
@@ -279,8 +286,8 @@ class VtopWebStateTest {
     @Test
     fun vtopUrlPathStripsOriginQueryAndFragment() {
         assertEquals("", vtopUrlPath(""))
-        assertEquals("", vtopUrlPath("https://vtop.vitap.ac.in"))
-        assertEquals("/vtop/content", vtopUrlPath("https://vtop.vitap.ac.in/vtop/content?token=secret#top"))
+        assertEquals("", vtopUrlPath("https://mitaoe.mastersofterp.in"))
+        assertEquals("/vtop/content", vtopUrlPath("https://mitaoe.mastersofterp.in/vtop/content?token=secret#top"))
         assertEquals("academics/common/StudentTimeTable", vtopUrlPath("academics/common/StudentTimeTable?x=1"))
     }
 
@@ -299,5 +306,29 @@ class VtopWebStateTest {
             assertTrue(vtopHttpErrorMessage(status).contains("ERP isn't responding"), "HTTP $status")
         }
         assertTrue(vtopHttpErrorMessage(500).contains("problem loading this page"))
+    }
+
+    @Test
+    fun vtopAddressShowsThePageActuallyShown() {
+        assertEquals(VtopAddress("mitaoe.mastersofterp.in", secure = true, erp = true), vtopAddress("https://mitaoe.mastersofterp.in/vtop/content?token=x"))
+        assertEquals(VtopAddress("mitaoe.mastersofterp.in", secure = true, erp = true), vtopAddress("https://mitaoe.mastersofterp.in:443/vtop/content"))
+        // A redirect off ERP, a downgrade, and lookalikes are none of them ERP under a lock.
+        assertEquals(VtopAddress("pay.example", secure = true, erp = false), vtopAddress("https://pay.example/checkout"))
+        assertEquals(VtopAddress("mitaoe.mastersofterp.in", secure = false, erp = false), vtopAddress("http://mitaoe.mastersofterp.in/vtop/content"))
+        assertEquals(VtopAddress("evil.example", secure = true, erp = false), vtopAddress("https://mitaoe.mastersofterp.in@evil.example/"))
+        assertEquals(VtopAddress("mitaoe.mastersofterp.in.evil.example", secure = true, erp = false), vtopAddress("https://mitaoe.mastersofterp.in.evil.example/"))
+        assertEquals(VtopAddress("mitaoe.mastersofterp.in:8443", secure = true, erp = false), vtopAddress("https://mitaoe.mastersofterp.in:8443/"))
+        assertNull(vtopAddress(null))
+        assertNull(vtopAddress(""))
+        assertNull(vtopAddress("about:blank"))
+    }
+
+    @Test
+    fun bridgeShimStaysOnErpAndUsesTheOriginRestrictedObject() {
+        assertTrue(VtopScripts.BRIDGE.contains("location.origin !== 'https://mitaoe.mastersofterp.in'"))
+        assertTrue(VtopScripts.BRIDGE.contains("window.mitaoemate.postMessage"))
+        for (script in listOf(VtopScripts.PAGES, VtopScripts.CLOSE_OVERLAY, VtopScripts.HOME, VtopScripts.waitForMenu("a", "1"))) {
+            assertTrue(script.contains("location.origin !== 'https://mitaoe.mastersofterp.in'"), script)
+        }
     }
 }

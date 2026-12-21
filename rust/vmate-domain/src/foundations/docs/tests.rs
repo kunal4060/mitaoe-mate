@@ -272,6 +272,20 @@ fn remap_and_saved_files() {
     assert!(remap_docs(&mut docs, &moves));
     assert_eq!(docs[0].uri.as_deref(), Some("content://moved/d1"));
     assert!(!remap_docs(&mut docs, &moves));
+
+    // A padded move key matches too (keys are trimmed like values), and an
+    // exact key wins over a padded spelling naming a different target.
+    let mut docs = vec![doc("d1", "Menu", 10, None, DocKind::Pdf, 10)];
+    let moves = HashMap::from([
+        ("  content://test/d1 ".into(), "content://padded/d1".into()),
+        ("content://test/d1".into(), " content://exact/d1 ".into()),
+    ]);
+    assert!(remap_docs(&mut docs, &moves));
+    assert_eq!(docs[0].uri.as_deref(), Some("content://exact/d1"));
+    let mut docs = vec![doc("d1", "Menu", 10, None, DocKind::Pdf, 10)];
+    let moves = HashMap::from([("  content://test/d1 ".into(), "content://padded/d1".into())]);
+    assert!(remap_docs(&mut docs, &moves));
+    assert_eq!(docs[0].uri.as_deref(), Some("content://padded/d1"));
 }
 
 #[test]
@@ -455,4 +469,212 @@ fn non_finite_and_non_positive_zoom_is_rejected_and_sanitized() {
     let recovered = decode_doc_index(legacy_null).expect("recovers null zoom");
     assert_eq!(recovered.docs.len(), 1);
     assert_eq!(recovered.docs[0].zoom, 1.0);
+}
+
+#[test]
+fn duplicate_ids_blank_uris_and_repeated_folder_files_stay_single() {
+    // Duplicate ids: only the newest marked doc stays the mess menu.
+    let mut a = doc("dup", "Menu A", 5, None, DocKind::Spreadsheet, 1);
+    a.as_mess_menu = true;
+    let mut b = doc("dup", "Menu B", 9, None, DocKind::Spreadsheet, 1);
+    b.as_mess_menu = true;
+    let mut docs = vec![a, b];
+    normalize_mess_menus(&mut docs);
+    assert_eq!(docs.iter().filter(|d| d.as_mess_menu).count(), 1);
+    assert!(docs[1].as_mess_menu);
+
+    // A blank URI is no identity: adding one blank-uri doc keeps the other.
+    let mut index = DocIndex::default();
+    let mut one = doc("one", "One", 1, None, DocKind::Pdf, 1);
+    one.uri = Some(String::new());
+    let mut two = doc("two", "Two", 2, None, DocKind::Pdf, 1);
+    two.uri = Some("  ".into());
+    index.add(one);
+    index.add(two);
+    assert_eq!(index.docs().len(), 2);
+    assert!(index.docs().iter().all(|d| d.uri.is_none()));
+
+    // A folder listing repeating a URI joins it once; blank URIs never join.
+    let file = FolderFile {
+        uri: "content://test/a".into(),
+        name: "a.pdf".into(),
+        size: 3,
+    };
+    let blank = FolderFile {
+        uri: String::new(),
+        name: "b.pdf".into(),
+        size: 3,
+    };
+    let res = index.reconcile(&[file.clone(), file, blank], 100);
+    assert_eq!(res.added, 1);
+    assert_eq!(
+        index
+            .docs()
+            .iter()
+            .filter(|d| d.uri.as_deref() == Some("content://test/a"))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn set_mess_menu_with_duplicate_ids_marks_only_one() {
+    let mut a = doc("dup", "Menu A", 5, None, DocKind::Spreadsheet, 1);
+    let mut b = doc("dup", "Menu B", 9, None, DocKind::Spreadsheet, 1);
+    a.uri = Some("content://test/a".into());
+    b.uri = Some("content://test/b".into());
+    let mut docs = vec![a, b];
+    assert!(set_mess_menu(&mut docs, "dup", true));
+    assert_eq!(docs.iter().filter(|d| d.as_mess_menu).count(), 1);
+    assert!(docs[0].as_mess_menu);
+    // Unmarking the id leaves no duplicate marked either.
+    docs[1].as_mess_menu = true;
+    assert!(set_mess_menu(&mut docs, "dup", false));
+    assert_eq!(docs.iter().filter(|d| d.as_mess_menu).count(), 0);
+}
+
+#[test]
+fn reconcile_syncs_size_of_a_file_replaced_in_place() {
+    let mut index = DocIndex::default();
+    index.add(doc("d1", "Menu", 10, None, DocKind::Spreadsheet, 100));
+    // Same URI and file name, different size: replaced externally.
+    let files = vec![FolderFile {
+        uri: "content://test/d1".into(),
+        name: "d1.pdf".into(),
+        size: 250,
+    }];
+    let res = index.reconcile(&files, 999);
+    assert!(res.changed);
+    assert_eq!(res.docs[0].size, 250);
+    // And the next reconcile of the same listing is a no-op again.
+    assert!(!index.reconcile(&files, 1000).changed);
+}
+
+#[test]
+fn reconcile_does_not_infer_a_rename_from_zero_or_ambiguous_sizes() {
+    // Zero size (also "unknown" from the platform listers): the appearing
+    // spreadsheet must not inherit the missing menu's mark or id.
+    let mut index = DocIndex::default();
+    let mut menu = doc("menu", "Menu", 10, None, DocKind::Spreadsheet, 0);
+    menu.as_mess_menu = true;
+    index.add(menu);
+    let res = index.reconcile(
+        &[FolderFile {
+            uri: "content://test/other".into(),
+            name: "Other.xlsx".into(),
+            size: 0,
+        }],
+        999,
+    );
+    assert_eq!((res.removed, res.renamed, res.added), (1, 0, 1));
+    assert!(res.docs.iter().all(|d| !d.as_mess_menu && d.id != "menu"));
+
+    // Ambiguous: two missing PDFs and one appearing PDF of the same size —
+    // no first-match inheritance; both missing go, the file joins as new.
+    let mut index = DocIndex::default();
+    index.add(doc("p1", "One", 10, None, DocKind::Pdf, 100));
+    index.add(doc("p2", "Two", 11, None, DocKind::Pdf, 100));
+    let res = index.reconcile(
+        &[FolderFile {
+            uri: "content://test/new".into(),
+            name: "New.pdf".into(),
+            size: 100,
+        }],
+        999,
+    );
+    assert_eq!((res.removed, res.renamed, res.added), (2, 0, 1));
+    assert_eq!(res.docs[0].source, "folder");
+
+    // Ambiguous the other way: one missing, two appearing of that size.
+    let mut index = DocIndex::default();
+    index.add(doc("p1", "One", 10, None, DocKind::Pdf, 100));
+    let res = index.reconcile(
+        &[
+            FolderFile {
+                uri: "content://test/a".into(),
+                name: "A.pdf".into(),
+                size: 100,
+            },
+            FolderFile {
+                uri: "content://test/b".into(),
+                name: "B.pdf".into(),
+                size: 100,
+            },
+        ],
+        999,
+    );
+    assert_eq!((res.removed, res.renamed, res.added), (1, 0, 2));
+}
+
+#[test]
+fn reconcile_keeps_a_blank_uri_doc_as_local() {
+    let mut index = DocIndex::default();
+    let mut local = doc("local", "Legacy", 1, None, DocKind::Pdf, 10);
+    local.uri = Some("  ".into());
+    // Directly, not via `add` (which already cleans): a restored index can
+    // carry a blank URI into reconcile.
+    index.docs.push(local);
+    let res = index.reconcile(&[], 999);
+    assert_eq!(res.removed, 0);
+    assert_eq!(res.docs.len(), 1);
+    assert_eq!(res.docs[0].uri, None);
+}
+
+#[test]
+fn add_marked_menu_unmarks_the_previous_one_and_padded_uris_match() {
+    let mut index = DocIndex::default();
+    let mut old = doc("old", "Old menu", 10, None, DocKind::Spreadsheet, 100);
+    old.as_mess_menu = true;
+    index.add(old);
+    // Newer mark wins even when its added_at is older than the old menu's.
+    let mut new = doc("new", "New menu", 5, None, DocKind::Spreadsheet, 100);
+    new.as_mess_menu = true;
+    new.uri = Some("  content://test/new  ".into());
+    index.add(new);
+    assert_eq!(index.docs().iter().filter(|d| d.as_mess_menu).count(), 1);
+    assert_eq!(index.active_mess_menu().map(|d| d.id), Some("new".into()));
+    assert_eq!(index.docs()[1].uri.as_deref(), Some("content://test/new"));
+
+    // A padded stored URI matches the folder listing instead of looking deleted,
+    // and a duplicate-URI twin does not keep the file in the index twice.
+    let mut twin = index.docs()[1].clone();
+    twin.id = "twin".into();
+    twin.uri = Some(" content://test/new ".into());
+    index.docs.push(twin);
+    let res = index.reconcile(
+        &[FolderFile {
+            uri: "content://test/new".into(),
+            name: "new.xlsx".into(),
+            size: 100,
+        }],
+        999,
+    );
+    assert_eq!(
+        res.docs
+            .iter()
+            .filter(|d| d.uri.as_deref() == Some("content://test/new"))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn duplicate_id_reducers_act_on_every_twin_and_negative_page_is_rejected() {
+    let mut a = doc("dup", "A", 1, None, DocKind::Pdf, 1);
+    a.uri = Some("content://test/a".into());
+    let mut b = doc("dup", "B", 2, None, DocKind::Pdf, 1);
+    b.uri = Some("content://test/b".into());
+    let mut docs = vec![a, b];
+    assert!(rename_doc(&mut docs, "dup", "Renamed"));
+    assert!(docs.iter().all(|d| d.name == "Renamed"));
+    // Same name again is not a change.
+    assert!(!rename_doc(&mut docs, "dup", " Renamed "));
+    assert!(mark_opened(&mut docs, "dup", 42));
+    assert!(docs.iter().all(|d| d.last_opened_at == Some(42)));
+    assert!(!save_view(&mut docs, "dup", -1, 1.5));
+    assert!(docs.iter().all(|d| d.page == 0 && d.zoom == 1.0));
+    assert!(save_view(&mut docs, "dup", 3, 1.5));
+    assert!(docs.iter().all(|d| d.page == 3));
+    assert_eq!(remove_doc(&mut docs, "dup").map(|d| d.id), Some("dup".into()));
+    assert!(docs.is_empty());
 }

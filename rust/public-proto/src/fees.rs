@@ -16,18 +16,21 @@
 //! structure does not list rather than guessing a concession.
 //!
 //! Line format (see [`crate::common`]): headers `Source:`,
-//! `Published:` (mandatory), `Academic-Year:`, `Total:` (as printed),
+//! `Published:` (mandatory), `Academic-Year:` (shape-validated when
+//! printed, as in the mess feed), `Total:` (as printed),
 //! optional `Scholarships-Url:` (MahaDBT 2.0 link-out), then rows
 //! `component | name | amount` and
 //! `category | name | payable | concession-percent | note`
 //! (`payable` may be empty when only a concession percent is printed,
 //! and vice versa; at least one of the two is required).
 
+use std::collections::HashSet;
+
 use serde::{Deserialize, Serialize};
 
 use crate::common::{
-    SourceStamp, format_inr, opt_cell, parse_rupees_to_paise, require_cell, source_stamp,
-    split_feed,
+    SourceStamp, academic_year_start, check_row_width, format_inr, is_iso_date, is_safe_https_url,
+    opt_cell, parse_rupees_to_paise, require_cell, source_stamp, split_feed,
 };
 use crate::error::{PublicError, PublicResult};
 
@@ -92,22 +95,34 @@ pub struct FeeEstimate {
 
 impl FeeStructure {
     /// Sum of the printed components, when components were published.
+    /// `None` when no components were published, when a component is
+    /// negative (the parser never prints one; a corrupt deserialised
+    /// structure must not pair a negative component with an
+    /// over-total one so the sum still "matches"), or when the sum
+    /// overflows `i64` (checked, never saturated: a saturating sum
+    /// clamped to `i64::MAX` would falsely match a printed total of
+    /// `i64::MAX` even though the true sum is larger).
     pub fn components_total_paise(&self) -> Option<i64> {
+        if self.components.is_empty() || self.components.iter().any(|c| c.amount_paise < 0) {
+            return None;
+        }
+        self.components
+            .iter()
+            .try_fold(0i64, |acc, c| acc.checked_add(c.amount_paise))
+    }
+
+    /// True when printed components sum exactly to the printed total.
+    /// `None` when no components were published (nothing to check);
+    /// `Some(false)` when the component sum overflows `i64`, since an
+    /// unrepresentable sum cannot equal the printed total.
+    pub fn components_sum_matches_total(&self) -> Option<bool> {
         if self.components.is_empty() {
             return None;
         }
         Some(
-            self.components
-                .iter()
-                .fold(0i64, |acc, c| acc.saturating_add(c.amount_paise)),
+            self.components_total_paise()
+                .is_some_and(|sum| sum == self.total_paise),
         )
-    }
-
-    /// True when printed components sum exactly to the printed total.
-    /// `None` when no components were published (nothing to check).
-    pub fn components_sum_matches_total(&self) -> Option<bool> {
-        self.components_total_paise()
-            .map(|sum| sum == self.total_paise)
     }
 
     /// Category names the structure actually lists, as printed.
@@ -123,16 +138,119 @@ impl FeeStructure {
     /// to the printed total. An unlisted category is an error, never a
     /// guessed concession.
     pub fn estimate(&self, category: &str) -> PublicResult<FeeEstimate> {
-        let row = self
+        // A deserialised/corrupt structure must not produce a negative
+        // or over-total "estimate": validate the money before maths.
+        if self.total_paise <= 0 {
+            return Err(PublicError::validation(
+                FEED,
+                "printed fee total is not positive".to_string(),
+            ));
+        }
+        // The academic year and source stamp ride onto the estimate
+        // as its currency/source label, so a corrupt deserialised
+        // structure must not label an estimate with a malformed year,
+        // a missing/non-date publication stamp (the parser makes
+        // `Published:` mandatory for fees), an empty/control/bidi
+        // source label, or an unsafe source URL the parser would
+        // have refused.
+        if self
+            .academic_year
+            .as_deref()
+            .is_some_and(|year| academic_year_start(year).is_none())
+            || !self.source.published_on.as_deref().is_some_and(|date| {
+                // `is_iso_date` tolerates surrounding whitespace; the
+                // parser never prints it, and a padded stamp would
+                // ride onto the estimate's display line as-is.
+                is_iso_date(date) && date.trim() == date
+            })
+            || self.source.source_label.trim().is_empty()
+            || self.source.source_label.chars().count() > 256
+            || self.source.source_label.chars().any(|c| {
+                // The same set `source_stamp` refuses: this guard
+                // missed the Arabic letter mark, the Mongolian vowel
+                // separator and the bidi isolates, so a corrupt copy
+                // could label an estimate with a stamp the parser
+                // would never have accepted.
+                c.is_control()
+                    || matches!(
+                        c,
+                        '\u{061c}'
+                            | '\u{180e}'
+                            | '\u{200b}'..='\u{200f}'
+                            | '\u{202a}'..='\u{202e}'
+                            | '\u{2060}'..='\u{2064}'
+                            | '\u{2066}'..='\u{2069}'
+                            | '\u{feff}'
+                    )
+            })
+            || self
+                .source
+                .source_url
+                .as_deref()
+                .is_some_and(|url| !is_safe_https_url(url))
+        {
+            return Err(PublicError::validation(
+                FEED,
+                "fee structure carries a malformed year or source stamp".to_string(),
+            ));
+        }
+        // The parser refuses a structure whose printed components do
+        // not sum to the printed total ("shown to nobody"); a corrupt
+        // deserialised copy must not bypass that by estimating from
+        // the total anyway. No components stays allowed: the total
+        // alone is a published shape.
+        if self.components_sum_matches_total() == Some(false) {
+            return Err(PublicError::validation(
+                FEED,
+                "fee components do not sum to the printed total".to_string(),
+            ));
+        }
+        // Duplicate matching categories (parser-refused, but possible
+        // in a corrupt deserialised structure) are ambiguous: never
+        // silently resolve to the first row's amount.
+        let mut matches = self
             .categories
             .iter()
-            .find(|c| c.category.eq_ignore_ascii_case(category.trim()))
-            .ok_or_else(|| {
-                PublicError::InvalidArgument(format!(
-                    "category {category:?} is not in the published fee structure (listed: {})",
-                    self.category_names().join(", ")
-                ))
-            })?;
+            .filter(|c| c.category.eq_ignore_ascii_case(category.trim()));
+        let row = matches.next().ok_or_else(|| {
+            // Errors are displayed/logged: joining every listed name
+            // poured the whole (feed-controlled, up to 10k rows of
+            // 8 KiB cells) category list into one message. Name the
+            // first few, bounded, and count the rest.
+            let names = self.category_names();
+            let mut listed = names
+                .iter()
+                .take(8)
+                .map(|name| bounded_name(name))
+                .collect::<Vec<_>>()
+                .join(", ");
+            if names.len() > 8 {
+                listed.push_str(&format!(", and {} more", names.len() - 8));
+            }
+            PublicError::InvalidArgument(format!(
+                "category {:?} is not in the published fee structure (listed: {listed})",
+                bounded_name(category)
+            ))
+        })?;
+        if matches.next().is_some() {
+            return Err(PublicError::validation(
+                FEED,
+                format!("category {:?} is listed twice", bounded_name(&row.category)),
+            ));
+        }
+        if row
+            .payable_paise
+            .is_some_and(|payable| !(0..=self.total_paise).contains(&payable))
+            || row.concession_basis_points.is_some_and(|bp| bp > 10_000)
+        {
+            return Err(PublicError::validation(
+                FEED,
+                format!(
+                    "category {:?} prints an out-of-range amount",
+                    bounded_name(&row.category)
+                ),
+            ));
+        }
         let amount_paise = match (row.payable_paise, row.concession_basis_points) {
             (Some(payable), _) => payable,
             (None, Some(basis_points)) => {
@@ -150,7 +268,7 @@ impl FeeStructure {
                     FEED,
                     format!(
                         "category {:?} prints neither a payable amount nor a concession",
-                        row.category
+                        bounded_name(&row.category)
                     ),
                 ));
             }
@@ -171,11 +289,14 @@ impl FeeStructure {
 /// structure that does not add up is shown to nobody), and category
 /// rows with neither payable nor concession.
 pub fn parse_fee_structure(text: &str, fetched_at_unix: u64) -> PublicResult<FeeStructure> {
-    let (headers, rows) = split_feed(text);
+    let (headers, rows) = split_feed(FEED, text)?;
     let source = source_stamp(FEED, &headers, fetched_at_unix, true)?;
     let total_raw = headers.require(FEED, "total")?;
     let total_paise = parse_rupees_to_paise(total_raw).ok_or_else(|| {
-        PublicError::layout(FEED, format!("`Total:` is not an amount: {total_raw:?}"))
+        PublicError::layout(
+            FEED,
+            format!("`Total:` is not an amount: {:?}", bounded_name(total_raw)),
+        )
     })?;
     if total_paise <= 0 {
         return Err(PublicError::validation(
@@ -191,27 +312,47 @@ pub fn parse_fee_structure(text: &str, fetched_at_unix: u64) -> PublicResult<Fee
     }
     let mut components = Vec::new();
     let mut categories = Vec::new();
+    // Duplicate checks via sets, not pairwise O(rows^2) compares on
+    // feed-controlled names.
+    let mut seen_components: HashSet<String> = HashSet::new();
+    let mut seen_categories: HashSet<String> = HashSet::new();
     for row in &rows {
         let row_kind = require_cell(FEED, row, 0, "row kind")?.to_ascii_lowercase();
         match row_kind.as_str() {
             "component" => {
+                check_row_width(FEED, row, 3)?;
                 let name = require_cell(FEED, row, 1, "component name")?.to_string();
                 let amount_raw = require_cell(FEED, row, 2, "component amount")?;
                 let amount_paise = parse_rupees_to_paise(amount_raw).ok_or_else(|| {
                     PublicError::layout(
                         FEED,
-                        format!("component {name:?} amount is not an amount: {amount_raw:?}"),
+                        format!(
+                            "component {:?} amount is not an amount: {:?}",
+                            bounded_name(&name),
+                            bounded_name(amount_raw)
+                        ),
                     )
                 })?;
+                if !seen_components.insert(name.to_ascii_lowercase()) {
+                    return Err(PublicError::validation(
+                        FEED,
+                        format!("component {:?} is listed twice", bounded_name(&name)),
+                    ));
+                }
                 components.push(FeeComponent { name, amount_paise });
             }
             "category" => {
+                check_row_width(FEED, row, 5)?;
                 let category = require_cell(FEED, row, 1, "category name")?.to_string();
                 let payable_paise = match opt_cell(row, 2) {
                     Some(raw) => Some(parse_rupees_to_paise(&raw).ok_or_else(|| {
                         PublicError::layout(
                             FEED,
-                            format!("category {category:?} payable is not an amount: {raw:?}"),
+                            format!(
+                                "category {:?} payable is not an amount: {:?}",
+                                bounded_name(&category),
+                                bounded_name(&raw)
+                            ),
                         )
                     })?),
                     None => None,
@@ -220,31 +361,36 @@ pub fn parse_fee_structure(text: &str, fetched_at_unix: u64) -> PublicResult<Fee
                     Some(raw) => Some(parse_percent_basis_points(&raw).ok_or_else(|| {
                         PublicError::layout(
                             FEED,
-                            format!("category {category:?} concession is not a percent: {raw:?}"),
+                            format!(
+                                "category {:?} concession is not a percent: {:?}",
+                                bounded_name(&category),
+                                bounded_name(&raw)
+                            ),
                         )
                     })?),
                     None => None,
                 };
-                if categories
-                    .iter()
-                    .any(|row: &FeeCategoryRow| row.category.eq_ignore_ascii_case(&category))
-                {
+                if !seen_categories.insert(category.to_ascii_lowercase()) {
                     return Err(PublicError::validation(
                         FEED,
-                        format!("category {category:?} is listed twice"),
+                        format!("category {:?} is listed twice", bounded_name(&category)),
                     ));
                 }
                 if payable_paise.is_some_and(|payable| payable > total_paise) {
                     return Err(PublicError::validation(
                         FEED,
-                        format!("category {category:?} payable exceeds the printed total"),
+                        format!(
+                            "category {:?} payable exceeds the printed total",
+                            bounded_name(&category)
+                        ),
                     ));
                 }
                 if payable_paise.is_none() && concession_basis_points.is_none() {
                     return Err(PublicError::validation(
                         FEED,
                         format!(
-                            "category {category:?} prints neither a payable amount nor a concession"
+                            "category {:?} prints neither a payable amount nor a concession",
+                            bounded_name(&category)
                         ),
                     ));
                 }
@@ -258,20 +404,54 @@ pub fn parse_fee_structure(text: &str, fetched_at_unix: u64) -> PublicResult<Fee
             other => {
                 return Err(PublicError::layout(
                     FEED,
-                    format!("unknown fee row kind {other:?} (expected component/category)"),
+                    format!(
+                        "unknown fee row kind {:?} (expected component/category)",
+                        bounded_name(other)
+                    ),
                 ));
             }
         }
     }
+    // A printed academic year rides onto every estimate as its
+    // currency label, so a malformed one (`2026-99`, `FY 2026-27`)
+    // must not pass as a plausible year — same shape check the mess
+    // parser applies. Absent stays absent (the header is optional).
+    let academic_year = headers.get("academic-year").map(str::to_string);
+    if let Some(year) = academic_year.as_deref()
+        && academic_year_start(year).is_none()
+    {
+        return Err(PublicError::validation(
+            FEED,
+            format!(
+                "`Academic-Year:` {:?} is not a recognisable academic year",
+                bounded_name(year)
+            ),
+        ));
+    }
     let structure = FeeStructure {
-        academic_year: headers.get("academic-year").map(str::to_string),
+        academic_year,
         total_paise,
         components,
         categories,
-        scholarships_url: headers.get("scholarships-url").map(str::to_string),
+        scholarships_url: match headers.get("scholarships-url") {
+            Some(url) if is_safe_https_url(url) => Some(url.to_string()),
+            Some(_) => {
+                return Err(PublicError::validation(
+                    FEED,
+                    "`Scholarships-Url:` is not a safe https URL".to_string(),
+                ));
+            }
+            None => None,
+        },
         source,
         fetched_at_unix,
     };
+    if !structure.components.is_empty() && structure.components_total_paise().is_none() {
+        return Err(PublicError::validation(
+            FEED,
+            "components sum overflows the representable amount range".to_string(),
+        ));
+    }
     if structure.components_sum_matches_total() == Some(false) {
         return Err(PublicError::validation(
             FEED,
@@ -285,12 +465,56 @@ pub fn parse_fee_structure(text: &str, fetched_at_unix: u64) -> PublicResult<Fee
     Ok(structure)
 }
 
+/// A feed/caller-controlled name shortened for an error message:
+/// at most 64 chars plus an ellipsis, scanning no further than that
+/// however long the name is, with control/bidi-format characters
+/// replaced — errors are displayed and logged, so a name must not
+/// pour megabytes into one or reorder/inject lines in it. Every
+/// error in this module that names a feed-controlled value goes
+/// through here; the parser's 8 KiB cell cap alone still allowed
+/// ~16 KiB of name+amount in one message, and a corrupt
+/// deserialised category name is not capped at all.
+fn bounded_name(name: &str) -> String {
+    let mut short: String = name
+        .chars()
+        .take(64)
+        .map(|c| {
+            if c.is_control()
+                || matches!(
+                    c,
+                    '\u{061c}'
+                        | '\u{180e}'
+                        | '\u{200b}'..='\u{200f}'
+                        | '\u{202a}'..='\u{202e}'
+                        | '\u{2060}'..='\u{2064}'
+                        | '\u{2066}'..='\u{2069}'
+                        | '\u{feff}'
+                )
+            {
+                '\u{fffd}'
+            } else {
+                c
+            }
+        })
+        .collect();
+    if name.chars().nth(64).is_some() {
+        short.push('…');
+    }
+    short
+}
+
 /// `50`, `50%`, `12.5%` → basis points (5000, 5000, 1250). At most two
 /// decimal places; above 100% is refused.
 fn parse_percent_basis_points(raw: &str) -> Option<u32> {
-    let text = raw.trim().trim_end_matches('%').trim();
+    // At most one trailing percent sign: `trim_end_matches('%')` ate
+    // every one, so a malformed `50%%` passed as a clean 50%.
+    let trimmed = raw.trim();
+    let text = trimmed.strip_suffix('%').unwrap_or(trimmed).trim();
     let (whole_raw, frac_raw) = match text.split_once('.') {
-        Some((w, f)) => (w, f),
+        // A printed decimal point needs digits after it: `50.` is a
+        // malformed print, not 50%.
+        Some((w, f)) if !f.is_empty() => (w, f),
+        Some(_) => return None,
         None => (text, ""),
     };
     if whole_raw.is_empty()
@@ -311,4 +535,220 @@ fn parse_percent_basis_points(raw: &str) -> Option<u32> {
         return None;
     }
     Some(basis_points)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn body(academic_year: Option<&str>) -> String {
+        let year = academic_year
+            .map(|year| format!("Academic-Year: {year}\n"))
+            .unwrap_or_default();
+        format!(
+            "Source: Mock fee structure [MOCK]\nPublished: 2026-04-01\n{year}\
+             Total: 1000\ncategory | Open | 1000 | |\n"
+        )
+    }
+
+    #[test]
+    fn printed_academic_year_must_be_a_real_academic_year() {
+        let ok = parse_fee_structure(&body(Some("2026-27")), 0).expect("valid year parses");
+        assert_eq!(ok.academic_year.as_deref(), Some("2026-27"));
+        // Absent stays absent: the header is optional.
+        let absent = parse_fee_structure(&body(None), 0).expect("no year parses");
+        assert_eq!(absent.academic_year, None);
+        for bad in ["2026-99", "2026-2028", "FY 2026-27", "next year"] {
+            assert!(
+                parse_fee_structure(&body(Some(bad)), 0).is_err(),
+                "{bad} must be refused"
+            );
+        }
+    }
+
+    #[test]
+    fn concession_percent_is_one_percent_sign_and_a_real_fraction() {
+        // `trim_end_matches('%')` ate every trailing percent sign, so
+        // `50%%` parsed as a clean 50% concession; a trailing dot
+        // (`50.`) likewise passed as 50%. Both are malformed prints,
+        // refused like any other unreadable percent.
+        for bad in ["50%%", "50.", "50.%", ".5%", "50 % %"] {
+            let text = format!(
+                "Source: Mock fee structure [MOCK]\nPublished: 2026-04-01\n\
+                 Total: 1000\ncategory | Open | | {bad} |\n"
+            );
+            assert!(
+                parse_fee_structure(&text, 0).is_err(),
+                "{bad} must be refused"
+            );
+        }
+        for good in ["50", "50%", "50 %", "12.5%", "0%", "100%"] {
+            let text = format!(
+                "Source: Mock fee structure [MOCK]\nPublished: 2026-04-01\n\
+                 Total: 1000\ncategory | Open | | {good} |\n"
+            );
+            assert!(parse_fee_structure(&text, 0).is_ok(), "{good} parses");
+        }
+    }
+
+    #[test]
+    fn estimate_refuses_corrupt_duplicate_category_and_bad_stamp() {
+        // A deserialised/corrupt structure bypasses the parser's
+        // duplicate and stamp checks: two matching categories must not
+        // silently resolve to the first, and a malformed academic
+        // year / published date / source URL must not ride onto the
+        // estimate as its currency/source label.
+        let mut structure = parse_fee_structure(&body(Some("2026-27")), 0).expect("parses");
+        structure.categories.push(FeeCategoryRow {
+            category: "open".to_string(),
+            payable_paise: Some(1),
+            concession_basis_points: None,
+            note: None,
+        });
+        assert!(structure.estimate("Open").is_err(), "duplicate category");
+
+        let mut structure = parse_fee_structure(&body(Some("2026-27")), 0).expect("parses");
+        structure.academic_year = Some("2026-99".to_string());
+        assert!(structure.estimate("Open").is_err(), "bad academic year");
+
+        let mut structure = parse_fee_structure(&body(Some("2026-27")), 0).expect("parses");
+        structure.source.published_on = Some("not-a-date".to_string());
+        assert!(structure.estimate("Open").is_err(), "bad published date");
+
+        let mut structure = parse_fee_structure(&body(Some("2026-27")), 0).expect("parses");
+        structure.source.source_url = Some("javascript:alert(1)".to_string());
+        assert!(structure.estimate("Open").is_err(), "unsafe source url");
+
+        // `Published:` is mandatory for fees and the source label is
+        // guarded in the parser; a corrupt copy missing either must
+        // not label an estimate as sourced/dated when it is neither.
+        let mut structure = parse_fee_structure(&body(Some("2026-27")), 0).expect("parses");
+        structure.source.published_on = None;
+        assert!(structure.estimate("Open").is_err(), "missing published date");
+
+        // A whitespace-padded date is not the stamp the parser prints.
+        let mut structure = parse_fee_structure(&body(Some("2026-27")), 0).expect("parses");
+        structure.source.published_on = Some(" 2026-04-01 ".to_string());
+        assert!(structure.estimate("Open").is_err(), "padded published date");
+
+        // The full set `source_stamp` refuses, including the bidi
+        // isolates / Arabic letter mark / Mongolian vowel separator
+        // this guard used to miss.
+        for label in [
+            "",
+            "   ",
+            "Mock\u{202e}evil",
+            "Mock\nlabel",
+            "Mock\u{2066}evil",
+            "Mock\u{061c}evil",
+            "Mock\u{180e}evil",
+        ] {
+            let mut structure = parse_fee_structure(&body(Some("2026-27")), 0).expect("parses");
+            structure.source.source_label = label.to_string();
+            assert!(structure.estimate("Open").is_err(), "bad source label {label:?}");
+        }
+        let mut structure = parse_fee_structure(&body(Some("2026-27")), 0).expect("parses");
+        structure.source.source_label = "x".repeat(257);
+        assert!(structure.estimate("Open").is_err(), "over-long source label");
+
+        // Components that do not sum to the total refuse the whole
+        // structure in the parser; estimating from the total anyway
+        // would bypass that guard on a corrupt copy.
+        let mut structure = parse_fee_structure(&body(None), 0).expect("parses");
+        structure.components = vec![FeeComponent {
+            name: "Mock A".to_string(),
+            amount_paise: 1,
+        }];
+        assert!(structure.estimate("Open").is_err(), "component sum mismatch");
+    }
+
+    #[test]
+    fn unlisted_category_error_is_bounded() {
+        // The error used to join every listed category name: a feed
+        // with many/long names poured megabytes into a displayed or
+        // logged message for one typo'd category.
+        let mut structure = parse_fee_structure(&body(None), 0).expect("parses");
+        for index in 0..50 {
+            structure.categories.push(FeeCategoryRow {
+                category: format!("Mock {index} {}", "x".repeat(500)),
+                payable_paise: Some(1),
+                concession_basis_points: None,
+                note: None,
+            });
+        }
+        let error = structure
+            .estimate(&"y".repeat(500))
+            .expect_err("unlisted category")
+            .to_string();
+        assert!(error.len() < 1_000, "bounded error, got {} bytes", error.len());
+        assert!(error.contains("more"), "{error}");
+    }
+
+    #[test]
+    fn every_fee_error_bounds_and_sanitises_feed_controlled_names() {
+        // The duplicate/out-of-range errors used to embed the full
+        // (corrupt-copy-controlled, uncapped) category name, and the
+        // unlisted error joined listed names raw, control/bidi
+        // characters included, into a displayed/logged message.
+        let long = "x".repeat(5_000);
+        let mut structure = parse_fee_structure(&body(None), 0).expect("parses");
+        structure.categories = vec![
+            FeeCategoryRow {
+                category: long.clone(),
+                payable_paise: Some(1),
+                concession_basis_points: None,
+                note: None,
+            },
+            FeeCategoryRow {
+                category: long.clone(),
+                payable_paise: Some(2),
+                concession_basis_points: None,
+                note: None,
+            },
+        ];
+        let error = structure
+            .estimate(&long)
+            .expect_err("duplicate category")
+            .to_string();
+        assert!(error.len() < 300, "bounded error, got {} bytes", error.len());
+
+        let mut structure = parse_fee_structure(&body(None), 0).expect("parses");
+        structure.categories[0].category = "Mock\n\u{202e}evil".to_string();
+        let error = structure
+            .estimate("Unlisted")
+            .expect_err("unlisted category")
+            .to_string();
+        assert!(!error.contains('\n'), "{error:?}");
+        assert!(!error.contains('\u{202e}'), "{error:?}");
+
+        // Parser errors name feed cells (8 KiB each) the same way.
+        let text = format!(
+            "Source: Mock fee structure [MOCK]\nPublished: 2026-04-01\n\
+             Total: 1000\ncomponent | {long} | not-money\n"
+        );
+        let error = parse_fee_structure(&text, 0)
+            .expect_err("bad component amount")
+            .to_string();
+        assert!(error.len() < 300, "bounded error, got {} bytes", error.len());
+    }
+
+    #[test]
+    fn negative_component_cannot_make_the_sum_match() {
+        // The parser never prints a negative component, but a corrupt
+        // deserialised structure could pair one with an over-total
+        // component so the arithmetic sum still equals the total.
+        let mut structure = parse_fee_structure(&body(None), 0).expect("parses");
+        structure.components = vec![
+            FeeComponent {
+                name: "Mock A".to_string(),
+                amount_paise: 150_000,
+            },
+            FeeComponent {
+                name: "Mock B".to_string(),
+                amount_paise: -50_000,
+            },
+        ];
+        assert_eq!(structure.components_total_paise(), None);
+        assert_eq!(structure.components_sum_matches_total(), Some(false));
+    }
 }

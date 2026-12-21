@@ -22,7 +22,7 @@ internal fun Stepper(label: String, value: Int, onChanged: (Int) -> Unit, tag: S
     val fade = MaterialTheme.motionScheme.fastEffectsSpec<Float>()
     Row(modifier.fillMaxWidth().testTag(tag), verticalAlignment = Alignment.CenterVertically) {
         Text(label, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-        FilledTonalIconButton({ onChanged(value - 1) }, modifier = Modifier.size(52.dp, 44.dp).testTag("$tag.minus"), enabled = value > min, shapes = split(0)) {
+        FilledTonalIconButton({ onChanged(value - 1) }, modifier = Modifier.size(52.dp, 48.dp).testTag("$tag.minus"), enabled = value > min, shapes = split(0)) {
             Icon(Lucide.Minus, "Fewer to $label")
         }
         AnimatedContent(
@@ -38,7 +38,7 @@ internal fun Stepper(label: String, value: Int, onChanged: (Int) -> Unit, tag: S
         ) {
             Text("$it", style = MaterialTheme.typography.titleLargeEmphasized.nums(), textAlign = TextAlign.Center)
         }
-        FilledTonalIconButton({ onChanged(value + 1) }, modifier = Modifier.size(52.dp, 44.dp).testTag("$tag.plus"), enabled = value < max, shapes = split(1)) {
+        FilledTonalIconButton({ onChanged(value + 1) }, modifier = Modifier.size(52.dp, 48.dp).testTag("$tag.plus"), enabled = value < max, shapes = split(1)) {
             Icon(Lucide.Plus, "More to $label")
         }
     }
@@ -48,8 +48,8 @@ internal fun Stepper(label: String, value: Int, onChanged: (Int) -> Unit, tag: S
 @Composable
 private fun split(i: Int): IconButtonShapes {
     val shapes = AppTheme.shapes
-    return IconButtonShapes(
-        connected(i, 2, shapes.cornerRadius(22.dp), shapes.cornerRadius(10.dp)),
-        connected(i, 2, shapes.cornerRadius(14.dp), shapes.cornerRadius(6.dp)),
+    return IconButtonDefaults.shapes(
+        shape = connected(i, 2, shapes.cornerRadius(22.dp), shapes.cornerRadius(10.dp)),
+        pressedShape = connected(i, 2, shapes.cornerRadius(14.dp), shapes.cornerRadius(6.dp)),
     )
 }

@@ -34,13 +34,23 @@ import mitaoemate.core.Header
 import mitaoemate.core.HttpRequest
 import mitaoemate.observability.Log
 
+/** Host for the protocol log line: never userinfo, port, path or query from the URL. */
+internal fun logHost(url: String): String =
+    runCatching { java.net.URI(url).host }.getOrNull() ?: "unknown"
+
+/** Whether Cronet will have decoded this `Content-Encoding` itself (gzip/br/deflate).
+ * Anything else (e.g. zstd from a server that ignored Accept-Encoding) arrives still
+ * encoded, so its header must stay for the caller to see. */
+internal fun isDecodedEncoding(value: String): Boolean =
+    value.split(',').all { it.trim().lowercase() in setOf("gzip", "br", "deflate", "identity") }
+
 /**
  * [AndroidHttp]'s job on Android 14+'s [HttpEngine] (the platform's Cronet: HTTP/3 where the
  * server offers it, else HTTP/2 or 1.1), behind Developer → HttpEngine. Same contract: one hop,
  * a 3xx comes back as it is (the request is cancelled at the redirect, so its body is dropped),
- * no cookies of its own, no cache, a download goes straight to its file. TLS is the platform's,
- * so ERP's missing intermediate comes from `res/xml/network_security_config.xml`; no proxy or
- * user CAs, so Inspect Traffic keeps [AndroidHttp]. No connect timeout (HttpEngine has none to
+ * no cookies of its own, no cache, a download goes straight to its file. TLS is the platform's
+ * (system CAs only, per `res/xml/network_security_config.xml`; no bundled intermediate); no
+ * proxy or user CAs, so Inspect Traffic keeps [AndroidHttp]. No connect timeout (HttpEngine has none to
  * set): the whole-hop timeout (or idle watchdog when `timeoutMs == 0u`) covers it. Logs each host's protocol once.
  */
 @RequiresApi(34)
@@ -58,6 +68,8 @@ class AndroidHttpEngine(context: Context) : HttpClient {
     private val protocols = ConcurrentHashMap<String, String>()
 
     override suspend fun send(request: HttpRequest): HttpResponse {
+        // Same contract as AndroidHttp: only web hops, no URL in the reason.
+        if (!isWebUrl(request.url)) throw TransportError.Other("unsupported or malformed URL")
         if (request.timeoutMs == 0u) return exchange(request, idleTimeoutMs = DEFAULT_READ_TIMEOUT_MS.toLong())
         val timeoutMs = request.timeoutMs.toLong()
         return withTimeoutOrNull(timeoutMs) { exchange(request, idleTimeoutMs = null) }
@@ -89,9 +101,17 @@ class AndroidHttpEngine(context: Context) : HttpClient {
 
                 fun failWrite(e: IOException, r: UrlRequest? = null) {
                     watchdogRef.get()?.stop()
+                    // Only the settler deletes the download target: after a
+                    // timeout/cancel the caller may already have reused the
+                    // path for its retry, and its own cleanup owns the file.
+                    if (!settled.compareAndSet(false, true)) {
+                        closeFile()
+                        r?.cancel()
+                        return
+                    }
                     cleanup()
                     r?.cancel()
-                    if (settled.compareAndSet(false, true) && continuation.isActive) {
+                    if (continuation.isActive) {
                         continuation.resumeWithException(TransportError.Other("${e::class.java.simpleName}: ${e.message}"))
                     }
                 }
@@ -111,15 +131,32 @@ class AndroidHttpEngine(context: Context) : HttpClient {
                         closeFile()
                     }
                     if (!settled.compareAndSet(false, true) || !continuation.isActive) {
-                        if (whole) target?.delete()
+                        // Late success after a timeout/cancel: leave downloadTo
+                        // alone, as AndroidHttp does — the caller may have
+                        // reused the path and its own cleanup owns the file.
                         return
                     }
-                    val host = request.url.substringAfter("://").substringBefore('/')
-                    if (protocols.put(host, info.negotiatedProtocol) != info.negotiatedProtocol) {
+                    if (!isValidHttpStatus(info.httpStatusCode)) {
+                        // As AndroidHttp: never wrap a non-three-digit status
+                        // through toUShort() into a plausible code for Rust. A
+                        // redirect never opened the target, so only a whole
+                        // body's partial download is removed.
+                        if (whole) cleanup()
+                        continuation.resumeWithException(TransportError.Other("invalid HTTP status"))
+                        return
+                    }
+                    val host = logHost(request.url)
+                    // Bounded: redirect hops can name arbitrary hosts, and this
+                    // map is only a once-per-host log dedupe.
+                    if ((protocols.size < 64 || protocols.containsKey(host)) &&
+                        protocols.put(host, info.negotiatedProtocol) != info.negotiatedProtocol
+                    ) {
                         Log.info("http", "engine protocol", fields = mapOf("host" to host, "protocol" to info.negotiatedProtocol))
                     }
-                    // As AndroidHttp: the body is already decoded, so its encoding and length go.
-                    val decoded = whole && info.headers.asList.any { it.key.equals("content-encoding", true) }
+                    // As AndroidHttp: a body Cronet decoded loses its encoding and
+                    // length; an encoding it does not decode keeps both headers.
+                    val encodings = info.headers.asList.filter { it.key.equals("content-encoding", true) }
+                    val decoded = whole && encodings.isNotEmpty() && encodings.all { isDecodedEncoding(it.value) }
                     val headers = info.headers.asList
                         .filterNot { decoded && (it.key.equals("content-encoding", true) || it.key.equals("content-length", true)) }
                         .map { Header(it.key, it.value) }
@@ -135,6 +172,12 @@ class AndroidHttpEngine(context: Context) : HttpClient {
                     }
 
                     override fun onResponseStarted(r: UrlRequest, info: UrlResponseInfo) {
+                        // Settled by timeout/cancel: opening (truncating) the
+                        // download target now could clobber the caller's retry.
+                        if (settled.get()) {
+                            r.cancel()
+                            return
+                        }
                         watchdogRef.get()?.reset()
                         if (target != null) {
                             try {
@@ -149,6 +192,11 @@ class AndroidHttpEngine(context: Context) : HttpClient {
                     }
 
                     override fun onReadCompleted(r: UrlRequest, info: UrlResponseInfo, buffer: ByteBuffer) {
+                        if (settled.get()) {
+                            closeFile()
+                            r.cancel()
+                            return
+                        }
                         watchdogRef.get()?.reset()
                         buffer.flip()
                         val stream = file
@@ -183,48 +231,94 @@ class AndroidHttpEngine(context: Context) : HttpClient {
 
                     override fun onFailed(r: UrlRequest, info: UrlResponseInfo?, error: HttpException) {
                         watchdogRef.get()?.stop()
-                        cleanup()
-                        if (settled.compareAndSet(false, true) && continuation.isActive) {
-                            continuation.resumeWithException(failure(error))
+                        if (settled.compareAndSet(false, true)) {
+                            cleanup()
+                            if (continuation.isActive) {
+                                continuation.resumeWithException(failure(error))
+                            }
+                        } else {
+                            closeFile()
                         }
                     }
 
                     override fun onCanceled(r: UrlRequest, info: UrlResponseInfo?) {
                         watchdogRef.get()?.stop()
                         val at = redirect
-                        if (at != null) answer(at, whole = false) else cleanup()
-                    }
-                }
-                val builder = engine.newUrlRequestBuilder(request.url, executor, callback)
-                    .setHttpMethod(request.method)
-                    .setCacheDisabled(true)
-                request.headers.forEach { builder.addHeader(it.name, it.value) }
-                if (request.method != "GET" && request.method != "HEAD") {
-                    if (request.body.isNotEmpty()) {
-                        builder.setUploadDataProvider(Upload(request.body) { watchdogRef.get()?.reset() }, executor)
-                    } else if (request.method == "POST" && request.headers.none { it.name.equals("content-length", ignoreCase = true) }) {
-                        builder.addHeader("Content-Length", "0")
-                    }
-                }
-                val call = builder.build()
-                val watchdog = idleTimeoutMs?.let { timeoutMs ->
-                    IdleWatchdog(this@coroutineScope, timeoutMs) {
-                        if (settled.compareAndSet(false, true)) {
-                            call.cancel()
-                            if (continuation.isActive) {
-                                continuation.resumeWithException(TransportError.Timeout("timed out after $timeoutMs ms idle"))
+                        when {
+                            at != null -> answer(at, whole = false)
+                            // Every cancel we issue settles first (timeout,
+                            // watchdog, failWrite), so an unsettled cancel is
+                            // Cronet's own: settle it instead of hanging, and
+                            // only then delete the partial download.
+                            settled.compareAndSet(false, true) -> {
+                                cleanup()
+                                if (continuation.isActive) {
+                                    continuation.resumeWithException(TransportError.Other("cancelled"))
+                                }
                             }
+                            else -> closeFile()
                         }
                     }
                 }
-                watchdogRef.set(watchdog)
-                continuation.invokeOnCancellation {
-                    settled.set(true)
-                    watchdog?.stop()
-                    call.cancel()
+                // A malformed URL/method/header is a transport error (class
+                // only, no URL), never a raw exception across the FFI boundary.
+                var call: UrlRequest? = null
+                try {
+                    val builder = engine.newUrlRequestBuilder(request.url, executor, callback)
+                        .setHttpMethod(request.method)
+                        .setCacheDisabled(true)
+                    // Caller framing headers are always dropped rather than
+                    // left to disagree with the upload provider's length, a
+                    // dropped GET/HEAD body, or the bodyless length added below.
+                    request.headers
+                        .filterNot { isFramingHeader(it.name) }
+                        .forEach { builder.addHeader(it.name, it.value) }
+                    if (request.method != "GET" && request.method != "HEAD") {
+                        if (request.body.isNotEmpty()) {
+                            builder.setUploadDataProvider(Upload(request.body) { watchdogRef.get()?.reset() }, executor)
+                        } else {
+                            // Any bodyless write method, not just POST: without a
+                            // length some servers wait for a body that never comes.
+                            builder.addHeader("Content-Length", "0")
+                        }
+                    }
+                    val built = builder.build()
+                    call = built
+                    val watchdog = idleTimeoutMs?.let { timeoutMs ->
+                        IdleWatchdog(this@coroutineScope, timeoutMs) {
+                            if (settled.compareAndSet(false, true)) {
+                                built.cancel()
+                                if (continuation.isActive) {
+                                    continuation.resumeWithException(TransportError.Timeout("timed out after $timeoutMs ms idle"))
+                                }
+                            }
+                        }
+                    }
+                    watchdogRef.set(watchdog)
+                    continuation.invokeOnCancellation {
+                        settled.set(true)
+                        watchdog?.stop()
+                        built.cancel()
+                    }
+                    // Already cancelled (a tiny whole-hop timeout can fire
+                    // while the builder runs; invokeOnCancellation above then
+                    // ran immediately): starting now would send the hop after
+                    // its timeout was reported, inviting a duplicate POST on
+                    // the caller's retry. As AndroidHttp's isActive check.
+                    if (!continuation.isActive) {
+                        settled.set(true)
+                        watchdog?.stop()
+                        return@suspendCancellableCoroutine
+                    }
+                    built.start()
+                    watchdog?.start()
+                } catch (e: Exception) {
+                    watchdogRef.get()?.stop()
+                    runCatching { call?.cancel() }
+                    if (settled.compareAndSet(false, true) && continuation.isActive) {
+                        continuation.resumeWithException(TransportError.Other(e::class.java.simpleName))
+                    }
                 }
-                call.start()
-                watchdog?.start()
             }
         } finally {
             watchdogRef.get()?.stop()

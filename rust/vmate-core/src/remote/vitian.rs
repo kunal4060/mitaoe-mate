@@ -312,6 +312,16 @@ impl Core {
     /// ([`OtpRejection::Wrong`]) leaves the sign-in open for another try.
     pub async fn vitian_submit_otp(&self, flow: String, code: String) -> Result<(), CoreError> {
         traced("vitian_submit_otp", &flow, async {
+            // Same gate as `vitian_connect`: a flag/scope turned off while
+            // the OTP was in flight must not still finish linking (and
+            // enabling) the backup.
+            if self.is_demo() {
+                return Err(demo::unavailable());
+            }
+            if !self.feature_flags().vitian_backup {
+                return Err(other("VITian backup isn't available right now."));
+            }
+            self.require_scope(SCOPE_VITIAN_BACKUP)?;
             let _turn = self.shared.locks.vitian.lock().await;
             let (students, pending) = self.vitian_pending()?;
             let request =
@@ -360,6 +370,13 @@ impl Core {
     /// Has VITian mail a new code for the open sign-in.
     pub async fn vitian_resend_otp(&self, flow: String) -> Result<(), CoreError> {
         traced("vitian_resend_otp", &flow, async {
+            if self.is_demo() {
+                return Err(demo::unavailable());
+            }
+            if !self.feature_flags().vitian_backup {
+                return Err(other("VITian backup isn't available right now."));
+            }
+            self.require_scope(SCOPE_VITIAN_BACKUP)?;
             let _turn = self.shared.locks.vitian.lock().await;
             let (_, pending) = self.vitian_pending()?;
             let request = AuthRequest::resend_otp(&pending.reg_no, pending.fcm_token.expose());
@@ -369,8 +386,13 @@ impl Core {
             // None: cancelled meanwhile.
             {
                 let mut state = self.shared.vitian();
-                if let Some(pending) = &mut state.pending {
-                    pending.issued_at = now;
+                // Only the sign-in this resend was for: a cancelled-then-new
+                // pending has its own issue time.
+                if let Some(current) = &mut state.pending
+                    && current.reg_no == pending.reg_no
+                    && current.issued_at == pending.issued_at
+                {
+                    current.issued_at = now;
                     state.epoch = state.epoch.wrapping_add(1);
                 }
             }
@@ -403,7 +425,9 @@ impl Core {
             if self.is_demo() {
                 return Err(demo::unavailable());
             }
-            if !self.feature_flags().vitian_backup {
+            // Enabling is gated; disabling stays allowed while the flag is
+            // off, or the link would silently resume when it returns.
+            if enabled && !self.feature_flags().vitian_backup {
                 return Err(other("VITian backup isn't available right now."));
             }
             let _turn = self.shared.locks.vitian.lock().await;
@@ -590,7 +614,7 @@ impl Core {
         }
         let username = self.student()?;
         let regno = self.saved_regno_of(&username);
-        vitian_available(&username, regno.as_deref(), username == demo::USERNAME)
+        vitian_available(&username, regno.as_deref(), demo::is_username(&username))
             .then_some(regno)
             .flatten()
     }
@@ -659,21 +683,23 @@ impl Core {
     /// Persists `expired = true` to [`FILE`] without clobbering a concurrent renew or sign-out.
     async fn vitian_persist_expired(&self, students: u64, expired_link: Link) {
         let _turn = self.shared.locks.vitian.lock().await;
-        let still_same = {
+        // Seal the link as it stands now, not the snapshot: a disable (or
+        // any other change) that took the turn first must not be reverted
+        // by this older copy landing after it.
+        let current = {
             let state = self.shared.vitian();
-            state.students == students
-                && state
-                    .link
-                    .as_ref()
-                    .is_some_and(|now| now.api_key == expired_link.api_key && now.expired)
+            (state.students == students)
+                .then(|| state.link.clone())
+                .flatten()
+                .filter(|now| now.api_key == expired_link.api_key && now.expired)
         };
-        if !still_same {
+        let Some(current) = current else {
             return;
-        }
+        };
         let Some(secrets) = self.shared.secrets.as_ref() else {
             return;
         };
-        let Ok(bytes) = serde_json::to_vec(&Stored::from(&expired_link)) else {
+        let Ok(bytes) = serde_json::to_vec(&Stored::from(&current)) else {
             return;
         };
         if let Err(error) = secrets.seal(SECRET_NAME.into(), bytes) {
@@ -1163,7 +1189,10 @@ impl Core {
                 .into_iter()
                 .find(|meta| meta.course_id == course_id && meta.course_type == course_type)
         };
-        if let Some(meta) = self.read(&meta_file(semester)).and_then(find) {
+        if let Some(meta) = meta_file(semester)
+            .and_then(|file| self.read(&file))
+            .and_then(find)
+        {
             return Ok(Some(meta));
         }
         let resp: AttendanceViewResponse = self.vitian_get(link, Endpoint::AttendanceView).await?;
@@ -1180,16 +1209,20 @@ impl Core {
 
     fn vitian_keep_metas(&self, slot: &Arc<Slot>, semester: &str, metas: &[VitianAttendanceMeta]) {
         // Not back into the folder a sign-out cleared.
-        if self.is_current(slot) {
-            let file = meta_file(semester);
+        if self.is_current(slot)
+            && let Some(file) = meta_file(semester)
+        {
             self.make_folder_of(&file);
             self.write_plain(&file, &metas);
         }
     }
 }
 
-fn meta_file(semester: &str) -> String {
-    format!("{PAGES}/{semester}/{META}")
+/// The metas file for `semester`; None when it is not one plain folder name
+/// (a traversal id must never name a path outside the pages folder, as
+/// everywhere else a semester id becomes a path component).
+fn meta_file(semester: &str) -> Option<String> {
+    crate::plain_semester_id(semester).then(|| format!("{PAGES}/{semester}/{META}"))
 }
 
 fn json(page: Option<impl Serialize>) -> Option<Value> {

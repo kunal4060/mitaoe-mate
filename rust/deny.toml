@@ -1,13 +1,20 @@
 # cargo-deny: `cargo deny check` in rust/ (CI's Rust Check and `mise run check-rust` run it).
 
 [graph]
-# The targets we build for: phones (64-bit and 32-bit Android), the servers and CI
-# (x86_64 Linux) and macOS laptops. Windows-only crates stay out of the checks.
+# The targets we build for: phones (64-bit and 32-bit Android, iPhone and
+# the Apple-silicon iOS simulator via scripts/build-rust-ios.sh), the
+# servers and CI (x86_64 Linux) and macOS laptops. Windows-only crates stay
+# out of the checks. wasm32 is deliberately absent: vmate-shared declares a
+# wasm_js getrandom dep, but nothing builds wasm today, so checking it
+# would gate on a dead code path; add "wasm32-unknown-unknown" with the
+# first real wasm build.
 targets = [
   "aarch64-linux-android",
   "armv7-linux-androideabi",
   "x86_64-unknown-linux-gnu",
   "aarch64-apple-darwin",
+  "aarch64-apple-ios",
+  "aarch64-apple-ios-sim",
 ]
 all-features = true
 
@@ -15,6 +22,13 @@ all-features = true
 # RustSec advisories, unmaintained and yanked crates. Ignore one only with a reason:
 # ignore = [{ id = "RUSTSEC-0000-0000", reason = "..." }]
 yanked = "deny"
+# Explicit, not cargo-deny's defaults (local installs are unpinned; only
+# CI pins cargo-deny): unmaintained/unsound fail only for direct
+# dependencies of workspace crates. A transitive-only unmaintained or
+# unsound advisory is reported but does not fail the check; widening
+# either to "all" is a deliberate decision, not a default drift.
+unmaintained = "workspace"
+unsound = "workspace"
 ignore = [
   # crypto-bigint 0.5 under p256 0.13 (vtop-proof), with no fixed 0.5 release (0.14 is still RC):
   # vtop-proof uses P-256 only for a single-use ephemeral ECDHE scalar that is burned and revealed
@@ -51,6 +65,20 @@ multiple-versions = "warn"
 # Path dependencies between the workspace's own (unpublished) crates are fine.
 wildcards = "deny"
 allow-wildcard-paths = true
+# TLS is rustls + ring with bundled webpki roots everywhere (see the reqwest
+# note in Cargo.toml): the server images carry no system certificates and
+# the phone .so must not grow a second TLS stack. None of these is in
+# Cargo.lock today; the ban stops one arriving transitively unnoticed.
+deny = [
+  { name = "openssl", reason = "TLS is rustls + ring; no system OpenSSL/certificates in the server images or the app" },
+  { name = "openssl-sys", reason = "TLS is rustls + ring; no system OpenSSL/certificates in the server images or the app" },
+  { name = "native-tls", reason = "TLS is rustls + ring with bundled webpki roots on every target" },
+  # reqwest 0.13's `rustls` feature (not used here; see Cargo.toml) means
+  # aws-lc-rs: enabling it, or a transitive dep doing so, must fail here
+  # rather than silently swapping the crypto provider away from ring.
+  { name = "aws-lc-rs", reason = "crypto provider is ring (see the reqwest note in Cargo.toml); aws-lc arrives only via reqwest's unused rustls feature" },
+  { name = "aws-lc-sys", reason = "crypto provider is ring (see the reqwest note in Cargo.toml); aws-lc arrives only via reqwest's unused rustls feature" },
+]
 
 [sources]
 unknown-registry = "deny"

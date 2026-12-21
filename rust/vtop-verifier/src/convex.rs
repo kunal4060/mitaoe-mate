@@ -11,6 +11,9 @@ use serde_json::json;
 pub const PROOF_TICKET: &str = "/internal/proof-ticket";
 /// The verdict on a ticket's proof ([`ProofDone`]).
 pub const PROOF_DONE: &str = "/internal/proof-done";
+/// Largest Convex response body read into memory. The ticket answer is one
+/// short device id; anything bigger is not Convex answering normally.
+const MAX_BODY: usize = 64 * 1024;
 
 /// The verdict sent to [`PROOF_DONE`]: `{ticket, regno}`, or `{ticket, code}`. Convex asks the
 /// engine for the regno's owner hash itself.
@@ -78,10 +81,9 @@ impl ConvexLink for HttpConvex {
             _ => {}
         }
         succeeded(&response)?;
-        let body: Ticketed = response
-            .json()
-            .await
-            .map_err(|error| ConvexError::Unavailable(error.without_url().to_string()))?;
+        let body = read_capped(response).await?;
+        let body: Ticketed = serde_json::from_slice(&body)
+            .map_err(|_| ConvexError::Unavailable("Convex sent a bad ticket answer".into()))?;
         Ok(Some(body.device))
     }
 
@@ -89,6 +91,33 @@ impl ConvexLink for HttpConvex {
         let response = self.post(PROOF_DONE, done).await?;
         succeeded(&response)
     }
+}
+
+/// Reads a response body up to [`MAX_BODY`] bytes, refusing anything larger
+/// instead of buffering an unbounded body from the network.
+async fn read_capped(mut response: reqwest::Response) -> Result<Vec<u8>, ConvexError> {
+    if response
+        .content_length()
+        .is_some_and(|len| len > MAX_BODY as u64)
+    {
+        return Err(ConvexError::Unavailable(
+            "Convex sent an oversized answer".into(),
+        ));
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|error| ConvexError::Unavailable(error.without_url().to_string()))?
+    {
+        if body.len().saturating_add(chunk.len()) > MAX_BODY {
+            return Err(ConvexError::Unavailable(
+                "Convex sent an oversized answer".into(),
+            ));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
 }
 
 fn succeeded(response: &reqwest::Response) -> Result<(), ConvexError> {

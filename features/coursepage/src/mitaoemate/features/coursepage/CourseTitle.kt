@@ -10,11 +10,13 @@ import mitaoemate.core.CoursePart
 @Composable
 internal fun CourseTitle(course: CoursePart, modifier: Modifier = Modifier, large: Boolean = false) {
     Column(modifier) {
+        val codeLine = listOf(course.code, course.label).filter { it.isNotBlank() }.joinToString(" · ")
+        if (codeLine.isNotBlank()) {
+            Text(codeLine, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
         Text(
-            listOf(course.code, course.label).filter { it.isNotBlank() }.joinToString(" · "),
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            course.title.ifBlank { course.code.ifBlank { "Course" } },
+            style = if (large) MaterialTheme.typography.headlineSmallEmphasized else MaterialTheme.typography.titleLargeEmphasized,
         )
-        Text(course.title, style = if (large) MaterialTheme.typography.headlineSmallEmphasized else MaterialTheme.typography.titleLargeEmphasized)
     }
 }

@@ -4,8 +4,6 @@ import com.composables.icons.lucide.LayoutGrid
 import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.Settings
 import com.composables.icons.lucide.SquareActivity
-import mitaoemate.data.AppStore
-import mitaoemate.data.demo
 import mitaoemate.features.admitcard.admitCardFeature
 import mitaoemate.features.attendance.attendanceFeature
 import mitaoemate.features.calendar.calendarFeature
@@ -21,7 +19,9 @@ import mitaoemate.features.profile.profileFeature
 import mitaoemate.features.timetable.timetableFeature
 import mitaoemate.features.vtop.vtopFeature
 import mitaoemate.features.wrapped.wrappedFeature
+import mitaoemate.ui.DEVELOPER
 import mitaoemate.ui.Feature
+import mitaoemate.ui.INBOX
 import mitaoemate.ui.INSPECTOR
 import mitaoemate.ui.MORE
 import mitaoemate.ui.SETTINGS
@@ -46,17 +46,71 @@ val featureGroups: List<Pair<String, List<Feature>>> = listOf(
 // of falling through to an ungated screen.
 val features: List<Feature> = featureGroups.flatMap { it.second } + wrappedFeature + vtopFeature
 
-val builtIns: List<Feature> = listOf(
-    Feature(MORE, "More", Lucide.LayoutGrid) {},
-    Feature(SETTINGS, "Settings", Lucide.Settings) {},
+/** Developer-only built-ins: internal navigation only, never a tab or an external open (below). */
+val developerBuiltIns: List<Feature> = listOf(
     Feature(INSPECTOR, "Inspector", Lucide.SquareActivity) {},
 )
 
-val tabChoices: List<Feature> = features.filterNot { it.fullScreen } + builtIns.filter { it.id != INSPECTOR }
+val builtIns: List<Feature> = listOf(
+    Feature(MORE, "More", Lucide.LayoutGrid) {},
+    Feature(SETTINGS, "Settings", Lucide.Settings) {},
+) + developerBuiltIns
 
-/** Needs a real ERP session: hidden for the demo account ([AppStore.view.account.demo]). */
+/**
+ * Every developer screen's id, registered feature or not ([DEVELOPER] is routed by the shell
+ * directly). Inspector itself renders only behind DeveloperGate (debuggable builds), but that
+ * gate does not stop another app foregrounding a debuggable build onto the log screen, so
+ * these ids are also refused at the external-open boundary.
+ */
+val developerFeatureIds: Set<String> = developerBuiltIns.mapTo(mutableSetOf()) { it.id } + DEVELOPER
+
+val tabChoices: List<Feature> = features.filterNot { it.fullScreen } + builtIns.filter { it.id !in developerFeatureIds }
+
+/** Needs a real ERP session: hidden for the demo account. */
 val notInDemo = setOf(vtopFeature.id)
 
-fun available(f: Feature): Boolean = !(AppStore.view.account.demo && f.id in notInDemo)
+/**
+ * Fail closed in this demo-only build: no legitimate non-demo session exists here (App
+ * blocks one at the shell), so a [notInDemo] feature is unavailable whatever the account
+ * slice momentarily says. Judging by standing alone let it open during sign-in/out
+ * transitions — account already signed out, or naming DEMO2026 before its standing flips
+ * to Demo — when `demo` reads false. Revisit with [externallyOpenable] when ERP login lands.
+ */
+fun available(f: Feature): Boolean = f.id !in notInDemo
 
 fun featureById(id: String): Feature? = (features + builtIns).firstOrNull { it.id == id }
+
+/**
+ * The exact screens a legitimate outside sender names today: the launcher shortcuts
+ * (timetable/attendance/exams), the three widgets (the same three), the change
+ * notifications (inbox, plus pageOf's attendance/marks/timetable/exams/grades/coursepage/
+ * calendar), the live-update notifications (timetable/exams) and the shared-file Docs
+ * landing (docs, conditional on where the student still is). Nothing else sends the
+ * "open" extra, so nothing else is allowlisted: the previous rule — every registered
+ * non-developer, non-full-screen feature — also let any other app foreground Fees,
+ * Profile, Admit card, Notices, OD, More and Settings, clearing the student's nav stack
+ * whenever the named screen was one of their tabs. A new sender adds its id here, with
+ * its test; it does not inherit the whole registry.
+ */
+private val externallyOpenableIds = setOf(
+    INBOX, "timetable", "attendance", "exams", "marks", "grades", "coursepage", "calendar", "docs",
+)
+
+/**
+ * The allowlist for a screen opened from outside the app (the exported MainActivity's "open"
+ * extra: launcher shortcuts, widgets and notifications, but equally any other app's explicit
+ * intent, which cannot be told apart from our own PendingIntents). Only
+ * [externallyOpenableIds] may be opened that way; developer screens such as the Inspector
+ * are reached by internal navigation in a debuggable build, never from outside. The
+ * developer/[notInDemo]/full-screen refusals stay as a second gate, so an id added to the
+ * set above still cannot open the hidden in-app ERP browser ([vtopFeature], in no group and
+ * in [notInDemo] until real ERP login lands) or Wrapped if either is ever listed there by
+ * mistake; revisit when ERP login makes the browser a listed feature.
+ */
+fun externallyOpenable(id: String): Boolean {
+    if (id !in externallyOpenableIds) return false
+    if (id in developerFeatureIds || id in notInDemo) return false
+    if (id == INBOX) return true
+    val feature = featureById(id) ?: return false
+    return !feature.fullScreen
+}

@@ -15,13 +15,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import mitaoemate.core.ConfigPreviewKind
+import kotlinx.coroutines.launch
 import mitaoemate.core.CustomRow
 import mitaoemate.core.InstallChannel
+import mitaoemate.data.AppScope
 import mitaoemate.data.AppStore
 import mitaoemate.features.developer.UpdatePreviewKind
 import mitaoemate.features.settings.AppIcon
 import mitaoemate.features.settings.SettingsEnv
 import mitaoemate.observability.Log
+import mitaoemate.platform.isSafeExternalUrl
+import mitaoemate.platform.isTrustedRemoteConfigUrl
+import mitaoemate.platform.isTrustedUpdateUrl
 
 /** Android implementation of [HostAppActions] backed by Play, WorkManager, and Activity APIs. */
 class AndroidHostAppActions(private val activity: Activity) : HostAppActions {
@@ -48,12 +53,19 @@ class AndroidHostAppActions(private val activity: Activity) : HostAppActions {
             val config = AppStore.view.clientConfig
             val update = config.update ?: return null
             val buildKey = update.latestBuild ?: 1uL
-            if (!update.updateAvailable || update.forceUpdate || remoteUpdateDismissedForBuild == buildKey) return null
+            // No pill without somewhere for its button to go.
+            if (!update.updateAvailable || update.forceUpdate ||
+                !isTrustedUpdateUrl(update.updateUrl, config.installChannel) ||
+                remoteUpdateDismissedForBuild == buildKey
+            ) {
+                return null
+            }
             return UpdatePill.RemoteAvailable(
                 version = update.latestVersion,
                 note = update.note,
                 url = update.updateUrl,
-                isSideload = config.installChannel != InstallChannel.PLAY,
+                isSideload = config.installChannel == InstallChannel.SIDELOAD ||
+                    config.installChannel == InstallChannel.DEBUG,
             )
         }
 
@@ -61,7 +73,12 @@ class AndroidHostAppActions(private val activity: Activity) : HostAppActions {
         get() = PlayUpdate.blocked
 
     override val updateStoreName: String
-        get() = if (AppStore.view.clientConfig.installChannel == InstallChannel.PLAY) "Google Play" else "GitHub Releases"
+        get() = when (AppStore.view.clientConfig.installChannel) {
+            InstallChannel.PLAY -> "Google Play"
+            InstallChannel.SIDELOAD, InstallChannel.DEBUG -> "GitHub Releases"
+            // No destination to name (pre-boot placeholder); never claim one.
+            InstallChannel.UNAVAILABLE -> ""
+        }
 
     override fun syncNow() {
         BackgroundSync.runNow(activity)
@@ -111,18 +128,28 @@ class AndroidHostAppActions(private val activity: Activity) : HostAppActions {
     }
 
     override fun openUpdateUrl(url: String) {
-        val trimmed = url.trim()
-        val isPlayUrl = trimmed.startsWith("https://play.google.com/store/apps/details?id=")
+        // Second gate behind the Rust evaluator's allowlist (client_config.rs), shared
+        // with every other platform's opener: this serves remote-config update/APK/
+        // notice URLs, so it must never open an arbitrary HTTPS host — including
+        // userinfo-disguised ones like https://github.com@evil.example/app.apk, whose
+        // real host is evil.example.
+        val channel = AppStore.view.clientConfig.installChannel
+        val uri = runCatching { Uri.parse(url.trim()) }.getOrNull()
+        if (uri == null || !isTrustedRemoteConfigUrl(url, channel) || !isSafeExternalUrl(url)) {
+            Log.warn("update", "refused untrusted update url")
+            return
+        }
+        val isPlayUrl = uri.host.equals("play.google.com", ignoreCase = true)
         if (isPlayUrl && AppStore.view.clientConfig.installChannel == InstallChannel.PLAY) {
             PlayUpdate.updateNow(activity)
             return
         }
-        if (trimmed.startsWith("https://")) {
-            runCatching {
-                activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(trimmed)))
-            }.onFailure { e ->
-                Log.warn("update", "open update url failed: ${e::class.simpleName}")
-            }
+        runCatching {
+            // BROWSABLE, as in the generic opener: only a browser (or a verified
+            // app link) may take this, never an arbitrary app claiming the host.
+            activity.startActivity(Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE))
+        }.onFailure { e ->
+            Log.warn("update", "open update url failed: ${e::class.simpleName}")
         }
     }
 
@@ -140,9 +167,14 @@ class AndroidHostAppActions(private val activity: Activity) : HostAppActions {
         applySync = { BackgroundSync.apply(appContext) },
         refreshWidgets = { Widgets.refresh(appContext) },
         onInsightsChanged = {
+            // ClassMode first, on AppScope: this chain runs in the settings screen's
+            // scope, so leaving mid-chain cancelled it before the refresh was ever
+            // entered — NonCancellable inside refresh can't help a call never made.
+            // Parallel with LiveUpdates below is already the onStop pattern, and the
+            // schedule/retry alarms are separate PendingIntents for exactly that.
+            AppScope.launch { ClassMode.refresh(appContext, "classmode.insights") }
             Widgets.refresh(appContext)
             LiveUpdates.refresh(appContext, "settings.insights")
-            ClassMode.refresh(appContext, "classmode.insights")
             CalendarSync.sync(appContext, "calendar.insights")
         },
         extraCustomRow = { id -> HostSettingRow(id) },

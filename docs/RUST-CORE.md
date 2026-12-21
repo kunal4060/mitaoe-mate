@@ -24,13 +24,14 @@ aligns with that: `vtop-proto` is *not* renamed in place; it stays frozen as
 the reference implementation until `erp-proto` is wired in, then it is
 deleted.
 
-## 1. Inventory: 14 workspace crates, 149,519 LOC
+## 1. Inventory: 14 legacy workspace crates, 149,519 LOC (plus 3 new members, not inventoried here)
 
 Workspace: `rust/Cargo.toml`, resolver 2, pinned `nightly-2026-11-01`
 (`rust/rust-toolchain.toml`, needed for `-Zbuild-std` Android builds).
 `vtop-proto/fuzz` and `vtop-proof/fuzz` are excluded sub-workspaces.
-`rust/erp-proto/` (new, standalone, own empty `[workspace]`) is **not** a
-member yet and is not counted below.
+`rust/erp-proto/`, `rust/public-proto/` and `rust/mmate-mcp/` (new
+MITAOE crates) **are** workspace members now (17 members in all) and are
+not counted in the legacy inventory below.
 
 | Crate | .rs files | LOC | Ships to | Internal deps (path) |
 |---|---:|---:|---|---|
@@ -108,8 +109,10 @@ disappear with the features, not be renamed.
   the VIT-AP CA. Only meaningful with the backend that consumes the proof.
   Delete unless/until MITAOE grows an account system that needs it — it can
   be resurrected from upstream history, it should not be maintained
-  speculatively. Note it is a *default* feature of `vmate-core`/`vmate-ffi`
-  (`proof`), so removal touches both Cargo.tomls and
+  speculatively. Note it is *not* a default feature any more:
+  `vmate-core`/`vmate-ffi` both have `default = []`, and `proof` (or
+  `remote-server`) must be enabled explicitly to compile it — removal
+  still touches both Cargo.tomls and
   `vmate-core/src/remote/{account_proof,plugins}.rs`.
 - Outing/biometric/mess/Gmail-OTP features threaded through
   `vtop-analytics` (`outing.rs`, `biometric.rs`), `vmate-domain`
@@ -195,7 +198,7 @@ before internal pruning of VTOP features.
 | `vtop-analytics` | keep + rename + re-point | `erp-analytics` | depends on `erp-proto` types instead of `vtop-proto`; re-verify MITAOE rules; drop outing/biometric modules |
 | `vmate-shared` | keep + rename, deferred | `mmate-shared` | only if backend happens; else drop in the same phase as convex |
 | `vtop-client` | replace content | `erp-client` | keep transport/clock/session shape; new MasterSoft session/auth after recon. Rename only once content is replaced, so the name never lies |
-| `vtop-proto` | drop (superseded) | — | frozen reference until `erp-proto` (new, standalone today) is wired into workspace + analytics + client; then delete incl. captcha model/fixtures/CA. Do **not** rename to `erp-proto` — that name is taken by the new crate |
+| `vtop-proto` | drop (superseded) | — | frozen reference until `erp-proto` (new, already a workspace member) is wired into analytics + client; then delete incl. captcha model/fixtures/CA. Do **not** rename to `erp-proto` — that name is taken by the new crate |
 | `convex-client` | keep as-is, deferred | `convex-client` | generic name already; wire in only with a backend decision |
 | `vitian-proto` | drop | — | no MITAOE equivalent |
 | `vtop-proof` | drop | — | backend account proof; resurrect from upstream if ever needed |
@@ -249,9 +252,8 @@ cargo on the VM); CI is the verifier.
   commit is wrong.
 - **Phase 3 — wire `erp-proto`, replace client, delete `vtop-proto`.**
   Gated on ERP recon (real MasterSoft pages; no guessed URLs). Steps:
-  (a) delete `erp-proto`'s standalone `[workspace]` table, add it to
-  workspace members, switch its deps to `workspace = true` (its Cargo.toml
-  already documents this); (b) re-point `erp-analytics` (rename
+  (a) done — `erp-proto` is a workspace member with `workspace = true`
+  deps; (b) re-point `erp-analytics` (rename
   `vtop-analytics` in this same window, since its dep changes anyway) and
   the new `erp-client` at `erp-proto` types; (c) build `erp-client` from
   `vtop-client`'s shape with MasterSoft session/auth — new crate, old one

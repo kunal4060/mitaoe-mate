@@ -85,14 +85,18 @@ internal fun RunDetails(run: Run, now: Long, background: Color) {
                 style = MaterialTheme.typography.labelSmall.nums(),
                 color = scheme.onSurfaceVariant,
             )
-            Button(
-                { inspector.open(run.id) },
-                Modifier.height(36.dp).testTag("activity.log"),
-                variant = ButtonVariant.Tonal,
-                size = ButtonSize.Sm,
-                prefix = Lucide.SquareActivity,
-            ) {
-                Text("Details", style = MaterialTheme.typography.labelLarge)
+            // Debug-only: Details opens the run in the Inspector Flow screen, which
+            // DeveloperGate blocks in release — showing it there is a dead end.
+            if (isDebugBuild()) {
+                Button(
+                    { inspector.open(run.id) },
+                    Modifier.testTag("activity.log"),
+                    variant = ButtonVariant.Tonal,
+                    size = ButtonSize.Sm,
+                    prefix = Lucide.SquareActivity,
+                ) {
+                    Text("Details", style = MaterialTheme.typography.labelLarge)
+                }
             }
         }
     }
@@ -129,7 +133,7 @@ private fun StepBar(step: RunStep, now: Long, from: Long, total: Long) {
     val color = stepColor(step.state)
     val phase = if (step.state == StepState.RUNNING) rememberStripePhase() else null
     val axis = total.coerceAtLeast(1).toFloat()
-    val start = ((step.startT - from) / axis).coerceIn(0f, 1f)
+    val start = (diffMs(step.startT, from) / axis).coerceIn(0f, 1f)
     val length = (step.msOf(now) / axis).coerceIn(0f, 1f)
     Box(
         Modifier.padding(start = 15.dp, top = 6.dp, bottom = 2.dp).fillMaxWidth().height(6.dp).drawBehind {
@@ -151,15 +155,20 @@ private fun whyOf(step: RunStep): String? = when (step.state) {
 }
 
 /** Hits of one page in a row (5 class histories) as one row: how many, and their mean time. */
-private class Hits(val name: String, val status: String, val ok: Boolean, val ms: MutableList<Long>)
+private class Hits(val name: String, val status: String, val ok: Boolean, val ms: MutableList<Long>) {
+    /** Every hit folded in, timed or not: the ×n the row shows. */
+    var total = 1
+}
 
 private fun foldHits(pages: List<PageHit>): List<Hits> {
     val rows = mutableListOf<Hits>()
     for (hit in pages) {
         val last = rows.lastOrNull()
         val ms = listOfNotNull(hit.ms)
-        if (last != null && last.name == hit.name && last.ok && hit.ok) last.ms += ms
-        else rows += Hits(hit.name, hit.status, hit.ok, ms.toMutableList())
+        if (last != null && last.name == hit.name && last.ok && hit.ok) {
+            last.ms += ms
+            last.total++
+        } else rows += Hits(hit.name, hit.status, hit.ok, ms.toMutableList())
     }
     return rows
 }
@@ -170,13 +179,16 @@ private fun HitRow(hits: Hits, maxHit: Long) {
     val danger = AppTheme.tones.danger.base
     val bad = !hits.ok
     val n = hits.ms.size
-    val avg = if (n == 0) null else hits.ms.sum() / n
+    // Double sum: a torn log's huge ms values overflow a Long sum and wrap
+    // the mean negative. ×n counts every hit, not only the timed ones —
+    // five hits with two timings read "×2" before.
+    val avg = if (n == 0) null else (hits.ms.sumOf { it.toDouble() } / n).toLong()
     Row(Modifier.padding(start = 15.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
             buildAnnotatedString {
                 if (bad) withStyle(SpanStyle(color = danger, fontWeight = FontWeight.SemiBold)) { append(hits.status + " ") }
                 append(hits.name)
-                if (n > 1) append(" ×$n")
+                if (hits.total > 1) append(" ×${hits.total}")
             },
             Modifier.weight(1f),
             style = MaterialTheme.typography.labelSmall.nums(),

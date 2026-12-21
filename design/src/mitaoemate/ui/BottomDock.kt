@@ -1,6 +1,7 @@
 package mitaoemate.ui
 
 import androidx.compose.runtime.*
+import mitaoemate.data.LocalPageVisible
 
 /** What can sit in the bottom dock, highest priority first: one shows at a time, the rest wait. */
 enum class DockTier { Toast, Update }
@@ -11,16 +12,21 @@ enum class DockTier { Toast, Update }
  */
 object BottomDockState {
     var toastVisible by mutableStateOf(false)
-    private val updateOfferKeys = mutableStateListOf<String>()
+
+    // Refcounted by key: the same offer can be tracked by two composed screens at once
+    // (e.g. a paused banner under its status sheet), and one of them leaving must not
+    // unregister the other's offer and let the pill reappear over it.
+    private val updateOfferKeys = mutableStateMapOf<String, Int>()
 
     val screenOffersUpdate: Boolean get() = updateOfferKeys.isNotEmpty()
 
     fun registerUpdateOffer(key: String) {
-        if (key !in updateOfferKeys) updateOfferKeys.add(key)
+        updateOfferKeys[key] = (updateOfferKeys[key] ?: 0) + 1
     }
 
     fun unregisterUpdateOffer(key: String) {
-        updateOfferKeys.remove(key)
+        val count = updateOfferKeys[key] ?: return
+        if (count <= 1) updateOfferKeys.remove(key) else updateOfferKeys[key] = count - 1
     }
 
     /** How many lower tiers are queued behind [tier], for a "+n" hint on it. */
@@ -30,11 +36,20 @@ object BottomDockState {
     }
 }
 
-/** Marks that this screen shows its own Update button while [active], so the dock pill steps aside. */
+/**
+ * Marks that this screen shows its own Update button while [active], so the dock pill steps aside.
+ * Only while the screen is the visible one: warm neighbour tabs and pages covered by a pushed
+ * screen stay composed, and their off-screen Update button must not suppress the pill on the
+ * screen the student is actually looking at. Sheets sit outside the shell's page locals, where
+ * [LocalPageVisible] defaults to visible, as they should.
+ */
 @Composable
 fun TrackScreenUpdateOffer(key: String, active: Boolean) {
-    DisposableEffect(key, active) {
-        if (active) BottomDockState.registerUpdateOffer(key)
-        onDispose { BottomDockState.unregisterUpdateOffer(key) }
+    val offering = active && LocalPageVisible.current
+    DisposableEffect(key, offering) {
+        if (offering) BottomDockState.registerUpdateOffer(key)
+        // Only unregister what this instance registered: an inactive tracker disposing
+        // must not steal a same-key active tracker's registration.
+        onDispose { if (offering) BottomDockState.unregisterUpdateOffer(key) }
     }
 }

@@ -13,7 +13,7 @@ use std::time::Duration;
 use vtop_proto::http::Response as ProtoResponse;
 
 /// A request with its final headers (the defaults and `Cookie` included).
-/// `Debug` shows only the method and the URL without its query: headers
+/// `Debug` shows only the method and the URL without its query or fragment: headers
 /// carry cookies, the body a password or OTP, a download's query the CSRF
 /// token.
 pub struct Hop {
@@ -32,7 +32,7 @@ pub struct Hop {
 
 impl fmt::Debug for Hop {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let url = self.url.split('?').next().unwrap_or_default();
+        let url = super::strip_query(&self.url);
         write!(formatter, "Hop({} {url})", self.method)
     }
 }
@@ -71,7 +71,7 @@ impl std::error::Error for TransportError {}
 /// A hop's answer as it came (a 3xx too). `url` is the URL that answered.
 /// The body is in memory, or (reqwest) still on the wire, so a download
 /// can stream and a head-only call can drop it unread. `Debug` shows the
-/// status and the URL without its query.
+/// status and the URL without its query or fragment.
 pub struct HopResponse {
     pub status: u16,
     pub headers: Vec<(String, String)>,
@@ -89,7 +89,7 @@ enum Body {
 
 impl fmt::Debug for HopResponse {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let url = self.url.split('?').next().unwrap_or_default();
+        let url = super::strip_query(&self.url);
         write!(formatter, "HopResponse({} {url})", self.status)
     }
 }
@@ -174,6 +174,36 @@ impl HopResponse {
         }
     }
 
+    /// The whole body, refusing one over `limit` bytes instead of buffering
+    /// whatever a server (or a redirect target) chooses to send.
+    pub async fn bytes_limited(mut self, limit: usize) -> Result<Vec<u8>, TransportError> {
+        if self
+            .content_length()
+            .is_some_and(|size| size > limit as u64)
+        {
+            return Err(TransportError::Other(format!(
+                "response body over {limit} bytes"
+            )));
+        }
+        let mut body = Vec::new();
+        while let Some(chunk) = self.chunk().await? {
+            if body.len().saturating_add(chunk.len()) > limit {
+                return Err(TransportError::Other(format!(
+                    "response body over {limit} bytes"
+                )));
+            }
+            body.extend_from_slice(&chunk);
+        }
+        Ok(body)
+    }
+
+    /// [`Self::read`] with [`Self::bytes_limited`]'s cap.
+    pub async fn read_limited(self, limit: usize) -> Result<ProtoResponse, TransportError> {
+        let mut head = self.head();
+        head.body = self.bytes_limited(limit).await?;
+        Ok(head)
+    }
+
     /// The whole answer, body read.
     pub async fn read(self) -> Result<ProtoResponse, TransportError> {
         let mut head = self.head();
@@ -233,6 +263,12 @@ impl Transport for Reqwest {
                 .timeout(hop.timeout)
                 .body(hop.body);
             for (name, value) in &hop.headers {
+                // `builder.header` panics on an invalid name/value; a cookie
+                // value from outside must be an error, never a crash.
+                let name = reqwest::header::HeaderName::from_bytes(name.as_bytes())
+                    .map_err(|_| TransportError::Other("bad header name".to_string()))?;
+                let value = reqwest::header::HeaderValue::from_str(value)
+                    .map_err(|_| TransportError::Other("bad header value".to_string()))?;
                 builder = builder.header(name, value);
             }
             let response = self.0.execute(builder.build()?).await?;

@@ -63,14 +63,15 @@ impl AutofillState {
         gmail: Option<&GmailAccount>,
         forwarding_enabled: bool,
     ) -> Self {
-        let forwarding = if !forwarding_enabled {
+        // `ready_for_sync` alone never promotes a source that is not usable for
+        // auto-fill at all: the two flags are independent inputs here, and an
+        // inconsistent pair must fail closed, not skip the confirmation step.
+        let forwarding = if !forwarding_enabled || !forwarding_uses.usable_for_autofill {
             ForwardingAutofill::Off
         } else if forwarding_uses.ready_for_sync {
             ForwardingAutofill::ReadyForSync
-        } else if forwarding_uses.usable_for_autofill {
-            ForwardingAutofill::AutofillOnly
         } else {
-            ForwardingAutofill::Off
+            ForwardingAutofill::AutofillOnly
         };
         let picked = if forwarding_enabled {
             picked
@@ -79,7 +80,10 @@ impl AutofillState {
         };
         let gmail = match gmail {
             None => GmailAutofill::Disconnected,
-            Some(account) if account.needs_reconnect => GmailAutofill::NeedsReconnect,
+            // An ended grant needs reconnecting whatever the derived flag says.
+            Some(account) if account.needs_reconnect || account.ended => {
+                GmailAutofill::NeedsReconnect
+            }
             Some(_) => GmailAutofill::Ready,
         };
         Self {
@@ -145,8 +149,13 @@ impl AutofillState {
     /// Why no code can be filled in while nothing is in use.
     fn not_ready(&self) -> PauseReason {
         match self.selected() {
-            OtpSource::Gmail => PauseReason::GmailReconnect,
-            OtpSource::Forwarding => PauseReason::NotSetUp,
+            // Never connected is "not set up", not "needs reconnecting": the
+            // reconnect copy sends a student who has no Gmail grant hunting for
+            // a reconnect action that does not exist for them.
+            OtpSource::Gmail if self.gmail == GmailAutofill::NeedsReconnect => {
+                PauseReason::GmailReconnect
+            }
+            OtpSource::Gmail | OtpSource::Forwarding => PauseReason::NotSetUp,
         }
     }
 }
@@ -242,6 +251,20 @@ impl fmt::Debug for SolveEffect {
     }
 }
 
+/// Most codes one round may submit. A pull that keeps surfacing distinct junk
+/// (a mis-parsed date, phone number, an old mail's code) must not burn a VTOP
+/// attempt every few seconds until expiry — that is how an account gets locked
+/// by its own auto-fill. Past the cap the solve only pulls, so the resend round
+/// (which clears `tried`) gets a fresh, bounded set of attempts.
+const MAX_SUBMITS_PER_ROUND: usize = 8;
+
+/// Whether a pulled string is shaped like a VTOP code at all: 4–64 printable
+/// non-whitespace ASCII, the same shape `vtop_proto`'s `OtpCode` accepts.
+/// Anything else is parser junk, never a submit.
+fn code_shaped(code: &str) -> bool {
+    (4..=64).contains(&code.len()) && code.bytes().all(|byte| (0x21..=0x7e).contains(&byte))
+}
+
 /// One background solve: the source in use, the code's round and the codes tried.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Solve {
@@ -249,8 +272,17 @@ pub struct Solve {
     /// When the round's code was mailed (unix seconds).
     issued_at: u64,
     resent: bool,
+    /// The one resend was asked for and its answer is still due: only then
+    /// (or before any resend) may a `Resent` start a new round. A duplicate
+    /// or replayed `Resent` must not clear `tried` again, or the per-round
+    /// submit cap could be reset without bound.
+    awaiting_resend: bool,
     /// Codes already submitted: a code VTOP turned down isn't sent again.
     tried: HashSet<String>,
+    /// Terminal outcome once `Done` was emitted: later events (a stray pull or
+    /// resend racing the driver's return) replay it instead of resurrecting
+    /// the solve and submitting/resending after it finished.
+    done: Option<Option<PauseReason>>,
 }
 
 impl fmt::Debug for Solve {
@@ -260,24 +292,34 @@ impl fmt::Debug for Solve {
             .field("issued_at", &self.issued_at)
             .field("resent", &self.resent)
             .field("tried_count", &self.tried.len())
+            .field("done", &self.done.is_some())
             .finish()
     }
 }
 
 impl Solve {
     /// A solve for the code mailed at `issued_at` (unix seconds; None: `now`) with its first
-    /// pull, or why it can't start (the pick isn't set up).
+    /// pull, or why it can't start. This is the background (nobody watching) solve, so
+    /// the pick must be ready for background sync, not merely usable interactively:
+    /// forwarding that is still `AutofillOnly` (waiting on confirmation / a first OTP)
+    /// must not pull or submit codes unattended just because a caller forgot to gate
+    /// on [`AutofillState::background_sync_available`] first.
     pub fn start(
         state: &AutofillState,
         issued_at: Option<u64>,
         now: u64,
     ) -> Result<(Self, SolveEffect), PauseReason> {
+        if !state.background_sync_available() {
+            return Err(state.not_ready());
+        }
         let source = state.in_use().ok_or_else(|| state.not_ready())?;
         let solve = Self {
             source,
-            issued_at: issued_at.unwrap_or(now),
+            issued_at: clamp_issued_at(issued_at.unwrap_or(now), now),
             resent: false,
+            awaiting_resend: false,
             tried: HashSet::new(),
+            done: None,
         };
         let pull = solve.pull(0);
         Ok((solve, pull))
@@ -289,7 +331,7 @@ impl Solve {
 
     /// When the round's code expires (unix seconds).
     pub fn deadline(&self) -> u64 {
-        self.issued_at + OTP_LIFETIME_S
+        self.issued_at.saturating_add(OTP_LIFETIME_S)
     }
 
     fn pull(&self, after_ms: u64) -> SolveEffect {
@@ -300,12 +342,34 @@ impl Solve {
     }
 }
 
+/// An issued-at from the future (VTOP's clock ahead of the phone, or a
+/// corrupt stored timestamp) clamps to `now` plus the since-slack:
+/// unclamped, the deadline sits that far ahead and the solve pulls
+/// for a code "since" a time that has not happened, for as long as
+/// the timestamp is wrong — a day, or near `u64::MAX`, forever.
+fn clamp_issued_at(issued_at: u64, now: u64) -> u64 {
+    issued_at.min(now.saturating_add(SINCE_SLACK_S))
+}
+
 /// `solve` after `event`, and what the driver does next.
 pub fn next(mut solve: Solve, event: SolveEvent) -> (Solve, SolveEffect) {
+    if let Some(why) = &solve.done {
+        return (solve.clone(), SolveEffect::Done { why: why.clone() });
+    }
     let done = |why| SolveEffect::Done { why };
     let effect = match event {
-        SolveEvent::Pulled { code: Some(code) } if solve.tried.insert(code.clone()) => {
-            SolveEffect::Submit { code }
+        // Trimmed before submitting and before the tried-check: mail parsers can
+        // carry surrounding whitespace, and " 482913 " turned down must not let the
+        // same code be submitted again as "482913" (a wasted VTOP attempt). Only
+        // code-shaped strings submit, and only up to the per-round cap.
+        SolveEvent::Pulled { code: Some(code) }
+            if code_shaped(code.trim())
+                && solve.tried.len() < MAX_SUBMITS_PER_ROUND
+                && solve.tried.insert(code.trim().to_owned()) =>
+        {
+            SolveEffect::Submit {
+                code: code.trim().to_owned(),
+            }
         }
         SolveEvent::Pulled { .. }
         | SolveEvent::PullFailed(PullFailure::Retry)
@@ -324,14 +388,32 @@ pub fn next(mut solve: Solve, event: SolveEvent) -> (Solve, SolveEffect) {
         SolveEvent::SubmitFailed => done(Some(PauseReason::CodeRefused)),
         SolveEvent::Expired if !solve.resent => {
             solve.resent = true;
+            solve.awaiting_resend = true;
             SolveEffect::Resend
         }
-        SolveEvent::Expired | SolveEvent::ResendFailed => done(Some(PauseReason::NoCode)),
-        SolveEvent::Resent { sent_at, now } => {
-            solve.issued_at = sent_at.unwrap_or(now);
+        SolveEvent::Expired => done(Some(PauseReason::NoCode)),
+        // A resend failure only ends the solve when a resend was actually
+        // asked for; a stray/duplicate one is not evidence no code is coming.
+        SolveEvent::ResendFailed if solve.awaiting_resend => done(Some(PauseReason::NoCode)),
+        SolveEvent::ResendFailed => solve.pull(PULL_EVERY_MS),
+        SolveEvent::Resent { sent_at, now } if !solve.resent || solve.awaiting_resend => {
+            solve.issued_at = clamp_issued_at(sent_at.unwrap_or(now), now);
+            // A new round: VTOP may re-mail the same digits, and a code turned
+            // down last round is the live code now — it must be submittable.
+            solve.tried.clear();
+            // This was the one resend, whoever asked for it: a later expiry gives
+            // up instead of asking VTOP for yet another code.
+            solve.resent = true;
+            solve.awaiting_resend = false;
             solve.pull(0)
         }
+        // Duplicate/replayed resend: keep the round (and its tried set and
+        // deadline) exactly as it was.
+        SolveEvent::Resent { .. } => solve.pull(PULL_EVERY_MS),
     };
+    if let SolveEffect::Done { why } = &effect {
+        solve.done = Some(why.clone());
+    }
     (solve, effect)
 }
 
@@ -449,6 +531,12 @@ mod tests {
         };
         assert_eq!(waiting_confirmation.in_use(), Some(OtpSource::Forwarding));
         assert!(!waiting_confirmation.background_sync_available());
+        // The background solve itself refuses an AutofillOnly source, even
+        // though the same source may fill a code interactively.
+        assert_eq!(
+            Solve::start(&waiting_confirmation, None, 5000).unwrap_err(),
+            PauseReason::NotSetUp
+        );
 
         let confirmed = AutofillState {
             forwarding: ForwardingAutofill::ReadyForSync,
@@ -489,6 +577,25 @@ mod tests {
         assert_eq!(no_gmail.selected(), OtpSource::Gmail);
         assert_eq!(no_gmail.in_use(), None);
         assert!(!no_gmail.background_sync_available());
+
+        // Inconsistent readiness inputs fail closed: `ready_for_sync` without
+        // usable auto-fill is Off, and an ended Gmail grant needs reconnecting
+        // even when its derived flag was not set.
+        let mut ended = gmail.clone();
+        ended.ended = true;
+        let inconsistent = AutofillState::from_parts(
+            Some(OtpSource::Gmail),
+            ForwardingUses {
+                usable_for_autofill: false,
+                ready_for_sync: true,
+            },
+            Some(&ended),
+            true,
+        );
+        assert_eq!(inconsistent.forwarding, ForwardingAutofill::Off);
+        assert_eq!(inconsistent.gmail, GmailAutofill::NeedsReconnect);
+        assert_eq!(inconsistent.in_use(), None);
+        assert!(!inconsistent.background_sync_available());
     }
 
     fn forwarding() -> AutofillState {
@@ -522,15 +629,25 @@ mod tests {
             Solve::start(&AutofillState::default(), None, 0).unwrap_err(),
             PauseReason::NotSetUp
         );
+        // Picked Gmail but never connected: not set up, not "needs reconnecting".
         let gmail = AutofillState {
             picked: Some(OtpSource::Gmail),
             ..forwarding()
         };
         assert_eq!(
             Solve::start(&gmail, None, 0).unwrap_err(),
+            PauseReason::NotSetUp
+        );
+        assert_eq!(gmail.sync_blocked(), Some(PauseReason::NotSetUp));
+        let reconnect = AutofillState {
+            gmail: GmailAutofill::NeedsReconnect,
+            ..gmail
+        };
+        assert_eq!(
+            Solve::start(&reconnect, None, 0).unwrap_err(),
             PauseReason::GmailReconnect
         );
-        assert_eq!(gmail.sync_blocked(), Some(PauseReason::GmailReconnect));
+        assert_eq!(reconnect.sync_blocked(), Some(PauseReason::GmailReconnect));
         assert_eq!(forwarding().sync_blocked(), None);
         let (solve, first) = Solve::start(&forwarding(), None, 5000).unwrap();
         assert_eq!(solve.deadline(), 5000 + OTP_LIFETIME_S);
@@ -540,6 +657,39 @@ mod tests {
                 since: 4970,
                 after_ms: 0
             }
+        );
+    }
+
+    #[test]
+    fn a_future_issued_at_clamps_instead_of_waiting_forever() {
+        // Issued a day ahead of the phone clock: the deadline is
+        // now + slack + lifetime (5210), not 5000 + 86400 + 180, and
+        // the first pull looks since now, not since tomorrow.
+        let (started, first) = Solve::start(&forwarding(), Some(5000 + 86_400), 5000).unwrap();
+        assert_eq!(started.deadline(), 5000 + SINCE_SLACK_S + OTP_LIFETIME_S);
+        assert_eq!(
+            first,
+            SolveEffect::Pull {
+                since: 5000,
+                after_ms: 0
+            }
+        );
+        // A corrupt near-u64::MAX stamp clamps the same way, and the
+        // deadline addition itself saturates.
+        let (started, _) = Solve::start(&forwarding(), Some(u64::MAX), 5000).unwrap();
+        assert_eq!(started.deadline(), 5000 + SINCE_SLACK_S + OTP_LIFETIME_S);
+        // A resent code stamped in the future clamps too.
+        let (resent, effects) = solve([SolveEvent::Resent {
+            sent_at: Some(u64::MAX),
+            now: 2000,
+        }]);
+        assert_eq!(resent.deadline(), 2000 + SINCE_SLACK_S + OTP_LIFETIME_S);
+        assert_eq!(
+            effects.last(),
+            Some(&SolveEffect::Pull {
+                since: 2000,
+                after_ms: 0
+            })
         );
     }
 
@@ -677,6 +827,43 @@ mod tests {
     }
 
     #[test]
+    fn junk_pulls_never_submit_and_submits_are_capped_per_round() {
+        // Parser junk (internal whitespace, too short/long, non-ASCII) pulls again
+        // instead of burning a VTOP attempt.
+        for junk in ["482 913", "123", "x".repeat(65).as_str(), "482913\u{1f525}"] {
+            let (_, effects) = solve([pulled(Some(junk))]);
+            assert!(
+                matches!(effects.last(), Some(SolveEffect::Pull { .. })),
+                "{junk:?} must not submit"
+            );
+        }
+        // Distinct code-shaped junk submits at most MAX_SUBMITS_PER_ROUND times;
+        // further pulls wait for expiry/resend instead of trying every string.
+        let mut events = Vec::new();
+        for i in 0..(MAX_SUBMITS_PER_ROUND + 4) {
+            events.push(pulled(Some(&format!("junk{i:04}"))));
+            events.push(SolveEvent::Rejected);
+        }
+        let (_, effects) = solve(events);
+        let submits = effects
+            .iter()
+            .filter(|e| matches!(e, SolveEffect::Submit { .. }))
+            .count();
+        assert_eq!(submits, MAX_SUBMITS_PER_ROUND);
+        // Terminal is terminal: events after Done replay it, never resubmit/resend.
+        let (done_solve, effects) = solve([
+            pulled(Some("482913")),
+            SolveEvent::Accepted,
+            pulled(Some("999999")),
+            SolveEvent::Expired,
+        ]);
+        assert_eq!(effects[2], SolveEffect::Done { why: None });
+        assert_eq!(effects[3], SolveEffect::Done { why: None });
+        assert_eq!(effects[4], SolveEffect::Done { why: None });
+        let _ = done_solve;
+    }
+
+    #[test]
     fn clipboard_otp_candidate_accepts_codes_and_rejects_noise() {
         assert_eq!(clipboard_otp_candidate(" 482913 "), Some("482913".into()));
         assert_eq!(clipboard_otp_candidate("7Kq#9Pm"), Some("7Kq#9Pm".into()));
@@ -690,5 +877,85 @@ mod tests {
         assert_eq!(clipboard_otp_candidate("https://a.b/1"), None);
         assert_eq!(clipboard_otp_candidate("a1@b.com"), None);
         assert_eq!(clipboard_otp_candidate("12345678901234567"), None);
+    }
+
+    #[test]
+    fn a_resent_code_with_the_same_digits_can_be_submitted_again() {
+        let (_, effects) = solve([
+            pulled(Some("482913")),
+            SolveEvent::Rejected,
+            SolveEvent::Expired,
+            SolveEvent::Resent {
+                sent_at: Some(6000),
+                now: 6000,
+            },
+            pulled(Some("482913")),
+        ]);
+        assert_eq!(
+            effects.last(),
+            Some(&SolveEffect::Submit {
+                code: "482913".into()
+            })
+        );
+        // A blank pulled code is no code, never a submit.
+        let (_, effects) = solve([pulled(Some("  "))]);
+        assert!(matches!(effects.last(), Some(SolveEffect::Pull { .. })));
+        // Surrounding whitespace is trimmed for the submit and the tried-check.
+        let (_, effects) = solve([
+            pulled(Some(" 482913 ")),
+            SolveEvent::Rejected,
+            pulled(Some("482913")),
+        ]);
+        assert_eq!(
+            effects[1],
+            SolveEffect::Submit {
+                code: "482913".into()
+            }
+        );
+        assert!(
+            matches!(effects.last(), Some(SolveEffect::Pull { .. })),
+            "same code without whitespace is already tried"
+        );
+        // A resend that arrived without an expiry still counts as the one resend.
+        let (_, effects) = solve([
+            SolveEvent::Resent {
+                sent_at: Some(6000),
+                now: 6000,
+            },
+            SolveEvent::Expired,
+        ]);
+        assert_eq!(
+            effects.last(),
+            Some(&SolveEffect::Done {
+                why: Some(PauseReason::NoCode)
+            })
+        );
+    }
+
+    #[test]
+    fn a_duplicate_resent_does_not_clear_the_tried_set_or_move_the_deadline() {
+        // First resend starts the new round; a replayed second one must not
+        // clear `tried` (resetting the submit cap) or extend the deadline.
+        let (solve_state, effects) = solve([
+            SolveEvent::Resent {
+                sent_at: Some(2000),
+                now: 2000,
+            },
+            pulled(Some("482913")),
+            SolveEvent::Rejected,
+            SolveEvent::Resent {
+                sent_at: Some(9000),
+                now: 9000,
+            },
+            pulled(Some("482913")),
+        ]);
+        assert_eq!(solve_state.deadline(), 2000 + OTP_LIFETIME_S);
+        assert!(
+            matches!(effects.last(), Some(SolveEffect::Pull { .. })),
+            "already-tried code resubmitted after duplicate resend: {effects:?}"
+        );
+        // A stray resend failure before any resend was asked for ends nothing.
+        let (_, effects) = solve([SolveEvent::ResendFailed]);
+        assert!(matches!(effects.last(), Some(SolveEffect::Pull { .. })));
     }
 }

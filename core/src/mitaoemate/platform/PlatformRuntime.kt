@@ -3,6 +3,7 @@
 package mitaoemate.platform
 
 import kotlin.concurrent.atomics.AtomicBoolean
+import kotlin.concurrent.atomics.AtomicInt
 import kotlin.concurrent.atomics.AtomicReference
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 
@@ -55,15 +56,34 @@ class AtomicFlag(initial: Boolean) {
     fun set(value: Boolean) = raw.store(value)
 }
 
+/**
+ * An atomic counter. [AtomicRef] of `Int` is not one: its compareAndSet is
+ * referential, so it only appears to work while the boxed values are cached.
+ */
+class AtomicCounter(initial: Int) {
+    private val raw = AtomicInt(initial)
+
+    fun get(): Int = raw.load()
+    fun compareAndSet(expected: Int, next: Int): Boolean = raw.compareAndSet(expected, next)
+}
+
 class AtomicRef<T>(initial: T) {
     private val raw = AtomicReference(initial)
 
     fun get(): T = raw.load()
     fun set(value: T) = raw.store(value)
     fun getAndSet(value: T): T = raw.exchange(value)
+    fun compareAndSet(expected: T, next: T): Boolean = raw.compareAndSet(expected, next)
 }
 
 // On iOS a relative path is inside the app's Documents: the folder's own path changes with app updates.
+
+/**
+ * The app's files folder (Android filesDir, iOS Documents), or null before the app
+ * starts on Android. Settings live there as `settings.json`; a stored bare file name
+ * (the avatar's) resolves against this and nowhere else.
+ */
+expect fun filesDirPath(): String?
 
 expect fun deleteFileIfExists(path: String): Boolean
 

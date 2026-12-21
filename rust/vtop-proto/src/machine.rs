@@ -79,7 +79,9 @@ impl Signed {
 
 impl std::fmt::Debug for Signed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Signed({})", self.base_url)
+        // `base_url` is a public field: never print userinfo or a query a
+        // caller may have put in it.
+        write!(f, "Signed({})", crate::http::debug_url(&self.base_url))
     }
 }
 
@@ -162,14 +164,32 @@ fn unavailable_menu_message(html: &str) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
-/// Whether `url` (absolute or a path) is VTOP's login page.
+/// Whether `url` (absolute, scheme-relative or a path) is VTOP's login page.
 pub fn is_login_url(url: &str) -> bool {
-    let path = url.split_once("://").map_or(url, |(_, rest)| {
-        rest.find('/')
-            .and_then(|at| rest.get(at..))
-            .unwrap_or_default()
-    });
-    path.to_ascii_lowercase().starts_with("/vtop/login")
+    let authority = url
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .or_else(|| url.strip_prefix("//"));
+    let path = match authority {
+        // The path ends where the query/fragment begins: a `/` inside
+        // `?next=/vtop/login` is not a path segment of this URL.
+        Some(rest) => {
+            let rest = rest.split(['?', '#']).next().unwrap_or_default();
+            rest.find('/')
+                .and_then(|at| rest.get(at..))
+                .unwrap_or_default()
+        }
+        None => url.split(['?', '#']).next().unwrap_or_default(),
+    };
+    let path = path.to_ascii_lowercase();
+    // Duplicate leading slashes and a missing one name the same page;
+    // a segment boundary (including `;jsessionid=…`) is still required,
+    // so `/vtop/loginXYZ` is not the login page.
+    let path = format!("/{}", path.trim_start_matches('/'));
+    path == "/vtop/login"
+        || path
+            .strip_prefix("/vtop/login")
+            .is_some_and(|rest| rest.starts_with(['/', '?', '#', ';']))
 }
 
 #[cfg(test)]
@@ -219,11 +239,32 @@ mod tests {
     }
 
     #[test]
+    fn signed_debug_hides_base_url_userinfo() {
+        let signed = Signed {
+            base_url: "https://user:secret@vtop.example/?token=secret".into(),
+            csrf: "secret".into(),
+            registration_number: "22BCE0001".into(),
+        };
+        let shown = format!("{signed:?}");
+        assert_eq!(shown, "Signed(https://vtop.example/)");
+    }
+
+    #[test]
     fn login_urls() {
         assert!(is_login_url("https://vtop.example/vtop/login"));
         assert!(is_login_url("/vtop/login/error"));
+        assert!(is_login_url("//vtop.example/vtop/login?error"));
         assert!(!is_login_url("https://vtop.example/vtop/content"));
         assert!(!is_login_url("https://login.example/vtop/content"));
+        assert!(!is_login_url("https://vtop.example/vtop/loginXYZ"));
+        assert!(is_login_url(
+            "https://vtop.example/vtop/login;jsessionid=abc"
+        ));
+        assert!(is_login_url("https://vtop.example//vtop/login"));
+        assert!(is_login_url("vtop/login?error"));
+        assert!(!is_login_url(
+            "https://vtop.example?next=/vtop/login"
+        ));
     }
 
     #[test]

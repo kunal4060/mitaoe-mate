@@ -1,6 +1,23 @@
 use super::*;
 use vmate_domain::policy::problem::ProblemKind;
 
+/// A core on a directory no parallel test shares. Bare
+/// `std::env::temp_dir()` shares one process-wide `SettingsStore` (cached
+/// by directory) and `<temp>/settings.json` across every such core.
+fn test_core(tag: &str) -> Core {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "vmate-core-events-{tag}-{}-{}",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    Core::for_test(dir)
+}
+
 fn after(steps: &[bool]) -> Shown {
     steps.iter().fold(Shown::default(), |s, &on| s.next(on))
 }
@@ -9,6 +26,8 @@ fn after(steps: &[bool]) -> Shown {
 fn app_shown_counts_resumes_only_after_leaving() {
     // The first start is not a comeback.
     assert_eq!(after(&[true]).resumes, 0);
+    // Nor is a first start after a spurious stop with nothing started.
+    assert_eq!(after(&[false, true]).resumes, 0);
     assert!(after(&[true]).on_screen());
     assert!(!after(&[true, false]).on_screen());
     assert_eq!(after(&[true, false, true]).resumes, 1);
@@ -71,7 +90,7 @@ fn offline() -> Problem {
 
 #[test]
 fn listener_panic_is_caught_and_logged() {
-    let core = Core::for_test(std::env::temp_dir()).into_arc();
+    let core = test_core("panic").into_arc();
     core.set_events(Arc::new(Panics));
     let pushing = core.clone();
     let task = core.schedule.runtime.spawn("f1", async move {
@@ -95,8 +114,20 @@ fn listener_panic_is_caught_and_logged() {
 }
 
 #[test]
+fn two_unattended_guards_on_one_flow_do_not_clear_each_other() {
+    let events = Arc::new(Events::default());
+    let first = events.mark_unattended("sync");
+    let second = events.mark_unattended("sync");
+    assert!(events.is_flow_unattended("sync"));
+    drop(first);
+    assert!(events.is_flow_unattended("sync"), "second guard still holds");
+    drop(second);
+    assert!(!events.is_flow_unattended("sync"));
+}
+
+#[test]
 fn resumes_follow_app_shown() {
-    let core = Core::for_test(std::env::temp_dir());
+    let core = test_core("resumes");
     core.app_shown("f".into(), true);
     core.app_shown("f".into(), false);
     core.app_shown("f".into(), true);

@@ -21,7 +21,9 @@ fun markTone(mark: CalendarMark): Tone? {
 
 fun markLabel(mark: CalendarMark): String = when (mark) {
     CalendarMark.EXAM -> "Exam"
-    CalendarMark.LAB_FAT -> "Lab FAT"
+    // MITAOE exam-kind naming is unsourced (docs/SCREENS.md: drop FAT/CAT naming until
+    // ERP prints it); the legacy enum name must not leak VIT-AP terminology into the UI.
+    CalendarMark.LAB_FAT -> "Lab exam"
     CalendarMark.HOLIDAY -> "Holiday"
     CalendarMark.SPECIAL -> "Event"
     CalendarMark.NO_CLASSES -> "No classes"
@@ -30,4 +32,36 @@ fun markLabel(mark: CalendarMark): String = when (mark) {
 
 fun hollow(mark: CalendarMark) = mark == CalendarMark.NO_CLASSES
 
-fun sundayIndex(day: Int): Int = (day + 4).mod(7)
+// Mod before adding the Thursday offset: day + 4 wraps at Int.MAX_VALUE
+// and would put a corrupt extreme day in the wrong weekday column.
+fun sundayIndex(day: Int): Int = (day.mod(7) + 4) % 7
+
+/**
+ * A calendar title as shown: the core still titles exam days with legacy
+ * VIT-AP names ("CAT-II", "Lab FAT"); MITAOE exam naming is unsourced
+ * (docs/SCREENS.md), so those read as exams until ERP prints a name. Only
+ * whole-word legacy names are mapped ("Catalogue" is untouched), and a real
+ * ERP title passes through. Attendance carries its own copy (features
+ * cannot depend on each other).
+ */
+fun displayTitle(title: String): String = title
+    // The lookahead keeps whole-word only honest: "CAT-2A" is a longer
+    // name, not CAT-2 with a stray letter, so it passes through whole
+    // instead of reading "Exam-2A" (the \b after CAT alone matched).
+    .replace(Regex("""\bLab\s+FAT\b(?![A-Za-z0-9]|\s*-\s*[A-Za-z0-9])""", RegexOption.IGNORE_CASE), "Lab exam")
+    .replace(Regex("""\bCAT\s*-?\s*(?:I{1,3}|IV|V|\d+)\b(?![A-Za-z0-9])|\bCAT\b(?![A-Za-z0-9]|\s*-\s*[A-Za-z0-9])""", RegexOption.IGNORE_CASE), "Exam")
+    .replace(Regex("""\bFAT\b(?![A-Za-z0-9]|\s*-\s*[A-Za-z0-9])""", RegexOption.IGNORE_CASE), "Exam")
+
+/**
+ * Which month to open on: the month containing [today], else the next month
+ * still to come (today in a gap a partial parse left, or before the first
+ * month), else the last month. [ranges] are each month's first..last day,
+ * in display order.
+ */
+fun initialMonthIndex(ranges: List<IntRange>, today: Int): Int {
+    if (ranges.isEmpty()) return 0
+    val containing = ranges.indexOfFirst { today in it }
+    if (containing >= 0) return containing
+    val upcoming = ranges.indexOfFirst { it.last >= today }
+    return if (upcoming >= 0) upcoming else ranges.lastIndex
+}

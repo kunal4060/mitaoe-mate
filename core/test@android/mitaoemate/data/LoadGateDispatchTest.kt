@@ -9,6 +9,7 @@ import kotlin.test.assertTrue
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 
 class LoadGateDispatchTest {
     @Test
@@ -20,9 +21,12 @@ class LoadGateDispatchTest {
         }
         val dispatcher = executor.asCoroutineDispatcher()
         try {
-            val value = gate.ensureLoaded(dispatcher) {
-                workerName.set(Thread.currentThread().name)
-                "loaded-off-main"
+            // Bounded: a dispatch regression must fail, not hang the suite.
+            val value = withTimeout(2_000) {
+                gate.ensureLoaded(dispatcher) {
+                    workerName.set(Thread.currentThread().name)
+                    "loaded-off-main"
+                }
             }
             assertEquals("loaded-off-main", value)
             assertTrue(workerName.get()?.startsWith("settings-io-test") == true)
@@ -32,7 +36,7 @@ class LoadGateDispatchTest {
                     error("should not dispatch once already loaded")
                 }
             }
-            val cached = gate.ensureLoaded(forbidDispatch) { error("should not invoke open again") }
+            val cached = withTimeout(2_000) { gate.ensureLoaded(forbidDispatch) { error("should not invoke open again") } }
             assertEquals("loaded-off-main", cached)
             assertTrue(gate.getOrNull() == "loaded-off-main")
         } finally {

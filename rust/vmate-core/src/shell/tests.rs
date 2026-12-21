@@ -36,9 +36,20 @@ fn heard(gate: Option<Receiver<()>>, panics: bool) -> (Arc<Heard>, Receiver<u64>
     (Arc::new(listener), heard)
 }
 
-/// A core of its own, so no other test's settings reach its shell.
+/// A core of its own, so no other test's settings reach its shell. The
+/// sequence number keeps a rerun (same pid, leftover directory, and the
+/// process-wide settings cache keyed by directory) from inheriting a
+/// previous run's settings.
 fn core(name: &str) -> Core {
-    let dir = std::env::temp_dir().join(format!("vmate-core-shell-{name}-{}", std::process::id()));
+    use std::sync::atomic::AtomicU64;
+
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "vmate-core-shell-{name}-{}-{}",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
     Core::for_test(dir)
 }
 
@@ -68,6 +79,50 @@ fn a_slow_listener_skips_to_the_latest_view_and_never_goes_back() {
     assert_eq!(versions.recv().unwrap(), start + 3, "only the latest");
     core.events.shell.update(|view| view.unseen_changes = 4);
     assert_eq!(versions.recv().unwrap(), start + 4);
+}
+
+#[test]
+fn stop_waits_out_a_push_in_flight_and_no_push_starts_after_it() {
+    let core = core("stop-waits");
+    let (release, gate) = channel();
+    let (listener, versions) = heard(Some(gate), false);
+    let watch = core.watch_shell(listener);
+    // Bounded: a regression here must fail the test, not hang the suite.
+    versions
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
+    // The listener is now blocked inside its first push.
+    let (stopped_tx, stopped_rx) = channel();
+    let (started_tx, started_rx) = channel();
+    let stopping = watch.clone();
+    let stopper = std::thread::spawn(move || {
+        // Handshake first, so the negative wait below cannot pass
+        // vacuously just because this thread had not started yet.
+        started_tx.send(()).unwrap();
+        stopping.stop();
+        stopped_tx.send(()).unwrap();
+    });
+    started_rx
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
+    assert!(
+        stopped_rx
+            .recv_timeout(std::time::Duration::from_millis(100))
+            .is_err(),
+        "stop returned while a push was still in flight"
+    );
+    release.send(()).unwrap();
+    stopped_rx
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
+    stopper.join().unwrap();
+    core.events.shell.update(|view| view.unseen_changes = 9);
+    assert!(
+        versions
+            .recv_timeout(std::time::Duration::from_millis(100))
+            .is_err(),
+        "a push started after stop returned"
+    );
 }
 
 #[test]
@@ -127,9 +182,9 @@ fn each_change_reaches_the_view() {
         page: 0,
         zoom: 1.0,
     };
-    core.doc_add("f".into(), doc.clone());
+    core.doc_add("f".into(), doc.clone()).unwrap();
     assert_eq!(view().docs, vec![doc]);
-    core.doc_remove("f".into(), "doc-1".into());
+    core.doc_remove("f".into(), "doc-1".into()).unwrap();
     assert!(view().docs.is_empty());
 
     let gmail = GmailAccount {

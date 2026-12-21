@@ -32,8 +32,16 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 data class StyleShapes(
     val scale: Float = 1f,
 ) {
-    private fun r(base: Float): Dp = (base * scale).coerceAtLeast(0f).dp
-    private fun rounded(base: Float): Shape = if (scale <= 0.02f) RectangleShape else RoundedCornerShape(r(base))
+    // resolveDesign passes the normalized 0..1.5 cornerScale, but this token is also
+    // directly constructible: a NaN/±∞ scale would otherwise reach RoundedCornerShape
+    // as a NaN/∞ Dp. NaN falls back to 1; ±∞ clamps to the bound, exactly as
+    // DesignConfig.normalized() treats cornerScale (isFinite() here sent both
+    // infinities to 1, so StyleShapes(+∞) disagreed with the normalized config).
+    // `scale` itself stays raw so equals/copy semantics are unchanged.
+    private val cleanScale: Float = if (scale.isNaN()) 1f else scale.coerceIn(0f, 1.5f)
+
+    private fun r(base: Float): Dp = (base * cleanScale).coerceAtLeast(0f).dp
+    private fun rounded(base: Float): Shape = if (cleanScale <= 0.02f) RectangleShape else RoundedCornerShape(r(base))
 
     val bar: Shape = rounded(3f)
     val tight: Shape = rounded(4f)
@@ -50,19 +58,24 @@ data class StyleShapes(
     val card: Shape = rounded(26f)
     val extraLargeIncreased: Shape = rounded(28f)
     val dialog: Shape = rounded(32f)
-    val pill: Shape = if (scale <= 0.02f) RectangleShape else CircleShape
+    val pill: Shape = if (cleanScale <= 0.02f) RectangleShape else CircleShape
 
-    fun cornerRadius(baseDp: Dp): Dp = (baseDp.value * scale).coerceAtLeast(0f).dp
+    fun cornerRadius(baseDp: Dp): Dp {
+        // coerceAtLeast passes NaN through, so a non-finite base (e.g. a slide
+        // scale gone NaN) would hand layout a NaN radius despite cleanScale.
+        val base = if (baseDp.value.isFinite()) baseDp.value else 0f
+        return (base * cleanScale).coerceAtLeast(0f).dp
+    }
 
     fun toMaterialShapes(): Shapes = Shapes(
-        extraSmall = if (scale <= 0.02f) RoundedCornerShape(0.dp) else RoundedCornerShape(r(6f)),
-        small = if (scale <= 0.02f) RoundedCornerShape(0.dp) else RoundedCornerShape(r(8f)),
-        medium = if (scale <= 0.02f) RoundedCornerShape(0.dp) else RoundedCornerShape(r(12f)),
-        large = if (scale <= 0.02f) RoundedCornerShape(0.dp) else RoundedCornerShape(r(16f)),
-        largeIncreased = if (scale <= 0.02f) RoundedCornerShape(0.dp) else RoundedCornerShape(r(20f)),
-        extraLarge = if (scale <= 0.02f) RoundedCornerShape(0.dp) else RoundedCornerShape(r(24f)),
-        extraLargeIncreased = if (scale <= 0.02f) RoundedCornerShape(0.dp) else RoundedCornerShape(r(28f)),
-        extraExtraLarge = if (scale <= 0.02f) RoundedCornerShape(0.dp) else RoundedCornerShape(r(36f)),
+        extraSmall = if (cleanScale <= 0.02f) RoundedCornerShape(0.dp) else RoundedCornerShape(r(6f)),
+        small = if (cleanScale <= 0.02f) RoundedCornerShape(0.dp) else RoundedCornerShape(r(8f)),
+        medium = if (cleanScale <= 0.02f) RoundedCornerShape(0.dp) else RoundedCornerShape(r(12f)),
+        large = if (cleanScale <= 0.02f) RoundedCornerShape(0.dp) else RoundedCornerShape(r(16f)),
+        largeIncreased = if (cleanScale <= 0.02f) RoundedCornerShape(0.dp) else RoundedCornerShape(r(20f)),
+        extraLarge = if (cleanScale <= 0.02f) RoundedCornerShape(0.dp) else RoundedCornerShape(r(24f)),
+        extraLargeIncreased = if (cleanScale <= 0.02f) RoundedCornerShape(0.dp) else RoundedCornerShape(r(28f)),
+        extraExtraLarge = if (cleanScale <= 0.02f) RoundedCornerShape(0.dp) else RoundedCornerShape(r(36f)),
     )
 }
 
@@ -158,7 +171,14 @@ data class ResolvedDesign(
     fun param(key: String, default: Float, min: Float = 0f, max: Float = 1f): Float =
         config.param(key, default, min, max)
 
-    fun dp(base: Dp): Dp = (base.value * config.densityScale).dp
+    fun dp(base: Dp): Dp {
+        // Same bounds as DesignConfig.normalized, re-applied here so a manually
+        // constructed ResolvedDesign cannot hand layout a NaN/∞/negative density:
+        // NaN falls back to 1, ±∞ clamps to 0.85/1.15 as normalized() does.
+        val density = if (config.densityScale.isNaN()) 1f else config.densityScale.coerceIn(0.85f, 1.15f)
+        val cleanBase = if (base.value.isFinite()) base.value else 0f
+        return (cleanBase * density).dp
+    }
 }
 
 val LocalDesign = staticCompositionLocalOf {
@@ -199,7 +219,8 @@ fun isReducedMotion(): Boolean {
 
 /**
  * Renders the active [AtmosphereRenderer] over the shell. Pointer-passthrough, pauses when the
- * lifecycle is not RESUMED, and hides automatically when reduced motion is active or intensity is 0.
+ * lifecycle is not RESUMED, and hides at intensity ~0. Reduced motion does not hide it here:
+ * each renderer gates its own animation on [isReducedMotion] and draws its static form instead.
  */
 @Composable
 fun AtmosphereHost(modifier: Modifier = Modifier) {

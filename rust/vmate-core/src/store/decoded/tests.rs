@@ -6,6 +6,7 @@ use crate::store::fs::{InMemoryFs, RealFs};
 #[test]
 fn a_copy_forgotten_while_parsing_is_not_kept() {
     let dir = std::env::temp_dir().join(format!("vmate-core-decoded-gen-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     let path = dir.join("page.json");
     fs::write(&path, "1").unwrap();

@@ -63,18 +63,36 @@ pub fn fill_papers(days: &mut [TimetableDay], data: Option<ExamScheduleData>) {
     let Some(data) = data else {
         return;
     };
-    for group in Exams::new(data, (0, 0)).groups {
+    // Names from the raw groups too: an exam whose records all left
+    // is filtered out of `groups`, but its stale papers still go.
+    let names: HashSet<String> = data
+        .exams
+        .iter()
+        .map(|group| exam_name(&group.exam_type))
+        .collect();
+    let groups = Exams::new(data, (0, 0)).groups;
+    // This schedule replaces each named exam's papers: a paper that
+    // moved day or start must not leave its old entry behind beside
+    // the new one. Other exams' papers already on the days stay.
+    for day in days.iter_mut() {
+        day.papers.retain(|paper| !names.contains(paper.name.as_str()));
+    }
+    for group in groups {
         for paper in group.papers {
             let Some(day) = paper.day else {
                 continue;
             };
             if let Some(target) = days.iter_mut().find(|d| d.day == day) {
-                target.papers.push(ExamPaper {
+                let entry = ExamPaper {
                     name: group.name.clone(),
                     course: paper.name,
                     day,
                     start: paper.start,
-                });
+                };
+                // Filling twice must not duplicate a paper.
+                if !target.papers.contains(&entry) {
+                    target.papers.push(entry);
+                }
             }
         }
     }
@@ -87,20 +105,45 @@ pub fn fill_papers(days: &mut [TimetableDay], data: Option<ExamScheduleData>) {
 impl Exams {
     /// `now`: days since 1970-01-01 and minutes since midnight, in India.
     pub fn new(data: ExamScheduleData, now: (i32, i32)) -> Self {
-        let mut groups: Vec<ExamGroup> = data
-            .exams
+        // Merge groups VTOP split under spellings of one exam
+        // ("CAT1" and "CAT-1"), preserving first-seen order, so the
+        // screen never shows the same exam twice.
+        let mut merged: Vec<(String, Vec<ExamScheduleRecord>)> = Vec::new();
+        for group in data.exams.into_iter().filter(|g| !g.records.is_empty()) {
+            let name = exam_name(&group.exam_type);
+            match merged
+                .iter_mut()
+                .find(|(seen, _)| seen.eq_ignore_ascii_case(&name))
+            {
+                Some((_, records)) => records.extend(group.records),
+                None => merged.push((name, group.records)),
+            }
+        }
+        let mut groups: Vec<ExamGroup> = merged
             .into_iter()
-            .filter(|group| !group.records.is_empty())
-            .map(|group| {
+            .map(|(name, records)| {
                 let mut keys = HashSet::new();
-                let mut papers: Vec<ScheduledPaper> = group
-                    .records
+                let mut papers: Vec<ScheduledPaper> = records
                     .iter()
                     .map(|record| {
                         let mut paper = ScheduledPaper::from(record);
-                        // Two rows of one code and kind would share a key.
+                        // Rows of one code and kind would share a key;
+                        // suffix until unique (a third row with the
+                        // same slot must not reuse the second's key).
                         if !keys.insert(paper.key.clone()) {
-                            paper.key = format!("{}.{}", paper.key, paper.slot);
+                            let base = paper.key.clone();
+                            let stem = if paper.slot.is_empty() {
+                                base.clone()
+                            } else {
+                                format!("{base}.{}", paper.slot)
+                            };
+                            let mut candidate = stem.clone();
+                            let mut n = 2;
+                            while !keys.insert(candidate.clone()) {
+                                candidate = format!("{stem}.{n}");
+                                n += 1;
+                            }
+                            paper.key = candidate;
                         }
                         paper
                     })
@@ -111,10 +154,7 @@ impl Exams {
                         paper.start.unwrap_or(i32::MAX),
                     )
                 });
-                ExamGroup {
-                    name: exam_name(&group.exam_type),
-                    papers,
-                }
+                ExamGroup { name, papers }
             })
             .collect();
         // VTOP lists the FAT before the CAT in some semesters (freshers').
@@ -129,7 +169,7 @@ impl Exams {
         let opens = opens(&groups, now);
         Self {
             semester_id: data.semester_id,
-            updated_at: data.update_time as i64,
+            updated_at: i64::try_from(data.update_time).unwrap_or(i64::MAX),
             groups,
             opens,
         }
@@ -147,7 +187,7 @@ fn rank(name: &str) -> i32 {
             .iter()
             .position(|r| *r == roman)
             .map_or(5, |i| i as i32 + 1),
-        None if name.contains("FAT") => 10,
+        None if name.to_uppercase().contains("FAT") => 10,
         None => 20,
     }
 }
@@ -157,8 +197,15 @@ impl ScheduledPaper {
     /// Not dated yet: still to come.
     pub fn done(&self, (today, minute): (i32, i32)) -> bool {
         self.day.is_some_and(|day| {
-            // Without a time a paper lasts the day.
-            day < today || (day == today && self.start.unwrap_or(23 * 60 + 59) <= minute)
+            // Without a time a paper lasts the day. A start outside
+            // the day (a corrupt FFI value) is no time either: a
+            // negative one would read done at midnight, one past
+            // 1439 never done that day.
+            let start = self
+                .start
+                .filter(|start| (0..24 * 60).contains(start))
+                .unwrap_or(23 * 60 + 59);
+            day < today || (day == today && start <= minute)
         })
     }
 }
@@ -203,7 +250,8 @@ impl From<&ExamScheduleRecord> for ScheduledPaper {
             slot: value(&record.slot).unwrap_or_default(),
             day: records::history_day(&record.exam_date),
             start: start.or_else(|| records::minutes(&record.exam_time)),
-            end,
+            // An end before the start is VTOP noise, not a duration.
+            end: end.filter(|&end| start.is_none_or(|start| end >= start)),
             reporting: records::minutes(&record.reporting_time),
             session: value(&record.exam_session),
             venue: value(&record.venue),
@@ -218,7 +266,11 @@ impl From<&ExamScheduleRecord> for ScheduledPaper {
 /// VTOP's cell; none when blank or "-".
 fn value(raw: &str) -> Option<String> {
     let raw = raw.trim();
-    (!raw.is_empty() && raw != "-").then(|| raw.to_string())
+    let placeholder = matches!(
+        raw.to_ascii_uppercase().as_str(),
+        "" | "-" | "--" | "N/A" | "NA" | "NULL" | "NONE"
+    );
+    (!placeholder).then(|| raw.to_string())
 }
 
 /// "R6C6" → "R6 · C6"; anything else as given.
@@ -432,6 +484,57 @@ mod tests {
     }
 
     #[test]
+    fn split_groups_merge_and_keys_stay_unique() {
+        let exams = Exams::new(
+            data(vec![
+                (
+                    "CAT1",
+                    vec![
+                        record("CSE2001", "ETH", "10-Aug-2026", "09:30 AM - 11:00 AM"),
+                        record("CSE2001", "ETH", "10-Aug-2026", "09:30 AM - 11:00 AM"),
+                    ],
+                ),
+                (
+                    "CAT-1",
+                    vec![record(
+                        "CSE2001",
+                        "ETH",
+                        "10-Aug-2026",
+                        "09:30 AM - 11:00 AM",
+                    )],
+                ),
+            ]),
+            (0, 0),
+        );
+        assert_eq!(exams.groups.len(), 1);
+        let keys: Vec<_> = exams.groups[0]
+            .papers
+            .iter()
+            .map(|p| p.key.as_str())
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                "CSE2001.theory",
+                "CSE2001.theory.A1+TA1",
+                "CSE2001.theory.A1+TA1.2"
+            ]
+        );
+        assert_eq!(value("N/A"), None);
+        assert_eq!(value("--"), None);
+        // Letter-case spellings of one exam merge too.
+        let exams = Exams::new(
+            data(vec![
+                ("Mid-Term", vec![record("A", "TH", "-", "-")]),
+                ("mid-term", vec![record("B", "TH", "-", "-")]),
+            ]),
+            (0, 0),
+        );
+        assert_eq!(exams.groups.len(), 1);
+        assert_eq!(exams.groups[0].papers.len(), 2);
+    }
+
+    #[test]
     fn seats_and_dashes() {
         assert_eq!(seat("r12c3"), "R12 · C3");
         assert_eq!(seat("Row 2"), "Row 2");
@@ -486,5 +589,22 @@ mod tests {
             ]
         );
         assert!(days[1].papers.is_empty());
+        // Refilling with A moved to the 11th leaves no stale 10th
+        // entry, and B (gone from the schedule) goes too.
+        fill_papers(
+            &mut days,
+            Some(data(vec![(
+                "CAT1",
+                vec![record("A", "TH", "11-Aug-2026", "09:30 AM - 11:00 AM")],
+            )])),
+        );
+        assert!(days[0].papers.is_empty());
+        assert_eq!(days[1].papers.len(), 1);
+        // A corrupt start outside the day is an untimed paper.
+        let mut paper = ScheduledPaper::from(&record("A", "TH", "10-Aug-2026", ""));
+        paper.start = Some(-30);
+        assert!(!paper.done((day("2026-08-10"), 0)));
+        paper.start = Some(25 * 60);
+        assert!(!paper.done((day("2026-08-10"), 12 * 60)));
     }
 }

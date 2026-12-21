@@ -45,6 +45,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -65,25 +66,42 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import mitaoemate.ui.AppTheme
 import mitaoemate.ui.ButtonSize
+import mitaoemate.ui.confirmKeys
+import mitaoemate.ui.sliderKeys
 import mitaoemate.ui.Feature
-import mitaoemate.ui.FloatingNavBarHeight
 import mitaoemate.ui.FloatingNavBarPad
+import mitaoemate.ui.floatingNavBarHeight
 import mitaoemate.ui.rememberHaptics
 import mitaoemate.ui.system.ActionPhase
 import mitaoemate.ui.system.BadgeRole
@@ -98,7 +116,7 @@ import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.roundToInt
 
-private const val DISABLED_ALPHA = 0.42f
+private const val DISABLED_ALPHA = 0.55f // P3 discoverability floor (was 0.42)
 
 // region Surfaces
 
@@ -163,7 +181,13 @@ internal fun CyberContainer(
     } else {
         Modifier
     }
-    Box(modifier.then(frame).then(click).padding(padding), content = content)
+    Box(
+        modifier.then(frame)
+            .clip(CyberChamferShape(t.cut(chrome.cut), chrome.asymmetric))
+            .then(click)
+            .padding(padding),
+        content = content,
+    )
 }
 
 @Composable
@@ -557,7 +581,7 @@ internal fun CyberIconAction(
 
     Box(
         modifier = modifier
-            .size(44.dp)
+            .size(48.dp) // 48dp touch target (was 44dp)
             .semantics { contentDescription = label }
             .alpha(if (enabled) 1f else DISABLED_ALPHA)
             .hudFrame(
@@ -629,9 +653,13 @@ internal fun CyberChoiceChip(
                 interactionSource = interaction,
                 indication = null,
                 enabled = enabled,
-                role = Role.Tab,
+                role = Role.Checkbox,
                 onClick = onClick,
             )
+            .semantics {
+                this.selected = selected
+                toggleableState = if (selected) ToggleableState.On else ToggleableState.Off
+            }
             .padding(horizontal = 12.dp, vertical = 7.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically,
@@ -697,14 +725,19 @@ internal fun CyberSwitch(
     val toggle = if (onCheckedChange != null) {
         Modifier.toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onCheckedChange)
     } else {
-        Modifier
+        Modifier.semantics {
+            toggleableState = if (checked) ToggleableState.On else ToggleableState.Off
+            if (!enabled) disabled()
+        }
     }
 
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     Canvas(
         modifier
             .size(width = 52.dp, height = 30.dp)
             .alpha(if (enabled) 1f else DISABLED_ALPHA)
-            .then(toggle),
+            .then(toggle)
+            .graphicsLayer { scaleX = if (rtl) -1f else 1f },
     ) {
         val p = frac.coerceIn(0f, 1f)
         val rimPx = t.rim().toPx()
@@ -759,6 +792,28 @@ internal fun CyberSwitch(
     }
 }
 
+/** Fraction of [value] in [lo]..[hi] in Double: a finite Float range wider than
+ *  Float.MAX_VALUE (e.g. -3e38..3e38) overflows the span to infinity in Float and
+ *  the fraction/value degenerate to NaN, which coerceIn passes through. */
+internal fun cyberSliderFraction(value: Float, lo: Float, hi: Float): Float {
+    // NaN bounds make span NaN (span <= 0 is false) and -inf..+inf makes the
+    // quotient NaN; coerceIn passes NaN through to the thumb position.
+    if (!value.isFinite() || !lo.isFinite() || !hi.isFinite()) return 0f
+    val span = hi.toDouble() - lo.toDouble()
+    if (span <= 0.0) return 0f
+    return ((value.toDouble() - lo.toDouble()) / span).coerceIn(0.0, 1.0).toFloat()
+}
+
+internal fun cyberSliderValue(norm: Float, lo: Float, hi: Float): Float {
+    // Reversed bounds would make coerceIn(lo, hi) below throw; non-finite
+    // bounds would hand NaN/infinity to onValueChange.
+    if (!lo.isFinite() || !hi.isFinite()) return if (lo.isFinite()) lo else 0f
+    if (hi <= lo) return lo
+    val n = if (norm.isFinite()) norm.coerceIn(0f, 1f).toDouble() else 0.0
+    return (lo.toDouble() + n * (hi.toDouble() - lo.toDouble()))
+        .coerceIn(lo.toDouble(), hi.toDouble()).toFloat()
+}
+
 /** Stepped voltage slider: rising slanted bars charge cyan→magenta up to a chamfered thumb. */
 @Composable
 internal fun CyberSlider(
@@ -772,40 +827,63 @@ internal fun CyberSlider(
     val t = LocalDesign.current.cyberTuning()
     val ink = cyberInk()
     val s = MaterialTheme.colorScheme
-    val span = (valueRange.endInclusive - valueRange.start).coerceAtLeast(1e-6f)
-    val fraction = ((value - valueRange.start) / span).coerceIn(0f, 1f)
+    val rangeStart = if (valueRange.start.isFinite()) valueRange.start else 0f
+    val safeEnd = maxOf(if (valueRange.endInclusive.isFinite()) valueRange.endInclusive else rangeStart, rangeStart)
+    val fraction = cyberSliderFraction(value, rangeStart, safeEnd)
     val latestOnValueChange by rememberUpdatedState(onValueChange)
     val latestOnFinished by rememberUpdatedState(onValueChangeFinished)
     val latestRange by rememberUpdatedState(valueRange)
     var widthPx by remember { mutableFloatStateOf(1f) }
     val thumbPx = with(LocalDensity.current) { 16.dp.toPx() }
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
 
     fun dispatchAtX(x: Float) {
         val usable = (widthPx - thumbPx).coerceAtLeast(1f)
-        val norm = ((x - thumbPx * 0.5f) / usable).coerceIn(0f, 1f)
+        val rawNorm = ((x - thumbPx * 0.5f) / usable).coerceIn(0f, 1f)
+        val norm = if (rtl) 1f - rawNorm else rawNorm
         val range = latestRange
-        val mapped = range.start + norm * (range.endInclusive - range.start)
-        latestOnValueChange(mapped.coerceIn(range.start, range.endInclusive))
+        val lo = if (range.start.isFinite()) range.start else 0f
+        val hi = maxOf(if (range.endInclusive.isFinite()) range.endInclusive else lo, lo)
+        latestOnValueChange(cyberSliderValue(norm, lo, hi))
     }
 
     val inactive = s.outlineVariant
     val glow = ink.glow(t)
     val laser = ink.magenta.copy(alpha = (0.4f + 0.6f * t.chroma).coerceIn(0f, 1f))
 
+    val clampedValue = if (value.isFinite()) value.coerceIn(rangeStart, safeEnd) else rangeStart
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(36.dp)
+            .height(48.dp)
             .alpha(if (enabled) 1f else DISABLED_ALPHA)
             .onSizeChanged { widthPx = it.width.toFloat().coerceAtLeast(1f) }
-            .pointerInput(enabled) {
+            .semantics {
+                progressBarRangeInfo = ProgressBarRangeInfo(clampedValue, rangeStart..safeEnd)
+                if (!enabled) disabled()
+                if (enabled) {
+                    setProgress { target ->
+                        latestOnValueChange(if (target.isFinite()) target.coerceIn(rangeStart, safeEnd) else rangeStart)
+                        latestOnFinished?.invoke()
+                        true
+                    }
+                }
+            }
+            .sliderKeys(enabled, rtl) { delta ->
+                val target = cyberSliderValue(fraction + delta, rangeStart, safeEnd)
+                if (target != clampedValue) {
+                    latestOnValueChange(target)
+                    latestOnFinished?.invoke()
+                }
+            }
+            .pointerInput(enabled, rtl, thumbPx) {
                 if (!enabled) return@pointerInput
                 detectTapGestures { offset ->
                     dispatchAtX(offset.x)
                     latestOnFinished?.invoke()
                 }
             }
-            .pointerInput(enabled) {
+            .pointerInput(enabled, rtl, thumbPx) {
                 if (!enabled) return@pointerInput
                 detectHorizontalDragGestures(
                     onDragStart = { offset -> dispatchAtX(offset.x) },
@@ -818,7 +896,7 @@ internal fun CyberSlider(
             },
         contentAlignment = Alignment.Center,
     ) {
-        Canvas(Modifier.fillMaxSize()) {
+        Canvas(Modifier.fillMaxSize().graphicsLayer { scaleX = if (rtl) -1f else 1f }) {
             val padX = thumbPx / 2f
             val trackW = (size.width - padX * 2f).coerceAtLeast(12f)
             val maxH = 16.dp.toPx()
@@ -879,20 +957,81 @@ internal fun CyberSlideToConfirm(
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
     val latestOnConfirm by rememberUpdatedState(onConfirm)
+    val latestConfirmed by rememberUpdatedState(confirmed)
 
     val progress = remember { Animatable(if (confirmed) 1f else 0f) }
     val flash = remember { Animatable(0f) }
+    // Thumb sits at CenterStart (right in RTL); offset/drag are physical, so both flip sign in RTL.
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    var dragging by remember { mutableStateOf(false) }
+    var dragGen by remember { mutableStateOf(0) }
+    // True while the confirm settle animation runs: a second drag in that window
+    // must neither snap-cancel the settle nor fire onConfirm a second time.
+    var settling by remember { mutableStateOf(false) }
+    // One confirm per arming: until the parent flips `confirmed` (or the reset
+    // below re-arms after a rejection), a second slide or TalkBack double-tap
+    // must not fire onConfirm again (same latch as Expressive's slide).
+    var fired by remember { mutableStateOf(false) }
+    var dragProgress by remember { mutableFloatStateOf(0f) }
     var trackWidthPx by remember { mutableFloatStateOf(1f) }
-    val thumbSize = 44.dp
-    val padDp = 5.dp
+    // 48dp minimum touch target: the thumb is the only drag target (was 44dp thumb / 5dp pad).
+    val thumbSize = 48.dp
+    val padDp = 4.dp
     val thumbPx = with(density) { thumbSize.toPx() }
     val padPx = with(density) { padDp.toPx() }
+    // pointerInput below is keyed only on enabled/confirmed/rtl, so a motion
+    // change in Theme Studio would otherwise leave settle on the old spec.
+    val latestReduced by rememberUpdatedState(reduced)
+    val latestDesign by rememberUpdatedState(design)
+    // Reduced motion: settle instantly instead of springing across the track.
+    suspend fun settle(target: Float, fast: Boolean) {
+        if (latestReduced) {
+            progress.snapTo(target)
+        } else {
+            progress.animateTo(
+                target,
+                if (fast) latestDesign.motion.fastSpatialSpec() else latestDesign.motion.defaultSpatialSpec(),
+            )
+        }
+    }
+    fun fire(): Boolean {
+        if (fired) return false
+        fired = true
+        latestOnConfirm()
+        return true
+    }
+    // Controlled component: if the parent never flips `confirmed` (rejected /
+    // async failure), the thumb must not stay parked at the end under an
+    // unconfirmed label. Give a synchronous flip a beat to land first.
+    suspend fun resetIfUnconfirmed() {
+        delay(400)
+        if (!latestConfirmed && !dragging) {
+            settle(0f, fast = false)
+            fired = false
+        }
+    }
 
     LaunchedEffect(confirmed) {
-        progress.animateTo(if (confirmed) 1f else 0f, design.motion.fastSpatialSpec())
-        if (confirmed && !reduced) {
+        // Confirming mid-drag restarts pointerInput without onDragCancel;
+        // clear the drag or queued snapTo launches keep fighting the settle.
+        if (confirmed) {
+            dragging = false
+            dragGen++
+        }
+        // Parent reset (confirmed true -> false) re-arms; initial false is a no-op.
+        if (!confirmed) fired = false
+        if (!dragging) settle(if (confirmed) 1f else 0f, fast = true)
+        if (confirmed && !latestReduced) {
             flash.snapTo(1f)
             flash.animateTo(0f, tween(durationMillis = 260, easing = LinearEasing))
+        }
+    }
+    LaunchedEffect(enabled) {
+        // Disabling mid-drag likewise strands the thumb mid-track.
+        if (!enabled && dragging) {
+            dragging = false
+            dragGen++
+            settle(if (latestConfirmed) 1f else 0f, fast = false)
         }
     }
 
@@ -906,8 +1045,23 @@ internal fun CyberSlideToConfirm(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(54.dp)
-            .alpha(if (enabled) 1f else 0.5f)
+            .height(56.dp) // 48dp thumb + 4dp pad each side (was 54dp track / 44dp thumb)
+            // Confirmed is a completed state at full alpha, not a disabled action.
+            .alpha(if (enabled || confirmed) 1f else DISABLED_ALPHA)
+            .semantics(mergeDescendants = true) {
+                contentDescription = if (confirmed) confirmedLabel else label
+                if (!enabled && !confirmed) disabled()
+                // TalkBack path: the slide gesture alone is not operable (DESIGN-REVIEW P2 #17).
+                // Role.Button + label null, else TalkBack repeats the contentDescription.
+                if (enabled && !confirmed) {
+                    role = Role.Button
+                    onClick(label = null) {
+                        if (fire()) scope.launch { resetIfUnconfirmed() }
+                        true
+                    }
+                }
+            }
+            .confirmKeys(enabled, confirmed) { if (fire()) scope.launch { resetIfUnconfirmed() } }
             .hudFrame(
                 fill = if (confirmed) tones.success.subtle else s.surfaceContainerLow,
                 rim = accent.copy(alpha = 0.55f),
@@ -924,32 +1078,35 @@ internal fun CyberSlideToConfirm(
                 val h = size.height
                 val p = progress.value.coerceIn(0f, 1f)
                 val body = cyberChamferPath(w, h, cut.toPx(), asymmetric = true)
-                val headX = padPx + thumbPx / 2f + p * trackWidthPx
+                // Physical head position: progress runs start->end, which is right->left in RTL.
+                val sign = if (rtl) -1f else 1f
+                val headFromStart = padPx + thumbPx / 2f + p * trackWidthPx
+                val headX = if (rtl) w - headFromStart else headFromStart
                 if (p > 0.01f) {
                     clipPath(body) {
                         drawRect(
                             Brush.horizontalGradient(
                                 listOf(accent.copy(alpha = 0.04f), accent.copy(alpha = 0.24f)),
-                                startX = 0f,
+                                startX = if (rtl) w else 0f,
                                 endX = headX,
                             ),
-                            topLeft = Offset.Zero,
-                            size = Size(headX, h),
+                            topLeft = Offset(if (rtl) headX else 0f, 0f),
+                            size = Size(if (rtl) w - headX else headX, h),
                         )
                     }
                 }
                 val railY = h - 9.dp.toPx()
-                val railStart = headX + thumbPx / 2f + 6.dp.toPx()
-                val railEnd = w - 18.dp.toPx()
-                if (!confirmed && railEnd > railStart) {
+                val railNear = headX + sign * (thumbPx / 2f + 6.dp.toPx())
+                val railFar = if (rtl) 18.dp.toPx() else w - 18.dp.toPx()
+                if (!confirmed && (railFar - railNear) * sign > 0f) {
                     drawLine(
                         accent.copy(alpha = 0.5f * (1f - p)),
-                        Offset(railStart, railY),
-                        Offset(railEnd, railY),
+                        Offset(railNear, railY),
+                        Offset(railFar, railY),
                         1.dp.toPx(),
                         pathEffect = PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 4.dp.toPx())),
                     )
-                    drawPath(diamondPath(railEnd + 4.dp.toPx(), railY, 2.5.dp.toPx()), ink.magentaTick(t))
+                    drawPath(diamondPath(railFar + sign * 4.dp.toPx(), railY, 2.5.dp.toPx()), ink.magentaTick(t))
                 }
                 val f = flash.value
                 if (f > 0.02f) drawPath(body, accent.copy(alpha = 0.35f * f))
@@ -959,16 +1116,22 @@ internal fun CyberSlideToConfirm(
     ) {
         Text(
             text = if (confirmed) confirmedLabel else label,
+            // Keep the label clear of the thumb at the start edge (logical
+            // start, so RTL mirrors with the thumb) and ellipsise instead of
+            // clipping under it.
+            modifier = Modifier.fillMaxWidth().padding(start = 56.dp, end = 16.dp),
             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold, letterSpacing = 1.sp),
             color = if (confirmed) tones.success.onSubtle else s.onSurfaceVariant,
+            textAlign = TextAlign.Center,
             maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
 
         Box(
             modifier = Modifier
                 .align(Alignment.CenterStart)
                 .padding(padDp)
-                .offset { IntOffset((progress.value * trackWidthPx).roundToInt(), 0) }
+                .offset { IntOffset(((if (rtl) -1f else 1f) * progress.value.coerceIn(0f, 1f) * trackWidthPx).roundToInt(), 0) }
                 .size(thumbSize)
                 .hudFrame(
                     fill = accent,
@@ -981,31 +1144,59 @@ internal fun CyberSlideToConfirm(
                     tickB = ink.magentaTick(t),
                     tickLen = 6.dp,
                 )
-                .pointerInput(enabled, confirmed) {
+                .pointerInput(enabled, confirmed, rtl) {
                     if (!enabled || confirmed) return@pointerInput
                     detectHorizontalDragGestures(
+                        onDragStart = { if (!settling) { dragGen++; dragging = true; dragProgress = progress.value } },
                         onDragEnd = {
+                            if (!dragging) return@detectHorizontalDragGestures
+                            dragging = false
+                            dragGen++
+                            val finalProgress = dragProgress
+                            if (finalProgress >= 0.82f) settling = true
                             scope.launch {
-                                if (progress.value >= 0.82f) {
-                                    haptics.confirm()
-                                    progress.animateTo(1f, design.motion.fastSpatialSpec())
-                                    if (!reduced) {
-                                        flash.snapTo(1f)
-                                        flash.animateTo(0f, tween(durationMillis = 260, easing = LinearEasing))
+                                try {
+                                    if (latestConfirmed) {
+                                        settle(1f, fast = true)
+                                    } else if (finalProgress >= 0.82f) {
+                                        haptics.confirm()
+                                        settle(1f, fast = true)
+                                        if (!latestReduced) {
+                                            flash.snapTo(1f)
+                                            flash.animateTo(0f, tween(durationMillis = 260, easing = LinearEasing))
+                                        }
+                                        if (fire()) resetIfUnconfirmed()
+                                    } else {
+                                        settle(0f, fast = false)
+                                        // A re-drag below the threshold after firing re-arms.
+                                        if (!latestConfirmed) fired = false
                                     }
-                                    latestOnConfirm()
-                                } else {
-                                    progress.animateTo(0f, design.motion.defaultSpatialSpec())
+                                } finally {
+                                    settling = false
                                 }
                             }
                         },
                         onDragCancel = {
-                            scope.launch { progress.animateTo(0f, design.motion.defaultSpatialSpec()) }
+                            if (!dragging) return@detectHorizontalDragGestures
+                            dragging = false
+                            dragGen++
+                            // confirmed may have flipped mid-drag (pointerInput restart cancels
+                            // the gesture): settle to the confirmed end, not back to 0.
+                            scope.launch {
+                                settle(if (latestConfirmed) 1f else 0f, fast = false)
+                                if (!latestConfirmed) fired = false
+                            }
                         },
                     ) { _, drag ->
-                        scope.launch {
-                            progress.snapTo((progress.value + drag / trackWidthPx).coerceIn(0f, 1f))
-                        }
+                        // Accumulate synchronously: queued snapTo launches can run after
+                        // onDragEnd, which must decide from the final position, and a stale
+                        // snap must not cancel the settle animation.
+                        if (!dragging) return@detectHorizontalDragGestures
+                        dragProgress = (dragProgress + (if (rtl) -drag else drag) / trackWidthPx).coerceIn(0f, 1f)
+                        val target = dragProgress
+                        val gen = dragGen
+                        // A snap queued by a previous drag must not land in this one.
+                        scope.launch { if (dragging && gen == dragGen) progress.snapTo(target) }
                     }
                 },
             contentAlignment = Alignment.Center,
@@ -1029,8 +1220,11 @@ internal fun CyberSlideToConfirm(
 // region Progress & segmented
 
 /**
- * Voltage-cell progress: 45° parallelogram cells fill a chamfered housing left to right, the
+ * Voltage-cell progress: 45° parallelogram cells fill a chamfered housing start to end, the
  * leading edge glows, the threshold is a crisp ink tick and the marker a magenta laser line.
+ * Drawn in physical LTR coordinates and mirrored as a whole in RTL (like [CyberSlider]), so
+ * fill, leading edge, threshold and marker all run from the logical start; the canvas holds
+ * no text or semantics of its own, so nothing else flips.
  */
 @Composable
 internal fun CyberProgressTrack(
@@ -1046,16 +1240,22 @@ internal fun CyberProgressTrack(
     val t = LocalDesign.current.cyberTuning()
     val ink = cyberInk()
     val s = MaterialTheme.colorScheme
-    val clamped = progress.coerceIn(0f, 1f)
-    val barHeight = (height + 4.dp).coerceAtLeast(10.dp)
+    val clamped = if (progress.isFinite()) progress.coerceIn(0f, 1f) else 0f
+    val barHeight = ((if (height.value.isFinite()) height.value else 6f) + 4f).coerceAtLeast(10f).dp
     val extra = if (threshold != null || marker != null) 8.dp else 0.dp
     val rimColor = s.onSurface.copy(alpha = if (ink.dark) 0.22f else 0.18f)
     val edgeColor = lerp(color, Color.White, if (ink.dark) 0.55f else 0.25f)
     val tick = s.onSurface
     val laser = ink.magenta
     val glow = ink.glow(t)
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
 
-    Canvas(modifier.fillMaxWidth().height(barHeight + extra)) {
+    Canvas(
+        modifier
+            .fillMaxWidth()
+            .height(barHeight + extra)
+            .graphicsLayer { scaleX = if (rtl) -1f else 1f },
+    ) {
         val w = size.width
         if (w < 8f) return@Canvas
         val barH = barHeight.toPx()
@@ -1126,7 +1326,7 @@ internal fun CyberProgressTrack(
             )
         }
 
-        threshold?.let { th ->
+        threshold?.takeIf { it.isFinite() }?.let { th ->
             val half = 3.dp.toPx()
             val x = (inX0 + inW * th.coerceIn(0f, 1f)).coerceIn(half, maxOf(half, w - half))
             drawRect(haloColor, topLeft = Offset(x - half, 0f), size = Size(half * 2f, size.height))
@@ -1134,7 +1334,7 @@ internal fun CyberProgressTrack(
             drawPath(diamondPath(x, 2.5.dp.toPx(), 2.5.dp.toPx()), tick)
         }
 
-        marker?.let { m ->
+        marker?.takeIf { it.isFinite() }?.let { m ->
             val half = 3.dp.toPx()
             val x = (inX0 + inW * m.coerceIn(0f, 1f)).coerceIn(half, maxOf(half, w - half))
             if (glow > 0.01f) {
@@ -1156,7 +1356,7 @@ internal fun CyberSegmentedChrome(
     val t = LocalDesign.current.cyberTuning()
     val ink = cyberInk()
     val s = MaterialTheme.colorScheme
-    // TopStart is load-bearing: ConnectedChoice offsets the pill from the first segment's origin.
+    // TopStart anchors the logical row; ConnectedChoice's pill aligns AbsoluteTopLeft (physical offset).
     Box(
         modifier = modifier
             .hudFrame(
@@ -1225,7 +1425,7 @@ internal fun CyberSegmentedPill(
 internal fun CyberGlowIcon(icon: ImageVector, contentDescription: String?, modifier: Modifier, tint: Color) {
     val t = LocalDesign.current.cyberTuning()
     val ink = cyberInk()
-    val strength = if (tint.alpha > 0.85f) (if (ink.dark) 0.42f else 0.26f) else 0f
+    val strength = if (tint.alpha > 0.85f) (if (ink.dark) 0.42f else 0.26f) * tint.alpha.coerceIn(0f, 1f) else 0f
     val cyanGhost = ink.cyan.copy(alpha = strength * t.glow)
     val magentaGhost = ink.magenta.copy(alpha = strength * t.chroma)
     Box(modifier, propagateMinConstraints = true) {
@@ -1251,7 +1451,7 @@ internal fun CyberGlowIcon(icon: ImageVector, contentDescription: String?, modif
                 tint = magentaGhost,
             )
         }
-        Icon(icon, contentDescription, Modifier, tint = tint)
+        Icon(icon, contentDescription, Modifier.matchParentSize(), tint = tint)
     }
 }
 
@@ -1284,13 +1484,16 @@ internal fun CyberDeckNavBar(
     val latestPosition by rememberUpdatedState(position)
     val latestLift by rememberUpdatedState(lift)
     val latestVelocity by rememberUpdatedState(dragVelocity)
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
 
     Box(
         modifier = modifier
             .padding(horizontal = 12.dp)
             .widthIn(max = maxWidth)
             .fillMaxWidth()
-            .height(FloatingNavBarHeight)
+            // Font-scale-aware height (62dp at scale <= 1.3): the fixed height
+            // clipped the selected tab's two-line label at large font scales.
+            .height(floatingNavBarHeight())
             .hudFrame(
                 fill = s.surfaceContainerLow.copy(alpha = 0.96f),
                 rim = s.primary.copy(alpha = 0.4f),
@@ -1333,14 +1536,15 @@ internal fun CyberDeckNavBar(
                     val pad = FloatingNavBarPad.toPx()
                     val trackW = (size.width - pad * 2f).coerceAtLeast(1f)
                     val trackH = (size.height - pad * 2f).coerceAtLeast(1f)
-                    val pos = latestPosition().coerceIn(0f, (count - 1).toFloat())
+                    val pos = latestPosition().takeIf { it.isFinite() }?.coerceIn(0f, (count - 1).toFloat()) ?: 0f
                     val slotW = trackW / count
-                    val liftNow = latestLift()
+                    val liftNow = latestLift().takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0f
                     val frac = abs(pos - pos.roundToInt()) * 2f
-                    val speedStretch = (abs(latestVelocity()) * 2.2f).coerceIn(0f, 1f)
+                    val speedStretch = (abs(latestVelocity().takeIf { it.isFinite() } ?: 0f) * 2.2f).coerceIn(0f, 1f)
                     val stretch = maxOf(frac * 0.08f, speedStretch * 0.10f) + liftNow * 0.04f
                     val blockW = (slotW * (1f + stretch)).coerceAtMost(trackW)
-                    val centerX = pad + (pos + 0.5f) * slotW
+                    // Row lays tabs out right-to-left in RTL; the indicator follows (position is a logical index).
+                    val centerX = if (rtl) size.width - pad - (pos + 0.5f) * slotW else pad + (pos + 0.5f) * slotW
                     val maxLeft = (size.width - pad - blockW).coerceAtLeast(pad)
                     val left = (centerX - blockW * 0.5f).coerceIn(pad, maxLeft)
                     val top = pad - liftNow * 2.dp.toPx()

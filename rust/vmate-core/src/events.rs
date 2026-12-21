@@ -69,7 +69,11 @@ impl Shown {
             let started = self.started.saturating_sub(1);
             Self {
                 started,
-                left: self.left || started == 0,
+                // A stop with nothing started (a spurious or duplicated
+                // onStop before the first onStart) is not the app leaving:
+                // marking it left made the first real start count as a
+                // resume and wake every page watch.
+                left: self.left || (self.started > 0 && started == 0),
                 ..self
             }
         }
@@ -115,8 +119,9 @@ pub(crate) struct Events {
     shown: Mutex<Shown>,
     /// Page watches, told each time the app comes back ([`Events::resumed`]).
     resumed: Mutex<Vec<async_channel::Sender<()>>>,
-    /// Flows Rust runs unattended itself (background sync), whatever Kotlin says.
-    unattended: Mutex<std::collections::HashSet<String>>,
+    /// Flows Rust runs unattended itself (background sync), whatever Kotlin says,
+    /// counted: two guards on one flow id must not clear each other.
+    unattended: Mutex<std::collections::HashMap<String, u32>>,
     /// A test's shell watch ([`Core::watch_shell_for_test`]), stopped when replaced.
     #[cfg(test)]
     pub(crate) test_watch: Mutex<Option<Arc<crate::shell::ShellWatch>>>,
@@ -176,7 +181,7 @@ impl Events {
             .unattended
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .contains(flow)
+            .contains_key(flow)
         {
             return true;
         }
@@ -206,9 +211,13 @@ impl Events {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         if on {
-            flows.insert(flow.to_owned());
-        } else {
-            flows.remove(flow);
+            let count = flows.entry(flow.to_owned()).or_default();
+            *count = count.saturating_add(1);
+        } else if let Some(count) = flows.get_mut(flow) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                flows.remove(flow);
+            }
         }
     }
 

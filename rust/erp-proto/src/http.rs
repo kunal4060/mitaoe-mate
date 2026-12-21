@@ -5,6 +5,15 @@
 //! `Location` and every `Set-Cookie`, so the session machine sees each step
 //! of the login dance. The cookie jar itself lives in the transport/host
 //! layer, sealed at rest; this crate only ever sees header strings.
+//!
+//! **Body caps are a transport contract, enforced while streaming.**
+//! A parser-side cap is useless if the transport has already buffered
+//! an unbounded body into memory: the transport must reject an
+//! over-cap `Content-Length` up front and abort the read as soon as
+//! the streamed bytes pass the cap for the kind of fetch (page,
+//! download, captcha image), never `read_to_end` first and check
+//! later. The constants below are those caps; [`Response::within_caps`]
+//! is the belt-and-braces check on an already-built response.
 
 use std::fmt;
 
@@ -83,9 +92,27 @@ impl fmt::Debug for Request {
         // and userinfo/query/fragment can carry secrets.
         let origin = match self.url.split_once("://") {
             Some((scheme, rest)) => {
-                let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-                let host = authority.rsplit('@').next().unwrap_or_default();
-                format!("{scheme}://{host}")
+                // Only a well-formed scheme is shown: anything else in
+                // that position is caller-controlled text that could be
+                // a secret pasted into a URL-shaped string.
+                // Allowlist, not shape: a secret pasted before `://`
+                // is usually a syntactically valid scheme too. Only
+                // http/https origins are ever shown.
+                let scheme_ok =
+                    scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http");
+                if !scheme_ok {
+                    "<redacted>".to_string()
+                } else {
+                    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+                    let host = authority.rsplit('@').next().unwrap_or_default();
+                    // Hosts are shown, but never raw control/space bytes
+                    // (log forging) — a host carrying those is not a host.
+                    if host.chars().any(|c| c.is_control() || c.is_whitespace()) {
+                        format!("{}://<redacted>", scheme.to_ascii_lowercase())
+                    } else {
+                        format!("{}://{host}", scheme.to_ascii_lowercase())
+                    }
+                }
             }
             None => "<relative>".to_string(),
         };
@@ -96,6 +123,25 @@ impl fmt::Debug for Request {
             .finish_non_exhaustive()
     }
 }
+
+/// Largest ERP page body a transport may buffer. Matches the parser
+/// cap in `parsers::mock_html`; real pages are far smaller.
+pub const MAX_RESPONSE_BODY_BYTES: usize = 4 * 1024 * 1024;
+/// Largest host download (admit-card / registration-slip PDF, notice
+/// attachment) a transport may buffer in memory. Larger files must
+/// stream to disk under the same abort-past-the-cap rule, not into a
+/// `Vec`.
+pub const MAX_DOWNLOAD_BODY_BYTES: usize = 16 * 1024 * 1024;
+/// Largest captcha image a transport may buffer. A captcha is a small
+/// rendered image; anything near this size is not one, and decoding
+/// dimensions from an uncapped image is how a tiny compressed payload
+/// becomes a multi-gigabyte pixel allocation.
+pub const MAX_CAPTCHA_IMAGE_BYTES: usize = 512 * 1024;
+/// Most response headers / `Set-Cookie` values kept, and the longest
+/// single header name/value. Header blocks are server-controlled too.
+pub const MAX_RESPONSE_HEADERS: usize = 128;
+pub const MAX_HEADER_NAME_BYTES: usize = 256;
+pub const MAX_HEADER_VALUE_BYTES: usize = 8 * 1024;
 
 /// One response, redirects unfollowed. `set_cookies` carries each raw
 /// `Set-Cookie` header value for the host's cookie jar to store.
@@ -116,10 +162,33 @@ impl Response {
             .map(|(_, value)| value.as_str())
     }
 
+    /// True when this response is inside the caps for a fetch whose
+    /// body limit is `body_limit` (one of the `MAX_*_BYTES`
+    /// constants): body size, header/cookie counts and header
+    /// name/value lengths. Transports enforce the same limits while
+    /// streaming; this catches a transport that did not.
+    pub fn within_caps(&self, body_limit: usize) -> bool {
+        self.body.len() <= body_limit
+            && self.headers.len() <= MAX_RESPONSE_HEADERS
+            && self.set_cookies.len() <= MAX_RESPONSE_HEADERS
+            && self.headers.iter().all(|(name, value)| {
+                name.len() <= MAX_HEADER_NAME_BYTES && value.len() <= MAX_HEADER_VALUE_BYTES
+            })
+            && self
+                .set_cookies
+                .iter()
+                .all(|cookie| cookie.len() <= MAX_HEADER_VALUE_BYTES)
+    }
+
     /// Body as text, lossy: ERP pages are HTML/JSON, and a stray byte must
-    /// not fail a whole page parse.
-    pub fn body_text(&self) -> String {
-        String::from_utf8_lossy(&self.body).into_owned()
+    /// not fail a whole page parse. `None` when the body is over the
+    /// page cap — converting first would allocate a second full copy
+    /// of an already-oversized body before any parser cap could run.
+    pub fn body_text(&self) -> Option<String> {
+        if self.body.len() > MAX_RESPONSE_BODY_BYTES {
+            return None;
+        }
+        Some(String::from_utf8_lossy(&self.body).into_owned())
     }
 }
 
@@ -169,6 +238,36 @@ mod tests {
             form_encode(&[("user id", "a+b@c"), ("next", "/home?x=1")]),
             "user+id=a%2Bb%40c&next=%2Fhome%3Fx%3D1"
         );
+    }
+
+    #[test]
+    fn response_caps_reject_oversized_bodies_and_headers() {
+        let ok = Response {
+            status: 200,
+            headers: vec![("Content-Type".into(), "text/html".into())],
+            set_cookies: vec!["sid=abc".into()],
+            body: b"<html></html>".to_vec(),
+        };
+        assert!(ok.within_caps(MAX_RESPONSE_BODY_BYTES));
+        assert_eq!(ok.body_text().as_deref(), Some("<html></html>"));
+
+        let mut big_body = ok.clone();
+        big_body.body = vec![b'x'; MAX_RESPONSE_BODY_BYTES + 1];
+        assert!(!big_body.within_caps(MAX_RESPONSE_BODY_BYTES));
+        assert_eq!(big_body.body_text(), None);
+        // The same body is still inside the download cap: the limit
+        // is per fetch kind, not one global number.
+        assert!(big_body.within_caps(MAX_DOWNLOAD_BODY_BYTES));
+
+        let mut many_headers = ok.clone();
+        many_headers.headers = (0..=MAX_RESPONSE_HEADERS)
+            .map(|i| (format!("x-{i}"), "v".into()))
+            .collect();
+        assert!(!many_headers.within_caps(MAX_RESPONSE_BODY_BYTES));
+
+        let mut long_cookie = ok;
+        long_cookie.set_cookies = vec!["x".repeat(MAX_HEADER_VALUE_BYTES + 1)];
+        assert!(!long_cookie.within_caps(MAX_RESPONSE_BODY_BYTES));
     }
 
     #[test]

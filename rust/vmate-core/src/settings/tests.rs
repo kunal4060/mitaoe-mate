@@ -122,11 +122,23 @@ fn forget_student_clears_student_fields_and_keeps_device_prefs() {
     store.set(SettingChange::Student {
         value: Some("22BCE0001".into()),
     });
+    store.set(SettingChange::LiveUpdates { value: true });
+    store.set(SettingChange::LiveUpdate {
+        kind: LiveUpdateKind::Exams,
+        on: false,
+    });
+    store.set(SettingChange::ClassMode { value: true });
+    store.set(SettingChange::CalendarSync { value: true });
 
     let s = store.set(SettingChange::ForgetStudent);
     assert_eq!(s.theme_mode, ThemeMode::Dark);
     assert_eq!(s.otp_source, None);
     assert!(!s.background_sync);
+    // Host surfaces of the last student don't carry over to the next.
+    assert!(!s.live_updates);
+    assert!(s.live_updates_off.is_empty());
+    assert!(!s.class_mode);
+    assert!(!s.calendar_sync);
     assert_eq!(s.sync_health, SyncHealth::Active { otp_misses: 0 });
     assert_eq!(s.sync_course, None);
     assert!(s.wrapped_seen.is_empty());
@@ -162,6 +174,23 @@ fn set_failure_leaves_in_memory_state_unchanged_and_set_many_coalesces() {
     });
     assert_eq!(got.theme_mode, ThemeMode::System);
     assert_eq!(store.get().theme_mode, ThemeMode::System);
+    // The checked write tells that refusal apart from a landed no-op: a
+    // differing change that cannot persist is None, while the value
+    // already held in memory is Some even though its rewrite also fails.
+    assert!(
+        store
+            .set_checked(SettingChange::ThemeMode {
+                value: ThemeMode::Dark,
+            })
+            .is_none()
+    );
+    assert!(
+        store
+            .set_checked(SettingChange::ThemeMode {
+                value: ThemeMode::System,
+            })
+            .is_some()
+    );
     let _ = fs::remove_dir_all(&dir);
 
     let dir2 = scratch("set-many");
@@ -176,6 +205,13 @@ fn set_failure_leaves_in_memory_state_unchanged_and_set_many_coalesces() {
     ]);
     assert_eq!(s.setup, Setup::Done);
     assert_eq!(shell.view().version, 1, "coalesced into one shell update");
+    // A checked write that persists reports its snapshot.
+    let s = store2
+        .set_checked(SettingChange::Setup {
+            value: Setup::Pending,
+        })
+        .expect("persisted write lands");
+    assert_eq!(s.setup, Setup::Pending);
     let _ = fs::remove_dir_all(&dir2);
 }
 
@@ -199,4 +235,159 @@ fn open_with_fs_is_isolated_from_process_global_stores() {
         ThemeMode::System,
         "isolated stores on the same virtual path must not share global STORES state"
     );
+}
+
+#[test]
+fn restored_avatar_without_its_file_is_dropped_and_legacy_path_migrates() {
+    // Backup restores `settings.json` but not the photo: a bare name whose file is
+    // absent is a stale pointer and drops at load instead of aiming later
+    // read/delete at a missing (or since-replaced) file.
+    let dir = scratch("avatar-stale");
+    fs::write(
+        dir.join("settings.json"),
+        r#"{"avatar_path":"avatar-1700000000000.webp"}"#,
+    )
+    .unwrap();
+    let store = SettingsStore::open(dir.to_string_lossy().into_owned());
+    assert_eq!(store.get().avatar_path, None);
+    let _ = fs::remove_dir_all(&dir);
+
+    // A legacy Android absolute path under this install's filesDir migrates to the
+    // bare name when the file is here.
+    let dir = scratch("avatar-legacy");
+    fs::write(dir.join("avatar-1700000000000.webp"), b"webp").unwrap();
+    fs::write(
+        dir.join("settings.json"),
+        format!(
+            r#"{{"avatar_path":"{}/avatar-1700000000000.webp"}}"#,
+            dir.to_string_lossy()
+        ),
+    )
+    .unwrap();
+    let store = SettingsStore::open(dir.to_string_lossy().into_owned());
+    assert_eq!(
+        store.get().avatar_path.as_deref(),
+        Some("avatar-1700000000000.webp")
+    );
+    let _ = fs::remove_dir_all(&dir);
+
+    // A tampered value aimed at settings.json itself drops at load.
+    let dir = scratch("avatar-tampered");
+    fs::write(
+        dir.join("settings.json"),
+        format!(
+            r#"{{"avatar_path":"{}/settings.json"}}"#,
+            dir.to_string_lossy()
+        ),
+    )
+    .unwrap();
+    let store = SettingsStore::open(dir.to_string_lossy().into_owned());
+    assert_eq!(store.get().avatar_path, None);
+    assert!(dir.join("settings.json").exists());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn aliased_dirs_share_one_live_store_and_watch_is_idempotent() {
+    let dir = scratch("alias");
+    fs::create_dir_all(dir.join("sub")).unwrap();
+    let a = SettingsStore::open(dir.to_string_lossy().into_owned());
+    let b = SettingsStore::open(dir.join("sub").join("..").to_string_lossy().into_owned());
+    assert!(Arc::ptr_eq(&a, &b), "a/../a must not open a second store");
+    let shell = Arc::new(ShellHub::default());
+    a.watch(&shell);
+    a.watch(&shell);
+    a.set(SettingChange::ThemeMode {
+        value: ThemeMode::Dark,
+    });
+    assert_eq!(shell.view().version, 1, "repeat watch told the shell twice");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[cfg(unix)]
+fn symlinked_ancestor_of_a_new_dir_shares_one_live_store() {
+    // `link/new` (not created yet) and `real/new` are one directory once
+    // created: keying the first lexically opened a second live store on the
+    // same settings.json, with lost updates between them.
+    let dir = scratch("symlink-ancestor");
+    let real = dir.join("real");
+    fs::create_dir_all(&real).unwrap();
+    let link = dir.join("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let a = SettingsStore::open(link.join("new").to_string_lossy().into_owned());
+    let b = SettingsStore::open(real.join("new").to_string_lossy().into_owned());
+    assert!(Arc::ptr_eq(&a, &b), "symlinked ancestor opened a second store");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn normalize_dir_never_pops_the_root_into_a_relative_path() {
+    // Nonexistent dirs take the lexical path (canonicalize fails): a `..`
+    // past the root must stay at the root, not leave a relative path that
+    // resolves against the working directory.
+    assert_eq!(
+        normalize_dir(PathBuf::from("/../vmate-no-such-dir-64")),
+        PathBuf::from("/vmate-no-such-dir-64")
+    );
+    assert_eq!(
+        normalize_dir(PathBuf::from("/a/../../vmate-no-such-dir-64")),
+        PathBuf::from("/vmate-no-such-dir-64")
+    );
+}
+
+#[test]
+fn corrupt_or_stale_file_is_rewritten_by_a_noop_set() {
+    // Corrupt JSON loads as defaults; setting a default-valued change must
+    // still rewrite the file instead of early-returning forever.
+    let dir = scratch("corrupt-rewrite");
+    fs::write(dir.join("settings.json"), b"\xff\xfe\x00").unwrap();
+    let store = SettingsStore::open(dir.to_string_lossy().into_owned());
+    assert_eq!(store.get(), Settings::default());
+    store.set(SettingChange::ThemeMode {
+        value: ThemeMode::System,
+    });
+    let bytes = fs::read(dir.join("settings.json")).unwrap();
+    assert!(
+        serde_json::from_slice::<StoredSettings>(&bytes).is_ok(),
+        "no-op set left the corrupt file in place"
+    );
+    let _ = fs::remove_dir_all(&dir);
+
+    // Same for a stale avatar pointer dropped at load.
+    let dir = scratch("avatar-rewrite");
+    fs::write(
+        dir.join("settings.json"),
+        r#"{"avatar_path":"avatar-1700000000000.webp"}"#,
+    )
+    .unwrap();
+    let store = SettingsStore::open(dir.to_string_lossy().into_owned());
+    assert_eq!(store.get().avatar_path, None);
+    store.set(SettingChange::ThemeMode {
+        value: ThemeMode::System,
+    });
+    let text = fs::read_to_string(dir.join("settings.json")).unwrap();
+    assert!(!text.contains("avatar-1700000000000"), "{text}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_change_past_the_read_cap_is_not_persisted_over_every_setting() {
+    // The store reads at most MAX_SETTINGS_BYTES back: writing past it
+    // loaded defaults at the next launch and the first set rewrote them
+    // over the theme/student/setup that were saved before.
+    let dir = scratch("oversize-change");
+    let store = SettingsStore::open(dir.to_string_lossy().into_owned());
+    store.set(SettingChange::ThemeMode {
+        value: ThemeMode::Dark,
+    });
+    let got = store.set(SettingChange::DesignConfig {
+        value: Some("x".repeat(super::MAX_SETTINGS_BYTES + 1)),
+    });
+    assert_eq!(got.design_config, None, "oversize change took effect");
+    assert_eq!(got.theme_mode, ThemeMode::Dark);
+    let bytes = fs::read(dir.join("settings.json")).unwrap();
+    assert!(bytes.len() <= super::MAX_SETTINGS_BYTES);
+    assert!(serde_json::from_slice::<StoredSettings>(&bytes).is_ok());
+    let _ = fs::remove_dir_all(&dir);
 }

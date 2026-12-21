@@ -11,14 +11,16 @@ val LocalUpdated = staticCompositionLocalOf<Pair<Long, Boolean>?> { null }
 
 @Composable
 fun UpdatedFooter(modifier: Modifier = Modifier) {
-    val (updatedAt, _) = LocalUpdated.current ?: return
-    Box(modifier.fillMaxWidth().padding(vertical = Space.md), Alignment.Center) { UpdatedLine(updatedAt, refreshing = false) }
+    val (updatedAt, refreshing) = LocalUpdated.current ?: return
+    if (updatedAt <= 0L && !refreshing) return // no blank padded footer
+    Box(modifier.fillMaxWidth().padding(vertical = Space.md), Alignment.Center) { UpdatedLine(updatedAt, refreshing) }
 }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun UpdatedLine(updatedAt: Long, refreshing: Boolean, modifier: Modifier = Modifier, busy: String = "Updating…") {
     val now by rememberNow()
+    if (updatedAt <= 0L && !refreshing) return
     Row(modifier.testTag("page.updated"), verticalAlignment = Alignment.CenterVertically) {
         if (refreshing) {
             LoadingIndicator(Modifier.size(18.dp))
@@ -27,7 +29,9 @@ fun UpdatedLine(updatedAt: Long, refreshing: Boolean, modifier: Modifier = Modif
         Text(
             when {
                 refreshing -> busy
-                updatedAt > 0 -> "Updated ${relativeTime(updatedAt * 1000, now)}"
+                // Clamp before scaling, as ago() does: a corrupt seconds stamp past
+                // MAX/1000 wrapped negative and read as a date in the distant past.
+                updatedAt > 0 -> "Updated ${relativeTime(updatedAt.coerceAtMost(Long.MAX_VALUE / 1000) * 1000, now)}"
                 else -> ""
             },
             style = MaterialTheme.typography.labelMedium,

@@ -11,18 +11,22 @@
 
 Audit of the copied Vitap Mate shell + feature screens, mapped to the
 **recon-verified MasterSoft ERP** (21 Dec 2026; no credentials/login/real
-data in this doc). Real menu — Academic: Online Payment + Online Payment
-Hostel (**payment pages — OUT OF SCOPE, not parsed, not navigated to**;
-see scope below), Student Complete Detail, Student Information, Course Registration,
-Feedback, OD Apply · Examination: Revaluation, Backlog Reg, Re-Medial Reg,
-EXAM REGISTRATION, Admit Card · Administration: Grievance. Dashboard
+data in this doc). Real menu (labels verbatim — discovery matches these
+strings, so abbreviations here would resolve to nothing) — Academic:
+Online Payment + Online Payment Hostel (**payment pages — OUT OF SCOPE,
+not parsed, not navigated to**; see scope below), Student Complete
+Detail, Student Information, Course Registration, Student Feedback
+Form, OD Apply · Examination: Revaluation Form, Backlog Registration,
+Re-Medial Registration, EXAM REGISTRATION, Admit Card ·
+Administration: Grievance Redressal. Dashboard
 widgets: Institute Details, Attendance overall %, Assignments count,
 Announcement, Notifications, Today's TT (Slot, CCode), Class TT Mon–Sat,
 Attendance/subject, Exam TT (Date, Slot, CCode, Course, Sem, Reg/Backlog),
 Placement Scheduled (Company, Date, Salary, Eligibility, Degree & Branch),
-Holiday List, Notice/News + attachment. Complete Detail tabs: Student Info,
-Personal, Address, Qualification, Fees, Course Registered, Attendance,
-Disciplinary, Result, Revaluation, Marks, Internal Marks, Mentor-Mentee.
+Holiday List, Notice/News + attachment. Complete Detail tabs (verbatim):
+Student Info, Personal, Address, Qualification, Fees Details, Course
+Registered, Attendance Details, Disciplinary, Result Details,
+Revaluation Details, Marks Details, Internal Marks, Mentor-Mentee.
 **No library/mess/transport in the ERP — dropped permanently as ERP
 features.** Public-web surfaces are separate (second-pass public web
 check, 21 Dec 2026; PLAN §3b/§4b): mess menu (currency-checked),
@@ -41,21 +45,26 @@ scheme, identifier name, assignment detail, feedback form).
 
 | Area | Size | Notes |
 |---|---|---|
-| `shell/src/mitaoemate/` | 21 Kotlin files, 3,610 lines | Registries, nav, More hub, inbox, onboarding, updates |
-| `features/` | 17 modules, 261 Kotlin files, 33,667 lines | See decision table |
-| Registered `Feature`s | 14 | `shell/.../Features.kt`: 13 in More groups + `wrapped` (route-only) |
+| `shell/src/mitaoemate/` | 19 Kotlin files, ~4.6k lines (round-4 recount; parallel work lands hourly) | Registries, nav, More hub, inbox, onboarding, updates |
+| `features/` | 19 modules (17 copied at audit; outing/biometric dropped, fees/notices/od/admitcard added), ~254 Kotlin files incl. tests (189 in `src`) at round-4 recount | See decision table |
+| Registered `Feature`s | 15 | `shell/.../Features.kt`: 13 in More groups (incl. `admit-card` as its own tile) + `wrapped` and `vtop`/ERP (both full-screen, in no group; `vtop` unavailable in the demo-only build) |
 | Non-registry modules | 4 | `account`, `developer`, `login`, `settings` (reached via shell routes, not More tiles) |
 | Theme packs | 8 registered in `Themes.kt` | Expressive + 6 copied packs (liquidglass, retropixel, holiday, notebook, nothing, cyberpunk) + BuiltInExtras |
 
-Decision counts, recounted after recon + web second pass: over the 17
+Decision counts below are the audit-time counts (outing/biometric have since been dropped and fees/notices/od/admitcard built, so the tree now has 19 feature modules): over the 17
 copied feature modules **keep 1 · adapt 13 · drop 3** (timetable moved
 keep→adapt: code-only ERP shape; developer is the sole keep). Plus **10 new
 ERP screens** (Fees, Notices, OD, Placement, Holidays, Assignments, Mentor,
 Grievance, Feedback, Hostel Fees), the Admit Card detail inside Exams, and
 **6 new public-feed screens, post-v1** (Contacts, Alumni Jobs, Mess Menu,
 Clubs, Study Links, Transport — PLAN §4b/package Q). Planned feature
-surfaces: 17 − 3 dropped + 10 ERP-new + 6 public-new = **30**
-(+ admit-card detail); v1 ships the 24 ERP surfaces. PYQs return as
+surfaces at audit time: 17 − 3 dropped + 10 ERP-new + 6 public-new =
+**30** (+ admit-card detail); v1 ships 24 ERP surfaces. **Target
+correction (PLAN §2b / ARCHITECTURE §8.2 win): `account` is Drop, not
+Adapt** — backup/connected-apps/handover are server features, saved-login
+editing and sign-out live in Settings — so the target counts are
+keep 1 · adapt 12 · drop 4, planned surfaces 17 − 4 + 10 + 6 = **29**,
+v1 **23** ERP surfaces. The audit-time figures above are historical. PYQs return as
 deep-links inside Study Links (GitHub org `mitaoe` pyqs, 5,795 papers,
 **verified** second pass) — permission/credit, no bundling (PLAN P3).
 "Adapt" = layout/flow survives, fields/terms/sub-flows change to the real
@@ -112,21 +121,29 @@ defaultNavTabs = ["timetable", "attendance", "more"]
   public mess menu (#30, currency-checked PDF) is its own post-v1 tile,
   not a tab alternate. Exams becomes a normal pinnable feature. This also
   removes the per-minute `nowTab` refresh loop in `Shell.kt`.
-- Pinnable (`tabChoices` = non-full-screen features + More/Settings):
-  timetable, attendance, subjects, assignments, exams, marks, results, od,
-  calendar, holidays, notices, fees, hostel-fees, placement, mentor,
-  grievance, feedback, docs, profile; post-v1 also contacts, alumni-jobs,
-  mess-menu, clubs, study-links, transport. ERP webview stays
-  `fullScreen = true` (never a tab), as today.
+- Pinnable today (`tabChoices` = non-full-screen features + More/Settings):
+  timetable, attendance, coursepage, exams, admit-card, marks, grades, od,
+  calendar, notices, fees, docs, profile, more, settings. Planned additions
+  (subjects/results relabels, assignments, holidays, hostel-fees, placement,
+  mentor, grievance, feedback; post-v1 contacts, alumni-jobs, mess-menu,
+  clubs, study-links, transport) are not registered yet. ERP webview and
+  Wrapped stay `fullScreen = true` (never a tab), as today.
 - Suggested (not forced) exam-season pin set to surface in onboarding copy:
   Timetable / Exams / More. Do not auto-change a user's saved tabs.
 
 ### More hub groups (proposed `featureGroups`)
 
-Today: Classes (timetable, attendance, coursepage) · Exams and results
-(exams, marks, grades) · Campus (calendar, outing, biometric, mess) ·
-Tools (docs, profile, vtop). Proposed (24 ERP surfaces v1 + 6 public
-post-v1 = 30, recon- + second-pass-mapped):
+Actual today (`Features.kt`): Classes (timetable, attendance, coursepage) ·
+Exams and results (exams, admit-card, marks, grades, od) · Campus
+(calendar, notices, fees) · Tools (docs, profile); Wrapped card + changes
+banner above the groups, no App/Refresh/Settings/About list-group in More
+(Settings is a tab choice/avatar route). Proposed (**20 More tiles in v1**
+— Classes 4 + Exams and results 4 + Campus 6 + Support 4 + Tools 2 —
+plus the 3 non-tile surfaces login/settings/developer = the 23
+v1 ERP surfaces (account dropped, above); Campus life adds 6 public
+tiles post-v1, 26 tiles / 29 surfaces in all; recon- + second-pass-mapped). Note the proposal
+folds today's own `admit-card` tile into Exams (see Admit card below) —
+that fold is a proposal to confirm, not yet built:
 
 | Group | Tiles (3-col grid) | ERP source |
 |---|---|---|
@@ -142,18 +159,22 @@ attendance overall %, assignments count, latest Announcement/Notification
 (E2; hero card pattern), (2) changes banner when unseen > 0 (post-v1 inbox),
 (3) the tile groups with pin badges (five in v1; Campus life joins
 post-v1), (4) "App" `ListGroup`: Refresh all, Settings, About/updates.
-Drop Wrapped card + Connected apps row. Pinnable tabs add: od, placement,
-fees, hostel-fees, notices, assignments (+ public six post-v1). No library
+Drop Wrapped card + Connected apps row. Pinnable tabs add only the
+not-yet-registered ones: placement, hostel-fees, assignments, holidays,
+mentor, grievance, feedback (+ public six post-v1) — od, fees and
+notices are already pinnable today (above). The ERP tile joins Tools
+only once real ERP login lands; in the demo-only build `vtop` stays in
+no group and unavailable, as `Features.kt` deliberately has it. No library
 tile (OPAC not embedded, PLAN P11); mess/transport tiles are the public
 #30/#33 only, never ERP tiles.
 
 ### Shell routes (`Shell.kt` Entry)
 
-Keep: `more`, `settings` (+ settings pages, Tabs, Theme Studio), `inbox`,
-`updates`, `account`, `developer`/`inspector`/`activity`/`sync_history`
-(hidden dev), feature screens + details, `ComingSoon` fallback.
-Drop: `vitian_backup`, `connected_apps`, `connection` (proxy route story —
-see account). Rename later (ids are routes/settings keys/log src, so rename
+Actual today: `more`, `settings` (+ settings pages incl. insights, Tabs,
+Theme Studio), `inbox`, `updates`, `account`,
+`developer`/`inspector`/`activity`/`activity_history`/`sync_history`
+(debuggable-gated dev), feature screens + details, `ComingSoon` fallback.
+Already gone: `vitian_backup`, `connected_apps`, `connection`. Rename later (ids are routes/settings keys/log src, so rename
 in one deliberate pass with the Rust core, not piecemeal): `vtop` → `erp`.
 
 ## Feature decisions
@@ -162,10 +183,10 @@ in one deliberate pass with the Rust core, not piecemeal): `vtop` → `erp`.
 |---|---|---|---|---|
 | 1 | timetable | `timetable` / Timetable | **Adapt** | Today's TT (Slot, CCode) + Class TT Mon–Sat, **code-only, no faculty/room** |
 | 2 | attendance | `attendance` / Attendance | **Adapt** | Subject table + date popup PRESENT/ABSENT/OD; app-side 75% (no ERP threshold) |
-| 3 | coursepage | `coursepage` / Subjects | **Adapt** | Course Registered hub: credits/flags/slip + joins; no LMS files |
+| 3 | coursepage | `coursepage` / Course page today (Subjects = planned relabel) | **Adapt** | Course Registered hub: credits/flags/slip + joins; no LMS files |
 | 4 | exams | `exams` / Exams | **Adapt** | Exam TT fields, EXAM REGISTRATION status, Admit Card seat no., reval/backlog/re-medial |
 | 5 | marks | `marks` / Marks | **Adapt** | Internal Marks component popup (Type, Obtained, Max), generic rendering |
-| 6 | grades | `grades` / Results | **Adapt** | Result/Marks tabs **empty in recon**; SGPA UNVERIFIED, planner hidden |
+| 6 | grades | `grades` / Grades today (Results = planned relabel) | **Adapt** | Result/Marks tabs **empty in recon**; SGPA UNVERIFIED, planner hidden |
 | 7 | calendar | `calendar` / Calendar | **Adapt** | Holiday List + Exam TT (ERP); public calendar events + MSE timetable parser post-v1, source+date, never hard-coded dates |
 | 8 | outing | `outing` / Outing | **Drop (permanent)** | Real flow is OD Apply — new screen #20, fresh code |
 | 9 | biometric | `biometric` / Biometric | **Drop (permanent)** | No punch feed in ERP |
@@ -173,10 +194,10 @@ in one deliberate pass with the Rust core, not piecemeal): `vtop` → `erp`.
 | 11 | profile | `profile` / Profile | **Adapt** | Complete Detail tabs incl. Disciplinary; identifier UNVERIFIED |
 | 12 | vtop | `vtop` / ERP | **Adapt** | WebView escape hatch, **non-payment only** — never navigates to Online Payment pages (PLAN §4d) |
 | 13 | wrapped | `wrapped` / Wrapped | **Drop** (defer) | Revisit after a real semester of data |
-| 14 | account | — (route `account`) | **Adapt** | Credential management stays; server/connected-apps go |
-| 15 | login | — (signed-out flow) | **Adapt** | Session-encrypted paths/page-spec nav; captcha/session UNVERIFIED |
+| 14 | account | — (route `account`) | **Drop (target)** | Today: demo-only explainer + sign-out, no credential fields; module removed in Phase 1, sign-out/saved-login editing in Settings (PLAN §2b, ARCHITECTURE §8.2) |
+| 15 | login | — (signed-out flow) | **Adapt (done, demo-only)** | Today: demo entry + Open-ERP link only, ERP login hard-disabled; captcha UX lands with erp-client |
 | 16 | settings | — (route `settings`) | **Adapt** | Appearance/tabs/sync stay; VIT-only rows go |
-| 17 | developer | — (hidden routes) | **Keep** | Internal tooling; no payment surface exists to inspect/log (PLAN §4d) |
+| 17 | developer | — (hidden routes) | **Keep, debuggable-gated** | Compiled in, `DeveloperGate` blocks release; external opens refused |
 | 18 | — new | `fees` / Fees | **New** | Fees Details tab, read-only display + due-date reminders; **no pay button** (Online Payment page OUT OF SCOPE) |
 | 19 | — new | `notices` / Notices | **New** | Notice/News + attachment, Announcement, Notifications |
 | 20 | — new | `od` / OD | **New** | OD records read v1; apply write-later two-step |
@@ -194,8 +215,10 @@ in one deliberate pass with the Rust core, not piecemeal): `vtop` → `erp`.
 | 32 | — new, public post-v1 | `study-links` / Study Links | **New** | GitHub org `mitaoe` pyqs (5,795) / notes / cp-reminders deep-links, permission+credit |
 | 33 | — new, public post-v1 | `transport` / Transport | **New** | PMPML only, routes 119/200/327/344/360/361/B2; static info, no live timings |
 
-Recount: copied modules **keep 1 · adapt 13 · drop 3**; **new 10 ERP +
-6 public post-v1**; planned surfaces **30** (24 v1) + admit-card detail.
+Recount (target, account=Drop): copied modules **keep 1 · adapt 12 ·
+drop 4**; **new 10 ERP + 6 public post-v1**; planned surfaces **29**
+(23 v1) + admit-card detail. Audit-time adapt-13/drop-3/30/24 figures
+in the snapshot and loop log are historical.
 No library screen (OPAC not embedded); PYQ/mess/transport exist only as
 public screens #32/#30/#33 with their guards.
 
@@ -215,6 +238,11 @@ Attendance tab), course detail (Overview + Calculator), 75% calculator
 date-wise popup lists each date as PRESENT / ABSENT / **OD** — detail screen
 shows that date list with OD chip, and OD dates count per the ERP's printed
 % (prefer printed %; if recomputing, label the maths and state OD handling).
+Skip/attend verdicts follow ARCHITECTURE §2.2's guard: shown only when a
+stated OD rule (OD as present, or OD excluded from the denominator)
+reproduces the ERP-printed % within rounding for that subject — until
+then the calculator shows printed % and counts, no skip verdict on a
+guessed OD rule.
 **No threshold in ERP**: 75% is app config, labelled "app's 75% line", until
 the rulebook sources it. Condonation/detention wording UNVERIFIED — no
 "debarred" copy until sourced.
@@ -240,8 +268,10 @@ exam-form/results portal exists (**verified**) — forms/results stay ERP.
 
 **marks — adapt to Internal Marks (recon shape).** Per-subject cards;
 tap → **component popup** rendered as detail sheet: rows of
-(Type, Obtained, Max) exactly as ERP prints, total = sum of printed
-components over sum of printed maxima, labelled as such. **No assumed
+(Type, Obtained, Max) exactly as ERP prints, total = sum of obtained
+over sum of maxima **for posted components only**, labelled as such;
+an absent/not-posted component is excluded from both sums and the
+total is labelled partial (never obtained=0 against its full maximum). **No assumed
 IA 30 + MSE 20 + ESE 50 scheme** (UNVERIFIED) — weight bar segments come
 from actual component maxima; a component type the app has never seen
 renders generically, never dropped. Absent/not-posted shown as ERP prints
@@ -293,39 +323,44 @@ navigation (session-encrypted paths resolved in-session, never stored).
 Escape hatch for anything unparsed **except payment**: it is not a
 payment surface, no screen deep-links it to the Online Payment /
 Online Payment Hostel pages, and there is no pay button anywhere to
-route here (Kunal, 21 Dec 2026, like Vitap Mate; PLAN §4d). Whether it
-must actively block manual navigation to the payment pages is an open
-question (below); the app itself never navigates there. Rename id
+route here (Kunal, 21 Dec 2026, like Vitap Mate; PLAN §4d). It also
+**actively blocks** manual navigation to payment pages/actions
+(`VtopPaymentGuard.kt` — answered in code, see Open questions); the
+app itself never navigates there. Rename id
 `vtop` → `erp` in the coordinated pass; hidden in demo (`notInDemo`).
 
-**wrapped — drop for v1, defer.** Full-screen semester story (3,735 lines)
+**wrapped — drop for v1, defer.** Full-screen semester story (~3.8k lines)
 built on CAT/FAT/OD/mess/biometric slides. Remove More card + route from
 v1. Revisit as "Semester wrapped" after one real semester of MITAOE data
 exists (attendance arc, marks, results, calendar) — the slide engine can be
 revived then; do not ship it on mock data.
 
-**account — adapt.** Keep: saved-login editing, sign-out (clears offline
-data), password-manager handover. Drop: VITian backup session screens,
-connected apps / QR pairing, connection route (direct/proxy) — all tied to
-the Vitap server story; MITAOE build is local-only unless that changes.
-`RegnoSheet` becomes PRN/roll-no. display (**verify** identifier name).
+**account — drop (target); demo-only today.** Today it is a demo-only
+explainer + sign-out (clears offline data); there is no saved-login
+editing, password-manager handover or `RegnoSheet`. VITian backup /
+connected apps / connection routes are gone. The module is removed in
+Phase 1 (PLAN §2b); sign-out and any saved-login editing live in
+Settings, identifier label still **verify**.
 
-**login — adapt.** Keep the cookie-badge hero, username/password form,
-demo entry, choose-semester step if ERP needs it. **Verify in recon**
-before keeping any of: OTP challenge + autofill + Gmail forwarding/cleanup,
-invite gate, forwarding setup — these exist for VTOP's OTP login and are
-presumed dead weight for MasterSoft until proven otherwise. Error copy must
-name ERP/MasterSoft, never VTOP.
+**login — adapted (demo-only).** Today: cookie-badge hero, demo entry,
+Open-ERP link and demo-only disclaimer; **no username/password form**
+(ERP login hard-disabled until the clean erp-client with manual captcha
+lands). OTP/Gmail/invite machinery is not in this screen. Error copy
+names ERP/MasterSoft, never VTOP.
 
-**settings — adapt.** Keep appearance/themes/Theme Studio, tabs editor,
-background sync, live updates, insights toggle, download folder, profile
-header. Drop rows: VITian backup, OTP autofill (unless login recon revives
+**settings — adapt.** Keep appearance, tabs editor, insights toggle,
+download folder, profile header. Theme Studio/theme packs are post-v1
+(PLAN §2a) and background sync + live/promoted updates stay gated on
+measured session lifetime (PLAN E23) — their rows must not promise
+background behaviour before that gate passes. Drop rows: VITian backup, OTP autofill (unless login recon revives
 it), mess-related tab options. Semester setting stays if ERP is
 semester-scoped (**verify**).
 
-**developer — keep.** Inspector, flow log, sync history, activity sheet,
-share logs; hidden behind 7-tap version (`MoreScreen.rememberDeveloperTaps`)
-+ Settings diagnostics. Only term sweep (VTOP → ERP in labels).
+**developer — keep, debuggable-gated.** Inspector, flow log, sync history,
+activity sheet, share logs; 7-tap version unlock
+(`MoreScreen.rememberDeveloperTaps`) + Settings diagnostics are
+debuggable-only, `DeveloperGate` blocks release rendering, and developer
+ids are refused at the external-open boundary.
 
 ### Shell surfaces
 
@@ -334,23 +369,32 @@ share logs; hidden behind 7-tap version (`MoreScreen.rememberDeveloperTaps`)
 | `Shell.kt` pager + overlay nav | Keep | Remove `MessOrExams` refresh loop |
 | `NavBar.kt` / floating pill | Keep | Scrub, hide-on-push unchanged |
 | `Page.kt` / `TabBar.kt` header | Keep | Avatar dot logic loses VITian-expired state |
-| `MoreScreen.kt` | Adapt | Groups above; drop Wrapped card + Connected apps row |
+| `MoreScreen.kt` | Adapt | Actual groups above; Wrapped card still present today, Connected-apps row gone |
 | `Inbox.kt` (Changes) | Adapt | Change kinds below |
 | `Onboarding.kt` | Adapt | Drop OTP-autofill + backup-session groups unless revived |
-| `FetchAll.kt` | Keep | "Refresh all" over ERP pages; OTP status line only if OTP exists |
+| `FetchAll.kt` | Keep, guarded | "Refresh all" is user-initiated, serialised, cache-TTL-aware and bound by the auth-safety hard rules (PLAN §5: no retry on invalid-credentials/captcha failure, backoff + circuit breaker) — never a background or pull-to-refresh login storm; OTP status line only if OTP exists |
 | `UpdatesScreen.kt` (About) | Adapt | Credits keep Vitap Mate attribution (MIT); links to MITAOE repo |
 | `UpdatePill/UpdateRequired` | Keep | Generic |
-| `VitianExpiredPrompt.kt` | Drop | With VITian backup |
-| `WrappedCard.kt` | Drop | With wrapped |
-| `MessOrExams.kt` | Drop | With mess |
+| `VitianExpiredPrompt.kt` | Drop — already gone | With VITian backup |
+| `WrappedCard.kt` | Drop for v1 — still present today | With wrapped |
+| `MessOrExams.kt` | Drop — already gone | With mess |
 | `ComingSoon.kt` | Keep | Fallback for unbuilt routes during rollout |
 
 **Change inbox kinds** (`Inbox.kt` label/icon/shape/page maps, Rust
-`ChangeKind`): keep ATTENDANCE, MARKS, TIMETABLE, EXAMS, GRADES→"Results",
-CALENDAR; drop OUTING and FILES; add NOTICES, FEES, HOSTEL_FEES, OD,
-PLACEMENT, GRIEVANCE (fee/OD/placement changes are high-value alerts). Each kind
-needs cookie-shape + Lucide icon + target page in the three `when` maps —
-exhaustive `when`s make omissions compile errors, which is the safety net.
+`ChangeKind`): **today still ATTENDANCE, MARKS, TIMETABLE, EXAMS, GRADES
+(labelled "Grades"), FILES, CALENDAR, OUTING** (OUTING has no page).
+Target: drop OUTING and FILES, relabel GRADES→"Results", add NOTICES,
+FEES, OD, PLACEMENT, GRIEVANCE (fee/OD/placement changes are
+high-value alerts); HOSTEL_FEES only once a non-payment hostel read
+source is verified (PLAN E8) — the spec is disabled until then, so a
+hostel-fee change kind before that could only fire on mock/stale data. Each kind
+needs cookie-shape + Lucide icon + target page in the `when` maps in
+`Inbox.kt` — and those `when`s are **not** exhaustive safety nets today:
+`labelOf`/`shapeOf`/`iconOf`/`pageOf` all carry `else` branches (OUTING
+already falls through three of them), so a new kind with a missing
+branch compiles silently and renders as a generic "Update". Adding a
+kind therefore needs an explicit branch in every map plus a test that
+enumerates `ChangeKind` values, or the `else`s removed first.
 
 
 ## Terminology mapping (VIT → MITAOE)
@@ -365,7 +409,7 @@ settings keys and saved routes migrate deliberately, not by find-replace.
 | FAT | exams, calendar "Lab FAT", timetable | Drop; Exam TT Reg/Backlog flag is the printed distinction |
 | OD | attendance status, calculator | **Real ERP status + OD Apply flow** — PRESENT/ABSENT/OD popup, OD screen #20 |
 | Debarred | attendance standing | No ERP threshold printed; app-side 75% line labelled as app's; detention wording UNVERIFIED |
-| Regno / registration number | login invite gate, account `RegnoSheet`, profile, settings header | **PRN** and/or roll number — whichever ERP shows (**verify**; show both if both exist) |
+| Regno / registration number | profile, settings header (invite gate/`RegnoSheet` gone) | ERP's own printed label — PRN vs roll vs email is **UNVERIFIED**; no rename to PRN until sourced (PLAN F4) |
 | Outing + pass | outing feature, inbox kind | Drop permanent; OD Apply is the real flow |
 | Mess / library / transport | docs mess, `MessOrExams` | **Drop permanent as ERP features — no ERP module.** Public: Mess Menu #30 (currency-checked), Transport #33 (PMPML); library OPAC not embedded (IP-only HTTP) |
 | Biometric (gate punches) | biometric feature | Drop |
@@ -379,12 +423,15 @@ settings keys and saved routes migrate deliberately, not by find-replace.
 | Course page | coursepage feature | **Subjects** |
 | Grades | grades feature | **Results** |
 | OTP login / Gmail forwarding | login, onboarding, settings | Presumed drop; keep only if MasterSoft login actually uses OTP (**verify**) |
-| Invite gate / demo | login | Demo stays (mock data); invite gate only if rollout needs it |
+| Invite gate / demo | login | Demo stays (mock data, labelled); invite gate never carried over (PLAN §7/F23) |
 
-Term sweep scale (word-boundary hits, `shell/` + `features/*/src`):
-outing 97, vitian 81, mess 63, vtop 58, wrapped 65, regno 27, mentor 24,
-OD 20, biometric 19, FAT 15, CAT 14. Most die with their dropped features;
-the rest is copy edits inside adapted screens.
+Term sweep scale (word-boundary hits, `shell/src` + `features/*/src`,
+round-4 recount): vtop 59, wrapped 80, mentor 31, OD/od 97, FAT 24,
+mess 8, outing 9, biometric 3, vitian 2, regno 3, CAT 15. (Audit-time
+figures were outing 97, vitian 81, mess 63, regno 27.) `Debarred`
+standing/copy also still exists in attendance despite the no-debarred-copy
+rule above — remove or source it. Most residue dies with dropped
+features; the rest is copy edits inside adapted screens.
 
 ## New screens
 
@@ -396,7 +443,7 @@ rows with `SegmentedGap`) → `EmptyView` when empty → bottom padding from
 Each is a registered `Feature` (tile in More, pinnable as tab, detail route
 where listed) with skeleton-then-cache loading like existing screens.
 
-### Fees (`fees`, Campus group, icon: Lucide `Wallet`/`ReceiptIndianRupee` — pick at build)
+### Fees (`fees`, Campus group, icon: Lucide `Wallet` — as built in `FeesFeature.kt`)
 
 Purpose: what is due, what is paid — **read-only display + due-date
 reminders only**. No pay button, no "pay on ERP" link, no payment
@@ -407,6 +454,18 @@ parsed, not navigated to.
 - **Hero card**: cookie badge + "₹X due" headline (or "All paid" success
   tone), subline "Academic year · Semester N", `StatusChip` for state
   (Due / Overdue / Paid / Partially paid), due-date line when unpaid.
+  State is derived only from printed fields, in this precedence:
+  Overdue when any printed head/instalment due > 0 **and** its printed
+  due date is before today (IST); else Due when any printed due > 0;
+  else Paid only when the printed net balance is <= 0 **and** no
+  head/instalment due > 0 hides behind a credit on another head (a
+  net-zero/negative balance alone must not read "All paid" — negative
+  net with nothing due is settled-with-credit, shown as credit, not a
+  negative amount due); Partially paid (0 < paid < total) is a subline,
+  never a chip that masks Overdue/Due. If balance/due-date is not
+  printed, show the printed figures with no derived state — never
+  infer "all paid" from a missing balance or a zero
+  due-this-instalment.
 - **Connected blocks**: "This year" group — one row per fee head
   (heads/fields exactly as ERP prints them — recon-verified field set)
   with amount, paid/due chip; instalments group (only if the tab
@@ -414,8 +473,9 @@ parsed, not navigated to.
   read-only Fees Details page itself prints receipt rows (date, amount,
   mode, receipt no.) — never fetched from the payment page;
   "Previous years" collapsed group if ERP exposes history.
-- **Actions**: due-date reminder opt-in (local notification before an
-  instalment due date, from printed dates only) and Refresh. **No pay
+- **Actions**: due-date reminder row exists today but is **disabled**
+  ("Not available yet — no reminder is scheduled") until ERP sync +
+  local notifications are wired; opt-in scheduling is the target. **No pay
   button and no pay/portal link** — a generic-portal-link variant is an
   open question for Kunal (below), not built by default. Long-press
   avatar PDF summary if printable.
@@ -438,7 +498,7 @@ parsed, not navigated to.
   (**verified**), and no payment surface is built anywhere (PLAN §4d) —
   the calculator is an estimate display, never a checkout.
 
-### Notices (`notices`, Campus group, icon: Lucide `Megaphone`/`BellRing`)
+### Notices (`notices`, Campus group, icon: Lucide `Megaphone` — as built in `NoticesFeature.kt`)
 
 Purpose: college/department notices without opening ERP. Distinct from the
 Changes inbox (diffs of *your* data) — notices are published announcements;
@@ -447,9 +507,9 @@ a new notice also raises a NOTICES inbox change + optional notification.
 - **Hero strip** (only when unread > 0): accent hero card, cookie badge,
   "N new notices", tap scrolls to first unread. No hero when caught up —
   list starts immediately (like Inbox summary line).
-- **Filter**: `ConnectedChoice` — All / Unread / Exams / Fees / General
-  (All/Unread, plus ERP-printed categories only if present — no invented
-  keyword buckets).
+- **Filter**: `ConnectedChoice` — All / Unread, plus one chip per
+  category the ERP itself prints if it prints categories. No invented
+  Exams/Fees/General keyword buckets.
 - **List**: day-grouped connected rows (`SectionHeader` "Today",
   "Yesterday", date): unread dot, title (2 lines), source/department +
   date subline, attachment chip (PDF) when present. Read state is local,
@@ -463,18 +523,23 @@ a new notice also raises a NOTICES inbox change + optional notification.
   Announcement, Notifications. Categories/filter buckets only if ERP
   prints them; else All/Unread.
 
-### OD (`od`, Exams and results group, icon: Lucide `CalendarCheck`/`ClipboardCheck`)
+### OD (`od`, Exams and results group, icon: Lucide `CalendarCheck` — as built in `OdFeature.kt`)
 
 Purpose: on-duty records + (v1.1) apply. Source: Academic → OD Apply;
 OD also appears in the attendance date popup (E3).
 
-- **Hero card**: cookie badge + "N OD days this semester" (from records),
+- **Hero card**: cookie badge + "N OD records this semester" (a day
+  count only if every record's dates parse, are inclusive-counted
+  without overlap or half-days, and the ERP's own OD-days figure, if
+  printed, agrees — otherwise records, not invented days),
   `StatusChip` for latest record state as ERP prints it.
 - **Records list**: connected rows per record — dates/period, reason/type,
   status chip (as printed), tap → detail mirroring printed fields.
 - **Apply (v1.1, write-later)**: form mirrors the recon-verified ERP form;
   two-step confirm review sheet; one POST; read-back into records list
-  (PLAN §4d). v1 shows records + "Apply on ERP" WebView button.
+  (PLAN §4d). Today (demo data): records + a disabled "Apply for OD" row
+  (`odApplyEnabled = false`); no WebView button while the ERP browser is
+  unavailable.
 - **States**: no records → `EmptyView` "No OD records in ERP".
 
 ### Placement (`placement`, Campus group, icon: Lucide `Briefcase`)
@@ -523,15 +588,20 @@ Grievance.
 - **History list**: rows with subject/category, date, status chip as
   printed; detail mirrors printed fields/thread.
 - **Submit (v1.1)**: recon-verified form, two-step confirm, one POST,
-  read-back into history (PLAN §4d). v1: history + "Raise on ERP" button.
+  read-back into history (PLAN §4d). v1: history only — no "Raise on
+  ERP" submit entry, which would bypass the two-step/read-back rules
+  via the WebView; the generic Open-ERP escape hatch (E24) is for
+  viewing, not a deep link to the grievance form.
 - **States**: none → `EmptyView` "No grievances raised".
 
 ### Feedback (`feedback`, Support group, icon: Lucide `Star`/`MessagesSquare`)
 
 Purpose: Academic → Feedback. Menu verified, **form fields UNVERIFIED**.
 
-- v1: status/pending state if ERP prints one + "Open on ERP" button;
-  honest empty state otherwise. **No guessed questionnaire UI.**
+- v1: status/pending state if ERP prints one; honest empty state
+  otherwise. **No guessed questionnaire UI**, and no "Open on ERP"
+  button deep-linking the feedback form — that would be a v1 submit
+  surface bypassing PLAN §4d; the generic escape hatch is for viewing.
 - Submit (v1.1) only after form recon: exact questions/scales, two-step
   confirm, read-back (PLAN §4d).
 
@@ -567,7 +637,7 @@ Findings: second-pass public web check, 21 Dec 2026.
 **Contacts (`contacts`, Campus life).** Published contacts only — no
 public faculty directory exists (**verified**), so no invented directory
 or cabin data. Rows: college/department published contacts, Moodle
-link-out (`moodle` is one of only 2 subdomains, **verified**), MahaDBT 2.0
+link-out (`moodle` is one of 2 subdomains found in search, **verified**), MahaDBT 2.0
 scholarships link. **YourDost: no MITAOE URL found (verified) — omit; never
 link a guessed URL.** Library OPAC (IP-only HTTP, **verified**): omit, or
 link-out at most behind an insecure-connection warning — never embed
@@ -601,7 +671,11 @@ routes **119/200/327/344/360/361/B2** (**verified**), source + date,
 "verify before travel" note. PMPML only; no college transport portal
 (**verified**) — no live timings, no booking.
 
-### Admit card (detail inside Exams, not a new tile)
+### Admit card (own tile today: `admit-card` in Exams and results)
+
+Built today as a registered feature on demo data (`features/admitcard`),
+not merely a detail inside Exams; the detail-route design below is the
+target shape to reconcile with that tile.
 
 - Entry: hero-adjacent connected row on Exams — "Admit card" with cookie
   badge, chip "Downloaded"/"On ERP"; EXAM REGISTRATION status
@@ -616,7 +690,8 @@ routes **119/200/327/344/360/361/B2** (**verified**), source + date,
 
 One shared demo dataset behind the existing demo account (`AppStore`
 demo flag; ERP webview already hidden via `notInDemo`). Mock data must be
-obviously fictional (invented name/PRN), internally consistent across
+obviously fictional (invented name/identifier, labelled with the ERP's
+printed identifier term once sourced — not assumed PRN), internally consistent across
 screens (same subjects everywhere), and cover edge states — screens are
 reviewed against it, so it is a spec, not filler.
 
@@ -647,27 +722,31 @@ calculator and weight-bar bugs hide in inconsistent fixtures.
 
 ## Sequencing
 
-1. **Registry surgery** (one change): remove outing/biometric/mess/wrapped
-   tiles + `MessOrExams`, relabel coursepage→Subjects, grades→Results, add
-   the 10 new features (fees, notices, od, placement, holidays,
-   assignments, mentor, grievance, feedback, hostel-fees) pointing at
-   `ComingSoon`/mock screens, More groups as above. No PYQ/library/mess/
-   transport tile in v1 (public tiles arrive step 7). App still builds
-   and demos end-to-end.
+1. **Registry surgery** (remaining work; outing/biometric/mess tiles and
+   `MessOrExams` are already gone, and fees/notices/od/admit-card already
+   exist on demo data): remove the Wrapped card/route from v1, relabel
+   coursepage→Subjects and grades→Results, add the 7 not-yet-built new
+   features (placement, holidays, assignments, mentor, grievance,
+   feedback, hostel-fees) pointing at `ComingSoon`/mock screens, More
+   groups as above (admit-card fold into Exams is a proposal to confirm).
+   No PYQ/library/mess/transport tile in v1 (public tiles arrive step 7).
+   App still builds and demos end-to-end.
 2. **Mock dataset** wired to demo account (table above); screens reviewed
    in Expressive (theme packs post-v1).
 3. **Read-all screens** in dependency order: dashboard strip,
    timetable/attendance, subjects/marks/results-empty, exams/admit,
    fees/hostel-fees/notices, od-records/placement/holidays/assignments/
-   mentor/grievance-history/feedback-status, profile/login/account/settings
-   sweep. Each lands fixture-first (scrubbed, PLAN §5), parser-second.
+   mentor/grievance-history/feedback-status, profile/login/settings
+   sweep (account module removed, sign-out in Settings). Each lands fixture-first (scrubbed, PLAN §5), parser-second.
 4. **v1.1 writes** per feature after form recon: OD apply → grievance →
    feedback → registrations, each two-step confirm + read-back (PLAN §4d).
    Payment is not a phase: no payment in app, ever, unless Kunal
    explicitly reverses the 21 Dec 2026 decision.
 5. **Coordinated rename pass** with core/Rust: `vtop`→`erp`, identifier
    label once sourced, drop `vitian_*`/`outing`/`mess` ids, inbox kinds
-   finalised (add OD, PLACEMENT, GRIEVANCE; drop OUTING/FILES).
+   finalised (add NOTICES, FEES, OD, PLACEMENT, GRIEVANCE — HOSTEL_FEES
+   only once its read source is verified; drop OUTING/FILES, relabel
+   GRADES→Results).
 6. Results re-recon when ERP first posts Result/Marks; wrapped revival
    decision after first real semester of data.
 7. **Public feeds (package Q, post-v1)**: registry adds the Campus life
@@ -678,7 +757,8 @@ calculator and weight-bar bugs hide in inconsistent fixtures.
 
 ## Open questions (post-recon remainder)
 
-- *Login mechanics: captcha? session lifetime? concurrent-session? lockout?
+- *Login mechanics: text captcha is verified present (ARCHITECTURE §0);
+  session lifetime? concurrent-session? lockout?
 - *Identifier label: PRN, roll number, or both (as printed in Student Info)?
 - *75% threshold + condonation/detention wording from rulebook.
 - *IA/MSE/ESE scheme; grade scale/SGPA formula (Result/Marks empty).
@@ -692,9 +772,10 @@ calculator and weight-bar bugs hide in inconsistent fixtures.
 - **No-payment follow-ups (Kunal, 21 Dec 2026; PLAN §4d):** (1) does any
   non-payment read page print hostel fee figures (E8 source)? (2) may
   the fees screen carry even a generic "open ERP portal" link — not a
-  pay link — or nothing at all? Default built: nothing. (3) must the
-  generic Open ERP WebView actively block manual navigation to the
-  Online Payment pages, or is "app never navigates there" enough?
+  pay link — or nothing at all? Built today: nothing. (3) **Answered in
+  code:** the Open ERP WebView actively blocks manual navigation to
+  payment pages/actions (`VtopPaymentGuard.kt`), beyond merely never
+  navigating there itself.
 
 ## Changed in this audit
 

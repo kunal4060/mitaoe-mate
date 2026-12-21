@@ -20,6 +20,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -54,7 +56,9 @@ fun AppSheet(
         containerColor = containerColor,
         dragHandle = if (slimHandle) {
             {
-                Box(Modifier.fillMaxWidth().padding(top = Space.sm, bottom = Space.xs), Alignment.Center) {
+                // Same description the default DragHandle carries: the slim
+                // replacement was invisible to TalkBack.
+                Box(Modifier.fillMaxWidth().padding(top = Space.sm, bottom = Space.xs).semantics { contentDescription = "Drag handle" }, Alignment.Center) {
                     Box(Modifier.size(32.dp, 4.dp).background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f), shapes.pill))
                 }
             }

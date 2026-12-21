@@ -5,11 +5,26 @@ dependencies:
   - androidx.activity:activity-compose:1.13.0
   # Play's flexible in-app updates (PlayUpdate).
   - com.google.android.play:app-update:2.1.0
-  # Pins credentials' appcompat up: its keep rule for SearchView held all of AppCompat and
-  # its PNGs in the APK; 1.7.1 lets R8 drop them (~170 KB).
-  - androidx.appcompat:appcompat:1.7.1
+  # PlayUpdate.kt imports com.google.android.gms.tasks.Task directly (its
+  # await() extension); it previously arrived only transitively through
+  # app-update. 18.0.2 is the floor app-update has required since 2.0.1, so
+  # this declares the direct use without pinning resolution below whatever
+  # newer tasks app-update itself brings.
+  - com.google.android.gms:play-services-tasks:18.0.2
+  # No appcompat pin: it only pinned up the credentials artifact's appcompat
+  # (SearchView keep rule), and credentials is not a dependency anywhere in
+  # this tree (no module.yaml declares it, nothing imports it, the theme is
+  # android:Theme.Material) — the pin was the sole reason appcompat and its
+  # transitive tree (fragment, drawerlayout, emoji2, …) shipped. If a future
+  # dependency pulls appcompat in again, re-pin it here with that reason.
   # Settings → Assistant: the timetable and attendance as Android app functions (AssistantFunctions, Android 16+).
   - androidx.appfunctions:appfunctions:1.0.0
+  # Imported directly by app/src (RequiresApi, NotificationCompat/ContextCompat,
+  # WorkManager), so declared here rather than reached transitively through
+  # shell/design/core's exported deps (core/design no longer export these).
+  - androidx.annotation:annotation:1.11.0
+  - androidx.core:core-ktx:1.19.1
+  - androidx.work:work-runtime:2.12.0
 settings:
   android:
     signing: enabled

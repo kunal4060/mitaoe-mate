@@ -11,6 +11,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.*
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -45,16 +47,26 @@ import mitaoemate.ui.system.IconActionKind
 
 @Composable
 fun InspectorScreen() {
+    // Debug-only (see DeveloperGate): flow logs are an exfiltration surface in release.
+    DeveloperGate("Inspector", INSPECTOR) { InspectorScreenContent() }
+}
+
+@Composable
+private fun InspectorScreenContent() {
     val scope = rememberCoroutineScope()
+    val debugBuild = isDebugBuild()
     var query by rememberSaveable { mutableStateOf("") }
     var min by rememberSaveable { mutableStateOf(LogLevel.TRACE) }
     var filter by rememberSaveable { mutableStateOf(FlowFilter.ANY) }
     // A flow shows when one of its lines matches (its name is on its start line); the last list stays while the next is read.
-    val list by produceState<FlowList?>(null, min, query, filter) {
-        Inspector.tail { it.flows(min, query.trim(), filter, Inspector.startedAt) }.collect { value = it }
+    // Keyed on the trimmed needle: a trailing space is the same search, and
+    // restarting the tail re-reads both log files for it.
+    val needle = query.trim()
+    val list by produceState<FlowList?>(null, min, needle, filter) {
+        Inspector.tail { it.flows(min, needle, filter, Inspector.startedAt) }.collect { value = it }
     }
     Page("Inspector", INSPECTOR, actions = {
-        IconAction(Lucide.Share2, { scope.launch { shareLogs() } }, "Share the log file", Modifier.testTag("inspector.share"), kind = IconActionKind.Plain)
+        IconAction(Lucide.Share2, { scope.launch { shareLogs(debugBuild) } }, "Share the log file", Modifier.testTag("inspector.share"), kind = IconActionKind.Plain)
     }) { padding ->
         LazyColumn(
             contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = padding.calculateTopPadding(), bottom = padding.calculateBottomPadding() + 16.dp),
@@ -62,7 +74,7 @@ fun InspectorScreen() {
         ) {
             item(key = "head", contentType = "head") {
                 Column(Modifier.padding(bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    list?.let { LiveLine(it, Modifier.padding(horizontal = 12.dp)) }
+                    list?.let { LiveLine(it, filtered = query.isNotBlank() || min != LogLevel.TRACE, Modifier.padding(horizontal = 12.dp)) }
                     PillSearch(query, "Search flows, lines, fields", "inspector.search", Modifier.padding(horizontal = 8.dp)) { query = it }
                     ChipRow {
                         LEVELS.forEach { (level, label) -> PickChip(min == level, label, "inspector.level.${level.name.lowercase()}") { min = level } }
@@ -90,10 +102,14 @@ fun InspectorScreen() {
                 return@LazyColumn
             }
             val now = nowMs()
-            shown.flows.groupBy { bandOf(it, now) }.entries.forEachIndexed { gi, (band, members) ->
-                item(key = "band.$band", contentType = "band") { BandHeader(band, members, gi == 0) }
+            // Running first, as bandOf promises: groupBy keeps first-encounter order, so a
+            // long-running flow started before today's finished ones would otherwise put
+            // the Running band below them. The partition is stable within each side.
+            val ordered = shown.flows.filter { it.state == FlowState.RUNNING } + shown.flows.filterNot { it.state == FlowState.RUNNING }
+            ordered.groupBy { bandOf(it, now) }.entries.forEachIndexed { gi, (band, members) ->
+                item(key = "band.${band.first}", contentType = "band") { BandHeader(band.second, members, gi == 0) }
                 members.forEachIndexed { i, f ->
-                    item(key = f.id, contentType = "flow") { FlowCard(f, flowSegment(i, members.lastIndex)) }
+                    item(key = "flow.${f.id}", contentType = "flow") { FlowCard(f, flowSegment(i, members.lastIndex)) }
                 }
             }
         }
@@ -104,29 +120,35 @@ private val OUTCOMES = listOf(FlowFilter.FAILED to "Failed", FlowFilter.RUNNING 
 
 private const val RUNNING_BAND = "Running"
 
-/** Running first, then by when it started: last 15 minutes, earlier today, then by day. */
-private fun bandOf(f: FlowSummary, now: Long): String {
-    if (f.state == FlowState.RUNNING) return RUNNING_BAND
+/** Running first, then by when it started: last 15 minutes, earlier today, then
+ *  by day. Band identity to its label, as Activity's groups: the label alone
+ *  merges the same month-day from different years (a torn clock) into one band. */
+private fun bandOf(f: FlowSummary, now: Long): Pair<String, String> {
+    if (f.state == FlowState.RUNNING) return "running" to RUNNING_BAND
     // A time ahead of the clock (it was set back since) counts as now.
     val start = minOf(f.startT, now)
     val day = epochDayOf(start)
-    return when (epochDayOf(now) - day) {
-        0 -> if (now - start < 15 * 60_000) "Last 15 minutes" else "Earlier today"
-        1 -> "Yesterday"
-        in 2..6 -> formatDay(day, "EEEE")
+    val label = when (epochDayOf(now).toLong() - day) {
+        0L -> if (now - start < 15 * 60_000) "Last 15 minutes" else "Earlier today"
+        1L -> "Yesterday"
+        in 2L..6L -> formatDay(day, "EEEE")
         else -> formatDay(day, "EEE d MMM")
     }
+    return "$day:$label" to label
 }
 
 @Composable
-private fun LiveLine(list: FlowList, modifier: Modifier) {
+private fun LiveLine(list: FlowList, filtered: Boolean, modifier: Modifier) {
     val scheme = MaterialTheme.colorScheme
     Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         LivePulse(AppTheme.tones.success.base)
         Text(
             buildAnnotatedString {
-                append("Live · ${list.total} flows")
-                if (list.failed > 0u) withStyle(SpanStyle(color = AppTheme.tones.danger.base, fontWeight = FontWeight.SemiBold)) { append(" · ${list.failed} failed") }
+                append("Live · ${list.total} ${if (list.total == 1u) "flow" else "flows"}")
+                // list.failed counts only flows matching the level and search text, while
+                // total is every flow: side by side under a filter they would read as one
+                // fraction. The Failed chip already carries the matching count.
+                if (!filtered && list.failed > 0u) withStyle(SpanStyle(color = AppTheme.tones.danger.base, fontWeight = FontWeight.SemiBold)) { append(" · ${list.failed} failed") }
             },
             style = MaterialTheme.typography.bodySmall.nums(),
             color = scheme.onSurfaceVariant,
@@ -152,6 +174,7 @@ private fun BandHeader(band: String, members: List<FlowSummary>, first: Boolean)
                     if (failed > 0) withStyle(SpanStyle(color = AppTheme.tones.danger.base, fontWeight = FontWeight.SemiBold)) { append(" · $failed failed") }
                 }
             },
+            Modifier.semantics { heading() },
             style = MaterialTheme.typography.titleSmall.nums(),
         )
     }
@@ -174,7 +197,7 @@ private fun FlowCard(f: FlowSummary, shape: Shape) {
             FlowGlyph(f.state, 38.dp)
             Column(Modifier.weight(1f)) {
                 Text(f.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text("${clock(f.startT)} · ${f.id.take(8)} · ${f.lines} lines", style = MaterialTheme.typography.bodySmall.nums(), color = scheme.onSurfaceVariant, maxLines = 1)
+                Text("${clock(f.startT)} · ${f.id.take(8)} · ${f.lines} ${if (f.lines == 1u) "line" else "lines"}", style = MaterialTheme.typography.bodySmall.nums(), color = scheme.onSurfaceVariant, maxLines = 1)
                 val outcome = f.outcome.takeIf { f.state == FlowState.FAILED }
                 val quiet = when (f.state) {
                     FlowState.CANCELLED -> "cancelled"
@@ -211,7 +234,7 @@ private fun FlowCard(f: FlowSummary, shape: Shape) {
                 val ms = f.ms
                 when {
                     ms != null -> Text(durationText(ms), style = style, maxLines = 1)
-                    running -> Text(durationText(rememberNow(1_000).value - f.startT), style = style, maxLines = 1)
+                    running -> Text(durationText(diffMs(rememberNow(1_000).value, f.startT)), style = style, maxLines = 1)
                 }
                 DurationBar(f, Modifier.padding(top = 6.dp))
             }
@@ -234,7 +257,9 @@ private fun DurationBar(f: FlowSummary, modifier: Modifier) {
         f.slow -> AppTheme.tones.warning.base
         else -> scheme.outline
     }
-    val fraction = (log10(ms + 1.0) / log10(30_000.0)).toFloat().coerceIn(0.06f, 1f)
+    // A clock set back mid-flow can leave a negative ms; log10 of that is NaN, which
+    // coerceIn passes through into fillMaxWidth.
+    val fraction = (log10(ms.coerceAtLeast(0L) + 1.0) / log10(30_000.0)).toFloat().coerceIn(0.06f, 1f)
     Box(bar.background(scheme.surfaceContainerHighest)) {
         Box(Modifier.fillMaxHeight().fillMaxWidth(fraction).background(color, MaterialTheme.shapes.extraSmall))
     }

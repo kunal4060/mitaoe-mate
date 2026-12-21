@@ -20,6 +20,7 @@ import mitaoemate.core.CalendarMonth
 import mitaoemate.ui.IconAction
 import mitaoemate.ui.Space
 import mitaoemate.ui.Surface
+import mitaoemate.ui.autoMirrored
 import mitaoemate.ui.formatDay
 import mitaoemate.ui.nums
 import mitaoemate.ui.system.IconActionKind
@@ -35,6 +36,9 @@ fun MonthCard(
     onStep: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    // Caller drops empty months, but months[page] below must not crash
+    // if a future caller (or a shrink mid-refresh) hands over none.
+    if (months.isEmpty()) return
     val motion = MaterialTheme.motionScheme
     val scheme = MaterialTheme.colorScheme
     val page = pager.currentPage.coerceIn(months.indices)
@@ -53,7 +57,9 @@ fun MonthCard(
                     },
                     label = "month-title",
                 ) { i ->
-                    val first = months[i].days.first().day
+                    // The exiting title keeps its old page; if a refresh
+                    // shrank the months under it, fall back instead of crashing.
+                    val first = (months.getOrNull(i) ?: month).days.minOf { it.day }
                     Text(
                         buildAnnotatedString {
                             append(formatDay(first, "MMMM"))
@@ -68,15 +74,15 @@ fun MonthCard(
                     IconAction(
                         onPress = if (page > 0) ({ onStep(-1) }) else null,
                         label = "Previous month",
-                        modifier = Modifier.size(40.dp).testTag("calendar.prev"),
+                        modifier = Modifier.testTag("calendar.prev"),
                         kind = IconActionKind.Tonal,
-                    ) { Icon(Lucide.ChevronLeft, "Previous month", Modifier.size(20.dp)) }
+                    ) { Icon(Lucide.ChevronLeft.autoMirrored(), null, Modifier.size(20.dp)) }
                     IconAction(
                         onPress = if (page < months.lastIndex) ({ onStep(1) }) else null,
                         label = "Next month",
-                        modifier = Modifier.size(40.dp).testTag("calendar.next"),
+                        modifier = Modifier.testTag("calendar.next"),
                         kind = IconActionKind.Tonal,
-                    ) { Icon(Lucide.ChevronRight, "Next month", Modifier.size(20.dp)) }
+                    ) { Icon(Lucide.ChevronRight.autoMirrored(), null, Modifier.size(20.dp)) }
                 }
             }
             Spacer(Modifier.height(Space.md))
@@ -87,11 +93,21 @@ fun MonthCard(
                 Modifier.fillMaxWidth().height(height).clipToBounds(),
                 verticalAlignment = Alignment.Top,
                 flingBehavior = PagerDefaults.flingBehavior(pager, snapAnimationSpec = motion.defaultSpatialSpec()),
-                key = { months[it].month },
+                // Index included: a duplicated month string from a bad parse must not
+                // crash the pager with duplicate keys. getOrNull: a refresh
+                // that shrank the months must not crash on a stale page
+                // index either (the title above already guards this).
+                key = { "$it.${months.getOrNull(it)?.month}" },
             ) { i ->
-                MonthGrid(months[i], today, selected, onDay, Modifier.testTag("calendar.month.${months[i].month}"))
+                months.getOrNull(i)?.let { m ->
+                    MonthGrid(m, today, selected, onDay, Modifier.testTag("calendar.month.${m.month}"))
+                }
             }
-            val day = month.days.firstOrNull { it.day == selected }
+            // Last duplicate wins, matching MonthGrid's associateBy: with a
+            // duplicated day in a partial parse, firstOrNull showed the
+            // earlier row's label/mark under the cell that rendered (and
+            // was tapped as) the later one.
+            val day = month.days.lastOrNull { it.day == selected }
             AnimatedVisibility(day != null, enter = expandVertically(motion.defaultSpatialSpec()) + fadeIn(), exit = shrinkVertically(motion.fastSpatialSpec()) + fadeOut()) {
                 day?.let { DayLine(it, today, Modifier.padding(top = Space.sm)) }
             }

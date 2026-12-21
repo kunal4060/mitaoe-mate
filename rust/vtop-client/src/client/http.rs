@@ -65,6 +65,11 @@ pub(super) fn shared_client(config: &VtopConfig) -> VtopResult<Client> {
         return Ok(client.clone());
     }
     let client = build_client(config)?;
+    // One entry per timeout pair a caller invents must not grow forever;
+    // evicted clients stay alive in whoever cloned them.
+    if clients.len() >= 8 {
+        clients.remove(0);
+    }
     clients.push((key, client.clone()));
     Ok(client)
 }
@@ -78,11 +83,15 @@ pub fn https_client(extra_roots: &[&str]) -> ClientBuilder {
     let mut roots = rustls::RootCertStore {
         roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
     };
-    roots.add_parsable_certificates(
-        extra_roots
-            .iter()
-            .filter_map(|pem| CertificateDer::from_pem_slice(pem.as_bytes()).ok()),
-    );
+    roots.add_parsable_certificates(extra_roots.iter().filter_map(|pem| {
+        let parsed = CertificateDer::from_pem_slice(pem.as_bytes()).ok();
+        if parsed.is_none() {
+            // Silently dropping the bundled intermediate CA would surface
+            // later as an unexplained TLS failure against VTOP.
+            log::warn!(target: "rust.network", "ignoring unparsable extra root certificate");
+        }
+        parsed
+    }));
     let Ok(tls) = rustls::ClientConfig::builder_with_provider(Arc::new(
         rustls::crypto::ring::default_provider(),
     ))

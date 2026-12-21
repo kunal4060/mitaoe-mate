@@ -42,6 +42,16 @@ const HTTP_TIMEOUT: Duration = Duration::from_secs(5);
 /// The payload is a few KB; anything far bigger is not ours.
 const MAX_BYTES: usize = 256 * 1024;
 const QUERY: &str = "config:status";
+/// An ETag is a short opaque token; a longer/control-carrying one from
+/// the server (or a tampered file) is neither kept nor sent back as a
+/// header (same bound as the guides' ETags).
+const MAX_ETAG_BYTES: usize = 1024;
+
+fn usable_etag(etag: &str) -> bool {
+    !etag.is_empty()
+        && etag.len() <= MAX_ETAG_BYTES
+        && !etag.chars().any(|c| c.is_control())
+}
 const HTTP_PATH: &str = "/v1/config";
 
 /// On-disk JSON shape of `client_config.json`.
@@ -106,6 +116,9 @@ pub(crate) struct State {
     next_expiry: Option<u64>,
     /// Last sync or `304` (unix seconds), possibly newer than the file's copy.
     fetched_at: u64,
+    /// Last background attempt (unix seconds): a failing or unreadable config
+    /// must not be refetched on every sweep, only once per cooldown.
+    attempted_at: u64,
     want_watch: bool,
     watch: Option<ActiveWatch>,
 }
@@ -136,6 +149,14 @@ impl State {
         }
         due
     }
+}
+
+/// Whether `at` is within the background cooldown before `now`. A stamp in
+/// the future (clock set forward, then back) is not fresh: `saturating_sub`
+/// alone read it as age 0, suppressing config sync until the clock caught
+/// up with the bogus stamp.
+fn within_cooldown(now: u64, at: u64) -> bool {
+    at <= now && now - at < CONFIG_BG_COOLDOWN_SECS
 }
 
 fn next_expiry(wire: &WireClientConfig, now: u64) -> Option<u64> {
@@ -289,6 +310,13 @@ impl Core {
             .config
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        // Rechecked under the file lock: a server change after the entry
+        // check bumped the generation, and writing this old server's rules
+        // now would overwrite the new server's stored config/dismissals
+        // (the in-memory update below already refused, the file did not).
+        if self.config_state().generation != generation {
+            return;
+        }
         let stored = self.read_config();
         let same_wire = stored.wire_for(Some(&server)) == Some(&wire);
         let mut next = stored.clone();
@@ -302,7 +330,7 @@ impl Core {
         next.dismissed
             .retain(|id, _| wire.notices.iter().any(|notice| notice.id.trim() == id));
         next.wire = Some(wire.clone());
-        let stamp_stale = now.saturating_sub(stored.fetched_at) >= CONFIG_BG_COOLDOWN_SECS;
+        let stamp_stale = !within_cooldown(now, stored.fetched_at);
         if stamp_stale || next != stored {
             next.fetched_at = now;
             self.write_plain(FILE, &next);
@@ -337,7 +365,7 @@ impl Core {
             if stored.wire_for(Some(server)).is_none() {
                 return;
             }
-            if now.saturating_sub(stored.fetched_at) >= CONFIG_BG_COOLDOWN_SECS {
+            if !within_cooldown(now, stored.fetched_at) {
                 stored.fetched_at = now;
                 self.write_plain(FILE, &stored);
             }
@@ -387,6 +415,7 @@ impl Core {
                 .is_some()
                 .then_some(stored.etag)
                 .flatten()
+                .filter(|etag| usable_etag(etag))
         };
         let mut headers = vec![
             ("x-request-id".to_owned(), flow.to_owned()),
@@ -414,7 +443,10 @@ impl Core {
         match response.status {
             304 => self.touch_config(generation, server),
             200 => {
-                let etag = response.header("ETag").map(str::to_owned);
+                let etag = response
+                    .header("ETag")
+                    .map(str::to_owned)
+                    .filter(|etag| usable_etag(etag));
                 if response
                     .content_length()
                     .is_some_and(|len| len > MAX_BYTES as u64)
@@ -464,9 +496,12 @@ impl Core {
             if let Some(server) = self.configured_server() {
                 let now = self.config_now();
                 let (generation, fresh) = {
-                    let state = self.config_state();
-                    let fresh = state.wire.is_some()
-                        && now.saturating_sub(state.fetched_at) < CONFIG_BG_COOLDOWN_SECS;
+                    let mut state = self.config_state();
+                    let fresh = (state.wire.is_some() && within_cooldown(now, state.fetched_at))
+                        || within_cooldown(now, state.attempted_at);
+                    if !fresh {
+                        state.attempted_at = now;
+                    }
                     (state.generation, fresh)
                 };
                 if !fresh {
@@ -508,7 +543,9 @@ impl Core {
         )]
         let _ = traced_sync("dismiss_notice", &flow, || {
             let id = notice_id.trim();
-            if id.is_empty() {
+            // Bounded: dismissals are kept on disk, so an unbounded id
+            // (or unbounded distinct ids) must not bloat the file.
+            if id.is_empty() || id.len() > 128 {
                 return Ok(());
             }
             let dismissed = {
@@ -519,20 +556,37 @@ impl Core {
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner);
                 let mut stored = self.read_config();
-                if stored.dismissed.get(id).is_none_or(|&seen| seen < revision) {
+                if (stored.dismissed.contains_key(id) || stored.dismissed.len() < 256)
+                    && stored.dismissed.get(id).is_none_or(|&seen| seen < revision)
+                {
                     stored.dismissed.insert(id.to_owned(), revision);
                     self.write_plain(FILE, &stored);
                 }
                 stored.dismissed
             };
-            self.update_config(|state| state.dismissed = dismissed);
+            // Merged, not replaced: a config applied between the file
+            // write and here may have pruned/kept dismissals this copy
+            // predates, and replacing resurrected a dismissed notice.
+            self.update_config(|state| {
+                for (id, revision) in dismissed {
+                    let seen = state.dismissed.entry(id).or_insert(revision);
+                    *seen = (*seen).max(revision);
+                }
+            });
             Ok(())
         });
     }
 
     /// Developer preview of a config state (`Off`: the real one), enforced by the same checks.
+    /// Debuggable-only like every `dev_*` entry point: the preview pauses
+    /// login/parsers and can force the update gate, so a release caller
+    /// reaching this FFI export must not be able to set it. `Off` always
+    /// lands, so a preview can never be stuck on.
     pub fn set_config_preview(&self, flow: String, preview: ConfigPreviewKind) {
         crate::span("set_config_preview", &flow).in_scope(|| info!(?preview, "config preview"));
+        if preview != ConfigPreviewKind::Off && !crate::dev::debuggable(&self.shared) {
+            return;
+        }
         let preview = (preview != ConfigPreviewKind::Off).then_some(preview);
         self.update_config(|state| state.preview = preview);
     }

@@ -85,7 +85,7 @@ pub fn content_page(page: Page) -> String {
 /// A 200 response with `body` in chunks of `chunk` bytes.
 pub fn chunked(body: &str, chunk: usize) -> Vec<u8> {
     let mut out = b"HTTP/1.1 200 \r\nContent-Type: text/html;charset=UTF-8\r\nTransfer-Encoding: chunked\r\n\r\n".to_vec();
-    for c in body.as_bytes().chunks(chunk) {
+    for c in body.as_bytes().chunks(chunk.max(1)) {
         out.extend_from_slice(format!("{:x}\r\n", c.len()).as_bytes());
         out.extend_from_slice(c);
         out.extend_from_slice(b"\r\n");
@@ -170,7 +170,12 @@ async fn handle_conn(mut sock: TcpStream, config: Arc<ServerConfig>, page: Page)
             loop {
                 match conn.reader().read(&mut plain_buf) {
                     Ok(0) => break,
-                    Ok(k) => req.extend_from_slice(&plain_buf[..k]),
+                    Ok(k) => {
+                        req.extend_from_slice(&plain_buf[..k]);
+                        if req.len() > 64 * 1024 {
+                            return;
+                        }
+                    }
                     Err(_) => break,
                 }
             }

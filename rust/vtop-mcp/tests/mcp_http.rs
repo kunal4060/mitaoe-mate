@@ -256,7 +256,10 @@ async fn legacy_protocol_clients_work_without_sessions() {
 #[tokio::test]
 async fn key_checks_are_cached_and_a_revoked_key_fails_after_the_cache_expires() {
     let source = Arc::new(RecordingSource::default());
-    let app = vtop_mcp::router_with_cache(source.clone(), std::time::Duration::from_millis(50));
+    // A 50 ms TTL flakes on a loaded runner: a stall between the requests
+    // below expires the cache before the "still cached" assertions run.
+    // 500 ms leaves stall headroom; expiry is then polled for, not slept to.
+    let app = vtop_mcp::router_with_cache(source.clone(), std::time::Duration::from_millis(500));
     let list = || {
         Request::post("/mcp")
             .header("content-type", "application/json")
@@ -285,10 +288,24 @@ async fn key_checks_are_cached_and_a_revoked_key_fails_after_the_cache_expires()
         app.clone().oneshot(list()).await.unwrap().status(),
         StatusCode::OK
     );
-    tokio::time::sleep(std::time::Duration::from_millis(60)).await;
-    assert_eq!(
-        app.oneshot(list()).await.unwrap().status(),
-        StatusCode::UNAUTHORIZED
+    // Poll until the cache expires and the revoked key is refused, with a
+    // deadline far past the TTL instead of one fixed sleep past it.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let status = app.clone().oneshot(list()).await.unwrap().status();
+        if status == StatusCode::UNAUTHORIZED {
+            break;
+        }
+        assert_eq!(status, StatusCode::OK);
+        assert!(
+            std::time::Instant::now() < deadline,
+            "revoked key still accepted 5 s after a 500 ms cache TTL"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(
+        *source.whoami_calls.lock().unwrap() > 1,
+        "expiry re-checked the key instead of serving the cache forever"
     );
 }
 

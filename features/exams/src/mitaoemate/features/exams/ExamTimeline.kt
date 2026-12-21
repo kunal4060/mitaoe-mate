@@ -33,20 +33,35 @@ private sealed interface Line {
 
     data class Header(val day: Int, val count: Int) : Line { override val key = "day.$day" }
     data class Gap(val day: Int, val days: Int) : Line { override val key = "gap.$day" }
-    data class Paper(val paper: ScheduledPaper, val next: Boolean) : Line { override val key = "paper.${paper.key}" }
+    data class Paper(val paper: ScheduledPaper, val next: Boolean, val occurrence: Int = 0) : Line {
+        // Occurrence keeps LazyColumn keys unique if ERP prints the same course twice
+        // (e.g. regular + backlog rows sharing a key).
+        override val key = "paper.$occurrence.${paper.key}"
+    }
 }
 
 private fun lines(papers: List<ScheduledPaper>, today: Int, done: Set<ScheduledPaper>, showGaps: Boolean): List<Line> {
-    val next = papers.firstOrNull { it.day != null && it !in done }
-    val days = papers.mapNotNull { it.day }.distinct().sorted()
+    // Chronological regardless of parser row order: "next" and within-day order are
+    // by day, then start time (untimed last), then code for stability.
+    val dated = papers.filter { it.day != null }
+        .sortedWith(compareBy({ it.day }, { it.start ?: Int.MAX_VALUE }, { it.code }, { it.key }))
+    // By index, not equality: two identical rows (regular + backlog)
+    // must not both claim "Next". Occurrence below counts in dated
+    // order, so it is the dated index.
+    val nextIndex = dated.indexOfFirst { it !in done }
+    val days = dated.mapNotNull { it.day }.distinct()
     val out = mutableListOf<Line>()
+    var occurrence = 0
     days.forEachIndexed { i, day ->
         if (day >= today) {
             val prev = days.getOrNull(i - 1)
             if (showGaps && prev != null && prev >= today && day - prev > 1) out += Line.Gap(day, day - prev - 1)
-            out += Line.Header(day, papers.count { it.day == day })
+            out += Line.Header(day, dated.count { it.day == day })
         }
-        papers.filter { it.day == day }.forEach { out += Line.Paper(it, it == next) }
+        dated.filter { it.day == day }.forEach {
+            out += Line.Paper(it, occurrence == nextIndex, occurrence)
+            occurrence++
+        }
     }
     return out
 }
@@ -60,11 +75,13 @@ internal fun ExamTimeline(
     done: Set<ScheduledPaper>,
     expanded: List<String>,
     showGaps: Boolean = true,
-    onToggle: (ScheduledPaper) -> Unit,
+    onToggle: (ScheduledPaper, Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val lines = remember(group.papers, today, done, showGaps) { lines(group.papers, today, done, showGaps) }
-    val undated = remember(group.papers) { group.papers.filter { it.day == null } }
+    val undated = remember(group.papers) {
+        group.papers.filter { it.day == null }.sortedWith(compareBy({ it.code }, { it.name }, { it.key }))
+    }
     LazyColumn(
         modifier.fillMaxSize(),
         state,
@@ -75,7 +92,10 @@ internal fun ExamTimeline(
             bottom = LocalContentPadding.current.calculateBottomPadding() + Space.lg,
         ),
     ) {
-        val folded = lines.map { it is Line.Paper && it.paper in done && "${group.name}/${it.paper.key}" !in expanded }
+        val folded = lines.map {
+            it is Line.Paper && it.paper in done &&
+                "${group.name}/${it.occurrence}/${it.paper.key}" !in expanded
+        }
         itemsIndexed(lines, key = { _, l -> l.key }) { i, line ->
             val joinedAbove = folded[i] && folded.getOrElse(i - 1) { false }
             val joinedBelow = folded[i] && folded.getOrElse(i + 1) { false }
@@ -92,12 +112,27 @@ internal fun ExamTimeline(
                         minute,
                         written,
                         line.next,
-                        open = !written || "${group.name}/${paper.key}" in expanded,
-                        onToggle = { onToggle(paper) },
-                        item.testTag("exams.paper.${group.name.tagKey()}.${paper.key}"),
+                        open = !written || "${group.name}/${line.occurrence}/${paper.key}" in expanded,
+                        onToggle = { onToggle(paper, line.occurrence) },
+                        // Occurrence included, like the LazyColumn key and
+                        // CourseLine's tag: a duplicated course row (regular
+                        // + backlog sharing a key) otherwise carries the
+                        // same test tag twice.
+                        item.testTag("exams.paper.${group.name.tagKey()}.${line.occurrence}.${paper.key}"),
                         shape = joinedShape(joinedAbove, joinedBelow),
                     )
                 }
+            }
+        }
+        if (group.papers.isEmpty()) {
+            item("empty") {
+                Text(
+                    "No papers in this schedule yet.",
+                    Modifier.fillMaxWidth().padding(vertical = Space.lg).testTag("exams.group_empty"),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                )
             }
         }
         if (undated.isNotEmpty()) {
@@ -107,7 +142,7 @@ internal fun ExamTimeline(
                     SectionCard {
                         undated.forEachIndexed { i, paper ->
                             if (i > 0) HorizontalDivider(Modifier.padding(vertical = Space.md), color = MaterialTheme.colorScheme.outlineVariant)
-                            CourseLine(paper)
+                            CourseLine(paper, occurrence = i)
                         }
                     }
                 }

@@ -8,10 +8,17 @@ name: Maintenance (manual)
 #
 # Two jobs on purpose (RED-TEAM-2 P0-3): `verify` runs crate code
 # (clippy/test execute build scripts and proc-macros) with a read-only
-# token and hands the verified diff over as a patch artifact; `commit`
-# holds the write token but runs no crate code, applies exactly that
-# patch, and pushes without rebasing — if main moved meanwhile the push
-# fails non-fast-forward instead of committing an unverified merge.
+# token and hands the diff over as a patch artifact; `commit` holds the
+# write token but runs no crate code, hash-checks and applies exactly
+# that patch, and
+# pushes without rebasing — if main moved meanwhile the push fails
+# non-fast-forward instead of committing an unverified merge. The patch
+# is captured BEFORE any crate code runs (fmt/update execute none), so a
+# build script or test that rewrites rust/*.rs cannot smuggle its edit
+# into the committed patch (the patch is hashed into a step output at
+# capture time, uploaded only after verification, and the commit job
+# refuses a hash mismatch); both jobs check out the dispatch SHA, so the
+# patch base is the verified tree, never whatever main moved to since.
 on:
   workflow_dispatch:
     inputs:
@@ -27,22 +34,38 @@ concurrency:
 jobs:
   verify:
     name: cargo fmt + lockfile refresh (verify, read-only)
-    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
       contents: read
+    outputs:
+      patch-sha256: ${{ steps.patch.outputs.sha256 }}
     steps:
+      # No job-level `if:` here: dispatching from a branch used to skip
+      # both jobs and report green having done nothing. Fail loudly.
+      - name: Refuse non-main dispatch
+        run: |
+          test "$GITHUB_REF" = "refs/heads/main" \
+            || { echo "maintenance runs on main only (dispatched from $GITHUB_REF)"; exit 1; }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      # Single source: channel read from rust/rust-toolchain.toml
+      # (dtolnay/rust-toolchain never reads that file itself).
+      - name: Read pinned Rust toolchain
+        id: rust-toolchain
+        run: |
+          channel="$(sed -n 's/^channel = "\(.*\)"$/\1/p' "${{ github.workspace }}/rust/rust-toolchain.toml")"
+          test -n "$channel"
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
-          toolchain: nightly-2026-11-01
+          toolchain: ${{ steps.rust-toolchain.outputs.channel }}
           components: rustfmt, clippy
       - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
         with:
-          tool: cargo-deny
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
+          tool: cargo-deny@0.22.3
       - name: Format workspace (erp-proto/public-proto/mmate-mcp are members)
         run: |
           cargo fmt --manifest-path rust/Cargo.toml
@@ -54,12 +77,51 @@ jobs:
         env:
           PKGS: ${{ inputs.update_packages }}
         run: |
+          set -f # no glob expansion: a "*" input must reach the regex, not the file list
           args=()
           for p in $PKGS; do
-            [[ $p =~ ^[A-Za-z0-9_-]+(@[0-9][A-Za-z0-9.+-]*)?$ ]] || { echo "bad package spec: $p"; exit 1; }
+            [[ $p =~ ^[A-Za-z0-9][A-Za-z0-9_-]*(@[0-9][A-Za-z0-9.+-]*)?$ ]] || { echo "bad package spec: $p"; exit 1; }
             args+=(-p "$p")
           done
+          # Whitespace-only input passes the step `if:` (it is != '') but
+          # splits to zero specs; `cargo update` with no -p would refresh
+          # the WHOLE lockfile, not the named packages. Refuse instead.
+          if [ "${#args[@]}" -eq 0 ]; then
+            echo "update_packages had no package specs (whitespace only?)"; exit 1
+          fi
           cargo update --manifest-path rust/Cargo.toml "${args[@]}"
+      # Capture BEFORE the verify step executes any crate code: fmt and
+      # cargo update run no build scripts, so this diff is provably the
+      # fmt/lock change only. Capturing after clippy/test would also
+      # capture any rust/*.rs rewrite a build script or test made, and
+      # the write-token commit job would land it on main unverified.
+      # The commit job still waits on this job, so a verify failure
+      # means the uploaded patch is never applied.
+      - name: Capture fmt/lock diff as patch (before crate code runs)
+        id: patch
+        run: |
+          git diff --stat
+          unexpected="$(git status --porcelain | grep -vE '^ M rust/.*\.(rs|toml)$|^ M rust/Cargo\.lock$' || true)"
+          if [ -n "$unexpected" ]; then
+            echo "unexpected changes outside rust fmt/lock scope:"; echo "$unexpected"; exit 1
+          fi
+          if git diff --summary | grep -qE 'mode change|create mode 120000'; then
+            echo "mode change / symlink in maintenance diff:"; git diff --summary; exit 1
+          fi
+          git diff --binary > maintenance.patch
+          wc -c maintenance.patch
+          # Hash recorded as a step output NOW, before crate code runs:
+          # the runner has already parsed this step's outputs by the time
+          # clippy/test execute, so build-script/test code cannot rewrite
+          # it, and the commit job refuses a patch whose hash differs.
+          echo "sha256=$(sha256sum maintenance.patch | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      # Upload AFTER verify, not before: while crate code runs, no
+      # maintenance-patch artefact exists yet for it to overwrite via
+      # the runner's runtime token, and the hash check in the commit
+      # job binds the applied patch to the one captured above even if
+      # the file on disk is rewritten during verification. A verify
+      # failure therefore uploads nothing (the commit job needs this
+      # job anyway, so nothing is lost but a debug artefact).
       - name: Verify before commit (mirrors Rust Check)
         run: |
           bash scripts/ci-annotate.sh maint-fmt cargo fmt --manifest-path rust/Cargo.toml --check
@@ -77,6 +139,11 @@ jobs:
           bash scripts/ci-annotate.sh maint-check-ffi cargo check --locked --manifest-path rust/Cargo.toml -p vmate-ffi --no-default-features
           bash scripts/ci-annotate.sh maint-clippy cargo clippy --locked --manifest-path rust/Cargo.toml --workspace --all-targets -- -D warnings
           bash scripts/ci-annotate.sh maint-test cargo test --locked --manifest-path rust/Cargo.toml --workspace
+          # Parity with Rust Check's remote-server job: the off-by-default
+          # feature's ~20k gated lines are invisible to the default-feature
+          # clippy/test above, so a fmt/lock commit must be verified on it too.
+          bash scripts/ci-annotate.sh maint-remote-clippy cargo clippy --locked --manifest-path rust/Cargo.toml -p vmate-core -p vmate-domain -p vmate-ffi --all-targets --features vmate-ffi/remote-server -- -D warnings
+          bash scripts/ci-annotate.sh maint-remote-test cargo test --locked --manifest-path rust/Cargo.toml -p vmate-core -p vmate-domain -p vmate-ffi --features vmate-ffi/remote-server
           bash scripts/ci-annotate.sh maint-erp-clippy cargo clippy --locked --manifest-path rust/erp-proto/Cargo.toml --all-targets -- -D warnings
           bash scripts/ci-annotate.sh maint-erp-test cargo test --locked --manifest-path rust/erp-proto/Cargo.toml
           bash scripts/ci-annotate.sh maint-public-clippy cargo clippy --locked --manifest-path rust/public-proto/Cargo.toml --all-targets -- -D warnings
@@ -84,20 +151,12 @@ jobs:
           bash scripts/ci-annotate.sh maint-mcp-clippy cargo clippy --locked --manifest-path rust/mmate-mcp/Cargo.toml --all-targets -- -D warnings
           bash scripts/ci-annotate.sh maint-mcp-test cargo test --locked --manifest-path rust/mmate-mcp/Cargo.toml
           (cd rust && bash ../scripts/ci-annotate.sh maint-deny cargo deny check)
-      - name: Capture verified diff as patch
-        run: |
-          git diff --stat
-          unexpected="$(git status --porcelain | grep -vE '^ M rust/.*\.(rs|toml)$|^ M rust/Cargo\.lock$' || true)"
-          if [ -n "$unexpected" ]; then
-            echo "unexpected changes outside rust fmt/lock scope:"; echo "$unexpected"; exit 1
-          fi
-          git diff --binary > maintenance.patch
-          wc -c maintenance.patch
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: maintenance-patch
           path: maintenance.patch
           if-no-files-found: error
+          overwrite: true # v4 artefacts are immutable; a job re-run would collide on the name
           retention-days: 1
   commit:
     name: Commit verified patch (write token, no crate code)
@@ -108,15 +167,41 @@ jobs:
     permissions:
       contents: write
     steps:
+      # Pinned to the dispatch SHA (detached HEAD, credentials persisted
+      # for the push): checking out the branch would apply the patch onto
+      # whatever main moved to during verification and push that
+      # unverified combination. Pinned, a moved main makes the push below
+      # fail non-fast-forward, as the header promises.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: actions/download-artifact@v4
+        with:
+          ref: ${{ github.sha }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: maintenance-patch
       - name: Apply verified patch and commit if changed (scoped)
+        env:
+          EXPECTED_SHA256: ${{ needs.verify.outputs.patch-sha256 }}
         run: |
+          # Bind to the patch hashed at capture time, before any crate
+          # code ran in the verify job (see there). Checked even for an
+          # empty patch, so "no changes" cannot be forged either.
+          [[ $EXPECTED_SHA256 =~ ^[0-9a-f]{64}$ ]] || { echo "bad patch hash from verify job"; exit 1; }
+          echo "$EXPECTED_SHA256  maintenance.patch" | sha256sum -c -
           if [ ! -s maintenance.patch ]; then
             echo "no changes"
             exit 0
+          fi
+          # Validate the patch headers BEFORE applying anything: the
+          # post-apply status check below would catch an out-of-scope
+          # path only after it was already written to this runner.
+          # fmt/lock patches never create, delete or rename, so every
+          # diff/---/+++ header must name a rust fmt/lock path (no
+          # /dev/null, no .. segment, no quoted paths -- those fail the
+          # regex and the job stops, which is the safe direction).
+          bad_headers="$(grep -E '^(diff --git |--- |\+\+\+ )' maintenance.patch \
+            | grep -vE '^diff --git a/rust/[^ ]*\.(rs|toml) b/rust/[^ ]*\.(rs|toml)$|^diff --git a/rust/Cargo\.lock b/rust/Cargo\.lock$|^(---|\+\+\+) [ab]/rust/[^ ]*\.(rs|toml)$|^(---|\+\+\+) [ab]/rust/Cargo\.lock$' || true)"
+          if [ -n "$bad_headers" ] || grep -E '^(diff --git |--- |\+\+\+ )' maintenance.patch | grep -qE '(^|/)\.\.(/| |$)'; then
+            echo "patch header outside rust fmt/lock scope:"; echo "$bad_headers"; exit 1
           fi
           git apply --check maintenance.patch
           git apply maintenance.patch
@@ -126,10 +211,15 @@ jobs:
           if [ -n "$unexpected" ]; then
             echo "unexpected changes outside rust fmt/lock scope:"; echo "$unexpected"; exit 1
           fi
+          if git diff --summary | grep -qE 'mode change|create mode 120000'; then
+            echo "mode change / symlink in maintenance diff:"; git diff --summary; exit 1
+          fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -u -- 'rust/**/*.rs' 'rust/**/*.toml' rust/Cargo.lock
+          git add -u -- ':(glob)rust/**/*.rs' ':(glob)rust/**/*.toml' rust/Cargo.lock
           git commit -m "maintenance: cargo fmt + lockfile refresh (manual workflow, verified in-job)"
           # No pull --rebase: the pushed tree must be exactly the verified
           # tree. If main moved, this fails and the workflow is re-run.
-          git push origin main
+          # HEAD:main, not main: the pinned-SHA checkout is a detached
+          # HEAD, so there is no local main branch to push.
+          git push origin HEAD:main

@@ -8,7 +8,7 @@
 
 use crate::dates::{ist_day_from_secs, weekday};
 use crate::error::{VtopError, VtopResult};
-use crate::http::{Request, Response, form_encode, http_date, vtop_outage_error};
+use crate::http::{Request, Response, form_encode, http_date, url_encode, vtop_outage_error};
 use crate::inputs::{ContactNumber, OutingDate, OutingPassId, OutingTime};
 use crate::machine::{Machine, Signed, Step, is_login_url, signed_page};
 use crate::parser::hostel;
@@ -71,7 +71,8 @@ pub fn list(s: &Signed, kind: OutingKind, now_unix: u64) -> Request {
             s.url(kind.list_path()),
             format!(
                 "verifyMenu=true&authorizedID={}&_csrf={}&nocache=@(new Date().getTime())",
-                s.registration_number, s.csrf,
+                url_encode(&s.registration_number),
+                url_encode(&s.csrf),
             ),
         ),
         OutingKind::General | OutingKind::Vacation => Request::form(
@@ -172,6 +173,14 @@ impl Apply {
                 let Some(student) = form.student.as_ref() else {
                     return Err(Ok(form_closed(&form.notice)));
                 };
+                // The form's student fields go back in the save request;
+                // a page naming somebody else must not apply for them
+                // under this session's authorizedID.
+                if student.registration_number.trim() != s.registration_number.trim() {
+                    return Err(Err(invalid(
+                        "VTOP's outing form does not match your registration number",
+                    )));
+                }
                 let (place, purpose) = check_general_outing(&form, application).map_err(Err)?;
                 self.before = Some(form.records.len());
                 let mut fields = student_fields(&s.registration_number, student, "LeaveId");
@@ -197,6 +206,14 @@ impl Apply {
                 let Some(student) = form.student.as_ref() else {
                     return Err(Ok(form_closed(&form.notice)));
                 };
+                // The form's student fields go back in the save request;
+                // a page naming somebody else must not apply for them
+                // under this session's authorizedID.
+                if student.registration_number.trim() != s.registration_number.trim() {
+                    return Err(Err(invalid(
+                        "VTOP's outing form does not match your registration number",
+                    )));
+                }
                 let today_ist = ist_day_from_secs(self.now_unix as i64);
                 let purpose = check_weekend_outing(&form, application, today_ist).map_err(Err)?;
                 self.before = Some(form.records.len());
@@ -389,7 +406,11 @@ pub fn text_problem(value: &str, max_length: u32) -> Option<TextProblem> {
 /// Whether the form offers `minute` (since midnight) for `hours`: its hour
 /// is listed, and the last hour only at :00. No hours: any time.
 pub fn offered(hours: &[u8], minute: i32) -> bool {
-    let Some(last) = hours.last() else {
+    if !(0..1440).contains(&minute) {
+        return false;
+    }
+    // The latest hour, wherever it sits in the list.
+    let Some(last) = hours.iter().max() else {
         return true;
     };
     let hour = minute / 60;
@@ -429,7 +450,7 @@ impl GeneralRules<'_> {
         match self.kind {
             OutingKind::Vacation => None,
             OutingKind::General | OutingKind::Weekend => {
-                Some(today + i64::from(self.max_days_ahead))
+                Some(today.saturating_add(i64::from(self.max_days_ahead)))
             }
         }
     }
@@ -439,8 +460,8 @@ impl GeneralRules<'_> {
     pub fn last_return_day(&self, leaving_day: i64) -> Option<i64> {
         let away = i64::from(self.max_days_away);
         (away > 0).then(|| match self.kind {
-            OutingKind::Vacation => leaving_day + away - 1,
-            OutingKind::General | OutingKind::Weekend => leaving_day + away,
+            OutingKind::Vacation => leaving_day.saturating_add(away - 1),
+            OutingKind::General | OutingKind::Weekend => leaving_day.saturating_add(away),
         })
     }
 }
@@ -510,8 +531,8 @@ pub fn check_general(
             Some(LeavingProblem::TooFarAhead { last_day })
         }
         _ if !offered(rules.out_hours, minute(leaving)) => Some(LeavingProblem::OutsideHours),
-        _ if leaving - now < notice => Some(LeavingProblem::TooSoon {
-            earliest: now + notice,
+        _ if leaving.saturating_sub(now) < notice => Some(LeavingProblem::TooSoon {
+            earliest: now.saturating_add(notice),
         }),
         _ => None,
     };
@@ -556,7 +577,8 @@ impl WeekendOutingData {
 /// Saturday it leaves only Monday; tomorrow is added back when it is one of
 /// [`USUAL_WEEKEND_DAYS`].
 pub fn weekend_days(weekdays: &[u8], today: i64) -> Vec<u8> {
-    let tomorrow = weekday(today + 1).sun0();
+    // Tomorrow's weekday without `today + 1`, which overflows at i64::MAX.
+    let tomorrow = (weekday(today).sun0() + 1) % 7;
     let mut days = weekdays.to_vec();
     if USUAL_WEEKEND_DAYS.contains(&tomorrow) {
         days.push(tomorrow);
@@ -571,8 +593,11 @@ pub fn weekend_days(weekdays: &[u8], today: i64) -> Vec<u8> {
 /// it).
 pub fn weekend_dates(rules: &WeekendRules, today: i64) -> Vec<i64> {
     let days = weekend_days(rules.weekdays, today);
-    (1..=i64::from(rules.max_days_ahead))
-        .map(|i| today + i)
+    // The page supplies max_days_ahead (the parser caps it at ten years);
+    // a cached or hand-built rule must not make this build billions of
+    // entries either.
+    (1..=i64::from(rules.max_days_ahead.min(3660)))
+        .filter_map(|i| today.checked_add(i))
         .filter(|day| days.contains(&weekday(*day).sun0()))
         .collect()
 }
@@ -610,7 +635,18 @@ pub fn check_weekend(
         purpose: text_problem(purpose, rules.purpose_max_length),
         day: match day {
             None => Some(DayProblem::Missing),
-            Some(day) if weekend_dates(rules, today).contains(&day) => None,
+            // Membership in `weekend_dates`, computed directly: building
+            // that list is O(max_days_ahead), and the page supplies
+            // max_days_ahead, so a huge value must not hang the check.
+            Some(day)
+                if day.checked_sub(today).is_some_and(|ahead| {
+                    // The same cap `weekend_dates` builds with, or this
+                    // would accept days that list never offers.
+                    (1..=i64::from(rules.max_days_ahead.min(3660))).contains(&ahead)
+                }) && weekend_days(rules.weekdays, today).contains(&weekday(day).sun0()) =>
+            {
+                None
+            }
             Some(_) => Some(DayProblem::NotOffered),
         },
         contact: ContactNumber::parse(contact)
@@ -686,6 +722,12 @@ mod tests {
         assert!(offered_time(OutingTime::new(22, 0).unwrap(), &out_hours, "x").is_ok());
         assert!(offered_time(OutingTime::new(22, 1).unwrap(), &out_hours, "x").is_err());
         assert!(offered_time(OutingTime::new(5, 59).unwrap(), &out_hours, "x").is_err());
+        // Unsorted hours: the latest hour is still the :00-only one, and a
+        // minute outside the day is never offered.
+        assert!(!offered(&[22, 6], 22 * 60 + 30));
+        assert!(offered(&[22, 6], 6 * 60 + 30));
+        assert!(!offered(&out_hours, -30));
+        assert!(!offered(&out_hours, 1440));
     }
 
     #[test]
@@ -693,6 +735,50 @@ mod tests {
         assert_eq!(limited_text("  a   b ", "x", 3).unwrap(), "a b");
         assert!(limited_text("   ", "x", 3).is_err());
         assert!(limited_text("abcd", "x", 3).is_err());
+    }
+
+    #[test]
+    fn extreme_day_numbers_saturate_instead_of_overflowing() {
+        let form = general_form();
+        let rules = form.rules(OutingKind::General);
+        assert_eq!(rules.last_leaving_day(i64::MAX), Some(i64::MAX));
+        let vacation = GeneralRules {
+            kind: OutingKind::Vacation,
+            max_days_away: u32::MAX,
+            ..rules
+        };
+        assert_eq!(vacation.last_return_day(i64::MAX), Some(i64::MAX));
+        // Leaving at the far edge is not "too soon"; leaving at the near
+        // edge, checked from the far edge, is.
+        let far = check_general(&rules, "Home", "Visit", i64::MAX, i64::MAX, i64::MIN);
+        assert_ne!(
+            far.leaving,
+            Some(LeavingProblem::TooSoon {
+                earliest: i64::MIN
+            })
+        );
+        let weekend = WeekendRules {
+            purpose_max_length: 50,
+            max_days_ahead: u32::MAX,
+            weekdays: &[0, 1, 2, 3, 4, 5, 6],
+        };
+        assert!(weekend_dates(&weekend, i64::MAX).is_empty());
+        assert!(weekend_dates(&weekend, 20_737).len() <= 3660);
+        assert_eq!(
+            check_weekend(&weekend, "Movie", Some(i64::MAX), "9876543210", i64::MAX).day,
+            Some(DayProblem::NotOffered)
+        );
+        // A huge max_days_ahead is a membership test, not a huge list.
+        assert_eq!(
+            check_weekend(&weekend, "Movie", Some(20_738), "9876543210", 20_737).day,
+            None
+        );
+        // Past the cap `weekend_dates` builds with, a day is not offered
+        // however large the page's max_days_ahead claims to be.
+        assert_eq!(
+            check_weekend(&weekend, "Movie", Some(20_737 + 3661), "9876543210", 20_737).day,
+            Some(DayProblem::NotOffered)
+        );
     }
 
     fn general_form() -> GeneralOutingData {

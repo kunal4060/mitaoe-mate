@@ -9,6 +9,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import com.composables.icons.lucide.CalendarX
 import com.composables.icons.lucide.Lucide
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.launch
@@ -37,6 +38,7 @@ import mitaoemate.observability.logAction
 import mitaoemate.ui.EmptyView
 import mitaoemate.ui.LocalOpenDetail
 import mitaoemate.ui.PageScaffold
+import mitaoemate.ui.Space
 import mitaoemate.ui.is24Hour
 import mitaoemate.ui.isoWeekday
 import mitaoemate.ui.mondayOf
@@ -79,8 +81,10 @@ private fun TimetableContent(tt: Timetable) {
             freshnessChecked = true
             return@LaunchedEffect
         }
-        try {
-            val core = orNull { AppCore.await() } ?: return@LaunchedEffect
+        // No finally: a cancelled check (semester/day changed mid-flight) must not mark
+        // the new key's freshness as checked before its own check has run.
+        val core = orNull { AppCore.await() }
+        if (core != null) {
             val beforeCal = withContext(Dispatchers.IO) { orNull { core.cachedCalendar("", tt.semesterId) } }?.months
             val cal = orNull { core.timetableCalendarIfOld(tt.semesterId) } == true
             val calChanged = cal && withContext(Dispatchers.IO) { orNull { core.cachedCalendar("", tt.semesterId) } }?.months != beforeCal
@@ -88,24 +92,29 @@ private fun TimetableContent(tt: Timetable) {
             val exams = orNull { core.timetableExamsIfExamToday(tt.semesterId) } == true
             val examsChanged = exams && withContext(Dispatchers.IO) { orNull { core.cachedExams("", tt.semesterId) } }?.groups != beforeExams
             if (calChanged || examsChanged) calendars++
-        } finally {
-            freshnessChecked = true
         }
+        freshnessChecked = true
     }
     var histories by remember { mutableIntStateOf(0) }
     LaunchedEffect(tt.semesterId, tt.slots, semester, today, calendars, insights, freshnessChecked) {
         if (!freshnessChecked) return@LaunchedEffect
         if (insights && Settings.current.autoRefresh && Histories.sync("timetable", tt.semesterId) { c, id -> c.staleAttendanceDetails(id, mondayOf(today), TimetablePrefetch.WINDOW) } > 0) histories++
     }
+    // The prefetch is keyed only by week: if the semester was picked, or the timetable
+    // refreshed, after it ran, its days belong to the old slots and must not be shown
+    // (or skip the first load) under the new timetable.
     val initialExtra = remember {
-        if (insights) TimetablePrefetch.takeIfReady(mondayOf(today))
+        if (insights) TimetablePrefetch.takeIfReady(mondayOf(today))?.takeIf { it.matches(tt, today) }
         else {
             TimetablePrefetch.clear()
             null
         }
     }
-    var extra by remember { mutableStateOf(initialExtra) }
-    var skipFirstExtraLoad by remember { mutableStateOf(initialExtra != null) }
+    val firstSemester = remember { tt.semesterId }
+    // Keyed on the semester so a switch shows the skeleton, not the old semester's days,
+    // until the new load lands; the prefetched extra only ever seeds the first semester.
+    var extra by remember(tt.semesterId) { mutableStateOf(if (tt.semesterId == firstSemester) initialExtra else null) }
+    var skipFirstExtraLoad by remember(tt.semesterId) { mutableStateOf(tt.semesterId == firstSemester && initialExtra != null) }
     LaunchedEffect(Unit) {
         Log.info("ui.timetable", "mount", fields = mapOf("skeleton_bypassed" to "${initialExtra != null}"))
     }
@@ -115,26 +124,34 @@ private fun TimetableContent(tt: Timetable) {
             TimetablePrefetch.clear()
             return@LaunchedEffect
         }
-        val prefetched = if (insights) TimetablePrefetch.consume(mondayOf(today)) else null
+        val prefetched = if (insights) TimetablePrefetch.consume(mondayOf(today))?.takeIf { it.matches(tt, today) } else null
         extra = prefetched ?: flow("timetable.days") { id -> withContext(Dispatchers.IO) { loadExtra(id, tt, today, insights) } }
     }
     val h24 = is24Hour()
     val mode = timetableViewMode()
     // One state for the screen's life (not keyed on the semester: a recreated state leaves
     // callbacks held by the pager writing to the old one); a semester switch goes back to today.
-    var selectedDay by rememberSaveable { mutableIntStateOf(isoWeekday(today)) }
-    var selectedWeek by rememberSaveable { mutableIntStateOf(0) }
+    // The selection is an absolute date, not a week/weekday pair: a pair restored after
+    // process death, or held over Sunday midnight, silently re-points at a date a week
+    // later instead of the day the student was looking at.
+    var selectedDate by rememberSaveable { mutableIntStateOf(today) }
     var daySemester by rememberSaveable { mutableStateOf(semester) }
     LaunchedEffect(semester) {
         if (semester != daySemester) {
-            if (daySemester != null) {
-                selectedDay = isoWeekday(today)
-                selectedWeek = 0
-            }
+            if (daySemester != null) selectedDate = today
             daySemester = semester
         }
     }
-    var sheet by remember { mutableStateOf<DayClass?>(null) }
+    // A restored/held-over date before this week's window is no longer reachable; land on today.
+    LaunchedEffect(today) {
+        if (selectedDate < mondayOf(today)) selectedDate = today
+    }
+    val shownDate = if (selectedDate < mondayOf(today)) today else selectedDate
+    val selectedWeek = (shownDate - mondayOf(today)) / 7
+    val selectedDay = isoWeekday(shownDate)
+    // Keyed on the semester: an open sheet must not keep showing the old semester's class
+    // (with the new semester's attendance matched onto it) after a switch.
+    var sheet by remember(tt.semesterId) { mutableStateOf<DayClass?>(null) }
     val scope = rememberCoroutineScope()
     val ext = extra ?: return TimetableSkeleton()
 
@@ -156,8 +173,7 @@ private fun TimetableContent(tt: Timetable) {
     DisposableEffect(Unit) { onDispose { StateRegistry.remove("timetable") } }
 
     fun select(week: Int, day: Int, how: String) {
-        selectedWeek = week
-        selectedDay = day
+        selectedDate = mondayOf(today) + week * 7 + day - 1
         scope.logAction("timetable.day", "ui.timetable", "week $week day $day", mapOf("week" to "$week", "day" to "$day", "how" to how))
     }
     fun open(c: DayClass, from: String) {
@@ -170,6 +186,7 @@ private fun TimetableContent(tt: Timetable) {
     }
 
     Column(Modifier.fillMaxSize()) {
+        DemoDataLabel(Modifier.padding(start = Space.sm, end = Space.sm, top = Space.xs, bottom = Space.xs))
         Crossfade(mode, Modifier.weight(1f), label = "timetable-view") { m ->
             if (m == TimetableViewMode.AGENDA) {
                 AgendaView(
@@ -192,7 +209,9 @@ private fun TimetableContent(tt: Timetable) {
                     window = ext.days,
                     now = now,
                     h24 = h24,
-                    onOpen = { s -> open(ext.days.getOrNull(s.day)?.classes?.firstOrNull { it.slot == s } ?: DayClass(s, ClassDay.HELD, false, null), "weekly") },
+                    // The grid hands over the class as it falls on the displayed date; looking
+                    // it up by weekday here would find the first week's, not the shown one.
+                    onOpen = { c -> open(c, "weekly") },
                     modifier = Modifier.testTag("timetable.weekly"),
                 )
             }
@@ -217,6 +236,17 @@ private fun TimetableContent(tt: Timetable) {
     }
 }
 
+/**
+ * Whether prefetched days still belong to [tt]: same window, and every class in them is
+ * one of its slots (a shifted day's classes are another weekday's template slots, so they
+ * are in the set too). A mismatch only costs the prefetch — the caller loads fresh.
+ */
+private fun TimetableExtraData.matches(tt: Timetable, today: Int): Boolean {
+    if (days.isEmpty() || days.first().day != mondayOf(today)) return false
+    val slots = tt.slots.toSet()
+    return days.all { day -> day.classes.all { it.slot in slots } }
+}
+
 private suspend fun loadExtra(flow: String, tt: Timetable, today: Int, insights: Boolean): TimetableExtraData {
     val from = mondayOf(today)
     fun bareDays() = (0 until TimetablePrefetch.WINDOW).map { i ->
@@ -228,13 +258,15 @@ private suspend fun loadExtra(flow: String, tt: Timetable, today: Int, insights:
     val days = attempt {
         core.timetableDays(flow, from, TimetablePrefetch.WINDOW).takeIf { it.size >= TimetablePrefetch.MIN_DAYS } ?: error("only some days")
     }.getOrElse { e ->
-        Log.warn("ui.timetable", "agenda days unavailable, timetable only", flow, mapOf("error" to e.toString().take(200)))
+        Log.warn("ui.timetable", "agenda days unavailable, timetable only: ${e::class.simpleName}", flow)
         bareDays()
     }
     val attendance = try {
         core.cachedAttendance(flow)?.courses.orEmpty()
+    } catch (e: CancellationException) {
+        throw e
     } catch (e: Exception) {
-        Log.warn("ui.timetable", "attendance cache unreadable", flow, mapOf("error" to e.toString().take(200)))
+        Log.warn("ui.timetable", "attendance cache unreadable: ${e::class.simpleName}", flow)
         emptyList()
     }
     Log.info(

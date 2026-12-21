@@ -7,7 +7,6 @@ import mitaoemate.data.AppCore
 import mitaoemate.data.AppStore
 import mitaoemate.data.Docs
 import mitaoemate.data.Foreground
-import mitaoemate.data.accountVersion
 import mitaoemate.ui.AvatarPhoto
 
 /**
@@ -24,7 +23,6 @@ class MitaoemateApp : Application(), Configuration.Provider {
         Docs.isLoaded
         Foreground.resumes
         PlayUpdate.blocked
-        accountVersion
     }
 
     override val workManagerConfiguration: Configuration

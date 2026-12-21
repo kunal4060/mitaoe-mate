@@ -49,6 +49,22 @@ internal fun SemesterView(
         ) { grades ->
             val insights = Settings.current.calculatedInsights
             val summary = if (insights) remember(grades, history) { semesterSummary(grades.courses, history) } else null
+            // Row identity with an occurrence count: ERP drift can repeat a
+            // course id (or leave it blank, falling back to a repeated code),
+            // and a duplicate LazyColumn key crashes composition, while a
+            // shared expanded key would expand every such row at once.
+            val rowKeys = remember(grades.semesterId, grades.courses) {
+                val seen = mutableMapOf<String, Int>()
+                grades.courses.map { course ->
+                    val base = detailsKey(grades.semesterId, course.courseId.ifBlank { course.code }.ifBlank { "course" })
+                    val occurrence = seen.getOrElse(base) { 0 }
+                    seen[base] = occurrence + 1
+                    // Occurrence + length prefix, always: a bare
+                    // "$base#$occurrence" suffix collides with a real
+                    // course id that itself ends in "#1".
+                    "$occurrence:${base.length}:$base"
+                }
+            }
             LazyColumn(
                 Modifier.fillMaxSize().testTag("grades.list.semester"),
                 list,
@@ -66,20 +82,29 @@ internal fun SemesterView(
                         SemesterSummaryCard(grades.courses, summary, onCourse = { i -> scope.launch { list.animateScrollToItem(i + 1) } }, Modifier.animateItem().padding(bottom = Space.sm))
                     }
                 }
-                itemsIndexed(grades.courses, key = { _, c -> c.courseId.ifEmpty { c.code } }) { i, course ->
-                    val key = "${grades.semesterId}/${course.courseId}"
+                itemsIndexed(grades.courses, key = { i, _ -> rowKeys[i] }) { i, course ->
+                    val key = rowKeys[i]
+                    // Details are keyed by the real course id inside Details;
+                    // the row key above only has to be unique on screen.
+                    val dKey = detailsKey(grades.semesterId, course.courseId)
                     val open = key in expanded
-                    LaunchedEffect(open) { if (open) details.open(grades.semesterId, course.courseId) }
+                    // Keyed on the details store and course too, not just
+                    // `open`: on an account switch the store is recreated
+                    // while a restored expanded row keeps open=true, and an
+                    // open-only effect never refires — the panel would sit
+                    // on its skeleton (not loading, not failed) forever.
+                    LaunchedEffect(open, details, grades.semesterId, course.courseId) { if (open && course.courseId.isNotBlank()) details.open(grades.semesterId, course.courseId) }
                     GradeCard(
                         course,
                         open,
-                        details.loaded[key],
-                        key in details.loading,
-                        key in details.failed,
+                        details.loaded[dKey],
+                        dKey in details.loading,
+                        dKey in details.failed,
                         onToggle = { onToggle(key) },
-                        onRefresh = { scope.launch { details.refresh(grades.semesterId, course.courseId) } },
+                        onRefresh = { if (course.courseId.isNotBlank()) scope.launch { details.refresh(grades.semesterId, course.courseId) } },
                         Modifier.animateItem(),
                         shape = segment(i, grades.courses.size),
+                        unavailable = course.courseId.isBlank(),
                     )
                 }
                 item("updated") { UpdatedFooter() }

@@ -17,7 +17,7 @@ fun IconButton(icon: ImageVector, onPress: (() -> Unit)?, label: String, modifie
 
 @Composable
 fun IconButton(onPress: (() -> Unit)?, label: String, modifier: Modifier = Modifier, content: @Composable () -> Unit) =
-    AppTheme.design.controls.IconAction(onPress, label, modifier.minimumInteractiveComponentSize(), IconActionKind.Outline, content)
+    AppTheme.design.controls.IconAction(onPress, label, modifier.focusRing().minimumInteractiveComponentSize(), IconActionKind.Outline, content)
 
 @Composable
 fun IconAction(
@@ -26,7 +26,7 @@ fun IconAction(
     label: String,
     modifier: Modifier = Modifier,
     kind: IconActionKind = IconActionKind.Plain,
-) = AppTheme.design.controls.IconAction(onPress, label, modifier.minimumInteractiveComponentSize(), kind) { Icon(icon, null, Modifier.size(18.dp)) }
+) = AppTheme.design.controls.IconAction(onPress, label, modifier.focusRing().minimumInteractiveComponentSize(), kind) { Icon(icon, null, Modifier.size(18.dp)) }
 
 @Composable
 fun IconAction(
@@ -35,4 +35,4 @@ fun IconAction(
     modifier: Modifier = Modifier,
     kind: IconActionKind = IconActionKind.Plain,
     content: @Composable () -> Unit,
-) = AppTheme.design.controls.IconAction(onPress, label, modifier.minimumInteractiveComponentSize(), kind, content)
+) = AppTheme.design.controls.IconAction(onPress, label, modifier.focusRing().minimumInteractiveComponentSize(), kind, content)

@@ -144,6 +144,16 @@ struct StoredAccess {
     verified: Option<LegacyVerifiedAccess>,
 }
 
+/// A Discord invite the shell may offer: https, bounded, not payment-like.
+fn usable_discord_url(url: &str) -> bool {
+    url.len() <= 2048
+        && url
+            .get(..8)
+            .is_some_and(|scheme| scheme.eq_ignore_ascii_case("https://"))
+        && !url.chars().any(|c| c.is_control() || c.is_whitespace())
+        && !crate::vtop_recent::is_payment_like_url(url)
+}
+
 fn same_server(a: &str, b: &str) -> bool {
     auth::normalize_server(a).eq_ignore_ascii_case(&auth::normalize_server(b))
 }
@@ -151,7 +161,12 @@ fn same_server(a: &str, b: &str) -> bool {
 impl StoredAccess {
     fn effective_discord_url(&self) -> Option<String> {
         if let Some(url) = &self.discord_url {
-            Some(url.clone())
+            // A payment link cached before this guard (or pushed by a
+            // compromised server) is never offered: payment is
+            // permanently out, whatever name the link arrived under.
+            // Nor is a non-https link: a server-pushed `intent:`/`file:`
+            // URL must not reach the shell's opener as the Discord invite.
+            (usable_discord_url(url)).then(|| url.clone())
         } else if !self.discord_url_synced {
             Some(DEFAULT_DISCORD_INVITE_URL.to_owned())
         } else {
@@ -429,20 +444,21 @@ impl Core {
         let normalized_server = auth::normalize_server(server);
         let next_discord = answer.discord_url.and_then(|raw| {
             let trimmed = raw.trim();
-            (!trimmed.is_empty()).then(|| trimmed.to_owned())
+            // Never cache or offer a payment link as the Discord invite:
+            // payment is permanently out, server-supplied links included.
+            usable_discord_url(trimmed).then(|| trimmed.to_owned())
         });
         let global_allowed = regno.is_none() || !answer.invite_only || answer.allowed;
         let server_allowed = global_allowed && answer.server_allowed.unwrap_or(answer.allowed);
-        let global_message = answer.message.and_then(|raw| {
+        // Bounded: server text is shown and stored verbatim otherwise.
+        let bounded = |raw: String| {
             let trimmed = raw.trim();
-            (!trimmed.is_empty()).then(|| trimmed.to_owned())
-        });
+            (!trimmed.is_empty()).then(|| trimmed.chars().take(500).collect::<String>())
+        };
+        let global_message = answer.message.and_then(bounded);
         let server_message = answer
             .server_message
-            .and_then(|raw| {
-                let trimmed = raw.trim();
-                (!trimmed.is_empty()).then(|| trimmed.to_owned())
-            })
+            .and_then(bounded)
             .or_else(|| global_message.clone());
         let next_features = match regno {
             Some(_) => FeatureFlags::resolve(true, server_allowed, &answer.flags),
@@ -459,6 +475,14 @@ impl Core {
                 .access
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
+            // Rechecked under the file lock (Level 3 -> Level 5): the check
+            // at entry left a window where a sign-out/switch/server change
+            // bumped the generation and this stale answer still wrote
+            // `access.json` and applied the old student's flags after
+            // `forget` had reset them.
+            if !self.is_access_generation(generation) {
+                return;
+            }
             let cached = self.read_access_cached();
             let mut next_stored = cached.as_ref().map(|s| (**s).clone()).unwrap_or_default();
             let server_changed = next_stored
@@ -468,7 +492,22 @@ impl Core {
             next_stored.discord_url = next_discord.clone();
             next_stored.discord_url_synced = true;
             next_stored.flags_server = Some(normalized_server);
-            next_stored.feature_flags = answer.flags;
+            // Bounded: only short flag names are ever read back
+            // (`invite_only`, the server-features flag); a compromised
+            // server must not bloat `access.json` with a huge map.
+            // Known keys first: taking the first 64 alphabetically let
+            // a flood of junk flags evict `invite_only` /
+            // `server_features`, and the offline cache then resolved
+            // as if the gate were off.
+            let mut flags: Vec<(String, bool)> = answer
+                .flags
+                .into_iter()
+                .filter(|(name, _)| name.len() <= 64)
+                .collect();
+            flags.sort_by_key(|(name, _)| {
+                !matches!(name.as_str(), "invite_only" | "server_features")
+            });
+            next_stored.feature_flags = flags.into_iter().take(64).collect();
             next_stored.invite_message = shown_message.clone();
             if let Some(regno) = regno {
                 next_stored.allowed_regno = Some(regno.to_ascii_uppercase());
@@ -490,6 +529,9 @@ impl Core {
             if !unchanged {
                 self.write_plain(FILE, &next_stored);
             }
+        }
+        if !self.is_access_generation(generation) {
+            return;
         }
         self.shared
             .events

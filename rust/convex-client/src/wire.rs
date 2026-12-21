@@ -207,7 +207,10 @@ fn validate_module_path(p: &str) -> Result<PathBuf, WireError> {
             "Module path ({p}) has an extension that isn't 'js'."
         )));
     }
-    let mut has_component = false;
+    // Rebuilt from its components below: `foo//bar` and `foo/bar/` name the
+    // same module as `foo/bar`, and must not reach the server (or the query
+    // token) in a spelling it may reject or treat as a different query.
+    let mut normalized = PathBuf::new();
     for component in path.components() {
         match component {
             Component::Normal(c) => {
@@ -216,7 +219,7 @@ fn validate_module_path(p: &str) -> Result<PathBuf, WireError> {
                         "Path {p} contains an invalid Unicode character."
                     )));
                 }
-                has_component = true;
+                normalized.push(c);
             }
             Component::RootDir => {
                 return Err(WireError::new(format!(
@@ -230,10 +233,10 @@ fn validate_module_path(p: &str) -> Result<PathBuf, WireError> {
             }
         }
     }
-    if !has_component {
+    if normalized.as_os_str().is_empty() {
         return Err(WireError::new("Module paths must be nonempty."));
     }
-    let canonicalized = canonicalize_path_buf(path.clone());
+    let canonicalized = canonicalize_path_buf(normalized.clone());
     for component in canonicalized.components() {
         let Component::Normal(c) = component else {
             return Err(WireError::new(format!("Invalid path component in {p}")));
@@ -243,7 +246,7 @@ fn validate_module_path(p: &str) -> Result<PathBuf, WireError> {
         })?;
         check_valid_path_component(c)?;
     }
-    Ok(path)
+    Ok(normalized)
 }
 
 /// User-specified Convex function path (`module` or `module:function`).
@@ -285,7 +288,11 @@ impl From<UdfPath> for String {
 
 impl fmt::Display for UdfPath {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let module = self.module.to_string_lossy();
+        // `PathBuf` displays with `\` on Windows; the wire (and the query
+        // token) always spells modules with `/`. Components cannot contain
+        // a backslash (validation refuses it), so this only rewrites the
+        // separators.
+        let module = self.module.to_string_lossy().replace('\\', "/");
         match &self.function {
             Some(function) => write!(f, "{module}:{function}"),
             None => f.write_str(&module),
@@ -328,7 +335,9 @@ impl fmt::Debug for CanonicalizedUdfPath {
 
 impl fmt::Display for CanonicalizedUdfPath {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}:{}", self.module.to_string_lossy(), self.function)
+        // `/` separators on every platform, as `UdfPath`'s `Display`.
+        let module = self.module.to_string_lossy().replace('\\', "/");
+        write!(f, "{module}:{}", self.function)
     }
 }
 
@@ -373,12 +382,32 @@ pub type SessionRequestSeqNumber = u32;
 pub type SerializedQueryJournal = Option<String>;
 
 /// List of log lines emitted by a Convex function execution.
-#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct LogLinesMessage(pub Vec<String>);
 
+/// Count only: server log lines can echo a regno or other student data, so
+/// a `ServerMessage` in a log line or panic must not carry them verbatim.
+impl fmt::Debug for LogLinesMessage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "LogLinesMessage({} lines)", self.0.len())
+    }
+}
+
 /// Serialized JSON argument array sent with a query, mutation, or action.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 pub struct SerializedArgs(pub JsonValue);
+
+/// Never the arguments: mutations carry sealed passwords, OTPs, regnos and
+/// forwarding addresses, so a `ClientMessage` in a log line or a panic
+/// message must not carry them with it (as `AuthenticationToken` below).
+impl fmt::Debug for SerializedArgs {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.0 {
+            JsonValue::Array(args) => write!(f, "SerializedArgs({} args)", args.len()),
+            _ => f.write_str("SerializedArgs(<redacted>)"),
+        }
+    }
+}
 
 impl SerializedArgs {
     pub fn from_args(value: Vec<JsonValue>) -> Result<Self, serde_json::Error> {
@@ -386,11 +415,29 @@ impl SerializedArgs {
     }
 
     pub fn from_slice(value: &[u8]) -> Result<Self, serde_json::Error> {
-        Ok(Self(serde_json::from_slice(value)?))
+        let value: JsonValue = serde_json::from_slice(value)?;
+        if !value.is_array() {
+            use serde::de::Error as _;
+            return Err(serde_json::Error::custom(
+                "serialized args must be a JSON array",
+            ));
+        }
+        Ok(Self(value))
+    }
+
+    /// The wire form of the args, refused unless it is the argument array:
+    /// a decoded `ClientMessage` must not carry a bare object/null where
+    /// every sender (and `from_slice`) puts `[args]`.
+    fn from_wire(value: JsonValue) -> Result<Self, WireError> {
+        if value.is_array() {
+            Ok(Self(value))
+        } else {
+            Err(WireError::new("serialized args must be a JSON array"))
+        }
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 pub struct Query {
     pub query_id: QueryId,
     pub udf_path: UdfPath,
@@ -399,22 +446,62 @@ pub struct Query {
     pub component_path: Option<String>,
 }
 
+/// The journal is an opaque server string that can embed query state: a
+/// `ClientMessage` in a log line or panic must not carry it (the args are
+/// already redacted by `SerializedArgs`).
+impl fmt::Debug for Query {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Query")
+            .field("query_id", &self.query_id)
+            .field("udf_path", &self.udf_path)
+            .field("args", &self.args)
+            .field(
+                "journal",
+                &self
+                    .journal
+                    .as_ref()
+                    .map(|journal| journal.as_ref().map(|_| "<redacted>")),
+            )
+            .field("component_path", &self.component_path)
+            .finish()
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum QuerySetModification {
     Add(Query),
     Remove { query_id: QueryId },
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Default)]
+#[derive(Clone, Eq, PartialEq, Default)]
 pub enum AuthenticationToken {
     User(String),
     #[default]
     None,
 }
 
+/// Never the token itself: a `ClientMessage` in a log line or a panic
+/// message must not carry the JWT with it.
+impl fmt::Debug for AuthenticationToken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::User(_) => f.write_str("User(<redacted>)"),
+            Self::None => f.write_str("None"),
+        }
+    }
+}
+
 /// UUID v4 session identifier carried in `ClientMessage::Connect`.
-#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
+#[derive(Copy, Clone, Eq, PartialEq, Hash)]
 pub struct SessionId([u8; 16]);
+
+/// Never the id itself in a `ClientMessage` log line or panic (its
+/// `Display`, used on the wire, is the explicit spelling).
+impl fmt::Debug for SessionId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SessionId(<redacted>)")
+    }
+}
 
 impl SessionId {
     pub const fn from_bytes(bytes: [u8; 16]) -> Self {
@@ -561,7 +648,7 @@ impl StateVersion {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 pub enum StateModification<V> {
     QueryUpdated {
         query_id: QueryId,
@@ -581,7 +668,25 @@ pub enum StateModification<V> {
     },
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+/// Ids only: values, error text and journals can carry student data, so a
+/// `ServerMessage` in a log line or panic must not carry them verbatim.
+impl<V> fmt::Debug for StateModification<V> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::QueryUpdated { query_id, .. } => {
+                write!(f, "QueryUpdated {{ query_id: {query_id:?}, .. }}")
+            }
+            Self::QueryFailed { query_id, .. } => {
+                write!(f, "QueryFailed {{ query_id: {query_id:?}, .. }}")
+            }
+            Self::QueryRemoved { query_id } => {
+                write!(f, "QueryRemoved {{ query_id: {query_id:?} }}")
+            }
+        }
+    }
+}
+
+#[derive(Clone, Eq, PartialEq)]
 pub enum ErrorPayload<V> {
     Message(String),
     ErrorData { message: String, data: V },
@@ -603,7 +708,17 @@ impl<V> ErrorPayload<V> {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+/// Never the message or data, as `StateModification`'s `Debug`.
+impl<V> fmt::Debug for ErrorPayload<V> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Message(_) => f.write_str("Message(<redacted>)"),
+            Self::ErrorData { .. } => f.write_str("ErrorData(<redacted>)"),
+        }
+    }
+}
+
+#[derive(Clone, Eq, PartialEq)]
 pub enum ServerMessage<V> {
     Transition {
         start_version: StateVersion,
@@ -640,6 +755,47 @@ pub enum ServerMessage<V> {
     Ping,
 }
 
+/// Shape only: a transition chunk is a slice of the transition JSON itself,
+/// and results/error text can carry student data, so a `ServerMessage` in
+/// a log line or panic must not carry any of them verbatim.
+impl<V> fmt::Debug for ServerMessage<V> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Transition {
+                start_version,
+                end_version,
+                modifications,
+                ..
+            } => write!(
+                f,
+                "Transition {{ start_version: {start_version:?}, \
+                 end_version: {end_version:?}, modifications: {} }}",
+                modifications.len()
+            ),
+            Self::TransitionChunk {
+                part_number,
+                total_parts,
+                ..
+            } => write!(
+                f,
+                "TransitionChunk {{ part_number: {part_number}, \
+                 total_parts: {total_parts}, .. }}"
+            ),
+            Self::MutationResponse { request_id, .. } => {
+                write!(f, "MutationResponse {{ request_id: {request_id}, .. }}")
+            }
+            Self::ActionResponse { request_id, .. } => {
+                write!(f, "ActionResponse {{ request_id: {request_id}, .. }}")
+            }
+            Self::AuthError { base_version, .. } => {
+                write!(f, "AuthError {{ base_version: {base_version:?}, .. }}")
+            }
+            Self::FatalError { .. } => f.write_str("FatalError(<redacted>)"),
+            Self::Ping => f.write_str("Ping"),
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Serde helpers and JSON wire conversions
 // ---------------------------------------------------------------------------
@@ -669,7 +825,6 @@ enum QuerySetModificationWire {
     Add {
         query_id: QueryId,
         udf_path: String,
-        #[serde(default)]
         args: JsonValue,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[serde(deserialize_with = "double_option")]
@@ -716,7 +871,7 @@ impl TryFrom<JsonValue> for QuerySetModification {
             } => Ok(Self::Add(Query {
                 query_id,
                 udf_path: udf_path.parse()?,
-                args: SerializedArgs(args),
+                args: SerializedArgs::from_wire(args)?,
                 journal,
                 component_path,
             })),
@@ -792,7 +947,14 @@ impl TryFrom<ClientMessage> for JsonValue {
                 connection_count,
                 last_close_reason: Some(last_close_reason),
                 max_observed_timestamp: max_observed_timestamp.map(Timestamp::encode_wire),
-                client_ts: client_ts.map(|ts| ts as i64),
+                // The wire carries a signed number; refuse rather than wrap to a
+                // negative client clock.
+                client_ts: client_ts
+                    .map(|ts| {
+                        i64::try_from(ts)
+                            .map_err(|_| WireError::new(format!("client_ts {ts} too large")))
+                    })
+                    .transpose()?,
             },
             ClientMessage::ModifyQuerySet {
                 base_version,
@@ -863,7 +1025,13 @@ impl TryFrom<JsonValue> for ClientMessage {
                     .as_deref()
                     .map(Timestamp::decode_wire)
                     .transpose()?,
-                client_ts: client_ts.map(|ts| ts as u64),
+                client_ts: client_ts
+                    .map(|ts| {
+                        u64::try_from(ts).map_err(|_| {
+                            WireError::new(format!("client_ts {ts} must be non-negative"))
+                        })
+                    })
+                    .transpose()?,
             }),
             ClientMessageWire::ModifyQuerySet {
                 base_version,
@@ -885,7 +1053,7 @@ impl TryFrom<JsonValue> for ClientMessage {
             } => Ok(Self::Mutation {
                 request_id,
                 udf_path: udf_path.parse()?,
-                args: SerializedArgs(args),
+                args: SerializedArgs::from_wire(args)?,
                 component_path,
             }),
             ClientMessageWire::Action {
@@ -896,7 +1064,7 @@ impl TryFrom<JsonValue> for ClientMessage {
             } => Ok(Self::Action {
                 request_id,
                 udf_path: udf_path.parse()?,
-                args: SerializedArgs(args),
+                args: SerializedArgs::from_wire(args)?,
                 component_path,
             }),
             ClientMessageWire::Authenticate {
@@ -1439,6 +1607,86 @@ mod tests {
         for raw in invalid {
             assert!(raw.parse::<UdfPath>().is_err(), "local accepted {raw}");
         }
+
+        // Duplicate separators and a trailing slash name the same module and
+        // normalize to its one spelling, instead of going to the server (and
+        // into the query token) verbatim.
+        for raw in ["foo//bar:baz", "foo/bar/:baz", "foo/bar.js/:baz"] {
+            let local: UdfPath = raw.parse().unwrap();
+            assert_eq!(
+                String::from(local.clone().canonicalize()),
+                "foo/bar.js:baz",
+                "{raw}"
+            );
+            assert!(!local.to_string().contains("//"), "{raw}");
+            assert!(!local.to_string().contains("/:"), "{raw}");
+        }
+        // Module separators are `/` on every platform (a Windows `PathBuf`
+        // would display `\`, which the server does not name modules with).
+        let nested: UdfPath = "foo/bar/baz:get_one".parse().unwrap();
+        assert_eq!(nested.to_string(), "foo/bar/baz:get_one");
+        assert_eq!(
+            String::from(nested.canonicalize()),
+            "foo/bar/baz.js:get_one"
+        );
+    }
+
+    #[test]
+    fn authentication_token_debug_never_shows_the_token() {
+        let token = AuthenticationToken::User("secret-jwt-value".into());
+        assert_eq!(format!("{token:?}"), "User(<redacted>)");
+        let message = ClientMessage::Authenticate {
+            base_version: 0,
+            token,
+        };
+        assert!(
+            !format!("{message:?}").contains("secret-jwt-value"),
+            "{message:?}"
+        );
+    }
+
+    #[test]
+    fn args_and_log_lines_debug_never_show_values() {
+        let args =
+            SerializedArgs::from_args(vec![json!({"regno": "22BCE9999", "otp": "493817"})])
+                .unwrap();
+        let shown = format!("{args:?}");
+        assert!(!shown.contains("22BCE9999"), "{shown}");
+        assert!(!shown.contains("493817"), "{shown}");
+        let lines = LogLinesMessage(vec!["signed in 22BCE9999".into()]);
+        assert!(!format!("{lines:?}").contains("22BCE9999"), "{lines:?}");
+
+        // Nor do a server message's values, error data, journal or chunk.
+        let transition = ServerMessage::Transition {
+            start_version: StateVersion::initial(),
+            end_version: StateVersion::initial(),
+            modifications: vec![StateModification::QueryFailed {
+                query_id: QueryId::new(0),
+                error_message: "failed for 22BCE9999".into(),
+                log_lines: LogLinesMessage(vec![]),
+                journal: Some("journal-22BCE9999".into()),
+                error_data: Some(ConvexValue(json!({"regno": "22BCE9999"}))),
+            }],
+            client_clock_skew: None,
+            server_ts: None,
+        };
+        let shown = format!("{transition:?}");
+        assert!(!shown.contains("22BCE9999"), "{shown}");
+        let chunk = ServerMessage::<ConvexValue>::TransitionChunk {
+            chunk: "{\"regno\":\"22BCE9999\"}".into(),
+            part_number: 0,
+            total_parts: 1,
+            transition_id: "tx".into(),
+        };
+        assert!(!format!("{chunk:?}").contains("22BCE9999"), "{chunk:?}");
+        let query = Query {
+            query_id: QueryId::new(0),
+            udf_path: "account:view".parse().unwrap(),
+            args,
+            journal: Some(Some("journal-22BCE9999".into())),
+            component_path: None,
+        };
+        assert!(!format!("{query:?}").contains("22BCE9999"), "{query:?}");
     }
 
     #[test]
@@ -1711,6 +1959,40 @@ mod tests {
             assert_eq!(local_json, golden, "golden JSON for {label}");
             let back_local = ServerMessage::<ConvexValue>::try_from(golden).unwrap();
             assert_eq!(back_local, local, "roundtrip local for {label}");
+        }
+    }
+
+    #[test]
+    fn client_ts_and_serialized_args_are_range_checked() {
+        // A negative client_ts must not wrap to a huge u64.
+        let negative: JsonValue = serde_json::from_str(
+            r#"{"type":"Connect","sessionId":"01234567-89ab-4def-8123-456789abcdef","connectionCount":0,"clientTs":-1}"#,
+        )
+        .unwrap();
+        assert!(ClientMessage::try_from(negative).is_err());
+        // Nor may an over-large one wrap to a negative wire value.
+        let huge = ClientMessage::Connect {
+            session_id: UUID_STR.parse().unwrap(),
+            connection_count: 0,
+            last_close_reason: "InitialConnect".into(),
+            max_observed_timestamp: None,
+            client_ts: Some(u64::MAX),
+        };
+        assert!(JsonValue::try_from(huge).is_err());
+        // Serialized args are an array, not any JSON value.
+        assert!(SerializedArgs::from_slice(b"[{\"a\":1}]").is_ok());
+        assert!(SerializedArgs::from_slice(b"{\"a\":1}").is_err());
+        assert!(SerializedArgs::from_slice(b"42").is_err());
+        // The same holds decoded from a wire frame: a bare object, a null
+        // or a missing `args` must not become a `SerializedArgs`.
+        for frame in [
+            r#"{"type":"Mutation","requestId":0,"udfPath":"a:b","args":{"a":1}}"#,
+            r#"{"type":"Action","requestId":0,"udfPath":"a:b","args":null}"#,
+            r#"{"type":"ModifyQuerySet","baseVersion":0,"newVersion":1,"modifications":[{"type":"Add","queryId":0,"udfPath":"a:b"}]}"#,
+            r#"{"type":"ModifyQuerySet","baseVersion":0,"newVersion":1,"modifications":[{"type":"Add","queryId":0,"udfPath":"a:b","args":{}}]}"#,
+        ] {
+            let value: JsonValue = serde_json::from_str(frame).unwrap();
+            assert!(ClientMessage::try_from(value).is_err(), "{frame}");
         }
     }
 

@@ -510,3 +510,422 @@ fn live_updates_off_saves_deduped_and_older_settings_read_all_on() {
         assert!(old.live_update_enabled(kind));
     }
 }
+
+#[test]
+fn avatar_path_is_confined_to_a_bare_minted_name() {
+    // The names the platform savers mint.
+    assert!(is_avatar_name("avatar-1700000000000.webp"));
+    assert!(is_avatar_name("avatar-1700000000000.png"));
+    for bad in [
+        "settings.json",
+        "avatar.jpg",
+        "avatar-.webp",
+        "avatar-12a3.webp",
+        "avatar-123.gif",
+        "avatar-123.webp.bak",
+        "../avatar-123.webp",
+        "/data/user/0/app/files/avatar-123.webp",
+        "avatar-123.webp/..",
+        "",
+    ] {
+        assert!(!is_avatar_name(bad), "{bad}");
+    }
+
+    // Load/persist normalization: a legacy or restored absolute path reduces to its
+    // confined basename; anything aimed elsewhere is dropped, never kept as a path.
+    assert_eq!(
+        confined_avatar_path(Some(
+            "/data/user/0/com.mitaoe.mate/files/avatar-1700000000000.webp".into()
+        ))
+        .as_deref(),
+        Some("avatar-1700000000000.webp")
+    );
+    assert_eq!(
+        confined_avatar_path(Some("avatar-1700000000000.png".into())).as_deref(),
+        Some("avatar-1700000000000.png")
+    );
+    for bad in [
+        "/data/user/0/com.mitaoe.mate/files/settings.json",
+        "settings.json",
+        "../../settings.json",
+        "/etc/passwd",
+        "avatar.jpg",
+    ] {
+        assert_eq!(confined_avatar_path(Some(bad.into())), None, "{bad}");
+    }
+    assert_eq!(confined_avatar_path(None), None);
+
+    // Set is stricter: only the bare name, so no caller can store a path at all.
+    let mut s = Settings::default();
+    s.apply(SettingChange::AvatarPath {
+        value: Some("/data/user/0/app/files/avatar-1700000000000.webp".into()),
+    });
+    assert_eq!(s.avatar_path, None);
+    s.apply(SettingChange::AvatarPath {
+        value: Some("avatar-1700000000000.webp".into()),
+    });
+    assert_eq!(s.avatar_path.as_deref(), Some("avatar-1700000000000.webp"));
+    s.apply(SettingChange::AvatarPath {
+        value: Some("settings.json".into()),
+    });
+    assert_eq!(s.avatar_path, None);
+
+    // A tampered stored value reads back dropped, and an unconfined in-memory value
+    // is never written back out.
+    let stored: StoredSettings =
+        serde_json::from_str(r#"{"avatar_path":"/data/user/0/app/files/settings.json"}"#).unwrap();
+    assert_eq!(Settings::from(stored).avatar_path, None);
+    let mut s = Settings::default();
+    s.avatar_path = Some("/data/user/0/app/files/settings.json".into());
+    assert_eq!(StoredSettings::from(&s).avatar_path, None);
+}
+
+#[test]
+fn one_unreadable_stored_field_never_loses_the_rest() {
+    // A backup from a newer build (unknown variants, a retyped field) or a
+    // tampered file: each bad field falls back alone, good fields survive,
+    // and list entries that still parse are kept.
+    let stored: StoredSettings = serde_json::from_str(
+        r#"{
+            "theme_mode": "Sepia",
+            "timetable_view": 7,
+            "otp_source": "Pigeon",
+            "display_size": "110",
+            "haptics": "yes",
+            "pure_black": true,
+            "student": "22BCE1234",
+            "notify_off": ["Marks", "Teleportation", 3],
+            "live_updates_off": ["Exams", "Naps"],
+            "nav_tabs": ["marks", 9, "more"],
+            "wrapped_seen": ["AP1", null],
+            "tuned": {"dev_fetch_lanes": 3, "dev_slow_page_s": "fast"},
+            "download_folder": {"Shared": {"uri": "content://x/tree/y"}},
+            "mess_timings": [{"start": "7:15", "end": 540}]
+        }"#,
+    )
+    .unwrap();
+    let s = Settings::from(stored);
+    assert_eq!(s.theme_mode, ThemeMode::System);
+    assert_eq!(s.timetable_view, TimetableViewMode::Agenda);
+    assert_eq!(s.otp_source, None);
+    assert_eq!(s.display_size, 100);
+    assert!(s.haptics);
+    assert!(s.pure_black);
+    assert_eq!(s.student.as_deref(), Some("22BCE1234"));
+    assert_eq!(s.notify_off, [ChangeKind::Marks]);
+    assert_eq!(s.live_updates_off, [LiveUpdateKind::Exams]);
+    assert_eq!(s.nav_tabs, ["marks", "more"]);
+    assert_eq!(s.wrapped_seen, ["AP1"]);
+    assert_eq!(s.tunable(TunableKey::FetchLanes), 3);
+    assert_eq!(s.tunable(TunableKey::SlowPage), 5);
+    assert_eq!(s.download_folder, DownloadFolder::Unasked);
+    assert_eq!(s.mess_timings, None);
+
+    // Not even an object: defaults, not an error the store would overwrite.
+    let stored: StoredSettings = serde_json::from_str(r#"["theme_mode"]"#).unwrap();
+    assert_eq!(Settings::from(stored), Settings::default());
+}
+
+#[test]
+fn restored_fields_are_normalized_like_set_ones() {
+    let stored: StoredSettings = serde_json::from_str(
+        r#"{
+            "color_choice": "  ",
+            "student": "",
+            "sync_course": " ",
+            "outing_contact": "",
+            "mess_sheet": "",
+            "design_config": " ",
+            "wrapped_seen": [" AP1 ", "", "AP1"],
+            "sync_otp_misses": 2147483647,
+            "download_folder": {"Chosen": {"uri": "file:///sdcard/Download"}},
+            "mess_timings": [{"start": 435, "end": 2147483647}]
+        }"#,
+    )
+    .unwrap();
+    let s = Settings::from(stored);
+    assert_eq!(s.color_choice, None);
+    assert_eq!(s.student, None);
+    assert_eq!(s.sync_course, None);
+    assert_eq!(s.outing_contact, None);
+    assert_eq!(s.mess_sheet, None);
+    assert_eq!(s.design_config, None);
+    assert_eq!(s.wrapped_seen, ["AP1"]);
+    assert_eq!(s.sync_health, SyncHealth::Active { otp_misses: 1 });
+    assert_eq!(s.download_folder, DownloadFolder::Unasked);
+    assert_eq!(s.mess_timings, None);
+
+    // The same values set through SettingChange, and a legacy two-window
+    // mess file / a real SAF tree URI, survive untouched.
+    let mut s = Settings::default();
+    s.apply(SettingChange::MessTimings {
+        windows: Some(vec![
+            MealWindow {
+                start: 450,
+                end: 570,
+            },
+            MealWindow {
+                start: 750,
+                end: 870,
+            },
+        ]),
+    });
+    s.apply(SettingChange::DownloadFolder {
+        value: DownloadFolder::Chosen {
+            uri: "content://com.android.externalstorage.documents/tree/primary%3ADownload"
+                .into(),
+        },
+    });
+    s.apply(SettingChange::Student {
+        value: Some("  ".into()),
+    });
+    assert_eq!(s.mess_timings.as_ref().map(Vec::len), Some(2));
+    assert!(matches!(s.download_folder, DownloadFolder::Chosen { .. }));
+    assert_eq!(s.student, None);
+    for bad in [
+        Some(Vec::new()),
+        Some(vec![MealWindow { start: 540, end: 540 }]),
+        Some(vec![MealWindow { start: -1, end: 540 }]),
+        Some(vec![MealWindow { start: 0, end: 1441 }]),
+        Some(vec![MealWindow { start: 0, end: 60 }; 5]),
+    ] {
+        s.apply(SettingChange::MessTimings { windows: bad });
+        assert_eq!(s.mess_timings, None);
+    }
+    // An avatar name no saver minted: an unbounded digit run.
+    assert!(!is_avatar_name(&format!(
+        "avatar-{}.webp",
+        "1".repeat(64)
+    )));
+}
+
+#[test]
+fn forget_student_turns_off_every_host_surface_including_assistant() {
+    let mut s = Settings {
+        live_updates: true,
+        class_mode: true,
+        calendar_sync: true,
+        // Android's assistant reads saved classes/marks while this is on: the
+        // next student must not inherit that exposure.
+        assistant: true,
+        background_sync: true,
+        student: Some("22BCE0001".into()),
+        avatar_path: Some("avatar-1700000000000.webp".into()),
+        // The hidden Developer unlock and Inspect traffic are the unlocking
+        // student's, not the device's: neither carries to the next sign-in.
+        developer_enabled: true,
+        inspect_traffic: true,
+        ..Settings::default()
+    };
+    s.apply(SettingChange::ForgetStudent);
+    assert!(!s.live_updates);
+    assert!(!s.class_mode);
+    assert!(!s.calendar_sync);
+    assert!(!s.assistant);
+    assert!(!s.background_sync);
+    assert!(!s.developer_enabled);
+    assert!(!s.inspect_traffic);
+    assert_eq!(s.student, None);
+    assert_eq!(s.avatar_path, None);
+}
+
+#[test]
+fn normalize_nav_tabs_depends_only_on_the_first_five_distinct_ids() {
+    // more among the first five distinct: exactly those five.
+    assert_eq!(
+        normalize_nav_tabs(["a", "b", "c", "d", "more", "e", "f"].map(str::to_owned)),
+        ["a", "b", "c", "d", "more"]
+    );
+    // more only after five distinct: first four plus more, the rest ignored
+    // however many a restored file carries.
+    let mut ids: Vec<String> = ["a", "b", "c", "d", "e", "more"].map(str::to_owned).into();
+    ids.extend((0..100_000).map(|i| format!("tab{i}")));
+    assert_eq!(normalize_nav_tabs(ids), ["a", "b", "c", "d", "more"]);
+    // Fewer than five distinct still dedupes/trims and appends more.
+    assert_eq!(
+        normalize_nav_tabs([" a ", "", "a", "b"].map(str::to_owned)),
+        ["a", "b", "more"]
+    );
+    assert_eq!(normalize_nav_tabs(Vec::<String>::new()), ["more"]);
+}
+
+#[test]
+fn a_restored_file_cannot_bloat_the_stored_collections() {
+    // Within the store's size cap a restored/tampered file can repeat a kind
+    // or an id ~10^5 times and carry ~10^5 unknown tunable keys: what is
+    // retained is bounded by what the conversion can use, and the settings
+    // that come out are the same as from the unrepeated file.
+    let mut json = String::from(r#"{"nav_tabs":["a","b","c","d","e","more""#);
+    for i in 0..100_000 {
+        json.push_str(&format!(r#","tab{i}""#));
+    }
+    json.push_str(r#"],"notify_off":["#);
+    json.push_str(&vec![r#""Marks""#; 100_000].join(","));
+    json.push_str(r#"],"live_updates_off":["#);
+    json.push_str(&vec![r#""Exams""#; 100_000].join(","));
+    json.push_str(r#"],"tuned":{"dev_fetch_lanes":3"#);
+    for i in 0..100_000 {
+        json.push_str(&format!(r#","dev_unknown_{i}":1"#));
+    }
+    json.push_str("}}");
+    let stored: StoredSettings = serde_json::from_str(&json).unwrap();
+    assert_eq!(stored.nav_tabs, ["a", "b", "c", "d", "e"]);
+    assert_eq!(stored.notify_off, [ChangeKind::Marks]);
+    assert_eq!(stored.live_updates_off, [LiveUpdateKind::Exams]);
+    assert_eq!(stored.tuned.len(), 1);
+    let s = Settings::from(stored);
+    assert_eq!(s.nav_tabs, ["a", "b", "c", "d", "more"]);
+    assert_eq!(s.tunable(TunableKey::FetchLanes), 3);
+}
+
+#[test]
+fn out_of_order_mess_timings_and_a_non_tree_download_folder_read_as_unset() {
+    let mut s = Settings::default();
+    // Breakfast timed at dinner: the meal lookup would pin to it all day.
+    s.apply(SettingChange::MessTimings {
+        windows: Some(vec![
+            MealWindow {
+                start: 1080,
+                end: 1140,
+            },
+            MealWindow {
+                start: 750,
+                end: 840,
+            },
+        ]),
+    });
+    assert_eq!(s.mess_timings, None);
+    // Starts in order but ends not: lunch outlasts dinner.
+    s.apply(SettingChange::MessTimings {
+        windows: Some(vec![
+            MealWindow {
+                start: 450,
+                end: 570,
+            },
+            MealWindow {
+                start: 750,
+                end: 1300,
+            },
+            MealWindow {
+                start: 990,
+                end: 1095,
+            },
+        ]),
+    });
+    assert_eq!(s.mess_timings, None);
+    // Overlapping but in meal order is the student's own timings, kept.
+    s.apply(SettingChange::MessTimings {
+        windows: Some(vec![
+            MealWindow {
+                start: 450,
+                end: 780,
+            },
+            MealWindow {
+                start: 750,
+                end: 840,
+            },
+        ]),
+    });
+    assert_eq!(s.mess_timings.as_ref().map(Vec::len), Some(2));
+
+    // A content: URI that names no SAF tree is not a chosen folder: the
+    // ask-where prompt must come back instead of downloads failing.
+    for bad in [
+        "content://com.android.externalstorage.documents",
+        "content://com.android.externalstorage.documents/document/primary%3ADownload",
+        "content://com.android.externalstorage.documents/tree/",
+        "content:///tree/primary%3ADownload",
+        "content://user@evil/tree/primary%3ADownload",
+        "content://com.android.externalstorage.documents/tree/primary%3ADownload?x=1",
+    ] {
+        s.apply(SettingChange::DownloadFolder {
+            value: DownloadFolder::Chosen { uri: bad.into() },
+        });
+        assert_eq!(s.download_folder, DownloadFolder::Unasked, "{bad}");
+    }
+    s.apply(SettingChange::DownloadFolder {
+        value: DownloadFolder::Chosen {
+            uri: "content://com.android.externalstorage.documents/tree/primary%3ADownload".into(),
+        },
+    });
+    assert!(matches!(s.download_folder, DownloadFolder::Chosen { .. }));
+}
+
+#[test]
+fn overlong_text_and_wrapped_ids_read_as_unset_not_retained() {
+    // settings.json round-trips through backup: a restored/tampered file
+    // within the store's 4 MiB cap could carry a megabyte student/design
+    // string or ~10^5 Wrapped ids, retained and cloned into every snapshot
+    // and re-persisted on every set. Over-long reads as unset, like blank;
+    // values the app itself writes are far inside the bounds.
+    let huge = "x".repeat(100_000);
+    let mut json = String::from(r#"{"wrapped_seen":["AP2024251""#);
+    for i in 0..100_000 {
+        json.push_str(&format!(r#","SEM{i}""#));
+    }
+    json.push_str(&format!(
+        r#"],"student":"{huge}","design_config":"{huge}","outing_contact":"9876543210"}}"#
+    ));
+    let stored: StoredSettings = serde_json::from_str(&json).unwrap();
+    // Bounded as read, not just in the conversion.
+    assert_eq!(stored.wrapped_seen.len(), WRAPPED_IDS_MAX);
+    let s = Settings::from(stored);
+    assert_eq!(s.wrapped_seen.len(), WRAPPED_IDS_MAX);
+    assert!(s.wrapped_seen.contains(&"AP2024251".to_owned()));
+    assert_eq!(s.student, None);
+    // 100k is inside the design bound (Kotlin discards past 512k); a
+    // megabyte is not.
+    assert_eq!(s.design_config.as_ref().map(String::len), Some(100_000));
+    assert_eq!(s.outing_contact.as_deref(), Some("9876543210"));
+
+    let mut s = Settings::default();
+    s.apply(SettingChange::Student {
+        value: Some("y".repeat(MAX_TEXT_BYTES + 1)),
+    });
+    assert_eq!(s.student, None);
+    s.apply(SettingChange::DesignConfig {
+        value: Some("y".repeat(MAX_DESIGN_CONFIG_BYTES + 1)),
+    });
+    assert_eq!(s.design_config, None);
+    s.apply(SettingChange::WrappedSeen {
+        ids: vec!["z".repeat(WRAPPED_ID_MAX_BYTES + 1), "AP2024251".into()],
+    });
+    assert_eq!(s.wrapped_seen, ["AP2024251"]);
+    // A nav id and a download URI past any real one likewise drop.
+    assert_eq!(
+        normalize_nav_tabs(vec!["n".repeat(NAV_TAB_ID_MAX_BYTES + 1), "marks".into()]),
+        ["marks", "more"]
+    );
+    s.apply(SettingChange::DownloadFolder {
+        value: DownloadFolder::Chosen {
+            uri: format!(
+                "content://com.android.externalstorage.documents/tree/{}",
+                "d".repeat(MAX_DOWNLOAD_URI_BYTES)
+            ),
+        },
+    });
+    assert_eq!(s.download_folder, DownloadFolder::Unasked);
+}
+
+#[test]
+fn lane_floor_never_reads_above_the_ceiling() {
+    // Min and Max are tuned/restored independently: crossed, the queue runs
+    // at Max, so the floor every reader sees must too — while the stored
+    // pair survives for when Max is raised again.
+    let mut s = Settings::default();
+    s.apply(SettingChange::Tunable {
+        key: TunableKey::FetchLanesMin,
+        value: Some(40),
+    });
+    s.apply(SettingChange::Tunable {
+        key: TunableKey::FetchLanesMax,
+        value: Some(1),
+    });
+    assert_eq!(s.tunable(TunableKey::FetchLanesMax), 1);
+    assert_eq!(s.tunable(TunableKey::FetchLanesMin), 1);
+    s.apply(SettingChange::Tunable {
+        key: TunableKey::FetchLanesMax,
+        value: None,
+    });
+    assert_eq!(s.tunable(TunableKey::FetchLanesMin), 40);
+}

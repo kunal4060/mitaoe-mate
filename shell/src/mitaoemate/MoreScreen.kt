@@ -1,21 +1,26 @@
 package mitaoemate
 
+import kotlinx.coroutines.launch
 import mitaoemate.core.SettingChange
+import mitaoemate.data.AppScope
 import mitaoemate.data.AppStore
 import mitaoemate.data.demo
 import mitaoemate.data.Settings
 import mitaoemate.observability.Log
-import mitaoemate.platform.nowMs
+import mitaoemate.platform.AtomicFlag
+import mitaoemate.platform.nanoTime
+import mitaoemate.ui.autoMirrored
 import mitaoemate.ui.Chevron
 import mitaoemate.ui.GroupItem
 import mitaoemate.ui.INBOX
-import mitaoemate.ui.INSPECTOR
 import mitaoemate.ui.ListGroup
 import mitaoemate.ui.LocalNav
 import mitaoemate.ui.MORE
 import mitaoemate.ui.Page
 import mitaoemate.ui.Route
 import mitaoemate.ui.UPDATES
+import mitaoemate.ui.ToastTone
+import mitaoemate.ui.isDebugBuild
 import mitaoemate.ui.rememberHaptics
 import mitaoemate.ui.showToast
 import androidx.compose.foundation.background
@@ -31,6 +36,7 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.composables.icons.lucide.Bell
 import com.composables.icons.lucide.ChevronRight
@@ -65,7 +71,10 @@ fun MoreScreen() {
         AppTheme.design.surface.badgeShape(BadgeRole.Icon, 2),
         AppTheme.design.surface.badgeShape(BadgeRole.Icon, 3),
     )
-    val appItems = remember(tabs) { builtIns.filter { it.id != MORE && it.id != INSPECTOR && it.id !in tabs } }
+    // Developer built-ins are internal navigation only (see developerBuiltIns): exclude the
+    // whole developer set, not just today's Inspector, so a future developer built-in can
+    // never surface as a More row by being added to the registry alone.
+    val appItems = remember(tabs) { builtIns.filter { it.id != MORE && it.id !in developerFeatureIds && it.id !in tabs } }
     Page(strings.more, MORE) { padding ->
         LazyColumn(contentPadding = padding) {
             item("wrapped") { WrappedCard() }
@@ -94,7 +103,7 @@ fun MoreScreen() {
                         ThemeBadge(BadgeRole.Avatar, MaterialTheme.colorScheme.error, Modifier.size(24.dp)) {
                             Text(if (unseen > 9) "9+" else "$unseen", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onError)
                         }
-                        Icon(Lucide.ChevronRight, null, tint = tones.accentTone.onSubtle)
+                        Icon(Lucide.ChevronRight.autoMirrored(), null, tint = tones.accentTone.onSubtle)
                     }
                 }
             }
@@ -131,16 +140,21 @@ fun MoreScreen() {
             item("app") {
                 ListGroup(strings.appGroup) {
                     InboxRow(unseen)
-                    GroupItem(
-                        strings.refreshAll,
-                        "more.fetch_all",
-                        Lucide.CloudDownload,
-                        FetchAll.status ?: strings.refreshAllSubtitle,
-                        onClick = { FetchAll.start() },
-                        trailing = { if (FetchAll.running) LoadingIndicator(Modifier.size(30.dp)) },
-                        on = FetchAll.running,
-                        below = { if (FetchAll.running) LinearWavyProgressIndicator(Modifier.fillMaxWidth().padding(top = 8.dp)) },
-                    )
+                    // Fetch all needs a real ERP session: shown only when FetchAll may
+                    // actually run (identity + standing), so the row never appears in a
+                    // transition state where tapping it would silently do nothing.
+                    if (FetchAll.canRun) {
+                        GroupItem(
+                            strings.refreshAll,
+                            "more.fetch_all",
+                            Lucide.CloudDownload,
+                            FetchAll.status ?: strings.refreshAllSubtitle,
+                            onClick = { FetchAll.start() },
+                            trailing = { if (FetchAll.running) LoadingIndicator(Modifier.size(30.dp)) },
+                            on = FetchAll.running,
+                            below = { if (FetchAll.running) LinearWavyProgressIndicator(Modifier.fillMaxWidth().padding(top = 8.dp)) },
+                        )
+                    }
                     appItems.forEach { f ->
                         GroupItem(strings.featureLabel(f.id) ?: f.label, "more.${f.id}", f.icon, onClick = { nav.push(Route.Screen(f.id)) }, trailing = { Chevron() })
                     }
@@ -193,6 +207,7 @@ private fun FeatureTile(feature: Feature, pinned: Boolean, shape: Shape, tileSha
                     color = scheme.onSurface,
                     textAlign = TextAlign.Center,
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
             if (pinned) {
@@ -214,30 +229,97 @@ fun sectionShape(index: Int): Shape = AppTheme.design.surface.badgeShape(BadgeRo
 @Composable
 fun rememberAppVersion(): String? {
     val host = LocalHostAppActions.current
-    val name = host.appVersionName.takeIf { it.isNotBlank() && it != "unspecified" } ?: return null
-    val code = host.appVersionCode
+    return appVersionLabel(host.appVersionName, host.appVersionCode)
+}
+
+/**
+ * The version label for More's About row and the About hero chip, or null when the host
+ * has no usable name. The name is manifest data, but it is still display text: a padded
+ * or differently-cased "unspecified" (Gradle's placeholder) slipped past the exact-match
+ * check and rendered as the version, and a control/bidi character or an unbounded name
+ * would garble or blow out both rows. [Long.MAX_VALUE] is the host's "no code" sentinel,
+ * as are zero/negative codes; those show the name alone.
+ */
+internal fun appVersionLabel(rawName: String, code: Long): String? {
+    // collapseDisplayText, not a local filter: the local one left LRM/RLM/ALM and the
+    // zero-width marks in place (a name of only those rendered as an invisible
+    // version, and "unspecified" plus a ZWSP slipped the placeholder check below),
+    // left Unicode spaces uncollapsed, and kept unpaired low surrogates.
+    val name = collapseDisplayText(rawName)
+        .take(32)
+        .trimEnd()
+        .trimEnd { it.isHighSurrogate() }
+    if (name.isEmpty() || name.equals("unspecified", ignoreCase = true)) return null
     return if (code in 1L until Long.MAX_VALUE) "$name ($code)" else name
 }
 
+/**
+ * The tap count after a tap at [nowMs] (monotonic ms): a gap over 1.5s — or a clock that
+ * went backwards — starts a fresh sequence at 1 instead of extending the old one.
+ */
+internal fun developerTapCount(count: Long, lastTapMs: Long, nowMs: Long): Long =
+    // Unsigned gap: nowMs - lastTapMs overflows for extreme monotonic values (a
+    // lastTapMs near Long.MIN_VALUE wraps the gap negative, so an ancient sequence
+    // counted as within the window), and count + 1 overflows at Long.MAX_VALUE.
+    if (count <= 0 || count == Long.MAX_VALUE || nowMs < lastTapMs ||
+        (nowMs - lastTapMs).toULong() > 1_500uL
+    ) {
+        1
+    } else {
+        count + 1
+    }
+
+/** Process-wide, not remembered: leaving and re-entering About mid-write must not let a
+ *  second 7-tap sequence start a duplicate enable (write + toast) behind the first. */
+private val developerEnableInFlight = AtomicFlag(false)
+
+/**
+ * The 7-tap hidden entry, or null in a release build — null (not an inert lambda)
+ * so the version chip is not even clickable there: no ripple or accessibility
+ * action promising something that does nothing. Developer options are
+ * debuggable-only (the Rust core refuses every dev_* action in release too), and
+ * debuggability is fixed per install, so this branch never flips in a composition.
+ */
+
 @Composable
-fun rememberDeveloperTaps(): () -> Unit {
+fun rememberDeveloperTaps(): (() -> Unit)? {
+    // Hooks unconditionally, before the release branch: the slot table must not
+    // depend on the debuggable flag, however fixed it is per install.
+    val debug = isDebugBuild()
     val haptics = rememberHaptics()
-    val taps = remember { longArrayOf(0, 0) } // count, last tap ms
+    val taps = remember { longArrayOf(0, 0) } // count, last tap (monotonic ms)
+    if (!debug) return null
     return {
-        val now = nowMs()
-        taps[0] = if (now - taps[1] > 1_500) 1 else taps[0] + 1
+        // Monotonic, not wall clock: a wall-clock step backwards between taps made the
+        // gap negative, so taps minutes apart kept counting as one sequence.
+        val now = nanoTime() / 1_000_000
+        taps[0] = developerTapCount(taps[0], taps[1], now)
         taps[1] = now
-        val left = 7 - taps[0]
         when {
-            left == 0L -> {
+            taps[0] >= 7L -> {
                 taps[0] = 0
                 haptics.confirm()
                 if (Settings.current.developerEnabled) {
-                    showToast("Developer options are already on", "")
-                } else {
-                    Settings.set(SettingChange.DeveloperEnabled(true))
-                    Log.info("ui.settings", "developer on")
-                    showToast("Developer options enabled", "Find them under Diagnostics in Settings.")
+                    showToast("Developer options are already on", "Find them under Settings \u2192 Advanced \u2192 Developer.")
+                } else if (developerEnableInFlight.compareAndSet(false, true)) {
+                    // Await the write before claiming success: Settings.set is
+                    // fire-and-forget, so a failed store still toasted "enabled"
+                    // while no Developer entry ever appeared. AppScope, so leaving
+                    // About mid-write cannot cancel it. A second sequence landing
+                    // while this write is in flight (Settings still reads off)
+                    // must not queue a duplicate write and toast behind it.
+                    AppScope.launch {
+                        try {
+                            if (Settings.apply(SettingChange.DeveloperEnabled(true))) {
+                                Log.info("ui.settings", "developer on")
+                                showToast("Developer options enabled", "Find them under Settings \u2192 Advanced \u2192 Developer.")
+                            } else {
+                                showToast("Couldn't enable developer options", "Settings couldn't be saved. Try again.", tone = ToastTone.Error)
+                            }
+                        } finally {
+                            developerEnableInFlight.set(false)
+                        }
+                    }
                 }
             }
             // No countdown toast: it would sit over the row being tapped.

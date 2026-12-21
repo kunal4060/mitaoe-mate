@@ -11,6 +11,7 @@ import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
@@ -20,22 +21,27 @@ import kotlin.math.floor
 import kotlin.math.roundToInt
 
 internal fun clampNotchStep(width: Float, height: Float, stepPx: Float): Float {
-    val maxStep = floor((minOf(width, height) / 3f) - 0.01f).coerceAtLeast(0f)
-    return stepPx.coerceIn(0f, maxStep)
+    // coerceIn passes NaN through, so non-finite size/step must fall back to a
+    // sharp rectangle instead of building a path from NaN coordinates.
+    val maxStep = floor((minOf(width, height) / 3f) - 0.01f).takeIf { it.isFinite() }?.coerceAtLeast(0f) ?: 0f
+    return if (stepPx.isFinite()) stepPx.coerceIn(0f, maxStep) else 0f
 }
 
 internal fun clampOctagonStep(width: Float, height: Float, stepPx: Float): Float {
-    val maxStep = floor(minOf(width, height) / 5f).coerceAtLeast(0f)
-    return stepPx.coerceIn(0f, maxStep)
+    val maxStep = floor(minOf(width, height) / 5f).takeIf { it.isFinite() }?.coerceAtLeast(0f) ?: 0f
+    return if (stepPx.isFinite()) stepPx.coerceIn(0f, maxStep) else 0f
 }
+
+/** Whole-pixel snap that survives non-finite input: `Float.NaN.roundToInt()` throws. */
+internal fun roundPxOrZero(px: Float): Float = if (px.isFinite()) px.roundToInt().toFloat() else 0f
 
 /**
  * Builds a crisp 12-vertex stepped pixel-notched rectangle [Path] with missing square corners of
  * size [stepPx]. Falls back to a sharp rectangle when [stepPx] is smaller than half a pixel.
  */
 fun pixelBevelPath(width: Float, height: Float, stepPx: Float): Path {
-    val w = width.coerceAtLeast(0f)
-    val h = height.coerceAtLeast(0f)
+    val w = if (width.isFinite()) width.coerceAtLeast(0f) else 0f
+    val h = if (height.isFinite()) height.coerceAtLeast(0f) else 0f
     val s = clampNotchStep(w, h, stepPx)
     return Path().apply {
         if (s < 0.5f) {
@@ -67,8 +73,8 @@ fun pixelBevelPath(width: Float, height: Float, stepPx: Float): Path {
  * discrete pixel steps per corner. Falls back to a sharp rectangle when [stepPx] is smaller than 1px.
  */
 fun pixelOctagonPath(width: Float, height: Float, stepPx: Float): Path {
-    val w = width.coerceAtLeast(0f)
-    val h = height.coerceAtLeast(0f)
+    val w = if (width.isFinite()) width.coerceAtLeast(0f) else 0f
+    val h = if (height.isFinite()) height.coerceAtLeast(0f) else 0f
     val s = clampOctagonStep(w, h, stepPx)
     return Path().apply {
         if (s < 1f) {
@@ -108,7 +114,7 @@ fun pixelOctagonPath(width: Float, height: Float, stepPx: Float): Path {
 @Immutable
 data class PixelNotchShape(val stepDp: Dp) : Shape {
     override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline {
-        val rawStep = with(density) { stepDp.toPx() }.roundToInt().toFloat()
+        val rawStep = roundPxOrZero(with(density) { stepDp.toPx() })
         val stepPx = clampNotchStep(size.width, size.height, rawStep)
         return Outline.Generic(pixelBevelPath(size.width, size.height, stepPx))
     }
@@ -118,7 +124,7 @@ data class PixelNotchShape(val stepDp: Dp) : Shape {
 @Immutable
 data class PixelOctagonShape(val stepDp: Dp = 6.dp) : Shape {
     override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline {
-        val rawStep = with(density) { stepDp.toPx() }.roundToInt().toFloat()
+        val rawStep = roundPxOrZero(with(density) { stepDp.toPx() })
         val stepPx = clampOctagonStep(size.width, size.height, rawStep)
         return Outline.Generic(pixelOctagonPath(size.width, size.height, stepPx))
     }
@@ -208,7 +214,14 @@ internal fun Modifier.pixelBadgeFrame(
             bevelStrength = bevelStrength,
         )
     }
-    drawContent()
+    // Clip content (e.g. avatar photos) to the notch/octagon; shadow above and border below stay unclipped.
+    val clipStepPx = roundPxOrZero(stepPx) // match the body's rounded step exactly
+    val contentPath = if (octagon) {
+        pixelOctagonPath(size.width, size.height, clipStepPx)
+    } else {
+        pixelBevelPath(size.width, size.height, clipStepPx)
+    }
+    clipPath(contentPath) { drawContent() }
     if (octagon) {
         drawPixelOctagonBorder(
             width = size.width,
@@ -281,13 +294,13 @@ private fun DrawScope.drawPixelFrameBody(
     shadeColor: Color,
     bevelStrength: Float,
 ) {
-    val w = width.coerceAtLeast(0f)
-    val h = height.coerceAtLeast(0f)
+    val w = if (width.isFinite()) width.coerceAtLeast(0f) else 0f
+    val h = if (height.isFinite()) height.coerceAtLeast(0f) else 0f
     if (w < 1f || h < 1f) return
 
-    val s = clampNotchStep(w, h, stepPx.roundToInt().toFloat())
-    val b = borderPx.roundToInt().toFloat().coerceIn(0f, minOf(w, h) * 0.25f)
-    val sh = if (pressed) 0f else shadowOffsetPx.roundToInt().toFloat().coerceAtLeast(0f)
+    val s = clampNotchStep(w, h, roundPxOrZero(stepPx))
+    val b = roundPxOrZero(borderPx).coerceIn(0f, minOf(w, h) * 0.25f)
+    val sh = if (pressed) 0f else roundPxOrZero(shadowOffsetPx).coerceIn(0f, maxOf(w, h))
     val bodyPath = pixelBevelPath(w, h, s)
 
     // 1. Hard zero-blur offset drop shadow.
@@ -346,12 +359,12 @@ private fun DrawScope.drawPixelFrameBorder(
     stepPx: Float,
     borderPx: Float,
 ) {
-    val w = width.coerceAtLeast(0f)
-    val h = height.coerceAtLeast(0f)
+    val w = if (width.isFinite()) width.coerceAtLeast(0f) else 0f
+    val h = if (height.isFinite()) height.coerceAtLeast(0f) else 0f
     if (w < 1f || h < 1f || borderColor.alpha <= 0.005f) return
 
-    val s = clampNotchStep(w, h, stepPx.roundToInt().toFloat())
-    val b = borderPx.roundToInt().toFloat().coerceIn(0f, minOf(w, h) * 0.25f)
+    val s = clampNotchStep(w, h, roundPxOrZero(stepPx))
+    val b = roundPxOrZero(borderPx).coerceIn(0f, minOf(w, h) * 0.25f)
     if (b < 1f) return
 
     // Cardinal edges.
@@ -390,14 +403,14 @@ private fun DrawScope.drawPixelOctagonBody(
     shadeColor: Color,
     bevelStrength: Float,
 ) {
-    val w = width.coerceAtLeast(0f)
-    val h = height.coerceAtLeast(0f)
+    val w = if (width.isFinite()) width.coerceAtLeast(0f) else 0f
+    val h = if (height.isFinite()) height.coerceAtLeast(0f) else 0f
     if (w < 1f || h < 1f) return
 
-    val s = clampOctagonStep(w, h, stepPx.roundToInt().toFloat())
+    val s = clampOctagonStep(w, h, roundPxOrZero(stepPx))
     val s2 = s * 2f
-    val b = borderPx.roundToInt().toFloat().coerceIn(0f, minOf(w, h) * 0.2f)
-    val sh = shadowOffsetPx.roundToInt().toFloat().coerceAtLeast(0f)
+    val b = roundPxOrZero(borderPx).coerceIn(0f, minOf(w, h) * 0.2f)
+    val sh = roundPxOrZero(shadowOffsetPx).coerceIn(0f, maxOf(w, h))
     val bodyPath = pixelOctagonPath(w, h, s)
 
     // 1. Hard zero-blur offset drop shadow.
@@ -463,13 +476,13 @@ private fun DrawScope.drawPixelOctagonBorder(
     stepPx: Float,
     borderPx: Float,
 ) {
-    val w = width.coerceAtLeast(0f)
-    val h = height.coerceAtLeast(0f)
+    val w = if (width.isFinite()) width.coerceAtLeast(0f) else 0f
+    val h = if (height.isFinite()) height.coerceAtLeast(0f) else 0f
     if (w < 1f || h < 1f || borderColor.alpha <= 0.005f) return
 
-    val s = clampOctagonStep(w, h, stepPx.roundToInt().toFloat())
+    val s = clampOctagonStep(w, h, roundPxOrZero(stepPx))
     val s2 = s * 2f
-    val b = borderPx.roundToInt().toFloat().coerceIn(0f, minOf(w, h) * 0.2f)
+    val b = roundPxOrZero(borderPx).coerceIn(0f, minOf(w, h) * 0.2f)
     if (b < 1f) return
 
     // Cardinal edges.

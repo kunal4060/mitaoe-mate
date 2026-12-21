@@ -122,7 +122,9 @@ private val SPARKLE_FIELD: List<GoldSparkle> = List(MAX_SPARKLES) { i ->
 object HolidayAtmosphere : AtmosphereRenderer {
     override val id = HOLIDAY_SNOW_ATMOSPHERE_ID
     override val label = "Snow & Sparkle"
-    override val params = listOf(ParamSnow, ParamWind, ParamSparkle)
+    // Frost/Gold are read here too (top glow, sparkle warmth): without listing them,
+    // mix-and-match (this atmosphere on another pack) hid their sliders in Theme Studio.
+    override val params = listOf(ParamSnow, ParamWind, ParamSparkle, ParamFrost, ParamGold)
 
     @Composable
     override fun Overlay(modifier: Modifier, intensity: Float) {
@@ -136,13 +138,17 @@ object HolidayAtmosphere : AtmosphereRenderer {
         val sparkleAmount = design.param(PARAM_SPARKLE, 0.6f)
         val frostSheen = design.param(PARAM_FROST, 0.65f)
         val goldLevel = design.param(PARAM_GOLD, 0.75f)
-        val clampedIntensity = intensity.coerceIn(0f, 1f)
+        // coerceIn passes NaN through and NaN.roundToInt() throws, so non-finite intensity is off.
+        val clampedIntensity = if (intensity.isFinite()) intensity.coerceIn(0f, 1f) else 0f
         val flakeCount = (MAX_FLAKES * snowDensity * clampedIntensity).roundToInt().coerceIn(0, MAX_FLAKES)
         val sparkleCount = (MAX_SPARKLES * sparkleAmount * clampedIntensity).roundToInt().coerceIn(0, MAX_SPARKLES)
 
         var elapsedSec by remember { mutableFloatStateOf(0f) }
-        LaunchedEffect(reduced) {
-            if (reduced) return@LaunchedEffect
+        // No frame loop when nothing can move (snow and sparkle both dialled to zero):
+        // the frost glow is static, so per-frame state writes only redrew the full screen.
+        val animating = !reduced && (flakeCount > 0 || sparkleCount > 0)
+        LaunchedEffect(animating) {
+            if (!animating) return@LaunchedEffect
             var lastNs = 0L
             while (true) {
                 withFrameNanos { now ->

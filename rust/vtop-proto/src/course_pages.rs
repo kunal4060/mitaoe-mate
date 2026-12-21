@@ -7,7 +7,7 @@
 //! [`OnePost`]: crate::machine::OnePost
 
 use crate::error::{VtopError, VtopResult};
-use crate::http::{Request, Response, form_encode, http_date, vtop_outage_error};
+use crate::http::{Request, Response, form_encode, http_date, url_encode, vtop_outage_error};
 use crate::inputs::{CourseFilePath, SemesterId};
 use crate::machine::{Signed, is_login_url};
 
@@ -17,7 +17,8 @@ pub fn menu(s: &Signed) -> Request {
         s.url("/vtop/academics/common/StudentCoursePage"),
         format!(
             "verifyMenu=true&authorizedID={}&_csrf={}&nocache=@(new Date().getTime())",
-            s.registration_number, s.csrf,
+            url_encode(&s.registration_number),
+            url_encode(&s.csrf),
         ),
     )
 }
@@ -147,7 +148,13 @@ pub fn file_head(response: &Response) -> VtopResult<CourseFileInfo> {
         }));
     }
     let content_type = response.header("content-type").unwrap_or_default();
-    if content_type.starts_with("text/html") {
+    // Media types are case-insensitive and may carry leading space and
+    // parameters. Compare the whole type: a prefix match would also reject
+    // a real `text/htmlx` file, and miss an XHTML error page.
+    let media_type = content_type.split(';').next().unwrap_or_default().trim();
+    if media_type.eq_ignore_ascii_case("text/html")
+        || media_type.eq_ignore_ascii_case("application/xhtml+xml")
+    {
         return Err(VtopError::VtopServerError(
             "VTOP did not send the file".into(),
         ));
@@ -162,18 +169,92 @@ pub fn file_head(response: &Response) -> VtopResult<CourseFileInfo> {
 }
 
 /// `attachment; filename="Unit 1.pdf"` → `Unit 1.pdf`; empty when absent.
+/// A `;` inside the quoted name is part of it, and the RFC 5987
+/// `filename*=UTF-8''…` form (percent-encoded) is read too.
 pub fn file_name_from_disposition(header: &str) -> String {
-    header
-        .split(';')
-        .map(str::trim)
-        .find_map(|part| part.strip_prefix("filename="))
-        .map(|name| name.trim_matches('"').trim().to_string())
-        .map_or_default(|name| {
-            name.rsplit(['/', '\\'])
-                .next()
-                .unwrap_or_default()
-                .to_string()
-        })
+    let name = disposition_param(header, "filename*")
+        .and_then(|value| percent_decode(value.rsplit('\'').next().unwrap_or_default()))
+        // An empty `filename*` carries no name; it must not shadow a
+        // usable plain `filename` sent alongside it.
+        .filter(|name| !name.trim().is_empty())
+        .or_else(|| disposition_param(header, "filename"));
+    name.map_or_default(|name| {
+        let base = name
+            .trim()
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or_default()
+            .trim();
+        // `.`/`..` are directory references, not file names, and control
+        // characters (a decoded `%00`/`%0A`) have no place in one either:
+        // a caller joining this onto a download directory must stay in it.
+        if matches!(base, "." | "..") {
+            return String::new();
+        }
+        base.chars().filter(|c| !c.is_control()).collect()
+    })
+}
+
+/// One `name=value` parameter of a disposition header; a quoted value may
+/// contain `;` and `\"` escapes.
+fn disposition_param(header: &str, wanted: &str) -> Option<String> {
+    let mut rest = header;
+    loop {
+        let part = rest.trim_start_matches([';', ' ', '\t']);
+        let (name, value) = part.split_once('=')?;
+        let value = value.trim_start();
+        let (value, after) = match value.strip_prefix('"') {
+            Some(quoted) => {
+                let mut out = String::new();
+                let mut chars = quoted.chars();
+                loop {
+                    match chars.next() {
+                        Some('\\') => out.extend(chars.next()),
+                        Some('"') | None => break,
+                        Some(c) => out.push(c),
+                    }
+                }
+                (out, chars.as_str())
+            }
+            None => {
+                let end = value.find(';').unwrap_or(value.len());
+                (
+                    value.get(..end).unwrap_or_default().trim().to_string(),
+                    value.get(end..).unwrap_or_default(),
+                )
+            }
+        };
+        // The leading disposition type (`attachment;`) has no `=` of its own.
+        let name = name.rsplit(';').next().unwrap_or_default();
+        if name.trim().eq_ignore_ascii_case(wanted) {
+            return Some(value);
+        }
+        if after.is_empty() {
+            return None;
+        }
+        rest = after;
+    }
+}
+
+/// `%XX` decoding as UTF-8; `None` on a bad escape or non-UTF-8 bytes.
+fn percent_decode(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while let Some(&byte) = bytes.get(index) {
+        if byte == b'%' {
+            let hex = text.get(index + 1..index + 3)?;
+            if !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                return None;
+            }
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            index += 3;
+        } else {
+            out.push(byte);
+            index += 1;
+        }
+    }
+    String::from_utf8(out).ok()
 }
 
 /// [`file_head`], then the whole body: read a download held in memory with
@@ -421,6 +502,49 @@ mod tests {
         assert_eq!(info.content_type, "application/zip");
         assert_eq!(info.content_disposition, "");
         assert_eq!(info.file_name(), "");
+    }
+
+    #[test]
+    fn file_names_from_dispositions() {
+        assert_eq!(
+            file_name_from_disposition("attachment; filename=\"Unit 1; intro.pdf\""),
+            "Unit 1; intro.pdf"
+        );
+        assert_eq!(
+            file_name_from_disposition("attachment; filename*=UTF-8''Unit%201%3B%20intro.pdf"),
+            "Unit 1; intro.pdf"
+        );
+        assert_eq!(
+            file_name_from_disposition("attachment; filename=\"x/Unit 1.pdf\""),
+            "Unit 1.pdf"
+        );
+        assert_eq!(file_name_from_disposition("attachment"), "");
+        assert_eq!(
+            file_name_from_disposition(
+                "attachment; filename*=UTF-8''; filename=\"Unit 1.pdf\""
+            ),
+            "Unit 1.pdf"
+        );
+        assert_eq!(
+            file_name_from_disposition("attachment; filename=\"..\""),
+            ""
+        );
+        assert_eq!(
+            file_name_from_disposition("attachment; filename*=UTF-8''..%2F..%2Fevil.pdf"),
+            "evil.pdf"
+        );
+        assert_eq!(
+            file_name_from_disposition("attachment; filename*=UTF-8''a%00b%0Ac.pdf"),
+            "abc.pdf"
+        );
+        // An HTML error page is one whatever case VTOP sends.
+        let html = answer(
+            200,
+            "https://vtop.example/vtop/downloadPdf/a",
+            &[("Content-Type", " Text/HTML; charset=UTF-8")],
+            b"",
+        );
+        assert!(file_head(&html).is_err());
     }
 
     #[test]

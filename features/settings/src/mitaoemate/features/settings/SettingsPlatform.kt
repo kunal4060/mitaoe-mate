@@ -15,10 +15,11 @@ internal expect fun appIconChoices(): List<AppIcon>
 internal expect fun rememberCurrentAppIcon(): AppIcon?
 
 @Composable
-internal expect fun rememberAppIconApplier(splashStyle: (AppIcon) -> Int): suspend (AppIcon) -> Unit
+/** Applies a launcher icon; false when the platform refused/failed, so the UI can revert instead of toasting success. */
+internal expect fun rememberAppIconApplier(splashStyle: (AppIcon) -> Int): suspend (AppIcon) -> Boolean
 
 @Composable
-internal expect fun AppIconForeground(lightHead: Boolean, foregroundRes: Int, foregroundLightRes: Int)
+internal expect fun AppIconForeground(lightBadge: Boolean, foregroundRes: Int, foregroundLightRes: Int)
 
 @Composable
 internal expect fun rememberOpenLiveUpdatesSettings(): () -> Unit

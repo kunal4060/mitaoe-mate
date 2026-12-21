@@ -15,6 +15,9 @@ import androidx.compose.ui.text.intl.Locale
  * Feature screens outside design/shell/login still hardcode English (DESIGN-REVIEW P1 #16);
  * they adopt fields from here as they are extracted.
  */
+/** Compiled once: format() runs in composition, and Regex() recompiled the pattern on every call. */
+private val FORMAT_PLACEHOLDER = Regex("%(?:%|([1-9][0-9]*)[$][ds])")
+
 enum class AppLanguage(val tag: String) {
     English("en"), Hindi("hi"), Marathi("mr");
 
@@ -22,7 +25,7 @@ enum class AppLanguage(val tag: String) {
     val complexScript: Boolean get() = this != English
 
     companion object {
-        fun of(tag: String?): AppLanguage = when (tag?.lowercase()?.substringBefore('-')?.substringBefore('_')) {
+        fun of(tag: String?): AppLanguage = when (tag?.trim()?.lowercase()?.substringBefore('-')?.substringBefore('_')) {
             "hi" -> Hindi
             "mr" -> Marathi
             else -> English
@@ -109,6 +112,9 @@ data class AppStrings(
     val loginDisclaimer: String,
     val chooseSemester: String,
     val chooseSemesterBody: String,
+    val demoSampleLabel: String,
+    val noSemesters: String,
+    val noSemestersBody: String,
     val appearance: String,
     val language: String,
     val theme: String,
@@ -162,11 +168,20 @@ data class AppStrings(
     }
 
     /** "%1$d" / "%1$s" placeholder fill, matching the Android resource format. */
-    fun format(template: String, vararg args: Any): String {
-        var text = template
-        args.forEachIndexed { i, arg -> text = text.replace("%${i + 1}\$d", arg.toString()).replace("%${i + 1}\$s", arg.toString()) }
-        return text
-    }
+    fun format(template: String, vararg args: Any): String =
+        // Single pass: an argument that itself contains "%2$s" (a version string, a
+        // name) must stay literal, not be substituted again by a later replace.
+        FORMAT_PLACEHOLDER.replace(template) { match ->
+            // Empty group = the %% escape. A non-empty group that fails to parse
+            // overflowed Int (e.g. %9999999999$s): that is an out-of-range
+            // placeholder and stays literal, not a bare "%".
+            val index = match.groupValues[1].toIntOrNull()
+            when {
+                match.groupValues[1].isEmpty() -> "%"
+                index != null && index in 1..args.size -> args[index - 1].toString()
+                else -> match.value
+            }
+        }
 }
 
 fun appStrings(language: AppLanguage): AppStrings = when (language) {
@@ -260,6 +275,9 @@ private val EnglishStrings = AppStrings(
     loginDisclaimer = "Unofficial app: MITAOE Mate is not affiliated with MITAOE or MasterSoft.\n\nERP login coming soon — demo only in this build. This build never asks for your MITAOE ERP username or password, and it creates no ERP session. Please don't enter your ERP password anywhere in this app.\n\nThe demo opens sample data so you can look around. It is not your ERP account and shows none of your real timetable, attendance or marks.",
     chooseSemester = "Choose your semester",
     chooseSemesterBody = "The app shows this semester's timetable, attendance and marks. You can change it later in Settings.",
+    demoSampleLabel = "Demo account · sample data",
+    noSemesters = "No semesters available",
+    noSemestersBody = "No semester is available for this account yet. Refresh, open the ERP to check, or sign out and use another account.",
     appearance = "Appearance",
     language = "Language",
     theme = "Theme",
@@ -360,6 +378,9 @@ private val HindiStrings = AppStrings(
     loginDisclaimer = "अनौपचारिक ऐप: MITAOE Mate का MITAOE या MasterSoft से कोई संबंध नहीं है।\n\nERP लॉगिन जल्द आ रहा है — इस बिल्ड में केवल डेमो है। यह बिल्ड आपका MITAOE ERP यूज़रनेम या पासवर्ड कभी नहीं माँगता, और कोई ERP सत्र नहीं बनाता। कृपया इस ऐप में कहीं भी अपना ERP पासवर्ड न डालें।\n\nडेमो नमूना डेटा खोलता है ताकि आप देख सकें। वह आपका ERP खाता नहीं है और आपकी असली समय-सारणी, उपस्थिति या अंक नहीं दिखाता।",
     chooseSemester = "अपना सेमेस्टर चुनें",
     chooseSemesterBody = "ऐप इस सेमेस्टर की समय-सारणी, उपस्थिति और अंक दिखाता है। आप बाद में सेटिंग्स में इसे बदल सकते हैं।",
+    demoSampleLabel = "डेमो खाता · नमूना डेटा",
+    noSemesters = "कोई सेमेस्टर उपलब्ध नहीं है",
+    noSemestersBody = "इस खाते के लिए अभी कोई सेमेस्टर उपलब्ध नहीं है। रीफ़्रेश करें, जाँच के लिए ERP खोलें, या साइन आउट करके दूसरा खाता इस्तेमाल करें।",
     appearance = "रूप-रंग",
     language = "भाषा",
     theme = "थीम",
@@ -460,6 +481,9 @@ private val MarathiStrings = AppStrings(
     loginDisclaimer = "अनधिकृत अ‍ॅप: MITAOE Mate चा MITAOE किंवा MasterSoft शी कोणताही संबंध नाही.\n\nERP लॉगिन लवकरच येत आहे — या बिल्डमध्ये फक्त डेमो आहे. हे बिल्ड तुमचे MITAOE ERP युजरनेम किंवा पासवर्ड कधीही मागत नाही, आणि कोणतेही ERP सत्र बनवत नाही. कृपया या अ‍ॅपमध्ये कुठेही तुमचा ERP पासवर्ड टाकू नका.\n\nडेमो नमुना डेटा उघडतो जेणेकरून तुम्ही पाहू शकता. ते तुमचे ERP खाते नाही आणि तुमचे खरे वेळापत्रक, हजेरी किंवा गुण दाखवत नाही.",
     chooseSemester = "तुमचा सेमिस्टर निवडा",
     chooseSemesterBody = "अ‍ॅप या सेमिस्टरचे वेळापत्रक, हजेरी आणि गुण दाखवतो. तुम्ही नंतर सेटिंग्जमध्ये ते बदलू शकता.",
+    demoSampleLabel = "डेमो खाते · नमुना डेटा",
+    noSemesters = "एकही सेमिस्टर उपलब्ध नाही",
+    noSemestersBody = "या खात्यासाठी अजून एकही सेमिस्टर उपलब्ध नाही. रिफ्रेश करा, तपासण्यासाठी ERP उघडा, किंवा साइन आउट करून दुसरे खाते वापरा.",
     appearance = "रूप",
     language = "भाषा",
     theme = "थीम",

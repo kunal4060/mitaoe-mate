@@ -30,9 +30,9 @@ fn semester_post(s: &Signed, path: &str, semester: &SemesterId) -> Request {
         s.url(path),
         format!(
             "_csrf={}&semesterSubId={}&authorizedID={}",
-            s.csrf,
-            semester.as_str(),
-            s.registration_number
+            url_encode(&s.csrf),
+            url_encode(semester.as_str()),
+            url_encode(&s.registration_number)
         ),
     )
 }
@@ -47,12 +47,12 @@ pub fn full_attendance(
         s.url("/vtop/processViewAttendanceDetail"),
         format!(
             "_csrf={}&semesterSubId={}&registerNumber={}&courseId={}&courseType={}&authorizedID={}",
-            s.csrf,
-            semester.as_str(),
-            s.registration_number,
-            course.as_str(),
-            course_type.as_str(),
-            s.registration_number
+            url_encode(&s.csrf),
+            url_encode(semester.as_str()),
+            url_encode(&s.registration_number),
+            url_encode(course.as_str()),
+            url_encode(course_type.as_str()),
+            url_encode(&s.registration_number)
         ),
     )
 }
@@ -63,9 +63,9 @@ pub fn calendar_months(s: &Signed, semester: &SemesterId) -> Request {
         s.url("/vtop/getDateForSemesterPreview"),
         format!(
             "_csrf={}&paramReturnId=getDateForSemesterPreview&semSubId={}&authorizedID={}",
-            s.csrf,
-            semester.as_str(),
-            s.registration_number
+            url_encode(&s.csrf),
+            url_encode(semester.as_str()),
+            url_encode(&s.registration_number)
         ),
     )
 }
@@ -77,11 +77,11 @@ pub fn calendar_month(s: &Signed, semester: &SemesterId, cal_date: &str) -> Requ
         s.url("/vtop/processViewCalendar"),
         format!(
             "_csrf={}&calDate={}&semSubId={}&classGroupId={}&authorizedID={}",
-            s.csrf,
+            url_encode(&s.csrf),
             url_encode(cal_date),
-            semester.as_str(),
+            url_encode(semester.as_str()),
             CALENDAR_CLASS_GROUP,
-            s.registration_number
+            url_encode(&s.registration_number)
         ),
     )
 }
@@ -92,7 +92,8 @@ fn menu(s: &Signed, path: &str) -> Request {
         s.url(path),
         format!(
             "verifyMenu=true&authorizedID={}&_csrf={}&nocache=@(new Date().getTime())",
-            s.registration_number, s.csrf,
+            url_encode(&s.registration_number),
+            url_encode(&s.csrf),
         ),
     )
 }
@@ -246,7 +247,15 @@ impl AcademicCalendar {
         let page = signed_page(response)?;
         match &self.months {
             None => {
-                let listed = calendar::parse_calendar_months(&page);
+                // A month listed twice would be fetched twice (or its
+                // cached entries pushed twice). Key on (year, month), not
+                // the raw `calDate` spelling (`1-oct-2026` == `01-OCT-2026`).
+                let mut listed = calendar::parse_calendar_months(&page);
+                let mut seen = std::collections::HashSet::new();
+                listed.retain(|month| match calendar::month_of(month) {
+                    Some(ym) => seen.insert(ym),
+                    None => true,
+                });
                 let mut months = if let Some((cached, current_ym)) = self.incremental.take() {
                     let mut to_fetch = Vec::with_capacity(listed.len());
                     for cal_date in listed {

@@ -4,10 +4,13 @@
 //! request against a fresh copy of VTOP's form and hands back what would be
 //! sent, with a confirmation code; nothing is sent. The second, with the
 //! same arguments and that code, sends it. The code is bound to the caller's
-//! key and the exact request and lapses after ten minutes, so the agent has
-//! to show the student this request before it can file it. The server keeps
-//! no state between the two calls, so the code alone cannot prove the
-//! student said yes: the tool descriptions ask the agent to get that first.
+//! key and the exact request and lapses after ten minutes. The server keeps
+//! no state and holds no secret of its own between the two calls, so anyone
+//! holding the key can compute a code without ever seeing the preview: the
+//! code proves neither that the agent showed the student this request nor
+//! that the student said yes. The tool descriptions ask the agent to get
+//! that yes first; making the code unforgeable (a server secret) is an
+//! open design decision, not something this hash provides.
 
 use axum::http::request::Parts;
 use rmcp::handler::server::tool::Extension;
@@ -205,12 +208,15 @@ fn weekend_problem(
 /// The code for `key` making exactly this request, good until `expires`.
 fn confirmation_code(key: &str, action: &str, fields: &[&str], expires: u64) -> String {
     let mut hash = Sha256::new();
+    // Length-prefixed, not separator-joined: a NUL inside a field
+    // (place "A\0B", purpose "C") must not hash the same as the same
+    // bytes split across fields differently (place "A", purpose "B\0C").
     for part in [key, action, &expires.to_string()]
         .into_iter()
         .chain(fields.iter().copied())
     {
+        hash.update((part.len() as u64).to_be_bytes());
         hash.update(part.as_bytes());
-        hash.update([0]);
     }
     let digest: String = hash.finalize()[..12]
         .iter()
@@ -236,10 +242,26 @@ pub fn check_confirmation(
         .split_once('-')
         .and_then(|(expires, _)| expires.parse::<u64>().ok())
         .ok_or("confirmation is not one this tool gave; call without it first")?;
-    if expires < now_unix() {
+    let now = now_unix();
+    if expires < now {
         return Err("confirmation expired; call without it to check the request again".into());
     }
-    if confirmation_code(key, action, fields, expires) != code.trim() {
+    // Codes are only ever issued CONFIRM_SECONDS out. A later expiry was
+    // not handed out by the check call (the hash is keyed only by the
+    // caller's own key), so it must not extend the window.
+    if expires > now + CONFIRM_SECONDS + 60 {
+        return Err("confirmation is not one this tool gave; call without it first".into());
+    }
+    let expected = confirmation_code(key, action, fields, expires);
+    let given = code.trim();
+    // Constant-time over the digest: the code is a bearer proof.
+    let matches = expected.len() == given.len()
+        && expected
+            .bytes()
+            .zip(given.bytes())
+            .fold(0u8, |diff, (a, b)| diff | (a ^ b))
+            == 0;
+    if !matches {
         return Err(
             "confirmation does not match this request: the arguments changed, so call \
              without it, show the student the new request and get their yes again"
@@ -269,6 +291,52 @@ fn closed(notice: &str) -> String {
 
 fn hhmm(time: OutingTime) -> String {
     format!("{:02}:{:02}", time.hour(), time.minute())
+}
+
+/// A record VTOP already refused or the student cancelled: it must not
+/// block filing the same request again (the dedupe checks below).
+fn dead_status(status: &str) -> bool {
+    let status = status.to_ascii_lowercase();
+    // A cancellation still in flight is not dead yet: filing again
+    // beside it would duplicate the request.
+    if status.contains("pending") && status.contains("cancel")
+        || status.contains("cancel requested")
+        || status.contains("cancellation requested")
+    {
+        return false;
+    }
+    // Each verb's negation cancels only itself: "Rejected, not
+    // cancelled" and "Cancelled, not rejected" are both dead, where a
+    // blanket "not cancel"/"not reject" check read them as live.
+    (status.contains("reject") && !status.contains("not reject"))
+        || (status.contains("cancel") && !status.contains("not cancel"))
+}
+
+/// Bidi-format characters that would reorder the preview the student
+/// approves (right-to-left override/isolates, directional marks, BOM).
+/// Zero-width joiners stay: Indic place names legitimately use them.
+fn spoofing_format(text: &str) -> bool {
+    text.chars().any(|c| {
+        matches!(
+            c,
+            '\u{200e}'
+                | '\u{200f}'
+                | '\u{202a}'..='\u{202e}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{feff}'
+        )
+    })
+}
+
+/// `hh:mm AM`, the form VTOP's outing records show times in.
+fn record_time(time: OutingTime) -> String {
+    let (hour, suffix) = match time.hour() {
+        0 => (12, "AM"),
+        1..=11 => (time.hour(), "AM"),
+        12 => (12, "PM"),
+        hour => (hour - 12, "PM"),
+    };
+    format!("{hour:02}:{:02} {suffix}", time.minute())
 }
 
 /// What an agent is told when the key may not act on outings.
@@ -310,6 +378,15 @@ impl VtopTools {
             Err(error) => return error,
         };
         let parsed = (|| {
+            // Control characters (a NUL above all) and bidi-format
+            // characters have no place in what VTOP is sent, in the
+            // confirmation hash's fields, or in the preview shown.
+            if [args.place.as_str(), args.purpose.as_str()]
+                .iter()
+                .any(|text| text.chars().any(char::is_control) || spoofing_format(text))
+            {
+                return Err(invalid("place and purpose must be plain text"));
+            }
             Ok(GeneralOutingApplication {
                 place: tidy(&args.place),
                 purpose: tidy(&args.purpose),
@@ -361,7 +438,7 @@ impl VtopTools {
                 kind,
                 &form,
                 &application,
-                ist_at(now_unix() as i64 * 1000),
+                ist_at((now_unix() as i64).saturating_mul(1000)),
             );
             if let Some(problem) = check.first() {
                 return tool_error(format!("VTOP would not take this request: {problem}"));
@@ -389,18 +466,51 @@ impl VtopTools {
             return tool_error(message);
         }
         let out_iso = iso_date(application.out_date.day_number());
+        let in_iso = iso_date(application.in_date.day_number());
         let result = with_retry(self.source.as_ref(), &caller, |client| {
-            let (application, out_iso) = (application.clone(), out_iso.clone());
+            let (application, out_iso, in_iso) =
+                (application.clone(), out_iso.clone(), in_iso.clone());
             async move {
                 // A second send of the same code (or a retry after VTOP
                 // dropped the session mid-send) must not file it twice.
+                // Exact match only: a different request to the same place
+                // on the same day, or a rejected/cancelled one, is not it.
                 let form = client.fetch(spec, &Query::NONE).await?;
                 if form.records.iter().any(|record| {
-                    record.from_date == out_iso
-                        && record.place.eq_ignore_ascii_case(&application.place)
+                    !dead_status(&record.status)
+                        && record.from_date == out_iso
+                        && record.to_date == in_iso
+                        && tidy(&record.place).eq_ignore_ascii_case(&application.place)
+                        && tidy(&record.purpose).eq_ignore_ascii_case(&application.purpose)
+                        && (record.from_time.is_empty()
+                            || record
+                                .from_time
+                                .eq_ignore_ascii_case(&record_time(application.out_time)))
+                        // The return time is part of the exact request:
+                        // same trip back at a different hour is not it.
+                        && (record.to_time.is_empty()
+                            || record
+                                .to_time
+                                .eq_ignore_ascii_case(&record_time(application.in_time)))
                 }) {
                     return Err(invalid(format!(
-                        "a request for this place and leaving date is already on VTOP; see {list_tool}",
+                        "this exact request is already on VTOP; see {list_tool}",
+                    )));
+                }
+                // Re-check against the fresh form: the window, notice and
+                // limits may have moved since the confirmation was issued.
+                if form.student.is_none() {
+                    return Err(invalid(closed(&form.notice)));
+                }
+                let check = check_general_application(
+                    kind,
+                    &form,
+                    &application,
+                    ist_at((now_unix() as i64).saturating_mul(1000)),
+                );
+                if let Some(problem) = check.first() {
+                    return Err(invalid(format!(
+                        "VTOP would not take this request now: {problem}; call without confirmation to check it again"
                     )));
                 }
                 if kind == OutingKind::Vacation {
@@ -470,6 +580,16 @@ impl VtopTools {
             Err(error) => return error,
         };
         let parsed = (|| {
+            if [
+                args.place.as_str(),
+                args.purpose.as_str(),
+                args.time_slot.as_str(),
+            ]
+            .iter()
+            .any(|text| text.chars().any(char::is_control) || spoofing_format(text))
+            {
+                return Err(invalid("place, purpose and time_slot must be plain text"));
+            }
             Ok(WeekendOutingApplication {
                 place: args.place.trim().to_string(),
                 purpose: tidy(&args.purpose),
@@ -503,7 +623,7 @@ impl VtopTools {
             let Some(student) = form.student.as_ref() else {
                 return tool_error(closed(&form.notice));
             };
-            let today_ist = ist_day(now_unix() as i64 * 1000);
+            let today_ist = ist_day((now_unix() as i64).saturating_mul(1000));
             if let Some(problem) = check_weekend_outing(&form, &application, i64::from(today_ist))
                 .err()
                 .map(|error| error.to_string())
@@ -541,10 +661,29 @@ impl VtopTools {
             let (application, date_iso) = (application.clone(), date_iso.clone());
             async move {
                 let form = client.fetch(&spec::WEEKEND_OUTING, &Query::NONE).await?;
-                if form.records.iter().any(|record| record.date == date_iso) {
+                if form
+                    .records
+                    .iter()
+                    .any(|record| record.date == date_iso && !dead_status(&record.status))
+                {
                     return Err(invalid(
                         "a weekend outing for this date is already on VTOP; see get_weekend_outing",
                     ));
+                }
+                // Re-check against the fresh form, as the check call did.
+                if form.student.is_none() {
+                    return Err(invalid(closed(&form.notice)));
+                }
+                let today_ist = ist_day((now_unix() as i64).saturating_mul(1000));
+                if let Some(problem) =
+                    check_weekend_outing(&form, &application, i64::from(today_ist))
+                        .err()
+                        .map(|error| error.to_string())
+                        .or_else(|| weekend_problem(&form, &application, today_ist))
+                {
+                    return Err(invalid(format!(
+                        "VTOP would not take this request now: {problem}; call without confirmation to check it again"
+                    )));
                 }
                 client.apply_weekend_outing(&application).await
             }
@@ -841,6 +980,39 @@ mod tests {
             weekend_problem(&sundays, &outing_on("07-Nov-2026"), tuesday).as_deref(),
             Some("VTOP doesn't allow weekend outings on this day; VTOP offers Sunday 08-Nov-2026")
         );
+    }
+
+    #[test]
+    fn confirmation_expiry_cannot_be_extended() {
+        let fields = ["Guntur", "Visit"];
+        let code = new_confirmation("vtm_k", "apply_general_outing", &fields);
+        assert!(check_confirmation(&code, "vtm_k", "apply_general_outing", &fields).is_ok());
+        // A correctly hashed code expiring far beyond the issued window
+        // was not handed out by the check call.
+        let far = confirmation_code(
+            "vtm_k",
+            "apply_general_outing",
+            &fields,
+            now_unix() + 86_400,
+        );
+        assert!(check_confirmation(&far, "vtm_k", "apply_general_outing", &fields).is_err());
+        // Field boundaries cannot be shifted with a NUL.
+        let shifted = confirmation_code("vtm_k", "apply_general_outing", &["A\0B", "C"], 999);
+        let other = confirmation_code("vtm_k", "apply_general_outing", &["A", "B\0C"], 999);
+        assert_ne!(shifted, other);
+        assert!(!dead_status("Not cancelled"));
+        assert!(!dead_status("Not rejected"));
+        assert!(dead_status("Rejected by warden"));
+        assert!(dead_status("Cancelled"));
+        assert!(dead_status("Rejected, not cancelled"));
+        assert!(dead_status("Cancelled, not rejected"));
+        assert!(!dead_status("Cancellation pending"));
+        assert!(!dead_status("Cancel requested"));
+        assert!(!dead_status("Waiting for approval"));
+        assert!(spoofing_format("Home\u{202e}evil"));
+        assert!(!spoofing_format("Pimpalgaon Baswant"));
+        assert_eq!(record_time(outing_time("00:05").unwrap()), "12:05 AM");
+        assert_eq!(record_time(outing_time("13:05").unwrap()), "01:05 PM");
     }
 
     #[test]

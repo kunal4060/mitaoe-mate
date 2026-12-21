@@ -13,11 +13,22 @@ dependencies:
   # with Compose 1.13.0-rc01.
   - org.jetbrains.compose.material3:material3:1.13.0-rc01: exported
   - com.composables:icons-lucide-cmp:2.2.1: exported
+  # ResolvedDesign.kt imports androidx.lifecycle.* (Lifecycle,
+  # LifecycleEventObserver, compose.LocalLifecycleOwner) in common code.
+  # Declared directly: it previously arrived only transitively via Compose,
+  # so a Compose bump could drop/retarget it and break design alone.
+  # 2.11.0 is the lifecycle version Compose Multiplatform 1.13.0-rc01 ships.
+  - org.jetbrains.androidx.lifecycle:lifecycle-runtime-compose:2.11.0
 
 dependencies@android:
+  # ThemeAndroid.kt imports androidx.annotation.RequiresApi directly; it
+  # previously arrived only transitively. Same 1.11.0 core declares.
+  - androidx.annotation:annotation:1.11.0
   # What the multiplatform artifact stands for on Android, at 1.5.0 stable (it asks for 1.5.0-rc01).
   - androidx.compose.material3:material3-android:1.5.0: exported
-  - androidx.core:core-ktx:1.19.1: exported
+  # No core-ktx here: design never imports androidx.core; it was exported
+  # for downstream modules, which now declare it themselves (app, core,
+  # features/coursepage, features/docs — the only androidx.core importers).
   # The Photo Picker for the avatar (already the app's; no storage permission).
   - androidx.activity:activity-compose:1.13.0
 

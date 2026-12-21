@@ -19,9 +19,19 @@ pub(super) const ARC_POINTS: usize = 20;
 pub(super) const ARC_DROP: f64 = 3.0;
 
 /// Counted classes by day, in day order: (attended, counted, on duty, absent) in VTOP's units.
-fn by_day(classes: &[Taken]) -> BTreeMap<i32, (i32, i32, bool, bool)> {
+fn by_day(
+    classes: &[Taken],
+    first_day: i32,
+    window_end: i32,
+) -> BTreeMap<i32, (i32, i32, bool, bool)> {
     let mut days: BTreeMap<i32, (i32, i32, bool, bool)> = BTreeMap::new();
-    for (course, class) in classes.iter().filter(|(_, class)| is_counted(class)) {
+    // Only the semester window: a history row outside it (an earlier
+    // attempt's class) is not this semester's day, and must not inflate
+    // the mosaic's class-day count or bend the arc.
+    for (course, class) in classes
+        .iter()
+        .filter(|(_, class)| is_counted(class) && (first_day..=window_end).contains(&class.day))
+    {
         let day = days.entry(class.day).or_default();
         let unit = periods(course);
         day.1 += unit;
@@ -41,12 +51,21 @@ pub(super) fn mosaic(
     first_day: i32,
     window_end: i32,
 ) -> Option<WrappedMosaic> {
-    let days = by_day(classes);
+    let days = by_day(classes, first_day, window_end);
     if days.values().map(|day| day.1).sum::<i32>() < MOSAIC_MIN {
         return None;
     }
-    let start = first_day - i32::from(vtop_proto::dates::weekday(i64::from(first_day)).mon0());
-    let end = window_end + 6 - i32::from(vtop_proto::dates::weekday(i64::from(window_end)).mon0());
+    // The mosaic materialises one cell per day of the window: a
+    // drifted calendar spanning centuries (a far-future listed day)
+    // would allocate hundreds of millions of cells. No semester is
+    // two years long; past that the slide is skipped, not the app.
+    if i64::from(window_end) - i64::from(first_day) > 732 {
+        return None;
+    }
+    let start = first_day
+        .saturating_sub(i32::from(vtop_proto::dates::weekday(i64::from(first_day)).mon0()));
+    let end = window_end
+        .saturating_add(6 - i32::from(vtop_proto::dates::weekday(i64::from(window_end)).mon0()));
     let cells = (start..=end)
         .map(|day| {
             if day < first_day || day > window_end {
@@ -153,7 +172,7 @@ pub(super) fn arc(
     first_day: i32,
     window_end: i32,
 ) -> Option<WrappedArc> {
-    let days = by_day(classes);
+    let days = by_day(classes, first_day, window_end);
     let (mut attended, mut counted) = (0, 0);
     let mut line: Vec<WrappedPoint> = Vec::new();
     for (&day, &(a, c, _, _)) in &days {
@@ -194,7 +213,9 @@ pub(super) fn arc(
         .collect();
     keep.sort_unstable();
     keep.dedup();
-    let shape = if last - low_percent >= f64::from(COMEBACK_POINTS) && low + 1 < line.len() {
+    // A comeback fell first: a low at the line's first point is a climb from a
+    // bad start, never "down to" a point it was never above.
+    let shape = if low > 0 && last - low_percent >= f64::from(COMEBACK_POINTS) && low + 1 < line.len() {
         WrappedArcShape::Comeback
     } else if first - last >= f64::from(COMEBACK_POINTS) {
         WrappedArcShape::Slide

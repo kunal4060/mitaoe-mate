@@ -14,8 +14,11 @@ import mitaoemate.ui.nums
 
 @Composable
 internal fun GradeLegend(counts: List<GradeCount>, modifier: Modifier = Modifier) {
+    // A zero/negative count is drift, not a legend entry.
+    val positive = counts.filter { it.count > 0 }
+    if (positive.isEmpty()) return
     FlowRow(modifier, horizontalArrangement = Arrangement.spacedBy(Space.md), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
-        counts.forEach { count ->
+        positive.forEach { count ->
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(8.dp).background(gradeTone(count.grade).base, RoundedCornerShape(AppTheme.shapes.cornerRadius(2.dp))))
                 Spacer(Modifier.width(Space.xs))

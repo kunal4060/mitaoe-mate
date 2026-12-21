@@ -59,6 +59,8 @@ pub trait SystemPort: Send + Sync {
 #[boltffi::export]
 pub trait AppEvents: Send + Sync {
     fn on_background_problem(&self, problem: Problem);
+    /// Frozen server credential-custody surface: absent by default (see `remote.rs`).
+    #[cfg(feature = "remote-server")]
     fn on_handover_status(&self, flow: String, request_id: String, status: HandoverStatus);
     fn is_flow_unattended(&self, flow: String) -> bool;
 }
@@ -192,7 +194,10 @@ impl vmate_core::AppEvents for AppEventsBridge {
     }
 
     fn on_handover_status(&self, flow: String, request_id: String, status: HandoverStatus) {
+        #[cfg(feature = "remote-server")]
         self.0.on_handover_status(flow, request_id, status);
+        #[cfg(not(feature = "remote-server"))]
+        let _ = (flow, request_id, status);
     }
 
     fn is_flow_unattended(&self, flow: String) -> bool {

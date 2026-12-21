@@ -42,6 +42,10 @@ fun AgendaView(
     modifier: Modifier = Modifier,
     onBoundary: () -> Unit = {},
 ) {
+    // The pager is built around whole weeks; with less than one week there is nothing to page
+    // through (the screen's empty view covers the no-classes case).
+    if (days.size < 7) return
+    val day = selectedDay.coerceIn(1, 7)
     val ms = now.value // statuses change on minute boundaries
     val today = istDay(ms)
     val minuteNow = istMinute(ms)
@@ -54,16 +58,16 @@ fun AgendaView(
     fun goTo(date: Int, how: String): (() -> Unit)? =
         if (date - first in 0 until weeks * 7) ({ onSelect((date - first) / 7, isoWeekday(date), how) }) else null
 
-    val pager = rememberPagerState(initialPage = selectedDay - 1) { 7 }
+    val pager = rememberPagerState(initialPage = day - 1) { 7 }
     val weekPager = rememberPagerState(initialPage = shown) { weeks }
     // The collectors outlive recompositions: read the latest day, week and callback, never the
     // first ones (the screen's state is recreated once the semester is known, so a captured
     // callback goes stale).
-    val latestDay by rememberUpdatedState(selectedDay)
+    val latestDay by rememberUpdatedState(day)
     val latestWeek by rememberUpdatedState(shown)
     val select by rememberUpdatedState(onSelect)
-    LaunchedEffect(selectedDay) {
-        if (pager.targetPage != selectedDay - 1) pager.animateScrollToPage(selectedDay - 1, animationSpec = MotionSpring)
+    LaunchedEffect(day) {
+        if (pager.targetPage != day - 1) pager.animateScrollToPage(day - 1, animationSpec = MotionSpring)
     }
     LaunchedEffect(shown) {
         if (weekPager.targetPage != shown) weekPager.animateScrollToPage(shown, animationSpec = MotionSpring)
@@ -80,7 +84,7 @@ fun AgendaView(
             WeekStrip(
                 dates = shownWeek.map { it.day },
                 today = if (today - shownWeek.first().day in 0..6) isoWeekday(today) else 0,
-                selectedDay = selectedDay,
+                selectedDay = day,
                 position = { pager.currentPage + pager.currentPageOffsetFraction },
                 onSelect = { onSelect(w, it, "tap") },
                 classCounts = shownWeek.map { meeting(it).size },
@@ -100,8 +104,12 @@ fun AgendaView(
                 buildList<List<Int>> {
                     var current = mutableListOf<Int>()
                     // A day off lists its classes as one group: none meet, so there is no free time between them.
+                    // A gap row only opens before a class that meets: before an OFF class it
+                    // would claim free time up to a class that never happens, and the next
+                    // meeting class's gap (measured from the last meeting end) would then
+                    // count the same span again.
                     d.schedule.indices.forEach { i ->
-                        if (i == 0 || d.dayOff == null && d.gapBefore(i) >= MIN_BREAK) {
+                        if (i == 0 || d.dayOff == null && d.schedule[i].state != ClassDay.OFF && d.gapBefore(i) >= MIN_BREAK) {
                             current = mutableListOf(i)
                             add(current)
                         } else {
@@ -215,12 +223,14 @@ private fun LazyListScope.dayContent(
         val i0 = group.first()
         if (i0 > 0) {
             item("gap.$g") {
-                val prev = d.schedule[i0 - 1].slot
+                // The gap opens when the last earlier class that meets ends, which under a
+                // clash is not necessarily the immediately preceding class.
+                val prevEnd = d.gapStartBefore(i0)
                 val next = d.schedule[i0].slot
                 GapRow(
-                    prev.end,
+                    prevEnd,
                     next.start,
-                    isNow = d.isToday && d.dayOff == null && prev.end <= minuteNow && next.start > minuteNow,
+                    isNow = d.isToday && d.dayOff == null && prevEnd <= minuteNow && next.start > minuteNow,
                     done = d.stateOf(d.schedule[i0]).let { it == ClassState.Done || it == ClassState.Now },
                     minuteNow,
                     h24,
@@ -258,6 +268,8 @@ private fun LazyListScope.dayContent(
                     h24 = h24,
                     timeWidth = timeWidth,
                     onOpen = { onOpen(c) },
+                    // Index in the tag: clashing classes share day+start, so classTag alone collides.
+                    tag = "${classTag(c.slot)}.$i",
                 )
             }
         }

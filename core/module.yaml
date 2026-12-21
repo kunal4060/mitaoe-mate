@@ -17,8 +17,10 @@ dependencies@android:
   # flow() sections in Perfect, next to the Rust spans.
   - androidx.tracing:tracing:2.0.5
   - androidx.core:core-ktx:1.19.1
-  # The manual sync worker (app's SyncWorker).
-  - androidx.work:work-runtime:2.12.0: exported
+  # No work-runtime here: core never imports androidx.work; it was exported
+  # only for app's SyncWorker, and app now declares work-runtime itself.
+  # Exporting it leaked WorkManager (+ Room/SQLite transitives) onto every
+  # core consumer's compile classpath.
 
 dependencies@ios:
   # The Rust core: scripts/build-rust-ios.sh builds its xcframework (`mise run rust-ios-dev`).

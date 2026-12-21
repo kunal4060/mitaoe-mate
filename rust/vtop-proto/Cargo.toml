@@ -1,19 +1,19 @@
 [package]
 name = "vtop-proto"
-version = "0.1.0"
-edition = "2024"
-license = "MIT"
-publish = false
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
 description = "Legacy Vitap Mate reference, to be replaced by erp-proto for MITAOE: VTOP without I/O: parsers, types, inputs and request/response shapes"
 
 [dependencies]
 serde = { workspace = true }
 serde_json = { workspace = true }
-thiserror = "2"
+thiserror = { workspace = true }
 
 [dev-dependencies]
 urlencoding = "2"
-httpdate = "1"
+httpdate = { workspace = true }
 # Only for the CAPTCHA decoder's pixel-parity test against today's decoder.
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
 

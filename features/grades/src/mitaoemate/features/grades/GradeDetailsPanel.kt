@@ -31,12 +31,21 @@ import mitaoemate.ui.tone
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-internal fun GradeDetailsPanel(course: GradeCourse, details: GradeDetails?, loading: Boolean, failed: Boolean, onRefresh: () -> Unit) {
+internal fun GradeDetailsPanel(course: GradeCourse, details: GradeDetails?, loading: Boolean, failed: Boolean, onRefresh: () -> Unit, unavailable: Boolean = false) {
     val scheme = MaterialTheme.colorScheme
     Column(Modifier.fillMaxWidth().padding(top = Space.md).testTag("grades.course.${course.courseId}.details")) {
         HorizontalDivider(color = scheme.outlineVariant)
         if (details == null) {
-            if (loading || !failed) {
+            if (unavailable) {
+                // No course id to fetch with: retrying can never succeed, so
+                // say so instead of offering a button that does nothing.
+                Text(
+                    "Breakdown unavailable for this course",
+                    Modifier.padding(top = Space.md),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = scheme.onSurfaceVariant,
+                )
+            } else if (loading || !failed) {
                 Column(Modifier.padding(top = Space.md), verticalArrangement = Arrangement.spacedBy(Space.sm)) {
                     Skeleton(height = 28.dp, radius = 8.dp)
                     Skeleton(height = 44.dp, radius = 8.dp)
@@ -53,29 +62,43 @@ internal fun GradeDetailsPanel(course: GradeCourse, details: GradeDetails?, load
         if (details.cutoffs.isNotEmpty()) {
             Label(listOf("Grade cut-offs", course.gradingType).filter { it.isNotBlank() }.joinToString(" · "), Modifier.padding(top = Space.md, bottom = Space.sm))
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                details.cutoffs.forEach { Cutoff(it, achieved = it.grade == course.grade) }
+                // Normalised compare, like GradeBadge/gradeTone: a
+                // cached "a " must still highlight against course "A".
+                details.cutoffs.forEach { Cutoff(it, achieved = course.grade.trim().uppercase().takeIf { g -> g.isNotEmpty() && g != "-" } == it.grade.trim().uppercase()) }
             }
         }
         val insights = Settings.current.calculatedInsights
-        if (!insights && details.grandTotal.isNotEmpty() && details.sections.size > 1) {
+        // With no sections the grand total is the only figure there is, so it
+        // shows even with insights on; otherwise it is the non-insights total.
+        if (details.grandTotal.isNotBlank() && (details.sections.isEmpty() || (!insights && details.sections.size > 1))) {
             Row(Modifier.fillMaxWidth().padding(top = Space.md), verticalAlignment = Alignment.CenterVertically) {
                 Label("Grand total", Modifier.weight(1f))
-                Text(details.grandTotal, style = MaterialTheme.typography.labelMediumSemiBold.nums())
+                // Width-capped: a drift-length total must ellipsise
+                // instead of squeezing the label to nothing.
+                Text(details.grandTotal.trim(), Modifier.widthIn(max = 160.dp), style = MaterialTheme.typography.labelMediumSemiBold.nums(), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
         details.sections.forEach { section ->
             Row(Modifier.fillMaxWidth().padding(top = Space.lg, bottom = Space.xs), verticalAlignment = Alignment.CenterVertically) {
                 Label(section.title, Modifier.weight(1f))
-                if (insights && section.total.isNotEmpty()) {
-                    Text("${section.total} weighted", style = MaterialTheme.typography.labelMediumSemiBold.nums())
-                } else if (!insights && details.sections.size == 1 && details.grandTotal.isNotEmpty()) {
-                    Text("Total ${details.grandTotal}", style = MaterialTheme.typography.labelMediumSemiBold.nums())
+                if (insights && section.total.isNotBlank()) {
+                    Text("${section.total.trim()} weighted", Modifier.widthIn(max = 160.dp), style = MaterialTheme.typography.labelMediumSemiBold.nums(), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                } else if (!insights && details.sections.size == 1 && details.grandTotal.isNotBlank()) {
+                    Text("Total ${details.grandTotal.trim()}", Modifier.widthIn(max = 160.dp), style = MaterialTheme.typography.labelMediumSemiBold.nums(), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
             section.marks.forEachIndexed { i, mark ->
                 if (i > 0) HorizontalDivider(color = scheme.outlineVariant)
                 MarkRow(mark, insights)
             }
+        }
+        if (details.cutoffs.isEmpty() && details.sections.isEmpty() && details.grandTotal.isBlank()) {
+            Text(
+                "No breakdown published yet",
+                Modifier.padding(top = Space.md),
+                style = MaterialTheme.typography.bodyMedium,
+                color = scheme.onSurfaceVariant,
+            )
         }
         Row(Modifier.fillMaxWidth().padding(top = Space.xs), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
             Button(
@@ -126,19 +149,37 @@ private fun MarkRow(mark: GradeMark, insights: Boolean) {
             Spacer(Modifier.width(Space.sm))
             Text(
                 buildAnnotatedString {
-                    append(mark.scored.ifEmpty { "–" })
-                    withStyle(SpanStyle(color = scheme.onSurfaceVariant)) { append(" / ${mark.max}") }
+                    append(mark.scored.trim().ifEmpty { "–" })
+                    if (mark.max.isNotBlank()) {
+                        withStyle(SpanStyle(color = scheme.onSurfaceVariant)) { append(" / ${mark.max.trim()}") }
+                    }
                 },
+                Modifier.widthIn(max = 140.dp),
                 style = MaterialTheme.typography.titleSmall.nums(),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
         Spacer(Modifier.height(6.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            if (insights) {
-                ProgressBar(((mark.percent ?: 0.0) / 100).toFloat(), mark.band.tone().base, Modifier.weight(1f), height = 8.dp)
+            val percent = mark.percent?.takeIf { it.isFinite() }
+            if (insights && percent != null) {
+                ProgressBar((percent / 100).toFloat(), mark.band.tone().base, Modifier.weight(1f), height = 8.dp)
                 Spacer(Modifier.width(Space.md))
+            } else if (insights) {
+                // Unknown percent is not 0%: keep the weighted figure
+                // right-aligned without drawing an empty bar for it.
+                Spacer(Modifier.weight(1f))
             }
-            Text("${mark.weighted.ifEmpty { "–" }} of ${mark.weightage}", style = MaterialTheme.typography.labelMedium.nums(), color = scheme.onSurfaceVariant)
+            val weighted = mark.weighted.trim().ifEmpty { "–" }
+            Text(
+                if (mark.weightage.isBlank()) weighted else "$weighted of ${mark.weightage.trim()}",
+                Modifier.widthIn(max = 180.dp),
+                style = MaterialTheme.typography.labelMedium.nums(),
+                color = scheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }

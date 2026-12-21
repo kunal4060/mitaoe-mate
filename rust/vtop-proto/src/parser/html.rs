@@ -118,76 +118,81 @@ impl<'a> Iterator for AttrIter<'a> {
 
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
-        while let Some(&b) = self.bytes.get(self.pos) {
-            if is_html_space_byte(b) || b == b'/' {
-                self.pos += 1;
-            } else {
-                break;
-            }
-        }
-        let name_start = self.pos;
-        if name_start >= self.bytes.len() {
-            return None;
-        }
-        while let Some(&b) = self.bytes.get(self.pos) {
-            if is_html_space_byte(b) || b == b'=' || b == b'/' || b == b'>' {
-                break;
-            }
-            self.pos += 1;
-        }
-        let name = self.raw.get(name_start..self.pos)?;
-        if name.is_empty() {
-            self.pos += 1;
-            return self.next();
-        }
-
-        while let Some(&b) = self.bytes.get(self.pos) {
-            if is_html_space_byte(b) {
-                self.pos += 1;
-            } else {
-                break;
-            }
-        }
-
-        if self.bytes.get(self.pos) != Some(&b'=') {
-            return Some((name, ""));
-        }
-        self.pos += 1;
-
-        while let Some(&b) = self.bytes.get(self.pos) {
-            if is_html_space_byte(b) {
-                self.pos += 1;
-            } else {
-                break;
-            }
-        }
-
-        let val = match self.bytes.get(self.pos).copied() {
-            Some(quote @ (b'"' | b'\'')) => {
-                self.pos += 1;
-                let val_start = self.pos;
-                if let Some(rel) = self.raw.get(self.pos..).and_then(|s| s.find(quote as char)) {
-                    let val_end = self.pos + rel;
-                    self.pos = val_end + 1;
-                    self.raw.get(val_start..val_end).unwrap_or("")
-                } else {
-                    self.pos = self.bytes.len();
-                    self.raw.get(val_start..).unwrap_or("")
-                }
-            }
-            Some(_) => {
-                let val_start = self.pos;
-                while let Some(&b) = self.bytes.get(self.pos) {
-                    if is_html_space_byte(b) || b == b'>' {
-                        break;
-                    }
+        // Loop, not recursion: a tag full of stray `=` (`<td =====...>`) must
+        // not grow the stack with the input length.
+        loop {
+            while let Some(&b) = self.bytes.get(self.pos) {
+                if is_html_space_byte(b) || b == b'/' {
                     self.pos += 1;
+                } else {
+                    break;
                 }
-                self.raw.get(val_start..self.pos).unwrap_or("")
             }
-            None => "",
-        };
-        Some((name, val))
+            let name_start = self.pos;
+            if name_start >= self.bytes.len() {
+                return None;
+            }
+            while let Some(&b) = self.bytes.get(self.pos) {
+                if is_html_space_byte(b) || b == b'=' || b == b'/' || b == b'>' {
+                    break;
+                }
+                self.pos += 1;
+            }
+            let name = self.raw.get(name_start..self.pos)?;
+            if name.is_empty() {
+                self.pos += 1;
+                continue;
+            }
+
+            while let Some(&b) = self.bytes.get(self.pos) {
+                if is_html_space_byte(b) {
+                    self.pos += 1;
+                } else {
+                    break;
+                }
+            }
+
+            if self.bytes.get(self.pos) != Some(&b'=') {
+                return Some((name, ""));
+            }
+            self.pos += 1;
+
+            while let Some(&b) = self.bytes.get(self.pos) {
+                if is_html_space_byte(b) {
+                    self.pos += 1;
+                } else {
+                    break;
+                }
+            }
+
+            let val = match self.bytes.get(self.pos).copied() {
+                Some(quote @ (b'"' | b'\'')) => {
+                    self.pos += 1;
+                    let val_start = self.pos;
+                    if let Some(rel) = self.raw.get(self.pos..).and_then(|s| s.find(quote as char))
+                    {
+                        let val_end = self.pos + rel;
+                        self.pos = val_end + 1;
+                        self.raw.get(val_start..val_end).unwrap_or("")
+                    } else {
+                        self.pos = self.bytes.len();
+                        self.raw.get(val_start..).unwrap_or("")
+                    }
+                }
+                Some(_) => {
+                    let val_start = self.pos;
+                    while let Some(&b) = self.bytes.get(self.pos) {
+                        if is_html_space_byte(b) || b == b'>' {
+                            break;
+                        }
+                        self.pos += 1;
+                    }
+                    self.raw.get(val_start..self.pos).unwrap_or("")
+                }
+                None => "",
+            };
+            return Some((name, val));
+        }
     }
 }
 
@@ -234,8 +239,15 @@ impl<'a> Cursor<'a> {
             self.pos += 2;
             return;
         }
-        if let Some(rel) = rest.find("-->") {
-            self.pos += rel + 3;
+        // `--!>` is the other (incorrectly-closed) comment terminator;
+        // whichever comes first ends the comment, so markup after it is
+        // not swallowed waiting for a later `-->`.
+        let end = [("-->", 3), ("--!>", 4)]
+            .iter()
+            .filter_map(|(terminator, len)| rest.find(terminator).map(|rel| (rel, *len)))
+            .min_by_key(|(rel, _)| *rel);
+        if let Some((rel, len)) = end {
+            self.pos += rel + len;
         } else {
             self.pos = self.src.len();
         }
@@ -714,7 +726,8 @@ pub(crate) fn find_element_end(src: &str, tag: &str, after_open: usize) -> (usiz
                     if name.len() == tag.len() && name.eq_ignore_ascii_case(tag) {
                         return (start, after);
                     }
-                    if is_cell && is_cell_implicit_end_closer(name) {
+                    if is_cell && (is_td(name) || is_th(name) || is_cell_implicit_end_closer(name))
+                    {
                         return (start, start);
                     }
                     if is_row && is_table_section_tag(name) {
@@ -967,7 +980,6 @@ pub(crate) fn for_each_row_all_cells<'a>(
     let mut in_row = false;
     let mut row_attrs = Attrs::default();
     let mut cell_start: Option<usize> = None;
-    let mut cell_is_th = false;
     let mut has_th = false;
     let mut has_td = false;
     let mut nested_table = 0usize;
@@ -986,7 +998,6 @@ pub(crate) fn for_each_row_all_cells<'a>(
                         row_attrs = attrs;
                         cells.clear();
                         cell_start = None;
-                        cell_is_th = false;
                         has_th = false;
                         has_td = false;
                         nested_table = 0;
@@ -1000,14 +1011,12 @@ pub(crate) fn for_each_row_all_cells<'a>(
                                 cells.push(html.get(s..start).unwrap_or(""));
                             }
                             cell_start = Some(after);
-                            cell_is_th = false;
                             has_td = true;
                         } else if is_th(name) {
                             if let Some(s) = cell_start.take() {
                                 cells.push(html.get(s..start).unwrap_or(""));
                             }
                             cell_start = Some(after);
-                            cell_is_th = true;
                             has_th = true;
                         } else if is_tr(name) {
                             if let Some(s) = cell_start.take() {
@@ -1016,7 +1025,6 @@ pub(crate) fn for_each_row_all_cells<'a>(
                             f(row_attrs, cells.as_slice(), has_th && !has_td);
                             row_attrs = attrs;
                             cells.clear();
-                            cell_is_th = false;
                             has_th = false;
                             has_td = false;
                         }
@@ -1041,7 +1049,7 @@ pub(crate) fn for_each_row_all_cells<'a>(
                 }
                 match name.len() {
                     2 if nested_table == 0 => {
-                        if (is_td(name) && !cell_is_th) || (is_th(name) && cell_is_th) {
+                        if is_td(name) || is_th(name) {
                             if let Some(s) = cell_start.take() {
                                 cells.push(html.get(s..start).unwrap_or(""));
                             }
@@ -1097,17 +1105,21 @@ pub(crate) fn normalize_header(raw_html: &str) -> String {
 }
 
 /// Finds a column index in normalized `headers` by trying `exact` matches first,
-/// then `contains` substring matches.
+/// then `contains` substring matches. Within each list the earlier label
+/// wins over an earlier column: `["course code", "class detail"]` prefers
+/// a course-code column wherever it sits over a class-detail one.
 pub(crate) fn find_header(headers: &[String], exact: &[&str], contains: &[&str]) -> Option<usize> {
-    if let Some(pos) = headers
-        .iter()
-        .position(|h| exact.iter().any(|alias| h == alias))
-    {
-        return Some(pos);
+    for alias in exact {
+        if let Some(pos) = headers.iter().position(|h| h == alias) {
+            return Some(pos);
+        }
     }
-    headers
-        .iter()
-        .position(|h| contains.iter().any(|needle| h.contains(needle)))
+    for needle in contains {
+        if let Some(pos) = headers.iter().position(|h| h.contains(needle)) {
+            return Some(pos);
+        }
+    }
+    None
 }
 
 /// Extracts the argument list of a JS function call such as
@@ -1123,17 +1135,41 @@ pub(crate) fn js_call_args(text: &str, fn_name: &str) -> Option<Vec<String>> {
         needle_owned = format!("{fn_name}(");
         &needle_owned
     };
-    let (_, after) = decoded.split_once(needle)?;
+    // The name must stand alone: `myfoo(` is not a call to `foo`, and an
+    // earlier mention inside a longer identifier must not win.
+    let is_ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'$';
+    let bytes = decoded.as_bytes();
+    let mut search_from = 0;
+    let after = loop {
+        let rel = decoded.get(search_from..)?.find(needle)?;
+        let at = search_from + rel;
+        if at == 0 || !bytes.get(at - 1).copied().is_some_and(is_ident) {
+            break decoded.get(at + needle.len()..)?;
+        }
+        search_from = at + 1;
+    };
     let mut args = Vec::new();
     let mut cur = String::new();
     let mut quote: Option<char> = None;
     let mut escaped = false;
     let mut closed = false;
-
+    // A quoted empty string is still an argument (`foo('')` has one), and a
+    // nested call's `)` does not close this one.
+    let mut saw_arg = false;
+    let mut depth = 0usize;
     for ch in after.chars() {
         if let Some(q) = quote {
             if escaped {
-                cur.push(ch);
+                cur.push(match ch {
+                    'n' => '\n',
+                    't' => '\t',
+                    'r' => '\r',
+                    'b' => '\u{8}',
+                    'f' => '\u{c}',
+                    'v' => '\u{b}',
+                    '0' => '\0',
+                    other => other,
+                });
                 escaped = false;
             } else if ch == '\\' {
                 escaped = true;
@@ -1145,23 +1181,42 @@ pub(crate) fn js_call_args(text: &str, fn_name: &str) -> Option<Vec<String>> {
             continue;
         }
         match ch {
-            '\'' | '"' => quote = Some(ch),
-            ',' => {
+            '\'' | '"' | '`' => {
+                quote = Some(ch);
+                saw_arg = true;
+            }
+            // Brackets nest like parentheses: a comma inside an array or
+            // object argument does not split the argument list.
+            '(' | '[' | '{' => {
+                depth += 1;
+                saw_arg = true;
+                cur.push(ch);
+            }
+            ')' | ']' | '}' if depth > 0 => {
+                depth -= 1;
+                cur.push(ch);
+            }
+            ',' if depth == 0 => {
                 args.push(cur.trim().to_owned());
                 cur.clear();
+                saw_arg = false;
             }
             ')' => {
                 let tail = cur.trim();
-                if !tail.is_empty() || !args.is_empty() {
+                if saw_arg || !tail.is_empty() || !args.is_empty() {
                     args.push(tail.to_owned());
                 }
                 closed = true;
                 break;
             }
-            _ => cur.push(ch),
+            _ => {
+                if !ch.is_whitespace() {
+                    saw_arg = true;
+                }
+                cur.push(ch);
+            }
         }
     }
-
     closed.then_some(args)
 }
 
@@ -1236,7 +1291,7 @@ pub(crate) fn for_each_row_cells<'a>(html: &'a str, mut f: impl FnMut(Attrs<'a>,
                 }
                 match name.len() {
                     2 if nested_table == 0 => {
-                        if is_td(name) {
+                        if is_td(name) || is_th(name) {
                             if let Some(s) = td_start.take() {
                                 cells.push(html.get(s..start).unwrap_or(""));
                             }
@@ -1307,7 +1362,8 @@ pub(crate) fn push_decoded_entities(input: &str, out: &mut String) {
         let amp = pos + rel_amp;
         let after_amp = amp + 1;
         let bytes = input.as_bytes();
-        let limit = (after_amp + 12).min(bytes.len());
+        // 32: numeric references may carry many leading zeros.
+        let limit = (after_amp + 32).min(bytes.len());
         let mut semi = None;
         let mut i = after_amp;
         while i < limit {
@@ -1381,6 +1437,31 @@ fn decode_entity_body(entity: &str) -> Option<char> {
         "zwj" => Some('\u{200D}'),
         "lrm" => Some('\u{200E}'),
         "rlm" => Some('\u{200F}'),
+        "euro" => Some('\u{20AC}'),
+        "pound" => Some('\u{00A3}'),
+        "yen" => Some('\u{00A5}'),
+        "cent" => Some('\u{00A2}'),
+        "sect" => Some('\u{00A7}'),
+        "para" => Some('\u{00B6}'),
+        "middot" => Some('\u{00B7}'),
+        "le" => Some('\u{2264}'),
+        "ge" => Some('\u{2265}'),
+        "ne" => Some('\u{2260}'),
+        "minus" => Some('\u{2212}'),
+        "infin" => Some('\u{221E}'),
+        "rarr" => Some('\u{2192}'),
+        "larr" => Some('\u{2190}'),
+        "check" | "checkmark" => Some('\u{2713}'),
+        "cross" => Some('\u{2717}'),
+        "star" => Some('\u{2605}'),
+        "eacute" => Some('\u{00E9}'),
+        "egrave" => Some('\u{00E8}'),
+        "agrave" => Some('\u{00E0}'),
+        "ccedil" => Some('\u{00E7}'),
+        "ntilde" => Some('\u{00F1}'),
+        "ouml" => Some('\u{00F6}'),
+        "uuml" => Some('\u{00FC}'),
+        "auml" => Some('\u{00E4}'),
         _ => None,
     }
 }
@@ -1554,7 +1635,8 @@ fn push_decoded_entities_no_tab_nl(input: &str, out: &mut String) {
         let amp = pos + rel_amp;
         let after_amp = amp + 1;
         let bytes = input.as_bytes();
-        let limit = (after_amp + 12).min(bytes.len());
+        // 32: numeric references may carry many leading zeros.
+        let limit = (after_amp + 32).min(bytes.len());
         let mut semi = None;
         let mut i = after_amp;
         while i < limit {
@@ -1822,6 +1904,8 @@ mod tests {
         assert_eq!(decode_entities("plain text"), "plain text");
         assert!(matches!(decode_entities("plain"), Cow::Borrowed(_)));
         assert_eq!(decode_entities("&&&amp;&#0;"), "&&&\u{FFFD}");
+        // Numeric references may carry many leading zeros.
+        assert_eq!(decode_entities("&#00000000000065;&#x00000042;"), "AB");
     }
 
     #[test]
@@ -1841,6 +1925,19 @@ mod tests {
             },
         );
         assert_eq!(values, vec!["20"]);
+        // `--!>` also closes a comment; what follows is real markup.
+        let html = "<!-- hidden --!><option value=\"7\">7</option><!-- tail -->";
+        let mut values = Vec::new();
+        for_each_element(
+            html,
+            |tag, _| tag.eq_ignore_ascii_case("option"),
+            |el| {
+                if let Some(v) = el.attrs.get("value") {
+                    values.push(v.into_owned());
+                }
+            },
+        );
+        assert_eq!(values, vec!["7"]);
     }
 
     #[test]
@@ -1894,6 +1991,17 @@ mod tests {
         assert_eq!(find_header(&seen[0].1, &["course code"], &[]), Some(1));
         assert_eq!(find_header(&seen[0].1, &["faculty"], &["faculty"]), Some(2));
         assert_eq!(find_header(&seen[0].1, &["missing"], &["absent"]), None);
+        // Label order beats column order within each list.
+        let headers = vec!["class detail".to_string(), "course code x".to_string()];
+        assert_eq!(
+            find_header(&headers, &[], &["course code", "class detail"]),
+            Some(1)
+        );
+        let headers = vec!["course title".to_string(), "course name".to_string()];
+        assert_eq!(
+            find_header(&headers, &["course name", "course title"], &[]),
+            Some(1)
+        );
     }
 
     #[test]
@@ -1913,6 +2021,43 @@ mod tests {
             Some(vec!["a, b".to_string(), "c)d".to_string()])
         );
         assert_eq!(js_call_args("no call here", "foo"), None);
+        assert_eq!(js_call_args("myfoo('x')", "foo"), None);
+        assert_eq!(
+            js_call_args("myfoo('x'); foo('y')", "foo"),
+            Some(vec!["y".to_string()])
+        );
+        assert_eq!(js_call_args("foo('')", "foo"), Some(vec![String::new()]));
+        assert_eq!(js_call_args("foo()", "foo"), Some(Vec::new()));
+        assert_eq!(
+            js_call_args(r"foo(bar(1, 2), 'a\nb')", "foo"),
+            Some(vec!["bar(1, 2)".to_string(), "a\nb".to_string()])
+        );
+        assert_eq!(
+            js_call_args("foo([1, 2], {a: 3}, `x,y`)", "foo"),
+            Some(vec![
+                "[1, 2]".to_string(),
+                "{a: 3}".to_string(),
+                "x,y".to_string()
+            ])
+        );
+    }
+
+    #[test]
+    fn stray_equals_in_a_tag_do_not_grow_the_stack() {
+        let html = format!("<td {}>x</td>", "=".repeat(100_000));
+        let el = find_first(&html, |tag, _| tag.eq_ignore_ascii_case("td")).expect("td");
+        assert_eq!(el.inner, "x");
+        assert_eq!(el.attrs.get("class"), None);
+    }
+
+    #[test]
+    fn mismatched_cell_end_tags_close_the_cell() {
+        let mut rows = Vec::new();
+        for_each_row_all_cells(
+            "<table><tr><td>A</th><th>B</td><td>C</td></tr></table>",
+            |_, cells, _| rows.push(cells.iter().map(|c| compact_text(c)).collect::<Vec<_>>()),
+        );
+        assert_eq!(rows, [vec!["A", "B", "C"]]);
     }
 
     #[test]

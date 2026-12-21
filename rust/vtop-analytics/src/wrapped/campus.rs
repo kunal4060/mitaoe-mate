@@ -11,16 +11,17 @@ pub(super) const HALF_HOURS: usize = 36;
 pub(super) const DAY_START: i32 = 6 * 60;
 
 /// Approved requests starting from `first` to `end`, the outing window up to yesterday. A
-/// leave's length counts only days before `today`. A leave is one trip: its longest run of days
-/// without a punch (`on_campus`: a complete cached biometric day with one), since students
-/// apply for more days than they take; without biometric it is the whole leave.
+/// leave's length counts only days before `today` and inside the window. A leave is one
+/// trip: its longest run of days without a punch (`on_campus`: the complete cached
+/// biometric days with one), since students apply for more days than they take; without
+/// biometric it is the whole leave.
 pub(super) fn outings(
     general: Option<&GeneralOutingData>,
     weekend: Option<&WeekendOutingData>,
     first: i32,
     end: i32,
     today: i32,
-    on_campus: impl Fn(i32) -> bool,
+    on_campus: &HashSet<i32>,
 ) -> Option<WrappedOutings> {
     let window = first..=end;
     let approved = |status: &str| outing::view::standing(status) == OutingStanding::Approved;
@@ -30,11 +31,18 @@ pub(super) fn outings(
         .filter(|record| approved(&record.status))
         .filter_map(|record| {
             let from = records::epoch_day(&record.from_date).filter(|day| window.contains(day))?;
+            // Clip to the window before picking the trip, not after: a
+            // leave running past the semester's end, split by a punch
+            // near the end, otherwise picks the post-window run (no
+            // punches are cached there) and reports only its clipped
+            // tail as the days away.
             let to = records::epoch_day(&record.to_date)
+                .filter(|&to| to >= from)
                 .unwrap_or(from)
-                .min(today - 1)
+                .min(today.saturating_sub(1))
+                .min(end)
                 .max(from);
-            Some((trip(from, to, &on_campus), record.place.trim()))
+            Some((trip(from, to, on_campus), record.place.trim()))
         })
         .collect();
     let weekends: Vec<&str> = weekend
@@ -50,12 +58,28 @@ pub(super) fn outings(
         return None;
     }
     let trips = || leaves.iter().filter_map(|leave| leave.0);
-    let away: HashSet<i32> = trips().flat_map(|(from, to)| from..=to.min(end)).collect();
-    let (mut stay, mut longest_stay) = (0, 0);
-    for day in window {
-        stay = if away.contains(&day) { 0 } else { stay + 1 };
-        longest_stay = longest_stay.max(stay);
+    // Interval union, not one entry per day: a drifted calendar window
+    // spanning centuries must not materialise or walk every day of it
+    // (the mosaic already skips such a window).
+    let mut away: Vec<(i64, i64)> = trips()
+        .map(|(from, to)| (i64::from(from), i64::from(to)))
+        .collect();
+    away.sort_unstable();
+    let mut merged: Vec<(i64, i64)> = Vec::new();
+    for (from, to) in away {
+        match merged.last_mut() {
+            Some((_, last)) if from <= *last + 1 => *last = (*last).max(to),
+            _ => merged.push((from, to)),
+        }
     }
+    let days_away: i64 = merged.iter().map(|(from, to)| to - from + 1).sum();
+    let mut longest_stay: i64 = 0;
+    let mut stay_from = i64::from(first);
+    for (from, to) in &merged {
+        longest_stay = longest_stay.max(from - stay_from);
+        stay_from = stay_from.max(to + 1);
+    }
+    longest_stay = longest_stay.max(i64::from(end) + 1 - stay_from);
     let places = leaves
         .iter()
         .map(|leave| leave.1)
@@ -66,34 +90,42 @@ pub(super) fn outings(
         leaves: leaves.len() as i32,
         weekends: weekends.len() as i32,
         top_place: most(places).map(|(place, _)| place),
-        longest_leave_days: trips().map(|(from, to)| to - from + 1).max(),
-        days_away: away.len() as i32,
-        longest_stay_days: longest_stay,
+        longest_leave_days: trips()
+            .map(|(from, to)| i64::from(to) - i64::from(from) + 1)
+            .max()
+            .map(|days| i32::try_from(days).unwrap_or(i32::MAX)),
+        days_away: i32::try_from(days_away).unwrap_or(i32::MAX),
+        longest_stay_days: i32::try_from(longest_stay.max(0)).unwrap_or(i32::MAX),
     })
 }
 
-/// The longest run of days from `from` to `to` not `on_campus` (the earliest of equals); none
-/// when every day is.
-pub(super) fn trip(from: i32, to: i32, on_campus: impl Fn(i32) -> bool) -> Option<(i32, i32)> {
-    let (mut best, mut run): (Option<(i32, i32)>, Option<i32>) = (None, None);
-    for day in from..=to {
-        if on_campus(day) {
-            run = None;
-            continue;
+/// The longest run of days from `from` to `to` not in `on_campus` (the earliest of
+/// equals); none when every day is. Only the punch days inside the leave break a run,
+/// so this walks those, not every day of a possibly drifted leave.
+pub(super) fn trip(from: i32, to: i32, on_campus: &HashSet<i32>) -> Option<(i32, i32)> {
+    let mut punches: Vec<i64> = on_campus
+        .iter()
+        .map(|&day| i64::from(day))
+        .filter(|&day| (i64::from(from)..=i64::from(to)).contains(&day))
+        .collect();
+    punches.sort_unstable();
+    let (mut best, mut start): (Option<(i64, i64)>, i64) = (None, i64::from(from));
+    for punch in punches.into_iter().chain([i64::from(to) + 1]) {
+        if punch > start
+            && best.is_none_or(|(a, b)| punch - start > b - a + 1)
+        {
+            best = Some((start, punch - 1));
         }
-        let start = *run.get_or_insert(day);
-        if best.is_none_or(|(a, b)| day - start > b - a) {
-            best = Some((start, day));
-        }
+        start = punch + 1;
     }
-    best
+    best.map(|(a, b)| (a as i32, b as i32))
 }
 
 /// From the cached days of the semester's `total` class days; none without class days. A
 /// hosteller's day starts at a hostel gate's OUT and ends at its IN; a day scholar's starts and
 /// ends at a campus gate's IN.
 pub(super) fn campus(days: &[BiometricDay], total: i32) -> Option<WrappedCampus> {
-    if total == 0 {
+    if total <= 0 {
         return None;
     }
     let minutes = |day: &BiometricDay, starts: bool| -> Vec<i32> {
@@ -140,7 +172,10 @@ pub(super) fn class_punch(venue: &str) -> Option<ClassPunch> {
     let mut parts = venue.split('-').map(str::trim);
     let block = parts.next().filter(|block| !block.is_empty())?.to_string();
     let rest: Vec<&str> = parts.collect();
-    if rest.iter().any(|part| matches!(*part, "IN" | "OUT")) {
+    if rest
+        .iter()
+        .any(|part| part.eq_ignore_ascii_case("IN") || part.eq_ignore_ascii_case("OUT"))
+    {
         return None;
     }
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
@@ -152,9 +187,15 @@ pub(super) fn class_punch(venue: &str) -> Option<ClassPunch> {
         })?;
     let floor = rest
         .iter()
-        .find_map(|part| match *part {
-            "GF" => Some(0),
-            part => part.strip_suffix('F').filter(|n| digits(n))?.parse().ok(),
+        .find_map(|part| {
+            if part.eq_ignore_ascii_case("GF") {
+                Some(0)
+            } else {
+                part.strip_suffix(['F', 'f'])
+                    .filter(|n| digits(n))?
+                    .parse()
+                    .ok()
+            }
         })
         .unwrap_or_else(|| room.parse::<i32>().map_or(0, |number| number / 100));
     Some(ClassPunch {
@@ -175,13 +216,17 @@ pub(super) fn hostel(days: &[BiometricDay]) -> Option<WrappedHostel> {
     let (mut out_days, mut out_minutes) = (0, 0);
     let (mut halves, mut naps) = ([0; HALF_HOURS], [0; 7]);
     for day in days {
-        // In time order, with a time.
-        let punches: Vec<(i32, &Punch)> = day
+        // In time order, with a time. Sorted by minute, not merely
+        // reversed: a cached copy whose rows are not newest-first
+        // would otherwise pair exits with earlier entries and report
+        // negative time out of the hostel.
+        let mut punches: Vec<(i32, &Punch)> = day
             .punches
             .iter()
             .rev()
             .filter_map(|punch| Some((punch.minute?, punch)))
             .collect();
+        punches.sort_by_key(|&(minute, _)| minute);
         let gates: Vec<(i32, PunchKind)> = punches
             .iter()
             .filter(|(_, punch)| is_hostel(punch))
@@ -215,7 +260,9 @@ pub(super) fn hostel(days: &[BiometricDay]) -> Option<WrappedHostel> {
             continue;
         }
         out_days += 1;
-        out_minutes += out.iter().map(|(from, to)| to - from).sum::<i32>();
+        out_minutes = out_minutes.saturating_add(
+            out.iter().map(|(from, to)| to.saturating_sub(*from)).fold(0i32, i32::saturating_add),
+        );
         for (at, half) in halves.iter_mut().enumerate() {
             let middle = DAY_START + 30 * at as i32 + 15;
             if out.iter().any(|&(from, to)| from <= middle && middle < to) {
@@ -228,7 +275,9 @@ pub(super) fn hostel(days: &[BiometricDay]) -> Option<WrappedHostel> {
     }
     Some(WrappedHostel {
         days: out_days,
-        out_tenths: (out_minutes * 10 + 30 * out_days) / (60 * out_days),
+        // i64: out_minutes * 10 overflowed i32 on a saturated total.
+        out_tenths: ((i64::from(out_minutes) * 10 + 30 * i64::from(out_days))
+            / (60 * i64::from(out_days))) as i32,
         out_by_half_hour: halves.iter().map(|&n| n * 2 >= out_days).collect(),
         naps: naps.iter().sum(),
         nap_weekday: naps
@@ -246,27 +295,36 @@ pub(super) fn moves(days: &[BiometricDay]) -> Option<WrappedMoves> {
     let mut hops: Option<(i32, i32)> = None;
     let mut rooms: HashSet<(String, String)> = HashSet::new();
     for day in days {
-        // In time order, as punches are newest first.
-        let punches: Vec<ClassPunch> = day
+        // In time order: sorted by minute when every class punch is
+        // timed (a cached copy not newest-first would otherwise walk
+        // the floors backwards), else newest-first reversed as before.
+        let mut timed: Vec<(Option<i32>, ClassPunch)> = day
             .punches
             .iter()
             .rev()
-            .filter_map(|punch| class_punch(&punch.venue))
+            .filter_map(|punch| Some((punch.minute, class_punch(&punch.venue)?)))
             .collect();
+        if timed.iter().all(|(minute, _)| minute.is_some()) {
+            timed.sort_by_key(|&(minute, _)| minute);
+        }
+        let punches: Vec<ClassPunch> = timed.into_iter().map(|(_, punch)| punch).collect();
         let Some(first) = punches.first() else {
             continue;
         };
         class_days += 1;
-        floors += first.floor;
+        // Saturating: a drifted venue ("CB-214-2000000000F") parses to a
+        // floor near i32::MAX, and plain adds wrapped the total negative
+        // (or panicked in debug) over a few such days.
+        floors = floors.saturating_add(first.floor);
         let mut changes = 0;
         for pair in punches.windows(2) {
             if let [from, to] = pair {
                 // Another block is down to its ground floor and up again.
-                floors += if to.block == from.block {
-                    (to.floor - from.floor).max(0)
+                floors = floors.saturating_add(if to.block == from.block {
+                    to.floor.saturating_sub(from.floor).max(0)
                 } else {
                     to.floor
-                };
+                });
                 changes += i32::from(to.block != from.block);
             }
         }
@@ -303,6 +361,9 @@ pub(super) fn moves(days: &[BiometricDay]) -> Option<WrappedMoves> {
 
 /// "7:12 AM" for minutes since midnight.
 pub(super) fn clock(minute: i32) -> String {
+    // Wrap into the day: a drifted minute must not render "12:-30 AM"
+    // or a next-day "1:00 PM" for 25:00.
+    let minute = minute.rem_euclid(24 * 60);
     let (hour, minute) = (minute / 60, minute % 60);
     let half = if hour < 12 { "AM" } else { "PM" };
     let hour = match hour % 12 {

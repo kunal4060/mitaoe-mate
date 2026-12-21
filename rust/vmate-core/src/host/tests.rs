@@ -333,6 +333,22 @@ fn secret_box_adapter_writes_and_reads_sealed_files_atomically() {
     let _ = fs::remove_dir_all(dir);
 }
 
+#[test]
+fn secret_box_refuses_names_that_escape_the_data_dir() {
+    let dir = temp_dir("secret-box-names");
+    let secrets = Arc::new(FakeSecretPort::new(b"k1"));
+    let boxed = secret_box(secrets.clone(), dir.clone());
+    for bad in ["../settings", "/abs/path", "a/b", "..", ".hidden", "", "a..b"] {
+        assert!(boxed.seal(bad.into(), b"x".to_vec()).is_err(), "{bad}");
+        assert!(boxed.open(bad.into()).is_err(), "{bad}");
+        assert!(boxed.remove(bad.into()).is_err(), "{bad}");
+    }
+    // A refused seal mints no key, and nothing landed outside (or inside).
+    assert!(secrets.seen_aliases.lock().unwrap().is_empty());
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+    let _ = fs::remove_dir_all(dir);
+}
+
 #[tokio::test]
 async fn net_cookie_and_system_adapters_forward_to_ports() {
     let net = Arc::new(FakeNetPort::default());

@@ -144,10 +144,9 @@ erp-proto (sans-I/O)                             followed, cookies surfaced)
   error.rs      ErpError (session expired, captcha, layout drift, …)
 ```
 
-`erp-proto` is deliberately **not yet a workspace member**
-(`rust/Cargo.toml` untouched); it carries its own empty `[workspace]` table
-so it builds/tests standalone. Joining the workspace is a separate step
-(instructions in `rust/erp-proto/Cargo.toml` + `README.md`).
+`erp-proto` **is a workspace member** (`rust/Cargo.toml` members, with
+`public-proto` and `mmate-mcp`); it also gets an isolated CI job so its
+signal is not masked by legacy-crate failures (docs/CI.md).
 
 ### The page specs (26 listed, 1 out of scope as routed)
 

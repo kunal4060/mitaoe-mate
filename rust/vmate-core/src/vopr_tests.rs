@@ -2008,7 +2008,15 @@ impl VoprSim {
         // Invariant 3b: consent.json on disk NEVER diverges from in-memory remembered consent.
         let disk_consent: Vec<CookieKind> = match self.fs.read_raw(self.dir.join(consent::FILE)) {
             Some(bytes) => serde_json::from_slice::<StoredConsent>(&bytes)
-                .map(|s| s.remembered.into_iter().collect())
+                .map(|s| {
+                    let mut kinds: Vec<CookieKind> = Vec::new();
+                    for grant in s.grants {
+                        if !kinds.contains(&grant.kind) {
+                            kinds.push(grant.kind);
+                        }
+                    }
+                    kinds
+                })
                 .unwrap_or_default(),
             None => Vec::new(),
         };
@@ -2261,10 +2269,15 @@ impl crate::remote::backend::State {
 
 #[test]
 fn vopr_is_bit_for_bit_deterministic() {
-    let seed = std::env::var("VOPR_SEED")
-        .ok()
-        .and_then(|s| s.parse::<u64>().ok())
-        .unwrap_or(0x5EED_2026_CAFE_BABE);
+    // A set-but-unparsable seed must fail loudly: silently falling back to
+    // the default would "reproduce" a failure on the wrong seed.
+    let seed = match std::env::var("VOPR_SEED") {
+        Ok(raw) => raw
+            .parse::<u64>()
+            .unwrap_or_else(|_| panic!("VOPR_SEED={raw:?} is not a u64 seed")),
+        Err(std::env::VarError::NotPresent) => 0x5EED_2026_CAFE_BABE,
+        Err(error) => panic!("VOPR_SEED is not readable: {error}"),
+    };
     let steps = 120;
 
     let first = VoprSim::run(seed, steps);
@@ -2304,29 +2317,40 @@ fn vopr_is_bit_for_bit_deterministic() {
 #[test]
 fn vopr_multi_seed_soak() {
     let started = std::time::Instant::now();
-    if let Ok(raw) = std::env::var("VOPR_SEED")
-        && let Ok(seed) = raw.parse::<u64>()
-    {
-        let report = VoprSim::run(seed, 150);
-        eprintln!(
-            "vopr single seed={seed} steps={} hash={:#018x} http={} backend={} reboots={} crashes={} handovers={} failovers={} elapsed={:?}",
-            report.steps,
-            report.trace_hash,
-            report.http_requests,
-            report.backend_calls,
-            report.reboots,
-            report.crashes_injected,
-            report.handovers_run,
-            report.proxy_failovers,
-            started.elapsed()
-        );
-        return;
+    // As above: a set-but-unparsable seed fails loudly instead of soaking
+    // the default seeds while looking like a single-seed reproduction.
+    match std::env::var("VOPR_SEED") {
+        Ok(raw) => {
+            let seed = raw
+                .parse::<u64>()
+                .unwrap_or_else(|_| panic!("VOPR_SEED={raw:?} is not a u64 seed"));
+            let report = VoprSim::run(seed, 150);
+            eprintln!(
+                "vopr single seed={seed} steps={} hash={:#018x} http={} backend={} reboots={} crashes={} handovers={} failovers={} elapsed={:?}",
+                report.steps,
+                report.trace_hash,
+                report.http_requests,
+                report.backend_calls,
+                report.reboots,
+                report.crashes_injected,
+                report.handovers_run,
+                report.proxy_failovers,
+                started.elapsed()
+            );
+            return;
+        }
+        Err(std::env::VarError::NotPresent) => {}
+        Err(error) => panic!("VOPR_SEED is not readable: {error}"),
     }
 
-    let seed_count = std::env::var("VOPR_SEEDS")
-        .ok()
-        .and_then(|s| s.parse::<usize>().ok())
-        .unwrap_or(32);
+    let seed_count = match std::env::var("VOPR_SEEDS") {
+        Ok(raw) => raw
+            .parse::<usize>()
+            .unwrap_or_else(|_| panic!("VOPR_SEEDS={raw:?} is not a seed count")),
+        Err(std::env::VarError::NotPresent) => 32,
+        Err(error) => panic!("VOPR_SEEDS is not readable: {error}"),
+    };
+    assert!(seed_count > 0, "VOPR_SEEDS=0 would soak nothing");
     let steps_per_seed = 150;
 
     let mut total_http = 0_usize;
@@ -3036,7 +3060,13 @@ fn vopr_mid_multi_file_write_crash_and_reboot_recovers_cleanly() {
             page: 0,
             zoom: 1.0,
         };
-        assert_eq!(sim.core.doc_add("f.d1".to_owned(), doc.clone()).len(), 1);
+        assert_eq!(
+            sim.core
+                .doc_add("f.d1".to_owned(), doc.clone())
+                .unwrap()
+                .len(),
+            1
+        );
         sim.core
             .remember_cookie_consent("f.c1".to_owned(), CookieKind::Account)
             .unwrap();
@@ -3049,9 +3079,14 @@ fn vopr_mid_multi_file_write_crash_and_reboot_recovers_cleanly() {
         let mut doc2 = doc.clone();
         doc2.id = "doc-2".to_owned();
         doc2.uri = Some("content://sim/doc-2".to_owned());
-        let after_crash_docs = sim.core.doc_add("f.d2_crash".to_owned(), doc2);
+        // The persist failure surfaces as Err (Kotlin gates file deletion on it), and
+        // in-memory state is unchanged.
+        assert!(
+            sim.core.doc_add("f.d2_crash".to_owned(), doc2).is_err(),
+            "docs index persist failure must surface, not be swallowed"
+        );
         assert_eq!(
-            after_crash_docs.len(),
+            sim.core.docs("f.docs_crash".to_owned()).len(),
             1,
             "docs index must not mutate in-memory state when write_atomic crashes mid-write"
         );

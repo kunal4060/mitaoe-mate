@@ -7,6 +7,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.composables.icons.lucide.BellRing
 import com.composables.icons.lucide.Bug
@@ -37,6 +38,7 @@ import com.composables.icons.lucide.Utensils
 import com.composables.icons.lucide.Wrench
 import com.composables.icons.lucide.Zap
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import mitaoemate.core.CustomRow
 import mitaoemate.core.RowTone
 import mitaoemate.core.SettingAction
@@ -45,21 +47,76 @@ import mitaoemate.core.SettingConfirm
 import mitaoemate.core.SettingIcon
 import mitaoemate.core.SettingRow
 import mitaoemate.core.SwitchKey
+import mitaoemate.data.AppScope
 import mitaoemate.data.Settings
 import mitaoemate.observability.Log
 
 fun List<SettingRow>.groups(): List<List<SettingRow>> = fold(mutableListOf<MutableList<SettingRow>>()) { groups, row ->
-    if (groups.isEmpty() || row is SettingRow.Section || row is SettingRow.Block) groups.add(mutableListOf(row)) else groups.last().add(row)
+    // A Block is a whole group on its own ([SettingsGroup] renders only its custom row), so
+    // the row after one starts a fresh group instead of joining the Block's — where it
+    // would be silently dropped. Rust currently always follows a Block with a Section,
+    // another Block or the end of the page, but nothing enforces that.
+    val afterBlock = groups.lastOrNull()?.firstOrNull() is SettingRow.Block
+    if (groups.isEmpty() || afterBlock || row is SettingRow.Section || row is SettingRow.Block) groups.add(mutableListOf(row)) else groups.last().add(row)
     groups
 }
+
+/**
+ * Stable `LazyColumn` key for one [groups] entry: the head (section title or block id) plus
+ * the first row's identity (tag and switch/tunable/action/page/custom id) — enough to tell
+ * groups apart (Main's three untitled sections differ only by their first row) so a group's
+ * remembered state (pending confirm, number editor, custom rows) follows the group when
+ * groups are inserted, removed or reordered instead of staying with its old position.
+ * Later rows are deliberately excluded: a conditional row joining or leaving the group —
+ * AllowLiveUpdates under the Live updates switch, AttendanceGuide under Calculated
+ * insights, the Developer link in Advanced — must not re-key (and dispose) the whole group,
+ * which killed the LiveUpdateKinds unfold/fold animation and made its cards pop. Mutable
+ * row state — switch on/enabled, number value, detail text, the section's count note — is
+ * likewise excluded, so toggling or editing a row never re-keys its own group either.
+ */
+fun List<SettingRow>.groupKey(): String {
+    val head = firstOrNull() ?: return "empty"
+    val keyed = if (head is SettingRow.Section) listOfNotNull(head, getOrNull(1)) else listOf(head)
+    // Length-prefix each part: a title/tag containing "|" must not forge another group's key.
+    return keyed.joinToString(separator = "|") { row ->
+        val part = row.rowKey()
+        "${part.length}:$part"
+    }
+}
+
+/**
+ * Stable identity of one row, ignoring its mutable state (switch on/enabled, number
+ * value, detail text): the kind plus its tag and switch/tunable/action/page/custom id.
+ * Used for [groupKey] and to key each row inside its group, so a conditional row
+ * joining or leaving mid-group cannot shift a following row's remembered state
+ * (custom-row unfold state, icon/switch animations) onto its neighbour.
+ */
+internal fun SettingRow.rowKey(): String {
+    // Length-prefix the tag, and mark a null title apart from an empty one:
+    // a tag/title containing ":" (or a null title read as "") must not forge
+    // another row's key.
+    fun tagged(kind: String, tag: String, rest: Any) = "$kind:${tag.length}:$tag:$rest"
+    return when (this) {
+        is SettingRow.Section -> title?.let { "section:value:$it" } ?: "section:null"
+        is SettingRow.Block -> "block:$id"
+        is SettingRow.Custom -> "custom:$id"
+        is SettingRow.Switch -> tagged("switch", item.tag, key)
+        is SettingRow.Number -> tagged("number", item.tag, key)
+        is SettingRow.Link -> tagged("link", item.tag, to)
+        is SettingRow.Page -> tagged("page", item.tag, page)
+        is SettingRow.Action -> tagged("action", item.tag, action)
+    }
+}
+
+private val savingKeys = mutableSetOf<SwitchKey>()
 
 private class Pending(val confirm: SettingConfirm, val tag: String, val run: () -> Unit)
 
 /**
  * One group of Rust's rows ([groups]) with the look of [ListGroup] and [GroupItem]: [custom] draws
- * Custom and Block rows, a switch saves to [Settings] and then runs [onSwitch] (the platform's
- * side effects), an Action runs [onAction] once confirmed, a Link pushes its screen, a Number
- * edits in a dialog, a Page opens that settings page.
+ * Custom and Block rows, a switch saves to [Settings] (awaited) and only then runs [onSwitch] (the
+ * platform's side effects), an Action runs [onAction] once confirmed, a Link pushes its screen, a
+ * Number edits in a dialog, a Page opens that settings page.
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -73,11 +130,37 @@ fun SettingsGroup(
     val haptics = rememberHaptics()
     var pending by remember { mutableStateOf<Pending?>(null) }
     var editing by remember { mutableStateOf<SettingRow.Number?>(null) }
+    // Switch writes land asynchronously and row.on only flips once they do, so a
+    // second tap in between re-saved the same value and re-ran onSwitch's side
+    // effects (re-posting/re-arming Live updates). One write per key at a time.
+    // File-level, not remembered: leaving and re-entering Settings mid-write gave the
+    // new composition an empty set, so a second tap re-saved and re-ran onSwitch while
+    // the first write was still in flight on AppScope.
+    val saving = savingKeys
     fun save(key: SwitchKey, on: Boolean) {
-        Settings.set(SettingChange.Switch(key, on))
+        if (key in saving) return
+        saving.add(key)
         haptics.toggle(on)
-        Log.info("ui.settings", "switch", fields = mapOf("key" to key.name.lowercase(), "on" to "$on"))
-        onSwitch(key, on)
+        // Await the write before the side effects (CalendarSync/ClassMode's pattern):
+        // Settings.set is fire-and-forget on a queued writer, so onSwitch could read the
+        // pre-toggle value — turning Live updates off re-posted and re-armed it instead of
+        // cancelling, and turning it on could refresh before the setting landed. On
+        // AppScope, not the screen scope, so leaving Settings can't cancel the queued
+        // write or the side effect the old fire-and-forget set would have outlived.
+        AppScope.launch {
+            try {
+                if (!Settings.apply(SettingChange.Switch(key, on))) {
+                    // The setting still holds the old value and the switch shows it: don't run
+                // the side effects as if the toggle landed.
+                    Log.warn("ui.settings", "switch write failed: setting unchanged", fields = mapOf("key" to key.name.lowercase(), "on" to "$on"))
+                    return@launch
+                }
+                Log.info("ui.settings", "switch", fields = mapOf("key" to key.name.lowercase(), "on" to "$on"))
+                onSwitch(key, on)
+            } finally {
+                saving.remove(key)
+            }
+        }
     }
     fun ask(confirm: SettingConfirm?, tag: String, run: () -> Unit) {
         if (confirm != null) pending = Pending(confirm, tag, run) else run()
@@ -95,7 +178,7 @@ fun SettingsGroup(
                     i.label, i.tag, i.icon?.vector, i.detail,
                     enabled = row.enabled,
                     onClick = if (row.enabled) ({ toggle(!row.on) }) else null,
-                    trailing = { ItemSwitch(row.on, toggle, enabled = row.enabled) },
+                    trailing = { ItemSwitch(row.on, toggle, enabled = row.enabled, label = i.label) },
                     on = row.on,
                     tone = i.tone?.tone,
                 )
@@ -123,10 +206,21 @@ fun SettingsGroup(
         }
     }
 
-    when (val head = group.first()) {
+    when (val head = group.firstOrNull()) {
+        null -> Unit // an empty group renders nothing, not a first() crash
         is SettingRow.Block -> custom(head.id)
-        is SettingRow.Section -> ListGroup(head.title, footer = head.footer, titleEnd = head.note) { group.drop(1).forEach { Item(it) } }
-        else -> group.forEach { Item(it) }
+        // A section whose rows were all filtered out (or never emitted) is a stray
+        // heading over an empty card — or, untitled, a blank padded gap. Render
+        // nothing; a pending confirm/edit dialog below still shows.
+        is SettingRow.Section -> if (group.size > 1) {
+            ListGroup(head.title, footer = head.footer, titleEnd = head.note) {
+                group.drop(1).forEach { row -> key(row.rowKey()) { Item(row) } }
+            }
+        }
+        // Rows before any Section (or after a Block) still get the group card and
+        // padding; bare, they sat edge-to-edge and transparent unlike every
+        // sectioned group around them.
+        else -> ListGroup(null) { group.forEach { row -> key(row.rowKey()) { Item(row) } } }
     }
     pending?.let { ConfirmDialog(it) { pending = null } }
     editing?.let { n ->
@@ -138,13 +232,24 @@ fun SettingsGroup(
             check = { it.toIntOrNull()?.let { v -> v in n.min..n.max } == true },
             onDismiss = { editing = null },
             onDefault = { setTunable(n, null) },
-        ) { setTunable(n, it.toInt()) }
+        // Re-validate here, not just in check: check only disables Save, and a
+        // semantics click on the disabled button (ConfirmDialog's case) would
+        // reach toInt() with non-numeric text and crash, or write a value
+        // outside min..max that Rust then has to reject.
+        ) { it.toIntOrNull()?.takeIf { v -> v in n.min..n.max }?.let { v -> setTunable(n, v) } }
     }
 }
 
 private fun setTunable(n: SettingRow.Number, value: Int?) {
-    Settings.set(SettingChange.Tunable(n.key, value))
-    Log.info("ui.settings", if (value == null) "tunable default" else "tunable set", fields = mapOf("key" to n.key.name.lowercase()))
+    // Awaited like the switch write: fire-and-forget set() logged success even
+    // when the store never loaded or Rust rejected the value.
+    AppScope.launch {
+        if (!Settings.apply(SettingChange.Tunable(n.key, value))) {
+            Log.warn("ui.settings", "tunable write failed: setting unchanged", fields = mapOf("key" to n.key.name.lowercase()))
+            return@launch
+        }
+        Log.info("ui.settings", if (value == null) "tunable default" else "tunable set", fields = mapOf("key" to n.key.name.lowercase()))
+    }
 }
 
 @Composable
@@ -161,7 +266,7 @@ private fun NumberRow(row: SettingRow.Number, onClick: () -> Unit) {
                 Modifier.size(64.dp, 40.dp).background(if (changed) scheme.primary else scheme.secondaryContainer, RoundedCornerShape(14.dp)).padding(horizontal = 4.dp),
                 Alignment.Center,
             ) {
-                Text(row.shown, style = MaterialTheme.typography.labelMedium.nums(), color = if (changed) scheme.onPrimary else scheme.onSecondaryContainer, maxLines = 1)
+                Text(row.shown, style = MaterialTheme.typography.labelMedium.nums(), color = if (changed) scheme.onPrimary else scheme.onSecondaryContainer, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         },
         below = row.defaultShown?.let { { StatusChip(it, neutralTone, Modifier.padding(top = 6.dp)) } },
@@ -171,8 +276,11 @@ private fun NumberRow(row: SettingRow.Number, onClick: () -> Unit) {
 @Composable
 private fun ConfirmDialog(p: Pending, onDismiss: () -> Unit) {
     val c = p.confirm
-    var left by remember { mutableIntStateOf(c.waitS.toInt()) }
-    LaunchedEffect(Unit) {
+    // waitS is a u32: toInt() wraps past 2^31 to a negative that would enable
+    // Accept at once. Clamp to a sane wait instead.
+    var left by remember(p) { mutableIntStateOf(c.waitS.toLong().coerceIn(0L, 3600L).toInt()) }
+    var ran by remember(p) { mutableStateOf(false) }
+    LaunchedEffect(p) {
         while (left > 0) {
             delay(1_000L)
             left--
@@ -183,8 +291,15 @@ private fun ConfirmDialog(p: Pending, onDismiss: () -> Unit) {
         c.title,
         if (left > 0) "${c.accept} ($left)" else c.accept,
         {
-            onDismiss()
-            p.run()
+            // A double-tap before the dismiss recomposes must not run a
+            // confirmed (often destructive) action twice. The wait is re-checked
+            // here too: confirmEnabled only disables the button, and a semantics
+            // click on a disabled node must not skip the reading wait.
+            if (!ran && left == 0) {
+                ran = true
+                onDismiss()
+                p.run()
+            }
         },
         icon = c.icon.vector,
         danger = c.danger,
@@ -214,7 +329,7 @@ private val SettingIcon.vector: ImageVector
         SettingIcon.DATABASE -> Lucide.Database
         SettingIcon.DOWNLOAD -> Lucide.Download
         SettingIcon.FLASK_CONICAL -> Lucide.FlaskConical
-        SettingIcon.HISTORY -> Lucide.History
+        SettingIcon.HISTORY -> Lucide.History.autoMirrored()
         SettingIcon.KEY_SQUARE -> Lucide.KeySquare
         SettingIcon.BUG -> Lucide.Bug
         SettingIcon.PALETTE -> Lucide.Palette

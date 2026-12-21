@@ -82,9 +82,13 @@ pub fn parse_classes(
         .filter_map(|row| {
             // processViewStudentCourseDetail('AP2026272','70435','AP2026272000042')
             let args = row.view_args.clone()?;
-            let [_, erp_id, class_id] = args.as_slice() else {
+            let [_, erp_id, class_id, ..] = args.as_slice() else {
                 return None;
             };
+            // An empty id opens nothing; it is a placeholder row, not a class.
+            if erp_id.trim().is_empty() || class_id.trim().is_empty() {
+                return None;
+            }
             let (faculty, faculty_school) = split_faculty(&row.cell("faculty"));
             Some(CoursePageClass {
                 class_id: class_id.clone(),
@@ -130,13 +134,13 @@ pub fn parse_detail(
             && let Some(id) = attrs.get("id")
         {
             if !got_class_id && id == "classId" {
-                got_class_id = true;
-                if let Some(val) = attrs.get("value") {
+                if let Some(val) = attrs.get("value").filter(|v| !v.trim().is_empty()) {
+                    got_class_id = true;
                     class_id = val.trim().to_string();
                 }
             } else if !got_course_id && id == "courseId" {
-                got_course_id = true;
-                if let Some(val) = attrs.get("value") {
+                if let Some(val) = attrs.get("value").filter(|v| !v.trim().is_empty()) {
+                    got_course_id = true;
                     course_id = val.trim().to_string();
                 }
             }
@@ -225,8 +229,7 @@ pub fn parse_detail(
     }
 }
 
-/// A body row of a table whose first row is the header, keyed by
-/// [`header_key`].
+/// A body row of a table, keyed by its header row's [`header_key`]s.
 struct HeaderRow<'a> {
     headers: Rc<Vec<String>>,
     cells: Vec<&'a str>,
@@ -261,9 +264,24 @@ fn header_key(cell_html: &str) -> String {
 }
 
 fn header_rows(table_html: &str) -> Vec<HeaderRow<'_>> {
-    let mut headers: Option<Rc<Vec<String>>> = None;
-    let mut result = Vec::new();
-
+    // Header names this parser looks up; a row naming at least two of them
+    // is the header, wherever it sits. Banner/title rows above it and
+    // repeats of it in the body are not data.
+    const KNOWN: [&str; 12] = [
+        "class id",
+        "faculty",
+        "lecture topic",
+        "lecture date",
+        "lecture day",
+        "reference material",
+        "sl.no",
+        "course code",
+        "course title",
+        "course type",
+        "class group",
+        "slot",
+    ];
+    let mut raw_rows: Vec<(Vec<&str>, &str)> = Vec::new();
     for_each_element(
         table_html,
         |tag, _| tag.eq_ignore_ascii_case("tr"),
@@ -271,24 +289,49 @@ fn header_rows(table_html: &str) -> Vec<HeaderRow<'_>> {
             let mut cells = Vec::new();
             for_each_element(
                 row.inner,
-                |tag, _| {
-                    tag.eq_ignore_ascii_case("td")
-                        || (headers.is_none() && tag.eq_ignore_ascii_case("th"))
-                },
+                |tag, _| tag.eq_ignore_ascii_case("td") || tag.eq_ignore_ascii_case("th"),
                 |cell| cells.push(cell.inner),
             );
-            if cells.is_empty() {
-                return;
+            if !cells.is_empty() {
+                raw_rows.push((cells, row.inner));
             }
-            let Some(ref headers_rc) = headers else {
-                headers = Some(Rc::new(cells.into_iter().map(header_key).collect()));
-                return;
-            };
-            if cells.len() < headers_rc.len() {
-                return;
-            }
+        },
+    );
+    let header_at = raw_rows
+        .iter()
+        .position(|(cells, _)| {
+            cells
+                .iter()
+                .filter(|cell| KNOWN.contains(&header_key(cell).as_str()))
+                .count()
+                >= 2
+        })
+        .unwrap_or(0);
+    let Some((header_cells, _)) = raw_rows.get(header_at) else {
+        return Vec::new();
+    };
+    let headers = Rc::new(
+        header_cells
+            .iter()
+            .map(|cell| header_key(cell))
+            .collect::<Vec<_>>(),
+    );
+    raw_rows
+        .into_iter()
+        .skip(header_at + 1)
+        .filter(|(cells, _)| {
+            // A repeated header row is not a class or a lecture.
+            cells.len() != headers.len()
+                || cells
+                    .iter()
+                    .zip(headers.iter())
+                    .any(|(cell, header)| header_key(cell) != *header)
+        })
+        .map(|(cells, row_inner)| {
+            // A row missing trailing cells still counts; lookups of the
+            // missing columns read as empty.
             let mut view_args = None;
-            for tok in Tags::new(row.inner) {
+            for tok in Tags::new(row_inner) {
                 if let Tag::Start { name, attrs, .. } = tok
                     && (name.eq_ignore_ascii_case("button") || name.eq_ignore_ascii_case("a"))
                     && let Some(args) = ["onclick", "href"].into_iter().find_map(|attr| {
@@ -299,21 +342,22 @@ fn header_rows(table_html: &str) -> Vec<HeaderRow<'_>> {
                     break;
                 }
             }
-            result.push(HeaderRow {
-                headers: headers_rc.clone(),
+            HeaderRow {
+                headers: headers.clone(),
                 cells,
                 view_args,
-            });
-        },
-    );
-    result
+            }
+        })
+        .collect()
 }
 
 /// "70435 - Sucharitha M - SENSE" → ("Sucharitha M", "SENSE").
 fn split_faculty(value: &str) -> (String, String) {
     let parts: Vec<&str> = value.split(" - ").map(str::trim).collect();
     match parts.as_slice() {
-        [_, name, school] => ((*name).to_string(), (*school).to_string()),
+        [_, middle @ .., school] if !middle.is_empty() => {
+            (middle.join(" - "), (*school).to_string())
+        }
         [_, name] => ((*name).to_string(), String::new()),
         _ => (value.to_string(), String::new()),
     }
@@ -325,7 +369,22 @@ fn lecture_date(cell_html: &str) -> String {
         .map_or_else(|| word_text(cell_html), |span| word_text(span.inner));
     let parts: Vec<&str> = raw.split('-').collect();
     match parts.as_slice() {
-        [day, month, year] if year.len() == 4 => format!("{year}-{month}-{day}"),
+        [day, month, year] if year.len() == 4 => {
+            let parsed = (
+                day.trim().parse::<u32>(),
+                month.trim().parse::<u32>(),
+                year.trim().parse::<u32>(),
+            );
+            match parsed {
+                (Ok(day), Ok(month), Ok(year))
+                    if crate::dates::days_in_month(i64::from(year), i64::from(month))
+                        .is_some_and(|days| day >= 1 && i64::from(day) <= days) =>
+                {
+                    format!("{year:04}-{month:02}-{day:02}")
+                }
+                _ => raw,
+            }
+        }
         _ => raw,
     }
 }
@@ -349,10 +408,13 @@ fn materials(cell_html: &str) -> Vec<CourseMaterial> {
 
 /// `javascript:vtopDownload('downloadPdf/…')` → `downloadPdf/…`.
 fn download_path(raw_href: &str) -> Option<String> {
-    js_call_args(raw_href, "vtopDownload(")?
+    // Trimmed: a whitespace-only path is no path, and a padded one must
+    // still match the `courseSyllabusDownload/` prefix check.
+    let path = js_call_args(raw_href, "vtopDownload(")?
         .into_iter()
-        .next()
-        .filter(|path| !path.is_empty())
+        .next()?;
+    let path = path.trim();
+    (!path.is_empty()).then(|| path.to_string())
 }
 
 #[cfg(test)]
@@ -465,6 +527,22 @@ mod tests {
         let data = parse_detail(html, "AP2026272", "70435", 0);
         assert_eq!(data.lectures.len(), 1);
         assert_eq!(data.lectures[0].topic, "Intro");
+
+        // A banner row above the header, and the header repeated in the
+        // body, do not shift or duplicate the lectures.
+        let html = r##"
+            <table>
+              <tr><td colspan="5">Lecture Plan</td></tr>
+              <tr><th>Sl.No.</th><th>Lecture Date</th><th>Lecture Day</th>
+                <th>Lecture Topic</th><th>Reference Material</th></tr>
+              <tr><td>1</td><td>17-07-2026</td><td>FRI</td><td>Intro</td><td></td></tr>
+              <tr><th>Sl.No.</th><th>Lecture Date</th><th>Lecture Day</th>
+                <th>Lecture Topic</th><th>Reference Material</th></tr>
+              <tr><td>2</td><td>24-07-2026</td><td>FRI</td><td>Next</td><td></td></tr>
+            </table>"##;
+        let data = parse_detail(html, "AP2026272", "70435", 0);
+        assert_eq!(data.lectures.len(), 2);
+        assert_eq!(data.lectures[1].topic, "Next");
     }
 
     #[test]
@@ -505,12 +583,31 @@ mod tests {
     }
 
     #[test]
+    fn a_class_row_with_empty_ids_is_not_a_class() {
+        let html = r##"<table>
+            <tr><th>Class Id</th><th>Faculty</th><th>Action</th></tr>
+            <tr><td></td><td>70435 - Sucharitha M - SENSE</td>
+              <td><button onclick="processViewStudentCourseDetail('AP2026272','','')">View</button></td></tr>
+            <tr><td>AP2026272000042</td><td>70435 - Sucharitha M - SENSE</td>
+              <td><button onclick="processViewStudentCourseDetail('AP2026272','70435','AP2026272000042')">View</button></td></tr>
+            </table>"##;
+        let data = parse_classes(html, "AP2026272", "C", 0);
+        assert_eq!(data.classes.len(), 1);
+        assert_eq!(data.classes[0].class_id, "AP2026272000042");
+    }
+
+    #[test]
     fn download_paths_keep_brackets_and_commas() {
         assert_eq!(
             download_path("javascript:vtopDownload(&#39;downloadPdf/a (1), b&amp;c&#39;)"),
             Some("downloadPdf/a (1), b&c".to_string())
         );
         assert_eq!(download_path("javascript:vtopDownload('')"), None);
+        assert_eq!(download_path("javascript:vtopDownload('   ')"), None);
+        assert_eq!(
+            download_path("javascript:vtopDownload(' downloadPdf/a ')"),
+            Some("downloadPdf/a".to_string())
+        );
         assert_eq!(download_path("javascript:void(0)"), None);
     }
 }

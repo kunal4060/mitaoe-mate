@@ -5,13 +5,20 @@
   <string name="shortcut_timetable">समय-सारणी</string>
   <string name="shortcut_attendance">उपस्थिति</string>
   <string name="shortcut_exams">परीक्षाएँ</string>
+  <string name="shortcut_timetable_long">समय-सारणी खोलें</string>
+  <string name="shortcut_attendance_long">उपस्थिति खोलें</string>
+  <string name="shortcut_exams_long">परीक्षाएँ खोलें</string>
+  <string name="shortcut_disabled">यह शॉर्टकट अब उपलब्ध नहीं है। MITAOE Mate खोलकर इसे फिर से पिन करें।</string>
   <string name="widget_timetable_description">आपकी अगली कक्षा और आज की समय-सारणी</string>
-  <string name="widget_attendance_description">उपस्थिति सीमा के सबसे करीब कोर्स, कितनी कक्षाएँ उपस्थित हों या छोड़ें</string>
+  <string name="widget_attendance_description">उपस्थिति सीमा के सबसे करीब कोर्स, कितनी कक्षाओं में उपस्थित होना है या कितनी छोड़ सकते हैं</string>
   <string name="widget_exams">परीक्षाएँ</string>
   <string name="widget_exams_description">आपकी अगली परीक्षा की उलटी गिनती, स्थान और सीट के साथ</string>
-  <!-- Core UI strings, mirrored from design Strings.kt (nav, attendance, timetable,
-       login, settings). Compose reads the typed table; these serve Android-side
-       surfaces and keep the translations reviewable as resources. Keep in sync. -->
+  <!-- Core UI strings: the 99 below mirror design Strings.kt (nav, attendance,
+       timetable, login, settings) exactly, per locale; the 13 above/below them
+       (app_name, shortcut_*, widget_*, tile_in_class) are Android-only.
+       Compose reads the typed table; only the 13 Android-only ones are referenced
+       by Android-side surfaces, the 99 mirrored ones keep the translations
+       reviewable as resources. Keep in sync. -->
   <string name="timetable">समय-सारणी</string>
   <string name="attendance">उपस्थिति</string>
   <string name="more">और</string>
@@ -85,6 +92,9 @@
   <string name="login_disclaimer">अनौपचारिक ऐप: MITAOE Mate का MITAOE या MasterSoft से कोई संबंध नहीं है।\n\nERP लॉगिन जल्द आ रहा है — इस बिल्ड में केवल डेमो है। यह बिल्ड आपका MITAOE ERP यूज़रनेम या पासवर्ड कभी नहीं माँगता, और कोई ERP सत्र नहीं बनाता। कृपया इस ऐप में कहीं भी अपना ERP पासवर्ड न डालें।\n\nडेमो नमूना डेटा खोलता है ताकि आप देख सकें। वह आपका ERP खाता नहीं है और आपकी असली समय-सारणी, उपस्थिति या अंक नहीं दिखाता।</string>
   <string name="choose_semester">अपना सेमेस्टर चुनें</string>
   <string name="choose_semester_body">ऐप इस सेमेस्टर की समय-सारणी, उपस्थिति और अंक दिखाता है। आप बाद में सेटिंग्स में इसे बदल सकते हैं।</string>
+  <string name="demo_sample_label">डेमो खाता · नमूना डेटा</string>
+  <string name="no_semesters">कोई सेमेस्टर उपलब्ध नहीं है</string>
+  <string name="no_semesters_body">इस खाते के लिए अभी कोई सेमेस्टर उपलब्ध नहीं है। रीफ़्रेश करें, जाँच के लिए ERP खोलें, या साइन आउट करके दूसरा खाता इस्तेमाल करें।</string>
   <string name="appearance">रूप-रंग</string>
   <string name="language">भाषा</string>
   <string name="theme">थीम</string>

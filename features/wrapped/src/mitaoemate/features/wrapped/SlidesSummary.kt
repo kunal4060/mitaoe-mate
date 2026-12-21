@@ -24,6 +24,8 @@ import androidx.compose.ui.unit.*
 import com.composables.icons.lucide.Lock
 import com.composables.icons.lucide.Lucide
 import kotlinx.coroutines.launch
+import mitaoemate.ui.confirmKeys
+import mitaoemate.ui.focusRing
 import mitaoemate.ui.nums
 import mitaoemate.ui.rememberHaptics
 import kotlin.math.roundToInt
@@ -32,17 +34,26 @@ import mitaoemate.core.WrappedTitle
 import mitaoemate.ui.AppTheme
 
 internal fun reason(t: WrappedTitle, r: WrappedReport): String? = when (t) {
-    WrappedTitle.TOPPER -> r.grades?.let { "A ${gpa(it.gpa)} GPA this semester" }
-    WrappedTitle.GHOST_GENIUS -> r.grades?.let { g -> r.attendance?.let { "${it.percent}% attendance, and still a ${gpa(g.gpa)} GPA" } }
-    WrappedTitle.EXAM_CLUTCH -> r.marks?.catChange?.let { "Up $it points from CAT-1 to CAT-2, on average" }
+    WrappedTitle.TOPPER -> r.grades?.let { g ->
+        if (GPA_SEMANTICS_SOURCED) "A ${gpa(g.gpa)} GPA this semester"
+        else g.sCount.takeIf { it > 0 }?.let { "${count(it, "top grade")} this semester" }
+    }
+    WrappedTitle.GHOST_GENIUS -> r.grades?.let { g -> r.attendance?.let { a ->
+        when {
+            GPA_SEMANTICS_SOURCED -> "${a.percent}% attendance, and still a ${gpa(g.gpa)} GPA"
+            g.sCount > 0 -> "${a.percent}% attendance, and still ${count(g.sCount, "top grade")}"
+            else -> "${a.percent}% attendance"
+        }
+    } }
+    WrappedTitle.EXAM_CLUTCH -> r.marks?.catChange?.let { "Up $it points between assessments, on average" }
     WrappedTitle.PERFECTIONIST -> r.fullMarks?.let { "${count(it.count, "full mark")} out of ${count(it.of, "assessment")}" }
     WrappedTitle.COMEBACK -> r.comeback?.let { "From ${it.lowPercent}% in ${month(it.lowDay)} to ${it.finalPercent}% at the end" }
-    WrappedTitle.EDGE_WALKER -> r.closeCall?.let { c -> "${titled(c.course)} got down to ${count(c.spare ?: 0, "class", "classes")} to spare, and you never slipped under 75%" }
-    WrappedTitle.IRON_STREAK -> r.streak?.let { s -> "${s.length} classes in a row without a miss" + (s.total.takeIf { it >= s.length }?.let { ", ${(s.length * 100f / it).roundToInt()}% of all $it" } ?: "") }
-    WrappedTitle.EARLY_REGULAR -> r.habits?.earlyPercent?.let { "$it% of your 8 AM classes, attended" }
+    WrappedTitle.EDGE_WALKER -> r.closeCall?.let { c -> "${titled(c.course)} got down to ${count(c.spare ?: 0, "class", "classes")} to spare" }
+    WrappedTitle.IRON_STREAK -> r.streak?.let { s -> "${s.length} classes in a row without a miss" + (s.total.takeIf { it > 0 && it >= s.length }?.let { ", ${(s.length * 100f / it).roundToInt()}% of all $it" } ?: "") }
+    WrappedTitle.EARLY_REGULAR -> r.habits?.earlyPercent?.let { "$it% of your classes starting before 9 AM, attended" }
     WrappedTitle.REGULAR -> r.attendance?.let { "${it.percent}% attendance, all semester" }
     WrappedTitle.CLUB_CAPTAIN -> r.onDuty?.let { "${it.classes} classes on OD across ${count(it.days, "day")}" }
-    WrappedTitle.LAB_RAT -> r.time?.let { "${(it.labMinutes + 30) / 60} of your ${(it.minutes + 30) / 60} class hours in labs" }
+    WrappedTitle.LAB_RAT -> r.time?.let { "${hoursRounded(it.labMinutes)} of your ${hoursRounded(it.minutes)} class hours in labs" }
     WrappedTitle.EXPLORER -> null // outing-derived; not a MITAOE Mate title
     WrappedTitle.STAIRMASTER -> null // biometric-punch-derived; not a MITAOE Mate title
     WrappedTitle.NIGHT_OWL -> r.dayHalf?.let { "${it.percent}% of your classes started at 2 PM or later" }
@@ -50,17 +61,26 @@ internal fun reason(t: WrappedTitle, r: WrappedReport): String? = when (t) {
 }
 
 private fun short(t: WrappedTitle, r: WrappedReport): String = when (t) {
-    WrappedTitle.TOPPER -> r.grades?.let { "GPA ${gpa(it.gpa)}" }
-    WrappedTitle.GHOST_GENIUS -> r.grades?.let { g -> r.attendance?.let { "${it.percent}%, GPA ${gpa(g.gpa)}" } }
-    WrappedTitle.EXAM_CLUTCH -> r.marks?.catChange?.let { "CAT-2 up $it" }
+    WrappedTitle.TOPPER -> r.grades?.let { g ->
+        if (GPA_SEMANTICS_SOURCED) "GPA ${gpa(g.gpa)}"
+        else g.sCount.takeIf { it > 0 }?.let { count(it, "top grade") }
+    }
+    WrappedTitle.GHOST_GENIUS -> r.grades?.let { g -> r.attendance?.let { a ->
+        when {
+            GPA_SEMANTICS_SOURCED -> "${a.percent}%, GPA ${gpa(g.gpa)}"
+            g.sCount > 0 -> "${a.percent}%, ${count(g.sCount, "top grade")}"
+            else -> "${a.percent}% attendance"
+        }
+    } }
+    WrappedTitle.EXAM_CLUTCH -> r.marks?.catChange?.let { "Assessments +$it" }
     WrappedTitle.PERFECTIONIST -> r.fullMarks?.let { count(it.count, "full mark") }
     WrappedTitle.COMEBACK -> r.comeback?.let { "${it.lowPercent}% to ${it.finalPercent}%" }
     WrappedTitle.EDGE_WALKER -> r.closeCall?.let { "${count(it.spare ?: 0, "class", "classes")} to spare" }
     WrappedTitle.IRON_STREAK -> r.streak?.let { "${it.length} in a row" }
-    WrappedTitle.EARLY_REGULAR -> r.habits?.earlyPercent?.let { "8 AM: $it%" }
+    WrappedTitle.EARLY_REGULAR -> r.habits?.earlyPercent?.let { "before 9: $it%" }
     WrappedTitle.REGULAR -> r.attendance?.let { "${it.percent}% attendance" }
     WrappedTitle.CLUB_CAPTAIN -> r.onDuty?.let { "${it.classes} classes on OD" }
-    WrappedTitle.LAB_RAT -> r.time?.let { "${(it.labMinutes + 30) / 60} h of labs" }
+    WrappedTitle.LAB_RAT -> r.time?.let { "${hoursRounded(it.labMinutes)} h of labs" }
     WrappedTitle.EXPLORER -> null
     WrappedTitle.STAIRMASTER -> null
     WrappedTitle.NIGHT_OWL -> r.dayHalf?.let { "${it.percent}% after 2 PM" }
@@ -95,7 +115,7 @@ private fun Sealed(state: StoryState) {
     val ink = LocalInks.current
     val haptics = rememberHaptics()
     val scope = rememberCoroutineScope()
-    val held = remember { Animatable(0f) }
+    val held = remember(state) { Animatable(0f) }
     val unseal = {
         if (!state.unsealed) {
             haptics.confirm()
@@ -109,13 +129,19 @@ private fun Sealed(state: StoryState) {
         BoxWithConstraints(Modifier.fillMaxWidth().weight(1f).padding(vertical = 12.dp).heightIn(min = 140.dp), Alignment.Center) {
             val s = minOf(maxWidth * 0.84f, maxHeight)
             Box(
+                // Semantics onClick alone is not focusable: a keyboard/D-pad user
+                // could tab to Previous/Next but never to the seal itself, so the
+                // title stayed sealed without touch or TalkBack. confirmKeys adds
+                // focus + Enter/Space (repeat-guarded); the ring shows the focus.
                 Modifier.size(s).testTag("wrapped.unseal")
+                    .focusRing()
+                    .confirmKeys(enabled = true, confirmed = state.unsealed) { unseal() }
                     .semantics {
                         role = Role.Button
                         contentDescription = "Unseal your title"
                         onClick { unseal(); true }
                     }
-                    .pointerInput(Unit) {
+                    .pointerInput(state) { // keyed: Unit kept the first semester's state, so a switch left taps unsealing the old story
                         detectTapGestures(
                             onPress = {
                                 // Ticks as the ring fills, the threshold when full; a tap (let go
@@ -132,10 +158,14 @@ private fun Sealed(state: StoryState) {
                                     haptics.threshold()
                                     unseal()
                                 }
-                                tryAwaitRelease()
+                                // Only a real release unseals early: a cancelled press (the
+                                // drag-to-close taking over, or the finger sliding off the
+                                // seal) also ends tryAwaitRelease, and unsealing then
+                                // revealed the title the student was backing away from.
+                                val released = tryAwaitRelease()
                                 if (!state.unsealed) {
                                     fill.cancel()
-                                    unseal()
+                                    if (released) unseal() else scope.launch { held.snapTo(0f) }
                                 }
                             },
                         )
@@ -228,7 +258,7 @@ private fun Unsealed(r: WrappedReport, c: SlideContext) {
     }
 }
 
-private val SUMMARY_ORDER = listOf("attendance", "mosaic", "streak", "arc", "rhythm", "grades", "degree", "exams", "time", "ffcs", "roi", "traps", "mixtape")
+private val SUMMARY_ORDER = listOf("attendance", "mosaic", "streak", "arc", "rhythm", "grades", "degree", "exams", "time", "timetable", "roi", "mixtape")
 
 private const val SUMMARY_ROWS = 5
 
@@ -249,7 +279,7 @@ internal fun summarySlide(story: List<Slide>) = Slide("summary", null, grades = 
     // One column, so a title that takes two lines pushes the tiles down; scaled down, centred,
     // only if still taller than the frame.
     Column(Modifier.padding(start = 14.dp, top = 28.dp, end = 14.dp).fillMaxWidth().fitHeight((frame.height - 36f).dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-      Column(Modifier.padding(start = 10.dp, end = 10.dp, bottom = 5.dp)) {
+      Column(Modifier.padding(start = 10.dp, end = if (demoDataActive()) 150.dp else 10.dp, bottom = 5.dp)) {
         Text("${c.shownName?.let { "$it's" } ?: "Your"} ${r.semesterName}", color = ink.text, style = type(23f, 800, -0.04f, 1.1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
         val line = listOfNotNull(
             "${day(r.firstDay)} to ${day(r.lastDay)}",
@@ -268,7 +298,7 @@ internal fun summarySlide(story: List<Slide>) = Slide("summary", null, grades = 
         }
         tiles.forEach { row ->
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                row.forEach { tile -> TileView(tile, Modifier.weight(tile.span.toFloat())) }
+                row.forEach { tile -> TileView(tile, Modifier.weight(tile.span.coerceIn(1, 6).toFloat())) }
             }
         }
     }
@@ -333,14 +363,16 @@ private fun Receipt(r: WrappedReport, c: SlideContext) {
             Rule()
             Line("CLASSES ATTENDED", "${a.attended}")
         }
-        r.time?.takeIf { it.minutes > 0 }?.let { Line("HOURS IN CLASS", "${(it.minutes + 30) / 60} H") }
-        r.habits?.takeIf { it.earlyClasses > 0 }?.let { Line("8 AM TAX", count(it.earlyAttended, "CLASS", "CLASSES")) }
+        r.time?.takeIf { it.minutes > 0 }?.let { Line("HOURS IN CLASS", "${hoursRounded(it.minutes)} H") }
+        r.habits?.takeIf { it.earlyClasses > 0 }?.let { Line("EARLY TAX", count(it.earlyAttended, "CLASS", "CLASSES")) }
         r.time?.takeIf { it.minutes > 0 && it.labMinutes > 0 }?.let { Line("LAB SURCHARGE", "${(it.labMinutes * 100f / it.minutes).roundToInt()}%") }
-        a?.onDuty?.takeIf { it > 0 }?.let { Line("OD DISCOUNT", "−$it CLS") }
+        // OD as its own count, as the ERP prints it — not a discount off attendance:
+        // whether it counts toward the percentage is unverified.
+        a?.onDuty?.takeIf { it > 0 }?.let { Line("ON OD", "$it CLS") }
         r.streak?.let { Line("LONGEST STREAK", "${it.length}") }
         if (!c.hide) r.grades?.let { g ->
-            Line("GPA", gpa(g.gpa))
-            if (g.sCount > 0) Line("S GRADES", "${g.sCount}")
+            if (GPA_SEMANTICS_SOURCED) Line("GPA", gpa(g.gpa))
+            if (g.sCount > 0) Line("TOP GRADES", "${g.sCount}")
         }
         Rule(double = true)
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -350,7 +382,7 @@ private fun Receipt(r: WrappedReport, c: SlideContext) {
         Rule()
         Barcode(r.semesterId + r.firstDay, ink)
         Text(
-            "THANK YOU FOR SHOWING UP\n" + if (c.hide || r.grades == null) "*** SEE YOU NEXT SEM ***" else "*** KEEP THIS FOR CGPA ***",
+            "THANK YOU FOR SHOWING UP\n" + if (c.hide || r.grades == null || !GPA_SEMANTICS_SOURCED) "*** SEE YOU NEXT SEM ***" else "*** KEEP THIS FOR CGPA ***",
             Modifier.padding(top = 6.dp), style = mono.copy(fontSize = 10.5.sp, textAlign = TextAlign.Center),
         )
     }
@@ -405,12 +437,13 @@ private fun rows(tiles: List<Tile>): List<List<Tile>> {
     val rows = mutableListOf<MutableList<Tile>>()
     var used = 6
     for (tile in tiles) {
-        if (used + tile.span > 6) {
+        val span = tile.span.coerceIn(1, 6)
+        if (used + span > 6) {
             rows += mutableListOf<Tile>()
             used = 0
         }
         rows.last() += tile
-        used += tile.span
+        used += span
     }
     return rows
 }

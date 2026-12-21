@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.*
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
@@ -68,7 +69,7 @@ fun FocusCard(
             Spacer(Modifier.height(10.dp))
             Row(verticalAlignment = Alignment.Top) {
                 Column(Modifier.weight(1f)) {
-                    Text(s.name, style = MaterialTheme.typography.headlineSmallEmphasized, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                    Text(slotTitle(s), style = MaterialTheme.typography.headlineSmallEmphasized, maxLines = 3, overflow = TextOverflow.Ellipsis)
                     Spacer(Modifier.height(4.dp))
                     Text(
                         "${clock(s.start, h24)} – ${clock(s.end, h24)} · ${formatMinutes(s.end - s.start)}",
@@ -92,19 +93,21 @@ fun FocusCard(
                         AttendancePill(record, if (d.isToday) Modifier.background(scheme.surface, AppTheme.shapes.pill).padding(start = 6.dp, end = 9.dp, top = 3.dp, bottom = 3.dp) else Modifier)
                     }
                 }
-                Spacer(Modifier.width(12.dp))
-                RoomTile(
-                    s.room,
-                    s.block,
-                    fill = when {
-                        live -> tones.onAccent
-                        d.isToday -> scheme.surface
-                        else -> scheme.surfaceContainerHighest
-                    },
-                    onFill = if (live) tones.accent else content,
-                    size = if (live) 92.dp else 84.dp,
-                    blockColor = secondary,
-                )
+                if (s.room.isNotBlank() || s.block.isNotBlank()) {
+                    Spacer(Modifier.width(12.dp))
+                    RoomTile(
+                        s.room,
+                        s.block,
+                        fill = when {
+                            live -> tones.onAccent
+                            d.isToday -> scheme.surface
+                            else -> scheme.surfaceContainerHighest
+                        },
+                        onFill = if (live) tones.accent else content,
+                        size = if (live) 92.dp else 84.dp,
+                        blockColor = secondary,
+                    )
+                }
             }
             if (d.isToday) {
                 Spacer(Modifier.height(16.dp))
@@ -115,7 +118,13 @@ fun FocusCard(
                 // Read in the draw lambda only: the line moves each second without recomposing.
                 val now = rememberNow(1_000)
                 LinearWavyProgressIndicator(
-                    progress = { ((istSecond(now.value) / 60f - s.start) / (s.end - s.start)).coerceIn(0f, 1f) },
+                    progress = {
+                        if (s.end > s.start) {
+                            ((istSecond(now.value) / 60f - s.start) / (s.end - s.start)).coerceIn(0f, 1f)
+                        } else {
+                            1f
+                        }
+                    },
                     modifier = Modifier.fillMaxWidth(),
                     color = content,
                     trackColor = content.copy(alpha = 0.24f),
@@ -136,15 +145,22 @@ private fun UpNext(c: DayClass, minuteNow: Int, h24: Boolean, content: Color, on
             .fillMaxWidth()
             .clip(AppTheme.shapes.largeIncreased)
             .background(content.copy(alpha = 0.12f))
-            .clickable(onClickLabel = "Open ${c.slot.name}", onClick = onOpen)
+            .clickable(onClickLabel = "Open ${slotTitle(c.slot)}", role = Role.Button, onClick = onOpen)
             .testTag("timetable.focus.next")
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
             Text("Up next", style = MaterialTheme.typography.labelMedium)
-            Text(c.slot.name, style = MaterialTheme.typography.titleSmallEmphasized, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text("${clock(c.slot.start, h24)} · Room ${c.slot.room}", style = MaterialTheme.typography.bodySmall.nums(), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(slotTitle(c.slot), style = MaterialTheme.typography.titleSmallEmphasized, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                listOfNotNull(
+                    clock(c.slot.start, h24),
+                    c.slot.room.takeIf { it.isNotBlank() }?.let { "Room $it" },
+                    c.slot.block.takeIf { it.isNotBlank() },
+                ).joinToString(" · "),
+                style = MaterialTheme.typography.bodySmall.nums(), maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
         }
         Spacer(Modifier.width(8.dp))
         Text(if (gap <= 0) "now" else "in ${compactMinutes(gap)}", style = MaterialTheme.typography.labelLargeEmphasized.nums())

@@ -25,15 +25,17 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import mitaoemate.ui.AppPalette
 import mitaoemate.ui.AppTheme
 import mitaoemate.ui.ButtonSize
 import mitaoemate.ui.Feature
-import mitaoemate.ui.FloatingNavBarHeight
 import mitaoemate.ui.FloatingNavBarPad
+import mitaoemate.ui.floatingNavBarHeight
 import mitaoemate.ui.Tone
 import mitaoemate.ui.system.ActionPhase
 import mitaoemate.ui.system.BadgeRole
@@ -384,7 +386,7 @@ private fun NothingTopBarRule(modifier: Modifier) {
         val ledR = 1.75.dp.toPx()
         val edge = 6.dp.toPx()
         val gapHalf = 10.dp.toPx()
-        if (size.width < edge * 4f + gapHalf * 2f) return@Canvas
+        if (!size.width.isFinite() || size.width < edge * 4f + gapHalf * 2f) return@Canvas
         val cx = size.width / 2f
         // Brackets: two bold dots hugging each edge.
         for (x in floatArrayOf(edge, edge + bracketR * 3.2f, size.width - edge, size.width - edge - bracketR * 3.2f)) {
@@ -397,7 +399,9 @@ private fun NothingTopBarRule(modifier: Modifier) {
             if (abs(x - cx) > gapHalf) drawCircle(hairline, dotR, Offset(x, cy))
             x += pitch
         }
-        drawLed(Offset(cx, cy), ledR, tuning.red.coerceAtLeast(0.35f), tuning.glyph * 0.6f)
+        // No strength floor: "Red LED accent" at 0 must turn the LED off, as it
+        // already does for containers, chips, icons and the segmented pill.
+        drawLed(Offset(cx, cy), ledR, tuning.red, tuning.glyph * 0.6f)
     }
 }
 
@@ -541,13 +545,14 @@ object NothingDockNavBarRenderer : NavBarRenderer {
         val latestPosition by rememberUpdatedState(position)
         val latestLift by rememberUpdatedState(lift)
         val latestVelocity by rememberUpdatedState(dragVelocity)
+        val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
 
         Box(
             modifier = modifier
                 .padding(horizontal = 12.dp)
                 .widthIn(max = maxWidth)
                 .fillMaxWidth()
-                .height(FloatingNavBarHeight)
+                .height(floatingNavBarHeight())
                 .then(if (shadow.alpha > 0f) Modifier.dockShadow(shadow) else Modifier)
                 .clip(CircleShape)
                 .background(dockFill, CircleShape)
@@ -562,14 +567,18 @@ object NothingDockNavBarRenderer : NavBarRenderer {
                         val pad = FloatingNavBarPad.toPx()
                         val trackW = (size.width - pad * 2f).coerceAtLeast(1f)
                         val trackH = (size.height - pad * 2f).coerceAtLeast(1f)
-                        val pos = latestPosition().coerceIn(0f, (count - 1).toFloat())
+                        // Non-finite pager values: coerceIn passes NaN through and
+                        // pos.roundToInt() below throws on it (other packs guard this).
+                        val pos = latestPosition().takeIf { it.isFinite() }
+                            ?.coerceIn(0f, (count - 1).toFloat()) ?: 0f
                         val slotW = trackW / count
-                        val liftNow = latestLift()
+                        val liftNow = latestLift().takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0f
                         val travel = abs(pos - pos.roundToInt()) * 2f
-                        val speed = (abs(latestVelocity()) * 2.2f).coerceIn(0f, 1f)
+                        val speed = (abs(latestVelocity().takeIf { it.isFinite() } ?: 0f) * 2.2f).coerceIn(0f, 1f)
                         val stretch = maxOf(travel * 0.10f, speed * 0.12f) + liftNow * 0.04f
                         val pillW = (slotW * (1f + stretch)).coerceAtMost(trackW)
-                        val centerX = pad + (pos + 0.5f) * slotW
+                        // Row lays tabs out right-to-left in RTL; the indicator follows (position is a logical index).
+                        val centerX = if (rtl) size.width - pad - (pos + 0.5f) * slotW else pad + (pos + 0.5f) * slotW
                         val left = (centerX - pillW / 2f).coerceIn(pad, (size.width - pad - pillW).coerceAtLeast(pad))
                         val top = pad - liftNow * 1.5.dp.toPx()
                         drawRoundRect(
@@ -583,7 +592,7 @@ object NothingDockNavBarRenderer : NavBarRenderer {
                         drawLed(
                             center = Offset(left + pillW / 2f, top + trackH - 4.dp.toPx()),
                             radius = 2.dp.toPx(),
-                            strength = tuning.red.coerceAtLeast(0.3f) * settle,
+                            strength = tuning.red * settle,
                             glow = tuning.glyph,
                         )
                     },

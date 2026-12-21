@@ -17,7 +17,10 @@ use vtop_client::types::{
 };
 
 use crate::pages::outing;
-use crate::{ATTENDANCE, CALENDAR, Core, PAGES, SEMESTERS, TIMETABLE, traced, traced_sync};
+use crate::{
+    ATTENDANCE, CALENDAR, Core, PAGES, SEMESTERS, TIMETABLE, plain_semester_id, traced,
+    traced_sync,
+};
 use vmate_domain::policy::problem::CoreError;
 use vmate_domain::policy::settings_rows::TunableKey;
 use vmate_domain::policy::source_plan::SecondaryPolicy;
@@ -78,6 +81,10 @@ impl Core {
                 info!("no older semester");
                 return Ok(());
             };
+            if !plain_semester_id(&previous) {
+                info!("older semester id is not a plain folder name");
+                return Ok(());
+            }
             let path = format!("{PAGES}/{previous}/{ATTENDANCE}");
             if self.read_kept::<AttendanceData>(&path).is_some() {
                 info!("older semester's attendance cached");
@@ -125,7 +132,9 @@ impl Core {
         let own_grades = self.cached_grades(flow.to_string(), semester_id.clone());
         let previous = previous_semester(&list, &semester_id);
         let previous_attendance = previous.as_ref().and_then(|(id, _)| {
-            self.read_kept::<AttendanceData>(&format!("{PAGES}/{id}/{ATTENDANCE}"))
+            plain_semester_id(id)
+                .then(|| self.read_kept::<AttendanceData>(&format!("{PAGES}/{id}/{ATTENDANCE}")))
+                .flatten()
         });
         let exams = self.cached_exams(flow.to_string(), String::new());
         let marks = self.cached_marks(flow.to_string(), String::new());
@@ -165,7 +174,7 @@ impl Core {
             weekend_outing: weekend_outing.as_ref(),
             biometric_days: &biometric_days,
         }) else {
-            info!(days_left = last_day + 1 - today, "classes not over");
+            info!(days_left = last_day.saturating_add(1).saturating_sub(today), "classes not over");
             return None;
         };
         info!(
@@ -207,7 +216,10 @@ impl Core {
 
     /// The cached biometric copies of `days`, by day.
     fn biometric_days(&self, days: impl IntoIterator<Item = i32>) -> HashMap<i32, BiometricDay> {
+        // Bounded: a corrupt calendar range (first..=i32::MAX) must not
+        // iterate billions of days looking for cached copies.
         days.into_iter()
+            .take(4000)
             .filter_map(|day| Some((day, BiometricDay::new(day, &self.cached_day(day)?))))
             .collect()
     }

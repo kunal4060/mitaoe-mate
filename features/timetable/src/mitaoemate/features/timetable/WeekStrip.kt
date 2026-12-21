@@ -24,8 +24,10 @@ import mitaoemate.ui.rememberPillEdges
 import mitaoemate.ui.system.EXPRESSIVE_ID
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -43,6 +45,18 @@ fun WeekStrip(dates: List<Int>, today: Int, selectedDay: Int, position: () -> Fl
     val pillRadius = design.shapes.cornerRadius(22.dp)
     var stripSize by remember { mutableStateOf(IntSize.Zero) }
     val density = LocalDensity.current
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    // pillEdges are in logical index space (0 = first day, at the start edge); the Row puts
+    // index 0 at the right in RTL, while drawBehind/offset x are physical. Mirror the edges
+    // into physical x so the pill sits under the same day in both directions. Reading
+    // left/right here keeps the caller's phase: composition for the themed pill, draw for
+    // the Expressive one.
+    fun pillX(width: Float, inset: Float): Pair<Float, Float> {
+        val slot = width / dates.size
+        val start = left.value * slot + inset
+        val end = right.value * slot - inset
+        return if (rtl) (width - end) to (width - start) else start to end
+    }
     Box(
         modifier
             .fillMaxWidth()
@@ -50,13 +64,13 @@ fun WeekStrip(dates: List<Int>, today: Int, selectedDay: Int, position: () -> Fl
             .testTag("timetable.week"),
     ) {
         if (!isExpressive && stripSize.width > 0 && stripSize.height > 0 && dates.isNotEmpty()) {
-            val slot = stripSize.width.toFloat() / dates.size
-            val inset = with(density) { 2.dp.toPx() }
-            val l = left.value * slot + inset
-            val r = right.value * slot - inset
+            val (l, r) = pillX(stripSize.width.toFloat(), with(density) { 2.dp.toPx() })
             if (r > l) {
                 design.controls.SegmentedPill(
                     modifier = Modifier
+                        // pillX is a physical left; the Box default TopStart would re-base
+                        // it at the right edge in RTL and push the pill off the strip.
+                        .align(Alignment.AbsoluteTopLeft)
                         .offset { IntOffset(l.roundToInt(), 0) }
                         .size(with(density) { (r - l).toDp() }, with(density) { stripSize.height.toDp() }),
                     fill = pill,
@@ -68,10 +82,7 @@ fun WeekStrip(dates: List<Int>, today: Int, selectedDay: Int, position: () -> Fl
                 .fillMaxWidth()
                 .then(
                     if (!isExpressive) Modifier else Modifier.drawBehind {
-                        val slot = size.width / dates.size
-                        val inset = 2.dp.toPx()
-                        val l = left.value * slot + inset
-                        val r = right.value * slot - inset
+                        val (l, r) = pillX(size.width, 2.dp.toPx())
                         if (r > l) drawRoundRect(pill, Offset(l, 0f), Size(r - l, size.height), CornerRadius(pillRadius.toPx()))
                     },
                 ),
@@ -81,7 +92,7 @@ fun WeekStrip(dates: List<Int>, today: Int, selectedDay: Int, position: () -> Fl
             val day = index + 1
             val selected = selectedDay == day
             val isToday = today == day
-            val count = classCounts[index]
+            val count = classCounts.getOrElse(index) { 0 }
             val exam = day in examDays
             val free = count == 0 && !exam && !selected && !isToday
             val covered = pillEdges.covered(index)
@@ -108,7 +119,14 @@ fun WeekStrip(dates: List<Int>, today: Int, selectedDay: Int, position: () -> Fl
                         if (day != selectedDay) haptics.tick()
                         onSelect(day)
                     })
-                    .semantics { contentDescription = "${formatDay(date, "EEEE, d MMMM")}, ${if (count == 0) "no classes" else "$count classes"}" }
+                    .semantics {
+                        contentDescription = "${formatDay(date, "EEEE, d MMMM")}, " +
+                            when (count) {
+                                0 -> "no classes"
+                                1 -> "1 class"
+                                else -> "$count classes"
+                            } + if (exam) ", exam" else ""
+                    }
                     .testTag("timetable.day.$day")
                     .padding(vertical = 8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,

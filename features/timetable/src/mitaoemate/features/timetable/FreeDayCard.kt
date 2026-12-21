@@ -55,14 +55,14 @@ fun FreeDayCard(
         else -> Lucide.CalendarOff to tones.accentTone
     }
     val title = when {
-        exam != null -> exam.course + if (papers.size > 1) " +${papers.size - 1} more" else ""
+        exam != null -> exam.course.ifBlank { exam.name }.ifBlank { "Exam" } + if (papers.size > 1) " +${papers.size - 1} more" else ""
         off != null -> off.title.ifBlank { "No classes" }
         d.schedule.isEmpty() -> "No classes"
         else -> "Free day"
     }
     val eyebrow = when (mark) {
         CalendarMark.HOLIDAY -> if (d.day.named) "Holiday" else null
-        CalendarMark.EXAM -> if (exam != null) listOfNotNull(exam.name, exam.start?.let { clock(it, h24) }).joinToString(" · ") else "Exam · no classes"
+        CalendarMark.EXAM -> if (exam != null) listOfNotNull(exam.name.takeIf { it.isNotBlank() }, exam.start?.let { clock(it, h24) }).joinToString(" · ") else "Exam · no classes"
         null -> null
         else -> "No classes"
     }

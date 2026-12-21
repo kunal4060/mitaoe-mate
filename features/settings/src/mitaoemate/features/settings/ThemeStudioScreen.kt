@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -34,6 +35,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -41,8 +43,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.composables.icons.lucide.BookmarkPlus
@@ -60,6 +67,8 @@ import com.composables.icons.lucide.WandSparkles
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import mitaoemate.core.SettingChange
+import mitaoemate.data.AppScope
+import mitaoemate.data.AppStore
 import mitaoemate.data.Settings
 import mitaoemate.observability.Log
 import mitaoemate.platform.Platform
@@ -88,6 +97,7 @@ import mitaoemate.ui.ToastTone
 import mitaoemate.ui.ToneBadge
 import mitaoemate.ui.rememberHaptics
 import mitaoemate.ui.showToast
+import mitaoemate.ui.tappable
 import mitaoemate.ui.system.ATMOSPHERE_NONE
 import mitaoemate.ui.system.ActionPhase
 import mitaoemate.ui.system.BackdropHost
@@ -104,6 +114,8 @@ import mitaoemate.ui.system.MOTION_REDUCED
 import mitaoemate.ui.system.MOTION_SNAPPY
 import mitaoemate.ui.system.SavedPreset
 import mitaoemate.ui.system.ThemeEffects
+import mitaoemate.ui.system.ThemeParam
+import kotlin.math.round
 import kotlin.math.roundToInt
 
 private val seedSwatches = listOf(
@@ -135,27 +147,172 @@ private val motionChoices = listOf(
 
 private fun hexRgb(argb: Long): String = (argb and 0xFFFFFFL).toString(16).uppercase().padStart(6, '0')
 
-private fun saveDesignConfig(config: DesignConfig) {
+/**
+ * ID for a saved mix named [name]. The plain slug is kept while it is free or already
+ * belongs to that exact name (re-saving replaces, as before); a different name that
+ * slugs the same — "Winter Glass" vs "Winter-Glass", or any two non-Latin names, which
+ * both slug to "mix" — gets a hash suffix instead of silently overwriting that mix.
+ */
+private fun savedPresetId(name: String, existing: List<SavedPreset>): String {
+    val slug = name.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_').ifBlank { "mix" }
+    val base = "custom_$slug"
+    fun freeOrSame(id: String) = existing.none { it.id == id && it.name != name }
+    if (freeOrSame(base)) return base
+    val hashed = base + "_" + name.hashCode().toUInt().toString(16)
+    if (freeOrSame(hashed)) return hashed
+    var n = 2
+    while (!freeOrSame("${hashed}_$n")) n++
+    return "${hashed}_$n"
+}
+
+/**
+ * Unit-less params are normalized 0..1 knobs, shown as a percentage of their range. A param
+ * with a unit is shown in that unit at its actual value — suffixing the percentage instead
+ * read 10 of a 0..20dp range as "50dp".
+ */
+private fun paramValueText(param: ThemeParam, current: Float): String {
+    if (param.unit.isEmpty()) {
+        val pct = (((current - param.min) / (param.max - param.min).coerceAtLeast(0.001f)) * 100f).roundToInt()
+        return "$pct%"
+    }
+    val span = param.max - param.min
+    val factor = when {
+        !span.isFinite() || span >= 100f -> 1f
+        span >= 10f -> 10f
+        span >= 0.1f -> 100f
+        else -> 1_000f
+    }
+    val rounded = round(current * factor) / factor
+    val text = if (rounded % 1f == 0f) rounded.toLong().toString()
+        else rounded.toString().trimEnd('0').trimEnd('.')
+    return "$text${param.unit}"
+}
+
+/**
+ * Encodes a whole-config write and returns the config as it will come back from
+ * the push, with the encoded form to write. encode() rounds floats to 3
+ * decimals, so the round-tripped value — not [config] — is what a pending edit
+ * must hold to ever equal the pushed config.
+ */
+private fun encodeDesignConfig(config: DesignConfig): Pair<DesignConfig, String?> {
     val clean = config.normalized()
     val encoded = if (clean == DesignConfig.Default) null else clean.encode()
-    Settings.set(SettingChange.DesignConfig(encoded))
-    Log.info("ui.design", "update preset=${clean.presetId} surface=${clean.surfaceId} controls=${clean.controlsId} nav=${clean.navBarId} atmo=${clean.atmosphereId}")
+    // No log here: encode runs on every slider tick, and most of those configs
+    // are coalesced away before writing (see save). The write loop logs the
+    // configs that actually reach disk.
+    return DesignConfig.decode(encoded) to encoded
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ThemeStudioScreen() {
     val registry = LocalThemeRegistry.current
-    val design = AppTheme.design
-    val config = design.config
+    val savedConfig = AppTheme.design.config
     val haptics = rememberHaptics()
+
+    // Settings.set is fire-and-forget on a serial queue and lands with the next push;
+    // until then the screen shows its own edit (same pattern as TabsScreen's pending
+    // raw list). Every write is a whole config, so transforming the composition
+    // snapshot instead would let a second edit made before the queue drains land
+    // last and revert the first edit's field — savedPresets included.
+    var pending by remember { mutableStateOf<DesignConfig?>(null) }
+    // Only the push that matches the pending edit clears it: an earlier edit landing
+    // must not drop a newer pending edit that later saves transform.
+    LaunchedEffect(savedConfig) { if (pending == savedConfig) pending = null }
+    val config = pending ?: savedConfig
+    // Callbacks captured by an earlier composition (slider bursts before recompose)
+    // must still transform the latest edit, not that composition's snapshot.
+    val latestSaved by rememberUpdatedState(savedConfig)
+    fun latestConfig(): DesignConfig = pending ?: latestSaved
 
     var showSaveDialog by remember { mutableStateOf(false) }
     var showImportDialog by remember { mutableStateOf(false) }
     var showHexDialog by remember { mutableStateOf(false) }
 
+    // One write in flight, latest queued config behind it. A slider drag fires
+    // save() per tick and every write is the whole config, so queueing them all
+    // meant dozens of full settings-file writes (and log lines) trailing the
+    // finger, with the final value last in line if the process died mid-queue.
+    // A queued config supersedes the one before it; its onLanded callbacks ride
+    // along, because the superseding config still contains that edit.
+    var writing by remember { mutableStateOf(false) }
+    var queued by remember { mutableStateOf<Pair<DesignConfig, String?>?>(null) }
+    var queuedCallbacks by remember { mutableStateOf<List<() -> Unit>>(emptyList()) }
+
+    fun save(next: DesignConfig, onLanded: (() -> Unit)? = null) {
+        val sent = encodeDesignConfig(next)
+        pending = sent.first
+        if (writing) {
+            queued = sent
+            if (onLanded != null) queuedCallbacks += onLanded
+            return
+        }
+        writing = true
+        // Await and verify, not fire-and-forget: a failed write (store never
+        // loaded, disk full — Rust then returns the old config) otherwise left
+        // pending showing a mix that never saved, and every later edit
+        // transformed that phantom config. Only the latest edit rolls back, and
+        // success toasts wait for the landed write instead of claiming a save
+        // that may still vanish. All state touched here is main-thread only:
+        // save() runs from UI callbacks and AppScope resumes on Main.
+        AppScope.launch {
+            var current = sent
+            var callbacks = listOfNotNull(onLanded)
+            // Finally, not just the break paths: an unexpected throw (a toast
+            // callback, a publish error) must not leave writing stuck true,
+            // queueing every later edit behind a write that already ended.
+            try {
+                while (true) {
+                    val clean = current.first
+                    Log.info("ui.design", "update preset=${clean.presetId} surface=${clean.surfaceId} controls=${clean.controlsId} nav=${clean.navBarId} atmo=${clean.atmosphereId}")
+                    val landed = Settings.apply(SettingChange.DesignConfig(current.second)) &&
+                        DesignConfig.decode(AppStore.flow.value.settings.designConfig) == current.first
+                    val nextQueued = queued
+                    val nextCallbacks = queuedCallbacks
+                    queued = null
+                    queuedCallbacks = emptyList()
+                    if (landed) {
+                        callbacks.forEach { it() }
+                        if (nextQueued == null || nextQueued == current) {
+                            nextCallbacks.forEach { it() }
+                            break
+                        }
+                    } else if (nextQueued == null) {
+                        if (pending == current.first) pending = null
+                        if (callbacks.isNotEmpty() || nextCallbacks.isNotEmpty()) {
+                            showToast("Theme not saved", "The theme could not be written", tone = ToastTone.Warning)
+                        }
+                        break
+                    }
+                    // A queued config follows (or retries the same one after a
+                    // failed write). After a landed write only the queued
+                    // callbacks remain — the fired ones must not fire again on
+                    // the next write; after a failed one they carry over, as the
+                    // queued config still contains their edit.
+                    callbacks = if (landed) nextCallbacks else callbacks + nextCallbacks
+                    current = nextQueued
+                }
+            } finally {
+                writing = false
+                // Drain a config queued after the loop read `queued` — a
+                // save() from an onLanded callback (writing was still true,
+                // so it queued) or one queued before an unexpected throw.
+                // Without this it sat in `queued` forever: pending showed a
+                // mix that was never written and no later save flushed it
+                // (the next save overwrote the queue slot instead).
+                val orphaned = queued
+                if (orphaned != null) {
+                    val orphanedCallbacks = queuedCallbacks
+                    queued = null
+                    queuedCallbacks = emptyList()
+                    save(orphaned.first) { orphanedCallbacks.forEach { it() } }
+                }
+            }
+        }
+    }
+
     fun update(transform: (DesignConfig) -> DesignConfig) {
-        saveDesignConfig(transform(config))
+        save(transform(latestConfig()))
     }
 
     Page(
@@ -166,8 +323,9 @@ fun ThemeStudioScreen() {
                 icon = Lucide.RotateCcw,
                 onPress = {
                     haptics.tick()
-                    saveDesignConfig(DesignConfig.Default.copy(savedPresets = config.savedPresets))
-                    showToast("Theme reset", "Restored Material 3 Expressive defaults")
+                    save(DesignConfig.Default.copy(savedPresets = latestConfig().savedPresets)) {
+                        showToast("Theme reset", "Restored Material 3 Expressive defaults")
+                    }
                 },
                 label = "Reset theme",
                 kind = IconActionKind.Plain,
@@ -188,22 +346,29 @@ fun ThemeStudioScreen() {
             item("presets") {
                 ListGroup("Presets") {
                     GroupSegment {
+                        val presetScroll = rememberScrollState()
+                        val presetDensity = LocalDensity.current
+                        // Start scrolled to the active preset (see Appearance's
+                        // design-style row); once only, never fights user scrolling.
+                        LaunchedEffect(Unit) {
+                            val index = registry.presets.indexOfFirst { config.matchesPreset(it) }
+                                .takeIf { it >= 0 }
+                                ?: registry.presets.indexOfFirst { it.id == config.presetId }
+                            if (index > 0) presetScroll.scrollTo(with(presetDensity) { 126.dp.roundToPx() } * index)
+                        }
                         Row(
-                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            Modifier.fillMaxWidth().selectableGroup().horizontalScroll(presetScroll),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             registry.presets.forEach { preset ->
-                                val active = config.presetId == preset.id &&
-                                    config.surfaceId == preset.config.surfaceId &&
-                                    config.controlsId == preset.config.controlsId &&
-                                    config.navBarId == preset.config.navBarId
+                                val active = config.matchesPreset(preset)
                                 StylePresetCard(
                                     preset = preset,
                                     selected = active,
                                     onClick = {
                                         haptics.tick()
-                                        val next = preset.config.copy(savedPresets = config.savedPresets)
-                                        saveDesignConfig(next)
+                                        val next = preset.config.copy(savedPresets = latestConfig().savedPresets)
+                                        save(next)
                                         ThemeEffects.triggerForConfig(next, preset.previewAccent)
                                     },
                                 )
@@ -217,10 +382,10 @@ fun ThemeStudioScreen() {
                                 config.savedPresets.forEach { saved ->
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         ChoiceChip(
-                                            selected = config.presetId == saved.id,
+                                            selected = config.matchesSaved(saved),
                                             onClick = {
                                                 haptics.tick()
-                                                saveDesignConfig(saved.config.copy(presetId = saved.id, savedPresets = config.savedPresets))
+                                                save(saved.config.copy(presetId = saved.id, savedPresets = latestConfig().savedPresets))
                                             },
                                             label = saved.name,
                                             icon = Lucide.Sparkles,
@@ -249,9 +414,14 @@ fun ThemeStudioScreen() {
                             ) { Text("Save mix", maxLines = 1) }
                             Button(
                                 onPress = {
-                                    if (Platform.actions.copyText("MITAOE Mate Theme", config.encodeShareable())) {
+                                    // Latest edit, not this composition's snapshot: a chip/slider
+                                    // edit tapped just before Copy must be in the exported JSON.
+                                    if (Platform.actions.copyText("MITAOE Mate Theme", latestConfig().encodeShareable())) {
                                         haptics.confirm()
                                         showToast("Theme copied", "Share this JSON or import it anytime", tone = ToastTone.Success)
+                                    } else {
+                                        haptics.reject()
+                                        showToast("Theme not copied", "The clipboard refused the theme JSON", tone = ToastTone.Warning)
                                     }
                                 },
                                 modifier = Modifier.testTag("theme_studio.export"),
@@ -274,34 +444,40 @@ fun ThemeStudioScreen() {
             item("engines") {
                 ListGroup("Mix & match layers", footer = "Combine surfaces, controls, navigation bar and atmosphere from any installed theme pack.") {
                     GroupSegment {
+                        // Selected = the renderer that actually resolves, not the
+                        // stored ID: an imported/legacy ID no pack registers falls
+                        // back in resolveDesign, and showing no chip selected
+                        // misstated what is on screen (same for font/motion/palette).
                         AxisChipRow(
                             title = "Surface",
                             options = registry.surfaces.map { it.id to it.label },
-                            selectedId = config.surfaceId,
+                            selectedId = registry.surface(config.surfaceId).id,
                             onSelect = { id -> haptics.tick(); update { it.copy(surfaceId = id) } },
                         )
                         Spacer(Modifier.height(14.dp))
                         AxisChipRow(
                             title = "Controls",
                             options = registry.controls.map { it.id to it.label },
-                            selectedId = config.controlsId,
+                            selectedId = registry.controls(config.controlsId).id,
                             onSelect = { id -> haptics.tick(); update { it.copy(controlsId = id) } },
                         )
                         Spacer(Modifier.height(14.dp))
                         AxisChipRow(
                             title = "Navigation bar",
                             options = registry.navBars.map { it.id to it.label },
-                            selectedId = config.navBarId,
+                            selectedId = registry.navBar(config.navBarId).id,
                             onSelect = { id -> haptics.tick(); update { it.copy(navBarId = id) } },
                         )
                         Spacer(Modifier.height(14.dp))
                         AxisChipRow(
                             title = "Atmosphere",
                             options = listOf(ATMOSPHERE_NONE to "None") + registry.atmospheres.map { it.id to it.label },
-                            selectedId = config.atmosphereId,
+                            selectedId = registry.atmosphere(config.atmosphereId)?.id ?: ATMOSPHERE_NONE,
                             onSelect = { id -> haptics.tick(); update { it.copy(atmosphereId = id) } },
                         )
-                        if (config.atmosphereId != ATMOSPHERE_NONE) {
+                        // Only a registered atmosphere renders an overlay; an
+                        // unknown ID's intensity slider would move nothing.
+                        if (registry.atmosphere(config.atmosphereId) != null) {
                             Spacer(Modifier.height(10.dp))
                             ParamSliderRow(
                                 label = "Atmosphere intensity",
@@ -323,12 +499,11 @@ fun ThemeStudioScreen() {
                             activeParams.forEachIndexed { idx, param ->
                                 if (idx > 0) Spacer(Modifier.height(10.dp))
                                 val current = config.param(param.key, param.default, param.min, param.max)
-                                val pct = (((current - param.min) / (param.max - param.min).coerceAtLeast(0.001f)) * 100f).roundToInt()
                                 ParamSliderRow(
                                     label = param.label,
                                     value = current,
                                     range = param.min..param.max,
-                                    valueText = if (param.unit.isNotEmpty()) "$pct${param.unit}" else "$pct%",
+                                    valueText = paramValueText(param, current),
                                     onChange = { v -> update { it.withParam(param.key, v) } },
                                 )
                             }
@@ -379,14 +554,14 @@ fun ThemeStudioScreen() {
                         AxisChipRow(
                             title = "Typography",
                             options = fontChoices,
-                            selectedId = config.fontId,
+                            selectedId = config.fontId.takeIf { id -> fontChoices.any { it.first == id } } ?: FONT_SANS,
                             onSelect = { id -> haptics.tick(); update { it.copy(fontId = id) } },
                         )
                         Spacer(Modifier.height(14.dp))
                         AxisChipRow(
                             title = "Motion feel",
                             options = motionChoices,
-                            selectedId = config.motionId,
+                            selectedId = config.motionId.takeIf { id -> motionChoices.any { it.first == id } } ?: MOTION_EXPRESSIVE,
                             onSelect = { id -> haptics.tick(); update { it.copy(motionId = id) } },
                         )
                     }
@@ -399,7 +574,9 @@ fun ThemeStudioScreen() {
                         AxisChipRow(
                             title = "Theme palette",
                             options = listOf("" to "Follow App") + registry.palettes.map { it.id to it.label },
-                            selectedId = if (config.customSeedArgb != null) "__seed__" else (config.paletteId ?: ""),
+                            // Null while a custom seed wins: a "__seed__" sentinel
+                            // would also select a pack palette actually named that.
+                            selectedId = if (config.customSeedArgb != null) null else (registry.palette(config.paletteId)?.id ?: ""),
                             onSelect = { id ->
                                 haptics.tick()
                                 update { it.copy(paletteId = id.ifBlank { null }, customSeedArgb = null) }
@@ -420,29 +597,48 @@ fun ThemeStudioScreen() {
                         }
                         Spacer(Modifier.height(8.dp))
                         Row(
-                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            Modifier.fillMaxWidth().selectableGroup().horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             seedSwatches.forEach { (argb, label) ->
                                 val selected = config.customSeedArgb == argb
+                                // 48dp touch target around the 38dp swatch (was 38dp total).
                                 Box(
                                     Modifier
-                                        .size(38.dp)
-                                        .clip(CircleShape)
-                                        .background(Color(argb))
-                                        .border(
-                                            width = if (selected) 3.dp else 1.dp,
-                                            color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.outlineVariant,
-                                            shape = CircleShape,
-                                        )
+                                        .size(48.dp)
                                         .clickable(role = Role.RadioButton) {
                                             haptics.tick()
-                                            update { it.copy(customSeedArgb = if (selected) null else argb, paletteId = null) }
+                                            update { it.copy(customSeedArgb = if (it.customSeedArgb == argb) null else argb, paletteId = null) }
+                                        }
+                                        .semantics {
+                                            contentDescription = "$label accent seed"
+                                            this.selected = selected
                                         }
                                         .testTag("theme_studio.seed.${label.lowercase()}"),
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    if (selected) Icon(Lucide.Check, null, Modifier.size(16.dp), tint = Color.White)
+                                    Box(
+                                        Modifier
+                                            .size(38.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(argb))
+                                            .border(
+                                                width = if (selected) 3.dp else 1.dp,
+                                                color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.outlineVariant,
+                                                shape = CircleShape,
+                                            ),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        // White sat at 2.15:1 on the amber swatch (2.5-2.8:1 on
+                                        // sky/emerald/teal); pick the check tint by luminance —
+                                        // 0.179 is where black and white contrast cross.
+                                        if (selected) Icon(
+                                            Lucide.Check,
+                                            null,
+                                            Modifier.size(16.dp),
+                                            tint = if (Color(argb).luminance() > 0.179f) Color.Black else Color.White,
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -464,18 +660,36 @@ fun ThemeStudioScreen() {
             confirm = "Save",
             confirmEnabled = name.isNotBlank(),
             onConfirm = {
+                val base = latestConfig()
                 val trimmed = name.trim()
-                val id = "custom_" + trimmed.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_').ifBlank { "mix" }
-                val entry = SavedPreset(id, trimmed, config.withoutSaved().copy(presetId = id))
-                val updated = config.savedPresets.filterNot { it.id == id } + entry
-                saveDesignConfig(config.copy(presetId = id, savedPresets = updated))
-                showSaveDialog = false
-                showToast("Saved \"$trimmed\"", "Available in Presets", tone = ToastTone.Success)
+                val id = savedPresetId(trimmed, base.savedPresets)
+                // At the cap a new mix would be truncated away by normalization, so refuse
+                // up front instead of toasting "Saved" for a mix that vanishes. Re-saving
+                // an existing name (same id) replaces it and stays allowed.
+                if (base.savedPresets.none { it.id == id } &&
+                    base.savedPresets.size >= DesignConfig.MAX_SAVED_PRESETS
+                ) {
+                    showSaveDialog = false
+                    showToast(
+                        "Saved mixes full",
+                        "Delete a saved mix first — ${DesignConfig.MAX_SAVED_PRESETS} max",
+                        tone = ToastTone.Warning,
+                    )
+                } else {
+                    val entry = SavedPreset(id, trimmed, base.withoutSaved().copy(presetId = id))
+                    val updated = base.savedPresets.filterNot { it.id == id } + entry
+                    save(base.copy(presetId = id, savedPresets = updated)) {
+                        showToast("Saved \"$trimmed\"", "Available in Presets", tone = ToastTone.Success)
+                    }
+                    showSaveDialog = false
+                }
             },
         ) {
             OutlinedTextField(
                 value = name,
-                onValueChange = { name = it.take(24) },
+                // Cap without splitting a surrogate pair: a lone half-emoji in the
+                // name would persist as a broken character in the saved mix.
+                onValueChange = { name = it.take(24).let { t -> if (t.lastOrNull()?.isHighSurrogate() == true) t.dropLast(1) else t } },
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true,
                 label = { Text("Theme name") },
@@ -494,15 +708,21 @@ fun ThemeStudioScreen() {
             confirmEnabled = parsed != null,
             onConfirm = {
                 parsed?.let {
-                    saveDesignConfig(it.copy(savedPresets = config.savedPresets))
+                    save(it.copy(savedPresets = latestConfig().savedPresets)) {
+                        showToast("Theme applied", "Imported custom configuration", tone = ToastTone.Success)
+                    }
                     showImportDialog = false
-                    showToast("Theme applied", "Imported custom configuration", tone = ToastTone.Success)
                 }
             },
         ) {
             OutlinedTextField(
                 value = raw,
-                onValueChange = { raw = it },
+                // Bound pasted input before it reaches state/parser. Keep one
+                // char past the cap as an over-cap marker: truncating exactly
+                // at the cap turned a paste decodeShareable rejects for length
+                // (valid theme + trailing garbage past 16,384 chars) into a
+                // valid theme that Apply would happily install.
+                onValueChange = { raw = it.take(DesignConfig.MAX_SHAREABLE_CHARS + 1) },
                 modifier = Modifier.fillMaxWidth(),
                 minLines = 3,
                 maxLines = 6,
@@ -544,7 +764,9 @@ fun ThemeStudioScreen() {
                 )
                 OutlinedTextField(
                     value = hex,
-                    onValueChange = { hex = it.take(7) },
+                    // 12, not 7: validArgb trims, so a pasted " #4F46E5 " must
+                    // survive the cap whole instead of truncating a digit off.
+                    onValueChange = { hex = it.take(12) },
                     modifier = Modifier.weight(1f),
                     singleLine = true,
                     prefix = { Text("#") },
@@ -611,7 +833,11 @@ private fun LiveThemePreviewCard(modifier: Modifier = Modifier) {
                     tabs = previewFeatures,
                     position = { previewTab.toFloat() },
                     modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp),
-                    itemModifier = { idx, _ -> Modifier.clickable { previewTab = idx } },
+                    itemModifier = { idx, feature ->
+                        Modifier
+                            .tappable({ previewTab = idx }, feature.label, Role.Tab)
+                            .semantics { selected = idx == previewTab }
+                    },
                 )
             },
         )
@@ -673,7 +899,7 @@ private fun DesignLabSection() {
                     ChoiceChip(selected = chipIdx == idx, onClick = { chipIdx = idx }, label = label)
                 }
                 Spacer(Modifier.weight(1f))
-                AppSwitch(checked = switchOn, onCheckedChange = { switchOn = it })
+                AppSwitch(checked = switchOn, onCheckedChange = { switchOn = it }, modifier = Modifier.semantics { contentDescription = "Preview switch" })
             }
             Spacer(Modifier.height(10.dp))
             AppSlider(value = sliderVal, onValueChange = { sliderVal = it })
@@ -690,7 +916,7 @@ private fun DesignLabSection() {
                 confirmedLabel = "Confirmed! Tap to reset",
                 confirmed = confirmed,
                 onConfirm = { confirmed = true },
-                modifier = if (confirmed) Modifier.clickable { confirmed = false } else Modifier,
+                modifier = if (confirmed) Modifier.clickable(onClickLabel = "Reset", role = Role.Button) { confirmed = false } else Modifier,
             )
         }
     }
@@ -701,7 +927,8 @@ private fun DesignLabSection() {
 private fun AxisChipRow(
     title: String,
     options: List<Pair<String, String>>,
-    selectedId: String,
+    // Null selects nothing (e.g. a custom seed overriding the palette row).
+    selectedId: String?,
     onSelect: (String) -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -712,7 +939,7 @@ private fun AxisChipRow(
                     selected = id == selectedId,
                     onClick = { onSelect(id) },
                     label = label,
-                    modifier = Modifier.testTag("theme_studio.opt.$id"),
+                    modifier = Modifier.testTag("theme_studio.opt.${title.lowercase().replace(' ', '_')}.$id"),
                 )
             }
         }
@@ -733,6 +960,6 @@ private fun ParamSliderRow(
             Spacer(Modifier.width(8.dp))
             Text(valueText, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        AppSlider(value = value.coerceIn(range.start, range.endInclusive), onValueChange = onChange, valueRange = range)
+        AppSlider(value = value.coerceIn(range.start, range.endInclusive), onValueChange = onChange, modifier = Modifier.semantics { contentDescription = label }, valueRange = range)
     }
 }

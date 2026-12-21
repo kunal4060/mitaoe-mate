@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.*
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -23,7 +24,11 @@ import mitaoemate.ui.nums
 import mitaoemate.ui.system.BadgeRole
 import mitaoemate.ui.system.SurfaceRole
 
-private class AheadRow(val date: Int, val till: Int?, val title: String, val detail: String?, val tone: Tone?, val slots: List<ClassSlot>)
+// off marks a no-classes row: only those merge into a run. Exam rows also have no slots,
+// but a paper day is not a day off and must never absorb (or be absorbed by) one. A run
+// merges on mark + title: a blank-titled holiday and a plain no-class day both read
+// "No classes", but they are not the same kind of day off (tone/detail differ).
+private class AheadRow(val date: Int, val till: Int?, val title: String, val detail: String?, val tone: Tone?, val slots: List<ClassSlot>, val off: Boolean = false, val mark: CalendarMark? = null)
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -31,35 +36,37 @@ fun WeekAhead(from: Int, days: (Int) -> TimetableDay?, onOpen: (Int) -> (() -> U
     val tones = AppTheme.tones
     val rows = mutableListOf<AheadRow>()
     for (date in from + 1..from + 7) {
-        val day = days(date)
-        val papers = day?.papers.orEmpty()
-        val slots = day?.let(::meeting).orEmpty()
+        // Past the loaded window nothing is known about the day; rendering it as
+        // "No classes" invents a day off (the last window Sunday did exactly that).
+        val day = days(date) ?: break
+        val papers = day.papers
+        val slots = meeting(day)
         if (papers.isNotEmpty()) {
             // A day with one of your papers is an exam day whatever the calendar says.
             val paper = papers.first()
             rows += AheadRow(
-                date, null, "${paper.name} · ${paper.course}",
+                date, null, listOf(paper.name, paper.course).filter { it.isNotBlank() }.joinToString(" · ").ifBlank { "Exam" },
                 listOfNotNull(paper.start?.let { clock(it, h24) }, if (papers.size > 1) "+${papers.size - 1} more" else null).joinToString("  ·  "),
                 tones.warning, emptyList(),
             )
         } else if (slots.isNotEmpty()) {
-            val fats = slots.filter { it.state == ClassDay.LAB_FAT }.map { it.slot.code }.distinct()
+            val fats = slots.filter { it.state == ClassDay.LAB_FAT }.map { it.slot.code }.filter { it.isNotBlank() }.distinct()
             rows += AheadRow(
                 date, null, "${slots.size} ${if (slots.size == 1) "class" else "classes"}",
                 listOfNotNull(
                     "${clock(slots.minOf { it.slot.start }, h24)} – ${clock(slots.maxOf { it.slot.end }, h24)}",
                     if (fats.isEmpty()) null else "Lab FAT ${fats.joinToString(", ")}",
-                    if (day?.lastClassDay == true) "Last class day" else null,
+                    if (day.lastClassDay) "Last class day" else null,
                 ).joinToString("  ·  "),
                 null, slots.map { it.slot },
             )
         } else {
-            val mark = day?.mark
+            val mark = day.mark
             val named = mark == CalendarMark.HOLIDAY || mark == CalendarMark.NO_CLASSES || mark == CalendarMark.EXAM
             val title = if (named) day.title.orEmpty().ifBlank { "No classes" } else "No classes"
             val prev = rows.lastOrNull()
-            if (prev != null && prev.slots.isEmpty() && prev.title == title && date - 1 == (prev.till ?: prev.date)) {
-                rows[rows.lastIndex] = AheadRow(prev.date, date, title, prev.detail, prev.tone, emptyList())
+            if (prev != null && prev.off && prev.mark == mark && prev.title == title && date - 1 == (prev.till ?: prev.date)) {
+                rows[rows.lastIndex] = AheadRow(prev.date, date, title, prev.detail, prev.tone, emptyList(), off = true, mark = mark)
                 continue
             }
             rows += AheadRow(
@@ -71,25 +78,36 @@ fun WeekAhead(from: Int, days: (Int) -> TimetableDay?, onOpen: (Int) -> (() -> U
                     else -> null
                 },
                 emptyList(),
+                off = true,
+                mark = mark,
             )
         }
     }
     // A run of days off that carries on past the week shows its real end (as far as the window goes).
-    rows.lastOrNull()?.takeIf { it.slots.isEmpty() }?.let { tail ->
+    rows.lastOrNull()?.takeIf { it.off }?.let { tail ->
         var till = tail.till ?: tail.date
         while (true) {
             val next = days(till + 1) ?: break
-            if (next.mark == null || next.title != tail.title || meeting(next).isNotEmpty()) break
+            // Compare the title the row would show, not the raw calendar title: a blank-titled
+            // holiday row reads "No classes", and a following exam-paper day ends the run
+            // even though it also has no meeting classes.
+            val mark = next.mark
+            val named = mark == CalendarMark.HOLIDAY || mark == CalendarMark.NO_CLASSES || mark == CalendarMark.EXAM
+            val title = if (named) next.title.orEmpty().ifBlank { "No classes" } else "No classes"
+            if (mark != tail.mark || title != tail.title || meeting(next).isNotEmpty() || next.papers.isNotEmpty()) break
             till++
         }
-        if (till != tail.date) rows[rows.lastIndex] = AheadRow(tail.date, till, tail.title, tail.detail, tail.tone, emptyList())
+        if (till != tail.date) rows[rows.lastIndex] = AheadRow(tail.date, till, tail.title, tail.detail, tail.tone, emptyList(), off = true, mark = tail.mark)
     }
+    if (rows.isEmpty()) return
     val classRows = rows.filter { it.slots.isNotEmpty() }
     val span = if (classRows.isEmpty()) null else classRows.minOf { r -> r.slots.minOf { it.start } } to classRows.maxOf { r -> r.slots.maxOf { it.end } }
     val scheme = MaterialTheme.colorScheme
 
     Column(Modifier.fillMaxWidth().testTag("timetable.weekahead")) {
-        SectionTitle("Week ahead", "${formatDay(from + 1, "d MMM")} – ${formatDay(from + 7, "d MMM")}")
+        // The range the rows actually cover: shorter at the window's end, longer when a
+        // day-off run carries past the week.
+        SectionTitle("Week ahead", "${formatDay(from + 1, "d MMM")} – ${formatDay(rows.maxOf { it.till ?: it.date }, "d MMM")}")
         Surface(
             modifier = Modifier.fillMaxWidth(),
             padding = PaddingValues(vertical = 8.dp),
@@ -102,7 +120,7 @@ fun WeekAhead(from: Int, days: (Int) -> TimetableDay?, onOpen: (Int) -> (() -> U
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .then(if (open == null) Modifier else Modifier.clickable(onClickLabel = "Open ${formatDay(r.date, "EEEE")}", onClick = open))
+                            .then(if (open == null) Modifier else Modifier.clickable(onClickLabel = "Open ${formatDay(r.date, "EEEE")}", role = Role.Button, onClick = open))
                             .padding(horizontal = 16.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {

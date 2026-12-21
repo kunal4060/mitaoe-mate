@@ -7,8 +7,10 @@ disallowed-types = [
     { path = "std::fs::File", reason = "vmate-domain has no filesystem I/O" },
     { path = "std::fs::OpenOptions", reason = "vmate-domain has no filesystem I/O" },
     { path = "std::net::TcpStream", reason = "vmate-domain has no network I/O" },
+    { path = "std::net::TcpListener", reason = "vmate-domain has no network I/O" },
     { path = "std::net::UdpSocket", reason = "vmate-domain has no network I/O" },
     { path = "std::process::Command", reason = "vmate-domain spawns no processes" },
+    { path = "std::thread::Builder", reason = "vmate-domain spawns no threads" },
 ]
 
 disallowed-methods = [
@@ -23,4 +25,18 @@ disallowed-methods = [
     { path = "std::env::var", reason = "vmate-domain reads no environment variables" },
     { path = "std::env::var_os", reason = "vmate-domain reads no environment variables" },
     { path = "std::thread::spawn", reason = "vmate-domain spawns no threads" },
+    { path = "std::fs::create_dir", reason = "vmate-domain has no filesystem I/O" },
+    { path = "std::fs::create_dir_all", reason = "vmate-domain has no filesystem I/O" },
+    { path = "std::fs::copy", reason = "vmate-domain has no filesystem I/O" },
+    { path = "std::fs::metadata", reason = "vmate-domain has no filesystem I/O" },
+    { path = "std::fs::symlink_metadata", reason = "vmate-domain has no filesystem I/O" },
+    { path = "std::fs::canonicalize", reason = "vmate-domain has no filesystem I/O" },
+    { path = "std::fs::read_link", reason = "vmate-domain has no filesystem I/O" },
+    { path = "std::fs::hard_link", reason = "vmate-domain has no filesystem I/O" },
+    { path = "std::fs::set_permissions", reason = "vmate-domain has no filesystem I/O" },
+    { path = "std::env::current_dir", reason = "vmate-domain has no environment reads" },
+    { path = "std::env::temp_dir", reason = "vmate-domain has no environment reads" },
+    { path = "std::env::current_exe", reason = "vmate-domain has no environment reads" },
+    { path = "std::process::exit", reason = "vmate-domain has no process control" },
+    { path = "std::process::abort", reason = "vmate-domain has no process control" },
 ]

@@ -34,6 +34,23 @@ pub enum OutingAction {
     ApplyVacation { form: GeneralOutingForm },
 }
 
+/// Widest day window a sync export will build. The analytics scan runs
+/// `from_day..=last_class_day` and materialises `count` days (each cloning
+/// that day's slots), so an absurd window from a caller bug — a corrupted
+/// date diff as `count`, an epoch-day underflow as `from_day` — would hang
+/// or OOM this synchronous call instead of returning. Legit callers ask for
+/// `TimetablePrefetch.WINDOW` (42 days) from today/the week's Monday; a
+/// year is generous headroom over any semester. Pre-epoch `from_day` and
+/// non-positive `count` are caller bugs, answered empty.
+const MAX_DAY_WINDOW: i32 = 366;
+
+fn day_window(from_day: i32, count: i32) -> Option<(i32, i32)> {
+    if count <= 0 || from_day < 0 {
+        return None;
+    }
+    Some((from_day, count.min(MAX_DAY_WINDOW)))
+}
+
 /// Mutations on the change inbox.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[boltffi::data]
@@ -81,7 +98,10 @@ impl Core {
     }
 
     pub fn stale_attendance_details(&self, flow: String, from_day: i32, count: i32) -> Vec<String> {
-        self.0.stale_attendance_details(flow, from_day, count)
+        match day_window(from_day, count) {
+            Some((from_day, count)) => self.0.stale_attendance_details(flow, from_day, count),
+            None => Vec::new(),
+        }
     }
 
     pub fn cached_timetable(&self, flow: String) -> Option<Timetable> {
@@ -89,7 +109,10 @@ impl Core {
     }
 
     pub fn timetable_days(&self, flow: String, from_day: i32, count: i32) -> Vec<TimetableDay> {
-        self.0.timetable_days(flow, from_day, count)
+        match day_window(from_day, count) {
+            Some((from_day, count)) => self.0.timetable_days(flow, from_day, count),
+            None => Vec::new(),
+        }
     }
 
     pub async fn fetch_timetable(&self, flow: String) -> Result<Timetable, CoreError> {
@@ -271,10 +294,12 @@ impl Core {
                 attempt,
                 host::biometric_progress(progress),
             ),
-            |_| BiometricRunEnd {
+            // Keep the caller's known denominator: `done: 0, total: 0`
+            // would hand Kotlin a 0/0 progress on the panic path.
+            move |_| BiometricRunEnd {
                 outcome: BiometricRun::GiveUp,
                 done: 0,
-                total: 0,
+                total,
             },
         )
         .await
@@ -321,5 +346,25 @@ impl Core {
             ChangesAction::MarkPageSeen { kind } => self.0.mark_page_seen(flow, kind),
             ChangesAction::Clear => self.0.clear_changes(flow),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::day_window;
+
+    #[test]
+    fn day_window_bounds_absurd_windows() {
+        // The legit prefetch window passes through untouched.
+        assert_eq!(day_window(20_454, 42), Some((20_454, 42)));
+        // A corrupted count is capped, not materialised.
+        assert_eq!(day_window(20_454, i32::MAX), Some((20_454, 366)));
+        // Non-positive counts and pre-epoch starts are refused empty:
+        // the analytics scan from i32::MIN would run ~2.1e9 iterations.
+        assert_eq!(day_window(20_454, 0), None);
+        assert_eq!(day_window(20_454, -7), None);
+        assert_eq!(day_window(i32::MIN, 42), None);
+        assert_eq!(day_window(-1, 42), None);
+        assert_eq!(day_window(0, 1), Some((0, 1)));
     }
 }

@@ -21,4 +21,8 @@ output = "../app/jniLibs"
 
 [targets.android.link]
 export_c_symbols = false
-extra_args = ["-landroid", "-Wl,--icf=all", "-Wl,-s", "-Wl,-z,max-page-size=16384"]
+# --icf=all and --pack-dyn-relocs=android mirror .cargo/config.toml and the
+# CARGO_TARGET_*_RUSTFLAGS copies in ../mise.toml: vmate-ffi is a staticlib,
+# so cargo's link-args may never reach this final .so link; repeating them
+# here (as --icf=all already was) keeps the size wins on either path.
+extra_args = ["-landroid", "-Wl,--icf=all", "-Wl,--pack-dyn-relocs=android", "-Wl,-s", "-Wl,-z,max-page-size=16384"]

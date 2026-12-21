@@ -59,8 +59,11 @@ internal fun CourseDetail(key: String, title: String? = null) {
     // A history fetched in the background while this is open: re-read the saved copy without
     // making another request.
     val arrived = Histories.arrived[key]
-    var shownArrival by remember { mutableStateOf(arrived) }
-    LaunchedEffect(arrived) {
+    // Keyed by course: switching courses in the same composition must not
+    // compare the new course's arrival count against the old one's (a
+    // spurious reload, or a missed one when the counts happen to match).
+    var shownArrival by remember(key) { mutableStateOf(arrived) }
+    LaunchedEffect(key, arrived) {
         if (arrived != shownArrival) {
             shownArrival = arrived
             page.reloadCache()
@@ -69,10 +72,12 @@ internal fun CourseDetail(key: String, title: String? = null) {
     val state = page.state
     val ready = state as? PageState.Ready
     val busy = state is PageState.Loading || ready?.activity is PageActivity.Refreshing
-    // The title, and beside it the refresh (a pull would drag the sheet).
-    if (title != null) Row(Modifier.fillMaxWidth().padding(start = Space.xl, end = Space.sm, bottom = Space.xs), verticalAlignment = Alignment.CenterVertically) {
+    // The title, and beside it the refresh (a pull would drag the sheet). A blank title
+    // (name and code both missing upstream) renders no empty heading row.
+    val heading = title?.trim()?.takeIf { it.isNotEmpty() }
+    if (heading != null) Row(Modifier.fillMaxWidth().padding(start = Space.xl, end = Space.sm, bottom = Space.xs), verticalAlignment = Alignment.CenterVertically) {
         Text(
-            title,
+            heading,
             Modifier.weight(1f),
             style = MaterialTheme.typography.titleMediumEmphasized,
             maxLines = 2,
@@ -84,19 +89,24 @@ internal fun CourseDetail(key: String, title: String? = null) {
             modifier = Modifier.testTag("attendance.detail.refresh"),
             kind = IconActionKind.Plain,
         ) {
-            if (busy) LoadingIndicator(Modifier.size(24.dp)) else Icon(Lucide.RefreshCw, "Refresh", Modifier.size(20.dp))
+            if (busy) LoadingIndicator(Modifier.size(24.dp)) else Icon(Lucide.RefreshCw, null, Modifier.size(20.dp))
         }
     }
     PageScaffold(state, { page.refresh(if (title != null) "retry" else "pull") }, isEmpty = { false }, empty = {}, pullToRefresh = title == null) { detail ->
         val course = detail.course
         val insights = Settings.current.calculatedInsights
-        if (!insights && tab != DetailTab.Overview) tab = DetailTab.Overview
-        LaunchedEffect(detail, tab, insights) {
+        // Reset in an effect, not during composition; the report below reads
+        // the effective tab so it never claims Calculator while Overview shows.
+        LaunchedEffect(insights) {
+            if (!insights && tab != DetailTab.Overview) tab = DetailTab.Overview
+        }
+        val effectiveTab = if (insights) tab else DetailTab.Overview
+        LaunchedEffect(detail, effectiveTab, insights) {
             StateRegistry.report(
                 "ui.attendance.detail",
                 mapOf(
                     "course" to course.key,
-                    "tab" to tab.name.lowercase(),
+                    "tab" to effectiveTab.name.lowercase(),
                     "standing" to course.standing.name,
                     "classes" to detail.classes.size,
                     "notPosted" to detail.classes.count { it.status == null },
@@ -104,35 +114,41 @@ internal fun CourseDetail(key: String, title: String? = null) {
                 ),
             )
         }
-        Column(Modifier.fillMaxSize().testTag("attendance.detail")) {
-            if (!insights) {
-                Overview(detail, insights = false)
-            } else {
-                val pager = rememberSyncedPager(DetailTab.entries, tab) { landed ->
-                    tab = landed
-                    flow("attendance.detail.tab") { id -> Log.info("ui.attendance", "tab ${landed.name.lowercase()} (swipe)", id, mapOf("tab" to landed.name.lowercase(), "by" to "swipe", "course" to course.key)) }
-                }
-                ConnectedChoice(
-                    DetailTab.entries,
-                    DetailTab.entries[pager.targetPage],
-                    { t ->
-                        tab = t
-                        scope.launch { pager.animateScrollToPage(t.ordinal) }
-                        scope.launch {
-                            flow("attendance.detail.tab") { id -> Log.info("ui.attendance", "tab ${t.name.lowercase()}", id, mapOf("tab" to t.name.lowercase(), "by" to "tap", "course" to course.key)) }
+        // Per-course composition: switching courses in the same
+        // composition must not carry the old course's scroll position,
+        // calendar month or pager state into the new course (the tab and
+        // calculator state above are already keyed by course).
+        key(course.key) {
+            Column(Modifier.fillMaxSize().testTag("attendance.detail")) {
+                if (!insights) {
+                    Overview(detail, insights = false)
+                } else {
+                    val pager = rememberSyncedPager(DetailTab.entries, tab) { landed ->
+                        tab = landed
+                        flow("attendance.detail.tab") { id -> Log.info("ui.attendance", "tab ${landed.name.lowercase()} (swipe)", id, mapOf("tab" to landed.name.lowercase(), "by" to "swipe", "course" to course.key)) }
+                    }
+                    ConnectedChoice(
+                        DetailTab.entries,
+                        DetailTab.entries[pager.targetPage],
+                        { t ->
+                            tab = t
+                            scope.launch { pager.animateScrollToPage(t.ordinal) }
+                            scope.launch {
+                                flow("attendance.detail.tab") { id -> Log.info("ui.attendance", "tab ${t.name.lowercase()}", id, mapOf("tab" to t.name.lowercase(), "by" to "tap", "course" to course.key)) }
+                            }
+                        },
+                        tag = "attendance.detail.tab",
+                        position = { pager.currentPage + pager.currentPageOffsetFraction },
+                        key = { it.name.lowercase() },
+                        label = { it.label },
+                        icon = { if (it == DetailTab.Overview) Lucide.List else Lucide.Calculator },
+                        modifier = Modifier.padding(horizontal = Space.lg, vertical = Space.xs),
+                    )
+                    HorizontalPager(pager, Modifier.weight(1f), key = { DetailTab.entries[it].name }) { i ->
+                        when (DetailTab.entries[i]) {
+                            DetailTab.Overview -> Overview(detail, insights = true)
+                            DetailTab.Calculator -> Calculator(course, detail.plans)
                         }
-                    },
-                    tag = "attendance.detail.tab",
-                    position = { pager.currentPage + pager.currentPageOffsetFraction },
-                    key = { it.name.lowercase() },
-                    label = { it.label },
-                    icon = { if (it == DetailTab.Overview) Lucide.List else Lucide.Calculator },
-                    modifier = Modifier.padding(horizontal = Space.lg, vertical = Space.xs),
-                )
-                HorizontalPager(pager, Modifier.weight(1f), key = { DetailTab.entries[it].name }) { i ->
-                    when (DetailTab.entries[i]) {
-                        DetailTab.Overview -> Overview(detail, insights = true)
-                        DetailTab.Calculator -> Calculator(course, detail.plans)
                     }
                 }
             }
@@ -153,6 +169,7 @@ private fun Overview(detail: AttendanceDetail, insights: Boolean) {
         ),
         verticalArrangement = Arrangement.spacedBy(Space.lg),
     ) {
+        item("demo_label") { DemoDataLabel() }
         item("hero") { Hero(course, insights, over = detail.plans.any { it.semesterOver }) }
         if (!insights) item("insights.hint") { InsightsHint() }
         if (insights && detail.classes.any { it.status != null }) item("insights") { Insights(detail) }
@@ -169,14 +186,17 @@ private fun Hero(course: AttendanceCourse, insights: Boolean, over: Boolean) {
     val tone = when {
         insights -> standing.tone()
         course.debarred -> AppTheme.tones.danger
-        course.total == 0 -> Standing.NoClasses.tone()
+        course.total <= 0 -> Standing.NoClasses.tone()
         else -> AppTheme.tones.accentTone
     }
     val ink = tone.onSubtle
     val card = AppTheme.colors.card
     val percentLabel = if (insights) course.percentLabel else course.reportedPercentLabel
-    val hasPercent = if (insights) course.total > 0 else course.reportedPercent != null
-    val barPercent = if (insights) course.percent else (course.reportedPercent ?: 0.0)
+    // The "%" suffix follows the label: a non-finite percent labels as "–"
+    // and must not render "–%".
+    val hasPercent = percentLabel != "–"
+    // No counted class: an empty bar under the "–", as on the card.
+    val barPercent = if (insights) (if (course.noClassesYet) 0.0 else course.percent) else (course.reportedPercent ?: 0.0)
     Column(
         Modifier.fillMaxWidth().background(tone.subtle, AppTheme.shapes.dialog).padding(start = 6.dp, end = 6.dp, top = 18.dp, bottom = Space.md)
             .testTag("attendance.detail.hero"),
@@ -184,7 +204,10 @@ private fun Hero(course: AttendanceCourse, insights: Boolean, over: Boolean) {
         Column(Modifier.padding(horizontal = Space.md)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    listOf(course.code, course.faculty).filter { it.isNotBlank() }.joinToString(" · "),
+                    // Code-only ERP: the code is the identity. If the code is blank too,
+                    // displayName still gives a non-empty label, so this line never blanks.
+                    listOf(course.code.trim().ifEmpty { course.displayName }, course.faculty.trim())
+                        .filter { it.isNotEmpty() }.joinToString(" · "),
                     Modifier.weight(1f),
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.SemiBold,
@@ -207,7 +230,7 @@ private fun Hero(course: AttendanceCourse, insights: Boolean, over: Boolean) {
                 )
                 Column(Modifier.weight(1f).padding(start = Space.md, bottom = Space.sm), horizontalAlignment = Alignment.End) {
                     if (insights) {
-                        (course.debarLine ?: course.advice(showSkip = Settings.current.effectiveSkipAdvice()).takeIf { !over })?.let {
+                        (course.debarLine?.let { examDisplayName(it) } ?: course.advice(showSkip = Settings.current.effectiveSkipAdvice()).takeIf { !over })?.let {
                             Text(it, style = MaterialTheme.typography.titleSmallEmphasized.nums(fontWeight = FontWeight.Bold), color = ink, textAlign = TextAlign.End)
                         }
                         Text(standing.label, style = MaterialTheme.typography.labelMedium, color = ink.copy(alpha = 0.8f), textAlign = TextAlign.End)
@@ -233,7 +256,11 @@ private fun Hero(course: AttendanceCourse, insights: Boolean, over: Boolean) {
                     "$threshold%",
                     Modifier.fillMaxWidth().padding(top = 2.dp, bottom = Space.lg).layout { m, c ->
                         val p = m.measure(c.copy(minWidth = 0))
-                        layout(c.maxWidth, p.height) { p.place((c.maxWidth * (threshold / 100f) - p.width / 2f).roundToInt(), 0) }
+                        // Clamp inside the track: a threshold near an edge (or
+                        // a narrow sheet) must not place the label off-card.
+                        val x = (c.maxWidth * (threshold / 100f) - p.width / 2f).roundToInt()
+                            .coerceIn(0, (c.maxWidth - p.width).coerceAtLeast(0))
+                        layout(c.maxWidth, p.height) { p.place(x, 0) }
                     },
                     style = MaterialTheme.typography.labelSmallSemiBold,
                     color = ink.copy(alpha = 0.75f),
@@ -241,11 +268,11 @@ private fun Hero(course: AttendanceCourse, insights: Boolean, over: Boolean) {
             }
         }
         val stats = if (insights) {
-            val attended = course.sessionsAttended
-            val held = course.sessionsHeld
+            val attended = course.countedAttended
+            val held = course.countedHeld
             listOf("$attended" to "Attended", "${held - attended}" to "Missed", "$held" to if (course.isLab) "Sessions" else "Classes")
         } else {
-            listOf("${course.attended}" to "Attended", "${course.total}" to "Total")
+            listOf("${course.attended.coerceAtLeast(0)}" to "Attended", "${course.total.coerceAtLeast(0)}" to "Total")
         }
         val outer = AppTheme.shapes.cornerRadius(22.dp)
         val inner = AppTheme.shapes.cornerRadius(8.dp)

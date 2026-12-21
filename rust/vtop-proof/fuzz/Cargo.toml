@@ -1,5 +1,7 @@
 # Fuzz targets for `vtop-proof` (`cargo fuzz run <target>`).
-# Its own workspace, so the main workspace (`cargo test --workspace`) never builds it on stable.
+# Its own workspace, so the main workspace (`cargo test --workspace`) never builds it.
+# No mise task or Cargo.lock yet (unlike vtop-proto/fuzz): run manually with
+# cargo-fuzz on the pinned nightly; generate and commit a lockfile then.
 [package]
 name = "vtop-proof-fuzz"
 version = "0.0.0"

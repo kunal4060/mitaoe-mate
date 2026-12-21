@@ -60,11 +60,15 @@ fun AttendanceScreen() {
         isEmpty = { it.courses.isEmpty() },
         empty = { EmptyView(Lucide.ClipboardList, "No attendance yet", Modifier.testTag("attendance.empty")) },
     ) { data ->
+        // One row per course key: a duplicated key from a drifted cache
+        // crashes the list's item keys (and double-counts the filter
+        // chips), so every surface below reads the deduped list.
+        val courses = remember(data.courses) { data.courses.distinctBy { it.key } }
         // Read again when a history lands too: what is held but not posted yet counts from it.
         val outlook = if (insights) rememberOutlook(data to Histories.arrived.values.sum()) else emptyMap()
-        val labs = remember(data.courses) { data.courses.count { it.isLab } }
-        val pages = remember(labs, data.courses.size) { if (labs in 1..<data.courses.size) Kind.entries else listOf(Kind.All) }
-        val counts = remember(data.courses.size, labs) { mapOf(Kind.All to data.courses.size, Kind.Theory to data.courses.size - labs, Kind.Lab to labs) }
+        val labs = remember(courses) { courses.count { it.isLab } }
+        val pages = remember(labs, courses.size) { if (labs in 1..<courses.size) Kind.entries else listOf(Kind.All) }
+        val counts = remember(courses.size, labs) { mapOf(Kind.All to courses.size, Kind.Theory to courses.size - labs, Kind.Lab to labs) }
         val pager = rememberSyncedPager(pages, filter) { kind ->
             filter = kind
             flow("attendance.filter") { id -> Log.info("ui.attendance", "filter ${kind.name.lowercase()} (swipe)", id, mapOf("filter" to kind.name.lowercase(), "by" to "swipe")) }
@@ -73,19 +77,27 @@ fun AttendanceScreen() {
         ScrollToTopOnReselect(lists[pages[pager.currentPage.coerceIn(0, pages.lastIndex)].ordinal])
         LaunchedEffect(pager.settledPage) {
             val kind = pages.getOrNull(pager.settledPage) ?: return@LaunchedEffect
-            StateRegistry.report("ui.attendance", mapOf("filter" to kind.name.lowercase(), "shown" to data.courses.of(kind).size, "debarred" to data.courses.count { it.debarred }))
+            StateRegistry.report("ui.attendance", mapOf("filter" to kind.name.lowercase(), "shown" to courses.of(kind).size, "debarred" to courses.count { it.debarred }))
         }
         val canSkipDay = remember(insights, outlook) { insights && outlook.values.any { it.days.isNotEmpty() } }
         LaunchedEffect(insights) {
             if (!insights && skipDay) skipDay = false
         }
+        // An open course a refresh removed must not linger in saved
+        // state: the sheet would reopen by itself if the key returns.
+        LaunchedEffect(courses) {
+            if (open != null && courses.none { it.key == open }) open = null
+        }
         Column(Modifier.fillMaxSize()) {
+            DemoDataLabel(Modifier.padding(start = Space.sm, end = Space.sm, top = Space.xs, bottom = Space.xs))
             if (pages.size > 1 || canSkipDay) Row(
                 Modifier.padding(start = Space.sm, top = Space.xs, end = Space.sm, bottom = Space.sm),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (pages.size > 1) KindFilter(
-                    pages[pager.targetPage],
+                    // Clamped like the reselect list below: pages can shrink
+                    // (last lab course gone) before the pager settles.
+                    pages[pager.targetPage.coerceIn(pages.indices)],
                     counts,
                     onSelect = { kind ->
                         filter = kind
@@ -112,13 +124,18 @@ fun AttendanceScreen() {
                     )
                 }
             }
-            HorizontalPager(pager, Modifier.weight(1f).testTag("attendance.pager"), key = { pages[it].name }) { i ->
-                CourseList(data.courses.of(pages[i]), lists[pages[i].ordinal], outlook, { open = it }, Modifier.testTag("attendance.list.${pages[i].name.lowercase()}"))
+            // getOrNull: pages can shrink (last lab course gone) while the
+            // pager still holds the old page index; a stale index must
+            // render nothing for a frame, not crash.
+            HorizontalPager(pager, Modifier.weight(1f).testTag("attendance.pager"), key = { pages.getOrNull(it)?.name ?: "gone.$it" }) { i ->
+                pages.getOrNull(i)?.let { kind ->
+                    CourseList(courses.of(kind), lists[kind.ordinal], outlook, { open = it }, Modifier.testTag("attendance.list.${kind.name.lowercase()}"))
+                }
             }
         }
-        if (insights && skipDay) SkipDaySheet(data.courses, outlook) { skipDay = false }
-        data.courses.firstOrNull { it.key == open }?.let { course ->
-            CourseSheet(course.key, course.name.ifBlank { course.code }) {
+        if (insights && skipDay) SkipDaySheet(courses, outlook) { skipDay = false }
+        courses.firstOrNull { it.key == open }?.let { course ->
+            CourseSheet(course.key, course.displayName) {
                 open = null
                 scope.logAction("attendance.detail.close", "ui.attendance", "close ${course.key}", mapOf("course" to course.key))
             }

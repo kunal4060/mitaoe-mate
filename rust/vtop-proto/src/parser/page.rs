@@ -10,8 +10,15 @@ const ALERT_CLASSES: [&str; 2] = ["text-danger", "text-center"];
 /// Reads `var`/`let`/`const <name> = "<value>"` (either quote style) out of inline script,
 /// requiring exact identifier boundaries so `id` never matches `identity`.
 pub fn extract_javascript_var(page: &str, name: &str) -> Option<String> {
+    if name.is_empty() {
+        return None;
+    }
     let is_ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'$';
     let bytes = page.as_bytes();
+    // The earliest declaration in the page, whichever keyword it uses:
+    // searching keyword by keyword would let a later `var` beat an
+    // earlier `let`/`const` for the same name.
+    let mut best: Option<(usize, String)> = None;
     for keyword in ["var", "let", "const"] {
         let mut offset = 0;
         while let Some(rel) = page.get(offset..).and_then(|s| s.find(keyword)) {
@@ -43,17 +50,56 @@ pub fn extract_javascript_var(page: &str, name: &str) -> Option<String> {
             if quote != '"' && quote != '\'' {
                 continue;
             }
-            if let Some((value, _)) = after_eq.get(quote.len_utf8()..)?.split_once(quote) {
-                return Some(value.to_string());
+            // The quoted value, honouring backslash escapes so an escaped
+            // quote inside it does not end it early.
+            let mut value = String::new();
+            let mut escaped = false;
+            let mut closed = false;
+            for ch in after_eq.chars().skip(1) {
+                if escaped {
+                    value.push(match ch {
+                        'n' => '\n',
+                        't' => '\t',
+                        'r' => '\r',
+                        'b' => '\u{8}',
+                        'f' => '\u{c}',
+                        'v' => '\u{b}',
+                        '0' => '\0',
+                        other => other,
+                    });
+                    escaped = false;
+                } else if ch == '\\' {
+                    escaped = true;
+                } else if ch == quote {
+                    closed = true;
+                    break;
+                } else {
+                    value.push(ch);
+                }
+            }
+            let value = value.trim();
+            if closed && !value.is_empty() {
+                if best.as_ref().is_none_or(|(at, _)| kw_start < *at) {
+                    best = Some((kw_start, value.to_string()));
+                }
+                // First valid declaration for this keyword is its earliest.
+                break;
             }
         }
     }
-    None
+    best.map(|(_, value)| value)
 }
 
 fn non_empty_value(attrs: Attrs<'_>) -> Option<String> {
     let value = attrs.get("value")?;
-    (!value.trim().is_empty()).then(|| value.into_owned())
+    let value = value.trim();
+    (!value.is_empty()).then(|| value.to_string())
+}
+
+fn is_hidden_input(attrs: Attrs<'_>) -> bool {
+    attrs
+        .get("type")
+        .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("hidden"))
 }
 
 pub fn extract_csrf_token(page: &str) -> Option<String> {
@@ -73,7 +119,7 @@ pub fn extract_registration_number(page: &str) -> Option<String> {
     for tok in Tags::new(page) {
         if let Tag::Start { name, attrs, .. } = tok
             && name.eq_ignore_ascii_case("input")
-            && attrs.eq_attr("type", "hidden")
+            && is_hidden_input(attrs)
             && attrs.eq_attr("name", "authorizedIDX")
             && let Some(value) = non_empty_value(attrs)
         {
@@ -96,7 +142,7 @@ pub fn extract_session_fields(page: &str) -> (Option<String>, Option<String>) {
                 csrf = non_empty_value(attrs);
             }
             if registration.is_none()
-                && attrs.eq_attr("type", "hidden")
+                && is_hidden_input(attrs)
                 && attrs.eq_attr("name", "authorizedIDX")
             {
                 registration = non_empty_value(attrs);
@@ -120,14 +166,24 @@ pub fn extract_captcha_data(page: &str) -> Option<String> {
         if let Tag::Start { name, attrs, .. } = tok
             && name.eq_ignore_ascii_case("img")
             && let Some(src) = attrs.get("src")
-            && src.starts_with("data:image/")
-            && src.contains("base64,")
+            // The scheme and the `base64` marker are case-insensitive,
+            // and a padded attribute value is still the same URL.
+            && let src = src.trim()
+            && src
+                .get(..11)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("data:image/"))
+            && src.split_once(',').is_some_and(|(header, data)| {
+                header
+                    .split(';')
+                    .any(|part| part.trim().eq_ignore_ascii_case("base64"))
+                    && !data.trim().is_empty()
+            })
         {
             if attrs.has_all_classes(&CAPTCHA_CLASSES) {
-                return Some(src.into_owned());
+                return Some(src.to_owned());
             }
             if fallback.is_none() {
-                fallback = Some(src.into_owned());
+                fallback = Some(src.to_owned());
             }
         }
     }
@@ -141,7 +197,10 @@ pub fn login_alert_message(page: &str) -> Option<String> {
             && attrs.has_all_classes(&ALERT_CLASSES)
             && attrs.eq_attr("role", "alert")
     }) {
-        return Some(word_text(element.inner));
+        let text = word_text(element.inner);
+        if !text.is_empty() {
+            return Some(text);
+        }
     }
 
     let mut fallback: Option<String> = None;
@@ -258,6 +317,31 @@ mod tests {
             Some("xyz")
         );
         assert_eq!(extract_csrf_token("<p>nothing</p>"), None);
+        // An empty script value is no token, and a later one still counts.
+        assert_eq!(
+            extract_csrf_token(r#"<script>var csrfValue = ""; var csrfValue = "tok";</script>"#)
+                .as_deref(),
+            Some("tok")
+        );
+        assert_eq!(
+            extract_csrf_token(r#"<input name="_csrf" value="  abc  ">"#).as_deref(),
+            Some("abc")
+        );
+        // Document order wins across keywords, and an escaped quote does
+        // not end the value.
+        assert_eq!(
+            extract_javascript_var(
+                r#"<script>let csrfValue = 'first'; var csrfValue = "second";</script>"#,
+                "csrfValue"
+            )
+            .as_deref(),
+            Some("first")
+        );
+        assert_eq!(
+            extract_javascript_var(r"<script>var id = 'a\'b';</script>", "id").as_deref(),
+            Some("a'b")
+        );
+        assert_eq!(extract_javascript_var("var = 'x';", ""), None);
     }
 
     #[test]
@@ -305,6 +389,11 @@ mod tests {
         assert_eq!(
             extract_captcha_data(fallback).as_deref(),
             Some("data:image/png;base64,BBBB")
+        );
+        let upper = r#"<img src=" DATA:IMAGE/JPEG;BASE64,AAAA ">"#;
+        assert_eq!(
+            extract_captcha_data(upper).as_deref(),
+            Some("DATA:IMAGE/JPEG;BASE64,AAAA")
         );
     }
 

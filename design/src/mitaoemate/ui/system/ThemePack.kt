@@ -59,6 +59,50 @@ data class ThemeParam(
     val unit: String = "",
 )
 
+/**
+ * A pack-declared param safe to render as a slider and persist, or null when its key
+ * could never survive [DesignConfig.normalized] (blank/over-long/non-token chars).
+ * Non-finite or inverted ranges fall back to the 0..1 token range — a NaN/inverted
+ * `valueRange` crashes the Material slider — and the default clamps into range.
+ */
+private fun String.dropLoneHighSurrogate(): String =
+    if (lastOrNull()?.isHighSurrogate() == true) dropLast(1) else this
+
+internal fun ThemeParam.sanitizedOrNull(): ThemeParam? {
+    val cleanKey = key.trim()
+    if (cleanKey.isEmpty() || cleanKey.length > DesignConfig.MAX_ID_CHARS) return null
+    if (!cleanKey.all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == '_' || it == '-' || it == '.' }) return null
+    // Bounds also clamp to the persistence cap: withParam stores at most
+    // ±MAX_PARAM_ABS, so a wider declared range (0..1e30) would let the slider
+    // travel where the saved value can never follow, snapping back on release.
+    // An inverted range (min 5, max 3) falls back to 0..1 as documented above:
+    // maxOf(hi, lo) instead collapsed it to a degenerate 5..5 slider that
+    // could never move and read 0% in Theme Studio. An equal range (5..5)
+    // is the same degenerate slider, and clamping can manufacture one from a
+    // range wholly past the cap (2000..3000 -> 1000..1000), so both fall back.
+    val rawLo = if (min.isFinite()) min else 0f
+    val rawHi = if (max.isFinite()) max else 1f
+    var lo = (if (rawHi <= rawLo) 0f else rawLo)
+        .coerceIn(-DesignConfig.MAX_PARAM_ABS, DesignConfig.MAX_PARAM_ABS)
+    var hi = (if (rawHi <= rawLo) 1f else rawHi)
+        .coerceIn(-DesignConfig.MAX_PARAM_ABS, DesignConfig.MAX_PARAM_ABS)
+    if (hi <= lo) {
+        lo = 0f
+        hi = 1f
+    }
+    val cleanDefault = if (default.isFinite()) default.coerceIn(lo, hi) else lo
+    return copy(
+        key = cleanKey,
+        // Label/unit render in a fixed slider row; bound them like every other
+        // persisted string instead of letting a pack blow the row out.
+        label = label.trim().take(64).dropLoneHighSurrogate().ifBlank { cleanKey },
+        default = cleanDefault,
+        min = lo,
+        max = hi,
+        unit = unit.trim().take(16).dropLoneHighSurrogate(),
+    )
+}
+
 @Immutable
 interface SurfaceRenderer {
     val id: String
@@ -300,27 +344,69 @@ interface ThemePack {
 
 @Immutable
 class ThemeRegistry(packs: List<ThemePack>) {
+    // Duplicate pack/renderer/preset IDs: first registration wins, later ones are
+    // ignored (presets were the one list not deduped, so two packs sharing a
+    // preset ID showed duplicate preset cards). Reserved/unreachable IDs drop:
+    // an atmosphere called ATMOSPHERE_NONE can never render (resolveDesign maps
+    // "none" to null) yet its params still surfaced as sliders, and a blank
+    // palette ID can never be selected (normalized() maps it to null, the
+    // "Follow App" chip) yet showed as a duplicate chip. The same applies to
+    // every axis/palette ID normalized() would rewrite (spaces, non-token
+    // chars, over-long): its chip could never show selected, and tapping it
+    // stored a different ID that landed on the fallback — or on a colliding
+    // renderer whose ID is the sanitized form ("a b" vs "ab").
     val packs: List<ThemePack> = packs.distinctBy { it.id }
-    val presets: List<DesignPreset> = this.packs.mapNotNull { it.preset }
-    val surfaces: List<SurfaceRenderer> = this.packs.flatMap { it.surfaces }.distinctBy { it.id }
-    val controls: List<ControlRenderer> = this.packs.flatMap { it.controls }.distinctBy { it.id }
-    val navBars: List<NavBarRenderer> = this.packs.flatMap { it.navBars }.distinctBy { it.id }
-    val atmospheres: List<AtmosphereRenderer> = this.packs.flatMap { it.atmospheres }.distinctBy { it.id }
-    val palettes: List<ThemePalette> = this.packs.flatMap { it.palettes }.distinctBy { it.id }
+    // Presets take the same ID filter as every axis: an ID normalized() would
+    // rewrite ("a b" -> "ab", over-long) otherwise showed a card whose stored
+    // presetId could never equal it, and a second pack registering the
+    // sanitized form ("ab") produced two cards for one stored ID.
+    val presets: List<DesignPreset> =
+        this.packs.mapNotNull { it.preset }.filter { isValidDesignId(it.id) }.distinctBy { it.id }
+    val surfaces: List<SurfaceRenderer> =
+        this.packs.flatMap { it.surfaces }.filter { isValidDesignId(it.id) }.distinctBy { it.id }
+    val controls: List<ControlRenderer> =
+        this.packs.flatMap { it.controls }.filter { isValidDesignId(it.id) }.distinctBy { it.id }
+    val navBars: List<NavBarRenderer> =
+        this.packs.flatMap { it.navBars }.filter { isValidDesignId(it.id) }.distinctBy { it.id }
+    val atmospheres: List<AtmosphereRenderer> = this.packs.flatMap { it.atmospheres }
+        .filter { it.id != ATMOSPHERE_NONE && isValidDesignId(it.id) }.distinctBy { it.id }
+    val palettes: List<ThemePalette> =
+        this.packs.flatMap { it.palettes }.filter { isValidDesignId(it.id) }.distinctBy { it.id }
 
-    fun preset(id: String): DesignPreset = presets.firstOrNull { it.id == id } ?: presets.first()
-    fun surface(id: String): SurfaceRenderer = surfaces.firstOrNull { it.id == id } ?: surfaces.first()
-    fun controls(id: String): ControlRenderer = controls.firstOrNull { it.id == id } ?: controls.first()
-    fun navBar(id: String): NavBarRenderer = navBars.firstOrNull { it.id == id } ?: navBars.first()
+    // An axis no registered pack contributes (empty registry, atmosphere-only pack in
+    // a preview/test) falls back to the built-in Expressive renderer instead of
+    // throwing NoSuchElementException from first() during composition.
+    fun preset(id: String): DesignPreset =
+        presets.firstOrNull { it.id == id } ?: presets.firstOrNull() ?: ExpressivePack.preset!!
+    fun surface(id: String): SurfaceRenderer =
+        surfaces.firstOrNull { it.id == id } ?: surfaces.firstOrNull() ?: ExpressivePack.surfaces.first()
+    fun controls(id: String): ControlRenderer =
+        controls.firstOrNull { it.id == id } ?: controls.firstOrNull() ?: ExpressivePack.controls.first()
+    fun navBar(id: String): NavBarRenderer =
+        navBars.firstOrNull { it.id == id } ?: navBars.firstOrNull() ?: ExpressivePack.navBars.first()
     fun atmosphere(id: String): AtmosphereRenderer? = atmospheres.firstOrNull { it.id == id }
     fun palette(id: String?): ThemePalette? = id?.let { key -> palettes.firstOrNull { it.id == key } }
 
-    fun activeParams(config: DesignConfig): List<ThemeParam> = buildList {
-        addAll(surface(config.surfaceId).params)
-        addAll(controls(config.controlsId).params)
-        addAll(navBar(config.navBarId).params)
-        atmosphere(config.atmosphereId)?.let { addAll(it.params) }
-    }.distinctBy { it.key }
+    fun activeParams(config: DesignConfig): List<ThemeParam> {
+        val declared = buildList {
+            addAll(surface(config.surfaceId).params)
+            addAll(controls(config.controlsId).params)
+            addAll(navBar(config.navBarId).params)
+            atmosphere(config.atmosphereId)?.let { addAll(it.params) }
+        }.mapNotNull { it.sanitizedOrNull() }
+            .distinctBy { it.key }
+        // Params past the persistence cap could be slid but never saved; don't
+        // offer them. The cap counts what is already stored, not just this
+        // list: an imported theme can fill all MAX_PARAMS slots with keys no
+        // active pack declares, and withParam then refuses every new key, so
+        // each offered slider would snap back dead. Keys already stored
+        // always update and stay offered; new keys get only the free slots.
+        val stored = config.normalized().params
+        var freeSlots = (DesignConfig.MAX_PARAMS - stored.size).coerceAtLeast(0)
+        return declared.filter { param ->
+            param.key in stored || freeSlots-- > 0
+        }.take(DesignConfig.MAX_PARAMS)
+    }
 
     companion object {
         val Default: ThemeRegistry by lazy { ThemeRegistry(listOf(ExpressivePack, BuiltInExtrasPack)) }

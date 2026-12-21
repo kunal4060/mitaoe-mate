@@ -428,7 +428,7 @@ async fn the_password_never_goes_without_consent() {
 
     // Unasked without a remembered yes: refused, and nobody is asked.
     let gate = gates::no(&core);
-    let unasked = core.save_password_with("f", "save", false, None).await;
+    let unasked = core.save_password_with("f", "save", false, false, None).await;
     assert!(matches!(unasked, Err(CoreError::ConsentDenied)));
     assert_eq!(gate.asks(), 0);
     assert!(
@@ -440,9 +440,32 @@ async fn the_password_never_goes_without_consent() {
             .any(|r| r.path == "account:saveCredentials")
     );
 
-    // A remembered yes lets the unasked resend go.
+    // A remembered cookie-only yes does NOT let the password go: the grant is scoped to
+    // the cookie payload (and its action/server), so the unasked resend is still refused.
     gates::remember(&core, CookieKind::Account);
-    core.save_password_with("f", "save", false, None)
+    let cookie_only = core.save_password_with("f", "save", false, false, None).await;
+    assert!(matches!(cookie_only, Err(CoreError::ConsentDenied)));
+    assert_eq!(gate.asks(), 0);
+    assert!(
+        !edge
+            .lock()
+            .unwrap()
+            .requests
+            .iter()
+            .any(|r| r.path == "account:saveCredentials")
+    );
+
+    // Only a remembered grant for this exact cookie+password scope lets it go.
+    gates::remember_scope(
+        &core,
+        vmate_domain::policy::consent::ConsentScope::new(
+            CookieKind::Account,
+            vmate_domain::policy::consent::CookiePayload::CookieAndPassword,
+            "save",
+            &consent::host(&core.forwarding_server()),
+        ),
+    );
+    core.save_password_with("f", "save", false, false, None)
         .await
         .unwrap();
     assert!(
@@ -486,11 +509,11 @@ async fn the_password_goes_sealed_only_when_the_server_can_get_the_code() {
         delete_after_reading: true,
     };
     let gate = consent::tests::yes(&core);
-    core.save_password_with("f", "save", true, Some(gmail))
+    core.save_password_with("f", "save", true, true, Some(gmail))
         .await
         .unwrap();
     assert!(
-        core.save_password_with("f", "save", true, None)
+        core.save_password_with("f", "save", true, true, None)
             .await
             .is_err()
     );
@@ -511,4 +534,31 @@ async fn the_password_goes_sealed_only_when_the_server_can_get_the_code() {
     );
     assert!(sent.get("accountToken").is_none());
     assert!(sent.get("session").is_none());
+}
+
+#[tokio::test]
+async fn unsupported_account_ops_fail_instead_of_reporting_success() {
+    let (core, _edge, _server) = linked("unsupported-ops").await;
+    // Nothing canned: the fake server has none of these functions.
+    assert!(core.remove_phone("f".into(), "p2".into()).await.is_err());
+    assert!(core.forget_server_password("f".into()).await.is_err());
+    assert!(core.delete_server_account("f".into()).await.is_err());
+    // A deletion that never happened forgets nothing here.
+    assert!(core.device().refresh.is_some());
+}
+
+#[tokio::test]
+async fn another_servers_mailbox_is_never_asked_about_or_forgotten() {
+    let (core, edge, _server) = linked("other-server-mailbox").await;
+    mailbox(&core, "https://other.invalid");
+    let phones = core.forwarding_phones("f".into()).await;
+    assert!(matches!(
+        phones,
+        Err(CoreError::ForwardingOff {
+            kind: ForwardingOffKind::NotSetUp,
+            ..
+        })
+    ));
+    assert!(core.saved_mailbox().is_some());
+    assert!(paths(&edge).is_empty());
 }

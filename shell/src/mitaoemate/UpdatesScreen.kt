@@ -14,7 +14,6 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.style.*
-import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.composables.icons.lucide.ChevronDown
@@ -38,6 +37,7 @@ import mitaoemate.ui.rememberGuide
 import mitaoemate.ui.showToast
 import mitaoemate.core.GuideRelease
 import mitaoemate.core.GuideSection
+import mitaoemate.platform.Platform
 import mitaoemate.ui.tappable
 
 private const val GITHUB = "https://github.com/kunal4060/mitaoe-mate"
@@ -62,8 +62,13 @@ fun UpdatesScreen() {
                     loaded.problem?.let { ProblemView(it, loaded.retry.takeIf { _ -> it.retryable }) } ?: LoadingIndicator()
                 }
             }
-            updates?.releases?.firstOrNull()?.let { release -> item(release.version) { LatestRelease(release) } }
-            val earlier = updates?.releases?.drop(1).orEmpty()
+            // Guide data is remote: duplicate versions would collide as LazyColumn keys
+            // and crash, so first occurrence wins (same rule as ThemeRegistry).
+            val releases = updates?.releases?.distinctBy { it.version }.orEmpty()
+            // Prefixed: a remote version literally named "hero"/"credits" must not
+            // collide with this column's own item keys and crash the LazyColumn.
+            releases.firstOrNull()?.let { release -> item("release.${release.version}") { LatestRelease(release) } }
+            val earlier = releases.drop(1)
             if (earlier.isNotEmpty()) item("earlier") { EarlierReleases(earlier) }
             if (updates != null && updates.features.isNotEmpty()) item("features") { FeatureSections(updates.features) }
             item("credits") { Credits() }
@@ -76,7 +81,6 @@ fun UpdatesScreen() {
 private fun Hero(version: String?) {
     val scheme = MaterialTheme.colorScheme
     val tones = AppTheme.tones
-    val uri = LocalUriHandler.current
     val host = LocalHostAppActions.current
     Column(
         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).clip(MaterialTheme.shapes.extraLarge)
@@ -92,11 +96,16 @@ private fun Hero(version: String?) {
             StatusChip(
                 version?.let { "Version $it" } ?: "Version",
                 tones.accentTone,
-                Modifier.clip(MaterialTheme.shapes.small).clickable(onClick = rememberDeveloperTaps()).testTag("updates.version"),
+                // Null in release: the chip is plain text there, not a clickable
+                // no-op. In debug it is a real button for accessibility services,
+                // with the 48dp minimum target the bare chip (~26dp tall) missed.
+                Modifier.clip(MaterialTheme.shapes.small)
+                    .then(rememberDeveloperTaps()?.let { taps -> Modifier.minimumInteractiveComponentSize().clickable(onClick = taps, role = Role.Button) } ?: Modifier)
+                    .testTag("updates.version"),
                 Lucide.Sparkles,
                 solid = true,
             )
-            HeroLink("Source code", "updates.hero.github", Lucide.Github) { uri.openUri(GITHUB) }
+            HeroLink("Source code", "updates.hero.github", Lucide.Github) { openLink(GITHUB) }
         }
     }
 }
@@ -113,17 +122,41 @@ private fun HeroLink(label: String, tag: String, icon: ImageVector, onClick: () 
         Icon(icon, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurface)
     }
 
+/**
+ * First sentence as the headline, the remainder as the expandable rest. Remote
+ * guide text: a leading ". " is not a sentence (it rendered a lone "." headline),
+ * and an abbreviation's dot ("e.g. Fixed…") does not end the first sentence.
+ */
+internal fun releaseHeadline(rawSummary: String, version: String): Pair<String, String?> {
+    val summary = rawSummary.trim()
+    if (summary.isBlank()) return "Version $version" to null
+    var cut = summary.indexOf(". ")
+    while (cut > 0) {
+        // Single letter before the dot, itself preceded by a dot/space/start:
+        // an abbreviation initial, not a sentence end.
+        val abbreviation = summary[cut - 1].isLetter() &&
+            (cut < 2 || summary[cut - 2] == '.' || summary[cut - 2].isWhitespace())
+        if (!abbreviation) break
+        cut = summary.indexOf(". ", cut + 2)
+    }
+    if (cut <= 0) return summary to null
+    return summary.substring(0, cut + 1) to summary.substring(cut + 2).takeIf { it.isNotBlank() }
+}
+
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun LatestRelease(release: GuideRelease) {
     val scheme = MaterialTheme.colorScheme
-    var picked by rememberSaveable { mutableStateOf<String?>(null) }
-    var expanded by rememberSaveable { mutableStateOf(false) }
-    var allNotes by rememberSaveable { mutableStateOf(false) }
-    val section = picked?.takeIf { p -> release.sections.any { it.title == p } } ?: release.sections.first().title
-    val cut = release.summary.indexOf(". ")
-    val headline = if (cut < 0) release.summary else release.summary.substring(0, cut + 1)
-    val rest = if (cut < 0) null else release.summary.substring(cut + 2)
+    // Keyed by version: a newer release must not inherit the old one's picked
+    // section / expanded summary / show-all state.
+    var picked by rememberSaveable(release.version) { mutableStateOf<String?>(null) }
+    var expanded by rememberSaveable(release.version) { mutableStateOf(false) }
+    var allNotes by rememberSaveable(release.version) { mutableStateOf(false) }
+    // Duplicate section titles would collide as ConnectedChoice keys; first wins.
+    val sections = release.sections.distinctBy { it.title }
+    // A release may ship with no note sections; section stays null and only the summary shows.
+    val section = picked?.takeIf { p -> sections.any { it.title == p } } ?: sections.firstOrNull()?.title
+    val (headline, rest) = releaseHeadline(release.summary, release.version)
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
         GroupTitle("What's new in ${release.version}")
         Column(
@@ -132,7 +165,7 @@ private fun LatestRelease(release: GuideRelease) {
         ) {
             Text(headline, style = MaterialTheme.typography.titleMediumEmphasized, color = scheme.onSurface)
             if (rest != null) {
-                var clipped by remember { mutableStateOf(false) }
+                var clipped by remember(release.version, rest) { mutableStateOf(false) }
                 Text(
                     rest,
                     Modifier.padding(top = 6.dp),
@@ -145,24 +178,33 @@ private fun LatestRelease(release: GuideRelease) {
                 if (clipped || expanded) MoreButton(if (expanded) "Show less" else "Read more", expanded, "updates.summary") { expanded = !expanded }
             }
         }
-        ConnectedChoice(
-            release.sections.map { it.title },
-            section,
-            { picked = it; allNotes = false },
-            tag = "updates.section",
-            key = { it },
-            label = { title -> "$title · ${release.sections.first { it.title == title }.items.size}" },
-            modifier = Modifier.padding(top = 10.dp),
-        )
-        NoteSegments(release.sections.first { it.title == section }.items, Modifier.padding(top = 10.dp), if (allNotes) null else NOTES_SHOWN) { allNotes = true }
+        if (section == null) {
+            Text(
+                "No detailed notes for this release.",
+                Modifier.padding(top = 10.dp).testTag("updates.release.empty"),
+                style = MaterialTheme.typography.bodyMedium,
+                color = scheme.onSurfaceVariant,
+            )
+        } else {
+            ConnectedChoice(
+                sections.map { it.title },
+                section,
+                { picked = it; allNotes = false },
+                tag = "updates.section",
+                key = { it },
+                label = { title -> "$title · ${sections.first { it.title == title }.items.size}" },
+                modifier = Modifier.padding(top = 10.dp),
+            )
+            NoteSegments(sections.first { it.title == section }.items, Modifier.padding(top = 10.dp), if (allNotes) null else NOTES_SHOWN) { allNotes = true }
+        }
     }
 }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun EarlierReleases(releases: List<GuideRelease>) {
-    var open by rememberSaveable { mutableStateOf<String?>(null) }
-    var all by rememberSaveable { mutableStateOf(false) }
+    var open by rememberSaveable(releases.map { it.version }) { mutableStateOf<String?>(null) }
+    var all by rememberSaveable(releases.map { it.version }) { mutableStateOf(false) }
     val shapes = listOf(MaterialShapes.Clover4Leaf, MaterialShapes.Cookie7Sided, MaterialShapes.Pill, MaterialShapes.Sunny)
     ListGroup("Earlier versions") {
         releases.forEachIndexed { i, release ->
@@ -190,7 +232,7 @@ private fun ReleaseRow(release: GuideRelease, shape: Shape, open: Boolean, all: 
         ) {
             Box(Modifier.size(48.dp).background(if (open) scheme.primary else scheme.secondaryContainer, shape), Alignment.Center) {
                 Text(
-                    release.version.substringBeforeLast('.'),
+                    release.version.substringBeforeLast('.').ifBlank { "—" },
                     style = MaterialTheme.typography.labelLargeEmphasized,
                     color = if (open) scheme.onPrimary else scheme.onSecondaryContainer,
                 )
@@ -198,8 +240,13 @@ private fun ReleaseRow(release: GuideRelease, shape: Shape, open: Boolean, all: 
             Column(Modifier.weight(1f)) {
                 Text(release.version, style = MaterialTheme.typography.titleMedium, color = scheme.onSurface)
                 if (!open) Text(release.summary, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    release.sections.forEach { (title, notes) -> StatusChip("${notes.size} ${title.lowercase()}", AppTheme.tones.accentTone) }
+                FlowRow(
+                    Modifier.padding(top = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    release.sections.distinctBy { it.title }
+                        .forEach { (title, notes) -> StatusChip("${notes.size} ${title.lowercase()}", AppTheme.tones.accentTone) }
                 }
             }
             Icon(if (open) Lucide.ChevronUp else Lucide.ChevronDown, null, tint = scheme.onSurfaceVariant)
@@ -207,15 +254,17 @@ private fun ReleaseRow(release: GuideRelease, shape: Shape, open: Boolean, all: 
         AnimatedVisibility(open) {
             Column {
                 Text(release.summary, Modifier.padding(top = 12.dp), style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
-                release.sections.forEach { (title, notes) ->
+                release.sections.distinctBy { it.title }.forEach { (title, notes) ->
                     Row(Modifier.padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(title, style = MaterialTheme.typography.titleSmall, color = scheme.primary)
                         Text("${notes.size}", style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant)
                     }
                     (if (all) notes else notes.take(NOTES_PER_SECTION)).forEach { NoteLine(it, Modifier.padding(top = 8.dp)) }
                 }
-                val total = release.sections.sumOf { it.items.size }
-                if (!all && release.sections.any { it.items.size > NOTES_PER_SECTION }) {
+                // Distinct, like the sections actually shown above: counting a
+                // duplicate-titled section's notes promises notes that never appear.
+                val total = release.sections.distinctBy { it.title }.sumOf { it.items.size }
+                if (!all && release.sections.distinctBy { it.title }.any { it.items.size > NOTES_PER_SECTION }) {
                     MoreButton("Show all $total notes", false, "updates.release.${release.version}.all", onShowAll)
                 }
             }
@@ -224,14 +273,17 @@ private fun ReleaseRow(release: GuideRelease, shape: Shape, open: Boolean, all: 
 }
 
 @Composable
-private fun FeatureSections(features: List<GuideSection>) {
-    var picked by rememberSaveable { mutableStateOf<String?>(null) }
-    var all by rememberSaveable { mutableStateOf(false) }
+private fun FeatureSections(rawFeatures: List<GuideSection>) {
+    // Duplicate titles would collide as tile tags/keys and first{} would shadow them.
+    val features = rawFeatures.distinctBy { it.title }
+    var picked by rememberSaveable(features.map { it.title }) { mutableStateOf<String?>(null) }
+    var all by rememberSaveable(features.map { it.title }) { mutableStateOf(false) }
+    if (features.isEmpty()) return
     val feature = picked?.takeIf { p -> features.any { it.title == p } } ?: features.first().title
     Column(Modifier.fillMaxWidth().padding(vertical = 12.dp)) {
         GroupTitle("What's in the app", Modifier.padding(horizontal = 16.dp))
         LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            itemsIndexed(features) { i, (title, notes) ->
+            itemsIndexed(features, key = { _, section -> section.title }) { i, (title, notes) ->
                 val icon = featureGroups.firstOrNull { it.first == title }?.second?.firstOrNull()?.icon ?: Lucide.Sparkles
                 SectionTile(title, notes.size, icon, sectionShape(i), title == feature) { picked = title; all = false }
             }
@@ -249,7 +301,9 @@ private fun SectionTile(title: String, count: Int, icon: ImageVector, shape: Sha
     val scheme = MaterialTheme.colorScheme
     Column(
         Modifier.width(96.dp).clip(MaterialTheme.shapes.extraLarge).background(if (on) scheme.primaryContainer else AppTheme.colors.card)
-            .tappable(onClick, if (on) "$title, shown" else title, Role.Tab).testTag("updates.feature_chip.$title")
+            .tappable(onClick, if (on) "$title, shown" else title, Role.Tab)
+            .semantics { selected = on }
+            .testTag("updates.feature_chip.$title")
             .padding(start = 6.dp, top = 12.dp, end = 6.dp, bottom = 10.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -270,13 +324,18 @@ private fun SectionTile(title: String, count: Int, icon: ImageVector, shape: Sha
 }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
+// Through the confined generic opener (https, public host, never payment-like),
+// never Compose's UriHandler: every egress in the app passes the same gate, so a
+// future remote-fed link here cannot become an unguarded hand-off.
+private fun openLink(url: String) {
+    if (!Platform.actions.openUrl(url)) {
+        showToast("Couldn't open the link", "No app on this phone can open it.", tone = ToastTone.Error)
+    }
+}
+
 @Composable
 private fun Credits() {
-    val uri = LocalUriHandler.current
-    fun open(url: String) {
-        runCatching { uri.openUri(url) }
-            .onFailure { showToast("Couldn't open the link", "No app on this phone can open it.", tone = ToastTone.Error) }
-    }
+    fun open(url: String) = openLink(url)
     ListGroup(
         "Credits",
         footer = "Design inspired by Vitap Mate by itsAster0 and contributors (MIT licensed). " +
@@ -298,7 +357,8 @@ private fun GroupTitle(text: String, modifier: Modifier = Modifier) = Text(
 
 @Composable
 private fun MoreButton(label: String, expanded: Boolean, tag: String, onClick: () -> Unit) = Row(
-    Modifier.padding(top = 6.dp).clip(MaterialTheme.shapes.small).tappable(onClick, label, Role.Button).testTag(tag).padding(vertical = 6.dp),
+    Modifier.padding(top = 6.dp).minimumInteractiveComponentSize().clip(MaterialTheme.shapes.small)
+        .tappable(onClick, label, Role.Button).testTag(tag).padding(vertical = 6.dp),
     horizontalArrangement = Arrangement.spacedBy(4.dp),
     verticalAlignment = Alignment.CenterVertically,
 ) {

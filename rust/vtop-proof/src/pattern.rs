@@ -68,6 +68,7 @@ fn err(msg: impl Into<String>) -> ProofError {
 pub fn validate(segs: &[Seg]) -> ProofResult<()> {
     let mut names = std::collections::BTreeSet::new();
     let mut body_starts = 0usize;
+    let mut content_lengths = 0usize;
     for (i, seg) in segs.iter().enumerate() {
         let next_lit = match segs.get(i + 1) {
             Some(Seg::Lit(l)) => l.first().copied(),
@@ -85,7 +86,12 @@ pub fn validate(segs: &[Seg]) -> ProofResult<()> {
                     return Err(err(format!("{name} appears twice")));
                 }
             }
-            Seg::Claim { name, byte_ok, .. } => {
+            Seg::Claim {
+                name, max, byte_ok, ..
+            } => {
+                if *max == 0 {
+                    return Err(err(format!("claim {name} has a zero maximum length")));
+                }
                 if !next_lit.is_some_and(|b| !byte_ok(b)) {
                     return Err(err(format!(
                         "claim {name} must be followed by a literal it cannot run into"
@@ -96,6 +102,10 @@ pub fn validate(segs: &[Seg]) -> ProofResult<()> {
                 }
             }
             Seg::ContentLength => {
+                content_lengths += 1;
+                if content_lengths > 1 {
+                    return Err(err("more than one Content-Length"));
+                }
                 if !next_lit.is_some_and(|b| !b.is_ascii_digit()) {
                     return Err(err(
                         "Content-Length must be followed by a non-digit literal",

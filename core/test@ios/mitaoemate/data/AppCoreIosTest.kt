@@ -18,8 +18,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeout
 import platform.Foundation.NSDate
-import platform.Foundation.NSFileManager
 import platform.Foundation.NSRunLoop
+import platform.Foundation.NSUUID
 import platform.Foundation.dateWithTimeIntervalSinceNow
 import platform.Foundation.runUntilDate
 import mitaoemate.core.DocSort
@@ -38,60 +38,81 @@ class AppCoreIosTest {
         run.getCompleted()
     }
 
-    private fun documents() = NSFileManager.defaultManager.contentsOfDirectoryAtPath(filesDir, null).orEmpty().map { it as String }.toSet()
-
     private suspend fun until(what: String, check: () -> Boolean) {
         repeat(500) { if (check()) return else delay(10) }
         error("never: $what")
     }
 
     @Test fun startsAndKeepsDocs() {
-        val before = documents()
-        try {
-            AppCore.startIos()
-            AppCore.startIos()
-            test {
-                assertNotNull(AppCore.await())
-                docs()
-            }
-        } finally {
-            (documents() - before).forEach { deleteFileIfExists(it) }
+        AppCore.startIos()
+        AppCore.startIos()
+        test {
+            assertNotNull(AppCore.await())
+            docs()
         }
     }
 
     private suspend fun docs() {
-        val stale = Docs.loaded().map { it.id }
-        stale.forEach { Docs.remove(it) }
-        Downloads.list().orEmpty().forEach { deleteFileIfExists(it.uri) }
+        // Scoped to this run's ids and file names, and cleaned up in the
+        // finally: this runs against the real Documents folder, so wiping
+        // every doc/download (or deleting whatever top-level entries boot
+        // created, settings included) would destroy a developer's data and
+        // make the result depend on what a previous run left behind.
+        Docs.loaded()
+        val previousSort = Docs.sort
+        val tag = NSUUID().UUIDString.take(8).lowercase()
+        val id1 = "erp:test-$tag-1"
+        val id2 = "erp:test-$tag-2"
+        val stem = "b_pass-$tag"
+        val notesName = "notes-$tag.txt"
+        try {
+            val bytes = byteArrayOf(1, 2, 3)
+            val first = Docs.save("a/b:pass-$tag", "application/pdf", bytes, "erp", id = id1)
+            assertEquals("mitaoemate/$stem.pdf", first.uri)
+            assertTrue(Docs.exists(first))
+            assertContentEquals(bytes, Docs.readBytes(first))
+            assertEquals("$filesDir/mitaoemate/$stem.pdf", Docs.pathOf(first))
+            assertEquals("application/pdf", Docs.mimeOf(first.file))
 
-        val bytes = byteArrayOf(1, 2, 3)
-        val first = Docs.save("a/b:pass", "application/pdf", bytes, "erp", id = "erp:1")
-        assertEquals("mitaoemate/b_pass.pdf", first.uri)
-        assertTrue(Docs.exists(first))
-        assertContentEquals(bytes, Docs.readBytes(first))
-        assertEquals("$filesDir/mitaoemate/b_pass.pdf", Docs.pathOf(first))
-        assertEquals("application/pdf", Docs.mimeOf(first.file))
+            // The same id again replaces the file; the same name under another id doesn't.
+            val again = Docs.save("$stem.pdf", null, byteArrayOf(4), "erp", id = id1)
+            assertFalse(Docs.exists(first))
+            val other = Docs.save(again.file, null, byteArrayOf(5), "erp", id = id2)
+            assertContentEquals(byteArrayOf(4), Docs.readBytes(again))
+            assertContentEquals(byteArrayOf(5), Docs.readBytes(other))
 
-        // The same id again replaces the file; the same name under another id doesn't.
-        val again = Docs.save("b_pass.pdf", null, byteArrayOf(4), "erp", id = "erp:1")
-        assertFalse(Docs.exists(first))
-        val other = Docs.save(again.file, null, byteArrayOf(5), "erp", id = "erp:2")
-        assertContentEquals(byteArrayOf(4), Docs.readBytes(again))
-        assertContentEquals(byteArrayOf(5), Docs.readBytes(other))
+            Docs.rename(id1, "Pass-$tag")
+            until("renamed") { Docs.byId(id1)?.name == "Pass-$tag" }
+            Docs.sort = DocSort.NAME_ASCENDING
+            until("sorted") { Docs.sort == DocSort.NAME_ASCENDING }
 
-        Docs.rename("erp:1", "Pass")
-        until("renamed") { Docs.byId("erp:1")?.name == "Pass" }
-        Docs.sort = DocSort.NAME_ASCENDING
-        until("sorted") { Docs.sort == DocSort.NAME_ASCENDING }
+            // What the student does in the Files app.
+            deleteFileIfExists(assertNotNull(other.uri))
+            writeFileBytes("mitaoemate/$notesName", "hello".encodeToByteArray())
+            Docs.refresh()
+            until("caught up") { Docs.byId(id2) == null && Docs.docs.any { it.file == notesName } }
 
-        // What the student does in the Files app.
-        deleteFileIfExists(other.uri!!)
-        writeFileBytes("mitaoemate/notes.txt", "hello".encodeToByteArray())
-        Docs.refresh()
-        until("caught up") { Docs.byId("erp:2") == null && Docs.docs.any { it.file == "notes.txt" } }
-
-        Docs.remove("erp:1")
-        until("removed") { Docs.byId("erp:1") == null }
-        assertNull(readFileBytes(again.uri!!))
+            Docs.remove(id1)
+            until("removed") { Docs.byId(id1) == null }
+            assertNull(readFileBytes(assertNotNull(again.uri)))
+        } finally {
+            // Only this run's entries/files, and the sort it borrowed. Every
+            // step is guarded: one cleanup failure must not skip the rest
+            // (the borrowed sort included) or mask the real failure.
+            runCatching { Docs.remove(id1) }
+            runCatching { Docs.remove(id2) }
+            runCatching { deleteFileIfExists("mitaoemate/$notesName") }
+            runCatching {
+                Docs.refresh()
+                until("notes cleaned up") { Docs.docs.none { it.file == notesName } }
+            }
+            // Await the restore like the change itself: the setter lands
+            // asynchronously, and an unawaited restore leaks this run's sort
+            // into whatever runs next in the shared Documents folder.
+            runCatching {
+                Docs.sort = previousSort
+                until("sort restored") { Docs.sort == previousSort }
+            }
+        }
     }
 }

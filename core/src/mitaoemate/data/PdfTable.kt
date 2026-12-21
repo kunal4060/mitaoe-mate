@@ -34,9 +34,22 @@ internal fun PdfCanvas.draw(title: String, lines: List<String>, tables: List<Pdf
     fun row(cells: List<String>, weights: List<Float>, header: Boolean) {
         room(ROW)
         y += ROW
+        // A missing, zero, negative or non-finite weight must not crash the
+        // export (index/sum) or hand the canvas a NaN/negative column: that
+        // column falls back to an equal share.
+        val rawShares = cells.indices.map { i ->
+            weights.getOrNull(i)?.takeIf { it.isFinite() && it > 0f } ?: 1f
+        }
+        // Normalise by the largest share before summing (as MarksBar
+        // does): finite-but-huge weights (3e38 + 3e38) overflowed the
+        // Float sum to Infinity, so every column came out 0 wide —
+        // and width * share alone overflowed to Infinity/NaN.
+        val largest = rawShares.maxOrNull() ?: 1f
+        val shares = rawShares.map { it / largest }
+        val total = shares.sum()
         var x = MARGIN
         cells.forEachIndexed { i, cell ->
-            val w = width * weights[i] / weights.sum()
+            val w = width * shares[i] / total
             text(cell, x, y, w - 8, if (header) 8.5f else 9.5f, header, if (header) INK_MUTED else INK)
             x += w
         }
@@ -45,6 +58,9 @@ internal fun PdfCanvas.draw(title: String, lines: List<String>, tables: List<Pdf
     y += 22
     line(title, 20f, true, INK)
     lines.forEach {
+        // Paginate like rows do: without this, enough lines walked the
+        // baseline off the bottom of the page and silently vanished.
+        room(15f)
         y += 15
         line(it, 10f, false, INK_MUTED)
     }

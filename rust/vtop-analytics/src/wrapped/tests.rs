@@ -533,6 +533,22 @@ fn attendance_pooling_top_never_missed_and_receipt_lines() {
     let two = fixture.report().attendance.unwrap();
     assert_eq!((two.top.len(), two.least.as_str()), (1, "CSE1001 name"));
 
+    // 11/20 is exactly 55%: the f64 quotient is 55.00000000000001, and the
+    // least/top percents must agree with the receipt line's integer 55.
+    fixture.page(
+        ATTENDANCE,
+        &attendance(
+            "AP2",
+            vec![
+                course("CSE1001", "ETH", 11, 20),
+                course("MAT1001", "ETH", 20, 20),
+            ],
+        ),
+    );
+    let dust = fixture.report().attendance.unwrap();
+    assert_eq!(dust.least_percent, 55);
+    assert_eq!(dust.lines[0].percent, 55);
+
     // Never-missed requires all parts at 100% and >0 classes; receipt keeps each part.
     fixture.page(
         ATTENDANCE,
@@ -749,6 +765,17 @@ fn close_call_cases() {
             "A1",
             None,
         ),
+        // 149/199 shows 75% rounded up but is exact-under: no spare.
+        (
+            "rounded-up-under",
+            "ETH",
+            "CSE1001.theory",
+            149,
+            200,
+            &[(149, "Present"), (51, "Absent")],
+            "A1",
+            Some((198, None, 75, 75)),
+        ),
         // 9/11 = 82%: 1 to spare -> shown.
         (
             "one-spare",
@@ -853,8 +880,11 @@ fn habits_weekdays_early_slots_quietest_and_day_half() {
         }
         classes.push((monday + 1, "08:00-08:50", "Present", "A1"));
     }
-    classes.push((d + 2, "08:00-08:50", "Present", "A1"));
-    classes.push((d + 9, "08:00-08:50", "Absent", "A1"));
+    // Wednesdays are busy but all absent: counted, not attended, so not quietest.
+    for week in 0..3 {
+        classes.push((d + 2 + 7 * week, "08:00-08:50", "Absent", "A1"));
+        classes.push((d + 2 + 7 * week, "09:00-09:50", "Absent", "A1"));
+    }
     quiet.page(
         ATTENDANCE,
         &attendance("AP2", vec![course("CSE1001", "ETH", 13, 14)]),
@@ -863,7 +893,7 @@ fn habits_weekdays_early_slots_quietest_and_day_half() {
     let h = quiet.report().habits.unwrap();
     assert_eq!(
         (h.classes_per_day_tenths.as_slice(), h.quietest_weekday),
-        (&[30, 10, 0, 0, 0, 0, 0][..], Some(1))
+        (&[30, 10, 20, 0, 0, 0, 0][..], Some(1))
     );
 
     // Day-half skew: 70% afternoon shown; 50/50 mixed skipped.
@@ -963,8 +993,8 @@ fn room_and_faculty_by_attended_classes() {
     fixture.history(
         "CSE1001.lab",
         &[
-            (d + 1, "10:00-11:40", "Present", "L1+L2"),
-            (d + 8, "10:00-11:40", "Present", "L1+L2"),
+            (d + 1, "10:00-12:00", "Present", "L1+L2"),
+            (d + 8, "10:00-12:00", "Present", "L1+L2"),
         ],
     );
     let report = fixture.report();
@@ -986,7 +1016,8 @@ fn room_and_faculty_by_attended_classes() {
             time.lab_minutes,
             time.busiest_weekday
         ),
-        (5, 350, 200, 1)
+        // Actual lengths: 3x50 theory + 2x120 lab, not an assumed 100-minute lab.
+        (5, 390, 240, 1)
     );
 }
 
@@ -1180,9 +1211,12 @@ fn exams_and_crunch_respect_dates_venues_and_thresholds() {
             {"exam_type": "CAT1", "records": [paper("A", "01-Aug-2025", "AB1-101", timed), paper("B", "01-Aug-2025", "AB1-102", "")]},
             {"exam_type": "CAT2", "records": [paper("A", "01-Aug-2025", "AB1-102", timed)]},
             {"exam_type": "FAT", "records": [paper("A", "01-Aug-2025", "-", ""), paper("B", "01-Aug-2025", "-", "02:00 PM - 05:30 PM")]},
+            {"exam_type": "Mid-Term", "records": [paper("A", "01-Aug-2025", "AB1-102", timed)]},
+            {"exam_type": "Lab FAT", "records": [paper("A", "01-Aug-2025", "AB1-102", "")]},
         ], "semester_id": "AP2", "update_time": 1}),
     );
     let exams = fixture.report().exams.unwrap();
+    // Mid-Term is internal, Lab FAT a final: no sat paper is dropped.
     assert_eq!(
         (
             exams.cats,
@@ -1190,7 +1224,7 @@ fn exams_and_crunch_respect_dates_venues_and_thresholds() {
             exams.top_venue.as_deref(),
             exams.minutes
         ),
-        (3, 2, Some("AB1-102"), 90 + 90 + 90 + 180 + 210)
+        (4, 3, Some("AB1-102"), 90 + 90 + 90 + 180 + 210 + 90 + 180)
     );
 
     // Future papers and today's papers are excluded from exams and crunch.
@@ -1420,6 +1454,9 @@ fn cgpa_before_after_reregistration_cutoff_and_summer() {
                 ("MAT1001", "4", "B", "Nov-2025"),
                 ("CSE1001", "4", "S", "Nov-2025"),
                 ("NEW1001", "4", "E", "Apr-2026"),
+                // A later retake of this semester's own code is not this
+                // semester's session either.
+                ("CSE1001", "4", "E", "Apr-2026"),
             ],
             "8.2",
             "16",
@@ -1678,7 +1715,8 @@ fn outings_window_clipping_cutoff_and_biometric_override() {
         (1, 1, Some(3), 3)
     );
 
-    // Days away clips to window end while longest_leave keeps full duration.
+    // Days away and the longest leave both clip to the window end: the
+    // part of a leave past the semester's end is not this semester's.
     fixture.shared("outing_weekend.json", &weekend_outing(vec![]));
     fixture.shared(
         "outing_general.json",
@@ -1692,7 +1730,7 @@ fn outings_window_clipping_cutoff_and_biometric_override() {
             clip.longest_stay_days,
             clip.top_place.as_deref()
         ),
-        (2, Some(7), end - 1 - d, Some("Home"))
+        (2, Some(2), end - 1 - d, Some("Home"))
     );
 
     // Biometric punches override leave days; a cached day with 0 punches stays away.
@@ -2140,6 +2178,18 @@ fn mosaic_and_arc_rules() {
         ),
         (WrappedArcShape::Slide, 80, Some(84))
     );
+
+    // A low at the line's first point is a climb, not a comeback it never fell into.
+    let climb = Fixture::new();
+    climb.page(
+        ATTENDANCE,
+        &attendance("AP2", vec![course("CSE1001", "ETH", 28, 30)]),
+    );
+    climb.history(
+        "CSE1001.theory",
+        &runs(&[(2, "Absent"), (28, "Present")], "A1"),
+    );
+    assert_eq!(climb.report().arc.unwrap().shape, WrappedArcShape::Climb);
 }
 
 #[test]
@@ -2229,6 +2279,17 @@ fn roi_total_marks_fallback_and_minimum_courses() {
         )
     );
 
+    // Bonus marks past the maximum still score out of 100.
+    fixture.page(
+        "marks.json",
+        &marks_page(&[
+            ("CSE1001", &[("CAT1", "55"), ("CAT2", "55")]),
+            ("MAT1001", &[("CAT1", "40"), ("CAT2", "40")]),
+            ("PHY1001", &[("CAT1", "45"), ("CAT2", "45")]),
+        ]),
+    );
+    assert_eq!(fixture.report().roi.unwrap().points[0].score, 100);
+
     fixture.page(
         "marks.json",
         &marks_page(&[
@@ -2294,7 +2355,7 @@ fn traps_count_missing_punch_absences() {
 }
 
 #[test]
-fn ffcs_grades_week_and_hides_first_semester() {
+fn ffcs_grades_week_and_shows_first_semester() {
     let make = |earlier: bool| {
         let fixture = Fixture::new();
         fixture.page(
@@ -2362,11 +2423,12 @@ fn ffcs_grades_week_and_hides_first_semester() {
     assert_eq!(f.free_days, [2, 3, 4, 5]);
     assert!(f.week[4].lab && f.week[4].day == 1);
 
-    // Hidden in first semester or without grade history.
-    assert_eq!(make(false).report().ffcs, None);
+    // A timetable verdict, not an FFCS-choice verdict: first semester and a
+    // missing grade history still get it.
+    assert!(make(false).report().ffcs.is_some());
     let no_hist = make(true);
     no_hist.remove(&format!("{PAGES}/grade_history.json"));
-    assert_eq!(no_hist.report().ffcs, None);
+    assert!(no_hist.report().ffcs.is_some());
 }
 
 #[test]
@@ -2836,4 +2898,505 @@ fn duration_encoders_short_names_and_guesses() {
             "{p}"
         );
     }
+}
+
+#[test]
+fn shard78_regressions() {
+    // Assessment kinds match whole words, not substrings of other words.
+    assert_eq!(assessment_kind("Father's Day Assignment"), "assignments");
+    assert_eq!(assessment_kind("Expected Outcomes Report"), "reviews and reports");
+    assert_eq!(assessment_kind("FAT1"), "FATs");
+    assert_eq!(assessment_kind("Exp2"), "lab experiments");
+    assert_eq!(assessment_kind("Lab Report"), "lab experiments");
+
+    // A lowercase hostel gate is not a class punch.
+    assert!(class_punch("mh2-in-358").is_none());
+    assert!(class_punch("CB-214-FACE").is_some());
+
+    // FFCS gaps: a long class overlapping a short one leaves only the
+    // wait after the long class ends (12:00 -> 12:30, before lunch).
+    let slot = |start: i32, end: i32, block: &str| ClassSlot {
+        day: 0,
+        start,
+        end,
+        code: "CSE1".into(),
+        name: "Course".into(),
+        kind: ClassKind::Theory,
+        room: "101".into(),
+        block: block.into(),
+        slot: "A1".into(),
+        faculty: "Faculty".into(),
+        credits: Some(3.0),
+    };
+    let report = ffcs(&[
+        slot(480, 720, "AB1"),
+        slot(540, 600, "CB"),
+        slot(750, 800, "CB"),
+    ])
+    .unwrap();
+    assert_eq!(report.gap_minutes, 30);
+    assert_eq!(report.sprints, 0);
+}
+
+#[test]
+fn shard78_round2_regressions() {
+    // CAT titles with trailing words still name the CAT; a catalogue
+    // is not a CAT.
+    assert_eq!(cat_of("CAT-1 Theory").as_deref(), Some("CAT-I"));
+    assert_eq!(cat_of("CAT - II (Theory)").as_deref(), Some("CAT-II"));
+    assert_eq!(assessment_kind("CATALOG Review"), "reviews and reports");
+    assert_eq!(assessment_kind("CATs"), "CATs");
+
+    // Unknown grades earn no credits; P does.
+    assert!(passed("P") && passed(" e "));
+    assert!(!passed("I") && !passed("W") && !passed("X") && !passed("n"));
+
+    // A lowercase/padded N stays out of the CGPA denominator, and
+    // non-finite credits earn nothing.
+    let course = |code: &str, grade: &str, credits: f64| crate::grades_plan::HistoryCourse {
+        key: code.into(),
+        code: code.into(),
+        title: code.into(),
+        distribution: "PC".into(),
+        credits: Some(credits),
+        grade: grade.into(),
+        components: Vec::new(),
+    };
+    let history = GradeHistory {
+        updated_at: 1,
+        name: String::new(),
+        reg_no: String::new(),
+        cgpa: String::new(),
+        credits_earned: String::new(),
+        credits_registered: String::new(),
+        completed_credits: String::new(),
+        mix: Vec::new(),
+        filters: Vec::new(),
+        course_count: 3,
+        sessions: vec![GradeSession {
+            month: "Nov-2025".into(),
+            label: String::new(),
+            short: String::new(),
+            gpa: None,
+            courses: vec![
+                course("CSE1", "S", 4.0),
+                course("CSE2", " n ", 4.0),
+                course("CSE3", "S", f64::INFINITY),
+            ],
+        }],
+    };
+    let (cgpa, earned) = cumulative(&history, |_| true);
+    assert_eq!((cgpa, earned), (Some(10.0), 4.0));
+
+    // Drifted clock minutes wrap into the day; no campus slide
+    // without a positive class-day total.
+    assert_eq!(clock(-30), "11:30 PM");
+    assert_eq!(clock(25 * 60), "1:00 AM");
+    assert!(campus(&[], -3).is_none());
+}
+
+#[test]
+fn shard42_regressions() {
+    // FFCS: a sprint out of a long class overlapping a short one names the
+    // long class's block, and parallel same-start options keep the longest.
+    let slot = |day: i32, start: i32, end: i32, block: &str| ClassSlot {
+        day,
+        start,
+        end,
+        code: "CSE1".into(),
+        name: "Course".into(),
+        kind: ClassKind::Theory,
+        room: "101".into(),
+        block: block.into(),
+        slot: "A1".into(),
+        faculty: "Faculty".into(),
+        credits: Some(3.0),
+    };
+    let report = ffcs(&[
+        slot(0, 480, 660, "AB1"),
+        slot(0, 540, 600, "AB2"),
+        slot(0, 665, 720, "AB2"),
+        // Parallel option at the same start as the long class, shorter:
+        // the week stays busy until 11:00, not free from 9:00.
+        slot(1, 480, 540, "CB"),
+        slot(1, 480, 660, "AB1"),
+    ])
+    .unwrap();
+    assert_eq!(
+        (
+            report.sprints,
+            report.sprint_from.as_deref(),
+            report.sprint_to.as_deref(),
+            report.gap_minutes,
+        ),
+        (1, Some("AB1"), Some("AB2"), 0)
+    );
+    assert_eq!(
+        report
+            .week
+            .iter()
+            .filter(|s| s.day == 1)
+            .map(|s| (s.start, s.end))
+            .collect::<Vec<_>>(),
+        [(480, 660)]
+    );
+
+    // Mixtape's busy day is the weekday with the most classes, even when
+    // another weekday wins on attended minutes (a long lab day).
+    let report = WrappedReport {
+        semester_name: "Fall Semester 2026-27".into(),
+        first_day: records::epoch_day("2026-07-14").unwrap(),
+        last_day: records::epoch_day("2026-11-14").unwrap(),
+        courses: 6,
+        class_day_count: 72,
+        attendance: Some(WrappedAttendance {
+            percent: 85,
+            attended: 340,
+            counted: 400,
+            ..Default::default()
+        }),
+        habits: Some(WrappedHabits {
+            early_percent: Some(64),
+            early_classes: 20,
+            worst_weekday: Some(0),
+            worst_weekday_misses: 6,
+            misses: 20,
+            ..Default::default()
+        }),
+        time: Some(WrappedTime {
+            minutes: 6000,
+            lab_minutes: 600,
+            classes: 110,
+            busiest_weekday: 0,
+            classes_by_weekday: vec![40, 55, 0, 0, 0, 0, 0],
+        }),
+        exams: Some(WrappedExams {
+            cats: 6,
+            fats: 5,
+            top_venue: Some("AB1-208".into()),
+            minutes: 1440,
+        }),
+        ..Default::default()
+    };
+    let tape = mixtape(&report, "", false, true).unwrap();
+    assert!(
+        tape.tracks.iter().any(|t| t.title == "Tuesday Heavy Rotation"
+            && t.stat_line == "Busiest day · 55 classes"),
+        "{:?}",
+        titles(&tape)
+    );
+}
+
+#[test]
+fn shard78_round3_regressions() {
+    // Kinds match whole words, not substrings of other words.
+    assert_eq!(assessment_kind("Quizzical Thinking"), "other");
+    assert_eq!(assessment_kind("Projected Outcomes"), "other");
+    assert_eq!(assessment_kind("Reported Speech"), "other");
+    assert_eq!(assessment_kind("Quiz 1"), "quizzes");
+    assert_eq!(assessment_kind("Quizzes"), "quizzes");
+    assert_eq!(assessment_kind("Project Review"), "reviews and reports");
+    assert_eq!(assessment_kind("Assignments"), "assignments");
+
+    // An absence with a stray full score is not a full mark.
+    let fixture = Fixture::new();
+    fixture.page(
+        "marks.json",
+        &json!({"records": [{"serial": "1", "coursecode": "CSE1001",
+            "coursetitle": "CSE1001 name", "coursetype": "Embedded Theory",
+            "faculity": "", "slot": "A1", "marks": [
+                {"serial": "1", "markstitle": "QUIZ1", "maxmarks": "50",
+                 "weightage": "20", "status": "Absent", "scoredmark": "50",
+                 "weightagemark": "20", "remark": ""}]}],
+            "semester_id": "AP2", "update_time": 1}),
+    );
+    assert_eq!(fixture.report().full_marks, None);
+}
+
+#[test]
+fn shard42_round3_regressions() {
+    // FFCS: a short class nested in a long one and ending with it does
+    // not steal the sprint's origin block.
+    let slot = |start: i32, end: i32, block: &str| ClassSlot {
+        day: 0,
+        start,
+        end,
+        code: "CSE1".into(),
+        name: "Course".into(),
+        kind: ClassKind::Theory,
+        room: "101".into(),
+        block: block.into(),
+        slot: "A1".into(),
+        faculty: "Faculty".into(),
+        credits: Some(3.0),
+    };
+    let report = ffcs(&[
+        slot(480, 660, "AB1"),
+        slot(540, 660, "AB2"),
+        slot(665, 720, "AB2"),
+    ])
+    .unwrap();
+    assert_eq!(
+        (
+            report.sprints,
+            report.sprint_from.as_deref(),
+            report.sprint_to.as_deref(),
+        ),
+        (1, Some("AB1"), Some("AB2"))
+    );
+
+    // One course however its parts spell the code, and class facts only
+    // from the semester window: rows before/after it (an earlier
+    // attempt's) stretch neither the streak nor the hours, and the lab
+    // part's absence keeps the course out of never-missed.
+    let fixture = Fixture::new();
+    let d = d0();
+    fixture.page(
+        ATTENDANCE,
+        &attendance(
+            "AP2",
+            vec![
+                course("cse1001", "ETH", 5, 5),
+                course("CSE1001", "ELA", 4, 5),
+            ],
+        ),
+    );
+    let mut classes: Vec<(i32, &str, &str, &str)> = (0..10)
+        .map(|i| (d - 10 + i, "08:00-08:50", "Present", "A1"))
+        .collect();
+    classes.extend((0..5).map(|i| (d + i, "08:00-08:50", "Present", "A1")));
+    classes.extend((0..10).map(|i| (d + 71 + i, "08:00-08:50", "Present", "A1")));
+    fixture.history("cse1001.theory", &classes);
+    let report = fixture.report();
+    assert_eq!(
+        (report.courses, report.course_codes.as_slice()),
+        (1, ["CSE1001".to_string()].as_slice())
+    );
+    assert!(report.never_missed.is_empty(), "{:?}", report.never_missed);
+    assert_eq!(report.streak.map(|s| s.length), Some(5));
+    assert_eq!(report.time.map(|t| t.classes), Some(5));
+
+    // An absence with a stray score is not a posted assessment either.
+    fixture.page(
+        "marks.json",
+        &json!({"records": [{"serial": "1", "coursecode": "CSE1001",
+            "coursetitle": "CSE1001 name", "coursetype": "Embedded Theory",
+            "faculity": "", "slot": "A1", "marks": [
+                {"serial": "1", "markstitle": "QUIZ1", "maxmarks": "50",
+                 "weightage": "20", "status": "Absent", "scoredmark": "50",
+                 "weightagemark": "20", "remark": ""}]}],
+            "semester_id": "AP2", "update_time": 1}),
+    );
+    assert_eq!(fixture.report().assessments, None);
+}
+
+#[test]
+fn pooled_caps_impossible_counts_per_course() {
+    // 50 attended of 40 counted beside 0 of 40: capping only the
+    // pooled total read 63%; per course it is 40 of 80 = 50%.
+    let course = |attended: i32, counted: i32| AttendanceCourse {
+        key: String::new(),
+        course_id: String::new(),
+        course_type: String::new(),
+        code: String::new(),
+        name: String::new(),
+        kind: ClassKind::Theory,
+        category: String::new(),
+        faculty: String::new(),
+        attended,
+        total: counted,
+        counted,
+        sessions_attended: attended,
+        sessions_held: counted,
+        sessions_unposted: 0,
+        percent: 0.0,
+        reported_percent: None,
+        safe: true,
+        can_skip: 0,
+        must_attend: 0,
+        advice: String::new(),
+        debarred: false,
+        debar: None,
+        debar_line: None,
+        raw_debar_status: String::new(),
+    };
+    assert_eq!(
+        pooled(&[course(50, 40), course(0, 40)]),
+        Some((50, 40, 80))
+    );
+    assert_eq!(capped_attended(&course(-5, 40)), 0);
+}
+
+#[test]
+fn shard78_round4_regressions() {
+    // An earlier session's lowercase/padded S grades still count
+    // against the S record, as `counts`/`passed` normalise them.
+    let course = |code: &str, grade: &str| crate::grades_plan::HistoryCourse {
+        key: code.into(),
+        code: code.into(),
+        title: code.into(),
+        distribution: "PC".into(),
+        credits: Some(4.0),
+        grade: grade.into(),
+        components: Vec::new(),
+    };
+    let session = |month: &str, courses: Vec<crate::grades_plan::HistoryCourse>| GradeSession {
+        month: month.into(),
+        label: String::new(),
+        short: String::new(),
+        gpa: Some(9.0),
+        courses,
+    };
+    let history = GradeHistory {
+        updated_at: 1,
+        name: String::new(),
+        reg_no: String::new(),
+        cgpa: String::new(),
+        credits_earned: String::new(),
+        credits_registered: String::new(),
+        completed_credits: String::new(),
+        mix: Vec::new(),
+        filters: Vec::new(),
+        course_count: 4,
+        sessions: vec![
+            session("Nov-2025", vec![course("CSE1", " s "), course("CSE2", "s")]),
+            session("May-2026", vec![course("CSE3", "S"), course("CSE4", "S")]),
+        ],
+    };
+    let report = super::grades(None, Some(&history), Some(1)).unwrap();
+    assert_eq!(report.s_count, 2);
+    assert!(!report.s_record);
+}
+
+#[test]
+fn shard42_round4_regressions() {
+    // A leave past the window end, split by a punch near the end: the
+    // trip is picked inside the window (8 days), not as the post-window
+    // run clipped to its 2-day tail.
+    let fixture = Fixture::new();
+    let d = d0();
+    fixture.shared(
+        "outing_general.json",
+        &general_outing(vec![general(d + 60, d + 90, "Accepted", "Home")]),
+    );
+    fixture.punches(d + 68, &[("21:00:00", "MH2-FACE-IN-1")]);
+    let o = fixture.report().outings.unwrap();
+    assert_eq!((o.days_away, o.longest_leave_days), (8, Some(8)));
+
+    // A drifted scored/max is a percent of 100, not 2147483647.
+    fixture.page(
+        "marks.json",
+        &marks_page(&[("CSE1001", &[("CAT1", "0"), ("CAT2", "1e300")])]),
+    );
+    let m = fixture.report().marks.unwrap();
+    assert_eq!(m.best_cat.map(|c| c.percent), Some(100));
+    assert_eq!(m.cat_change, Some(100));
+    assert_eq!(m.most_improved.map(|r| r.points), Some(100));
+
+    // Blank codes are distinct courses: the perfect one's never-missed
+    // and podium place survive the other blank-code course's absences,
+    // and the least course does not podium beside itself.
+    let course = |name: &str, attended: i32, counted: i32, percent: f64| AttendanceCourse {
+        key: String::new(),
+        course_id: String::new(),
+        course_type: String::new(),
+        code: String::new(),
+        name: name.into(),
+        kind: ClassKind::Theory,
+        category: String::new(),
+        faculty: String::new(),
+        attended,
+        total: counted,
+        counted,
+        sessions_attended: attended,
+        sessions_held: counted,
+        sessions_unposted: 0,
+        percent,
+        reported_percent: None,
+        safe: true,
+        can_skip: 0,
+        must_attend: 0,
+        advice: String::new(),
+        debarred: false,
+        debar: None,
+        debar_line: None,
+        raw_debar_status: String::new(),
+    };
+    let courses = vec![course("A", 5, 5, 100.0), course("B", 0, 5, 0.0)];
+    assert_eq!(never_missed(&courses), ["A"]);
+    let att = attendance(&courses, &[]).unwrap();
+    assert_eq!(
+        att.top.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+        ["A"]
+    );
+    assert_eq!(attendance(&courses[1..], &[]).unwrap().top.len(), 0);
+
+    // Two blank-code history rows are two courses in the CGPA, and two
+    // drift-scale credits in one distribution saturate, never infinity.
+    let history_course = |code: &str, credits: f64| crate::grades_plan::HistoryCourse {
+        key: code.into(),
+        code: code.into(),
+        title: code.into(),
+        distribution: "PC".into(),
+        credits: Some(credits),
+        grade: "S".into(),
+        components: Vec::new(),
+    };
+    let session = |month: &str, courses: Vec<crate::grades_plan::HistoryCourse>| GradeSession {
+        month: month.into(),
+        label: String::new(),
+        short: String::new(),
+        gpa: Some(10.0),
+        courses,
+    };
+    let history = GradeHistory {
+        updated_at: 1,
+        name: String::new(),
+        reg_no: String::new(),
+        cgpa: String::new(),
+        credits_earned: String::new(),
+        credits_registered: String::new(),
+        completed_credits: String::new(),
+        mix: Vec::new(),
+        filters: Vec::new(),
+        course_count: 4,
+        sessions: vec![
+            session(
+                "Nov-2025",
+                vec![history_course("", 3.0), history_course("", 3.0)],
+            ),
+            session(
+                "May-2026",
+                vec![
+                    history_course("CSE1", 1e308),
+                    history_course("CSE2", 1e308),
+                ],
+            ),
+        ],
+    };
+    assert_eq!(cumulative(&history, |_| true).1, f64::MAX);
+    let degree = degree(&history, 1).unwrap();
+    assert_eq!(degree.by_distribution.len(), 1);
+    assert_eq!(degree.by_distribution[0].credits, f64::MAX);
+    assert_eq!(credits(f64::MAX), format!("{:e}", f64::MAX));
+    assert_eq!(credits(f64::INFINITY), "—");
+
+    // A drifted venue floor saturates the moves total, never wraps it.
+    let days: Vec<BiometricDay> = (0..5)
+        .map(|day| BiometricDay {
+            day,
+            updated_at: 0,
+            complete: true,
+            punches: vec![Punch {
+                minute: Some(540),
+                time: String::new(),
+                kind: PunchKind::Other,
+                place: "CB".into(),
+                venue: "CB-214-2000000000F".into(),
+            }],
+            entries: 0,
+            exits: 0,
+        })
+        .collect();
+    assert_eq!(moves(&days).unwrap().floors, i32::MAX);
 }

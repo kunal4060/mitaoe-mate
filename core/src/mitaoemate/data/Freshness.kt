@@ -2,6 +2,7 @@ package mitaoemate.data
 
 import androidx.compose.runtime.*
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -9,8 +10,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import mitaoemate.observability.Log
 import mitaoemate.observability.flow
+import mitaoemate.platform.AtomicCounter
 import mitaoemate.platform.AtomicFlag
-import mitaoemate.platform.AtomicRef
 import mitaoemate.platform.postMain
 
 /**
@@ -26,7 +27,7 @@ object Foreground {
      * `LiveWake`; Rust owns live-watch pause/resume and
      * the open-app sweep via [mitaoemate.core.Core.appShown].
      */
-    private val started = AtomicRef(0)
+    private val started = AtomicCounter(0)
     val shown get() = started.get() > 0
     private val shownNow = MutableStateFlow(false)
 
@@ -37,26 +38,52 @@ object Foreground {
     private val draining = AtomicFlag(false)
 
     fun started() {
-        started.set(started.get() + 1)
+        // CAS loop, not get-then-set: the count is read off-main (PushService)
+        // and a lost update leaves `shown` stuck on or off for the process.
+        while (true) {
+            val n = started.get()
+            if (started.compareAndSet(n, n + 1)) break
+        }
         shownNow.value = true
         tell(true)
     }
 
     fun stopped() {
-        started.set((started.get() - 1).coerceAtLeast(0))
+        while (true) {
+            val n = started.get()
+            if (started.compareAndSet(n, (n - 1).coerceAtLeast(0))) break
+        }
         shownNow.value = shown
         tell(false)
     }
 
     private fun tell(on: Boolean) {
         events.trySend(on)
-        if (draining.compareAndSet(false, true)) {
-            AppScope.launch(Dispatchers.IO) {
+        kick()
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun kick() {
+        if (!draining.compareAndSet(false, true)) return
+        AppScope.launch(Dispatchers.IO) {
+            try {
                 for (shown in events) {
-                    runCatching { flow("app.shown") { f -> AppCore.await().run { appShown(f, shown); resumes() } } }
+                    // attempt, not runCatching: a cancellation must cancel
+                    // (runCatching swallowed it and the loop kept draining
+                    // in a dead scope), and an Error must reach the finally
+                    // below instead of being logged as a per-event failure.
+                    attempt { flow("app.shown") { f -> AppCore.await().run { appShown(f, shown); resumes() } } }
                         .onSuccess { n -> postMain { resumes = n.toInt() } }
                         .onFailure { Log.warn("app", "app_shown not told: ${it::class.simpleName}") }
                 }
+            } finally {
+                // The drainer died (Error, cancellation): without resetting
+                // the flag every later start/stop queued into the unlimited
+                // channel forever and Rust never heard another one. Reset
+                // and re-kick if events are still waiting; a tell() racing
+                // this either wins the CAS itself or is seen by isEmpty.
+                draining.set(false)
+                if (!events.isEmpty) kick()
             }
         }
     }

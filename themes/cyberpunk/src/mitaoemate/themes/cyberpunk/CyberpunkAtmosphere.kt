@@ -89,13 +89,13 @@ private fun CyberGridOverlay(modifier: Modifier, intensity: Float) {
     val t = LocalDesign.current.cyberTuning()
     val ink = cyberInk()
     val dark = ink.dark
-    val k = intensity.coerceIn(0f, 1f)
-    if (k <= 0.01f) return
+    val k = if (intensity.isFinite()) intensity.coerceIn(0f, 1f) else 0f
     val reduced = isReducedMotion()
 
+    // Clock/effect stay composed across intensity 0 so the beam/motes do not jump on re-enable.
     val clock = remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(reduced) {
-        if (reduced) return@LaunchedEffect
+    LaunchedEffect(reduced, k <= 0.01f) {
+        if (reduced || k <= 0.01f) return@LaunchedEffect
         var lastNs = 0L
         while (true) {
             withFrameNanos { now ->
@@ -121,6 +121,7 @@ private fun CyberGridOverlay(modifier: Modifier, intensity: Float) {
     val moteCyan = ink.cyan.copy(alpha = (if (dark) 0.55f else 0.35f) * k * (0.4f + 0.6f * t.glow))
     val moteMagenta = ink.magenta.copy(alpha = (if (dark) 0.55f else 0.35f) * k * t.chroma)
     val moteCount = (MAX_MOTES * (0.4f + 0.6f * k)).toInt().coerceIn(0, MAX_MOTES)
+    if (k <= 0.01f) return
 
     Spacer(
         modifier.drawWithCache {
@@ -202,8 +203,13 @@ private fun CyberGridOverlay(modifier: Modifier, intensity: Float) {
 private fun buildHudGrid(size: Size, density: Density, dark: Boolean): HudGrid = with(density) {
     val w = size.width
     val h = size.height
+    if (!w.isFinite() || !h.isFinite() || w < 1f || h < 1f) {
+        return HudGrid(Path(), Path(), Path(), Path(), Path(), Path(), 0f)
+    }
     val horizonY = h * HORIZON
-    val cell = 32.dp.toPx()
+    // Floor the step: a zero/tiny density would make the grid loops below never
+    // advance (or allocate a path with millions of lines).
+    val cell = 32.dp.toPx().coerceAtLeast(1f)
 
     val minor = Path()
     val major = Path()
@@ -287,7 +293,7 @@ private fun buildHudGrid(size: Size, density: Density, dark: Boolean): HudGrid =
     }
 
     val rulers = Path()
-    val tick = 24.dp.toPx()
+    val tick = 24.dp.toPx().coerceAtLeast(1f)
     val shortTick = 4.dp.toPx()
     val longTick = 8.dp.toPx()
     var ty = m + 56.dp.toPx()

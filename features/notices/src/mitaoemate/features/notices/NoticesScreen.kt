@@ -29,11 +29,15 @@ import com.composables.icons.lucide.FileText
 import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.Megaphone
 import com.composables.icons.lucide.Paperclip
+import mitaoemate.data.AppStore
+import mitaoemate.data.demo
+import mitaoemate.data.username
 import mitaoemate.ui.AppTheme
 import mitaoemate.ui.Chevron
 import mitaoemate.ui.ConnectedChoice
 import mitaoemate.ui.EmptyView
 import mitaoemate.ui.GroupItem
+import mitaoemate.ui.GroupSegment
 import mitaoemate.ui.ListGroup
 import mitaoemate.ui.LocalContentPadding
 import mitaoemate.ui.LocalOpenDetail
@@ -51,26 +55,47 @@ private const val UNREAD = "Unread"
 
 /**
  * Notices (docs/SCREENS.md #19): unread hero, All/Unread/category filter, day-grouped
- * connected rows, detail route per notice. [notices] is mock until ERP sync lands.
+ * connected rows, detail route per notice. [notices] is mock until ERP sync lands:
+ * demo notices are gated to the demo account and labelled at the top when shown.
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun NoticesScreen(notices: List<Notice> = mockNotices) {
     val tones = AppTheme.tones
     val openDetail = LocalOpenDetail.current
-    var filter by rememberSaveable { mutableStateOf(ALL) }
-    val unreadCount = notices.count { NoticeReadState.isUnread(it) }
-    val categories = notices.map { it.category }.distinct()
-    val options = listOf(ALL, UNREAD) + categories
-    val shown = when (filter) {
-        ALL -> notices
-        UNREAD -> notices.filter { NoticeReadState.isUnread(it) }
-        else -> notices.filter { it.category == filter }
+    val account = AppStore.view.account.username
+    // Keyed by account (as OD's filter is): an Unread/category filter
+    // picked on one account must not greet the next account as an
+    // unexplained empty or partial list. The stale-category guard
+    // below still covers a category vanishing within one account.
+    var filter by rememberSaveable(account) { mutableStateOf(ALL) }
+    val visible = notices.visibleNotices(AppStore.view.account.demo)
+    val showingDemo = visible.any { it.isDemo }
+    val gatedDemo = visible.isEmpty() && notices.any { it.isDemo }
+    val unreadCount = visible.count { NoticeReadState.isUnread(account, it) }
+    val options = noticeFilterOptions(visible, ALL, UNREAD)
+    // Switching accounts can strand a saved category filter: e.g. "Exams" picked on the
+    // demo account, then a real account whose visible notices have no such category
+    // (none at all while demo notices are gated). The stale value matches no chip and
+    // no notice, so the list empties under a filter the user cannot see or clear, and
+    // the empty state misses the gated explanation below. Ignore it for display, and
+    // drop it once the notice list is known non-empty (not while it is still empty).
+    val activeFilter = if (filter in options) filter else ALL
+    LaunchedEffect(notices.isEmpty(), options, filter) {
+        if (notices.isNotEmpty() && filter !in options) filter = ALL
+    }
+    val shown = when (activeFilter) {
+        ALL -> visible
+        UNREAD -> visible.filter { NoticeReadState.isUnread(account, it) }
+        else -> visible.filter { it.inCategory(activeFilter) }
     }
     LazyColumn(
         Modifier.fillMaxSize().testTag("notices.list"),
         contentPadding = PaddingValues(bottom = LocalContentPadding.current.calculateBottomPadding() + Space.lg),
     ) {
+        if (showingDemo) item("notices.demo_label") {
+            DemoDataLabel(Modifier.padding(start = Space.lg, end = Space.lg, top = Space.xs, bottom = Space.xs))
+        }
         if (unreadCount > 0) item("notices.hero") {
             Surface(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
@@ -107,7 +132,7 @@ fun NoticesScreen(notices: List<Notice> = mockNotices) {
         item("notices.filter") {
             ConnectedChoice(
                 options,
-                filter,
+                activeFilter,
                 onSelect = { filter = it },
                 tag = "notices.filter",
                 key = { it.lowercase() },
@@ -116,13 +141,21 @@ fun NoticesScreen(notices: List<Notice> = mockNotices) {
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = Space.sm),
             )
         }
-        if (unreadCount > 0) item("notices.mark_all") {
+        // Only when the shown filter actually has unread notices to clear.
+        if (shown.any { NoticeReadState.isUnread(account, it) }) item("notices.mark_all") {
             ListGroup(null) {
                 GroupItem(
-                    "Mark all read",
+                    // Scoped to the active filter: marking from the Exams
+                    // filter must not silently clear unread Fees notices
+                    // the user is not looking at.
+                    if (activeFilter == ALL || activeFilter == UNREAD) {
+                        "Mark all read"
+                    } else {
+                        "Mark $activeFilter read"
+                    },
                     "notices.mark_all",
                     Lucide.CheckCheck,
-                    onClick = { NoticeReadState.markAllRead(notices) },
+                    onClick = { NoticeReadState.markAllRead(account, shown) },
                 )
             }
         }
@@ -131,48 +164,53 @@ fun NoticesScreen(notices: List<Notice> = mockNotices) {
                 Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                     EmptyView(
                         Lucide.Megaphone,
-                        when (filter) {
-                            UNREAD -> "You're all caught up"
-                            ALL -> "No notices yet"
-                            else -> "No $filter notices"
+                        when {
+                            gatedDemo -> "Notices aren't synced yet"
+                            activeFilter == UNREAD -> "You're all caught up"
+                            activeFilter == ALL -> "No notices yet"
+                            else -> "No $activeFilter notices"
                         },
                         Modifier.testTag("notices.empty"),
-                        message = if (filter == ALL) "College notices from ERP will appear here." else null,
+                        message = when {
+                            gatedDemo ->
+                                "ERP sync isn't wired yet, so there are no real notices to show. " +
+                                    "Demo notices only appear on the demo account."
+                            activeFilter == ALL -> "College notices from ERP will appear here."
+                            else -> null
+                        },
                     )
                 }
             }
         }
-        shown.groupBy { it.group }.forEach { (group, dayNotices) ->
-            item("notices.group.$group") {
+        noticeGroups(shown).forEach { (group, dayNotices) ->
+            // Keyed by the block's first notice, not the label: the same
+            // label can head two blocks (see noticeGroups), and duplicate
+            // LazyColumn keys crash the list.
+            item("notices.group.${dayNotices.first().id}") {
                 ListGroup(group) {
                     dayNotices.forEach { notice ->
-                        val unread = NoticeReadState.isUnread(notice)
+                        val unread = NoticeReadState.isUnread(account, notice)
                         GroupItem(
-                            notice.title,
+                            notice.displayTitle(),
                             "notices.item.${notice.id}",
                             Lucide.Megaphone,
-                            supporting = "${notice.source} · ${notice.date}",
-                            onClick = { openDetail.open(notice.id, notice.title) },
+                            supporting = noticeMeta(notice.source, notice.date),
+                            onClick = { openDetail.open(notice.id, notice.displayTitle()) },
                             highlight = unread,
                             trailing = {
                                 Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     if (unread) StatusChip("New", tones.accentTone)
-                                    notice.attachment?.let { StatusChip("PDF", tones.lab, icon = Lucide.Paperclip) }
-                                    if (!unread && notice.attachment == null) Chevron()
+                                    val attachment = notice.attachment?.takeIf { it.isNotBlank() }
+                                    attachment?.let {
+                                        StatusChip(attachmentChipLabel(it), tones.lab, icon = Lucide.Paperclip)
+                                    }
+                                    if (!unread && attachment == null) Chevron()
                                 }
                             },
                         )
                     }
                 }
             }
-        }
-        item("notices.footer") {
-            Text(
-                "Demo data — ERP sync isn't wired yet, so these notices are fictional.",
-                Modifier.padding(horizontal = 32.dp, vertical = Space.sm).testTag("notices.footer"),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
         }
     }
 }
@@ -182,18 +220,34 @@ fun NoticesScreen(notices: List<Notice> = mockNotices) {
 @Composable
 fun NoticeDetailScreen(item: String, notices: List<Notice> = mockNotices) {
     val tones = AppTheme.tones
-    val notice = notices.firstOrNull { it.id == item }
+    val account = AppStore.view.account.username
+    val notice = notices.visibleNotices(AppStore.view.account.demo).firstOrNull { it.id == item }
     if (notice == null) {
+        val gatedDemo = notices.isGatedDemoNotice(item)
         Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
-            EmptyView(Lucide.Megaphone, "Notice not found", Modifier.testTag("notices.detail.empty"))
+            EmptyView(
+                Lucide.Megaphone,
+                if (gatedDemo) "Notice isn't synced yet" else "Notice not found",
+                Modifier.testTag("notices.detail.empty"),
+                message = if (gatedDemo) {
+                    "ERP sync isn't wired yet. Demo notices only appear on the demo account."
+                } else {
+                    null
+                },
+            )
         }
         return
     }
-    LaunchedEffect(notice.id) { NoticeReadState.markRead(notice.id) }
+    // Keyed on account too: switching accounts with this detail open marks it read
+    // for the new account only, never carrying the old account's read state over.
+    LaunchedEffect(account, notice.id) { NoticeReadState.markRead(account, notice.id) }
     LazyColumn(
         Modifier.fillMaxSize().testTag("notices.detail"),
         contentPadding = PaddingValues(bottom = LocalContentPadding.current.calculateBottomPadding() + Space.lg),
     ) {
+        if (notice.isDemo) item("notices.detail.demo_label") {
+            DemoDataLabel(Modifier.padding(start = Space.lg, end = Space.lg, top = Space.xs, bottom = Space.xs))
+        }
         item("notices.detail.hero") {
             Surface(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
@@ -211,40 +265,76 @@ fun NoticeDetailScreen(item: String, notices: List<Notice> = mockNotices) {
                     }
                     Column(Modifier.weight(1f)) {
                         Text(
-                            notice.title,
+                            notice.displayTitle(),
                             style = MaterialTheme.typography.titleMediumEmphasized,
                             color = MaterialTheme.colorScheme.onSurface,
                         )
-                        Text(
-                            "${notice.source} · ${notice.date}",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = tones.accentTone.onSubtle,
-                        )
+                        noticeMeta(notice.source, notice.date)?.let { meta ->
+                            Text(
+                                meta,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = tones.accentTone.onSubtle,
+                            )
+                        }
                     }
-                    StatusChip(notice.category, tones.accentTone)
+                    if (notice.category.isNotBlank()) {
+                        StatusChip(normalizeNoticeCategory(notice.category), tones.accentTone)
+                    }
                 }
             }
         }
         item("notices.detail.body") {
             ListGroup(null) {
-                notice.body.forEachIndexed { index, paragraph ->
-                    GroupItem(paragraph, "notices.detail.body.$index")
+                // Not GroupItem: its headline caps at 2 lines with ellipsis, which
+                // truncates notice paragraphs. GroupSegment keeps the segmented
+                // card look while the Text wraps to the paragraph's full length.
+                val paragraphs = notice.body.map { it.trim() }.filter { it.isNotEmpty() }
+                if (paragraphs.isEmpty()) {
+                    GroupSegment {
+                        Text(
+                            "No body text was printed for this notice in ERP.",
+                            Modifier.testTag("notices.detail.body.empty"),
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                paragraphs.forEachIndexed { index, paragraph ->
+                    GroupSegment {
+                        Text(
+                            paragraph,
+                            Modifier.testTag("notices.detail.body.$index"),
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
                 }
             }
         }
-        notice.attachment?.let { attachment ->
+        notice.attachment?.takeIf { it.isNotBlank() }?.let { attachment ->
             item("notices.detail.attachment") {
                 ListGroup(
                     "Attachment",
-                    footer = "Attachments open in Docs once ERP sync lands; nothing is downloaded in demo data.",
+                    footer = if (notice.isDemo) {
+                        "Attachments open in Docs once ERP sync lands; nothing is downloaded in demo data."
+                    } else {
+                        // The row is disabled: do not promise Docs until
+                        // attachment download is actually wired.
+                        "Attachment download isn't wired yet — open it in ERP for now."
+                    },
                 ) {
                     GroupItem(
                         attachment,
                         "notices.detail.attachment",
                         Lucide.FileText,
-                        supporting = "PDF from ${notice.source}",
+                        supporting = listOf(
+                            attachmentChipLabel(attachment),
+                            notice.source.trim().takeIf { it.isNotEmpty() }?.let { "from $it" },
+                        ).filterNotNull().joinToString(" "),
                         enabled = false,
-                        trailing = { StatusChip("PDF", tones.lab, icon = Lucide.Paperclip) },
+                        trailing = {
+                            StatusChip(attachmentChipLabel(attachment), tones.lab, icon = Lucide.Paperclip)
+                        },
                     )
                 }
             }

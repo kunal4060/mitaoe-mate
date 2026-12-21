@@ -263,7 +263,13 @@ fn next_gate_id() -> u64 {
 
 /// The single-attempt login gate. Persist this (it is serialisable) so
 /// process death does not reset the budget or the cooldown.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// Deliberately not `Clone`: a cloned gate would share this gate's
+/// identity and in-flight sequence, so two clones could each issue a
+/// permit for the same attempt slot and fan one user action out into
+/// parallel credential submissions. Persist/restore is the only way to
+/// copy a gate, and a restored gate gets a fresh identity.
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AttemptGate {
     consecutive_credential_failures: u32,
     cooldown_until_unix: u64,
@@ -408,18 +414,25 @@ impl AttemptGate {
         self.in_flight = false;
         self.in_flight_seq = 0;
         if kind == FailureKind::LockedOut {
+            // An absurd printed wait (unit mix-up, corrupt capture) must
+            // not lock the gate for centuries with no exit: beyond the
+            // cap it becomes unknown-duration, which still blocks login
+            // but has the user-confirms-unlocked exit.
+            const MAX_KNOWN_LOCKOUT_SECS: u64 = 31 * 24 * 60 * 60;
             self.lock = match retry_after_secs {
-                Some(secs) => LockState::Until {
+                Some(secs) if secs <= MAX_KNOWN_LOCKOUT_SECS => LockState::Until {
                     until_unix: now_unix.saturating_add(secs),
                 },
-                None => LockState::UnknownDuration,
+                _ => LockState::UnknownDuration,
             };
         }
         if kind.consumes_credential_budget() {
             self.consecutive_credential_failures =
                 self.consecutive_credential_failures.saturating_add(1);
             let delay = Backoff::AUTH.delay_secs(self.consecutive_credential_failures);
-            self.cooldown_until_unix = now_unix.saturating_add(delay);
+            // Never shorten a cooldown already running (clock skew
+            // between `begin` and recording must not reopen the gate).
+            self.cooldown_until_unix = self.cooldown_until_unix.max(now_unix.saturating_add(delay));
         }
     }
 
@@ -474,7 +487,7 @@ pub fn check_identifier(raw: &str) -> IdentifierCheck {
         IdentifierCheck::Empty
     } else if trimmed.contains('@') {
         IdentifierCheck::LooksLikeEmail
-    } else if trimmed.chars().any(char::is_whitespace) {
+    } else if trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
         IdentifierCheck::ContainsWhitespace
     } else {
         IdentifierCheck::Ok
@@ -725,6 +738,30 @@ mod tests {
         assert_eq!(
             b.begin(false, 999_999).err(),
             Some(GateRefusal::UserActionRequired)
+        );
+    }
+
+    #[test]
+    fn forged_gate_id_in_persisted_json_cannot_revive_a_permit() {
+        // `gate_id` is `#[serde(skip)]`: a corrupt or tampered cache
+        // file that carries the original gate's id (and the matching
+        // in-flight sequence) must still restore under a fresh
+        // identity, or a permit issued before the restart could
+        // record on the restored gate and clear its in-flight state.
+        let mut gate = AttemptGate::new();
+        let permit = gate.begin(true, 1_000).expect("attempt");
+        let mut value: serde_json::Value =
+            serde_json::from_str(&serde_json::to_string(&gate).expect("serializes"))
+                .expect("json");
+        value["gate_id"] = serde_json::json!(gate.gate_id);
+        let mut restored: AttemptGate =
+            serde_json::from_value(value).expect("deserializes despite forged field");
+        assert_ne!(restored.gate_id, gate.gate_id);
+        assert!(restored.attempt_in_flight());
+        restored.record_success(permit);
+        assert!(
+            restored.attempt_in_flight(),
+            "pre-restart permit must not record on the restored gate"
         );
     }
 

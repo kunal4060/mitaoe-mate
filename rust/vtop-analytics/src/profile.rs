@@ -3,7 +3,10 @@
 use vtop_proto::types::{MentorData, ProfileField, ProfileGroup, StudentProfile};
 
 /// The signed-in student's profile and mentor, ready to draw.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// `Debug` is manual and counts-only: a derived one would print the name,
+/// regno, photo, contacts, addresses and every detail field into any log
+/// or panic message that formats it.
+#[derive(Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", boltffi::data)]
 pub struct Profile {
     /// In title case.
@@ -28,7 +31,9 @@ pub struct Profile {
 }
 
 /// "MH-2 · Room 101" over "4 Bed AC · Non-Veg Mess".
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// `Debug` is manual and empty, as [`Profile`]'s: the derived one printed
+/// the block and room into any log that formatted it.
+#[derive(Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", boltffi::data)]
 pub struct Hostel {
     pub title: String,
@@ -43,7 +48,7 @@ pub enum ContactKind {
     WhatsApp,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", boltffi::data)]
 pub struct Contact {
     pub label: String,
@@ -51,15 +56,25 @@ pub struct Contact {
     pub kind: ContactKind,
 }
 
-/// One address as a line of text.
-#[derive(Debug, Clone, PartialEq, Eq)]
+impl std::fmt::Debug for Contact {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Contact")
+            .field("label", &self.label)
+            .field("kind", &self.kind)
+            .finish_non_exhaustive()
+    }
+}
+
+/// One address as a line of text. `Debug` shows the title only, never
+/// the address text (see [`Profile`]).
+#[derive(Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", boltffi::data)]
 pub struct Address {
     pub title: String,
     pub text: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", boltffi::data)]
 pub struct Parent {
     /// "Father", "Mother", "Guardian".
@@ -72,7 +87,7 @@ pub struct Parent {
     pub more: Vec<Field>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", boltffi::data)]
 pub struct Field {
     /// In sentence case: "Date of birth".
@@ -81,8 +96,19 @@ pub struct Field {
     pub value: String,
     /// VTOP's value, for copying.
     pub raw: String,
-    /// An Aadhaar number: shown masked until tapped.
+    /// Aadhaar/PAN/passport/bank/DOB: shown masked until tapped, never copyable.
     pub secret: bool,
+}
+
+impl std::fmt::Debug for Field {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Values are profile PII even when not `secret` (income, address
+        // parts, …); the label and flag are enough to debug with.
+        f.debug_struct("Field")
+            .field("label", &self.label)
+            .field("secret", &self.secret)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -102,7 +128,7 @@ pub struct DetailSection {
     pub count: i32,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", boltffi::data)]
 pub struct Mentor {
     /// None when no mentor is assigned.
@@ -118,12 +144,80 @@ pub struct Mentor {
     pub updated_at: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", boltffi::data)]
 pub struct MentorMessage {
     pub body: String,
     /// The other columns: "Date: 01-Nov-2026".
     pub meta: Vec<String>,
+}
+
+impl std::fmt::Debug for Hostel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Hostel")
+            .field("line", &self.line.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for Address {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Address")
+            .field("title", &self.title)
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for Parent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Relation and counts only: the name, occupation and contacts
+        // are family PII (see `Profile`).
+        f.debug_struct("Parent")
+            .field("relation", &self.relation)
+            .field("name", &self.name.is_some())
+            .field("contacts", &self.contacts.len())
+            .field("more", &self.more.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for Mentor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Mentor")
+            .field("name", &self.name.is_some())
+            .field("lines", &self.lines.len())
+            .field("cabin", &self.cabin.is_some())
+            .field("contacts", &self.contacts.len())
+            .field("more", &self.more.len())
+            .field("messages", &self.messages.len())
+            .field("updated_at", &self.updated_at)
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for MentorMessage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MentorMessage")
+            .field("meta", &self.meta.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for Profile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Profile")
+            .field("program", &self.program)
+            .field("school", &self.school)
+            .field("photo_len", &self.photo.len())
+            .field("hostel", &self.hostel.is_some())
+            .field("contacts", &self.contacts.len())
+            .field("addresses", &self.addresses.len())
+            .field("parents", &self.parents.len())
+            .field("details", &self.details.len())
+            .field("mentor", &self.mentor.is_some())
+            .field("updated_at", &self.updated_at)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Profile {
@@ -139,7 +233,8 @@ impl Profile {
                 continue; // The mentor has its own tab.
             }
             if title.contains("HOSTEL") {
-                hostel = section.groups.clone();
+                // A second hostel section adds to the first, not over it.
+                hostel.extend(section.groups.iter().cloned());
                 continue;
             }
             let mut rest = Vec::new();
@@ -154,7 +249,7 @@ impl Profile {
                 }
             }
             if title.contains("PERSONAL") {
-                personal = rest.clone();
+                personal.extend(rest.iter().cloned());
             }
             let groups: Vec<FieldGroup> = rest
                 .iter()
@@ -187,7 +282,9 @@ impl Profile {
         }
         for group in &addresses {
             if let Some(email) = field_value(std::slice::from_ref(group), "EMAIL")
-                && !contacts.iter().any(|c| c.value == email)
+                && !contacts
+                    .iter()
+                    .any(|c| c.value.eq_ignore_ascii_case(&email))
             {
                 contacts.push(contact("Personal email", &email));
             }
@@ -207,7 +304,12 @@ impl Profile {
                 .filter_map(|group| {
                     let text = address(group);
                     (!text.is_empty()).then(|| Address {
-                        title: nice_case(strip_suffix(&group.title, "ADDRESS")),
+                        // A group titled just "ADDRESS" leaves no title;
+                        // the row still needs its label line.
+                        title: match nice_case(strip_suffix(&group.title, "ADDRESS")) {
+                            title if title.is_empty() => "Address".to_string(),
+                            title => title,
+                        },
                         text,
                     })
                 })
@@ -226,15 +328,19 @@ impl Hostel {
         let room = field_value(groups, "ROOM NO.")?;
         // "MH-2 (MH-2) (MH-2 - Block )" → "MH-2".
         let block = field_value(groups, "BLOCK NAME")
-            .map(|b| b.split('(').next().unwrap_or_default().trim().to_string());
-        let bed = field_value(groups, "BED TYPE").map(|b| bed_type(&b));
+            .map(|b| b.split('(').next().unwrap_or_default().trim().to_string())
+            .filter(|b| !b.is_empty());
+        let bed = field_value(groups, "BED TYPE")
+            .map(|b| bed_type(&b))
+            .filter(|b| !b.is_empty());
         // "Non-Veg Mess Fee - " → "Non-Veg Mess".
         let mess = field_value(groups, "MESS INFORMATION").map(|m| {
             let trimmed = m.trim_end_matches([' ', '-']);
             let lower = trimmed.to_lowercase();
+            // Only a trailing " fee" word goes: "Coffee" keeps its ending.
             lower
-                .strip_suffix("fee")
-                .and_then(|_| trimmed.get(..trimmed.len().saturating_sub(3)))
+                .strip_suffix(" fee")
+                .and_then(|_| trimmed.get(..trimmed.len().saturating_sub(4)))
                 .unwrap_or(trimmed)
                 .trim()
                 .to_string()
@@ -254,22 +360,47 @@ impl Hostel {
 
 impl Parent {
     fn of(group: &ProfileGroup) -> Self {
-        let groups = std::slice::from_ref(group);
-        let relation = nice_case(strip_suffix(&group.title, "DETAILS"));
-        let name = group
-            .fields
-            .iter()
-            .find(|f| f.label.to_uppercase().ends_with("NAME") && has_value(&f.value))
-            .map(|f| f.value.trim().to_string());
-        let occupation = field_value(groups, "OCCUPATION");
-        let mobile = field_value(groups, "MOBILE NUMBER");
-        let email = field_value(groups, "EMAIL");
-        let used = [&name, &occupation, &mobile, &email];
+        let relation = match nice_case(strip_suffix(&group.title, "DETAILS")) {
+            relation if relation.is_empty() => "Parent".to_string(),
+            relation => relation,
+        };
+        // The shown fields by index, not by label: a second field with the
+        // same label (another mobile number) is its own field and stays in
+        // `more`, and "Surname" is not the name field — `ends_with("NAME")`
+        // took it as one whenever it came first.
+        let shown = |label: &str| {
+            group.fields.iter().position(|f| {
+                f.label.trim().eq_ignore_ascii_case(label) && has_value(&f.value)
+            })
+        };
+        let name_at = group.fields.iter().position(|f| {
+            let words = label_words(&f.label);
+            (words.first().is_some_and(|w| w == "name")
+                || words.last().is_some_and(|w| w == "name"))
+                && has_value(&f.value)
+        });
+        let at = |index: Option<usize>| {
+            index.map(|i| group.fields[i].value.trim().to_string())
+        };
+        let (name, occupation, mobile, email) = (
+            at(name_at),
+            at(shown("OCCUPATION")),
+            at(shown("MOBILE NUMBER")),
+            at(shown("EMAIL")),
+        );
+        let shown_at = [
+            name_at,
+            shown("OCCUPATION"),
+            shown("MOBILE NUMBER"),
+            shown("EMAIL"),
+        ];
         let more = fields(
             group
                 .fields
                 .iter()
-                .filter(|f| !used.iter().any(|u| u.as_deref() == Some(f.value.trim()))),
+                .enumerate()
+                .filter(|(i, _)| !shown_at.contains(&Some(*i)))
+                .map(|(_, f)| f),
         );
         Self {
             initials: initials(&nice_case(name.as_deref().unwrap_or(&relation))),
@@ -287,13 +418,17 @@ impl Parent {
 
 impl Mentor {
     fn of(data: MentorData) -> Self {
-        let detail = |label: &str| {
-            data.details
-                .iter()
-                .find(|f| f.label.to_lowercase().contains(label) && has_value(&f.value))
-                .map(|f| f.value.trim().to_string())
+        // Whole label words, not substrings: "Username" and "Surname" both
+        // contain "name", and substring matching took the first of them as
+        // the mentor's name (and hid it from `more`).
+        let detail_at = |label: &str| {
+            data.details.iter().position(|f| {
+                label_words(&f.label).iter().any(|w| w == label) && has_value(&f.value)
+            })
         };
-        let name = detail("name");
+        let at = |index: Option<usize>| {
+            index.map(|i| data.details[i].value.trim().to_string())
+        };
         const SHOWN: [&str; 6] = [
             "name",
             "designation",
@@ -302,21 +437,31 @@ impl Mentor {
             "cabin",
             "department",
         ];
+        // Shown fields by index: a second field with a shown label (another
+        // email) stays in `more` instead of vanishing with the first.
+        let shown_at: Vec<Option<usize>> = SHOWN.iter().map(|label| detail_at(label)).collect();
+        let name = at(detail_at("name"));
         Self {
             initials: name.as_deref().map_or_default(initials),
-            lines: [detail("designation"), detail("department")]
+            lines: [at(detail_at("designation")), at(detail_at("department"))]
                 .into_iter()
                 .flatten()
                 .collect(),
-            cabin: detail("cabin"),
-            contacts: [("Mobile", detail("mobile")), ("Email", detail("email"))]
+            cabin: at(detail_at("cabin")),
+            contacts: [
+                ("Mobile", at(detail_at("mobile"))),
+                ("Email", at(detail_at("email"))),
+            ]
                 .into_iter()
                 .filter_map(|(label, value)| Some(contact(label, &value?)))
                 .collect(),
-            more: fields(data.details.iter().filter(|f| {
-                let label = f.label.to_lowercase();
-                !SHOWN.iter().any(|s| label.contains(s))
-            })),
+            more: fields(
+                data.details
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| !shown_at.contains(&Some(*i)))
+                    .map(|(_, f)| f),
+            ),
             messages: data
                 .messages
                 .iter()
@@ -326,10 +471,17 @@ impl Mentor {
                         .iter()
                         .filter(|f| has_value(&f.value) && !is_serial(&f.label))
                         .collect();
-                    // The column headed "message", else the longest cell.
+                    // The column headed "message" (exactly, before a
+                    // "Message Date" column that merely contains the word),
+                    // else the longest cell.
                     let body = fields
                         .iter()
-                        .find(|f| f.label.to_lowercase().contains("message"))
+                        .find(|f| label_words(&f.label) == ["message"])
+                        .or_else(|| {
+                            fields
+                                .iter()
+                                .find(|f| label_words(&f.label).iter().any(|w| w == "message"))
+                        })
                         .or_else(|| fields.iter().max_by_key(|f| f.value.len()))?;
                     Some(MentorMessage {
                         body: body.value.trim().to_string(),
@@ -380,6 +532,18 @@ fn contact(label: &str, value: &str) -> Contact {
     }
 }
 
+/// A label's lowercase words: "Faculty Email-ID" → ["faculty", "email", "id"].
+/// Label matching goes by whole words so "Username" never answers for "name"
+/// and "Shipping" never for "pin".
+fn label_words(label: &str) -> Vec<String> {
+    label
+        .to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
 /// The name is in the header and the contacts have their own card.
 fn shown_above(label: &str) -> bool {
     matches!(
@@ -401,9 +565,17 @@ fn address(group: &ProfileGroup) -> String {
         {
             continue;
         }
-        if label.contains("PIN") {
-            pincode = Some(field.value.trim().to_string());
-            continue;
+        // Whole words: "Shipping Address" contains "PIN" but is not one.
+        let words = label_words(&field.label);
+        if words.iter().any(|w| matches!(w.as_str(), "pin" | "pincode" | "zip" | "zipcode"))
+            || words.join("") == "postalcode"
+        {
+            // A second pincode field is an address line, not a replacement:
+            // overwriting dropped the first from the address entirely.
+            if pincode.is_none() {
+                pincode = Some(field.value.trim().to_string());
+                continue;
+            }
         }
         parts.push(
             nice_case(&field.value)
@@ -414,15 +586,20 @@ fn address(group: &ProfileGroup) -> String {
                 .join(", "),
         );
     }
-    let country = (parts.len() > 1
+    let country = ((parts.len() > 1 || pincode.is_some())
         && parts
             .last()
             .is_some_and(|p| p.eq_ignore_ascii_case("india")))
     .then(|| parts.pop())
     .flatten();
-    if let (Some(pin), Some(last)) = (pincode, parts.last_mut()) {
-        last.push(' ');
-        last.push_str(&pin);
+    match (pincode, parts.last_mut()) {
+        (Some(pin), Some(last)) => {
+            last.push(' ');
+            last.push_str(&pin);
+        }
+        // A pincode alone (or with only the country) is still the address.
+        (Some(pin), None) => parts.push(pin),
+        (None, _) => {}
     }
     parts.extend(country);
     parts.join(", ")
@@ -458,8 +635,47 @@ fn field_value(groups: &[ProfileGroup], label: &str) -> Option<String> {
 }
 
 pub fn is_secret(label: &str) -> bool {
+    // Mirrors the MCP profile masking (PAN/passport/bank) plus DOB: these
+    // render masked and non-copyable in the UI, not just to agents. The
+    // spelling variants matter: "D.O.B" splits into D/O/B (never the word
+    // DOB), and "Birth Date", voter/driving-licence/UID and "Bank A/C No"
+    // labels carried the same identifiers unmasked and copyable.
     let upper = label.to_uppercase();
-    upper.contains("AADHAR") || upper.contains("AADHAAR")
+    let squashed: String = upper.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+    upper.contains("AADHAR")
+        || upper.contains("AADHAAR")
+        || upper.contains("PASSPORT")
+        || upper.contains("BANK ACCOUNT")
+        || upper.contains("ACCOUNT NUMBER")
+        || upper.contains("ACCOUNT NO")
+        || upper.contains("DATE OF BIRTH")
+        || upper.contains("BIRTH DATE")
+        || upper.contains("VOTER")
+        || upper.contains("DRIVING LICEN")
+        || upper.contains("UNIQUE IDENTIFICATION")
+        // The same identifiers under their other labels: a bank-details
+        // field carries the account number, and IBAN/SWIFT/GSTIN/SSN/
+        // tax-id/social-security are account and identity numbers too.
+        || upper.contains("BANK DETAIL")
+        || upper.contains("SOCIAL SECURITY")
+        || upper.contains("TAX ID")
+        || squashed.contains("BANKAC")
+        || upper.split(|c: char| !c.is_ascii_alphanumeric()).any(|word| {
+            matches!(
+                word,
+                "PAN" | "DOB" | "IFSC" | "UID" | "UIDAI" | "IBAN" | "SWIFT" | "GSTIN" | "SSN"
+            )
+        })
+        || squashed.starts_with("DOB")
+            && matches!(&squashed[3..], "" | "NO" | "NUMBER" | "DATE")
+        // The same identifiers written as one word ("PANNo", "IFSCCode",
+        // "UIDNumber") split into no word above; the suffix bound keeps
+        // "PANEL"/"Panchayat" out.
+        || ["PAN", "IFSC", "UID"].iter().any(|prefix| {
+            squashed
+                .strip_prefix(prefix)
+                .is_some_and(|rest| matches!(rest, "NO" | "NUMBER" | "CARD" | "CODE"))
+        })
 }
 
 fn is_serial(label: &str) -> bool {
@@ -482,6 +698,10 @@ fn details_title(title: &str) -> String {
     let name = nice_label(base);
     if name == "Educational" {
         "Education".to_string()
+    } else if name.is_empty() {
+        // A section titled "" or just "INFORMATION" still needs a heading,
+        // not a bare " details".
+        "More details".to_string()
     } else {
         format!("{name} details")
     }
@@ -546,23 +766,31 @@ fn word(w: &str, first: bool, all_caps: bool) -> String {
     let letters: String = w
         .to_uppercase()
         .chars()
-        .filter(char::is_ascii_uppercase)
+        .filter(|c| c.is_alphabetic())
         .collect();
     if !first && MINOR.contains(&lower.as_str()) {
         return lower;
     }
     if all_caps
         && !letters.is_empty()
-        && letters.len() <= 3
+        && letters.chars().count() <= 3
         && !SHORT.contains(&letters.as_str())
         && !MINOR.contains(&letters.to_lowercase().as_str())
         && !w.chars().any(|c| c.is_ascii_digit())
     {
         return w.to_uppercase();
     }
-    let found = lower
-        .find(|c: char| c.is_ascii_lowercase())
-        .and_then(|i| Some((lower.get(..i)?, lower.get(i..=i)?, lower.get(i + 1..)?)));
+    // The first letter, not the first ASCII letter: "ÉLODIE" title-cased
+    // to "éLodie" when the search skipped the accented first letter.
+    let found = lower.char_indices().find(|(_, c)| c.is_alphabetic()).and_then(
+        |(i, c)| {
+            Some((
+                lower.get(..i)?,
+                lower.get(i..i + c.len_utf8())?,
+                lower.get(i + c.len_utf8()..)?,
+            ))
+        },
+    );
     match found {
         Some((head, letter, tail)) if !head.chars().any(|c| c.is_ascii_digit()) => {
             format!("{head}{}{tail}", letter.to_uppercase())

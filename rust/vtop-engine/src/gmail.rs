@@ -6,7 +6,7 @@
 
 use std::collections::HashSet;
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 pub use vmate_shared::engine::GmailGrant;
@@ -16,6 +16,9 @@ use crate::login::OtpCodes;
 
 pub const DEFAULT_TOKEN_URL: &str = gmail::TOKEN_URL;
 const REFRESH_TIMEOUT: Duration = Duration::from_secs(15);
+/// Duplicate OTP mails (same already-rejected code) one wait skips before
+/// giving up, matching the caller's cap on distinct tried codes.
+const MAX_DUPLICATE_CODES: usize = 10;
 
 /// No `Debug`: it holds the access token.
 pub struct FreshToken {
@@ -67,7 +70,9 @@ impl GmailRefresher for GoogleOAuthRefresher {
             })?;
         Ok(FreshToken {
             access_token: token.access_token,
-            expires_at: vtop_client::now_unix() + token.expires_in_secs,
+            // Saturating: a bogus huge `expires_in` must not overflow
+            // (panic in debug, wrap to already-expired in release).
+            expires_at: vtop_client::now_unix().saturating_add(token.expires_in_secs),
         })
     }
 }
@@ -115,27 +120,48 @@ impl OtpCodes for GmailCodes {
         remaining: Duration,
         tried: Vec<String>,
     ) -> Option<String> {
-        let skip: HashSet<String> = self
-            .handed_out
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .iter()
-            .filter(|(code, _)| tried.contains(code))
-            .map(|(_, message_id)| message_id.clone())
-            .collect();
-        match gmail::wait_for_otp(&self.access, issued_at, remaining, &skip).await {
-            Ok(found) => {
-                self.handed_out
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .push((found.code.clone(), found.message_id));
-                Some(found.code)
+        // One deadline for the whole call: skipping a duplicate (below)
+        // must not restart the wait and stretch the sign-in past it.
+        let deadline = Instant::now().checked_add(remaining);
+        // A second mail carrying a code VTOP already turned down (a resent
+        // or duplicated OTP mail) is not in `handed_out` yet, so the skip
+        // set cannot exclude it: handing its code out again makes the
+        // caller submit a known-dead code and give up on the sign-in.
+        // Record such mails as handed out and keep looking, bounded so a
+        // mailbox full of duplicate OTP mails cannot spin here.
+        for _ in 0..=MAX_DUPLICATE_CODES {
+            let skip: HashSet<String> = self
+                .handed_out
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .iter()
+                .filter(|(code, _)| tried.contains(code))
+                .map(|(_, message_id)| message_id.clone())
+                .collect();
+            let left = deadline.map_or(remaining, |end| {
+                end.saturating_duration_since(Instant::now())
+            });
+            if left.is_zero() {
+                return None;
             }
-            Err(error) => {
-                tracing::info!("engine: no OTP from Gmail: {}", error.code());
-                None
+            match gmail::wait_for_otp(&self.access, issued_at, left, &skip).await {
+                Ok(found) => {
+                    let duplicate = tried.contains(&found.code);
+                    self.handed_out
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .push((found.code.clone(), found.message_id));
+                    if !duplicate {
+                        return Some(found.code);
+                    }
+                }
+                Err(error) => {
+                    tracing::info!("engine: no OTP from Gmail: {}", error.code());
+                    return None;
+                }
             }
         }
+        None
     }
 }
 

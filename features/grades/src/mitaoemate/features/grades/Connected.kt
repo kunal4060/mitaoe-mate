@@ -30,7 +30,9 @@ internal fun AccentBlock(modifier: Modifier = Modifier, shape: Shape = AppTheme.
 
 @Composable
 internal fun StepButton(icon: ImageVector, onPress: (() -> Unit)?, label: String, modifier: Modifier = Modifier) {
-    IconAction(onPress, label, modifier.size(34.dp), kind = IconActionKind.Tonal) {
-        Icon(icon, label, Modifier.size(16.dp))
+    IconAction(onPress, label, modifier, kind = IconActionKind.Tonal) {
+        // Null description: IconAction's semantics already carry [label];
+        // repeating it on the icon makes TalkBack announce the button twice.
+        Icon(icon, null, Modifier.size(16.dp))
     }
 }

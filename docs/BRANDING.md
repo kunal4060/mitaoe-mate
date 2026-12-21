@@ -24,21 +24,30 @@ branding are its own — nothing below reuses the Vitap Mate mascot.
   edge, and a white-ringed indigo chip on the north-east diagonal,
   clear of the inner ring. The mark is upright (the earlier −5° tilt
   and the chip cutting the ring were removed 21 Dec 2026 as visual
-  imperfections; `SplashExit.kt`'s `TILT = -5` should follow to 0).
+  imperfections; `SplashExit.kt` now models the upright badge — no tilt).
   Badge + chip stay inside the adaptive safe zone (chip outer edge
   30 units from centre in the 108 viewport; safe radius 33). Original
   artwork — no MITAOE/MasterSoft logo, crest or wordmark is copied or
   imitated.
-- **Preview:** `docs/logo-preview.png` (1024×1024, shown in the README) is
-  the light colourway (white badge, graphite M) on an indigo→graphite
-  field. It is a brand presentation, not the default launcher icon: the
-  installed default is still the dark badge on the yellow background of
-  the 5-variant system below.
+- **Preview:** the README shows `docs/logo-preview.svg` (text SVG, same
+  light colourway — white badge, graphite M — on an indigo→graphite
+  field), **not** `docs/logo-preview.png`: the coordinator's push helper
+  excludes PNG/binary files, so a README `<img>` pointing at the PNG
+  renders broken on GitHub even though the PNG exists on disk. The
+  1024×1024 PNG is kept for store/listing use. Either preview is a brand
+  presentation, not the default launcher icon: the installed default is
+  still the dark badge on the yellow background of the 5-variant system
+  below. Do not point the README back at the PNG until the push helper
+  is verified to include binary files and the pushed tree is checked.
 - **Regenerating:** `python3 scripts/generate_logo.py` (Pillow) rewrites
-  the preview and the six badge vectors from the same geometry, so they
-  cannot drift apart. Edit the geometry/palette there, not in the XML.
+  the PNG preview and the six badge vectors from the same geometry, so
+  they cannot drift apart. Edit the geometry/palette there, not in the
+  XML. The SVG was derived from the same geometry values in that script
+  (badge r=23 in the 108 viewport, 9 lobes, amp 0.04, M/diamond/chip as
+  coded there); teaching the generator to emit the SVG too is flagged
+  in docs/COORDINATION.md so the SVG cannot silently drift.
 
-## Audit (43 files under `app/res/`, plus the manifest)
+## Audit (47 files under `app/res/`, plus the manifest; recount 21 Dec 2026)
 
 What still carried Vitap Mate branding before this change:
 
@@ -53,7 +62,7 @@ What still carried Vitap Mate branding before this change:
 | `mipmap-anydpi/launcher_icon{,_orange,_green,_blue,_white}.xml` | mascot foreground/monochrome | same wiring, new badge drawables; comments updated |
 | `values/icon_colors.xml` | 5 background colours | **values unchanged** (see below), comment warns why |
 | `values-v31/themes.xml`, `values-night-v31/themes.xml` | splash = mascot | splash = badge (same styles/colours), comments updated |
-| `values/strings.xml` (+ hi/mr) | no Vitap/VTOP wording | `app_name` plus the full UI string table (105 entries per locale incl. shortcut/widget/tile labels, mirrored with design `Strings.kt`) |
+| `values/strings.xml` (+ hi/mr) | no Vitap/VTOP wording | `app_name` plus the full UI string table (112 entries per locale: 99 mirrored with design `Strings.kt` + 13 Android-only app/shortcut/widget/tile labels; recount 21 Dec 2026) |
 | `xml/shortcuts.xml` + `drawable/shortcut_*.xml` | generic Lucide icons, Timetable/Attendance/Exams labels, `com.mitaoe.mate` target | unchanged — no branding to replace |
 | `drawable/widget_*.xml`, `tile_class.xml` | generic Lucide/cookie/row shapes, tinted in code | unchanged — no mascot, no Vitap wording |
 | `AndroidManifest.xml` | label `MITAOE Mate` hard-coded, 5 `Icon*` aliases with shortcuts | label now `@string/app_name`; aliases/shortcuts unchanged |
@@ -67,20 +76,20 @@ branding workstream's file scope. Only the artwork inside changed.
 
 ### Leftovers found, not fixed here (other workstreams)
 
-- `app/res/xml/data_extraction_rules.xml` /
+- `app/res/xml/data_extraction_rules.xml` / `backup_rules.xml` /
   `network_security_config.xml` — comments fixed (settings-only backup,
-  phone-only; system CAs only, no bundled intermediate shipped). Rules
-  should still be re-checked against what the MITAOE data layer stores
-  once real login lands.
-- `SplashExit.kt` (Kotlin, outside this scope) still models the old head:
-  `HEAD = RectF(29, 33.5, 79, 74.5)`, `HEAD_RADIUS = 14.5`, `TILT = -5`.
-  The badge occupies roughly x/y 31–77 in the 108 viewport, so the exit
-  window opens through the badge's middle and the badge fades/scales —
-  acceptable for a placeholder, but for a clean exit the shell workstream
-  should retarget those constants to the badge (circle, centre 54,54,
-  r ≈ 23) or simplify the exit. **Request to hub: route to shell+screens.**
+  phone-only; system CAs only, no bundled intermediate shipped), and the
+  backup include now names the real settings file (`file/settings.json`,
+  not the legacy `sharedpref/settings.xml`). Rules should still be
+  re-checked against what the MITAOE data layer stores once real login
+  lands.
+- `SplashExit.kt` no longer models the old head (fixed since this audit
+  was first written): it opens a circular window inside the upright
+  badge (`BADGE_RADIUS = 21.2` in the 108 viewport, just inside the
+  scallop valleys at 21.23 from centre; no tilt). On-device confirmation
+  is still owed (see "Still needs real artwork" item 3).
 - In-app mascot/branding outside `app/res/` (Compose screens, settings
-  copy, `AppIcon.kt`'s "mascot" comment and `lightHead` naming) was not
+  copy, `AppIcon.kt`'s "mascot" comment and `lightBadge` naming) was not
   audited here — design/screens workstreams own it.
 
 ## The 5 colour variants — kept, with a warning
@@ -97,7 +106,7 @@ change `icon_colors.xml`, `AppIcon.kt` and the splash styles together,
 in one commit, and re-test icon switching + splash on device.
 
 Foreground choice per variant is unchanged too: dark badge on
-yellow/white, light badge on orange/green/blue (`lightHead` in
+yellow/white, light badge on orange/green/blue (`lightBadge` in
 `AppIcon.kt` now effectively means "light badge").
 
 ## Still needs real artwork
@@ -165,10 +174,12 @@ has not been read in the copy actually downloaded.
 
 ## Verification done
 
-- All 43 XML files under `app/res/` plus `AndroidManifest.xml` parse with
+- All 47 XML files under `app/res/` plus `AndroidManifest.xml` parse with
   Python's XML parser (see commit/PR notes for the run).
 - `grep -ri 'mascot|vitap|vtop' app/res app/src/AndroidManifest.xml`
-  returns only the two comment leftovers listed above.
+  returns exactly one hit, a code comment naming the legacy
+  `VtopBrowser` in the manifest (no mascot/Vitap branding; recount
+  21 Dec 2026, round-4 shard-85 recheck).
 - Not verified: on-device rendering, adaptive-icon masking, splash
   animation/exit, themed icon — no Android SDK on this VM; needs CI build
   + a device/emulator check.

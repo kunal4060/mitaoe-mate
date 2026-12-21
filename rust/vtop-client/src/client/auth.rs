@@ -2,7 +2,7 @@
 
 use log::Level;
 
-use super::{AuthStage, VtopClient, send_error};
+use super::{AuthStage, MAX_PAGE_BYTES, VtopClient, same_origin, send_error, strip_query};
 use crate::error::{VtopError, VtopResult};
 use crate::login::{self, Login, SignIn};
 
@@ -108,11 +108,30 @@ impl VtopClient {
                 machine.reloads()
             ),
         );
-        match result? {
+        let result = match result {
+            Ok(result) => result,
+            Err(error) => {
+                // The attempt may have rotated the jar to a pre-login
+                // session; the old authenticated state (CSRF/regno) no
+                // longer describes the cookies held.
+                self.reset_auth_state();
+                return Err(error);
+            }
+        };
+        match result {
             SignIn::SignedIn {
                 csrf,
                 registration_number,
             } => {
+                if csrf.trim().is_empty()
+                    || csrf.bytes().any(|byte| byte <= b' ' || byte == 0x7f)
+                {
+                    // No usable token: finishing would either report Ok
+                    // unauthenticated or authenticate on a stale token
+                    // left from the previous session.
+                    self.reset_auth_state();
+                    return Err(VtopError::SessionExpired);
+                }
                 let mut state = self.state();
                 state.session.set_csrf_token(csrf);
                 state.session.set_registration_number(registration_number);
@@ -160,7 +179,8 @@ impl VtopClient {
     /// 5xx before [`Self::confirm_logged_out_session`] confirms VTOP invalidated the session.
     pub async fn logout_session(&mut self, session_id: &str) -> VtopResult<()> {
         let cookie = session_cookie_header(session_id)?;
-        self.logout_with_cookie(&cookie).await
+        let own = self.is_own_session(session_id);
+        self.logout_with_cookie(&cookie, own).await
     }
 
     /// Probes `GET /vtop/content` with the explicit `Cookie: JSESSIONID=<session_id>` header
@@ -171,7 +191,21 @@ impl VtopClient {
     /// burn-after-proving fails closed.
     pub async fn confirm_logged_out_session(&self, session_id: &str) -> VtopResult<bool> {
         let cookie = session_cookie_header(session_id)?;
-        self.confirm_logged_out_with_cookie(&cookie).await
+        let own = self.is_own_session(session_id);
+        self.confirm_logged_out_with_cookie(&cookie, own).await
+    }
+
+    /// Whether `session_id` is the session this client itself holds. An
+    /// explicit logout/confirm for some other session must neither use this
+    /// client's CSRF/regno nor clear its (unrelated) session state.
+    fn is_own_session(&self, session_id: &str) -> bool {
+        self.current_session_cookie().is_some_and(|header| {
+            crate::session::parse_cookie_pairs(&header)
+                .iter()
+                // Cookie names are case-sensitive: `jsessionid` is a
+                // different cookie and must not claim this client's CSRF.
+                .any(|(name, value)| name == "JSESSIONID" && value == session_id)
+        })
     }
 
     /// Sends `POST /vtop/logout` with `_csrf` (and `authorizedID` when known) using the
@@ -183,7 +217,7 @@ impl VtopClient {
             self.reset_auth_state();
             return Ok(());
         };
-        self.logout_with_cookie(&cookie).await
+        self.logout_with_cookie(&cookie, true).await
     }
 
     /// Probes `GET /vtop/content` with the current session cookies in a single raw hop
@@ -196,7 +230,7 @@ impl VtopClient {
         let Some(cookie) = self.current_session_cookie() else {
             return Ok(false);
         };
-        self.confirm_logged_out_with_cookie(&cookie).await
+        self.confirm_logged_out_with_cookie(&cookie, true).await
     }
 
     fn current_session_cookie(&self) -> Option<String> {
@@ -211,8 +245,8 @@ impl VtopClient {
         external.or_else(|| self.cookie_header())
     }
 
-    async fn logout_with_cookie(&self, cookie: &str) -> VtopResult<()> {
-        let (mut csrf, mut regno) = {
+    async fn logout_with_cookie(&self, cookie: &str, own: bool) -> VtopResult<()> {
+        let (mut csrf, mut regno) = if own {
             let state = self.state();
             (
                 state.session.csrf_token(),
@@ -221,6 +255,8 @@ impl VtopClient {
                     .registration_number()
                     .map(|n| n.as_str().to_string()),
             )
+        } else {
+            (None, None)
         };
         if csrf.is_none() {
             // Probe /vtop/content with the explicit cookie in a single hop without mutating
@@ -236,7 +272,9 @@ impl VtopClient {
                     }
                 }
                 LogoutCsrf::AlreadyLoggedOut => {
-                    self.state().session.set_authenticated(false);
+                    if own {
+                        self.state().session.set_authenticated(false);
+                    }
                     return Ok(());
                 }
             }
@@ -259,8 +297,23 @@ impl VtopClient {
             return Err(error);
         }
         match response.status {
-            200..=399 => {
-                self.state().session.set_authenticated(false);
+            // A redirect counts only when it lands on the signed-out
+            // pages; any other 3xx (304, a bounce elsewhere) proves
+            // nothing about the session having ended.
+            200..=299 => {
+                if own {
+                    self.state().session.set_authenticated(false);
+                }
+                Ok(())
+            }
+            301 | 302 | 303 | 307 | 308
+                if response.header("location").is_some_and(|location| {
+                    is_logged_out_redirect(&self.config.base_url, location)
+                }) =>
+            {
+                if own {
+                    self.state().session.set_authenticated(false);
+                }
                 Ok(())
             }
             status => Err(VtopError::VtopServerError(format!(
@@ -287,7 +340,7 @@ impl VtopClient {
             301 | 302 | 303 | 307 | 308 => {
                 if response
                     .header("location")
-                    .is_some_and(is_logged_out_redirect)
+                    .is_some_and(|location| is_logged_out_redirect(&self.config.base_url, location))
                 {
                     Ok(LogoutCsrf::AlreadyLoggedOut)
                 } else {
@@ -299,20 +352,30 @@ impl VtopClient {
             }
             200 => {
                 let response = response
-                    .read()
+                    .read_limited(MAX_PAGE_BYTES)
                     .await
                     .map_err(|error| send_error("logout.csrf.body", error))?;
+                if !same_origin(&self.config.base_url, &response.url) {
+                    // A transport that followed a redirect off-origin: its
+                    // page (CSRF token or login form alike) is not VTOP's.
+                    return Err(VtopError::VtopServerError(
+                        "VTOP answered from another origin loading logout CSRF".to_string(),
+                    ));
+                }
                 let text = response.text();
                 let (csrf, regno) = vtop_proto::parser::page::extract_session_fields(&text);
-                if let Some(csrf) = csrf {
-                    return Ok(LogoutCsrf::Found { csrf, regno });
-                }
+                // A signed-out login form carries its own `_csrf`: check
+                // for it first, or that token is posted to /vtop/logout
+                // (and rejected) instead of reporting already-logged-out.
                 if regno.is_none()
                     && !text.contains("authorizedIDX")
                     && (vtop_proto::machine::is_login_url(&response.url)
                         || looks_like_login_html(&text))
                 {
                     return Ok(LogoutCsrf::AlreadyLoggedOut);
+                }
+                if let Some(csrf) = csrf {
+                    return Ok(LogoutCsrf::Found { csrf, regno });
                 }
                 Err(super::missing_csrf_error("logout"))
             }
@@ -322,7 +385,7 @@ impl VtopClient {
         }
     }
 
-    async fn confirm_logged_out_with_cookie(&self, cookie: &str) -> VtopResult<bool> {
+    async fn confirm_logged_out_with_cookie(&self, cookie: &str, own: bool) -> VtopResult<bool> {
         let request = login::content(&self.config.base_url, Some(cookie));
         Self::log_request("confirm_logged_out.send", "GET", &request.url);
         let response = self
@@ -340,9 +403,11 @@ impl VtopClient {
             301 | 302 | 303 | 307 | 308 => {
                 if response
                     .header("location")
-                    .is_some_and(is_logged_out_redirect)
+                    .is_some_and(|location| is_logged_out_redirect(&self.config.base_url, location))
                 {
-                    self.reset_session_state();
+                    if own {
+                        self.reset_session_state();
+                    }
                     Ok(true)
                 } else {
                     Ok(false)
@@ -350,9 +415,12 @@ impl VtopClient {
             }
             200 => {
                 let response = response
-                    .read()
+                    .read_limited(MAX_PAGE_BYTES)
                     .await
                     .map_err(|error| send_error("confirm_logged_out.body", error))?;
+                if !same_origin(&self.config.base_url, &response.url) {
+                    return Ok(false);
+                }
                 let text = response.text();
                 let (_, regno) = vtop_proto::parser::page::extract_session_fields(&text);
                 if regno.is_some() || text.contains("authorizedIDX") {
@@ -360,7 +428,9 @@ impl VtopClient {
                 }
                 if vtop_proto::machine::is_login_url(&response.url) || looks_like_login_html(&text)
                 {
-                    self.reset_session_state();
+                    if own {
+                        self.reset_session_state();
+                    }
                     return Ok(true);
                 }
                 Ok(false)
@@ -396,7 +466,7 @@ impl VtopClient {
             .send_request(request)
             .await
             .map_err(|error| send_error("validate_authenticated_session.send", error))?
-            .read()
+            .read_limited(MAX_PAGE_BYTES)
             .await
             .map_err(|error| send_error("validate_authenticated_session.text", error))?;
         let checked =
@@ -406,7 +476,11 @@ impl VtopClient {
         let Some((csrf, registration_number)) = checked else {
             self.mark_session_expired(
                 "validate_authenticated_session",
-                &format!("VTOP returned HTTP {} at {}", response.status, response.url),
+                &format!(
+                    "VTOP returned HTTP {} at {}",
+                    response.status,
+                    strip_query(&response.url)
+                ),
             );
             return Ok(false);
         };
@@ -456,23 +530,32 @@ impl VtopClient {
     }
 
     async fn try_restore_existing_session(&self) -> VtopResult<bool> {
-        if matches!(self.validate_authenticated_session().await, Ok(true)) {
-            self.state().session.set_cookie_external(false);
-            self.auth_log(
-                Level::Info,
-                "session.restore",
-                "restored session validation succeeded",
-            );
-            return Ok(true);
+        // Only an affirmative bounce to the login page (`Ok(false)`) ends
+        // the restored session. A transport failure or a VTOP 5xx says
+        // nothing about the cookies: propagate it and keep them, or one
+        // flaky-network fetch would wipe a saved session and force a fresh
+        // password + OTP login.
+        match self.validate_authenticated_session().await {
+            Ok(true) => {
+                self.state().session.set_cookie_external(false);
+                self.auth_log(
+                    Level::Info,
+                    "session.restore",
+                    "restored session validation succeeded",
+                );
+                Ok(true)
+            }
+            Ok(false) => {
+                self.auth_log(
+                    Level::Warn,
+                    "session.restore",
+                    "restored session was not accepted by VTOP",
+                );
+                self.reset_session_state();
+                Ok(false)
+            }
+            Err(error) => Err(error),
         }
-
-        self.auth_log(
-            Level::Warn,
-            "session.restore",
-            "restored session was not accepted by VTOP",
-        );
-        self.reset_session_state();
-        Ok(false)
     }
 }
 
@@ -483,6 +566,7 @@ enum LogoutCsrf {
 
 fn session_cookie_header(session_id: &str) -> VtopResult<String> {
     let valid = !session_id.is_empty()
+        && session_id.len() <= 512
         && session_id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.');
@@ -494,17 +578,36 @@ fn session_cookie_header(session_id: &str) -> VtopResult<String> {
     Ok(format!("JSESSIONID={session_id}"))
 }
 
-fn is_logged_out_redirect(location: &str) -> bool {
-    if vtop_proto::machine::is_login_url(location) {
+fn is_logged_out_redirect(base_url: &str, location: &str) -> bool {
+    // A redirect to some other host's `/vtop/login` proves nothing about
+    // this session: only a same-origin target counts, and only on a path
+    // segment boundary (`/vtop/sessionXYZ` is not the session page).
+    let Some(joined) = vtop_proto::http::join_url(base_url, location) else {
+        return false;
+    };
+    if !same_origin(base_url, &joined) {
+        return false;
+    }
+    if vtop_proto::machine::is_login_url(&joined) {
         return true;
     }
-    let path = location.split_once("://").map_or(location, |(_, rest)| {
-        rest.find('/')
-            .and_then(|at| rest.get(at..))
-            .unwrap_or_default()
-    });
-    let lower = path.to_ascii_lowercase();
-    lower.starts_with("/vtop/open/page") || lower.starts_with("/vtop/session")
+    let path = joined
+        .split_once("://")
+        .map_or(joined.as_str(), |(_, rest)| {
+            rest.find('/')
+                .and_then(|at| rest.get(at..))
+                .unwrap_or_default()
+        })
+        .split(['?', '#'])
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    ["/vtop/open/page", "/vtop/session"].iter().any(|prefix| {
+        path == *prefix
+            || path
+                .strip_prefix(prefix)
+                .is_some_and(|rest| rest.starts_with('/'))
+    })
 }
 
 /// Concrete VTOP login form markers only: generic error pages mentioning "login" or "sign in"
@@ -544,10 +647,20 @@ mod tests {
         }
     }
 
-    #[derive(Debug)]
     struct ScriptedTransport {
         responses: Mutex<VecDeque<HopResponse>>,
         cookies_seen: Mutex<Vec<Option<String>>>,
+    }
+
+    impl std::fmt::Debug for ScriptedTransport {
+        fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            // Never the cookie values seen.
+            formatter
+                .debug_struct("ScriptedTransport")
+                .field("responses", &self.responses)
+                .field("cookies_seen", &"<redacted>")
+                .finish()
+        }
     }
 
     impl ScriptedTransport {
@@ -588,6 +701,31 @@ mod tests {
             .unwrap();
         assert!(client.login().await.is_err());
         assert_eq!(client.state().auth_stage, AuthStage::Idle);
+    }
+
+    #[tokio::test]
+    async fn a_network_failure_keeps_the_restored_session() {
+        let client = VtopClient::builder()
+            .config(VtopConfig {
+                base_url: "https://portal.example".into(),
+                ..VtopConfig::default()
+            })
+            .transport(Arc::new(FailingTransport))
+            .with_session(&SessionState {
+                cookies: "JSESSIONID=restored".into(),
+                csrf_token: None,
+                registration_number: None,
+                otp_issued_at: None,
+                logged_in_at: None,
+            })
+            .unwrap();
+        assert!(client.ensure_authenticated_session().await.is_err());
+        // The cookies survive for the next attempt; only a login bounce
+        // from VTOP itself may clear them.
+        assert_eq!(
+            client.cookie_header().as_deref(),
+            Some("JSESSIONID=restored")
+        );
     }
 
     #[tokio::test]
@@ -702,6 +840,20 @@ mod tests {
 
         assert!(!client.confirm_logged_out_session(sid).await.unwrap());
         assert!(client.cookie_header().is_some());
+    }
+
+    #[test]
+    fn logged_out_redirect_must_be_same_origin_on_a_segment_boundary() {
+        let base = "https://portal.example";
+        assert!(is_logged_out_redirect(base, "/vtop/login"));
+        assert!(is_logged_out_redirect(base, "/vtop/session/expired"));
+        assert!(!is_logged_out_redirect(
+            base,
+            "https://evil.example/vtop/login"
+        ));
+        assert!(!is_logged_out_redirect(base, "//evil.example/vtop/login"));
+        assert!(!is_logged_out_redirect(base, "/vtop/sessionXYZ"));
+        assert!(!is_logged_out_redirect(base, "/vtop/content"));
     }
 
     #[test]

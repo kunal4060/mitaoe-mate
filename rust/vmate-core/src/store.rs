@@ -175,7 +175,17 @@ impl Core {
         {
             return ram.and_then(|bytes| decode(file, &bytes));
         }
-        decode(file, &self.shared.fs.read_bytes(&self.at(file)).ok()?)
+        // Capped like the settings/decoded reads: every file read here is
+        // small JSON (the largest, the change inbox, is trimmed under the
+        // 20 MiB store cap), so a restored/tampered file far past this is
+        // unreadable, not an unbounded allocation before the first frame.
+        const MAX_READ_BYTES: usize = 32 << 20;
+        let (bytes, _stamp) = self
+            .shared
+            .fs
+            .read_capped_with_stamp(&self.at(file), MAX_READ_BYTES)
+            .ok()?;
+        decode(file, &bytes)
     }
 
     /// [`Core::read`] for the semester list, the pick and pages, which stay decoded in memory
@@ -294,7 +304,7 @@ type CappedStore<'a> = (&'static str, u64, &'a dyn Fn(u64));
 
 /// Each store's size to trim to, in proportion to its use, or `None` while under the cap.
 fn store_shares(used: &[u64]) -> Option<Vec<u64>> {
-    let total: u64 = used.iter().sum();
+    let total: u64 = used.iter().fold(0_u64, |sum, bytes| sum.saturating_add(*bytes));
     (total > STORE_MAX_BYTES).then(|| {
         used.iter()
             .map(|&bytes| {
