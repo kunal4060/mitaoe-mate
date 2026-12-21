@@ -32,7 +32,7 @@ class SyncHistoryTest {
         // Long subtraction would wrap here and flip the bar.
         assertEquals(0f, syncProgress(from = Long.MIN_VALUE, to = Long.MAX_VALUE, now = Long.MIN_VALUE))
         assertEquals(1f, syncProgress(from = Long.MIN_VALUE, to = Long.MAX_VALUE, now = Long.MAX_VALUE))
-        assertEquals(0.5f, syncProgress(from = Long.MIN_VALUE, to = Long.MAX_VALUE, now = 0), 0.001f)
+        assertEquals(0.5f, syncProgress(from = Long.MIN_VALUE, to = Long.MAX_VALUE, now = 0) ?: Float.NaN, 0.001f)
     }
 
     @Test
