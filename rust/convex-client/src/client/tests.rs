@@ -38,7 +38,10 @@ fn sync_url_points_at_api_sync() {
 
 #[test]
 fn cap_reason_and_call_error_debug_never_forge_or_leak() {
-    assert_eq!(cap_reason("gone\nFAKE log line\r\u{1b}[31m".into()), "gone FAKE log line  [31m");
+    assert_eq!(
+        cap_reason("gone\nFAKE log line\r\u{1b}[31m".into()),
+        "gone FAKE log line  [31m"
+    );
     // U+2028/U+2029 break log lines without being control characters, and
     // the bidi marks reorder what a reader sees.
     assert_eq!(
@@ -90,7 +93,7 @@ fn push_io_caps_queue_and_rejects_send_overflow() {
     }
     assert_eq!(io.len(), MAX_IO_QUEUE);
     assert!(
-        matches!(io.front(), Some(Io::Update(None, _, Ok(value))) if *value == Value::from(0)),
+        matches!(io.front(), Some(Io::Update(None, _, Ok(value))) if value.as_i64() == Some(0)),
         "the oldest queued answer was not shed"
     );
 
@@ -447,7 +450,7 @@ fn a_popped_but_unsent_action_is_resent_after_reconnect() {
     base.resend_ongoing_queries_mutations();
     assert!(matches!(
         receiver.as_mut().now_or_never(),
-        Some(Ok(super::super::base_client::FunctionResult::ErrorMessage(ref msg)))
+        Some(Ok(FunctionResult::ErrorMessage(ref msg)))
             if msg.contains("Connection lost")
     ));
 }
@@ -589,9 +592,13 @@ fn a_shed_subscribe_error_is_still_delivered() {
     }
     let delivered = Arc::new(Mutex::new(Vec::new()));
     let sink = delivered.clone();
-    client.subscribe("bad path!", Value::Object(Default::default()), move |update| {
-        sink.lock().unwrap().push(update);
-    });
+    client.subscribe(
+        "bad path!",
+        Value::Object(Default::default()),
+        move |update| {
+            sink.lock().unwrap().push(update);
+        },
+    );
     let delivered = delivered.lock().unwrap();
     assert_eq!(delivered.len(), 1, "the error reached the caller");
     assert!(delivered[0].is_err());
@@ -633,9 +640,13 @@ fn close_still_delivers_a_queued_subscribe_error() {
     client.state().draining = true;
     let delivered = Arc::new(Mutex::new(Vec::new()));
     let sink = delivered.clone();
-    client.subscribe("bad path!", Value::Object(Default::default()), move |update| {
-        sink.lock().unwrap().push(update);
-    });
+    client.subscribe(
+        "bad path!",
+        Value::Object(Default::default()),
+        move |update| {
+            sink.lock().unwrap().push(update);
+        },
+    );
     assert!(delivered.lock().unwrap().is_empty(), "still queued");
     client.close();
     client.state().draining = false;

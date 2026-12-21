@@ -246,7 +246,13 @@ fn proxy_cache_key(hop: &Hop) -> String {
     // request's single field (`a=b&c=d`, or a body field spelled like a
     // query pair) collide with another request's two fields, so a 304
     // could answer it with the other request's body.
-    let mut key = format!("{}:{}|{}:{}|", hop.method.len(), hop.method, path.len(), path);
+    let mut key = format!(
+        "{}:{}|{}:{}|",
+        hop.method.len(),
+        hop.method,
+        path.len(),
+        path
+    );
     for part in &parts {
         key.push_str(&format!("{}:{};", part.len(), part));
     }

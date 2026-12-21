@@ -228,7 +228,7 @@ class LoadGateTest {
         val calls = AtomicInt(0)
         val refusing = object : CoroutineDispatcher() {
             override fun dispatch(context: CoroutineContext, block: Runnable) {
-                throw IllegalStateException("dispatcher closed")
+                error("dispatcher closed")
             }
         }
 

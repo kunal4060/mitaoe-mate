@@ -285,10 +285,7 @@ mod tests {
     fn cr_lf_in_method_or_path_is_not_signed_or_verified() {
         // ("A\nB", "C") and ("A", "B\nC") frame to the same message;
         // neither spelling may be signed or accepted.
-        assert_eq!(
-            message("A\nB", "C", 1, b""),
-            message("A", "B\nC", 1, b"")
-        );
+        assert_eq!(message("A\nB", "C", 1, b""), message("A", "B\nC", 1, b""));
         let seed = generate_seed();
         let public = public_key(&seed).unwrap();
         assert_eq!(sign(&seed, "A\nB", "C", 1, b""), None);

@@ -123,7 +123,9 @@ pub struct CourseDetailArgs {
 pub struct DateRangeArgs {
     #[schemars(description = "First day, DD/MM/YYYY")]
     pub from: String,
-    #[schemars(description = "Last day, DD/MM/YYYY; the range covers at most 14 days including from")]
+    #[schemars(
+        description = "Last day, DD/MM/YYYY; the range covers at most 14 days including from"
+    )]
     pub to: String,
 }
 
@@ -701,18 +703,12 @@ fn mask_sensitive(value: &str) -> String {
     }
     // Unicode digits too: an Aadhaar in Devanagari or fullwidth digits
     // is still an Aadhaar, and must not pass through unmasked.
-    let digits: Vec<char> = trimmed
-        .chars()
-        .filter(|c| c.is_numeric())
-        .collect();
+    let digits: Vec<char> = trimmed.chars().filter(|c| c.is_numeric()).collect();
     if digits.len() > 4 {
         let tail: String = digits[digits.len() - 4..].iter().collect();
         return format!("{}{tail}", "X".repeat(digits.len() - 4));
     }
-    let alnum: Vec<char> = trimmed
-        .chars()
-        .filter(|c| c.is_alphanumeric())
-        .collect();
+    let alnum: Vec<char> = trimmed.chars().filter(|c| c.is_alphanumeric()).collect();
     if alnum.len() > 4 {
         let tail: String = alnum[alnum.len() - 4..].iter().collect();
         return format!("{}{tail}", "X".repeat(alnum.len() - 4));
@@ -1009,12 +1005,12 @@ impl VtopTools {
             // A session still waiting on an OTP, or with no cookies, is
             // not a signed-in browser session: say so instead of handing
             // over empty cookies that land on the login page.
-            Ok(session) if session.otp_issued_at.is_some() => {
-                tool_error("session_pending: the VTOP login is waiting for an OTP; open VITAP Mate on the phone, finish signing in, then retry.")
-            }
-            Ok(session) if cookie_pairs(&session.cookies).is_empty() => {
-                tool_error("session_empty: the bridge returned no VTOP cookies; open VITAP Mate on the phone and retry.")
-            }
+            Ok(session) if session.otp_issued_at.is_some() => tool_error(
+                "session_pending: the VTOP login is waiting for an OTP; open VITAP Mate on the phone, finish signing in, then retry.",
+            ),
+            Ok(session) if cookie_pairs(&session.cookies).is_empty() => tool_error(
+                "session_empty: the bridge returned no VTOP cookies; open VITAP Mate on the phone and retry.",
+            ),
             Ok(session) => json_result(&browser_session(&session.cookies)),
             Err(message) => tool_error(message),
         }
@@ -1176,10 +1172,7 @@ mod tests {
         // PAN: only four digits, so mask by alphanumeric characters.
         assert_eq!(super::mask_sensitive("ABCDE1234F"), "XXXXXX234F");
         // Devanagari digits are digits.
-        assert_eq!(
-            super::mask_sensitive("१२३४ ५६७८ ९०१२"),
-            "XXXXXXXX९०१२"
-        );
+        assert_eq!(super::mask_sensitive("१२३४ ५६७८ ९०१२"), "XXXXXXXX९०१२");
         assert_eq!(super::mask_sensitive("-"), "-");
         assert_eq!(super::mask_sensitive("9012"), "9012");
         for label in [

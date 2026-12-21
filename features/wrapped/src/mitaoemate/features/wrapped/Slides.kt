@@ -384,7 +384,7 @@ internal fun hoursRounded(minutes: Int): Int = ((minutes.toLong() + 30L) / 60L).
  * shows grades as printed, the top grade as "top grade" — never remapped (S is not "A+").
  * Flip only with a source; the demo badge stays either way.
  */
-internal val GPA_SEMANTICS_SOURCED = false
+internal const val GPA_SEMANTICS_SOURCED = false
 
 /** A grade as printed; the upstream top grade reads "top grade", as its count already does. */
 internal fun gradeLabel(grade: String) = if (grade == "S") "top grade" else grade

@@ -1282,7 +1282,15 @@ fn max_marks_change_is_news() {
 fn add_counts_only_what_survives_the_keep_cap() {
     let mut store = ChangeStore::default();
     let drafts: Vec<_> = (0..KEEP + 5)
-        .map(|n| draft(ChangeKind::Marks, "Course", &format!("change {n}"), "", None))
+        .map(|n| {
+            draft(
+                ChangeKind::Marks,
+                "Course",
+                &format!("change {n}"),
+                "",
+                None,
+            )
+        })
         .collect();
     assert_eq!(add(&mut store, drafts, None, 1_000), KEEP);
     assert_eq!(store.changes.len(), KEEP);
@@ -1328,20 +1336,24 @@ fn round3_percent_marks_and_calendar_order() {
     );
     // A mixed-case name key still names the course.
     let context = Context {
-        names: [("Cse4007".to_string(), "Digital Image Processing".to_string())].into(),
+        names: [(
+            "Cse4007".to_string(),
+            "Digital Image Processing".to_string(),
+        )]
+        .into(),
         today: 0,
     };
-    assert_eq!(
-        context.name("", "CSE4007"),
-        "Digital Image Processing"
-    );
+    assert_eq!(context.name("", "CSE4007"), "Digital Image Processing");
 }
 
 #[test]
 fn round4_exam_time_semester_and_split_marks() {
     // The same range written another way is not a move; the end moving is.
     assert!(same_exam_time("9:30 AM-11:00 AM", "09:30 AM - 11:00 AM"));
-    assert!(!same_exam_time("09:30 AM - 11:00 AM", "09:30 AM - 12:00 PM"));
+    assert!(!same_exam_time(
+        "09:30 AM - 11:00 AM",
+        "09:30 AM - 12:00 PM"
+    ));
     // Semester spellings normalise across prime/add/dedupe.
     let mut store = ChangeStore::default();
     assert!(!prime(&mut store, Some(" AP1 "), Some("AP1"), MARKS));

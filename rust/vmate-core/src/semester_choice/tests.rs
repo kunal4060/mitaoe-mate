@@ -144,9 +144,9 @@ fn the_list_going_resets() {
 fn an_older_refresh_finishing_late_cannot_clobber_a_newer_one() {
     let mut inner = Inner::default();
     let older = inner.started();
-    let newer = inner.started();
+    let newer_gen = inner.started();
     // The newer refresh lands first.
-    inner.finished(newer, RefreshOutcome::Succeeded(newer()));
+    inner.finished(newer_gen, RefreshOutcome::Succeeded(newer()));
     assert_eq!(ready(newer(), REFRESHING), inner.state);
     // The older one then fails: no stale banner over the fresh list, and the
     // spinner settles because nothing is still out.
@@ -177,12 +177,7 @@ fn the_newest_refresh_failure_still_surfaces() {
     let retry = inner.started();
     inner.finished(retry, RefreshOutcome::Failed(offline()));
     assert_eq!(
-        ready(
-            list(),
-            PageActivity::Stale {
-                problem: offline()
-            }
-        ),
+        ready(list(), PageActivity::Stale { problem: offline() }),
         inner.state
     );
     // And with no list at all, the last failure out is the state.

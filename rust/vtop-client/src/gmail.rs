@@ -57,15 +57,14 @@ pub struct GmailAccess {
 impl GmailAccess {
     /// True when the token is expired or will be within `margin` at `now_unix`.
     pub fn expires_within_at(&self, now_unix: u64, margin: Duration) -> bool {
-        self.expires_at
-            .is_some_and(|expires_at| {
-                expires_at
-                    <= now_unix.saturating_add(
-                        margin
-                            .as_secs()
-                            .saturating_add(u64::from(margin.subsec_nanos() > 0)),
-                    )
-            })
+        self.expires_at.is_some_and(|expires_at| {
+            expires_at
+                <= now_unix.saturating_add(
+                    margin
+                        .as_secs()
+                        .saturating_add(u64::from(margin.subsec_nanos() > 0)),
+                )
+        })
     }
 
     /// True when the token is expired or will be within `margin`.
@@ -299,14 +298,17 @@ impl GmailClient {
             access_token: wire.access_token.trim().to_string(),
             // An empty string is no token: storing it would only fail the
             // next refresh as a dead grant instead of "none was issued".
-            refresh_token: wire.refresh_token.map(|token| token.trim().to_string()).filter(|token| !token.is_empty()),
+            refresh_token: wire.refresh_token.trim().to_string(),
             expires_in_secs: wire
                 .expires_in
                 .filter(|&secs| secs > 0)
                 .unwrap_or(DEFAULT_EXPIRES_IN_SECS),
             refresh_token_expires_in_secs: wire.refresh_token_expires_in.filter(|&s| s > 0),
             scope: wire.scope,
-            id_token: wire.id_token.map(|token| token.trim().to_string()).filter(|token| !token.is_empty()),
+            id_token: wire
+                .id_token
+                .map(|token| token.trim().to_string())
+                .filter(|token| !token.is_empty()),
         })
     }
 
@@ -462,15 +464,12 @@ impl GmailClient {
         wait: Duration,
         tried: &HashSet<String>,
     ) -> Result<GmailOtp, GmailOtpError> {
-        let deadline_unix = self
-            .clock
-            .as_ref()
-            .map(|clock| {
-                clock.now_unix().saturating_add(
-                    wait.as_secs()
-                        .saturating_add(u64::from(wait.subsec_nanos() > 0)),
-                )
-            });
+        let deadline_unix = self.clock.as_ref().map(|clock| {
+            clock.now_unix().saturating_add(
+                wait.as_secs()
+                    .saturating_add(u64::from(wait.subsec_nanos() > 0)),
+            )
+        });
         let deadline = if deadline_unix.is_none() {
             Instant::now().checked_add(wait)
         } else {
@@ -480,7 +479,7 @@ impl GmailClient {
         // until the deadline like an empty mailbox; only a refused token
         // ends the wait at once. The last transient error is what the
         // caller hears if the deadline runs out on one.
-        let mut last_transient: Option<GmailOtpError> = None;
+        let mut last_transient: Option<GmailOtpError>;
         loop {
             match self
                 .find_otp_with_access(access, issued_at_secs, tried)
@@ -1247,8 +1246,16 @@ mod tests {
             GmailClient::new(Arc::new(MockTransport::default())).with_token_url(url.to_string())
         };
         assert!(client(TOKEN_URL).checked_token_url().is_ok());
-        assert!(client("http://127.0.0.1:8080/token").checked_token_url().is_ok());
-        assert!(client("http://[::1]:8080/token").checked_token_url().is_ok());
+        assert!(
+            client("http://127.0.0.1:8080/token")
+                .checked_token_url()
+                .is_ok()
+        );
+        assert!(
+            client("http://[::1]:8080/token")
+                .checked_token_url()
+                .is_ok()
+        );
         for bad in [
             "https://evil.example/token",
             "http://oauth2.googleapis.com/token",

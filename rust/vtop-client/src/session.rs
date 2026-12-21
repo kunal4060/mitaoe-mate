@@ -574,11 +574,7 @@ impl SessionManager {
         // noise, and whitespace/controls inside it could smuggle a second
         // field/header wherever the token is later interpolated.
         let token = token.trim().to_string();
-        if token.is_empty()
-            || token
-                .bytes()
-                .any(|byte| byte <= b' ' || byte == 0x7f)
-        {
+        if token.is_empty() || token.bytes().any(|byte| byte <= b' ' || byte == 0x7f) {
             return;
         }
         self.state =
@@ -978,8 +974,9 @@ mod tests {
         );
         assert!(
             jar.header_for("https://vtop.example.in/vtop")
-                .is_some_and(|header| header.contains("JSESSIONID=real")
-                    && !header.contains("shadow"))
+                .is_some_and(
+                    |header| header.contains("JSESSIONID=real") && !header.contains("shadow")
+                )
         );
     }
 

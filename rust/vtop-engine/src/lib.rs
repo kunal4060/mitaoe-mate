@@ -140,7 +140,11 @@ pub(crate) fn build_router(
     let protected = protected
         .layer(DefaultBodyLimit::max(limits.max_body_bytes))
         .layer(middleware::from_fn_with_state(
-            (limits.max_body_bytes, limits.body_read_timeout, internal_token),
+            (
+                limits.max_body_bytes,
+                limits.body_read_timeout,
+                internal_token,
+            ),
             enforce_body_limit,
         ))
         .layer(CompressionLayer::new())
@@ -245,31 +249,30 @@ async fn enforce_body_limit(
         return payload_too_large();
     }
     let (parts, body) = request.into_parts();
-    let bytes =
-        match tokio::time::timeout(read_timeout, read_bounded_body(body, max_bytes)).await {
-            Ok(Ok(bytes)) => bytes,
-            Ok(Err(BodyReadError::TooLarge)) => return payload_too_large(),
-            Err(_) => {
-                return (
-                    StatusCode::REQUEST_TIMEOUT,
-                    Json(serde_json::json!({
-                        "code": "body_timeout",
-                        "error": "request body did not arrive in time"
-                    })),
-                )
-                    .into_response();
-            }
-            Ok(Err(BodyReadError::Read)) => {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(serde_json::json!({
-                        "code": "bad_request",
-                        "error": "failed to read request body"
-                    })),
-                )
-                    .into_response();
-            }
-        };
+    let bytes = match tokio::time::timeout(read_timeout, read_bounded_body(body, max_bytes)).await {
+        Ok(Ok(bytes)) => bytes,
+        Ok(Err(BodyReadError::TooLarge)) => return payload_too_large(),
+        Err(_) => {
+            return (
+                StatusCode::REQUEST_TIMEOUT,
+                Json(serde_json::json!({
+                    "code": "body_timeout",
+                    "error": "request body did not arrive in time"
+                })),
+            )
+                .into_response();
+        }
+        Ok(Err(BodyReadError::Read)) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({
+                    "code": "bad_request",
+                    "error": "failed to read request body"
+                })),
+            )
+                .into_response();
+        }
+    };
     next.run(Request::from_parts(parts, Body::from(bytes)))
         .await
 }
@@ -316,8 +319,8 @@ async fn access_log(request: Request, next: Next) -> Response {
     // Same rule as flow/regno below: caller-set headers are logged only
     // when short and plain, so a value cannot spoof extra log fields or
     // echo a secret a caller mistakenly put in `x-request-id`.
-    let [via, request_id] = [("x-via", "-", 32), ("x-request-id", "-", 64)]
-        .map(|(name, none, max)| {
+    let [via, request_id] =
+        [("x-via", "-", 32), ("x-request-id", "-", 64)].map(|(name, none, max)| {
             trace_value(request.headers().get(name), max).unwrap_or_else(|| none.to_owned())
         });
     let [flow, regno] = [(FLOW_HEADER, MAX_FLOW_LEN), (REGNO_HEADER, MAX_REGNO_LEN)]

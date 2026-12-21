@@ -228,7 +228,7 @@ fn corrections_read_by_the_name_marks_give() {
 fn same_millisecond_changes_stay_unseen_with_unique_ids() {
     use std::sync::Arc;
 
-    use crate::runtime::{Clock, ManualClock};
+    use crate::runtime::ManualClock;
 
     let dir = std::env::temp_dir().join(format!("changes-same-ms-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);

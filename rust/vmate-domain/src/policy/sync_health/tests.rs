@@ -181,7 +181,10 @@ fn non_token_gmail_codes_are_not_persisted_verbatim() {
 
 #[test]
 fn padded_saved_ids_and_unreachable_miss_counts_are_canonicalised() {
-    assert_eq!(paused(PauseReason::NoCode), SyncHealth::parse(Some("  no_code "), 0));
+    assert_eq!(
+        paused(PauseReason::NoCode),
+        SyncHealth::parse(Some("  no_code "), 0)
+    );
     // Whitespace-only is not paused, and a huge active count clamps to one
     // short of the pause threshold instead of sitting active forever.
     assert_eq!(active(1), SyncHealth::parse(Some("   "), i32::MAX));

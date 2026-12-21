@@ -236,13 +236,11 @@ impl Core {
                 LiveTopic::MailInbox => {
                     let (_, id, _) = self
                         .saved_mailbox()
-                        .filter(|(server, ..)| {
-                            auth::same_server(server, &self.forwarding_server())
-                        })
+                        .filter(|(server, ..)| auth::same_server(server, &self.forwarding_server()))
                         .ok_or_else(|| CoreError::ForwardingOff {
-                                kind: vmate_domain::policy::problem::ForwardingOffKind::NotSetUp,
-                                reason: "Mail forwarding is off.".into(),
-                            })?;
+                            kind: vmate_domain::policy::problem::ForwardingOffKind::NotSetUp,
+                            reason: "Mail forwarding is off.".into(),
+                        })?;
                     ("mail:inbox", json!({ "id": id }))
                 }
                 LiveTopic::SessionRequests => ("sessions:pending", json!({})),

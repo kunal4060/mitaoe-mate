@@ -108,7 +108,9 @@ fn is_payment_page(page: &VtopRecentPage) -> bool {
             "googlepay",
         ];
         if PAY_LABELS.contains(&label.as_str())
-            || PAY_LABELS[1..]
+            || PAY_LABELS
+                .get(1..)
+                .unwrap_or_default()
                 .iter()
                 .any(|prefix| label.starts_with(prefix))
         {
@@ -183,10 +185,13 @@ fn is_payment_page(page: &VtopRecentPage) -> bool {
             let mut i = 0;
             while i < bytes.len() {
                 // Byte-wise, never slicing `text`: "%aé" would split a char.
-                let hex = (bytes[i] == b'%' && i + 2 < bytes.len())
+                let hex = (bytes.get(i) == Some(&b'%') && i + 2 < bytes.len())
                     .then(|| {
                         let digit = |byte: u8| (byte as char).to_digit(16);
-                        match (digit(bytes[i + 1]), digit(bytes[i + 2])) {
+                        match (
+                            bytes.get(i + 1).copied().and_then(digit),
+                            bytes.get(i + 2).copied().and_then(digit),
+                        ) {
                             (Some(hi), Some(lo)) => u8::try_from(hi * 16 + lo).ok(),
                             _ => None,
                         }
@@ -199,7 +204,10 @@ fn is_payment_page(page: &VtopRecentPage) -> bool {
                         i += 3;
                     }
                     None => {
-                        let ch = text[i..].chars().next().unwrap_or_default();
+                        let ch = text
+                            .get(i..)
+                            .and_then(|tail| tail.chars().next())
+                            .unwrap_or_default();
                         out.push(ch);
                         i += ch.len_utf8().max(1);
                     }
@@ -223,18 +231,8 @@ fn is_payment_page(page: &VtopRecentPage) -> bool {
         .filter(|segment| !segment.is_empty())
         .collect();
     const SEGMENTS: &[&str] = &[
-        "pay",
-        "payment",
-        "payments",
-        "checkout",
-        "gateway",
-        "upi",
-        "gpay",
-        "stripe",
-        "paypal",
-        "adyen",
-        "bharatpe",
-        "mobikwik",
+        "pay", "payment", "payments", "checkout", "gateway", "upi", "gpay", "stripe", "paypal",
+        "adyen", "bharatpe", "mobikwik",
     ];
     // A compound segment ending in "pay" ("amazonpay", "autopay", "epay")
     // is the pay-brand/route shape no token list can enumerate, as in the
@@ -293,6 +291,7 @@ fn is_payment_page(page: &VtopRecentPage) -> bool {
 /// a stored page's. For other retained server-supplied links (the Discord
 /// invite in `remote::access`): payment is permanently out, so a pay link
 /// must not persist in a cache or shell state under an innocent name.
+#[cfg(any(test, feature = "remote-server"))]
 pub(crate) fn is_payment_like_url(url: &str) -> bool {
     is_payment_page(&VtopRecentPage {
         url: url.to_owned(),
@@ -316,10 +315,13 @@ fn url_key(url: &str) -> String {
         let mut out = String::with_capacity(url.len());
         let mut i = 0;
         while i < bytes.len() {
-            let unreserved = (bytes[i] == b'%' && i + 2 < bytes.len())
+            let unreserved = (bytes.get(i) == Some(&b'%') && i + 2 < bytes.len())
                 .then(|| {
                     let digit = |byte: u8| (byte as char).to_digit(16);
-                    match (digit(bytes[i + 1]), digit(bytes[i + 2])) {
+                    match (
+                        bytes.get(i + 1).copied().and_then(digit),
+                        bytes.get(i + 2).copied().and_then(digit),
+                    ) {
                         (Some(hi), Some(lo)) => u8::try_from(hi * 16 + lo).ok(),
                         _ => None,
                     }
@@ -334,7 +336,10 @@ fn url_key(url: &str) -> String {
                     i += 3;
                 }
                 None => {
-                    let ch = url[i..].chars().next().unwrap_or_default();
+                    let ch = url
+                        .get(i..)
+                        .and_then(|tail| tail.chars().next())
+                        .unwrap_or_default();
                     out.push(ch);
                     i += ch.len_utf8().max(1);
                 }
@@ -453,13 +458,21 @@ impl StoredRecent {
         let existing: Vec<VtopRecentPage> = self
             .of(user)
             .into_iter()
-            .filter(|old| purge_url.as_ref().is_none_or(|purge| *purge != url_key(&old.url)))
+            .filter(|old| {
+                purge_url
+                    .as_ref()
+                    .is_none_or(|purge| *purge != url_key(&old.url))
+            })
             .collect();
         let mut pages = if refused {
             existing
         } else {
             let mut pages = vec![page.clone()];
-            pages.extend(existing.into_iter().filter(|old| url_key(&old.url) != url_key(&page.url)));
+            pages.extend(
+                existing
+                    .into_iter()
+                    .filter(|old| url_key(&old.url) != url_key(&page.url)),
+            );
             pages
         };
         pages.truncate(KEEP);
@@ -551,7 +564,9 @@ impl Core {
             let purge = |stored: StoredRecent| {
                 let mut cleaned = stored.cleaned();
                 if purge_visit_url {
-                    cleaned.pages.retain(|old| url_key(&old.url) != url_key(&page.url));
+                    cleaned
+                        .pages
+                        .retain(|old| url_key(&old.url) != url_key(&page.url));
                 }
                 self.write_plain(FILE, &cleaned);
             };

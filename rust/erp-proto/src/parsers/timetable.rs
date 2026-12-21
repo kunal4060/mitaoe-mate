@@ -3,9 +3,7 @@
 //! ERP grid. Mock extraction: see `parsers::mod` docs.
 
 use crate::error::{ErpError, ErpResult};
-use crate::parsers::mock_html::{
-    PageBudget, mock_page_attr, mock_rows, parse_slot_range, short,
-};
+use crate::parsers::mock_html::{PageBudget, mock_page_attr, mock_rows, parse_slot_range, short};
 use crate::types::{TimetableData, TimetableSlot, Weekday};
 
 pub const PAGE: &str = "timetable";

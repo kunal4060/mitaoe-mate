@@ -42,9 +42,7 @@ impl VtopClient {
                 csrf,
                 registration_number,
             }) => {
-                if csrf.trim().is_empty()
-                    || csrf.bytes().any(|byte| byte <= b' ' || byte == 0x7f)
-                {
+                if csrf.trim().is_empty() || csrf.bytes().any(|byte| byte <= b' ' || byte == 0x7f) {
                     self.reset_auth_state();
                     return Err(VtopError::SessionExpired);
                 }

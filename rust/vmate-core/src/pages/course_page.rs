@@ -62,7 +62,9 @@ impl Core {
                 let Some(detail) = self.read_page::<CoursePageDetail>(&plan_file(selected)) else {
                     return Ok(None);
                 };
-                view.updated_at = view.updated_at.max(i64::try_from(detail.update_time).unwrap_or(i64::MAX));
+                view.updated_at = view
+                    .updated_at
+                    .max(i64::try_from(detail.update_time).unwrap_or(i64::MAX));
                 view.add_plan(detail);
             }
             Ok(Some(logged_view(view)))
@@ -92,8 +94,9 @@ impl Core {
                 // corrupt stamp) has a negative age and would otherwise be
                 // reused until real time passed it plus the whole limit.
                 .filter(|c| {
-                    (0..CLASSES_CACHE_SECS)
-                        .contains(&now_s.saturating_sub(i64::try_from(c.update_time).unwrap_or(i64::MAX)))
+                    (0..CLASSES_CACHE_SECS).contains(
+                        &now_s.saturating_sub(i64::try_from(c.update_time).unwrap_or(i64::MAX)),
+                    )
                 });
             let classes = match cached_classes {
                 Some(cached) => {

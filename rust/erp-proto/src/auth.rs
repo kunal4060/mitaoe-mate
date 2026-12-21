@@ -751,8 +751,7 @@ mod tests {
         let mut gate = AttemptGate::new();
         let permit = gate.begin(true, 1_000).expect("attempt");
         let mut value: serde_json::Value =
-            serde_json::from_str(&serde_json::to_string(&gate).expect("serializes"))
-                .expect("json");
+            serde_json::from_str(&serde_json::to_string(&gate).expect("serializes")).expect("json");
         value["gate_id"] = serde_json::json!(gate.gate_id);
         let mut restored: AttemptGate =
             serde_json::from_value(value).expect("deserializes despite forged field");

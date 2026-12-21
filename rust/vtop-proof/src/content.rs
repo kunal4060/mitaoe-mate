@@ -117,9 +117,7 @@ impl Content {
         } else {
             self.host.clone()
         };
-        let mut head = format!(
-            "GET {CONTENT_PATH}?n={b} HTTP/1.1\r\nHost: {host_header}\r\n"
-        );
+        let mut head = format!("GET {CONTENT_PATH}?n={b} HTTP/1.1\r\nHost: {host_header}\r\n");
         for (n, v) in HEADERS {
             head.push_str(&format!("{n}: {v}\r\n"));
         }

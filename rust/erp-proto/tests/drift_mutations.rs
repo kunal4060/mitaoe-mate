@@ -529,11 +529,17 @@ fn vanished_rows_parse_empty_and_guard_keeps_good_cache() {
         CacheDecision::KeepExisting(KeepReason::EmptyOverNonEmpty)
     );
 
-    // Same for fees rows vanishing.
+    // Same for fees rows vanishing. Instalments are data too (see the
+    // FEES spec), so they must vanish as well for the parse to be empty.
     let drifted = mutate(
         include_str!("../fixtures/fees.html"),
         "data-mock-row=\"fee-row\"",
         "data-mock-row=\"fee-rows\"",
+    );
+    let drifted = mutate(
+        &drifted,
+        "data-mock-row=\"fee-installment\"",
+        "data-mock-row=\"fee-installments\"",
     );
     let parsed = fees::parse_fees(&drifted, NOW).expect("marker still recognised");
     assert!(pagespec::FEES.is_empty(&parsed));

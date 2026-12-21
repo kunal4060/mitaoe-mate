@@ -123,9 +123,7 @@ impl VtopClient {
                 csrf,
                 registration_number,
             } => {
-                if csrf.trim().is_empty()
-                    || csrf.bytes().any(|byte| byte <= b' ' || byte == 0x7f)
-                {
+                if csrf.trim().is_empty() || csrf.bytes().any(|byte| byte <= b' ' || byte == 0x7f) {
                     // No usable token: finishing would either report Ok
                     // unauthenticated or authenticate on a stale token
                     // left from the previous session.

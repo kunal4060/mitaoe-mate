@@ -37,31 +37,42 @@ pub(crate) fn normalize_server(url: &str) -> String {
     let Some((scheme, rest)) = out.split_once("://") else {
         return out.to_string();
     };
-    let authority_end = rest
-        .find(|ch| matches!(ch, '/' | '?' | '#'))
-        .unwrap_or(rest.len());
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let (authority, tail) = rest.split_at(authority_end);
     let host_start = authority.rfind('@').map_or(0, |at| at + 1);
     let scheme = scheme.to_ascii_lowercase();
-    let host_port = authority[host_start..].to_ascii_lowercase();
+    let host_port = authority
+        .get(host_start..)
+        .unwrap_or_default()
+        .to_ascii_lowercase();
     // A default port and a trailing root dot name the same host too:
     // `https://host:443` / `https://host.` must not hide a kept token (or
     // make a kept sign-out look like another server's and be dropped).
     let port_at = if host_port.starts_with('[') {
-        host_port
-            .find(']')
-            .and_then(|close| host_port[close + 1..].starts_with(':').then_some(close + 1))
+        host_port.find(']').and_then(|close| {
+            host_port
+                .get(close + 1..)
+                .is_some_and(|tail| tail.starts_with(':'))
+                .then_some(close + 1)
+        })
     } else {
         host_port
             .rfind(':')
-            .filter(|at| !host_port[..*at].contains(':'))
+            .filter(|at| !host_port.get(..*at).unwrap_or_default().contains(':'))
     };
     let (host, port) = match port_at {
         Some(at)
-            if !host_port[at + 1..].is_empty()
-                && host_port[at + 1..].bytes().all(|b| b.is_ascii_digit()) =>
+            if !host_port.get(at + 1..).unwrap_or_default().is_empty()
+                && host_port
+                    .get(at + 1..)
+                    .unwrap_or_default()
+                    .bytes()
+                    .all(|b| b.is_ascii_digit()) =>
         {
-            (&host_port[..at], Some(&host_port[at + 1..]))
+            (
+                host_port.get(..at).unwrap_or_default(),
+                Some(host_port.get(at + 1..).unwrap_or_default()),
+            )
         }
         _ => (host_port.as_str(), None),
     };
@@ -76,7 +87,7 @@ pub(crate) fn normalize_server(url: &str) -> String {
     };
     format!(
         "{scheme}://{}{host}{port}{tail}",
-        &authority[..host_start]
+        authority.get(..host_start).unwrap_or_default()
     )
 }
 
@@ -394,9 +405,10 @@ impl AuthMachine {
         let demo = regno.is_some_and(|r| r.eq_ignore_ascii_case(crate::demo::USERNAME));
         if demo
             || matching_refresh(&server, regno, refresh).is_some()
-            || self.proved.as_ref().is_some_and(|proved| {
-                proved.holds(&server, regno) && proved.until_ms > now_ms
-            })
+            || self
+                .proved
+                .as_ref()
+                .is_some_and(|proved| proved.holds(&server, regno) && proved.until_ms > now_ms)
         {
             return true;
         }

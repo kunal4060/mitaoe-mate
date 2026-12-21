@@ -75,7 +75,8 @@ pub fn fill_papers(days: &mut [TimetableDay], data: Option<ExamScheduleData>) {
     // moved day or start must not leave its old entry behind beside
     // the new one. Other exams' papers already on the days stay.
     for day in days.iter_mut() {
-        day.papers.retain(|paper| !names.contains(paper.name.as_str()));
+        day.papers
+            .retain(|paper| !names.contains(paper.name.as_str()));
     }
     for group in groups {
         for paper in group.papers {

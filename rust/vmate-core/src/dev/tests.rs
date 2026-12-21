@@ -332,13 +332,17 @@ fn forwarding_server_url_validation() {
     assert!(valid_server_url("http://127.0.0.1:8787/path"));
     assert!(!valid_server_url("https://"));
     assert!(!valid_server_url("https://user:pass@server.example.com"));
-    assert!(!valid_server_url("https://server.example.com\nhttps://evil.example"));
+    assert!(!valid_server_url(
+        "https://server.example.com\nhttps://evil.example"
+    ));
     assert!(!valid_server_url("https://exa mple.com"));
     // Paths are appended to this base: query/fragment/backslash and a
     // non-existent port would break or redirect every later call.
     assert!(!valid_server_url("https://server.example.com?x=1"));
     assert!(!valid_server_url("https://server.example.com#frag"));
-    assert!(!valid_server_url("https://server.example.com\\@evil.example"));
+    assert!(!valid_server_url(
+        "https://server.example.com\\@evil.example"
+    ));
     assert!(!valid_server_url("https://server.example.com:99999"));
     assert!(!valid_server_url("https://server.example.com:abc"));
     assert!(valid_server_url("https://[::1]:8787/path"));

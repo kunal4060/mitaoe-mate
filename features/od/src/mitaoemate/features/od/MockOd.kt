@@ -119,7 +119,7 @@ internal fun OdRecord.displayReason(): String =
  * row renders disabled. Flip only together with the verified apply form,
  * never on its own.
  */
-internal const val odApplyEnabled = false
+internal const val OD_APPLY_ENABLED = false
 
 private val OD_MONTHS = mapOf(
     "jan" to 1, "january" to 1, "feb" to 2, "february" to 2,
@@ -264,7 +264,7 @@ internal fun odDaysLabel(days: Int): String = when {
 }
 
 /** Semester the demo records belong to; matches the demo fees/admit-card semester. */
-const val mockOdSemester = "Semester 3"
+const val MOCK_OD_SEMESTER = "Semester 3"
 
 /**
  * Semester the approved-days hero may claim, or null to suppress the hero. The mock
@@ -283,7 +283,7 @@ internal fun odHeroSemester(currentSemester: String?, showingDemo: Boolean, gate
         // Collapsed too, so the hero never prints "Semester  3" with
         // the ERP cell's padding preserved mid-name.
         currentSemester?.trim()?.replace(Regex("\\s+"), " ")?.takeIf { it.isNotEmpty() }
-            ?: mockOdSemester.takeIf { showingDemo }
+            ?: MOCK_OD_SEMESTER.takeIf { showingDemo }
     }
 
 /** Obviously fictional demo records until the ERP parser lands: approved, pending, rejected. */
@@ -297,7 +297,7 @@ val mockOdRecords: List<OdRecord> = listOf(
         days = 2,
         status = OdStatus.Approved,
         appliedOn = "5 Dec 2026",
-        semester = mockOdSemester,
+        semester = MOCK_OD_SEMESTER,
         isDemo = true,
     ),
     OdRecord(
@@ -309,7 +309,7 @@ val mockOdRecords: List<OdRecord> = listOf(
         days = 1,
         status = OdStatus.Approved,
         appliedOn = "24 Nov 2026",
-        semester = mockOdSemester,
+        semester = MOCK_OD_SEMESTER,
         isDemo = true,
     ),
     OdRecord(
@@ -321,7 +321,7 @@ val mockOdRecords: List<OdRecord> = listOf(
         days = 1,
         status = OdStatus.Pending,
         appliedOn = "19 Dec 2026",
-        semester = mockOdSemester,
+        semester = MOCK_OD_SEMESTER,
         isDemo = true,
     ),
     OdRecord(
@@ -333,7 +333,7 @@ val mockOdRecords: List<OdRecord> = listOf(
         days = 1,
         status = OdStatus.Rejected,
         appliedOn = "14 Oct 2026",
-        semester = mockOdSemester,
+        semester = MOCK_OD_SEMESTER,
         isDemo = true,
     ),
 )

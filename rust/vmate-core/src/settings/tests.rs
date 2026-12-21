@@ -317,7 +317,10 @@ fn symlinked_ancestor_of_a_new_dir_shares_one_live_store() {
     std::os::unix::fs::symlink(&real, &link).unwrap();
     let a = SettingsStore::open(link.join("new").to_string_lossy().into_owned());
     let b = SettingsStore::open(real.join("new").to_string_lossy().into_owned());
-    assert!(Arc::ptr_eq(&a, &b), "symlinked ancestor opened a second store");
+    assert!(
+        Arc::ptr_eq(&a, &b),
+        "symlinked ancestor opened a second store"
+    );
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -382,12 +385,12 @@ fn a_change_past_the_read_cap_is_not_persisted_over_every_setting() {
         value: ThemeMode::Dark,
     });
     let got = store.set(SettingChange::DesignConfig {
-        value: Some("x".repeat(super::MAX_SETTINGS_BYTES + 1)),
+        value: Some("x".repeat(MAX_SETTINGS_BYTES + 1)),
     });
     assert_eq!(got.design_config, None, "oversize change took effect");
     assert_eq!(got.theme_mode, ThemeMode::Dark);
     let bytes = fs::read(dir.join("settings.json")).unwrap();
-    assert!(bytes.len() <= super::MAX_SETTINGS_BYTES);
+    assert!(bytes.len() <= MAX_SETTINGS_BYTES);
     assert!(serde_json::from_slice::<StoredSettings>(&bytes).is_ok());
     let _ = fs::remove_dir_all(&dir);
 }

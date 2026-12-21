@@ -149,7 +149,7 @@ fn a_signed_out_read_purges_another_students_payment_page() {
 
     // Nobody signed in: nothing is offered, the payment page leaves the file, and the
     // owner's other page stays under their name.
-    let core = crate::Core::for_test(&dir);
+    let core = Core::for_test(&dir);
     assert!(core.vtop_recent("f".into()).is_empty());
     let after: StoredRecent =
         serde_json::from_str(&fs::read_to_string(dir.join(FILE)).unwrap()).unwrap();
@@ -165,9 +165,10 @@ fn a_signed_out_read_purges_another_students_payment_page() {
 
     // A signed-out payment visit records nothing and purges a re-stored payment page.
     fs::write(dir.join(FILE), stored).unwrap();
-    assert!(core
-        .vtop_visited("f".into(), titled("pay", "Online Payment", "Academic"))
-        .is_empty());
+    assert!(
+        core.vtop_visited("f".into(), titled("pay", "Online Payment", "Academic"))
+            .is_empty()
+    );
     let after: StoredRecent =
         serde_json::from_str(&fs::read_to_string(dir.join(FILE)).unwrap()).unwrap();
     assert_eq!(after.pages.len(), 1);
@@ -189,11 +190,8 @@ fn a_url_under_both_a_payment_and_an_innocent_title_is_dropped_entirely() {
         ],
     };
     assert!(stored.needs_purge());
-    let urls: Vec<&str> = stored
-        .of("23bce1234")
-        .iter()
-        .map(|page| page.url.as_str())
-        .collect();
+    let shown = stored.of("23bce1234");
+    let urls: Vec<&str> = shown.iter().map(|page| page.url.as_str()).collect();
     assert_eq!(urls, ["fees"]);
 
     // A payment visit purges the same url stored under an innocent title,
@@ -202,19 +200,13 @@ fn a_url_under_both_a_payment_and_an_innocent_title_is_dropped_entirely() {
         user: "23BCE1234".into(),
         pages: vec![titled("opaque", "Fees Details", "Academic")],
     };
-    let next = stored.visited(
-        "23bce1234",
-        titled("opaque", "Online Payment", "Academic"),
-    );
+    let next = stored.visited("23bce1234", titled("opaque", "Online Payment", "Academic"));
     assert!(next.pages.is_empty());
     let stored = StoredRecent {
         user: "23BCE1234".into(),
         pages: vec![titled("opaque", "Online Payment", "Academic")],
     };
-    let next = stored.visited(
-        "23bce1234",
-        titled("opaque", "Fees Details", "Academic"),
-    );
+    let next = stored.visited("23bce1234", titled("opaque", "Fees Details", "Academic"));
     assert!(next.pages.is_empty());
 }
 
@@ -301,7 +293,10 @@ fn payment_url_spelling_variants_do_not_leave_an_innocent_twin() {
     // not survive the payment copy's purge.
     for (payment, innocent) in [
         ("https://erp.example/opaque/", "https://erp.example/opaque"),
-        ("https://erp.example/opaque#top", "https://erp.example/opaque"),
+        (
+            "https://erp.example/opaque#top",
+            "https://erp.example/opaque",
+        ),
         ("https://ERP.example/opaque", "https://erp.example/opaque"),
         ("https://erp.example/%6fpaque", "https://erp.example/opaque"),
     ] {

@@ -273,9 +273,8 @@ impl Wake {
                     // of the interval. A close at the wait's end has already
                     // spent it, and sleeping it again doubled the gap
                     // between looks; a close at once still owes it all.
-                    let elapsed =
-                        u64::try_from(runtime.clock().now_ms().saturating_sub(started))
-                            .unwrap_or(0);
+                    let elapsed = u64::try_from(runtime.clock().now_ms().saturating_sub(started))
+                        .unwrap_or(0);
                     runtime.sleep(interval_ms.saturating_sub(elapsed)).await;
                 }
             }

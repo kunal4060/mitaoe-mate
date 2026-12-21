@@ -178,15 +178,40 @@ fn is_retainable_https_url(url: &str) -> bool {
 /// label stays.
 fn is_payment_like_url(host: &str, path_query: &str) -> bool {
     const SEGMENTS: &[&str] = &[
-        "pay", "payment", "payments", "checkout", "gateway", "upi", "gpay", "stripe",
-        "paypal", "adyen", "bharatpe", "mobikwik",
+        "pay", "payment", "payments", "checkout", "gateway", "upi", "gpay", "stripe", "paypal",
+        "adyen", "bharatpe", "mobikwik",
     ];
     const TOKENS: &[&str] = &[
-        "onlinepayment", "paynow", "hdfc", "billdesk", "razorpay", "payu", "ccavenue",
-        "easebuzz", "sabpaisa", "eazypay", "cashfree", "juspay", "paytm", "phonepe",
-        "instamojo", "worldline", "pinelabs", "payment", "checkout", "googlepay",
-        "billpay", "paybill", "paylink", "feepay", "payfee", "payonline", "payfees",
-        "proceedtopay", "freecharge", "sbiepay",
+        "onlinepayment",
+        "paynow",
+        "hdfc",
+        "billdesk",
+        "razorpay",
+        "payu",
+        "ccavenue",
+        "easebuzz",
+        "sabpaisa",
+        "eazypay",
+        "cashfree",
+        "juspay",
+        "paytm",
+        "phonepe",
+        "instamojo",
+        "worldline",
+        "pinelabs",
+        "payment",
+        "checkout",
+        "googlepay",
+        "billpay",
+        "paybill",
+        "paylink",
+        "feepay",
+        "payfee",
+        "payonline",
+        "payfees",
+        "proceedtopay",
+        "freecharge",
+        "sbiepay",
     ];
     let mut decoded = path_query.to_string();
     for _ in 0..3 {
@@ -238,9 +263,15 @@ fn is_payment_like_url(host: &str, path_query: &str) -> bool {
                 || segment.contains("payonline")
                 || segment.contains("payfees")
                 || segment.contains("proceedtopay")
-                || ["paynow", "payonline", "payfees", "proceedtopay", "makepayment"]
-                    .iter()
-                    .any(|prefix| segment.starts_with(prefix))
+                || [
+                    "paynow",
+                    "payonline",
+                    "payfees",
+                    "proceedtopay",
+                    "makepayment",
+                ]
+                .iter()
+                .any(|prefix| segment.starts_with(prefix))
         })
 }
 

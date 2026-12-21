@@ -39,9 +39,7 @@ const MAX_GUIDE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_ETAG_BYTES: usize = 1024;
 
 fn usable_etag(etag: &str) -> bool {
-    !etag.is_empty()
-        && etag.len() <= MAX_ETAG_BYTES
-        && !etag.chars().any(|c| c.is_control())
+    !etag.is_empty() && etag.len() <= MAX_ETAG_BYTES && !etag.chars().any(|c| c.is_control())
 }
 
 /// One refresh at a time per guide path, process-wide: the file and its
@@ -49,8 +47,7 @@ fn usable_etag(etag: &str) -> bool {
 /// interleave them into a stale file carrying the new ETag — every later
 /// conditional request then answers 304 and the stale copy never updates.
 fn guide_locks() -> &'static Mutex<HashMap<String, Arc<futures::lock::Mutex<()>>>> {
-    static LOCKS: OnceLock<Mutex<HashMap<String, Arc<futures::lock::Mutex<()>>>>> =
-        OnceLock::new();
+    static LOCKS: OnceLock<Mutex<HashMap<String, Arc<futures::lock::Mutex<()>>>>> = OnceLock::new();
     LOCKS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
@@ -68,9 +65,7 @@ fn guide_unlock(path: &str, lock: &Arc<futures::lock::Mutex<()>>) {
     let locks = guide_locks();
     let mut map = locks.lock().unwrap_or_else(PoisonError::into_inner);
     // Map + caller = 2: nobody else is waiting on this lock.
-    if Arc::strong_count(lock) == 2
-        && map.get(path).is_some_and(|held| Arc::ptr_eq(held, lock))
-    {
+    if Arc::strong_count(lock) == 2 && map.get(path).is_some_and(|held| Arc::ptr_eq(held, lock)) {
         map.remove(path);
     }
 }
@@ -308,15 +303,9 @@ impl Core {
             // A kept copy truncated to empty (external clear, torn
             // restore) must not revalidate: its ETag would answer 304
             // and the empty file would be served forever.
-            if self
-                .shared
-                .fs
-                .stat(&file)
-                .is_ok_and(|meta| meta.len > 0)
-                && let Ok((bytes, _stamp)) = self
-                    .shared
-                    .fs
-                    .read_capped_with_stamp(&tag, MAX_ETAG_BYTES)
+            if self.shared.fs.stat(&file).is_ok_and(|meta| meta.len > 0)
+                && let Ok((bytes, _stamp)) =
+                    self.shared.fs.read_capped_with_stamp(&tag, MAX_ETAG_BYTES)
                 && let Ok(etag) = String::from_utf8(bytes)
                 && usable_etag(&etag)
             {
@@ -341,14 +330,7 @@ impl Core {
             let ms = self.shared.runtime.clock().now_ms() - started;
             info!(path, status, ms, "guide");
             match status {
-                304 if self
-                    .shared
-                    .fs
-                    .stat(&file)
-                    .is_ok_and(|meta| meta.len > 0) =>
-                {
-                    Ok(file)
-                }
+                304 if self.shared.fs.stat(&file).is_ok_and(|meta| meta.len > 0) => Ok(file),
                 200 => {
                     let etag = response
                         .header("ETag")

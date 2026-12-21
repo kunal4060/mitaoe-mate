@@ -355,12 +355,12 @@ impl Core {
     /// longer has is forgotten here and answers `ForwardingOff`.
     pub async fn forwarding_phones(&self, flow: String) -> Result<Vec<MailPhone>, CoreError> {
         traced("forwarding_phones", &flow, async {
-            let (mailbox_server, id, _) = self
-                .saved_mailbox()
-                .ok_or_else(|| CoreError::ForwardingOff {
-                    kind: ForwardingOffKind::NotSetUp,
-                    reason: "Mail forwarding is off.".into(),
-                })?;
+            let (mailbox_server, id, _) =
+                self.saved_mailbox()
+                    .ok_or_else(|| CoreError::ForwardingOff {
+                        kind: ForwardingOffKind::NotSetUp,
+                        reason: "Mail forwarding is off.".into(),
+                    })?;
             if !same_server(&mailbox_server, &self.forwarding_server()) {
                 // Never ask this server about another server's address: its
                 // "not found" would forget an address that still exists there.
@@ -513,7 +513,8 @@ impl Core {
                 });
             }
             let action = "Save your VTOP password for offline sign-in";
-            self.save_password_with(&flow, action, true, true, gmail).await
+            self.save_password_with(&flow, action, true, true, gmail)
+                .await
         })
         .await
     }
@@ -545,7 +546,10 @@ impl Core {
             // Consented when first saved, but never prove for a resend: the
             // `ask` that skips the consent sheet must not also start a proof
             // (or the regno sheet) if the identity dropped since the view.
-            match self.save_password_with(&flow, action, true, false, gmail).await {
+            match self
+                .save_password_with(&flow, action, true, false, gmail)
+                .await
+            {
                 Err(CoreError::ConsentDenied | CoreError::RegnoNotShared) => Ok(false),
                 saved => saved.map(|()| true),
             }

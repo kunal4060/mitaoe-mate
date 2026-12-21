@@ -276,7 +276,10 @@ fn nothing_new_does_not_fold_a_failed_step_away() {
         0,
     );
     let [run] = &list[..] else { panic!("{list:?}") };
-    assert_eq!(chain(run), "Attendance (No internet) Failed → Nothing new Done");
+    assert_eq!(
+        chain(run),
+        "Attendance (No internet) Failed → Nothing new Done"
+    );
     assert!(!run.quiet);
     // A non-numeric notified count is a torn line, not a step label.
     let torn = runs(

@@ -148,7 +148,7 @@ fn a_reregistered_course_keeps_one_row_and_unique_keys() {
 
 #[test]
 fn semester_gpa_weights_by_history_credits() {
-    let history = history(vec![
+    let semester_history = history(vec![
         record("CSE2001", "ETL", "4", "A", "Jan-2026"),
         record("MAT1001", "TH", "3", "B", "Jan-2026"),
         record("HUM1001", "TH", "2", "P", "Jan-2026"),
@@ -162,7 +162,7 @@ fn semester_gpa_weights_by_history_credits() {
             course("SOC1001", "N"),
             course("NEW1001", "S"),
         ],
-        Some(history),
+        Some(semester_history),
     );
     // (4·9 + 3·8) / 7; P has no points, SOC has no credits, NEW no history.
     assert_eq!(summary.gpa.map(|g| (g * 1e4).round() / 1e4), Some(8.5714));
@@ -190,14 +190,14 @@ fn semester_gpa_weights_by_history_credits() {
     // Drift-scale credits are weighted, not dropped on overflow:
     // equal S and F halves average 5.0 in both GPA paths.
     let huge = format!("6{}", "0".repeat(307));
-    let history = history(vec![
+    let huge_history = history(vec![
         record("A1", "TH", &huge, "S", "Jan-2026"),
         record("B1", "TH", &huge, "F", "Jan-2026"),
     ]);
-    assert_eq!(history.sessions[0].gpa, Some(5.0));
+    assert_eq!(huge_history.sessions[0].gpa, Some(5.0));
     let summary = semester_summary(
         vec![course("A1", "S"), course("B1", "F")],
-        Some(history),
+        Some(huge_history),
     );
     assert_eq!(summary.gpa, Some(5.0));
     assert!(summary.credits.is_finite());
@@ -373,7 +373,10 @@ fn planner_projects_the_cgpa_and_what_a_target_needs() {
         Some(10.0),
     );
     assert_eq!(plan.credits, f64::MAX);
-    assert!(plan.projected.is_some_and(|p| (p - 20.0 / 3.0).abs() < 1e-12));
+    assert!(
+        plan.projected
+            .is_some_and(|p| (p - 20.0 / 3.0).abs() < 1e-12)
+    );
     assert!(plan.needed.is_some_and(|n| (n - 15.0).abs() < 1e-9));
 }
 
@@ -504,7 +507,11 @@ fn planner_prefill_survives_blank_codes_unknown_grades_and_float_dust() {
     assert!(parse_credits(&history.completed_credits).is_some_and(|c| c > 1e307));
     // Exponent form, not the 309-digit integer the planner field
     // and saved state would truncate into a different denominator.
-    assert!(history.completed_credits.len() < 32, "{}", history.completed_credits);
+    assert!(
+        history.completed_credits.len() < 32,
+        "{}",
+        history.completed_credits
+    );
 }
 
 #[test]
@@ -645,10 +652,7 @@ fn planner_courses_add_up_parts_once() {
     let huge = format!("1{}", "0".repeat(308));
     let courses = plan_courses(&TimetableData {
         slots: Vec::new(),
-        courses: vec![
-            part("CSE2001", "ETH", &huge),
-            part("CSE2001", "ELA", &huge),
-        ],
+        courses: vec![part("CSE2001", "ETH", &huge), part("CSE2001", "ELA", &huge)],
         semester_id: String::new(),
         update_time: 0,
     });
@@ -662,10 +666,7 @@ fn planner_courses_add_up_parts_once() {
     };
     let courses = plan_courses(&TimetableData {
         slots: Vec::new(),
-        courses: vec![
-            named("ETH", "Data Structures", "3"),
-            named("ELA", "", "1"),
-        ],
+        courses: vec![named("ETH", "Data Structures", "3"), named("ELA", "", "1")],
         semester_id: String::new(),
         update_time: 0,
     });

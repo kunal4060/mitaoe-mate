@@ -304,7 +304,9 @@ type CappedStore<'a> = (&'static str, u64, &'a dyn Fn(u64));
 
 /// Each store's size to trim to, in proportion to its use, or `None` while under the cap.
 fn store_shares(used: &[u64]) -> Option<Vec<u64>> {
-    let total: u64 = used.iter().fold(0_u64, |sum, bytes| sum.saturating_add(*bytes));
+    let total: u64 = used
+        .iter()
+        .fold(0_u64, |sum, bytes| sum.saturating_add(*bytes));
     (total > STORE_MAX_BYTES).then(|| {
         used.iter()
             .map(|&bytes| {

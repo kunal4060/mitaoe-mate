@@ -1647,9 +1647,8 @@ mod tests {
 
     #[test]
     fn args_and_log_lines_debug_never_show_values() {
-        let args =
-            SerializedArgs::from_args(vec![json!({"regno": "22BCE9999", "otp": "493817"})])
-                .unwrap();
+        let args = SerializedArgs::from_args(vec![json!({"regno": "22BCE9999", "otp": "493817"})])
+            .unwrap();
         let shown = format!("{args:?}");
         assert!(!shown.contains("22BCE9999"), "{shown}");
         assert!(!shown.contains("493817"), "{shown}");

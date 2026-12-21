@@ -320,9 +320,15 @@ fn scrub_text_redacts_embedded_secrets_and_pii() {
         ("server said password=hunter2 no", "hunter2"),
         (r#"{"access_token":"tok-123","code":"x"}"#, "tok-123"),
         ("Authorization: Bearer abc.def-123", "abc.def-123"),
-        ("mail a.b+tag@example.co.in bounced", "a.b+tag@example.co.in"),
+        (
+            "mail a.b+tag@example.co.in bounced",
+            "a.b+tag@example.co.in",
+        ),
         // URL userinfo/query are dropped outright, no marker (checked below).
-        ("GET https://user:pw@erp.example/vtop/x?token=abc#y 500", "token=abc"),
+        (
+            "GET https://user:pw@erp.example/vtop/x?token=abc#y 500",
+            "token=abc",
+        ),
         ("phone 9876543210 called", "9876543210"),
         ("aadhaar 1234 1234 1234 seen", "1234 1234 1234"),
         (
@@ -408,7 +414,10 @@ fn scrub_text_redacts_escaped_grouped_and_path_secrets() {
         ("aadhaar 1234  1234  1234 seen", "1234  1234  1234"),
         ("phone 98765\t43210 called", "98765\t43210"),
         // A pretty-printed body: value (or colon) on the next line.
-        ("body {\n  \"password\":\n  \"hunter2\"\n} refused", "hunter2"),
+        (
+            "body {\n  \"password\":\n  \"hunter2\"\n} refused",
+            "hunter2",
+        ),
         ("password\n: hunter2 refused", "hunter2"),
         (
             "card 4111 1111 1111 1111 1111 seen",

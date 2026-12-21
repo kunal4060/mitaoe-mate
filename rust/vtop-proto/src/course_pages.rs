@@ -520,9 +520,7 @@ mod tests {
         );
         assert_eq!(file_name_from_disposition("attachment"), "");
         assert_eq!(
-            file_name_from_disposition(
-                "attachment; filename*=UTF-8''; filename=\"Unit 1.pdf\""
-            ),
+            file_name_from_disposition("attachment; filename*=UTF-8''; filename=\"Unit 1.pdf\""),
             "Unit 1.pdf"
         );
         assert_eq!(

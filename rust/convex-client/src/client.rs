@@ -1021,7 +1021,7 @@ impl ConvexClient {
         // While an identity change is unconfirmed, a cached result (value or
         // failure) may be the previous identity's: withhold it from a new
         // subscriber until a transition at the new identity lands.
-        let mut last = state
+        let last = state
             .base
             .latest_results()
             .get(&subscriber)

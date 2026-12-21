@@ -13,9 +13,7 @@ use vtop_proto::types::{
     GradeViewData, TimetableData,
 };
 
-use crate::marks::{
-    ScoreBand, better_attempt, is_reevaluation, normalized, strip_reevaluation,
-};
+use crate::marks::{ScoreBand, better_attempt, is_reevaluation, normalized, strip_reevaluation};
 
 /// Grades in the order the app lists them; others follow.
 const ORDER: [&str; 9] = ["S", "A", "B", "C", "D", "E", "F", "N", "P"];
@@ -256,8 +254,8 @@ pub fn grade_points(grade: &str) -> Option<f64> {
 
 /// Counts passed (`S`..`E`, `P`) and failed (`F`, `N`) courses across `counts`.
 pub fn pass_fail_counts(counts: &[GradeCount]) -> (i32, i32) {
-    let mut passed = 0;
-    let mut failed = 0;
+    let mut passed: i32 = 0;
+    let mut failed: i32 = 0;
     for entry in counts {
         let count = entry.count.max(0);
         match entry.grade.trim().to_uppercase().as_str() {
@@ -371,8 +369,7 @@ pub fn parse_credits(raw: &str) -> Option<f64> {
             !first.is_empty()
                 && first.trim_start_matches('0').len() == first.len()
                 && first.len() <= 3
-        })
-            && groups.last().is_some_and(|last| last.len() == 3)
+        }) && groups.last().is_some_and(|last| last.len() == 3)
             && groups
                 .get(1..groups.len().saturating_sub(1))
                 .is_some_and(|middle| {
@@ -445,11 +442,19 @@ fn exponent_suffix(rest: &str) -> String {
     // digits read it as e0000 (= 1) instead of 100. Past four
     // significant digits the result is infinity or zero either way;
     // keep the string handed to the parser bounded.
-    let significant = digits[..count].trim_start_matches('0');
+    let significant = digits
+        .get(..count)
+        .unwrap_or_default()
+        .trim_start_matches('0');
     if significant.is_empty() {
         return "e0".to_string();
     }
-    format!("e{sign}{}", &significant[..significant.len().min(4)])
+    format!(
+        "e{sign}{}",
+        significant
+            .get(..significant.len().min(4))
+            .unwrap_or_default()
+    )
 }
 
 /// The letter nearest a GPA.
@@ -504,7 +509,11 @@ pub fn plan_courses(data: &TimetableData) -> Vec<PlanCourse> {
             // Saturate, never overflow to infinity: an infinite row
             // is dropped by the planner's arithmetic and its credit
             // stepper cannot step it back down.
-            Some(&at) => courses[at].credits = (courses[at].credits + credits).min(f64::MAX),
+            Some(&at) => {
+                if let Some(course) = courses.get_mut(at) {
+                    course.credits = (course.credits + credits).min(f64::MAX);
+                }
+            }
             None => {
                 by_code.insert(code.clone(), courses.len());
                 courses.push(PlanCourse {
@@ -572,8 +581,7 @@ pub fn plan_gpa(
     // changed the GPA: one 1e308-credit S vanished entirely, and
     // 6e307 S + 6e307 F read as 0.0 rather than 5.0. Halving is
     // exact in binary, so ordinary plans are bit-for-bit unchanged.
-    let (mut credits, mut scaled_credits, mut scaled_points, mut divisor) =
-        (0.0, 0.0, 0.0, 1.0);
+    let (mut credits, mut scaled_credits, mut scaled_points, mut divisor) = (0.0, 0.0, 0.0, 1.0);
     for course in &courses {
         let value =
             grade_points(&course.grade).filter(|_| !course.grade.trim().eq_ignore_ascii_case("N"));
@@ -853,8 +861,7 @@ fn weighted_total(marks: &[GradeDetailMark]) -> String {
             marks
                 .iter()
                 .position(|other| {
-                    !is_reevaluation(&other.mark_title)
-                        && normalized(&other.mark_title) == base
+                    !is_reevaluation(&other.mark_title) && normalized(&other.mark_title) == base
                 })
                 .unwrap_or(index)
         } else {
@@ -871,9 +878,11 @@ fn weighted_total(marks: &[GradeDetailMark]) -> String {
     best.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.2.total_cmp(&b.2)));
     // Saturate, never overflow to infinity: `one_decimal` of an
     // infinite sum is blank, so the section total read " / ".
-    let (gained, possible) = best.iter().fold((0.0, 0.0), |(g, p), &(_, gained, possible, _)| {
-        ((g + gained).min(f64::MAX), (p + possible).min(f64::MAX))
-    });
+    let (gained, possible) = best
+        .iter()
+        .fold((0.0, 0.0), |(g, p), &(_, gained, possible, _)| {
+            ((g + gained).min(f64::MAX), (p + possible).min(f64::MAX))
+        });
     // Blank only before any mark: a posted zero is "0 / 15".
     if best.is_empty() {
         String::new()

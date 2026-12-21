@@ -134,7 +134,9 @@ impl CourseView {
         {
             return;
         }
-        self.updated_at = self.updated_at.min(i64::try_from(detail.update_time).unwrap_or(i64::MAX));
+        self.updated_at = self
+            .updated_at
+            .min(i64::try_from(detail.update_time).unwrap_or(i64::MAX));
         self.plan = Some(CoursePlan {
             class_id: detail.class.class_id,
             syllabus_path: detail.syllabus_path,
@@ -170,9 +172,10 @@ impl From<CoursePageCourses> for CoursePage {
             let part = CoursePart::from(course);
             // A blank code identifies nothing: blank-coded courses are
             // each their own group, not one merged pseudo-course.
-            match groups.iter_mut().find(|group| {
-                !part.code.is_empty() && group.code.eq_ignore_ascii_case(&part.code)
-            }) {
+            match groups
+                .iter_mut()
+                .find(|group| !part.code.is_empty() && group.code.eq_ignore_ascii_case(&part.code))
+            {
                 Some(group) => group.parts.push(part),
                 None => groups.push(CourseGroup {
                     code: part.code.clone(),

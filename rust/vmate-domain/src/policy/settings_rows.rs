@@ -1154,10 +1154,10 @@ fn stored_kind_list<T: serde::de::DeserializeOwned + PartialEq>(
         Some(items) => {
             let mut out: Vec<T> = Vec::new();
             for value in items {
-                if let Ok(kind) = serde_json::from_value::<T>(value.clone()) {
-                    if !out.contains(&kind) {
-                        out.push(kind);
-                    }
+                if let Ok(kind) = serde_json::from_value::<T>(value.clone())
+                    && !out.contains(&kind)
+                {
+                    out.push(kind);
                 }
             }
             out
@@ -1546,7 +1546,7 @@ fn valid_mess_timings(windows: Option<Vec<MealWindow>>) -> Option<Vec<MealWindow
                 .all(|w| 0 <= w.start && w.start < w.end && w.end <= 24 * 60)
             && windows
                 .windows(2)
-                .all(|pair| pair[0].start < pair[1].start && pair[0].end < pair[1].end)
+                .all(|pair| matches!(pair, [a, b] if a.start < b.start && a.end < b.end))
     })
 }
 
@@ -1573,9 +1573,9 @@ fn valid_download_folder(folder: DownloadFolder) -> DownloadFolder {
             match tree {
                 Some(())
                     if uri.len() <= MAX_DOWNLOAD_URI_BYTES
-                        && !uri
-                            .chars()
-                            .any(|c| c.is_whitespace() || c.is_control() || c == '?' || c == '#') =>
+                        && !uri.chars().any(|c| {
+                            c.is_whitespace() || c.is_control() || c == '?' || c == '#'
+                        }) =>
                 {
                     DownloadFolder::Chosen { uri }
                 }

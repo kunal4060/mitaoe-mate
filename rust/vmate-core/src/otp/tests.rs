@@ -312,7 +312,7 @@ async fn a_resent_code_shows_on_the_open_prompt() {
 fn panicking_board_listener_does_not_poison_or_stick_the_board() {
     let board = Board::default();
     let session = board.session();
-    board.set_listener(std::sync::Arc::new(|_| panic!("shell listener threw")));
+    board.set_listener(Arc::new(|_| panic!("shell listener threw")));
     board.prompt(session, "code?", 7);
     assert!(board.is_shown(session));
     board.close(session);

@@ -49,10 +49,18 @@ impl ExamKind {
         // extraction): `Mid  Semester Examination` is still the MSE.
         // An unrecognised label is kept verbatim.
         match normalised_exam_label(raw).as_str() {
-            "MSE" | "MID SEMESTER EXAMINATION" | "MID SEMESTER EXAM" | "MID SEMESTER"
-            | "MID SEM" | "MIDSEM" => ExamKind::Mse,
-            "ESE" | "END SEMESTER EXAMINATION" | "END SEMESTER EXAM" | "END SEMESTER"
-            | "END SEM" | "ENDSEM" => ExamKind::Ese,
+            "MSE"
+            | "MID SEMESTER EXAMINATION"
+            | "MID SEMESTER EXAM"
+            | "MID SEMESTER"
+            | "MID SEM"
+            | "MIDSEM" => ExamKind::Mse,
+            "ESE"
+            | "END SEMESTER EXAMINATION"
+            | "END SEMESTER EXAM"
+            | "END SEMESTER"
+            | "END SEM"
+            | "ENDSEM" => ExamKind::Ese,
             _ => ExamKind::Other(raw.trim().to_string()),
         }
     }
@@ -258,7 +266,8 @@ pub fn parse_exam_timetable(text: &str, fetched_at_unix: u64) -> PublicResult<Ex
     // sorts between two print shapes of one paper (`10:00 AM -
     // 12:00 PM`, `10:00-12:00` in another venue, `10:00AM-12:00PM`)
     // kept the exact repeat from ever sitting next to its twin.
-    let mut seen_slots: HashSet<(
+    // (date, start, end, verbatim label, course, name, semester, venue).
+    type SlotKey = (
         String,
         Option<u16>,
         Option<u16>,
@@ -267,7 +276,8 @@ pub fn parse_exam_timetable(text: &str, fetched_at_unix: u64) -> PublicResult<Ex
         Option<String>,
         Option<String>,
         Option<String>,
-    )> = HashSet::new();
+    );
+    let mut seen_slots: HashSet<SlotKey> = HashSet::new();
     for slot in &slots {
         // Same paper printed twice: same date, same parsed time
         // (same verbatim label when unparseable), and the same
@@ -436,8 +446,8 @@ pub fn apply_supersession(calendar: &mut AcademicCalendar, timetable: &ExamTimet
         // not leave a stale provisional window standing. Unparseable
         // labels fall back to exact text compare.
         let same_year = match (
-            crate::common::academic_year_start(calendar_year),
-            crate::common::academic_year_start(timetable_year),
+            academic_year_start(calendar_year),
+            academic_year_start(timetable_year),
         ) {
             (Some(a), Some(b)) => a == b,
             _ => calendar_year
@@ -544,7 +554,7 @@ const MAX_CLUSTER_SPAN_DAYS: i64 = 62;
 fn iso_days(text: &str) -> Option<i64> {
     // Real calendar dates only: `2026-02-31` must not roll into March
     // and supersede a window it does not belong to.
-    if !crate::common::is_iso_date(text) {
+    if !is_iso_date(text) {
         return None;
     }
     let mut parts = text.split('-');

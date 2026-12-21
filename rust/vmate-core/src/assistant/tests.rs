@@ -42,7 +42,10 @@ fn attendance_percent_never_relays_the_computed_placeholder() {
     assert_eq!(attendance_percent(4, 0, 0.0, None, true), None);
     // A reported figure relays as ERP showed it, counted or not.
     assert_eq!(attendance_percent(4, 0, 75.0, Some(75.0), true), Some(75.0));
-    assert_eq!(attendance_percent(4, 0, 75.0, Some(75.0), false), Some(75.0));
+    assert_eq!(
+        attendance_percent(4, 0, 75.0, Some(75.0), false),
+        Some(75.0)
+    );
     // Computed fills in only under insights, once a class is counted.
     assert_eq!(attendance_percent(4, 4, 50.0, None, true), Some(50.0));
     assert_eq!(attendance_percent(4, 4, 50.0, None, false), None);

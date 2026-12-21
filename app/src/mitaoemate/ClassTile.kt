@@ -132,7 +132,7 @@ class ClassTile : TileService() {
                 var timetableFailed = false
                 val next = try {
                     withTimeoutOrNull(15_000) { withContext(Dispatchers.IO) { next(f) } }
-                        ?: throw IllegalStateException("timetable read timed out")
+                        ?: error("timetable read timed out")
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Throwable) {
@@ -212,7 +212,7 @@ class ClassTile : TileService() {
         runCatching {
             if (Build.VERSION.SDK_INT >= 34) {
                 val pending = PendingIntent.getActivity(this, 0, intent, PendingIntent.FLAG_IMMUTABLE)
-                    ?: throw IllegalStateException("no pending intent for DND access")
+                    ?: error("no pending intent for DND access")
                 startActivityAndCollapse(pending)
             } else {
                 @Suppress("DEPRECATION") startActivityAndCollapse(intent)

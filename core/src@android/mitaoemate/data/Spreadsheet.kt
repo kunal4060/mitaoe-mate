@@ -35,14 +35,14 @@ fun readSpreadsheet(file: File): Map<String, List<List<String>>> = ZipFile(file)
         // decompressed part as it streams — the central directory's size
         // alone is a claim, and -1 when unknown — before the DOM parser
         // allocates for all of it.
-        if (e.size > MAX_XML_BYTES) throw IllegalStateException("Spreadsheet part too large")
+        check(e.size <= MAX_XML_BYTES) { "Spreadsheet part too large" }
         val bytes = zip.getInputStream(e).use { input ->
             val out = ByteArrayOutputStream()
             val buffer = ByteArray(64 * 1024)
             while (true) {
                 val read = input.read(buffer)
                 if (read < 0) break
-                if (out.size() + read > MAX_XML_BYTES) throw IllegalStateException("Spreadsheet part too large")
+                check(out.size() + read <= MAX_XML_BYTES) { "Spreadsheet part too large" }
                 out.write(buffer, 0, read)
             }
             out.toByteArray()

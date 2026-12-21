@@ -369,9 +369,10 @@ impl Parent {
         // `more`, and "Surname" is not the name field — `ends_with("NAME")`
         // took it as one whenever it came first.
         let shown = |label: &str| {
-            group.fields.iter().position(|f| {
-                f.label.trim().eq_ignore_ascii_case(label) && has_value(&f.value)
-            })
+            group
+                .fields
+                .iter()
+                .position(|f| f.label.trim().eq_ignore_ascii_case(label) && has_value(&f.value))
         };
         let name_at = group.fields.iter().position(|f| {
             let words = label_words(&f.label);
@@ -380,7 +381,9 @@ impl Parent {
                 && has_value(&f.value)
         });
         let at = |index: Option<usize>| {
-            index.map(|i| group.fields[i].value.trim().to_string())
+            index
+                .and_then(|i| group.fields.get(i))
+                .map(|field| field.value.trim().to_string())
         };
         let (name, occupation, mobile, email) = (
             at(name_at),
@@ -427,7 +430,9 @@ impl Mentor {
             })
         };
         let at = |index: Option<usize>| {
-            index.map(|i| data.details[i].value.trim().to_string())
+            index
+                .and_then(|i| data.details.get(i))
+                .map(|field| field.value.trim().to_string())
         };
         const SHOWN: [&str; 6] = [
             "name",
@@ -452,9 +457,9 @@ impl Mentor {
                 ("Mobile", at(detail_at("mobile"))),
                 ("Email", at(detail_at("email"))),
             ]
-                .into_iter()
-                .filter_map(|(label, value)| Some(contact(label, &value?)))
-                .collect(),
+            .into_iter()
+            .filter_map(|(label, value)| Some(contact(label, &value?)))
+            .collect(),
             more: fields(
                 data.details
                     .iter()
@@ -567,7 +572,9 @@ fn address(group: &ProfileGroup) -> String {
         }
         // Whole words: "Shipping Address" contains "PIN" but is not one.
         let words = label_words(&field.label);
-        if words.iter().any(|w| matches!(w.as_str(), "pin" | "pincode" | "zip" | "zipcode"))
+        if words
+            .iter()
+            .any(|w| matches!(w.as_str(), "pin" | "pincode" | "zip" | "zipcode"))
             || words.join("") == "postalcode"
         {
             // A second pincode field is an address line, not a replacement:
@@ -641,7 +648,10 @@ pub fn is_secret(label: &str) -> bool {
     // DOB), and "Birth Date", voter/driving-licence/UID and "Bank A/C No"
     // labels carried the same identifiers unmasked and copyable.
     let upper = label.to_uppercase();
-    let squashed: String = upper.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+    let squashed: String = upper
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect();
     upper.contains("AADHAR")
         || upper.contains("AADHAAR")
         || upper.contains("PASSPORT")
@@ -666,8 +676,9 @@ pub fn is_secret(label: &str) -> bool {
                 "PAN" | "DOB" | "IFSC" | "UID" | "UIDAI" | "IBAN" | "SWIFT" | "GSTIN" | "SSN"
             )
         })
-        || squashed.starts_with("DOB")
-            && matches!(&squashed[3..], "" | "NO" | "NUMBER" | "DATE")
+        || squashed
+            .strip_prefix("DOB")
+            .is_some_and(|rest| matches!(rest, "" | "NO" | "NUMBER" | "DATE"))
         // The same identifiers written as one word ("PANNo", "IFSCCode",
         // "UIDNumber") split into no word above; the suffix bound keeps
         // "PANEL"/"Panchayat" out.
@@ -782,15 +793,16 @@ fn word(w: &str, first: bool, all_caps: bool) -> String {
     }
     // The first letter, not the first ASCII letter: "ÉLODIE" title-cased
     // to "éLodie" when the search skipped the accented first letter.
-    let found = lower.char_indices().find(|(_, c)| c.is_alphabetic()).and_then(
-        |(i, c)| {
+    let found = lower
+        .char_indices()
+        .find(|(_, c)| c.is_alphabetic())
+        .and_then(|(i, c)| {
             Some((
                 lower.get(..i)?,
                 lower.get(i..i + c.len_utf8())?,
                 lower.get(i + c.len_utf8()..)?,
             ))
-        },
-    );
+        });
     match found {
         Some((head, letter, tail)) if !head.chars().any(|c| c.is_ascii_digit()) => {
             format!("{head}{}{tail}", letter.to_uppercase())

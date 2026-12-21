@@ -504,7 +504,11 @@ fn inconsistent_freshness_stamp_is_flagged_not_trusted() {
             stale: false,
         },
     )));
-    assert_eq!(result["structuredContent"]["warnings"], json!([]), "{result}");
+    assert_eq!(
+        result["structuredContent"]["warnings"],
+        json!([]),
+        "{result}"
+    );
 }
 
 #[test]

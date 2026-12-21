@@ -506,7 +506,12 @@ fn protocol_and_binding_helpers() {
 
     // A host that is not a plain DNS name / IP literal never reaches the
     // request's Host line (CR/LF would be header injection).
-    for bad_host in ["evil.example\r\nX-Evil: 1", "evil.example:443", "evil example", ""] {
+    for bad_host in [
+        "evil.example\r\nX-Evil: 1",
+        "evil.example:443",
+        "evil example",
+        "",
+    ] {
         assert!(
             Content {
                 host: bad_host.into(),

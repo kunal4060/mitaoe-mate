@@ -2904,7 +2904,10 @@ fn duration_encoders_short_names_and_guesses() {
 fn shard78_regressions() {
     // Assessment kinds match whole words, not substrings of other words.
     assert_eq!(assessment_kind("Father's Day Assignment"), "assignments");
-    assert_eq!(assessment_kind("Expected Outcomes Report"), "reviews and reports");
+    assert_eq!(
+        assessment_kind("Expected Outcomes Report"),
+        "reviews and reports"
+    );
     assert_eq!(assessment_kind("FAT1"), "FATs");
     assert_eq!(assessment_kind("Exp2"), "lab experiments");
     assert_eq!(assessment_kind("Lab Report"), "lab experiments");
@@ -3080,8 +3083,10 @@ fn shard42_regressions() {
     };
     let tape = mixtape(&report, "", false, true).unwrap();
     assert!(
-        tape.tracks.iter().any(|t| t.title == "Tuesday Heavy Rotation"
-            && t.stat_line == "Busiest day · 55 classes"),
+        tape.tracks
+            .iter()
+            .any(|t| t.title == "Tuesday Heavy Rotation"
+                && t.stat_line == "Busiest day · 55 classes"),
         "{:?}",
         titles(&tape)
     );
@@ -3220,10 +3225,7 @@ fn pooled_caps_impossible_counts_per_course() {
         debar_line: None,
         raw_debar_status: String::new(),
     };
-    assert_eq!(
-        pooled(&[course(50, 40), course(0, 40)]),
-        Some((50, 40, 80))
-    );
+    assert_eq!(pooled(&[course(50, 40), course(0, 40)]), Some((50, 40, 80)));
     assert_eq!(capped_attended(&course(-5, 40)), 0);
 }
 
@@ -3324,12 +3326,15 @@ fn shard42_round4_regressions() {
     };
     let courses = vec![course("A", 5, 5, 100.0), course("B", 0, 5, 0.0)];
     assert_eq!(never_missed(&courses), ["A"]);
-    let att = attendance(&courses, &[]).unwrap();
+    let att = classes::attendance(&courses, &[]).unwrap();
     assert_eq!(
         att.top.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
         ["A"]
     );
-    assert_eq!(attendance(&courses[1..], &[]).unwrap().top.len(), 0);
+    assert_eq!(
+        classes::attendance(&courses[1..], &[]).unwrap().top.len(),
+        0
+    );
 
     // Two blank-code history rows are two courses in the CGPA, and two
     // drift-scale credits in one distribution saturate, never infinity.
@@ -3367,10 +3372,7 @@ fn shard42_round4_regressions() {
             ),
             session(
                 "May-2026",
-                vec![
-                    history_course("CSE1", 1e308),
-                    history_course("CSE2", 1e308),
-                ],
+                vec![history_course("CSE1", 1e308), history_course("CSE2", 1e308)],
             ),
         ],
     };

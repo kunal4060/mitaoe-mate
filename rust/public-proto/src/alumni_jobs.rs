@@ -125,7 +125,9 @@ pub fn parse_salary_band(raw: &str) -> SalaryBand {
     // was one unreadable end and lost its bounds.
     let ranged = lower
         .replace(
-            ['–', '—', '\u{2212}', '\u{2010}', '\u{2011}', '\u{2012}', '\u{2015}'],
+            [
+                '–', '—', '\u{2212}', '\u{2010}', '\u{2011}', '\u{2012}', '\u{2015}',
+            ],
             "-",
         )
         .replace("per-month", "per month")
@@ -582,14 +584,16 @@ pub fn parse_alumni_jobs(text: &str, fetched_at_unix: u64) -> PublicResult<Alumn
         return Err(PublicError::layout(FEED, "no job rows found"));
     }
     let mut jobs = Vec::new();
-    let mut seen_jobs: HashSet<(
+    // (title, company, location, salary, posted-on, url), lower-cased.
+    type JobKey = (
         String,
         String,
         Option<String>,
         String,
         Option<String>,
         Option<String>,
-    )> = HashSet::new();
+    );
+    let mut seen_jobs: HashSet<JobKey> = HashSet::new();
     for row in &rows {
         check_row_width(FEED, row, 6)?;
         let posted_on = match opt_cell(row, 4) {
@@ -795,11 +799,7 @@ mod tests {
         }
         // Abbreviated markers still contradict each other / LPA.
         for bad in ["50000 /mo /yr", "6 LPA /mo", "50000 p.m p.a"] {
-            assert_eq!(
-                parse_salary_band(bad).min_paise_per_annum,
-                None,
-                "{bad}"
-            );
+            assert_eq!(parse_salary_band(bad).min_paise_per_annum, None, "{bad}");
         }
         // Unicode hyphens from PDF extraction are range separators,
         // and the ordinary parenthesised `(CTC)` suffix is not part
@@ -885,7 +885,11 @@ mod tests {
         let error = parse_alumni_jobs(&text, 0)
             .expect_err("duplicate listing")
             .to_string();
-        assert!(error.len() < 300, "bounded error, got {} bytes", error.len());
+        assert!(
+            error.len() < 300,
+            "bounded error, got {} bytes",
+            error.len()
+        );
     }
 
     #[test]

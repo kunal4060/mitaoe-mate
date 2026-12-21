@@ -218,6 +218,7 @@ where
 /// makes 2 dominate 1 dominate 0 without a lock.
 static DEBUGGABLE_STATE: AtomicU8 = AtomicU8::new(0);
 
+#[cfg(test)]
 fn debuggable_state_after(current: u8, debuggable: bool) -> u8 {
     current.max(if debuggable { 1 } else { 2 })
 }
@@ -668,7 +669,9 @@ mod tests {
         assert!(!dir_is_usable("/data/user/0/app/files\0"));
         assert!(!dir_is_usable("/data/user/0/app/files\n"));
         assert!(dir_is_usable("/data/user/0/app/files"));
-        assert!(dir_is_usable("/var/mobile/Containers/Data/Application/x/Documents"));
+        assert!(dir_is_usable(
+            "/var/mobile/Containers/Data/Application/x/Documents"
+        ));
         assert!(dir_is_usable("/data/user/0/app/cache/"));
     }
 }

@@ -42,9 +42,7 @@ pub(super) fn attendance(
     let (percent, attended, counted) = pooled(courses)?;
     // As the arc's shown percent: a computed 11/20 is 55.00000000000001 in
     // f64, and a bare ceil would show 56 beside the receipt line's 55.
-    let shown = |course: &AttendanceCourse| {
-        ((course.percent - 1e-9).ceil() as i32).clamp(0, 100)
-    };
+    let shown = |course: &AttendanceCourse| ((course.percent - 1e-9).ceil() as i32).clamp(0, 100);
     let held = || courses.iter().filter(|course| course.counted > 0);
     let least = held().min_by(|a, b| a.percent.total_cmp(&b.percent))?;
     // Best first, more attended classes first among equals; a course's other part (theory,
@@ -100,7 +98,7 @@ pub(super) fn attendance(
             .map(|course| WrappedCourseLine {
                 name: course.name.clone(),
                 lab: course.kind == ClassKind::Lab,
-                attended: super::capped_attended(course),
+                attended: capped_attended(course),
                 percent: super::percent(course.attended, course.counted).unwrap_or(0),
             })
             .collect(),
@@ -200,13 +198,9 @@ pub(super) fn streak(classes: &[Taken]) -> Option<WrappedStreak> {
             continue;
         }
         let perfect = weeks
-            .entry(
-                class
-                    .day
-                    .saturating_sub(i32::from(
-                        vtop_proto::dates::weekday(i64::from(class.day)).mon0(),
-                    )),
-            )
+            .entry(class.day.saturating_sub(i32::from(
+                vtop_proto::dates::weekday(i64::from(class.day)).mon0(),
+            )))
             .or_insert(true);
         *perfect &= class.status != Some(ClassStatus::Absent);
     }
@@ -307,8 +301,8 @@ pub(super) fn close_call(classes: &[Taken]) -> Option<WrappedCloseCall> {
             // class — quadratic over a history — and k·unit overflowed
             // for a drifted counted near i32::MAX.
             let spare = at_line(counted).then(|| {
-                let headroom =
-                    i128::from(attended) * 100 - i128::from(records::THRESHOLD) * i128::from(counted);
+                let headroom = i128::from(attended) * 100
+                    - i128::from(records::THRESHOLD) * i128::from(counted);
                 let per = i128::from(records::THRESHOLD) * i128::from(unit);
                 i32::try_from(headroom / per).unwrap_or(i32::MAX)
             });
@@ -512,8 +506,8 @@ pub(super) fn day_half(classes: &[Taken]) -> Option<WrappedDayHalf> {
 }
 
 pub(super) fn time(classes: &[Taken]) -> Option<WrappedTime> {
-    let (mut count, mut minutes, mut lab_minutes) = (0, 0, 0);
-    let (mut by_weekday, mut classes_by_weekday) = ([0; 7], [0; 7]);
+    let (mut count, mut minutes, mut lab_minutes): (i32, i32, i32) = (0, 0, 0);
+    let (mut by_weekday, mut classes_by_weekday): ([i32; 7], [i32; 7]) = ([0; 7], [0; 7]);
     for (course, class) in classes.iter().filter(|(_, class)| is_attended(class)) {
         // The class's own length when timed (a 60-minute period is not 50, a lab is
         // not assumed 100); the period fallback only for untimed history rows.
@@ -585,9 +579,7 @@ pub(super) fn places(classes: &[Taken], slots: &[ClassSlot]) -> Option<WrappedPl
                     && slot.day == class.weekday
                     && Some(slot.start) == class.start
             })
-            .or_else(|| {
-                mine().find(|slot| slot.slot == class.slot && slot.day == class.weekday)
-            })
+            .or_else(|| mine().find(|slot| slot.slot == class.slot && slot.day == class.weekday))
             .or_else(|| {
                 mine().find(|slot| slot.day == class.weekday && Some(slot.start) == class.start)
             })

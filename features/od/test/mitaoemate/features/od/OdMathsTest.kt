@@ -62,7 +62,7 @@ class OdMathsTest {
     @Test
     fun heroSemesterNeverClaimsMockSemesterForRealAccount() {
         // Demo account: hero kept, scoped to the demo records' semester.
-        assertEquals(mockOdSemester, odHeroSemester(null, showingDemo = true, gatedDemo = false))
+        assertEquals(MOCK_OD_SEMESTER, odHeroSemester(null, showingDemo = true, gatedDemo = false))
         // Real account, demo records gated/unsynced (as OdScreen derives it): no hero,
         // so no "0 OD days … as recorded in ERP" above the unsynced empty state —
         // not even if a semester was passed in.

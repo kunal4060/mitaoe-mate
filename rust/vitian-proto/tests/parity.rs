@@ -175,7 +175,10 @@ fn attendance_slot_change_without_a_room() {
         }
     }
     let (page, _) = map_attendance(&resp, &none, FALL, Some(&vtop), 1).expect("fall");
-    assert_eq!(page.records[0].course_code, "AP2026272000055 - C1+TC1 - 315");
+    assert_eq!(
+        page.records[0].course_code,
+        "AP2026272000055 - C1+TC1 - 315"
+    );
 }
 
 #[test]

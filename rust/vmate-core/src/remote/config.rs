@@ -48,9 +48,7 @@ const QUERY: &str = "config:status";
 const MAX_ETAG_BYTES: usize = 1024;
 
 fn usable_etag(etag: &str) -> bool {
-    !etag.is_empty()
-        && etag.len() <= MAX_ETAG_BYTES
-        && !etag.chars().any(|c| c.is_control())
+    !etag.is_empty() && etag.len() <= MAX_ETAG_BYTES && !etag.chars().any(|c| c.is_control())
 }
 const HTTP_PATH: &str = "/v1/config";
 

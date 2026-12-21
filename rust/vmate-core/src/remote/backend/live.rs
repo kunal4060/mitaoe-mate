@@ -135,38 +135,38 @@ impl LiveWatch {
                 return;
             }
             match update {
-            Ok(_) => {
-                if let Some(core) = weak_core.upgrade() {
-                    let mut state = core.shared.backend_state();
-                    let current = state.auth.stamp().jwt_epoch;
-                    seen_jwt_epoch.store(current, Ordering::Relaxed);
-                    state
-                        .live_changes
-                        .entry(topic)
-                        .and_modify(|n| *n = n.saturating_add(1))
-                        .or_insert(1);
-                }
-                tell_change(listener.as_ref());
-            }
-            Err(error) => {
-                let error = edge_error(path, error);
-                if let Some(core) = weak_core.upgrade() {
-                    if error.is(&ServerCode::Unauthenticated) {
-                        let failed_epoch = seen_jwt_epoch.load(Ordering::Relaxed);
-                        core.on_jwt_rejected(Some(failed_epoch));
-                        core.request_watch_renewal(&renew_flow, listener.clone());
+                Ok(_) => {
+                    if let Some(core) = weak_core.upgrade() {
+                        let mut state = core.shared.backend_state();
+                        let current = state.auth.stamp().jwt_epoch;
+                        seen_jwt_epoch.store(current, Ordering::Relaxed);
+                        state
+                            .live_changes
+                            .entry(topic)
+                            .and_modify(|n| *n = n.saturating_add(1))
+                            .or_insert(1);
                     }
-                    // Removed on another phone: only act if this watch belongs to the current
-                    // identity generation, so a late error never wipes a newer refresh token.
-                    if error.is(&ServerCode::DeviceRemoved) {
-                        if !core.on_device_removed(watch_gen) {
-                            return;
+                    tell_change(listener.as_ref());
+                }
+                Err(error) => {
+                    let error = edge_error(path, error);
+                    if let Some(core) = weak_core.upgrade() {
+                        if error.is(&ServerCode::Unauthenticated) {
+                            let failed_epoch = seen_jwt_epoch.load(Ordering::Relaxed);
+                            core.on_jwt_rejected(Some(failed_epoch));
+                            core.request_watch_renewal(&renew_flow, listener.clone());
                         }
-                        warn!(path, gen = watch_gen, "this install was removed on the server");
+                        // Removed on another phone: only act if this watch belongs to the current
+                        // identity generation, so a late error never wipes a newer refresh token.
+                        if error.is(&ServerCode::DeviceRemoved) {
+                            if !core.on_device_removed(watch_gen) {
+                                return;
+                            }
+                            warn!(path, gen = watch_gen, "this install was removed on the server");
+                        }
                     }
+                    tell_error(listener.as_ref(), LiveError::from(error));
                 }
-                tell_error(listener.as_ref(), LiveError::from(error));
-            }
             }
         };
         let id = backend.watch(path, self.args.clone(), Box::new(on_update));

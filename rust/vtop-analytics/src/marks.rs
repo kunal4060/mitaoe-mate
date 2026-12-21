@@ -103,7 +103,10 @@ pub struct Assessment {
 pub fn note_posted(data: &MarksData, seen: &mut HashMap<String, i64>) -> bool {
     let mut added = false;
     for course in Marks::new(data.clone(), seen).courses {
-        let ids = seen_ids(&course.key, course.assessments.iter().map(|a| a.title.as_str()));
+        let ids = seen_ids(
+            &course.key,
+            course.assessments.iter().map(|a| a.title.as_str()),
+        );
         for (assessment, id) in course.assessments.into_iter().zip(ids) {
             if assessment.scored.is_some() || assessment.band == ScoreBand::Absent {
                 seen.entry(id).or_insert_with(|| {
@@ -203,8 +206,7 @@ impl MarksCourse {
         let lab = is_project || course_kind == vtop_proto::CourseTypeKind::Lab;
         let code = record.coursecode.trim().to_string();
         let key = crate::records::course_key(&code, &record.coursetype);
-        let mut assessments: Vec<Assessment> =
-            record.marks.iter().map(Assessment::from).collect();
+        let mut assessments: Vec<Assessment> = record.marks.iter().map(Assessment::from).collect();
         let ids = seen_ids(&key, assessments.iter().map(|a| a.title.as_str()));
         for (assessment, id) in assessments.iter_mut().zip(ids) {
             assessment.posted_at = seen.get(&id).copied();
@@ -342,9 +344,7 @@ fn totals(assessments: &[Assessment]) -> (f64, f64, bool) {
         let group = if assessment.reevaluation && !base.is_empty() {
             assessments
                 .iter()
-                .position(|other| {
-                    !other.reevaluation && normalized(&other.title) == base
-                })
+                .position(|other| !other.reevaluation && normalized(&other.title) == base)
                 .unwrap_or(index)
         } else {
             index
@@ -356,14 +356,12 @@ fn totals(assessments: &[Assessment]) -> (f64, f64, bool) {
         // re-evaluation over a corrupt base, a posted base over a
         // corrupt re-evaluation) — the app's fold keeps that attempt
         // and prints the percent, so this must agree.
-        if assessment.band != ScoreBand::Absent
-            && assessment.scored.is_some_and(|s| s < 0.0)
-        {
+        if assessment.band != ScoreBand::Absent && assessment.scored.is_some_and(|s| s < 0.0) {
             corrupt_groups.push(group);
             continue;
         }
-        let assessed = assessment.band == ScoreBand::Absent
-            || assessment.scored.is_some_and(|s| s >= 0.0);
+        let assessed =
+            assessment.band == ScoreBand::Absent || assessment.scored.is_some_and(|s| s >= 0.0);
         let (Some(weightage), true) = (assessment.weightage.filter(|w| w.is_finite()), assessed)
         else {
             continue;
@@ -371,7 +369,10 @@ fn totals(assessments: &[Assessment]) -> (f64, f64, bool) {
         let gained = if assessment.band == ScoreBand::Absent {
             Some(0.0)
         } else {
-            assessment.weighted.filter(|w| w.is_finite()).map(|w| w.max(0.0))
+            assessment
+                .weighted
+                .filter(|w| w.is_finite())
+                .map(|w| w.max(0.0))
         };
         let candidate = (group, gained, weightage.max(0.0), assessment.reevaluation);
         match best.iter_mut().find(|entry| entry.0 == group) {

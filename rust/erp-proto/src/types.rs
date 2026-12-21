@@ -67,7 +67,10 @@ impl<'de> Deserialize<'de> for RecordRow {
             // Read only so the stored shape stays accepted; the value
             // is discarded and recomputed from `fields` below.
             #[serde(default)]
-            #[allow(dead_code)]
+            #[allow(
+                dead_code,
+                reason = "read only so the stored shape stays accepted; value discarded and recomputed from fields"
+            )]
             status: Option<String>,
         }
         let wire = Wire::deserialize(deserializer)?;
@@ -1573,10 +1576,7 @@ mod tests {
             None
         );
         assert_eq!(
-            extreme.skippable_with_rule(
-                ATTENDANCE_THRESHOLD_PERCENT,
-                OdRule::OdCountsAsPresent
-            ),
+            extreme.skippable_with_rule(ATTENDANCE_THRESHOLD_PERCENT, OdRule::OdCountsAsPresent),
             None
         );
         assert!(matches!(
@@ -1670,7 +1670,10 @@ mod tests {
         // the OD-counts figure (314/340 = 92.4) is evidence for
         // neither rule, never for OD-counts.
         let nearer_od = course_with_od(340, 310, 4, Some(92.0));
-        assert_eq!(nearer_od.percent_consistency(), PercentConsistency::Ambiguous);
+        assert_eq!(
+            nearer_od.percent_consistency(),
+            PercentConsistency::Ambiguous
+        );
         // A full point away is no printing of the true figure (74.0
         // prints as 74 rounded, floored or ceiled): a printed 75 over
         // present-only 74.0, OD-counts 84.0, is evidence for neither
@@ -1933,7 +1936,8 @@ mod tests {
         assert_eq!(status.balance_paise(), i64::MAX);
         assert_eq!(status.total_due_paise(), i64::MAX);
         status.rows = vec![extreme(i64::MIN), extreme(i64::MIN), extreme(i64::MAX)];
-        assert_eq!(status.balance_paise(), i64::MIN + 1);
+        // Exact sum is i64::MIN - 1, so the final clamp reads i64::MIN.
+        assert_eq!(status.balance_paise(), i64::MIN);
     }
 
     #[test]

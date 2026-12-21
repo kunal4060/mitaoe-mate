@@ -350,7 +350,10 @@ fn cap_log_text(text: &str) -> Cow<'_, str> {
     while !text.is_char_boundary(end) {
         end -= 1;
     }
-    Cow::Owned(format!("{}…[truncated]", &text[..end]))
+    Cow::Owned(format!(
+        "{}…[truncated]",
+        text.get(..end).unwrap_or_default()
+    ))
 }
 
 fn format_line(
@@ -379,9 +382,7 @@ fn format_line(
         .take(64)
         .map(|(key, value)| {
             let value = match value {
-                Value::String(text) => {
-                    Value::String(cap_log_text(&scrub_text(&text)).into_owned())
-                }
+                Value::String(text) => Value::String(cap_log_text(&scrub_text(&text)).into_owned()),
                 // A numeric secret (`otp = 123456`, `pin = 4321`) is still a
                 // secret: name-based redaction must not stop at text values.
                 Value::Number(_) if secret_name(&key) => Value::String(REDACTED.into()),
@@ -587,8 +588,11 @@ fn secret_name(name: &str) -> bool {
         let mut decoded = String::with_capacity(name.len());
         let mut i = 0;
         while i < bytes.len() {
-            let hex = (bytes[i] == b'%' && i + 2 < bytes.len())
-                .then(|| name.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(h, 16).ok()))
+            let hex = (bytes.get(i) == Some(&b'%') && i + 2 < bytes.len())
+                .then(|| {
+                    name.get(i + 1..i + 3)
+                        .and_then(|h| u8::from_str_radix(h, 16).ok())
+                })
                 .flatten()
                 .filter(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'));
             match hex {
@@ -597,7 +601,7 @@ fn secret_name(name: &str) -> bool {
                     i += 3;
                 }
                 None => {
-                    decoded.push(bytes[i] as char);
+                    decoded.extend(bytes.get(i).map(|byte| *byte as char));
                     i += 1;
                 }
             }
@@ -735,9 +739,17 @@ fn secret_url_segment(segment: &str) -> bool {
 fn pan_shaped(token: &str) -> bool {
     let bytes = token.as_bytes();
     bytes.len() == 10
-        && bytes[..5].iter().all(u8::is_ascii_alphabetic)
-        && bytes[5..9].iter().all(u8::is_ascii_digit)
-        && bytes[9].is_ascii_alphabetic()
+        && bytes
+            .get(..5)
+            .unwrap_or_default()
+            .iter()
+            .all(u8::is_ascii_alphabetic)
+        && bytes
+            .get(5..9)
+            .unwrap_or_default()
+            .iter()
+            .all(u8::is_ascii_digit)
+        && bytes.get(9).is_some_and(|byte| byte.is_ascii_alphabetic())
 }
 
 /// Value-level scrub for text that reaches a log line, whatever field (or
@@ -755,42 +767,55 @@ fn scrub_text(text: &str) -> Cow<'_, str> {
     let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
     let mut changed = false;
     let mut i = 0_usize;
-    let boundary = |i: usize| i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
+    let boundary = |i: usize| {
+        i == 0
+            || !bytes
+                .get(i - 1)
+                .is_some_and(|byte| byte.is_ascii_alphanumeric())
+    };
     while i < bytes.len() {
         // The scan steps byte-wise, so `i` can sit inside a multi-byte
         // character (a ₹ or a Hindi name in a log line): those bytes copy
         // through untouched, and only a char boundary may slice `text`.
         if !text.is_char_boundary(i) {
-            out.push(bytes[i]);
+            out.extend(bytes.get(i).copied());
             i += 1;
             continue;
         }
-        let rest = &text[i..];
+        let rest = text.get(i..).unwrap_or_default();
         // URL: keep scheme://host/path, drop userinfo, query and fragment.
         // Scheme case varies in server/error text (`HTTPS://…?token=…`).
         let url_scheme = ["https://", "http://", "wss://", "ws://"]
             .iter()
             .any(|scheme| {
                 rest.len() >= scheme.len()
-                    && rest.as_bytes()[..scheme.len()].eq_ignore_ascii_case(scheme.as_bytes())
+                    && rest
+                        .as_bytes()
+                        .get(..scheme.len())
+                        .unwrap_or_default()
+                        .eq_ignore_ascii_case(scheme.as_bytes())
             });
         if boundary(i) && url_scheme {
             let end = rest
-                .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | ')' | ']'))
+                .find(|c: char| {
+                    c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | ')' | ']')
+                })
                 .unwrap_or(rest.len());
-            let url = &rest[..end];
+            let url = rest.get(..end).unwrap_or_default();
             let after_scheme = url.find("://").map_or(0, |p| p + 3);
             // The authority ends at the first `/`, `?` or `#`: a query or
             // fragment with no path (`https://host?token=…`) is not part of
             // the host and must be dropped with the rest of the query.
-            let host_end = url[after_scheme..]
-                .find(|c| matches!(c, '/' | '?' | '#'))
+            let host_end = url
+                .get(after_scheme..)
+                .unwrap_or_default()
+                .find(['/', '?', '#'])
                 .map_or(url.len(), |p| after_scheme + p);
             let mut kept = String::with_capacity(url.len());
-            kept.push_str(&url[..after_scheme]);
-            let host = &url[after_scheme..host_end];
+            kept.push_str(url.get(..after_scheme).unwrap_or_default());
+            let host = url.get(after_scheme..host_end).unwrap_or_default();
             kept.push_str(host.rsplit('@').next().unwrap_or(host));
-            let path = &url[host_end..];
+            let path = url.get(host_end..).unwrap_or_default();
             let path = path.split(['?', '#']).next().unwrap_or(path);
             // The path itself can carry the credential (`/reset/<token>`,
             // `/x;jsessionid=…`): redact those segments, keep the route.
@@ -818,13 +843,19 @@ fn scrub_text(text: &str) -> Cow<'_, str> {
         // headers (`Bearer\t<token>`, `Bearer  <token>`).
         let scheme_word = if boundary(i)
             && bytes.len() - i > 6
-            && bytes[i..i + 6].eq_ignore_ascii_case(b"bearer")
+            && bytes
+                .get(i..i + 6)
+                .unwrap_or_default()
+                .eq_ignore_ascii_case(b"bearer")
             && matches!(bytes.get(i + 6), Some(b' ' | b'\t'))
         {
             Some(6)
         } else if boundary(i)
             && bytes.len() - i > 5
-            && bytes[i..i + 5].eq_ignore_ascii_case(b"basic")
+            && bytes
+                .get(i..i + 5)
+                .unwrap_or_default()
+                .eq_ignore_ascii_case(b"basic")
             && matches!(bytes.get(i + 5), Some(b' ' | b'\t'))
         {
             Some(5)
@@ -836,37 +867,49 @@ fn scrub_text(text: &str) -> Cow<'_, str> {
             while matches!(bytes.get(i + scheme_len), Some(b' ' | b'\t')) {
                 scheme_len += 1;
             }
-            let token_len = rest[scheme_len..]
+            let token_len = rest
+                .get(scheme_len..)
+                .unwrap_or_default()
                 .bytes()
-                .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'~' | b'+' | b'/' | b'=' | b'-'))
+                .take_while(|b| {
+                    b.is_ascii_alphanumeric()
+                        || matches!(b, b'.' | b'_' | b'~' | b'+' | b'/' | b'=' | b'-')
+                })
                 .count();
             if token_len >= 8 {
-                out.extend_from_slice(&bytes[i..i + scheme_len]);
+                out.extend_from_slice(bytes.get(i..i + scheme_len).unwrap_or_default());
                 out.extend_from_slice(REDACTED.as_bytes());
                 changed = true;
                 i += scheme_len + token_len;
                 continue;
             }
         }
-        if bytes[i].is_ascii_alphabetic() || bytes[i] == b'_' {
+        if bytes.get(i).is_some_and(|byte| byte.is_ascii_alphabetic())
+            || bytes.get(i) == Some(&b'_')
+        {
             // Identifier, then maybe an assignment.
             let start = i;
             while i < bytes.len()
-                && (bytes[i].is_ascii_alphanumeric()
-                    || matches!(bytes[i], b'_' | b'.' | b'-' | b'%' | b'+'))
+                && (bytes
+                    .get(i)
+                    .is_some_and(|byte| byte.is_ascii_alphanumeric())
+                    || matches!(bytes.get(i), Some(b'_' | b'.' | b'-' | b'%' | b'+')))
             {
                 i += 1;
             }
-            let name = &text[start..i];
+            let name = text.get(start..i).unwrap_or_default();
             // JWT: three base64url parts, header starts `eyJ`.
             if name.starts_with("eyJ") {
                 let mut end = i;
                 while end < bytes.len()
-                    && (bytes[end].is_ascii_alphanumeric() || matches!(bytes[end], b'.' | b'_' | b'-'))
+                    && (bytes
+                        .get(end)
+                        .is_some_and(|byte| byte.is_ascii_alphanumeric())
+                        || matches!(bytes.get(end), Some(b'.' | b'_' | b'-')))
                 {
                     end += 1;
                 }
-                let token = &text[start..end];
+                let token = text.get(start..end).unwrap_or_default();
                 if token.matches('.').count() == 2 && token.len() >= 30 {
                     out.extend_from_slice(REDACTED.as_bytes());
                     changed = true;
@@ -878,19 +921,25 @@ fn scrub_text(text: &str) -> Cow<'_, str> {
             // at `@`). No dot required — `name@okaxis` is a payment handle,
             // not prose — but a one/two-letter host (`a@b`, `icon@2x`)
             // stays. Sentence punctuation after the host is not part of it.
-            if i < bytes.len() && bytes[i] == b'@' {
+            if i < bytes.len() && bytes.get(i) == Some(&b'@') {
                 let mut end = i + 1;
                 while end < bytes.len()
-                    && (bytes[end].is_ascii_alphanumeric() || matches!(bytes[end], b'.' | b'-'))
+                    && (bytes
+                        .get(end)
+                        .is_some_and(|byte| byte.is_ascii_alphanumeric())
+                        || matches!(bytes.get(end), Some(b'.' | b'-')))
                 {
                     end += 1;
                 }
-                while end > i + 1 && matches!(bytes[end - 1], b'.' | b'-') {
+                while end > i + 1 && matches!(bytes.get(end - 1), Some(b'.' | b'-')) {
                     end -= 1;
                 }
-                let host = &text[i + 1..end];
+                let host = text.get(i + 1..end).unwrap_or_default();
                 if host.len() >= 3
-                    && host.as_bytes()[0].is_ascii_alphabetic()
+                    && host
+                        .as_bytes()
+                        .first()
+                        .is_some_and(|byte| byte.is_ascii_alphabetic())
                     && !host.starts_with('.')
                 {
                     out.extend_from_slice(REDACTED.as_bytes());
@@ -908,18 +957,25 @@ fn scrub_text(text: &str) -> Cow<'_, str> {
                 let encoded = ["%253d", "%253a", "%3d", "%3a"].iter().find_map(|sep| {
                     lower_name
                         .find(sep)
-                        .filter(|at| secret_name(&name[..*at]))
+                        .filter(|at| secret_name(name.get(..*at).unwrap_or_default()))
                         .map(|at| (at, sep.len()))
                 });
                 if let Some((at, sep_len)) = encoded {
                     let mut end = i;
                     while end < bytes.len()
-                        && !bytes[end].is_ascii_whitespace()
-                        && !matches!(bytes[end], b';' | b',' | b'&' | b'}' | b']' | b')' | b'"' | b'\'')
+                        && !bytes
+                            .get(end)
+                            .is_some_and(|byte| byte.is_ascii_whitespace())
+                        && !matches!(
+                            bytes.get(end),
+                            Some(b';' | b',' | b'&' | b'}' | b']' | b')' | b'"' | b'\'')
+                        )
                     {
                         end += 1;
                     }
-                    out.extend_from_slice(&bytes[start..start + at + sep_len]);
+                    out.extend_from_slice(
+                        bytes.get(start..start + at + sep_len).unwrap_or_default(),
+                    );
                     out.extend_from_slice(REDACTED.as_bytes());
                     changed = true;
                     i = end;
@@ -934,23 +990,24 @@ fn scrub_text(text: &str) -> Cow<'_, str> {
             // (or the colon) on the next line, and stopping at the
             // newline left that value in the log whole.
             let mut j = i;
-            if j + 1 < bytes.len() && bytes[j] == b'\\' && matches!(bytes[j + 1], b'"' | b'\'') {
-                j += 2;
-            } else if j < bytes.len() && matches!(bytes[j], b'"' | b'\'') {
-                j += 1;
-            }
-            while j < bytes.len() && matches!(bytes[j], b' ' | b'\t' | b'\r' | b'\n') {
-                j += 1;
-            }
-            if j < bytes.len()
-                && matches!(bytes[j], b'=' | b':')
-                && secret_name(name)
+            if j + 1 < bytes.len()
+                && bytes.get(j) == Some(&b'\\')
+                && matches!(bytes.get(j + 1), Some(b'"' | b'\''))
             {
+                j += 2;
+            } else if j < bytes.len() && matches!(bytes.get(j), Some(b'"' | b'\'')) {
+                j += 1;
+            }
+            while j < bytes.len() && matches!(bytes.get(j), Some(b' ' | b'\t' | b'\r' | b'\n')) {
+                j += 1;
+            }
+            if j < bytes.len() && matches!(bytes.get(j), Some(b'=' | b':')) && secret_name(name) {
                 let mut k = j + 1;
-                if bytes[j] == b'=' && k < bytes.len() && bytes[k] == b'>' {
+                if bytes.get(j) == Some(&b'=') && k < bytes.len() && bytes.get(k) == Some(&b'>') {
                     k += 1;
                 }
-                while k < bytes.len() && matches!(bytes[k], b' ' | b'\t' | b'\r' | b'\n') {
+                while k < bytes.len() && matches!(bytes.get(k), Some(b' ' | b'\t' | b'\r' | b'\n'))
+                {
                     k += 1;
                 }
                 // The opening quote, plain or escaped; remember which, so
@@ -959,12 +1016,12 @@ fn scrub_text(text: &str) -> Cow<'_, str> {
                 // in a quoted password used to end the redaction early and
                 // leave the rest of the password in the line).
                 let (quoted, escaped) = if k + 1 < bytes.len()
-                    && bytes[k] == b'\\'
-                    && matches!(bytes[k + 1], b'"' | b'\'')
+                    && bytes.get(k) == Some(&b'\\')
+                    && matches!(bytes.get(k + 1), Some(b'"' | b'\''))
                 {
-                    (Some(bytes[k + 1]), true)
-                } else if k < bytes.len() && matches!(bytes[k], b'"' | b'\'') {
-                    (Some(bytes[k]), false)
+                    (bytes.get(k + 1).copied(), true)
+                } else if k < bytes.len() && matches!(bytes.get(k), Some(b'"' | b'\'')) {
+                    (bytes.get(k).copied(), false)
                 } else {
                     (None, false)
                 };
@@ -974,11 +1031,17 @@ fn scrub_text(text: &str) -> Cow<'_, str> {
                 let value_start = k;
                 if let Some(quote) = quoted {
                     while k < bytes.len() {
-                        if escaped && bytes[k] == b'\\' && k + 1 < bytes.len() && bytes[k + 1] == quote {
+                        if escaped
+                            && bytes.get(k) == Some(&b'\\')
+                            && k + 1 < bytes.len()
+                            && bytes.get(k + 1) == Some(&quote)
+                        {
                             // `\"` closes only where a JSON value can end;
                             // inside the value it is content, and stopping
                             // there would leak the tail.
-                            let after = bytes[k + 2..]
+                            let after = bytes
+                                .get(k + 2..)
+                                .unwrap_or_default()
                                 .iter()
                                 .find(|b| **b != b' ')
                                 .copied();
@@ -986,30 +1049,36 @@ fn scrub_text(text: &str) -> Cow<'_, str> {
                                 break;
                             }
                             k += 2;
-                        } else if !escaped && bytes[k] == b'\\' && k + 1 < bytes.len() {
+                        } else if !escaped && bytes.get(k) == Some(&b'\\') && k + 1 < bytes.len() {
                             k += 2;
-                        } else if bytes[k] == quote {
+                        } else if bytes.get(k) == Some(&quote) {
                             break;
                         } else {
                             k += 1;
                         }
                     }
-                } else if ["cookie", "cookies", "set-cookie", "set_cookie", "set_cookies"]
-                    .iter()
-                    .any(|header| name.eq_ignore_ascii_case(header))
+                } else if [
+                    "cookie",
+                    "cookies",
+                    "set-cookie",
+                    "set_cookie",
+                    "set_cookies",
+                ]
+                .iter()
+                .any(|header| name.eq_ignore_ascii_case(header))
                 {
                     // A cookie header's value is every `name=value` pair
                     // after the colon: stopping at the first `;` (the
                     // generic rule below) left the later pairs — often
                     // the session one — in the line. The header owns the
                     // rest of its line.
-                    while k < bytes.len() && bytes[k] != b'\n' {
+                    while k < bytes.len() && bytes.get(k) != Some(&b'\n') {
                         k += 1;
                     }
                 } else {
                     while k < bytes.len()
-                        && !bytes[k].is_ascii_whitespace()
-                        && !matches!(bytes[k], b';' | b',' | b'&' | b'}' | b']' | b')')
+                        && !bytes.get(k).is_some_and(|byte| byte.is_ascii_whitespace())
+                        && !matches!(bytes.get(k), Some(b';' | b',' | b'&' | b'}' | b']' | b')'))
                     {
                         k += 1;
                     }
@@ -1017,21 +1086,29 @@ fn scrub_text(text: &str) -> Cow<'_, str> {
                 // `Authorization: Bearer <token>`: the scheme word is not
                 // the secret, the token after it is.
                 if quoted.is_none()
-                    && (text[value_start..k].eq_ignore_ascii_case("bearer")
-                        || text[value_start..k].eq_ignore_ascii_case("basic"))
+                    && (text
+                        .get(value_start..k)
+                        .unwrap_or_default()
+                        .eq_ignore_ascii_case("bearer")
+                        || text
+                            .get(value_start..k)
+                            .unwrap_or_default()
+                            .eq_ignore_ascii_case("basic"))
                 {
-                    while k < bytes.len() && matches!(bytes[k], b' ' | b'\t' | b'\r' | b'\n') {
+                    while k < bytes.len()
+                        && matches!(bytes.get(k), Some(b' ' | b'\t' | b'\r' | b'\n'))
+                    {
                         k += 1;
                     }
                     while k < bytes.len()
-                        && !bytes[k].is_ascii_whitespace()
-                        && !matches!(bytes[k], b';' | b',' | b'&' | b'}' | b']' | b')')
+                        && !bytes.get(k).is_some_and(|byte| byte.is_ascii_whitespace())
+                        && !matches!(bytes.get(k), Some(b';' | b',' | b'&' | b'}' | b']' | b')'))
                     {
                         k += 1;
                     }
                 }
                 if k > value_start {
-                    out.extend_from_slice(&bytes[start..value_start]);
+                    out.extend_from_slice(bytes.get(start..value_start).unwrap_or_default());
                     out.extend_from_slice(REDACTED.as_bytes());
                     changed = true;
                     i = k;
@@ -1041,11 +1118,14 @@ fn scrub_text(text: &str) -> Cow<'_, str> {
             // Long blob / UUID as a bare token.
             let mut end = i;
             while end < bytes.len()
-                && (bytes[end].is_ascii_alphanumeric() || matches!(bytes[end], b'_' | b'+' | b'/' | b'=' | b'-'))
+                && (bytes
+                    .get(end)
+                    .is_some_and(|byte| byte.is_ascii_alphanumeric())
+                    || matches!(bytes.get(end), Some(b'_' | b'+' | b'/' | b'=' | b'-')))
             {
                 end += 1;
             }
-            let token = &text[start..end];
+            let token = text.get(start..end).unwrap_or_default();
             let uuid = token.len() == 36
                 && token.bytes().enumerate().all(|(n, b)| {
                     if matches!(n, 8 | 13 | 18 | 23) {
@@ -1065,22 +1145,27 @@ fn scrub_text(text: &str) -> Cow<'_, str> {
                 i = end;
                 continue;
             }
-            out.extend_from_slice(&bytes[start..end]);
+            out.extend_from_slice(bytes.get(start..end).unwrap_or_default());
             i = end;
             continue;
         }
-        if bytes[i].is_ascii_digit() && boundary(i) {
+        if bytes.get(i).is_some_and(|byte| byte.is_ascii_digit()) && boundary(i) {
             let start = i;
             // A digit-led token can still be a UUID, email or long blob;
             // check the whole token before the digit-run rule below.
             let mut end = i;
             while end < bytes.len()
-                && (bytes[end].is_ascii_alphanumeric()
-                    || matches!(bytes[end], b'_' | b'.' | b'-' | b'%' | b'+' | b'@'))
+                && (bytes
+                    .get(end)
+                    .is_some_and(|byte| byte.is_ascii_alphanumeric())
+                    || matches!(
+                        bytes.get(end),
+                        Some(b'_' | b'.' | b'-' | b'%' | b'+' | b'@')
+                    ))
             {
                 end += 1;
             }
-            let token = &text[start..end];
+            let token = text.get(start..end).unwrap_or_default();
             let uuid = token.len() == 36
                 && token.bytes().enumerate().all(|(n, b)| {
                     if matches!(n, 8 | 13 | 18 | 23) {
@@ -1099,7 +1184,7 @@ fn scrub_text(text: &str) -> Cow<'_, str> {
                 i = end;
                 continue;
             }
-            while i < bytes.len() && bytes[i].is_ascii_digit() {
+            while i < bytes.len() && bytes.get(i).is_some_and(|byte| byte.is_ascii_digit()) {
                 i += 1;
             }
             let run = i - start;
@@ -1119,18 +1204,20 @@ fn scrub_text(text: &str) -> Cow<'_, str> {
                 loop {
                     let mut sep_end = end;
                     while sep_end < bytes.len()
-                        && matches!(bytes[sep_end], b' ' | b'\t' | b'-' | b'.')
+                        && matches!(bytes.get(sep_end), Some(b' ' | b'\t' | b'-' | b'.'))
                     {
                         sep_end += 1;
                     }
                     if sep_end == end
                         || sep_end >= bytes.len()
-                        || !bytes[sep_end].is_ascii_digit()
+                        || !bytes.get(sep_end).is_some_and(|byte| byte.is_ascii_digit())
                     {
                         break;
                     }
                     end = sep_end;
-                    while end < bytes.len() && bytes[end].is_ascii_digit() {
+                    while end < bytes.len()
+                        && bytes.get(end).is_some_and(|byte| byte.is_ascii_digit())
+                    {
                         end += 1;
                         digits += 1;
                     }
@@ -1151,10 +1238,10 @@ fn scrub_text(text: &str) -> Cow<'_, str> {
                 changed = true;
                 continue;
             }
-            out.extend_from_slice(&bytes[start..i]);
+            out.extend_from_slice(bytes.get(start..i).unwrap_or_default());
             continue;
         }
-        out.push(bytes[i]);
+        out.extend(bytes.get(i).copied());
         i += 1;
     }
     if changed {

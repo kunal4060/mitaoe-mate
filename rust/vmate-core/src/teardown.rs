@@ -29,6 +29,10 @@ fn student(status: &AccountStatus) -> Option<String> {
     }
 }
 
+/// Queued account statuses: student (`None` = signed out) tagged with
+/// whether it was the temporary demo preview.
+type PendingStatuses = Arc<Mutex<VecDeque<(Option<String>, bool)>>>;
+
 /// Ordered signal carrying every account status to [`Core::follow_account`].
 ///
 /// Statuses are queued, never coalesced to the latest: each transition has
@@ -52,7 +56,7 @@ struct AccountSignal {
     /// the follow task separately from `wake`: if the task held the whole
     /// signal it would hold a wake sender forever, the channel would never
     /// close, and the task would leak past the core's drop.
-    pending: Arc<Mutex<VecDeque<(Option<String>, bool)>>>,
+    pending: PendingStatuses,
     wake: async_channel::Sender<()>,
 }
 

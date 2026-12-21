@@ -200,9 +200,7 @@ mod tests {
         assert!(parse_fees(&page(100, -1, 0, 0, 0, 0), 0).is_err());
         assert!(parse_fees(&page(100, 0, 0, -1, 0, 0), 0).is_err());
         assert!(parse_fees(&page(100, 0, 0, 0, -1, 0), 0).is_err());
-        assert!(
-            super::super::hostel_fees::parse_hostel_fees(&page(-1, 0, 0, 0, 0, 0), 0).is_err()
-        );
+        assert!(super::super::hostel_fees::parse_hostel_fees(&page(-1, 0, 0, 0, 0, 0), 0).is_err());
         // Negative balance/total-due is a credit balance: settled,
         // still parses (and reads cleared).
         let data = parse_fees(&page(100, 150, -50, 0, 0, -50), 0).expect("credit parses");

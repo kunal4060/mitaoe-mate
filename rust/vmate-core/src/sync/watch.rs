@@ -316,7 +316,7 @@ fn line_fields(
         if let Some(count) = count {
             fields.push(("count", count.to_string()));
         }
-        fields.push(("age_s", now_s.saturating_sub(updated_at).to_string()));
+        fields.push(("age_s", now_s.saturating_sub(*updated_at).to_string()));
     }
     if let Some(problem) = problem {
         fields.push(("problem", format!("{:?}", problem.kind)));
@@ -966,11 +966,10 @@ impl PageWatch {
         }
         let outcome = futures_lite::future::or(
             async {
-                let (_, outcome) =
-                    futures::join!(
-                        self.note_waiting(watching_gen, run.started.clone()),
-                        run.result.clone()
-                    );
+                let (_, outcome) = futures::join!(
+                    self.note_waiting(watching_gen, run.started.clone()),
+                    run.result.clone()
+                );
                 Some(outcome)
             },
             async {
@@ -1249,7 +1248,13 @@ impl PageWatch {
         extra: &[(&'static str, String)],
     ) {
         let now = self.now_ms();
-        let fields = line_fields(what, status, now.saturating_sub(self.opened_ms).max(0), now / 1000, extra);
+        let fields = line_fields(
+            what,
+            status,
+            now.saturating_sub(self.opened_ms).max(0),
+            now / 1000,
+            extra,
+        );
         log(
             "info",
             &format!("ui.{}", self.page.name()),
@@ -1368,7 +1373,14 @@ impl Drop for Cancelled<'_> {
         let fields = vec![
             ("step", self.name.to_owned()),
             ("ev", "cancelled".to_owned()),
-            ("ms", self.watch.now_ms().saturating_sub(self.started).max(0).to_string()),
+            (
+                "ms",
+                self.watch
+                    .now_ms()
+                    .saturating_sub(self.started)
+                    .max(0)
+                    .to_string(),
+            ),
             ("outcome", "cancelled".to_owned()),
         ];
         let msg = format!("{} cancelled", self.name);

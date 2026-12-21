@@ -188,7 +188,8 @@ fn mess_fee_word_boundary_and_pincode_only_address() {
                 if f.label == "MESS INFORMATION" {
                     f.value = "Coffee".into();
                 }
-                if group.title == "CURRENT ADDRESS" && f.label != "PINCODE" && f.label != "COUNTRY" {
+                if group.title == "CURRENT ADDRESS" && f.label != "PINCODE" && f.label != "COUNTRY"
+                {
                     f.value = "-".into();
                 }
             }
@@ -249,7 +250,10 @@ fn secret_labels_and_debug_redaction() {
     // the address text, a parent's name and a mentor message body.
     let p = Profile::new(profile(), None);
     let hostel = format!("{:?}", p.hostel);
-    assert!(!hostel.contains("101") && !hostel.contains("MH-2"), "{hostel}");
+    assert!(
+        !hostel.contains("101") && !hostel.contains("MH-2"),
+        "{hostel}"
+    );
     let address = format!("{:?}", p.addresses[0]);
     assert!(!address.contains("522000"), "{address}");
     let parent = format!("{:?}", p.parents[0]);

@@ -225,10 +225,9 @@ pub fn parse_flexible_date(raw: &str) -> Option<String> {
     }
     let year: i32 = third.parse().ok()?;
     let printed_day = |field: &str| -> Option<u32> {
-        ((1..=2).contains(&field.len())
-            && field.chars().all(|c| c.is_ascii_digit()))
-        .then(|| field.parse().ok())
-        .flatten()
+        ((1..=2).contains(&field.len()) && field.chars().all(|c| c.is_ascii_digit()))
+            .then(|| field.parse().ok())
+            .flatten()
     };
     if let (Some(day), Some(month)) = (printed_day(first), month_from_name(second)) {
         return iso_date(year, month, day);
@@ -332,15 +331,40 @@ fn is_payment_like_url(host: &str, path: &str, tail: &str) -> bool {
         current
     }
     const SEGMENTS: &[&str] = &[
-        "pay", "payment", "payments", "checkout", "gateway", "upi", "gpay", "stripe",
-        "paypal", "adyen", "bharatpe", "mobikwik",
+        "pay", "payment", "payments", "checkout", "gateway", "upi", "gpay", "stripe", "paypal",
+        "adyen", "bharatpe", "mobikwik",
     ];
     const TOKENS: &[&str] = &[
-        "onlinepayment", "paynow", "hdfc", "billdesk", "razorpay", "payu", "ccavenue",
-        "easebuzz", "sabpaisa", "eazypay", "cashfree", "juspay", "paytm", "phonepe",
-        "instamojo", "worldline", "pinelabs", "payment", "checkout", "googlepay",
-        "billpay", "paybill", "paylink", "feepay", "payfee", "payonline", "payfees",
-        "proceedtopay", "freecharge", "sbiepay",
+        "onlinepayment",
+        "paynow",
+        "hdfc",
+        "billdesk",
+        "razorpay",
+        "payu",
+        "ccavenue",
+        "easebuzz",
+        "sabpaisa",
+        "eazypay",
+        "cashfree",
+        "juspay",
+        "paytm",
+        "phonepe",
+        "instamojo",
+        "worldline",
+        "pinelabs",
+        "payment",
+        "checkout",
+        "googlepay",
+        "billpay",
+        "paybill",
+        "paylink",
+        "feepay",
+        "payfee",
+        "payonline",
+        "payfees",
+        "proceedtopay",
+        "freecharge",
+        "sbiepay",
     ];
     let host_and_path = format!("{host}{}", percent_decoded(path)).to_ascii_lowercase();
     let segments: Vec<&str> = host_and_path
@@ -389,9 +413,15 @@ fn is_payment_like_url(host: &str, path: &str, tail: &str) -> bool {
                 || segment.contains("payonline")
                 || segment.contains("payfees")
                 || segment.contains("proceedtopay")
-                || ["paynow", "payonline", "payfees", "proceedtopay", "makepayment"]
-                    .iter()
-                    .any(|prefix| segment.starts_with(prefix))
+                || [
+                    "paynow",
+                    "payonline",
+                    "payfees",
+                    "proceedtopay",
+                    "makepayment",
+                ]
+                .iter()
+                .any(|prefix| segment.starts_with(prefix))
         })
 }
 
@@ -480,17 +510,13 @@ pub fn is_safe_https_url(url: &str) -> bool {
     // contacts OPAC link-out may be a campus address; see the
     // shard report's decision flag.)
     let labels: Vec<&str> = host.split('.').collect();
-    let numeric = |label: &str| {
-        !label.is_empty() && label.chars().all(|c| c.is_ascii_digit())
-    };
+    let numeric = |label: &str| !label.is_empty() && label.chars().all(|c| c.is_ascii_digit());
     let numeric_or_hex = |label: &str| {
         numeric(label)
             || label
                 .strip_prefix("0x")
                 .or_else(|| label.strip_prefix("0X"))
-                .is_some_and(|hex| {
-                    !hex.is_empty() && hex.chars().all(|c| c.is_ascii_hexdigit())
-                })
+                .is_some_and(|hex| !hex.is_empty() && hex.chars().all(|c| c.is_ascii_hexdigit()))
     };
     let host_lower = host.to_ascii_lowercase();
     if host_lower == "localhost" || host_lower.ends_with(".localhost") {
@@ -504,9 +530,7 @@ pub fn is_safe_https_url(url: &str) -> bool {
                     .map(|label| {
                         // Decimal only, no leading zeros: `0177`
                         // is octal 127 to a browser, not 177.
-                        if !numeric(label)
-                            || (label.len() > 1 && label.starts_with('0'))
-                        {
+                        if !numeric(label) || (label.len() > 1 && label.starts_with('0')) {
                             return None;
                         }
                         label.parse::<u32>().ok().filter(|octet| *octet <= 255)
@@ -902,8 +926,7 @@ pub fn split_feed(feed: &str, text: &str) -> PublicResult<(Headers, Vec<Vec<Stri
         }) {
             return Err(PublicError::layout(
                 feed,
-                "feed line carries bidi/control characters — refusing to render it"
-                    .to_string(),
+                "feed line carries bidi/control characters — refusing to render it".to_string(),
             ));
         }
         if rows.is_empty()

@@ -95,14 +95,15 @@ impl InstallChannel {
 #[serde(rename_all = "lowercase")]
 #[cfg_attr(feature = "ffi", boltffi::data)]
 pub enum NoticeSeverity {
+    Warning,
+    Danger,
     /// `#[serde(other)]`: an unknown future severity (e.g. "critical") must not fail
     /// the whole config parse and drop every kill-switch with it; the notice still
-    /// shows, at the lowest severity, until this build learns the new one.
+    /// shows, at the lowest severity, until this build learns the new one. Last,
+    /// as `#[serde(other)]` requires.
     #[default]
     #[serde(other)]
     Info,
-    Warning,
-    Danger,
 }
 
 impl NoticeSeverity {
@@ -409,7 +410,7 @@ impl WireClientConfig {
         if schema != CLIENT_CONFIG_SCHEMA {
             return None;
         }
-        if let Ok(parsed) = serde_json::from_value(value.clone()) {
+        if let Ok(parsed) = serde_json::from_value::<Self>(value.clone()) {
             return parsed.within_entry_caps().then_some(parsed);
         }
         let object = value.as_object()?;
@@ -682,16 +683,15 @@ pub fn evaluate_client_config(
         // The pause itself always applies; only the fix differs. With no
         // update destination the honest fix is Wait ("check again"), never
         // an Update button pointing at another platform's store.
-        let fix_action = if ks.below_build.is_some()
-            && runtime.install_channel.has_update_destination()
-        {
-            StatusFixAction::Update {
-                url: resolved_update_url.clone(),
-                label: update_button_label.clone(),
-            }
-        } else {
-            StatusFixAction::Wait
-        };
+        let fix_action =
+            if ks.below_build.is_some() && runtime.install_channel.has_update_destination() {
+                StatusFixAction::Update {
+                    url: resolved_update_url.clone(),
+                    label: update_button_label.clone(),
+                }
+            } else {
+                StatusFixAction::Wait
+            };
         paused_scopes.push(PausedScope {
             label: scope_label(&scope),
             is_vtop_scope: is_vtop_scope(&scope),
@@ -776,23 +776,22 @@ pub fn evaluate_client_config(
                 UrlKind::NoticeNoUpdateDestination
             },
         );
-        let fix_action = if notice.below_build.is_some()
-            && runtime.install_channel.has_update_destination()
-        {
-            StatusFixAction::Update {
-                url: resolved_update_url.clone(),
-                label: update_button_label.clone(),
-            }
-        } else if let Some(url) = action_url.clone() {
-            StatusFixAction::Link {
-                label: action_label
-                    .clone()
-                    .unwrap_or_else(|| "Open link".to_owned()),
-                url,
-            }
-        } else {
-            StatusFixAction::Wait
-        };
+        let fix_action =
+            if notice.below_build.is_some() && runtime.install_channel.has_update_destination() {
+                StatusFixAction::Update {
+                    url: resolved_update_url.clone(),
+                    label: update_button_label.clone(),
+                }
+            } else if let Some(url) = action_url.clone() {
+                StatusFixAction::Link {
+                    label: action_label
+                        .clone()
+                        .unwrap_or_else(|| "Open link".to_owned()),
+                    url,
+                }
+            } else {
+                StatusFixAction::Wait
+            };
         let (eta_short, eta_detail) = format_eta(notice.expires_at, now_secs, false);
         all_matching_notices.push(ClientNotice {
             id: id.to_owned(),
@@ -829,9 +828,9 @@ pub fn evaluate_client_config(
                     best.insert(notice.id.clone(), index);
                 }
                 Some(&kept) => {
-                    let current = &all_matching_notices[kept];
-                    if (notice.revision, notice.updated_at)
-                        > (current.revision, current.updated_at)
+                    if let Some(current) = all_matching_notices.get(kept)
+                        && (notice.revision, notice.updated_at)
+                            > (current.revision, current.updated_at)
                     {
                         best.insert(notice.id.clone(), index);
                     }
@@ -1176,10 +1175,13 @@ fn is_payment_like_url(host: &str, path: &str, tail: &str) -> bool {
             let mut out = String::with_capacity(text.len());
             let mut i = 0;
             while i < bytes.len() {
-                let hex = (bytes[i] == b'%' && i + 2 < bytes.len())
+                let hex = (bytes.get(i) == Some(&b'%') && i + 2 < bytes.len())
                     .then(|| {
                         let digit = |byte: u8| (byte as char).to_digit(16);
-                        match (digit(bytes[i + 1]), digit(bytes[i + 2])) {
+                        match (
+                            bytes.get(i + 1).copied().and_then(digit),
+                            bytes.get(i + 2).copied().and_then(digit),
+                        ) {
                             (Some(hi), Some(lo)) => u8::try_from(hi * 16 + lo).ok(),
                             _ => None,
                         }
@@ -1192,7 +1194,10 @@ fn is_payment_like_url(host: &str, path: &str, tail: &str) -> bool {
                         i += 3;
                     }
                     None => {
-                        let ch = text[i..].chars().next().unwrap_or_default();
+                        let ch = text
+                            .get(i..)
+                            .and_then(|tail| tail.chars().next())
+                            .unwrap_or_default();
                         out.push(ch);
                         i += ch.len_utf8().max(1);
                     }
@@ -1211,15 +1216,40 @@ fn is_payment_like_url(host: &str, path: &str, tail: &str) -> bool {
         current
     }
     const SEGMENTS: &[&str] = &[
-        "pay", "payment", "payments", "checkout", "gateway", "upi", "gpay", "stripe",
-        "paypal", "adyen", "bharatpe", "mobikwik",
+        "pay", "payment", "payments", "checkout", "gateway", "upi", "gpay", "stripe", "paypal",
+        "adyen", "bharatpe", "mobikwik",
     ];
     const TOKENS: &[&str] = &[
-        "onlinepayment", "paynow", "hdfc", "billdesk", "razorpay", "payu", "ccavenue",
-        "easebuzz", "sabpaisa", "eazypay", "cashfree", "juspay", "paytm", "phonepe",
-        "instamojo", "worldline", "pinelabs", "payment", "checkout", "googlepay",
-        "billpay", "paybill", "paylink", "feepay", "payfee", "payonline", "payfees",
-        "proceedtopay", "freecharge", "sbiepay",
+        "onlinepayment",
+        "paynow",
+        "hdfc",
+        "billdesk",
+        "razorpay",
+        "payu",
+        "ccavenue",
+        "easebuzz",
+        "sabpaisa",
+        "eazypay",
+        "cashfree",
+        "juspay",
+        "paytm",
+        "phonepe",
+        "instamojo",
+        "worldline",
+        "pinelabs",
+        "payment",
+        "checkout",
+        "googlepay",
+        "billpay",
+        "paybill",
+        "paylink",
+        "feepay",
+        "payfee",
+        "payonline",
+        "payfees",
+        "proceedtopay",
+        "freecharge",
+        "sbiepay",
     ];
     // `display`/`gateway`/`company` end in `lay`/`way`/`pany`, never `pay`.
     let is_pay_compound = |segment: &str| segment.len() > 3 && segment.ends_with("pay");
@@ -1262,9 +1292,15 @@ fn is_payment_like_url(host: &str, path: &str, tail: &str) -> bool {
                 || segment.contains("payonline")
                 || segment.contains("payfees")
                 || segment.contains("proceedtopay")
-                || ["paynow", "payonline", "payfees", "proceedtopay", "makepayment"]
-                    .iter()
-                    .any(|prefix| segment.starts_with(prefix))
+                || [
+                    "paynow",
+                    "payonline",
+                    "payfees",
+                    "proceedtopay",
+                    "makepayment",
+                ]
+                .iter()
+                .any(|prefix| segment.starts_with(prefix))
         })
 }
 
@@ -2488,16 +2524,19 @@ mod tests {
             &BTreeMap::new(),
             NOW,
         );
-        assert!(view.is_login_paused(), "kill-switch survives the broken notice");
-        assert_eq!(view.update_button_label, "Download APK");
-        assert_eq!(
-            view.update.as_ref().expect("update").latest_version,
-            None
+        assert!(
+            view.is_login_paused(),
+            "kill-switch survives the broken notice"
         );
+        assert_eq!(view.update_button_label, "Download APK");
+        assert_eq!(view.update.as_ref().expect("update").latest_version, None);
         let notice = view.notice_by_id("future-severity").expect("notice shows");
         assert_eq!(notice.affected_scopes, vec!["vtop_all", "page:marks"]);
         // A plain version still reaches the button.
-        assert_eq!(clean_version(Some(" 3.2.7-beta.1 ")).as_deref(), Some("3.2.7-beta.1"));
+        assert_eq!(
+            clean_version(Some(" 3.2.7-beta.1 ")).as_deref(),
+            Some("3.2.7-beta.1")
+        );
         assert_eq!(clean_version(Some("v3.2.7")).as_deref(), Some("3.2.7"));
         assert_eq!(clean_version(Some(&"1".repeat(33))), None);
 

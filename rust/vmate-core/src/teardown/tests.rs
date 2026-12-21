@@ -311,9 +311,8 @@ fn entering_onboarding_never_regresses_a_finished_setup() {
     // since) still routes through Onboarding; writing Pending there made
     // the finished setup page reopen on the next launch.
     let (core, _told, dir) = core("setup-done");
-    core.settings.set(SettingChange::Setup {
-        value: Setup::Done,
-    });
+    core.settings
+        .set(SettingChange::Setup { value: Setup::Done });
     core.step_phase(SessionEvent::Account {
         user: Some(user("22BCE1")),
     });
@@ -349,6 +348,9 @@ fn orphan_student_fields_without_a_recorded_student_are_forgotten_on_sign_in() {
     futures_lite::future::block_on(core.clone().on_account(Some(user("22BCE0002")), false));
     assert!(!photo.exists(), "orphan photo kept for the next student");
     let s = core.settings();
-    assert_eq!((s.student.as_deref(), s.avatar_path), (Some("22BCE0002"), None));
+    assert_eq!(
+        (s.student.as_deref(), s.avatar_path),
+        (Some("22BCE0002"), None)
+    );
     let _ = fs::remove_dir_all(&dir);
 }

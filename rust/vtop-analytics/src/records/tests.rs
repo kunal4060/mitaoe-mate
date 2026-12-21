@@ -272,7 +272,11 @@ fn standing_advice_lab_sessions_and_vtop_percentage() {
     // (13), never 26 from headroom that does not exist.
     let impossible = standing(50, 40, None, false);
     assert_eq!(
-        (impossible.safe, impossible.can_skip, impossible.advice.as_str()),
+        (
+            impossible.safe,
+            impossible.can_skip,
+            impossible.advice.as_str()
+        ),
         (true, 13, "Can skip 13")
     );
     let drift = &courses(vec![record("ETH", "50", "40", "100%")])[0];
@@ -1163,8 +1167,16 @@ fn shard78_round2_regressions() {
     assert!(Debar::parse("CAT - II : Not Debarred").is_none());
     assert!(Debar::parse("Not  debarred").is_none());
     assert!(Debar::parse("No debarment").is_none());
-    assert!(!Debar::parse("FAT : Debarred & Not  Permitted").unwrap().permitted);
-    assert!(Debar::parse("FAT : Debarred & Permitted").unwrap().permitted);
+    assert!(
+        !Debar::parse("FAT : Debarred & Not  Permitted")
+            .unwrap()
+            .permitted
+    );
+    assert!(
+        Debar::parse("FAT : Debarred & Permitted")
+            .unwrap()
+            .permitted
+    );
 
     // fill_posted clears stale statuses on a re-run with no histories.
     let mut days = timetable_days(

@@ -112,6 +112,7 @@ private const val DESKTOP_USER_AGENT =
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
 
 /** Owns the ERP `WKWebView` and its in-page navigation history. Main thread only. */
+@Suppress("LargeClass") // One WKWebView owner: delegate, navigation and bridge state share its lifecycle.
 @Stable
 internal class VtopIosBrowser(
     private val onLoginPage: () -> Unit,

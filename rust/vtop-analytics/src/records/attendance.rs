@@ -480,9 +480,9 @@ pub fn attendance_plans(
             && class_days
                 .iter()
                 .any(|&day| (today..=last).contains(&day) && calendar.holds_classes(day, lab)))
-            .then(|| calendar.first_class_day())
-            .flatten()
-            .map(|day| day.saturating_sub(1))
+        .then(|| calendar.first_class_day())
+        .flatten()
+        .map(|day| day.saturating_sub(1))
     });
     // Held since the summary's last day, not on VTOP yet. Saturating
     // throughout: a drifted total near i32::MAX makes unposted nearly

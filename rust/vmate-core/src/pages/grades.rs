@@ -176,11 +176,7 @@ impl Core {
     /// the caller's text alone. An empty `semester` resolves to the same
     /// default [`Self::cached_grades`] shows (the resolved id was computed
     /// and discarded, so an empty id always failed here).
-    fn details_path(
-        &self,
-        semester: &str,
-        course_id: &str,
-    ) -> Result<(String, String), CoreError> {
+    fn details_path(&self, semester: &str, course_id: &str) -> Result<(String, String), CoreError> {
         let semester = self.grade_semester(semester)?;
         let known = self
             .cached_grade_view(&semester)
@@ -340,7 +336,8 @@ mod tests {
         fs::write(dir.join(SEMESTERS), list).unwrap();
         write_grades(&dir, "AP2025264", "PREV2001");
         let core = Core::for_test(&dir);
-        core.select_semester("f".into(), "AP2026271".into()).unwrap();
+        core.select_semester("f".into(), "AP2026271".into())
+            .unwrap();
         let (semester, path) = core.details_path("", "AP2025264001").unwrap();
         assert_eq!(semester, "AP2025264");
         assert!(path.starts_with("pages/AP2025264/"), "{path}");
@@ -353,7 +350,10 @@ mod tests {
         let list = r#"{"semesters":[{"id":"../outside","name":"Evil"}],"update_time":1}"#;
         fs::write(dir.join(SEMESTERS), list).unwrap();
         let core = Core::for_test(&dir);
-        assert!(core.select_semester("f".into(), "../outside".into()).is_err());
+        assert!(
+            core.select_semester("f".into(), "../outside".into())
+                .is_err()
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 }

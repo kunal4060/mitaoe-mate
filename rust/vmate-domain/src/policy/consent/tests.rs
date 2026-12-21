@@ -106,8 +106,14 @@ fn hosts_are_canonical_origins() {
         "https://vmate.example"
     );
     // Fragment/backslash cannot smuggle a fake authority past the split.
-    assert_eq!(host("https://evil.example#@vmate.example"), "https://evil.example");
-    assert_eq!(host(r"https://evil.example\@vmate.example"), "https://evil.example");
+    assert_eq!(
+        host("https://evil.example#@vmate.example"),
+        "https://evil.example"
+    );
+    assert_eq!(
+        host(r"https://evil.example\@vmate.example"),
+        "https://evil.example"
+    );
     // Bare hosts (no scheme) keep working as their own identity.
     assert_eq!(host("vmate.example/path"), "vmate.example");
 }
@@ -118,7 +124,11 @@ fn wait_and_handover_timeouts_clamp_bounds() {
     assert_eq!(wait_ms(0), 1_000);
     assert_eq!(wait_ms(-5), 1_000);
     assert_eq!(wait_ms(300), 300_000);
-    assert_eq!(wait_ms(i32::MAX), 300_000, "a corrupt tunable cannot park a prompt");
+    assert_eq!(
+        wait_ms(i32::MAX),
+        300_000,
+        "a corrupt tunable cannot park a prompt"
+    );
     assert_eq!(handover_timeout_ms(60_000, None, 1_000), 60_000);
     assert_eq!(handover_timeout_ms(60_000, Some(1_500), 1_000), 500);
     assert_eq!(handover_timeout_ms(60_000, Some(900), 1_000), 0);
@@ -682,13 +692,16 @@ fn an_affirmative_answer_only_counts_for_the_shown_prompt() {
 fn degenerate_server_identities_never_send_and_finish_needs_a_leader() {
     // Default-port / leading-zero spellings are one identity; a non-default port is not.
     assert_eq!(host("https://vmate.example:443/x"), "https://vmate.example");
-    assert_eq!(host("https://vmate.example:0443/x"), "https://vmate.example");
-    assert_eq!(host("http://vmate.example:80/x"), "http://vmate.example");
     assert_eq!(
-        host("https://[::1]:443/x"),
-        "https://[::1]"
+        host("https://vmate.example:0443/x"),
+        "https://vmate.example"
     );
-    assert_eq!(host("https://vmate.example:8443/x"), "https://vmate.example:8443");
+    assert_eq!(host("http://vmate.example:80/x"), "http://vmate.example");
+    assert_eq!(host("https://[::1]:443/x"), "https://[::1]");
+    assert_eq!(
+        host("https://vmate.example:8443/x"),
+        "https://vmate.example:8443"
+    );
     // A scope built from a full URL stores only the origin, never credentials/path.
     let scoped = ConsentScope::new(
         CookieKind::Account,
@@ -716,7 +729,10 @@ fn degenerate_server_identities_never_send_and_finish_needs_a_leader() {
     assert_eq!(host("://vmate.example"), "");
     assert_eq!(host("123://vmate.example"), "");
     assert_eq!(host("https://vmate.example../x"), "https://vmate.example");
-    assert_eq!(host("https://vmate.example..:8443/x"), "https://vmate.example:8443");
+    assert_eq!(
+        host("https://vmate.example..:8443/x"),
+        "https://vmate.example:8443"
+    );
     for broken in [
         "https://:8443",
         "https://..",
@@ -731,7 +747,14 @@ fn degenerate_server_identities_never_send_and_finish_needs_a_leader() {
     // Empty / scheme-only identities name no server: no prompt, no remembered send,
     // even if such a grant is loaded or remembered directly.
     let mut m = ConsentMachine::default();
-    for server in ["", "https:", "https://", "  ", "https://:8443", "foo_bar://vmate.example"] {
+    for server in [
+        "",
+        "https:",
+        "https://",
+        "  ",
+        "https://:8443",
+        "foo_bar://vmate.example",
+    ] {
         let degenerate = ConsentScope::settings_cookie(CookieKind::Account, server);
         m.remember(degenerate.clone());
         assert!(!m.is_remembered(&degenerate), "{server:?}");
@@ -755,14 +778,20 @@ fn degenerate_server_identities_never_send_and_finish_needs_a_leader() {
         CookieAnswer::Allow { remember: true },
         100,
     );
-    assert_eq!(done.leader_decision, ConsentDecision::Denied(DeniedWhy::Error));
+    assert_eq!(
+        done.leader_decision,
+        ConsentDecision::Denied(DeniedWhy::Error)
+    );
     assert!(!done.save_remembered);
     assert!(!m.is_remembered(&scope(CookieKind::Account)));
     assert_eq!(
         m.begin_cookie_check("f", &scope(CookieKind::Account), true, true, true, 100),
         CookieGateCheck::AskLeader
     );
-    assert!(m.cancel_cookie_check("f", &scope(CookieKind::Account)).is_empty());
+    assert!(
+        m.cancel_cookie_check("f", &scope(CookieKind::Account))
+            .is_empty()
+    );
     let late = m.finish_cookie_check(
         "f",
         &scope(CookieKind::Account),

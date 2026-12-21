@@ -360,9 +360,8 @@ pub fn add(
     // Scan all stored changes, not a prefix: the store is newest
     // first only while the clock behaves.
     let semester = norm_semester(semester);
-    let recent = |c: &Change| {
-        (i128::from(at_ms) - i128::from(c.at_ms)).abs() < i128::from(DEDUPE_MS)
-    };
+    let recent =
+        |c: &Change| (i128::from(at_ms) - i128::from(c.at_ms)).abs() < i128::from(DEDUPE_MS);
     let mut fresh: Vec<Change> = Vec::new();
     for (n, d) in drafts.into_iter().enumerate() {
         let repeat = fresh
@@ -846,10 +845,7 @@ fn marks(old: &MarksData, new: &MarksData, context: &Context) -> Vec<Draft> {
             .or_default()
             .extend(c.marks.iter());
     }
-    let mut grouped: Vec<(
-        &vtop_proto::types::MarksRecord,
-        Vec<&MarksRecordEach>,
-    )> = Vec::new();
+    let mut grouped: Vec<(&vtop_proto::types::MarksRecord, Vec<&MarksRecordEach>)> = Vec::new();
     let mut group_at: BTreeMap<String, usize> = BTreeMap::new();
     for c in &new.records {
         match group_at.get(&course(&c.coursecode, &c.coursetype)) {
@@ -912,12 +908,11 @@ fn marks(old: &MarksData, new: &MarksData, context: &Context) -> Vec<Draft> {
                     // Judge by share of the max when both maxes read:
                     // 10/10 → 15/20 is a fall, not a rise, however
                     // the raw score moved.
-                    let share = |score: &str, max: &str| {
-                        match (score.parse::<f64>(), max.parse::<f64>()) {
+                    let share =
+                        |score: &str, max: &str| match (score.parse::<f64>(), max.parse::<f64>()) {
                             (Ok(score), Ok(max)) if max > 0.0 => Some(score / max),
                             _ => None,
-                        }
-                    };
+                        };
                     let (was, now) = match (share(&prev_score, &prev_max), share(&score, &max)) {
                         (Some(a), Some(b)) => (Some(a), Some(b)),
                         _ => (prev_score.parse().ok(), score.parse().ok()),
@@ -959,7 +954,12 @@ fn marks(old: &MarksData, new: &MarksData, context: &Context) -> Vec<Draft> {
                                 &format!("{title} {from} → {to}"),
                                 key.clone(),
                             )
-                            .delta(Some(from), to, Some(title), ChangeTone::Neutral),
+                            .delta(
+                                Some(from),
+                                to,
+                                Some(title.clone()),
+                                ChangeTone::Neutral,
+                            ),
                         );
                     }
                     // Not else-if: max and weightage can move together,
@@ -1142,10 +1142,7 @@ fn timetable(old: &TimetableData, new: &TimetableData, context: &Context) -> Vec
             entry(&mut courses, s, context).removed.push(when(s));
         }
     }
-    courses
-        .into_values()
-        .map(CourseSlots::into_draft)
-        .collect()
+    courses.into_values().map(CourseSlots::into_draft).collect()
 }
 
 /// A paper's date ("16 Nov", else as VTOP wrote it) and time, as far as VTOP posted them.
@@ -1215,11 +1212,7 @@ fn exams(old: &ExamScheduleData, new: &ExamScheduleData, context: &Context) -> V
                     format!("{}|{}", tidy(&r.course_id), tidy(&r.course_type))
                 };
                 (
-                    format!(
-                        "{}|{}",
-                        paper_id,
-                        tidy(&crate::calendar::exam_name(exam))
-                    ),
+                    format!("{}|{}", paper_id, tidy(&crate::calendar::exam_name(exam))),
                     (squash(exam), r.clone()),
                 )
             })
@@ -1491,8 +1484,7 @@ fn outing_status(subject: &str, old: &[OutingRow], now: &[OutingRow]) -> Vec<Dra
             .flatten()
             .or_else(|| {
                 take_first(&mut old_pool, |or| {
-                    or.key == nr.key
-                        && (or.booking_id.is_empty() || nr.booking_id.is_empty())
+                    or.key == nr.key && (or.booking_id.is_empty() || nr.booking_id.is_empty())
                 })
             });
         let Some(prev) = prev else {
@@ -1640,12 +1632,8 @@ fn calendar(old: &AcademicCalendarData, new: &AcademicCalendarData, today: i32) 
             let group = e.group.trim().to_lowercase();
             group == "general" || group.starts_with("general ") || group.starts_with("general(")
         }
-        let has_general = data.entries.iter().any(|e| general(e));
-        for e in data
-            .entries
-            .iter()
-            .filter(|e| !has_general || general(e))
-        {
+        let has_general = data.entries.iter().any(general);
+        for e in data.entries.iter().filter(|e| !has_general || general(e)) {
             let Some(day) = epoch_day(&e.date) else {
                 continue;
             };

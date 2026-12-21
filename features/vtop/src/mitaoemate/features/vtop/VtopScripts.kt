@@ -12,6 +12,7 @@ package mitaoemate.features.vtop
  * checks the message's frame and security origin — so a cross-origin frame (ERP's CAPTCHA, say)
  * or a page the main frame was redirected to cannot drive the app by calling the bridge directly.
  */
+@Suppress("LargeClass") // Injected JS string constants only; splitting scatters one audited script set.
 internal object VtopScripts {
     const val ORIGIN = "https://mitaoe.mastersofterp.in"
 

@@ -279,14 +279,15 @@ actual object Docs : DocLibrary() {
         // Only another app's content URIs, refused at the sink whatever route the file
         // arrived by (as [resumeStagedImports] already requires of a staged source): a
         // file:// path could point into this app's own private files.
-        if (uri.scheme != "content") throw IllegalArgumentException("only content URIs can be imported")
+        require(uri.scheme == "content") { "only content URIs can be imported" }
         // Authority and host both, lowercased: userinfo/port tricks hide in one or the other.
         val own = context.packageName.lowercase()
         val authority = uri.authority?.lowercase()
         val host = uri.host?.lowercase()
-        if (authority == own || authority?.startsWith("$own.") == true ||
-            host == own || host?.startsWith("$own.") == true
-        ) throw IllegalArgumentException("own provider URI cannot be imported")
+        require(
+            authority != own && authority?.startsWith("$own.") != true &&
+                host != own && host?.startsWith("$own.") != true
+        ) { "own provider URI cannot be imported" }
         val resolver = context.contentResolver
         val (display, mime) = withContext(Dispatchers.IO) {
             val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)

@@ -263,7 +263,7 @@ impl<'de, T: DeserializeOwned> Deserialize<'de> for Groups<T> {
                 f.write_str("lists by name")
             }
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Groups<T>, A::Error> {
-                let mut groups = Vec::new();
+                let mut groups: Vec<(String, Vec<T>)> = Vec::new();
                 while let Some((name, value)) = map.next_entry::<String, Value>()? {
                     if value.is_array() {
                         let rows: Vec<T> =

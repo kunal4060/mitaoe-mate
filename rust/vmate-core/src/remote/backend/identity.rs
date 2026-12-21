@@ -233,8 +233,7 @@ impl Core {
                         }
                         Effect::SetSocketAuth(None) => {
                             if ready().is_none()
-                                && let Some(backend) =
-                                    self.shared.backend_state().backend.clone()
+                                && let Some(backend) = self.shared.backend_state().backend.clone()
                             {
                                 backend.set_auth(None);
                             }
@@ -246,9 +245,7 @@ impl Core {
                             let existing = self
                                 .read::<StoredKeptSignOut>(KEPT_SIGN_OUT)
                                 .map(KeptSignOut::from);
-                            if ready().is_none()
-                                || existing.is_none_or(|held| held == kept)
-                            {
+                            if ready().is_none() || existing.is_none_or(|held| held == kept) {
                                 self.write(KEPT_SIGN_OUT, &StoredKeptSignOut::from(&kept));
                             } else {
                                 info!("stale kept sign-out dropped");
@@ -427,7 +424,9 @@ impl Core {
             // identity issued for another student.
             let expected_regno = match &grant {
                 Grant::Refresh(refresh) => refresh.regno.clone(),
-                _ => regno.clone().unwrap_or_else(|| crate::demo::USERNAME.into()),
+                _ => regno
+                    .clone()
+                    .unwrap_or_else(|| crate::demo::USERNAME.into()),
             };
             let payload = match grant {
                 Grant::Demo => json!({ "demo": true, "device": self.device_info() }),
@@ -496,9 +495,7 @@ impl Core {
             // (An already-expired expiry is not rejected here: it is the
             // next step's renew-ahead check that replaces it, and a clock
             // offset must not make every identity unusable.)
-            if issued.jwt.trim().is_empty()
-                || !expected_regno.eq_ignore_ascii_case(&issued.regno)
-            {
+            if issued.jwt.trim().is_empty() || !expected_regno.eq_ignore_ascii_case(&issued.regno) {
                 warn!(
                     source = source.as_str(),
                     "auth:token issued an unusable identity: not adopting it"

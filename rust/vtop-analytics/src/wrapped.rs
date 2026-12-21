@@ -900,7 +900,10 @@ pub fn build(inputs: &WrappedInputs<'_>) -> Option<WrappedReport> {
     };
     let mut codes: HashSet<String> = courses.iter().filter_map(|c| code_set(&c.code)).collect();
     if codes.is_empty() {
-        codes = slots.iter().filter_map(|slot| code_set(&slot.code)).collect();
+        codes = slots
+            .iter()
+            .filter_map(|slot| code_set(&slot.code))
+            .collect();
     }
     let history = inputs.grade_history;
     let own_grades = inputs.own_grades;
@@ -1116,10 +1119,7 @@ fn pooled(courses: &[AttendanceCourse]) -> Option<(i32, i32, i32)> {
     // separately could cap attended and counted at different points
     // and move the percent.
     let attended: i64 = courses.iter().map(|c| i64::from(capped_attended(c))).sum();
-    let counted: i64 = courses
-        .iter()
-        .map(|c| i64::from(c.counted.max(0)))
-        .sum();
+    let counted: i64 = courses.iter().map(|c| i64::from(c.counted.max(0))).sum();
     // The percent comes from the wide sums, before either clamps.
     let percent = percent_wide(attended, counted)?;
     let attended = i32::try_from(attended).unwrap_or(i32::MAX);

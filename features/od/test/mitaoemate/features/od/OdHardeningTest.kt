@@ -20,7 +20,7 @@ class OdHardeningTest {
     fun applyStaysBehindItsFlag() {
         // Write-later (docs/SCREENS.md #20): flipping this needs the
         // verified apply form + two-step confirm, not just the flag.
-        assertFalse(odApplyEnabled)
+        assertFalse(OD_APPLY_ENABLED)
     }
 
     @Test
@@ -144,7 +144,7 @@ class OdHardeningTest {
     fun blankHeroSemesterIsNoSemesterAndLatestIsScoped() {
         assertNull(odHeroSemester("", showingDemo = false, gatedDemo = false))
         assertNull(odHeroSemester("   ", showingDemo = false, gatedDemo = false))
-        assertEquals(mockOdSemester, odHeroSemester(" ", showingDemo = true, gatedDemo = false))
+        assertEquals(MOCK_OD_SEMESTER, odHeroSemester(" ", showingDemo = true, gatedDemo = false))
         assertEquals("Semester 5", odHeroSemester(" Semester 5 ", false, false))
         val records = listOf(
             record("cur", "1 Dec 2026", semester = "Semester 3"),

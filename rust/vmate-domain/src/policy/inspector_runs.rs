@@ -486,7 +486,7 @@ impl PageHit {
         // line is not a successful response.
         status.len() == 3
             && status.bytes().all(|b| b.is_ascii_digit())
-            && matches!(status.as_bytes()[0], b'2' | b'3')
+            && matches!(status.as_bytes().first(), Some(b'2' | b'3'))
     }
 }
 

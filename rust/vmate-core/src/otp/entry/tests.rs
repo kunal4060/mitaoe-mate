@@ -410,7 +410,10 @@ fn reissued_starts_a_fresh_round_and_stale_notices_do_not() {
     assert!(entry.view().can_resend);
     let (entry, _) = run(entry, [Event::Reissued { issued_at: 500 }]);
     let view = entry.view();
-    assert_eq!((view.issued_at, view.remaining, view.round), (500, LIFETIME_S, 1));
+    assert_eq!(
+        (view.issued_at, view.remaining, view.round),
+        (500, LIFETIME_S, 1)
+    );
     assert_eq!(view.error, None);
     assert!(view.takes_code && !view.can_resend);
     // Duplicate/stale notices neither extend the countdown nor rewind it.
@@ -432,11 +435,18 @@ fn late_answers_never_resurrect_or_reset_an_entry() {
     let (entry, effects) = run(
         Entry::new("x", 5),
         [
-            Event::Submit { code: "123456".into() },
+            Event::Submit {
+                code: "123456".into(),
+            },
             Event::Accepted { gmail_picked: true },
-            Event::Rejected { reason: "late".into(), expired: true },
+            Event::Rejected {
+                reason: "late".into(),
+                expired: true,
+            },
             Event::Resent { sent_at: Some(99) },
-            Event::ResendFailed { message: "late".into() },
+            Event::ResendFailed {
+                message: "late".into(),
+            },
             Event::Reissued { issued_at: 100 },
         ],
     );
@@ -448,7 +458,10 @@ fn late_answers_never_resurrect_or_reset_an_entry() {
     let (entry, _) = run(Entry::new("x", 5), ticks(10));
     let (entry, effect) = run(entry, [Event::Resent { sent_at: Some(50) }]);
     assert_eq!(effect, vec![Effect::None]);
-    assert_eq!((entry.view().remaining, entry.view().round), (LIFETIME_S - 10, 0));
+    assert_eq!(
+        (entry.view().remaining, entry.view().round),
+        (LIFETIME_S - 10, 0)
+    );
     let (entry, _) = run(Entry::new("x", 5), ticks(LIFETIME_S));
     let (entry, _) = run(entry, [Event::Resend]);
     let (_, effect) = run(
@@ -462,10 +475,7 @@ fn late_answers_never_resurrect_or_reset_an_entry() {
     // A look in flight for round 0 that lands after a reissue moved the entry
     // to round 1 must not fill the old round's code into the new round; the
     // same code found for round 1 fills.
-    let (entry, _) = run(
-        Entry::new("x", 5),
-        [Event::Reissued { issued_at: 500 }],
-    );
+    let (entry, _) = run(Entry::new("x", 5), [Event::Reissued { issued_at: 500 }]);
     let (entry, effect) = run(
         entry,
         [Event::Found {

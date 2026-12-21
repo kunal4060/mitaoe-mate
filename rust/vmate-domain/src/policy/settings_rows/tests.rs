@@ -575,8 +575,10 @@ fn avatar_path_is_confined_to_a_bare_minted_name() {
     let stored: StoredSettings =
         serde_json::from_str(r#"{"avatar_path":"/data/user/0/app/files/settings.json"}"#).unwrap();
     assert_eq!(Settings::from(stored).avatar_path, None);
-    let mut s = Settings::default();
-    s.avatar_path = Some("/data/user/0/app/files/settings.json".into());
+    let s = Settings {
+        avatar_path: Some("/data/user/0/app/files/settings.json".into()),
+        ..Settings::default()
+    };
     assert_eq!(StoredSettings::from(&s).avatar_path, None);
 }
 
@@ -672,8 +674,7 @@ fn restored_fields_are_normalized_like_set_ones() {
     });
     s.apply(SettingChange::DownloadFolder {
         value: DownloadFolder::Chosen {
-            uri: "content://com.android.externalstorage.documents/tree/primary%3ADownload"
-                .into(),
+            uri: "content://com.android.externalstorage.documents/tree/primary%3ADownload".into(),
         },
     });
     s.apply(SettingChange::Student {
@@ -684,19 +685,25 @@ fn restored_fields_are_normalized_like_set_ones() {
     assert_eq!(s.student, None);
     for bad in [
         Some(Vec::new()),
-        Some(vec![MealWindow { start: 540, end: 540 }]),
-        Some(vec![MealWindow { start: -1, end: 540 }]),
-        Some(vec![MealWindow { start: 0, end: 1441 }]),
+        Some(vec![MealWindow {
+            start: 540,
+            end: 540,
+        }]),
+        Some(vec![MealWindow {
+            start: -1,
+            end: 540,
+        }]),
+        Some(vec![MealWindow {
+            start: 0,
+            end: 1441,
+        }]),
         Some(vec![MealWindow { start: 0, end: 60 }; 5]),
     ] {
         s.apply(SettingChange::MessTimings { windows: bad });
         assert_eq!(s.mess_timings, None);
     }
     // An avatar name no saver minted: an unbounded digit run.
-    assert!(!is_avatar_name(&format!(
-        "avatar-{}.webp",
-        "1".repeat(64)
-    )));
+    assert!(!is_avatar_name(&format!("avatar-{}.webp", "1".repeat(64))));
 }
 
 #[test]

@@ -395,9 +395,7 @@ pub(crate) fn next(mut entry: Entry, event: Event) -> (Entry, Effect) {
         Event::Resend => Effect::None,
         // Only a resend this entry asked for lands: a duplicate/stale answer
         // must not reset the countdown or round of a live (or Done) code.
-        Event::Resent { .. } | Event::ResendFailed { .. }
-            if entry.phase != Phase::Resending =>
-        {
+        Event::Resent { .. } | Event::ResendFailed { .. } if entry.phase != Phase::Resending => {
             Effect::None
         }
         Event::Resent { sent_at } => {

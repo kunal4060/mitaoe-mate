@@ -241,8 +241,6 @@ fn turn_core(
 /// returned `NeedsOtp`, so answering it cannot deadlock.)
 #[tokio::test]
 async fn otp_paths_wait_for_the_session_turn() {
-    use std::time::Duration;
-
     use crate::CookiePort as _;
 
     let (core, memory, dir, vtop) = turn_core("otp", Arc::new(RefusingTransport), true, false);
@@ -257,7 +255,11 @@ async fn otp_paths_wait_for_the_session_turn() {
         let core = core.clone();
         tokio::spawn(async move { core.cancel_otp("f-cancel".into()).await })
     };
-    assert_still_waiting(&cancelling, "cancel_otp ran while the session turn was held").await;
+    assert_still_waiting(
+        &cancelling,
+        "cancel_otp ran while the session turn was held",
+    )
+    .await;
     assert_eq!(
         memory.cookie(vtop.clone()).as_deref(),
         Some("JSESSIONID=old")
@@ -274,7 +276,11 @@ async fn otp_paths_wait_for_the_session_turn() {
         let core = core.clone();
         tokio::spawn(async move { core.submit_otp("f-submit".into(), "123456".into()).await })
     };
-    assert_still_waiting(&submitting, "submit_otp ran while the session turn was held").await;
+    assert_still_waiting(
+        &submitting,
+        "submit_otp ran while the session turn was held",
+    )
+    .await;
     drop(turn);
     assert!(submitting.await.unwrap().is_err());
 
@@ -345,7 +351,11 @@ async fn sign_out_waits_for_an_otp_submit_then_clears_cookies() {
         let core = core.clone();
         tokio::spawn(async move { core.sign_out("f-out".into(), false).await })
     };
-    assert_still_waiting(&signing_out, "sign-out ran while an OTP submit was in flight").await;
+    assert_still_waiting(
+        &signing_out,
+        "sign-out ran while an OTP submit was in flight",
+    )
+    .await;
     assert_eq!(core.student().as_deref(), Some("22BCE0001"));
 
     drop(release_tx);
@@ -400,7 +410,11 @@ async fn dev_and_demo_preview_wait_for_the_session_turn() {
                 .await
         })
     };
-    assert_still_waiting(&setting, "dev_set_account ran while the session turn was held").await;
+    assert_still_waiting(
+        &setting,
+        "dev_set_account ran while the session turn was held",
+    )
+    .await;
     assert_eq!(core.student().as_deref(), Some("22BCE0001"));
     drop(turn);
     setting.await.unwrap().unwrap();
@@ -411,7 +425,11 @@ async fn dev_and_demo_preview_wait_for_the_session_turn() {
         let core = core.clone();
         tokio::spawn(async move { core.dev_clear_session("f-clear".into()).await })
     };
-    assert_still_waiting(&clearing, "dev_clear_session ran while the session turn was held").await;
+    assert_still_waiting(
+        &clearing,
+        "dev_clear_session ran while the session turn was held",
+    )
+    .await;
     drop(turn);
     clearing.await.unwrap().unwrap();
 
@@ -420,7 +438,11 @@ async fn dev_and_demo_preview_wait_for_the_session_turn() {
         let core = core.clone();
         tokio::spawn(async move { core.enter_demo_preview("f-demo".into()).await })
     };
-    assert_still_waiting(&entering, "enter_demo_preview ran while the session turn was held").await;
+    assert_still_waiting(
+        &entering,
+        "enter_demo_preview ran while the session turn was held",
+    )
+    .await;
     assert!(!core.is_demo_preview());
     drop(turn);
     entering.await.unwrap().unwrap();
@@ -725,7 +747,10 @@ async fn pending_account_switch_keeps_saved_students_cookies_until_saved() {
     assert_eq!(core.saved_username().as_deref(), Some("22BCE0002"));
     let saved = core.read::<PersistedVtopSession>(SESSION).unwrap();
     assert_eq!(saved.username, "22BCE0002");
-    assert_eq!(saved.cookies, None, "cookie header copy left in session.json");
+    assert_eq!(
+        saved.cookies, None,
+        "cookie header copy left in session.json"
+    );
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -736,8 +761,12 @@ async fn pending_account_switch_keeps_saved_students_cookies_until_saved() {
 async fn restore_drops_another_students_saved_session() {
     use crate::CookiePort as _;
 
-    let (core, memory, dir, vtop) =
-        turn_core("restore-mismatch", Arc::new(RefusingTransport), false, false);
+    let (core, memory, dir, vtop) = turn_core(
+        "restore-mismatch",
+        Arc::new(RefusingTransport),
+        false,
+        false,
+    );
     core.write_account(
         &Account {
             username: "22BCE0001".into(),
@@ -826,7 +855,11 @@ async fn signed_in_and_reserved_sessions_are_not_signed_in_again() {
         session.mark_signed_in();
         resume(&mut session, now + 86_400);
     }
-    assert!(core.ensure_fresh_session("f-future".into(), 3600).await.is_err());
+    assert!(
+        core.ensure_fresh_session("f-future".into(), 3600)
+            .await
+            .is_err()
+    );
 
     // A rejected password with a restored, still-authenticated-looking
     // client: a submitted code is not "no longer needed" — it must not

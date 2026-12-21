@@ -258,8 +258,8 @@ async fn run_step(
     label: &str,
     at: i64,
     fetched: &mut usize,
-    still_due: &dyn Fn(&dyn PageFetcher) -> bool,
-    fetch: impl FnOnce() -> BoxFuture<'static, Result<(), CoreError>>,
+    still_due: &(dyn Fn(&dyn PageFetcher) -> bool + Send + Sync),
+    fetch: impl FnOnce() -> BoxFuture<'static, Result<(), CoreError>> + Send,
 ) -> Step {
     if fetcher.background_sync_paused() {
         return Step::Stop("background sync paused".into());
@@ -330,7 +330,12 @@ async fn run_step(
     let ms = match elapsed.load(Ordering::SeqCst) {
         ms if ms >= 0 => ms,
         // Joined another caller's fetch: measure how long we waited for it.
-        _ => schedule.runtime.clock().now_ms().saturating_sub(queued_at).max(0),
+        _ => schedule
+            .runtime
+            .clock()
+            .now_ms()
+            .saturating_sub(queued_at)
+            .max(0),
     };
     *fetched += 1;
     let now_s = schedule.runtime.clock().now_ms() / 1000;
@@ -438,9 +443,7 @@ async fn sweep_pages(fetcher: &Arc<dyn PageFetcher>, flow: &str, fetched: &mut u
                     .schedule()
                     .flight
                     .is_shown(PageId::Attendance.name())
-                    && fetcher
-                        .mismatched_attendance_details(flow)
-                        .contains(&key)
+                    && fetcher.mismatched_attendance_details(flow).contains(&key)
             };
             let fetcher_fetch = fetcher.clone();
             let key_fetch = key.clone();

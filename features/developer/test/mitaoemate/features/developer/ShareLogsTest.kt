@@ -92,6 +92,7 @@ class ShareLogsTest {
         try {
             shareLogs(debugBuild = true, export = { throw CancellationException("left screen") }, share = { true })
         } catch (e: CancellationException) {
+            assertEquals("left screen", e.message)
             rethrown = true
         }
         assertTrue(rethrown)

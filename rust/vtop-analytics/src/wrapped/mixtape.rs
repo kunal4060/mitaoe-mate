@@ -401,10 +401,9 @@ pub(super) const RULES: &[Rule] = &[
         grades: false,
         key: K::LabTime,
         track: |r| {
-            let t = r
-                .time
-                .as_ref()
-                .filter(|t| t.minutes > 0 && i64::from(t.lab_minutes) * 100 >= i64::from(t.minutes) * 35)?;
+            let t = r.time.as_ref().filter(|t| {
+                t.minutes > 0 && i64::from(t.lab_minutes) * 100 >= i64::from(t.minutes) * 35
+            })?;
             // i64: a saturated minutes total overflowed i32 here.
             let share = (i64::from(t.lab_minutes) * 100 / i64::from(t.minutes)) as i32;
             some(
@@ -1183,9 +1182,9 @@ fn genre(r: &WrappedReport, grades: bool, hostel: bool) -> &'static str {
             "Redemption-Arc Indie",
         ),
         (
-            r.time
-                .as_ref()
-                .is_some_and(|t| t.minutes > 0 && i64::from(t.lab_minutes) * 100 >= i64::from(t.minutes) * 35),
+            r.time.as_ref().is_some_and(|t| {
+                t.minutes > 0 && i64::from(t.lab_minutes) * 100 >= i64::from(t.minutes) * 35
+            }),
             "Lab-Coat Ambient",
         ),
         (early(r).is_some_and(|p| p < 70), "8 AM FFCS-Regret Lo-Fi"),

@@ -333,14 +333,15 @@ fn downloads_upsert_and_move_never_duplicate_a_uri() {
         "application/pdf".into(),
     )
     .unwrap();
-    assert!(core
-        .downloads_saved(
+    assert!(
+        core.downloads_saved(
             "f".into(),
             "x.pdf".into(),
             " ".into(),
             "application/pdf".into()
         )
-        .is_err());
+        .is_err()
+    );
     let list = core.downloads_saved_list("f".into());
     assert_eq!(list.len(), 1);
     assert_eq!(list[0].name, "renamed.pdf");
@@ -354,9 +355,10 @@ fn downloads_upsert_and_move_never_duplicate_a_uri() {
         "application/pdf".into(),
     )
     .unwrap();
-    assert!(core
-        .downloads_moved("f".into(), "content://tree/1".into(), " ".into())
-        .is_err());
+    assert!(
+        core.downloads_moved("f".into(), "content://tree/1".into(), " ".into())
+            .is_err()
+    );
     core.downloads_moved(
         "f".into(),
         "content://tree/1".into(),
@@ -418,37 +420,50 @@ fn noop_mutations_do_not_persist_or_fail_on_a_full_disk() {
     let sort = core.docs_sort("f".into());
 
     fs.fail_writes_enospc(true);
-    assert!(core.doc_rename("f".into(), "a".into(), "Original".into()).is_ok());
+    assert!(
+        core.doc_rename("f".into(), "a".into(), "Original".into())
+            .is_ok()
+    );
     assert!(core.docs_sort_set("f".into(), sort).is_ok());
-    assert!(core
-        .docs_remap(
+    assert!(
+        core.docs_remap(
             "f".into(),
             HashMap::from([("content://absent".into(), "content://moved".into())]),
         )
-        .is_ok());
-    assert!(core.doc_set_mess_menu("f".into(), "a".into(), false).is_ok());
+        .is_ok()
+    );
+    assert!(
+        core.doc_set_mess_menu("f".into(), "a".into(), false)
+            .is_ok()
+    );
     assert!(core.doc_opened("f".into(), "a".into(), 555).is_ok());
     assert!(core.doc_save_view("f".into(), "a".into(), 0, 1.0).is_ok());
-    assert!(core
-        .downloads_saved(
+    assert!(
+        core.downloads_saved(
             "f".into(),
             "pass.pdf".into(),
             "content://tree/1".into(),
             "application/pdf".into(),
         )
-        .is_ok());
-    assert!(core
-        .downloads_forget("f".into(), "content://absent".into())
-        .is_ok());
-    assert!(core
-        .downloads_moved(
+        .is_ok()
+    );
+    assert!(
+        core.downloads_forget("f".into(), "content://absent".into())
+            .is_ok()
+    );
+    assert!(
+        core.downloads_moved(
             "f".into(),
             "content://absent".into(),
             "content://tree/9".into(),
         )
-        .is_ok());
+        .is_ok()
+    );
     // A real change still fails and leaves state unchanged.
-    assert!(core.doc_rename("f".into(), "a".into(), "Renamed".into()).is_err());
+    assert!(
+        core.doc_rename("f".into(), "a".into(), "Renamed".into())
+            .is_err()
+    );
     assert_eq!(core.docs("f".into())[0].name, "Original");
 }
 
@@ -469,7 +484,10 @@ fn a_noop_mutation_rewrites_a_stale_bookkeeping_file() {
     let core = Core::for_test(&dir);
     assert!(core.docs("f".into()).is_empty());
     assert_eq!(core.downloads_saved_list("f".into()).len(), 1);
-    assert_eq!(core.downloads_saved_list("f".into())[0].uri, "content://tree/1");
+    assert_eq!(
+        core.downloads_saved_list("f".into())[0].uri,
+        "content://tree/1"
+    );
 
     core.doc_rename("f".into(), "absent".into(), "Name".into())
         .unwrap();
@@ -493,7 +511,10 @@ fn padded_download_uris_are_trimmed_before_matching() {
         "application/pdf".into(),
     )
     .unwrap();
-    assert_eq!(core.downloads_saved_list("f".into())[0].uri, "content://tree/1");
+    assert_eq!(
+        core.downloads_saved_list("f".into())[0].uri,
+        "content://tree/1"
+    );
     core.downloads_forget("f".into(), " content://tree/1 ".into())
         .unwrap();
     assert!(core.downloads_saved_list("f".into()).is_empty());
@@ -543,9 +564,10 @@ fn demo_preview_mutates_no_docs_or_recent_files() {
     assert!(core.is_demo_preview());
     // Reads hide the real library too, not just mutations refuse it.
     assert!(core.docs("f".into()).is_empty());
-    assert!(core
-        .docs_query("f".into(), DocSort::NameAscending, String::new(), None)
-        .is_empty());
+    assert!(
+        core.docs_query("f".into(), DocSort::NameAscending, String::new(), None)
+            .is_empty()
+    );
     assert_eq!(core.docs_sort("f".into()), DocSort::default());
     assert!(core.docs_active_mess_menu("f".into()).is_none());
     assert!(core.downloads_saved_list("f".into()).is_empty());
@@ -556,20 +578,21 @@ fn demo_preview_mutates_no_docs_or_recent_files() {
         core.doc_add("f".into(), doc("b", "Demo", 2, None, DocKind::Pdf, 10))
             .is_err()
     );
-    assert!(core
-        .downloads_saved(
+    assert!(
+        core.downloads_saved(
             "f".into(),
             "demo.pdf".into(),
             "content://tree/2".into(),
             "application/pdf".into(),
         )
-        .is_err());
+        .is_err()
+    );
     assert!(core.docs_downloads_pending("f".into()).is_empty());
     core.docs_download_started("f".into(), 8, "vtop".into(), "demo.pdf".into());
     core.docs_download_finished("f".into(), 7);
     assert!(core.vtop_recent("f".into()).is_empty());
-    assert!(core
-        .vtop_visited(
+    assert!(
+        core.vtop_visited(
             "f".into(),
             vmate_domain::dev::VtopRecentPage {
                 url: "demo".into(),
@@ -577,7 +600,8 @@ fn demo_preview_mutates_no_docs_or_recent_files() {
                 section: String::new(),
             },
         )
-        .is_empty());
+        .is_empty()
+    );
 
     let after: Vec<Vec<u8>> = [
         docs_dir.join("index.json"),

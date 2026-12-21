@@ -119,7 +119,10 @@ fn proxy_cache_key_separates_queries_but_not_volatile_params() {
     };
     assert_ne!(
         proxy_cache_key(&post(&page, &field("a", "b&c=d"))),
-        proxy_cache_key(&post(&page, &format!("{}{}", field("a", "b"), field("c", "d")))),
+        proxy_cache_key(&post(
+            &page,
+            &format!("{}{}", field("a", "b"), field("c", "d"))
+        )),
         "a multipart value containing separators is not two fields"
     );
     assert_ne!(

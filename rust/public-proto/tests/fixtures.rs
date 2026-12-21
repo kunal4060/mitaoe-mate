@@ -222,10 +222,18 @@ fn contacts_flag_guessed_yourdost_and_insecure_http() {
 #[test]
 fn contacts_kind_aliases_labels_and_search_edges() {
     for (raw, kind, label) in [
-        ("college-office", ContactKind::CollegeOffice, "College office"),
+        (
+            "college-office",
+            ContactKind::CollegeOffice,
+            "College office",
+        ),
         (" Office ", ContactKind::CollegeOffice, "College office"),
         ("department", ContactKind::Department, "Department"),
-        ("student support", ContactKind::StudentSupport, "Student support"),
+        (
+            "student support",
+            ContactKind::StudentSupport,
+            "Student support",
+        ),
         ("support", ContactKind::StudentSupport, "Student support"),
         ("scholarship", ContactKind::Scholarships, "Scholarships"),
         ("moodle", ContactKind::LearningPlatform, "Learning platform"),

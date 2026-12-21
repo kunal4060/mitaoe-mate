@@ -110,7 +110,15 @@ impl<'a> FlowRun<'a> {
         if self.unattended {
             self.fetcher.mark_unattended(&self.id, false);
         }
-        let ms = self.fetcher.schedule().runtime.clock().now_ms().saturating_sub(self.started_ms).max(0).to_string();
+        let ms = self
+            .fetcher
+            .schedule()
+            .runtime
+            .clock()
+            .now_ms()
+            .saturating_sub(self.started_ms)
+            .max(0)
+            .to_string();
         log(
             "info",
             "flow",
@@ -134,7 +142,15 @@ impl Drop for FlowRun<'_> {
         if self.unattended {
             self.fetcher.mark_unattended(&self.id, false);
         }
-        let ms = self.fetcher.schedule().runtime.clock().now_ms().saturating_sub(self.started_ms).max(0).to_string();
+        let ms = self
+            .fetcher
+            .schedule()
+            .runtime
+            .clock()
+            .now_ms()
+            .saturating_sub(self.started_ms)
+            .max(0)
+            .to_string();
         log(
             "info",
             "flow",

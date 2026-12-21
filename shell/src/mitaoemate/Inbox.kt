@@ -461,7 +461,7 @@ fun InboxScreen() {
     }
 }
 
-internal fun dayLabel(day: Int, today: Int): String = when (val diff = today.toLong() - day.toLong()) {
+internal fun dayLabel(day: Int, today: Int): String = when (today.toLong() - day.toLong()) {
     // Long diff: epochDayOf saturates an extreme atMs to Int.MIN/MAX_VALUE, so
     // the Int subtraction overflowed (the wrapped value happened to stay in the
     // year branch, but the maths must not rely on that).

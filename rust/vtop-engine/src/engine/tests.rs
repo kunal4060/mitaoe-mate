@@ -451,8 +451,7 @@ async fn resume_rejects_unusable_otps_and_expired_or_exhausted_sign_ins_end() {
         .await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{bad_otp:?}");
     }
-    let body =
-        json!({"account": REG, "sealedState": waiting["sealedState"], "otp": "123456"});
+    let body = json!({"account": REG, "sealedState": waiting["sealedState"], "otp": "123456"});
     assert!(matches!(
         done(step(&app, body).await),
         LoginOutcome::Failed { code: Some(code), .. } if code == "login_expired"

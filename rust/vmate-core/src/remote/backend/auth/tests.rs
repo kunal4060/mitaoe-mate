@@ -166,10 +166,7 @@ fn normalize_server_never_eats_the_scheme_slashes() {
         "https://example.invalid:443/Prod",
         "https://example.invalid./Prod"
     ));
-    assert!(same_server(
-        "http://127.0.0.1:80",
-        "http://127.0.0.1"
-    ));
+    assert!(same_server("http://127.0.0.1:80", "http://127.0.0.1"));
     assert!(!same_server(
         "https://example.invalid:8443",
         "https://example.invalid"
@@ -476,12 +473,7 @@ fn usable_identity_requires_a_fresh_jwt_for_the_signed_in_student() {
     assert!(machine.has_usable_identity(SERVER, Some(REGNO), None, 900_000));
     // Expired (within renew-ahead), another student, or signed out: not usable,
     // so a background proof / renewal is not suppressed.
-    assert!(!machine.has_usable_identity(
-        SERVER,
-        Some(REGNO),
-        None,
-        1_000_000 - RENEW_AHEAD_MS
-    ));
+    assert!(!machine.has_usable_identity(SERVER, Some(REGNO), None, 1_000_000 - RENEW_AHEAD_MS));
     assert!(!machine.has_usable_identity(SERVER, Some("22BCE0002"), None, 900_000));
     assert!(!machine.has_usable_identity(SERVER, None, None, 900_000));
 

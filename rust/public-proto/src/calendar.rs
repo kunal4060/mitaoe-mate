@@ -65,12 +65,20 @@ impl CalendarEventKind {
             "holiday" => CalendarEventKind::Holiday,
             "registration" => CalendarEventKind::Registration,
             "fest" | "festival" => CalendarEventKind::Fest,
-            "mse" | "mid semester examination" | "mid semester exam" | "mid semester"
-            | "mid sem" | "midsem" => CalendarEventKind::ExamWindow {
+            "mse"
+            | "mid semester examination"
+            | "mid semester exam"
+            | "mid semester"
+            | "mid sem"
+            | "midsem" => CalendarEventKind::ExamWindow {
                 exam: "MSE".to_string(),
             },
-            "ese" | "end semester examination" | "end semester exam" | "end semester"
-            | "end sem" | "endsem" => CalendarEventKind::ExamWindow {
+            "ese"
+            | "end semester examination"
+            | "end semester exam"
+            | "end semester"
+            | "end sem"
+            | "endsem" => CalendarEventKind::ExamWindow {
                 exam: "ESE".to_string(),
             },
             _ => CalendarEventKind::Other(text.to_string()),
@@ -119,9 +127,9 @@ impl CalendarEvent {
     /// date covers nothing: string comparison against garbage
     /// (`2026-13-99`) would otherwise invent coverage.
     pub fn covers(&self, date: &str) -> bool {
-        crate::common::is_iso_date(date)
-            && crate::common::is_iso_date(&self.start)
-            && crate::common::is_iso_date(self.last_day())
+        is_iso_date(date)
+            && is_iso_date(&self.start)
+            && is_iso_date(self.last_day())
             && self.start.as_str() <= date
             && date <= self.last_day()
     }
@@ -149,7 +157,7 @@ impl AcademicCalendar {
     /// (an ongoing window that started earlier is included),
     /// soonest start first, superseded windows excluded.
     pub fn upcoming(&self, from: &str) -> Vec<&CalendarEvent> {
-        if !crate::common::is_iso_date(from) {
+        if !is_iso_date(from) {
             return Vec::new();
         }
         // A corrupt cached event (non-ISO or backwards dates) is

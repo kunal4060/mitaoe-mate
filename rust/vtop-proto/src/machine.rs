@@ -262,9 +262,7 @@ mod tests {
         ));
         assert!(is_login_url("https://vtop.example//vtop/login"));
         assert!(is_login_url("vtop/login?error"));
-        assert!(!is_login_url(
-            "https://vtop.example?next=/vtop/login"
-        ));
+        assert!(!is_login_url("https://vtop.example?next=/vtop/login"));
     }
 
     #[test]

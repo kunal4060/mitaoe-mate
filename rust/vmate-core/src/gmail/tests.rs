@@ -362,9 +362,7 @@ async fn stray_redirect_with_wrong_state_does_not_end_sign_in() {
             for req in [
                 "GET /?code=abc123&state=wrong-state HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
                     .to_owned(),
-                format!(
-                    "GET /?code=real-code&state={state} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
-                ),
+                format!("GET /?code=real-code&state={state} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"),
             ] {
                 let mut stream = TcpStream::connect(&addr).unwrap();
                 stream.write_all(req.as_bytes()).unwrap();

@@ -138,11 +138,12 @@ pub fn parse_detail(
                     got_class_id = true;
                     class_id = val.trim().to_string();
                 }
-            } else if !got_course_id && id == "courseId" {
-                if let Some(val) = attrs.get("value").filter(|v| !v.trim().is_empty()) {
-                    got_course_id = true;
-                    course_id = val.trim().to_string();
-                }
+            } else if !got_course_id
+                && id == "courseId"
+                && let Some(val) = attrs.get("value").filter(|v| !v.trim().is_empty())
+            {
+                got_course_id = true;
+                course_id = val.trim().to_string();
             }
             if got_class_id && got_course_id {
                 break;

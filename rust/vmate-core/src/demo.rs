@@ -163,7 +163,8 @@ pub(crate) fn refuse(account: &Account) -> Result<(), CoreError> {
 impl Core {
     /// Signed in as the demo account (Kotlin hears it as [`vmate_domain::account::Standing::Demo`]).
     pub(crate) fn is_demo(&self) -> bool {
-        self.student().is_some_and(|username| is_username(&username))
+        self.student()
+            .is_some_and(|username| is_username(&username))
     }
 
     /// True while temporarily previewing the demo account from `InviteGate` (100% in RAM;
@@ -206,7 +207,7 @@ impl Core {
                 .keys()
                 .filter(|file| {
                     file.strip_prefix(dir).is_some_and(|rest| {
-                        rest.starts_with('/') && !rest[1..].contains('/')
+                        rest.starts_with('/') && !rest.get(1..).unwrap_or_default().contains('/')
                     })
                 })
                 .cloned()

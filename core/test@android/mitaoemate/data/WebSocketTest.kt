@@ -353,7 +353,7 @@ class WebSocketTest {
         val threw = AtomicBoolean(false)
         val flakySink = object : WsSink {
             override fun onOpen(id: ULong) {
-                if (threw.compareAndSet(false, true)) throw IllegalStateException("simulated JNI failure")
+                if (threw.compareAndSet(false, true)) error("simulated JNI failure")
                 events += "open"
             }
 

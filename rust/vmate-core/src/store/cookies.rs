@@ -366,7 +366,12 @@ impl SessionCookies {
     /// Whether `place` is active in the store `held` names.
     fn held_in(place: &Place, held: Held<'_>) -> bool {
         match (place, held) {
-            (Place::Own { owner: Some(owner), .. }, Held::Own(id)) => Arc::ptr_eq(owner, id),
+            (
+                Place::Own {
+                    owner: Some(owner), ..
+                },
+                Held::Own(id),
+            ) => Arc::ptr_eq(owner, id),
             (Place::Shared(current), Held::Shared(gate)) => Arc::ptr_eq(&current.gate, gate),
             _ => false,
         }
@@ -411,7 +416,10 @@ impl SessionCookies {
         }
         if was_active {
             let mut active = lock(&shared.active);
-            if active.upgrade().is_some_and(|active| Arc::ptr_eq(&active, self)) {
+            if active
+                .upgrade()
+                .is_some_and(|active| Arc::ptr_eq(&active, self))
+            {
                 *active = Weak::new();
             }
         }

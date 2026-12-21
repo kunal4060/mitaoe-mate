@@ -599,10 +599,10 @@ impl Core {
             reason = "traced_sync already logs the error"
         )]
         let _ = traced_sync("password_rejected_on_server", &flow, || {
-            if self.has_account() {
-                if let Some(username) = self.student() {
-                    self.set_server_rejected(&username, true);
-                }
+            if self.has_account()
+                && let Some(username) = self.student()
+            {
+                self.set_server_rejected(&username, true);
             }
             Ok(())
         });

@@ -330,9 +330,7 @@ impl SemesterCalendar {
             .iter()
             .filter(|entry| {
                 let group = entry.group.trim().to_lowercase();
-                group == "general"
-                    || group.starts_with("general ")
-                    || group.starts_with("general(")
+                group == "general" || group.starts_with("general ") || group.starts_with("general(")
             })
             .collect();
         let entries = if general.is_empty() {
@@ -507,9 +505,7 @@ impl SemesterCalendar {
                     && !self.entry_on(fat).is_some_and(|entry| {
                         matches!(
                             entry.mark,
-                            CalendarMark::Holiday
-                                | CalendarMark::NoClasses
-                                | CalendarMark::Exam
+                            CalendarMark::Holiday | CalendarMark::NoClasses | CalendarMark::Exam
                         )
                     })
             });
@@ -659,21 +655,17 @@ impl SemesterCalendar {
         let Some(next) = a.checked_add(1).filter(|&next| next < b) else {
             return false;
         };
-        self.entries
-            .range(next..b)
-            .any(|(_, entries)| {
-                entries
-                    .iter()
-                    .min_by_key(|entry| entry.mark as u8)
-                    .is_some_and(|entry| {
-                        matches!(
-                            entry.mark,
-                            CalendarMark::Classes
-                                | CalendarMark::Special
-                                | CalendarMark::LabFat
-                        )
-                    })
-            })
+        self.entries.range(next..b).any(|(_, entries)| {
+            entries
+                .iter()
+                .min_by_key(|entry| entry.mark as u8)
+                .is_some_and(|entry| {
+                    matches!(
+                        entry.mark,
+                        CalendarMark::Classes | CalendarMark::Special | CalendarMark::LabFat
+                    )
+                })
+        })
     }
 
     /// The semester's notable days as rows, in date order: holidays, exams,

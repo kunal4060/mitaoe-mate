@@ -428,7 +428,9 @@ async fn the_password_never_goes_without_consent() {
 
     // Unasked without a remembered yes: refused, and nobody is asked.
     let gate = gates::no(&core);
-    let unasked = core.save_password_with("f", "save", false, false, None).await;
+    let unasked = core
+        .save_password_with("f", "save", false, false, None)
+        .await;
     assert!(matches!(unasked, Err(CoreError::ConsentDenied)));
     assert_eq!(gate.asks(), 0);
     assert!(
@@ -443,7 +445,9 @@ async fn the_password_never_goes_without_consent() {
     // A remembered cookie-only yes does NOT let the password go: the grant is scoped to
     // the cookie payload (and its action/server), so the unasked resend is still refused.
     gates::remember(&core, CookieKind::Account);
-    let cookie_only = core.save_password_with("f", "save", false, false, None).await;
+    let cookie_only = core
+        .save_password_with("f", "save", false, false, None)
+        .await;
     assert!(matches!(cookie_only, Err(CoreError::ConsentDenied)));
     assert_eq!(gate.asks(), 0);
     assert!(

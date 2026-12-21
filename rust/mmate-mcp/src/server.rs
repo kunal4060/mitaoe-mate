@@ -624,7 +624,10 @@ fn validate_params(params: &Value, what: &str, allowed: &[&str]) -> Result<(), S
                 return Err(format!("{what} params _meta must be an object"));
             }
         } else if !allowed.contains(&key.as_str()) {
-            return Err(format!("unknown {what} parameter '{}'", bounded_display_label(key)));
+            return Err(format!(
+                "unknown {what} parameter '{}'",
+                bounded_display_label(key)
+            ));
         }
     }
     Ok(())

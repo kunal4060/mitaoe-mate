@@ -347,8 +347,7 @@ fn attendance_percent(
     }
     // The reported figure is the producer's `percent` whenever ERP
     // printed one; the computed figure only fills in under insights.
-    let figure = reported_percent
-        .or_else(|| (insights && sessions_held > 0).then_some(percent));
+    let figure = reported_percent.or_else(|| (insights && sessions_held > 0).then_some(percent));
     figure
         .filter(|p| p.is_finite())
         .map(|p| p.clamp(0.0, 100.0))

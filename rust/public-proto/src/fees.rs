@@ -624,7 +624,10 @@ mod tests {
         // not label an estimate as sourced/dated when it is neither.
         let mut structure = parse_fee_structure(&body(Some("2026-27")), 0).expect("parses");
         structure.source.published_on = None;
-        assert!(structure.estimate("Open").is_err(), "missing published date");
+        assert!(
+            structure.estimate("Open").is_err(),
+            "missing published date"
+        );
 
         // A whitespace-padded date is not the stamp the parser prints.
         let mut structure = parse_fee_structure(&body(Some("2026-27")), 0).expect("parses");
@@ -645,11 +648,17 @@ mod tests {
         ] {
             let mut structure = parse_fee_structure(&body(Some("2026-27")), 0).expect("parses");
             structure.source.source_label = label.to_string();
-            assert!(structure.estimate("Open").is_err(), "bad source label {label:?}");
+            assert!(
+                structure.estimate("Open").is_err(),
+                "bad source label {label:?}"
+            );
         }
         let mut structure = parse_fee_structure(&body(Some("2026-27")), 0).expect("parses");
         structure.source.source_label = "x".repeat(257);
-        assert!(structure.estimate("Open").is_err(), "over-long source label");
+        assert!(
+            structure.estimate("Open").is_err(),
+            "over-long source label"
+        );
 
         // Components that do not sum to the total refuse the whole
         // structure in the parser; estimating from the total anyway
@@ -659,7 +668,10 @@ mod tests {
             name: "Mock A".to_string(),
             amount_paise: 1,
         }];
-        assert!(structure.estimate("Open").is_err(), "component sum mismatch");
+        assert!(
+            structure.estimate("Open").is_err(),
+            "component sum mismatch"
+        );
     }
 
     #[test]
@@ -680,7 +692,11 @@ mod tests {
             .estimate(&"y".repeat(500))
             .expect_err("unlisted category")
             .to_string();
-        assert!(error.len() < 1_000, "bounded error, got {} bytes", error.len());
+        assert!(
+            error.len() < 1_000,
+            "bounded error, got {} bytes",
+            error.len()
+        );
         assert!(error.contains("more"), "{error}");
     }
 
@@ -710,7 +726,11 @@ mod tests {
             .estimate(&long)
             .expect_err("duplicate category")
             .to_string();
-        assert!(error.len() < 300, "bounded error, got {} bytes", error.len());
+        assert!(
+            error.len() < 300,
+            "bounded error, got {} bytes",
+            error.len()
+        );
 
         let mut structure = parse_fee_structure(&body(None), 0).expect("parses");
         structure.categories[0].category = "Mock\n\u{202e}evil".to_string();
@@ -729,7 +749,11 @@ mod tests {
         let error = parse_fee_structure(&text, 0)
             .expect_err("bad component amount")
             .to_string();
-        assert!(error.len() < 300, "bounded error, got {} bytes", error.len());
+        assert!(
+            error.len() < 300,
+            "bounded error, got {} bytes",
+            error.len()
+        );
     }
 
     #[test]

@@ -36,9 +36,9 @@ impl PauseReason {
                     .bytes()
                     .next()
                     .is_some_and(|first| first.is_ascii_alphanumeric())
-                && code.bytes().all(|byte| {
-                    byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.')
-                })
+                && code
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
         })
     }
 
@@ -214,9 +214,7 @@ impl SyncHealth {
             // settings validation does, so a tampered count cannot sit
             // active forever or overflow the next increment's meaning.
             None => Self::Active {
-                otp_misses: u32::try_from(misses)
-                    .unwrap_or(0)
-                    .min(MISSES_TO_PAUSE - 1),
+                otp_misses: u32::try_from(misses).unwrap_or(0).min(MISSES_TO_PAUSE - 1),
             },
         }
     }

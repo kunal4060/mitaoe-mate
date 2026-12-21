@@ -308,7 +308,7 @@ internal fun decodeUtf8(bytes: ByteArray): String = try {
         .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
         .decode(java.nio.ByteBuffer.wrap(bytes)).toString()
 } catch (e: java.nio.charset.CharacterCodingException) {
-    throw ProtocolException("invalid UTF-8")
+    throw ProtocolException("invalid UTF-8").apply { initCause(e) }
 }
 
 internal fun upgradeRequest(url: URI, key: String, headers: List<Pair<String, String>> = emptyList()): String {

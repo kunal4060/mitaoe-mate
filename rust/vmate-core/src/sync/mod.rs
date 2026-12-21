@@ -641,7 +641,7 @@ pub(crate) fn next_after(ids: &[String], last: Option<&str>) -> Option<String> {
     };
     let at = ids.iter().position(|id| id == last).unwrap_or(0);
     (1..=ids.len())
-        .map(|step| &ids[(at + step) % ids.len()])
+        .filter_map(|step| ids.get((at + step) % ids.len()))
         .find(|id| id.as_str() != last)
         .cloned()
         .or_else(|| Some(first.clone()))
@@ -938,7 +938,9 @@ impl Run {
         }
         // Recent biometric days not final yet, so campus times build up over the semester.
         // Today refreshes at most every 6h in background; older incomplete days once per 12h.
-        let complete = self.source.complete_days(flow, today.saturating_sub(13), today);
+        let complete = self
+            .source
+            .complete_days(flow, today.saturating_sub(13), today);
         let days = settings.tunable(TunableKey::SyncBiometricDays);
         let days = biometric_days(today, &complete, usize::try_from(days).unwrap_or(0));
         for day in days {
@@ -984,7 +986,7 @@ impl Run {
         let results =
             futures::future::join_all(pages.into_iter().map(|page| self.page(page))).await;
         for stop in [Stop::Rejected, Stop::Cancelled, Stop::Otp] {
-            if results.iter().any(|result| *result == Err(stop)) {
+            if results.contains(&Err(stop)) {
                 return Err(stop);
             }
         }

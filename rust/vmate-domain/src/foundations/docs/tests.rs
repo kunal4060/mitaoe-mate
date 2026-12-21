@@ -675,6 +675,9 @@ fn duplicate_id_reducers_act_on_every_twin_and_negative_page_is_rejected() {
     assert!(docs.iter().all(|d| d.page == 0 && d.zoom == 1.0));
     assert!(save_view(&mut docs, "dup", 3, 1.5));
     assert!(docs.iter().all(|d| d.page == 3));
-    assert_eq!(remove_doc(&mut docs, "dup").map(|d| d.id), Some("dup".into()));
+    assert_eq!(
+        remove_doc(&mut docs, "dup").map(|d| d.id),
+        Some("dup".into())
+    );
     assert!(docs.is_empty());
 }

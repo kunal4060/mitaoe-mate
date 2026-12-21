@@ -387,10 +387,7 @@ pub fn host(url: &str) -> String {
         }
         None => (None, trimmed),
     };
-    let authority = rest
-        .split(['/', '?', '#', '\\'])
-        .next()
-        .unwrap_or(rest);
+    let authority = rest.split(['/', '?', '#', '\\']).next().unwrap_or(rest);
     let authority = authority
         .rsplit_once('@')
         .map_or(authority, |(_, host)| host)
@@ -434,7 +431,7 @@ pub fn host(url: &str) -> String {
 fn canonical_port(authority: &str, scheme: Option<&str>) -> String {
     let (name, port) = if let Some(rest) = authority.strip_prefix('[') {
         match rest.split_once(']') {
-            Some((inside, "")) => return authority.to_owned(),
+            Some((_, "")) => return authority.to_owned(),
             Some((inside, after)) => match after.strip_prefix(':') {
                 Some(port) => (format!("[{inside}]"), port),
                 None => return authority.to_owned(),

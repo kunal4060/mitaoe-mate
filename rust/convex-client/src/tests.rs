@@ -536,8 +536,8 @@ fn a_stale_auth_error_does_not_drop_the_fresh_token() {
     assert!(
         sent.iter().any(|message| matches!(
             message,
-            ClientMessage::Authenticate { token: AuthenticationToken::User(ref jwt), .. }
-                if jwt == "jwt-2"
+            ClientMessage::Authenticate { token: AuthenticationToken::User(jwt), .. }
+                if jwt.as_str() == "jwt-2"
         )),
         "the fresh token is resent: {sent:?}"
     );
@@ -552,9 +552,7 @@ fn a_panicking_subscriber_callback_does_not_break_the_client() {
         .client
         .subscribe("bad path!", json!({}), |_| panic!("subscriber bug"));
     let (updates, on_update) = recorder();
-    harness
-        .client
-        .subscribe("also bad!", json!({}), on_update);
+    harness.client.subscribe("also bad!", json!({}), on_update);
     assert_eq!(updates.lock().unwrap().len(), 1);
 }
 
@@ -1268,10 +1266,7 @@ fn a_cached_value_waits_for_the_new_identity() {
         version(2, 1, 12),
         vec![updated(0, json!({ "regno": "new" }))],
     ));
-    assert_eq!(
-        *read.lock().unwrap(),
-        vec![Ok(json!({ "regno": "new" }))]
-    );
+    assert_eq!(*read.lock().unwrap(), vec![Ok(json!({ "regno": "new" }))]);
 }
 
 #[test]
@@ -1329,11 +1324,7 @@ fn results_for_unsubscribed_queries_are_not_retained() {
 fn a_rejected_transition_does_not_advance_the_observed_timestamp() {
     use super::base_client::BaseConvexClient;
     let mut base = BaseConvexClient::new();
-    let rejected = base.receive_message(transition(
-        version(9, 0, 90),
-        version(10, 0, 100),
-        vec![],
-    ));
+    let rejected = base.receive_message(transition(version(9, 0, 90), version(10, 0, 100), vec![]));
     assert!(rejected.is_err());
     assert_eq!(base.max_observed_timestamp(), None);
 
@@ -1341,11 +1332,7 @@ fn a_rejected_transition_does_not_advance_the_observed_timestamp() {
     let mut base = BaseConvexClient::new();
     base.receive_message(transition(version(0, 0, 0), version(1, 1, 10), vec![]))
         .unwrap();
-    let regressed = base.receive_message(transition(
-        version(1, 1, 10),
-        version(1, 1, 9),
-        vec![],
-    ));
+    let regressed = base.receive_message(transition(version(1, 1, 10), version(1, 1, 9), vec![]));
     assert!(regressed.is_err(), "ts must not move backwards");
     assert_eq!(
         base.max_observed_timestamp(),
@@ -1417,7 +1404,10 @@ fn a_dollar_prefixed_argument_name_is_refused() {
         .client
         .mutation("vtop:fetch", json!({ "$bytes": "AQID" }))
         .now_or_never();
-    assert!(matches!(refused, Some(Err(CallError::Message(_)))), "{refused:?}");
+    assert!(
+        matches!(refused, Some(Err(CallError::Message(_)))),
+        "{refused:?}"
+    );
 }
 
 #[test]

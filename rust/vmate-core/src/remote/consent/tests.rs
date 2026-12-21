@@ -218,7 +218,7 @@ fn core(name: &str) -> Core {
 /// `std::env::temp_dir()` is not isolation: `SettingsStore::open` caches
 /// process-wide by directory, so every core on it shares one settings
 /// store and one `<temp>/settings.json` with parallel tests.
-fn unique_dir(tag: &str) -> std::path::PathBuf {
+fn unique_dir(tag: &str) -> PathBuf {
     static SEQ: AtomicU64 = AtomicU64::new(0);
     let dir = std::env::temp_dir().join(format!(
         "vmate-core-consent-{tag}-{}-{}",
@@ -554,7 +554,8 @@ impl AppEvents for ManualEvents {
     fn on_background_problem(&self, _problem: Problem) {}
     fn on_handover_status(&self, _flow: String, _request_id: String, _status: HandoverStatus) {}
     fn is_flow_unattended(&self, flow: String) -> bool {
-        if let Some(events) = self.leave_during_callback.lock().unwrap().take() {
+        let leave = self.leave_during_callback.lock().unwrap().take();
+        if let Some(events) = leave {
             events.set_shown_for_test(false);
         }
         self.unattended.lock().unwrap().contains(&flow)
@@ -1103,10 +1104,7 @@ fn cookie_timeout_does_not_deny_a_coalesced_waiter() {
     assert_eq!(core.shared.consent().machine.cookie_prompt_count(), 1);
     clock.advance(100);
     // The first waiter's time is up; the dialog stays for the second.
-    assert_eq!(
-        futures_lite::future::block_on(first),
-        CookieAnswer::Deny
-    );
+    assert_eq!(futures_lite::future::block_on(first), CookieAnswer::Deny);
     let ConsentAsk::Cookie { id, .. } = events.current() else {
         panic!("dialog should remain for second waiter");
     };
@@ -1212,10 +1210,7 @@ fn forgetting_a_kind_denies_its_open_prompt() {
     assert!(matches!(events.current(), ConsentAsk::Cookie { .. }));
     core.forget_cookie_consent("f".into(), CookieKind::Account)
         .unwrap();
-    assert_eq!(
-        futures_lite::future::block_on(asked),
-        CookieAnswer::Deny
-    );
+    assert_eq!(futures_lite::future::block_on(asked), CookieAnswer::Deny);
     assert_eq!(events.current(), ConsentAsk::None);
     let _ = fs::remove_dir_all(&core.dir);
 }
@@ -1235,10 +1230,7 @@ fn forget_cancels_open_prompts() {
     ));
     assert!(futures_lite::future::block_on(futures_lite::future::poll_once(&mut asked)).is_none());
     forget(&core.shared);
-    assert_eq!(
-        futures_lite::future::block_on(asked),
-        CookieAnswer::Deny
-    );
+    assert_eq!(futures_lite::future::block_on(asked), CookieAnswer::Deny);
     assert_eq!(events.current(), ConsentAsk::None);
     // Regno sheet.
     let (core, _clock, events) = manual_core();
@@ -1335,11 +1327,7 @@ fn remembered_scope_names_the_canonical_origin_only() {
         "https://example.com:443/other",
         false,
     )));
-    for other in [
-        "example.com",
-        "http://example.com",
-        "https://evil.example",
-    ] {
+    for other in ["example.com", "http://example.com", "https://evil.example"] {
         assert!(
             !block_on(allowed(
                 &core.shared,

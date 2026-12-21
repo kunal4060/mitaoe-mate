@@ -62,8 +62,9 @@ pub(super) fn mosaic(
     if i64::from(window_end) - i64::from(first_day) > 732 {
         return None;
     }
-    let start = first_day
-        .saturating_sub(i32::from(vtop_proto::dates::weekday(i64::from(first_day)).mon0()));
+    let start = first_day.saturating_sub(i32::from(
+        vtop_proto::dates::weekday(i64::from(first_day)).mon0(),
+    ));
     let end = window_end
         .saturating_add(6 - i32::from(vtop_proto::dates::weekday(i64::from(window_end)).mon0()));
     let cells = (start..=end)
@@ -215,15 +216,16 @@ pub(super) fn arc(
     keep.dedup();
     // A comeback fell first: a low at the line's first point is a climb from a
     // bad start, never "down to" a point it was never above.
-    let shape = if low > 0 && last - low_percent >= f64::from(COMEBACK_POINTS) && low + 1 < line.len() {
-        WrappedArcShape::Comeback
-    } else if first - last >= f64::from(COMEBACK_POINTS) {
-        WrappedArcShape::Slide
-    } else if last - first >= f64::from(COMEBACK_POINTS) {
-        WrappedArcShape::Climb
-    } else {
-        WrappedArcShape::Steady
-    };
+    let shape =
+        if low > 0 && last - low_percent >= f64::from(COMEBACK_POINTS) && low + 1 < line.len() {
+            WrappedArcShape::Comeback
+        } else if first - last >= f64::from(COMEBACK_POINTS) {
+            WrappedArcShape::Slide
+        } else if last - first >= f64::from(COMEBACK_POINTS) {
+            WrappedArcShape::Climb
+        } else {
+            WrappedArcShape::Steady
+        };
     let exams = exam_spans(calendar, first_day, window_end);
     Some(WrappedArc {
         peak: line.get(peak)?.clone(),

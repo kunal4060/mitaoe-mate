@@ -106,8 +106,7 @@ impl Queue {
                 if left.is_zero() {
                     break Err(NoSlot::TimedOut);
                 }
-                match tokio::time::timeout(left.min(PING_WRITE_TIMEOUT), peer.send(ping())).await
-                {
+                match tokio::time::timeout(left.min(PING_WRITE_TIMEOUT), peer.send(ping())).await {
                     Ok(Ok(())) => {}
                     Ok(Err(_)) => break Err(NoSlot::Gone),
                     Err(_) if left <= PING_WRITE_TIMEOUT => break Err(NoSlot::TimedOut),

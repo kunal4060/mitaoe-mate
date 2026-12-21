@@ -120,7 +120,10 @@ fn two_unattended_guards_on_one_flow_do_not_clear_each_other() {
     let second = events.mark_unattended("sync");
     assert!(events.is_flow_unattended("sync"));
     drop(first);
-    assert!(events.is_flow_unattended("sync"), "second guard still holds");
+    assert!(
+        events.is_flow_unattended("sync"),
+        "second guard still holds"
+    );
     drop(second);
     assert!(!events.is_flow_unattended("sync"));
 }

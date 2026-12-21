@@ -309,11 +309,13 @@ mod tests {
         assert!(!FeatureFlags::server_only().any_server());
         // The backup flag alone is a server-backed capability (cached flag
         // bits can carry it without the others), so proof/admission must run.
-        assert!(FeatureFlags {
-            vitian_backup: true,
-            ..FeatureFlags::server_only()
-        }
-        .any_server());
+        assert!(
+            FeatureFlags {
+                vitian_backup: true,
+                ..FeatureFlags::server_only()
+            }
+            .any_server()
+        );
 
         let enabled = FeatureFlags::resolve(true, true, &empty);
         assert_eq!(enabled, FeatureFlags::all_enabled());

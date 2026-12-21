@@ -432,7 +432,11 @@ fn demo_rejects_malformed_or_missing_required_bundle_fields() {
 #[test]
 fn keys_encode_delimiters_so_arguments_cannot_collide() {
     assert_ne!(
-        key("full_attendance", Some("AP1"), &[("course_id", "C1&type=TH")]),
+        key(
+            "full_attendance",
+            Some("AP1"),
+            &[("course_id", "C1&type=TH")]
+        ),
         key(
             "full_attendance",
             Some("AP1"),
@@ -457,7 +461,8 @@ async fn demo_page_falls_back_to_embedded_bundle_when_disk_bundle_is_unusable() 
         ("corrupt", Some("not json")),
         ("future", Some(r#"{"schema":99,"pages":{}}"#)),
     ] {
-        let dir = std::env::temp_dir().join(format!("vmate-core-demo-{name}-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("vmate-core-demo-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         if let Some(disk) = disk {
@@ -497,7 +502,11 @@ fn record_demo_never_overwrites_a_corrupt_recording() {
     // An empty file is how a recording starts.
     fs::write(dir.join(RECORD), "").unwrap();
     core.record_demo("profile", None, &[], &serde_json::json!({"name": "x"}));
-    assert!(fs::read_to_string(dir.join(RECORD)).unwrap().contains("profile"));
+    assert!(
+        fs::read_to_string(dir.join(RECORD))
+            .unwrap()
+            .contains("profile")
+    );
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -523,8 +532,8 @@ fn exiting_preview_drives_the_phase_off_the_demo_at_once() {
     let runtime = Arc::new(crate::runtime::Runtime::simulated(clock));
     let fs_dyn: Arc<dyn crate::store::fs::FileSystem> = fs;
     let shared = crate::Shared::for_sim(fs_dyn.clone(), runtime.clone());
-    let core = Core::open_with_fs_and_runtime("/sim/data", "/sim/cache", fs_dyn, runtime, shared)
-        .unwrap();
+    let core =
+        Core::open_with_fs_and_runtime("/sim/data", "/sim/cache", fs_dyn, runtime, shared).unwrap();
     futures_lite::future::block_on(core.open_demo_preview("f", BUNDLE.as_bytes().to_vec()))
         .unwrap();
     assert_eq!(
@@ -574,7 +583,10 @@ fn persistent_demo_sign_in_reads_back_the_pick_it_saved() {
 }
 
 #[tokio::test]
-#[allow(clippy::await_holding_lock, reason = "the held write guard is what parks demo_page")]
+#[allow(
+    clippy::await_holding_lock,
+    reason = "the held write guard is what parks demo_page"
+)]
 async fn demo_page_refuses_a_slot_replaced_while_it_was_reading() {
     // The demo session ends (preview exit / sign-out) while `demo_page`
     // waits on the slot read: the old slot still says demo, and serving

@@ -529,9 +529,7 @@ pub fn push_asker(data: &HashMap<String, String>) -> Option<HandoverAsker> {
         .filter(|ip| ip.len() <= 45 && ip.parse::<std::net::IpAddr>().is_ok())
         .map(|address| AskerIp {
             address: address.into(),
-            seen: data
-                .get("ipSeen")
-                .is_some_and(|seen| seen.trim() == "1"),
+            seen: data.get("ipSeen").is_some_and(|seen| seen.trim() == "1"),
         });
     Some(HandoverAsker {
         key_label: key_label.into(),

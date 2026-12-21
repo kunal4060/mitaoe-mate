@@ -154,11 +154,9 @@ pub(super) fn assessment_kind(title: &str) -> &'static str {
             .any(|token| {
                 stems.iter().any(|stem| {
                     token == *stem
-                        || token
-                            .strip_prefix(stem)
-                            .is_some_and(|rest| {
-                                !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit())
-                            })
+                        || token.strip_prefix(stem).is_some_and(|rest| {
+                            !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit())
+                        })
                 })
             })
     };
@@ -220,7 +218,7 @@ pub(super) fn full_marks(marks: &Marks) -> Option<WrappedFullMarks> {
         // An absence with a stray full score printed beside it is not
         // a full mark (marks.rs already gains it nothing).
         .filter(|(_, a)| {
-            a.band != crate::marks::ScoreBand::Absent
+            a.band != ScoreBand::Absent
                 && a.max > 0.0
                 && a.scored.is_some_and(|scored| scored >= a.max)
         })

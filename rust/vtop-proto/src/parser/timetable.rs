@@ -117,10 +117,7 @@ impl Registration {
         let course = compact_text_cow(course);
         // "CSE-1001 - Name (Type)": the separator is the spaced hyphen, so
         // a hyphen inside the code does not split it.
-        let Some((code, rest)) = course
-            .split_once(" - ")
-            .or_else(|| course.split_once('-'))
-        else {
+        let Some((code, rest)) = course.split_once(" - ").or_else(|| course.split_once('-')) else {
             return;
         };
         let code_str = code.trim();

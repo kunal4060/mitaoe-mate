@@ -282,10 +282,8 @@ mod tests {
         // Own directory, not bare temp_dir(): SettingsStore caches
         // process-wide by directory, so temp_dir() shares one store (and
         // <temp>/settings.json) with every parallel test doing the same.
-        let dir = std::env::temp_dir().join(format!(
-            "vmate-core-disabled-prover-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("vmate-core-disabled-prover-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let core = Core::for_test(dir);

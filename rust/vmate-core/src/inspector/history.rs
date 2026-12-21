@@ -289,7 +289,7 @@ pub(crate) fn activity_trim(cache_dir: String, max: u64) {
             break;
         };
         size -= at as u64 + 1;
-        rest = &rest[at + 1..];
+        rest = rest.get(at + 1..).unwrap_or_default();
     }
     if let Err(error) = write_atomic(&path, rest) {
         warn!(src = "activity", %error, "history not trimmed");

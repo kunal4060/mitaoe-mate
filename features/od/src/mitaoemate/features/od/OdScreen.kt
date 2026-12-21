@@ -224,8 +224,8 @@ fun OdScreen(records: List<OdRecord> = mockOdRecords, currentSemester: String? =
                     "od.apply",
                     Lucide.PenLine,
                     supporting = "Applying opens in a later version — records are read-only for now",
-                    // Behind odApplyEnabled (off): a write, v1.1 two-step.
-                    enabled = odApplyEnabled,
+                    // Behind OD_APPLY_ENABLED (off): a write, v1.1 two-step.
+                    enabled = OD_APPLY_ENABLED,
                 )
             }
         }

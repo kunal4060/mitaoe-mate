@@ -707,7 +707,7 @@ class VtopCookiesTest {
     }
 
     private class FailingSealer : CookieSealer {
-        override fun seal(plain: ByteArray): ByteArray = throw IllegalStateException("no keystore")
+        override fun seal(plain: ByteArray): ByteArray = error("no keystore")
         override fun open(sealed: ByteArray): CookieOpen = CookieOpen.WrongKey
     }
 

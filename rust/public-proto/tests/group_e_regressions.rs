@@ -157,9 +157,7 @@ fn supersession_matches_exam_labels_across_print_shapes() {
         );
         let mut calendar = parse_calendar(&calendar_body, NOW).expect("calendar");
         let timetable_body = feed(
-            &format!(
-                "Published: 2099-09-01\nExam: {timetable_exam}\nAcademic-Year: 2099-2100"
-            ),
+            &format!("Published: 2099-09-01\nExam: {timetable_exam}\nAcademic-Year: 2099-2100"),
             "2099-10-05 | 10:00-12:00 | MOCK301",
         );
         let timetable = parse_exam_timetable(&timetable_body, NOW).expect("timetable");
@@ -231,7 +229,10 @@ fn exam_timetable_refuses_duplicate_slots_and_garbage_academic_year() {
          2099-10-05 | 10:00-12:00 | MOCK301 | Mock DS | Sem 5 | Block B",
     );
     assert_eq!(
-        parse_exam_timetable(&body, NOW).expect("split batch").slots.len(),
+        parse_exam_timetable(&body, NOW)
+            .expect("split batch")
+            .slots
+            .len(),
         2
     );
     // A year label with no start year can never pass the
@@ -603,9 +604,7 @@ fn study_link_counts_require_real_grouping() {
     for count in ["1,2,3", "12,34"] {
         let body = feed(
             "Published: 2099-07-01",
-            &format!(
-                "Mock PYQ | pyq | https://example.invalid/pyq | {count} | Mock credit"
-            ),
+            &format!("Mock PYQ | pyq | https://example.invalid/pyq | {count} | Mock credit"),
         );
         assert!(parse_study_links(&body, NOW).is_err(), "{count}");
     }
@@ -645,7 +644,11 @@ fn contact_link_warnings_apply_the_parser_allowlist() {
     // and a plain mailto stays warning-free.
     let warnings = contact("http://example.invalid/opac").link_warnings();
     assert!(warnings.iter().any(|w| w.contains("never embed")));
-    assert!(contact("mailto:mock@example.invalid").link_warnings().is_empty());
+    assert!(
+        contact("mailto:mock@example.invalid")
+            .link_warnings()
+            .is_empty()
+    );
 }
 
 #[test]
@@ -687,10 +690,7 @@ fn exam_half_parsed_range_is_both_ends_or_neither() {
         parse_time_range("10:00\u{2212}12:00"),
         (Some(600), Some(720))
     );
-    assert_eq!(
-        parse_time_range("10:00\tto\t12:00"),
-        (Some(600), Some(720))
-    );
+    assert_eq!(parse_time_range("10:00\tto\t12:00"), (Some(600), Some(720)));
 }
 
 #[test]
@@ -781,7 +781,10 @@ fn exact_duplicate_rows_are_refused_in_calendar_contacts_and_jobs() {
         "Mock Role | Mock Co | Pune | 6-9 LPA | 2099-08-28 |\n\
          Mock Role | Mock Co | Remote | 6-9 LPA | 2099-08-28 |",
     );
-    assert!(parse_alumni_jobs(&body, NOW).is_ok(), "different location stays");
+    assert!(
+        parse_alumni_jobs(&body, NOW).is_ok(),
+        "different location stays"
+    );
 }
 
 #[test]
@@ -847,7 +850,10 @@ fn exam_duplicate_scan_sees_split_batch_interleaved_repeat() {
          2099-10-05 | 10:00-12:00 | MOCK301 | Mock DS | Sem 5 | Block B",
     );
     assert_eq!(
-        parse_exam_timetable(&body, NOW).expect("split batch").slots.len(),
+        parse_exam_timetable(&body, NOW)
+            .expect("split batch")
+            .slots
+            .len(),
         2
     );
 }
@@ -923,9 +929,18 @@ fn printed_dates_keep_their_printed_shape() {
     ] {
         assert_eq!(parse_flexible_date(bad), None, "{bad}");
     }
-    assert_eq!(parse_flexible_date("5 Oct 2026").as_deref(), Some("2026-10-05"));
-    assert_eq!(parse_flexible_date("5/10/2026").as_deref(), Some("2026-10-05"));
-    assert_eq!(parse_flexible_date("2026-10-5").as_deref(), Some("2026-10-05"));
+    assert_eq!(
+        parse_flexible_date("5 Oct 2026").as_deref(),
+        Some("2026-10-05")
+    );
+    assert_eq!(
+        parse_flexible_date("5/10/2026").as_deref(),
+        Some("2026-10-05")
+    );
+    assert_eq!(
+        parse_flexible_date("2026-10-5").as_deref(),
+        Some("2026-10-05")
+    );
 }
 
 #[test]
@@ -990,7 +1005,10 @@ fn feed_cells_refuse_bidi_and_control_characters() {
         "Published: 2099-07-01",
         "Mock \u{202e}ecruos | holiday | 2099-08-15",
     );
-    assert!(parse_calendar(&body, NOW).is_err(), "bidi override in title");
+    assert!(
+        parse_calendar(&body, NOW).is_err(),
+        "bidi override in title"
+    );
     let body = feed(
         "Published: 2099-07-01",
         "Mock \u{2066}title\u{2069} | holiday | 2099-08-15",

@@ -338,7 +338,15 @@ fn secret_box_refuses_names_that_escape_the_data_dir() {
     let dir = temp_dir("secret-box-names");
     let secrets = Arc::new(FakeSecretPort::new(b"k1"));
     let boxed = secret_box(secrets.clone(), dir.clone());
-    for bad in ["../settings", "/abs/path", "a/b", "..", ".hidden", "", "a..b"] {
+    for bad in [
+        "../settings",
+        "/abs/path",
+        "a/b",
+        "..",
+        ".hidden",
+        "",
+        "a..b",
+    ] {
         assert!(boxed.seal(bad.into(), b"x".to_vec()).is_err(), "{bad}");
         assert!(boxed.open(bad.into()).is_err(), "{bad}");
         assert!(boxed.remove(bad.into()).is_err(), "{bad}");

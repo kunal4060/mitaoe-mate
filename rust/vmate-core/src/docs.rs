@@ -281,9 +281,7 @@ impl Core {
         // A no-op (forgetting/moving an untracked uri, re-recording the same
         // entry) must not fail on a full disk as if a real change had not
         // landed: the caller gates file deletion on this result.
-        if next == self.shared.docs().downloads
-            && !self.shared.docs().downloads_needs_rewrite
-        {
+        if next == self.shared.docs().downloads && !self.shared.docs().downloads_needs_rewrite {
             return Ok(());
         }
         if let Err(error) = self.persist_downloads(&next) {
@@ -645,6 +643,10 @@ impl Core {
         if self.is_demo_preview() {
             return;
         }
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "traced_sync already logs the error"
+        )]
         let _ = traced_sync("docs_pending", flow, || {
             let _write = self.shared.docs_write();
             let before = clean_pending(self.read_pending());

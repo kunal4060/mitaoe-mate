@@ -47,7 +47,7 @@ impl VtopConfig {
         let port_ok = match authority.strip_prefix('[') {
             Some(v6) => match v6.split_once(']') {
                 Some((_, "")) => true,
-                Some((_, rest)) => rest.strip_prefix(':').is_some_and(|port| valid_port(port)),
+                Some((_, rest)) => rest.strip_prefix(':').is_some_and(valid_port),
                 None => false,
             },
             None => match authority.rsplit_once(':') {
@@ -66,7 +66,9 @@ impl VtopConfig {
             // `0x7f000001` as 127.0.0.1, so the origin string compared
             // against redirect/response URLs would never match the host
             // actually dialled; `999.1.1.1` dials nothing at all.
-            let numeric = host.bytes().all(|byte| byte.is_ascii_digit() || byte == b'.')
+            let numeric = host
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || byte == b'.')
                 || host.to_ascii_lowercase().starts_with("0x");
             let canonical_quad = {
                 let parts: Vec<&str> = host.split('.').collect();

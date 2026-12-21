@@ -111,9 +111,7 @@ pub(super) fn trip(from: i32, to: i32, on_campus: &HashSet<i32>) -> Option<(i32,
     punches.sort_unstable();
     let (mut best, mut start): (Option<(i64, i64)>, i64) = (None, i64::from(from));
     for punch in punches.into_iter().chain([i64::from(to) + 1]) {
-        if punch > start
-            && best.is_none_or(|(a, b)| punch - start > b - a + 1)
-        {
+        if punch > start && best.is_none_or(|(a, b)| punch - start > b - a + 1) {
             best = Some((start, punch - 1));
         }
         start = punch + 1;
@@ -213,7 +211,7 @@ pub(super) fn is_hostel(punch: &Punch) -> bool {
 
 /// Hostellers only: none under [`BIOMETRIC_MIN_DAYS`] days out of the hostel.
 pub(super) fn hostel(days: &[BiometricDay]) -> Option<WrappedHostel> {
-    let (mut out_days, mut out_minutes) = (0, 0);
+    let (mut out_days, mut out_minutes): (i32, i32) = (0, 0);
     let (mut halves, mut naps) = ([0; HALF_HOURS], [0; 7]);
     for day in days {
         // In time order, with a time. Sorted by minute, not merely
@@ -261,7 +259,9 @@ pub(super) fn hostel(days: &[BiometricDay]) -> Option<WrappedHostel> {
         }
         out_days += 1;
         out_minutes = out_minutes.saturating_add(
-            out.iter().map(|(from, to)| to.saturating_sub(*from)).fold(0i32, i32::saturating_add),
+            out.iter()
+                .map(|(from, to)| to.saturating_sub(*from))
+                .fold(0i32, i32::saturating_add),
         );
         for (at, half) in halves.iter_mut().enumerate() {
             let middle = DAY_START + 30 * at as i32 + 15;
@@ -291,7 +291,7 @@ pub(super) fn hostel(days: &[BiometricDay]) -> Option<WrappedHostel> {
 
 /// None with class punches on fewer than [`BIOMETRIC_MIN_DAYS`] days.
 pub(super) fn moves(days: &[BiometricDay]) -> Option<WrappedMoves> {
-    let (mut floors, mut class_days) = (0, 0);
+    let (mut floors, mut class_days): (i32, i32) = (0, 0);
     let mut hops: Option<(i32, i32)> = None;
     let mut rooms: HashSet<(String, String)> = HashSet::new();
     for day in days {

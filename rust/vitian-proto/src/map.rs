@@ -901,10 +901,7 @@ mod tests {
         assert_eq!(short_number("88.0"), "88");
         assert_eq!(short_number("00042"), "42");
         assert_eq!(short_number("-0"), "0");
-        assert_eq!(
-            short_number("99999999999999999999"),
-            "99999999999999999999"
-        );
+        assert_eq!(short_number("99999999999999999999"), "99999999999999999999");
         assert_eq!(short_number("NaN"), "NaN");
         assert_eq!(short_number("inf"), "inf");
         assert!(!same_person("Dr.", ""));

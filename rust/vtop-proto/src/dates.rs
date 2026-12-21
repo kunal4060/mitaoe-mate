@@ -235,8 +235,8 @@ pub fn day_number(day: i64, month: i64, year: i64) -> i64 {
     let year = i128::from(year) - i128::from(month <= 2);
     let era = year.div_euclid(400);
     let year_of_era = year.rem_euclid(400);
-    let day_of_year = (153 * ((i128::from(month) + 9).rem_euclid(12)) + 2) / 5
-        + (i128::from(day) - 1);
+    let day_of_year =
+        (153 * ((i128::from(month) + 9).rem_euclid(12)) + 2) / 5 + (i128::from(day) - 1);
     let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
     let days = era * 146_097 + day_of_era - 719_468;
     i64::try_from(days).unwrap_or(if days < 0 { i64::MIN } else { i64::MAX })

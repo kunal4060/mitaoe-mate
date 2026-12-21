@@ -539,8 +539,14 @@ fn a_duplicate_start_drops_the_new_ticket_and_keeps_the_live_run() {
     let (duplicate, effects) = q.start(ap1(PageId::Marks));
     assert_ne!(duplicate, running);
     assert_eq!(effects, [QueueEffect::Drop(duplicate)]);
-    assert!(q.0.active(&ap1(PageId::Marks)).is_some_and(|t| t.id == running));
+    assert!(
+        q.0.active(&ap1(PageId::Marks))
+            .is_some_and(|t| t.id == running)
+    );
     // The live run still finishes normally afterwards.
-    q.on(finished(running, ap1(PageId::Marks), Outcome::Succeeded), 1_000);
+    q.on(
+        finished(running, ap1(PageId::Marks), Outcome::Succeeded),
+        1_000,
+    );
     assert!(q.0.succeeded_within(&ap1(PageId::Marks), 60_000, 1_000));
 }

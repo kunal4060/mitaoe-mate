@@ -168,14 +168,16 @@ pub fn parse_contacts(text: &str, fetched_at_unix: u64) -> PublicResult<Contacts
         return Err(PublicError::layout(FEED, "no contact rows found"));
     }
     let mut contacts = Vec::new();
-    let mut seen_contacts: HashSet<(
+    // (name, kind, email, phone, url, note).
+    type ContactKey = (
         String,
         ContactKind,
         Option<String>,
         Option<String>,
         Option<String>,
         Option<String>,
-    )> = HashSet::new();
+    );
+    let mut seen_contacts: HashSet<ContactKey> = HashSet::new();
     for row in &rows {
         check_row_width(FEED, row, 6)?;
         let contact = SupportContact {
@@ -259,9 +261,7 @@ pub fn parse_contacts(text: &str, fetched_at_unix: u64) -> PublicResult<Contacts
 /// usual length bounds apply so a feed cannot store a kilobyte
 /// "address" as a reachable channel.
 fn is_plausible_email(email: &str) -> bool {
-    if email.len() > 254
-        || email.chars().any(|c| c.is_whitespace() || c.is_control())
-    {
+    if email.len() > 254 || email.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return false;
     }
     let Some((local, domain)) = email.split_once('@') else {

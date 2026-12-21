@@ -179,9 +179,9 @@ pub fn is_excluded_menu_label(section: &str, label: &str) -> bool {
     let standalone_pay = {
         let bytes = label.as_bytes();
         let is_pay_word = |start: usize, end: usize| {
-            label
-                .get(start..end)
-                .is_some_and(|w| w.eq_ignore_ascii_case("pay") || w.eq_ignore_ascii_case("payments"))
+            label.get(start..end).is_some_and(|w| {
+                w.eq_ignore_ascii_case("pay") || w.eq_ignore_ascii_case("payments")
+            })
         };
         let mut found = false;
         let mut word_start: Option<usize> = None;
@@ -750,13 +750,9 @@ pub const INTERNAL_MARKS: PageSpec<InternalMarksData> = PageSpec {
         d.courses.iter().all(|c| {
             blank(&c.course_code)
                 && opt_blank(c.course_name.as_ref())
-                && c.components
-                    .iter()
-                    .all(|m| {
-                        blank(&m.assessment_type)
-                            && number_blank(m.obtained)
-                            && number_blank(m.max)
-                    })
+                && c.components.iter().all(|m| {
+                    blank(&m.assessment_type) && number_blank(m.obtained) && number_blank(m.max)
+                })
         })
     },
 };
@@ -778,9 +774,7 @@ pub const INTERNAL_MARKS_DETAIL: PageSpec<InternalMarksDetailData> = PageSpec {
     is_empty: |d| {
         d.components
             .iter()
-            .all(|m| {
-                blank(&m.assessment_type) && number_blank(m.obtained) && number_blank(m.max)
-            })
+            .all(|m| blank(&m.assessment_type) && number_blank(m.obtained) && number_blank(m.max))
     },
 };
 
@@ -1238,8 +1232,7 @@ mod tests {
     use crate::types::{
         CourseRegisteredData, CourseType, DashboardData, DetailSection, FeeInstallment, FeeKind,
         FeeStatus, FeedbackData, InternalMarkComponent, InternalMarksDetailData, LabelValue,
-        MentorData,
-        Notice, NoticesData, RecordRow, RegisteredCourse, ResultCourse, ResultData,
+        MentorData, Notice, NoticesData, RecordRow, RegisteredCourse, ResultCourse, ResultData,
         StudentDetailData,
     };
 

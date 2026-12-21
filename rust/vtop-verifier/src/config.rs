@@ -52,11 +52,13 @@ fn convex_url(env: &EnvConfig<impl Fn(&str) -> Option<String>>) -> Result<String
         .strip_prefix('[')
         .and_then(|s| s.split_once(']'))
         .map(|(host, _)| host)
-        .unwrap_or_else(|| authority.rsplit_once(':').map_or(authority, |(host, _)| host));
+        .unwrap_or_else(|| {
+            authority
+                .rsplit_once(':')
+                .map_or(authority, |(host, _)| host)
+        });
     let loopback = host.eq_ignore_ascii_case("localhost")
-        || host
-            .parse::<IpAddr>()
-            .is_ok_and(|ip| ip.is_loopback());
+        || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback());
     if scheme.eq_ignore_ascii_case("http") && loopback {
         Ok(url)
     } else {

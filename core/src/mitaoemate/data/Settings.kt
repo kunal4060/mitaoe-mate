@@ -389,7 +389,7 @@ internal class LoadGate<T : Any>(private val timeoutMs: Long = LOAD_TIMEOUT_MS) 
     private suspend fun completedOrTimeout(): T {
         value.get()?.let { return it }
         if (ready.isCompleted) return ready.await()
-        throw IllegalStateException("settings load timed out after ${timeoutMs}ms")
+        error("settings load timed out after ${timeoutMs}ms")
     }
 
     fun load(open: () -> T): T {

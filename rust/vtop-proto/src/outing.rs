@@ -753,9 +753,7 @@ mod tests {
         let far = check_general(&rules, "Home", "Visit", i64::MAX, i64::MAX, i64::MIN);
         assert_ne!(
             far.leaving,
-            Some(LeavingProblem::TooSoon {
-                earliest: i64::MIN
-            })
+            Some(LeavingProblem::TooSoon { earliest: i64::MIN })
         );
         let weekend = WeekendRules {
             purpose_max_length: 50,

@@ -199,17 +199,25 @@ impl Core {
             Ok(_) => "ok".to_string(),
             Err(CallError::Closed) => "offline".to_string(),
             Err(CallError::Message(_)) => "failed".to_string(),
-            Err(CallError::Convex { data, .. }) => data
-                .get("code")
-                .and_then(Value::as_str)
-                .map_or_else(|| "refused".to_string(), |code| {
-                    ServerCode::parse(code).as_str().to_string()
-                }),
+            Err(CallError::Convex { data, .. }) => {
+                data.get("code").and_then(Value::as_str).map_or_else(
+                    || "refused".to_string(),
+                    |code| ServerCode::parse(code).as_str().to_string(),
+                )
+            }
         };
         let ms = started.elapsed().as_millis() as u64;
         // `served = Local`: a live watch held the answer (Convex never saw this read), so a
         // query's flow is traced here, never in its arguments, which would split the cache.
-        info!(flow, path, ?kind, ?served, ms, outcome = outcome.as_str(), "server call");
+        info!(
+            flow,
+            path,
+            ?kind,
+            ?served,
+            ms,
+            outcome = outcome.as_str(),
+            "server call"
+        );
         answer
     }
 
@@ -303,8 +311,8 @@ impl Core {
                     // persisting a poisoned one every later signed call and
                     // JWT expiry check would trust, on a malformed refusal.
                     // 2020..2100 still fixes a phone clock set years off.
-                    if let Some(server_time) = server_time
-                        .filter(|t| (1_577_836_800..4_102_444_800).contains(t))
+                    if let Some(server_time) =
+                        server_time.filter(|t| (1_577_836_800..4_102_444_800).contains(t))
                     {
                         let offset = server_time.saturating_sub(now);
                         info!(offset, "clock offset from the server");
@@ -378,7 +386,11 @@ impl Core {
                 Some(ServerCode::Unauthenticated) => {
                     // Renewed once and still refused: drop that JWT too, so
                     // the next call does not start from a known-rejected one.
-                    info!(path, jwt_epoch = stamp.jwt_epoch, "jwt refused again: dropping");
+                    info!(
+                        path,
+                        jwt_epoch = stamp.jwt_epoch,
+                        "jwt refused again: dropping"
+                    );
                     self.on_jwt_rejected(Some(stamp.jwt_epoch));
                     return Ok(answer.map_err(|error| edge_error(path, error)));
                 }

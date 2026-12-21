@@ -733,9 +733,9 @@ pub fn enrich_timetable(
     let planned = plan_courses(&data);
     // Saturate like the planner's own total: two drift-scale courses
     // sum past f64::MAX, and `finite` would report that as 0 credits.
-    let total_credits: f64 = planned
-        .iter()
-        .fold(0.0, |total, course| (total + finite(course.credits)).min(f64::MAX));
+    let total_credits: f64 = planned.iter().fold(0.0, |total, course| {
+        (total + finite(course.credits)).min(f64::MAX)
+    });
     let courses = planned
         .into_iter()
         .map(|course| PlannedCourseSummary {

@@ -138,11 +138,9 @@ fn minute(time: &str) -> Option<i32> {
 fn parse_time(time: &str) -> Option<(i32, i32, i32)> {
     let field = |part: &str| {
         let part = part.trim();
-        (!part.is_empty()
-            && part.len() <= 2
-            && part.bytes().all(|byte| byte.is_ascii_digit()))
-        .then(|| part.parse::<i32>().ok())
-        .flatten()
+        (!part.is_empty() && part.len() <= 2 && part.bytes().all(|byte| byte.is_ascii_digit()))
+            .then(|| part.parse::<i32>().ok())
+            .flatten()
     };
     let mut parts = time.trim().split(':');
     let hour = field(parts.next()?)?;

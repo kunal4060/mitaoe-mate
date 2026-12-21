@@ -18,8 +18,7 @@ use vtop_client::types::{
 
 use crate::pages::outing;
 use crate::{
-    ATTENDANCE, CALENDAR, Core, PAGES, SEMESTERS, TIMETABLE, plain_semester_id, traced,
-    traced_sync,
+    ATTENDANCE, CALENDAR, Core, PAGES, SEMESTERS, TIMETABLE, plain_semester_id, traced, traced_sync,
 };
 use vmate_domain::policy::problem::CoreError;
 use vmate_domain::policy::settings_rows::TunableKey;
@@ -174,7 +173,10 @@ impl Core {
             weekend_outing: weekend_outing.as_ref(),
             biometric_days: &biometric_days,
         }) else {
-            info!(days_left = last_day.saturating_add(1).saturating_sub(today), "classes not over");
+            info!(
+                days_left = last_day.saturating_add(1).saturating_sub(today),
+                "classes not over"
+            );
             return None;
         };
         info!(

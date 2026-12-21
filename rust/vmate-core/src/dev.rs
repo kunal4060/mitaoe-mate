@@ -68,8 +68,9 @@ pub(crate) fn require_debuggable(shared: &Shared) -> Result<(), CoreError> {
 fn require_not_demo_preview(core: &Core) -> Result<(), CoreError> {
     if core.is_demo_preview() {
         Err(CoreError::Other {
-            reason: "Exit the demo preview first: developer tools can't change saved data during it."
-                .to_string(),
+            reason:
+                "Exit the demo preview first: developer tools can't change saved data during it."
+                    .to_string(),
         })
     } else {
         Ok(())
@@ -106,9 +107,7 @@ fn within(saved_at_ms: u64, now_ms: u64, minutes: u32) -> bool {
     // A saved-at in the future (clock moved backwards, tampered session
     // file) is not "just saved": saturating subtraction would call it
     // reusable until real time caught up plus the whole limit.
-    minutes == 0
-        || (saved_at_ms <= now_ms
-            && now_ms - saved_at_ms <= u64::from(minutes) * 60_000)
+    minutes == 0 || (saved_at_ms <= now_ms && now_ms - saved_at_ms <= u64::from(minutes) * 60_000)
 }
 
 impl Core {
@@ -577,7 +576,7 @@ fn is_loopback_url(url: &str) -> bool {
     let Some(rest) = url.strip_prefix("http://") else {
         return false;
     };
-    let authority = rest.split(|ch| matches!(ch, '/' | '?' | '#')).next().unwrap_or_default();
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
     let host = authority
         .rsplit_once(':')
         .filter(|(_, port)| !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()))

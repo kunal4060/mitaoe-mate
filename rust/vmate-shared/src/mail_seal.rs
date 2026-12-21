@@ -65,7 +65,11 @@ fn decode_base64url(encoded: &str) -> Result<Vec<u8>, SealError> {
     // ASCII trim only: Unicode trimming also strips U+00A0/U+FEFF,
     // giving one key several spellings a dedup check could miss.
     let encoded = encoded.trim_ascii();
-    let padding = encoded.bytes().rev().take_while(|byte| *byte == b'=').count();
+    let padding = encoded
+        .bytes()
+        .rev()
+        .take_while(|byte| *byte == b'=')
+        .count();
     if padding > 2 {
         return Err(SealError::Malformed);
     }
@@ -103,7 +107,7 @@ fn is_canonical_public_key(key: &[u8; 32]) -> bool {
         Some(0x00..=0x7e) => true,
         // u >= p exactly when the low bytes reach p's: ed ff..ff.
         Some(0x7f) => {
-            !(key.get(0).is_some_and(|byte| *byte >= 0xed)
+            !(key.first().is_some_and(|byte| *byte >= 0xed)
                 && key
                     .get(1..31)
                     .is_some_and(|bytes| bytes.iter().all(|byte| *byte == 0xff)))

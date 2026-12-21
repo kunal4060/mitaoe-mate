@@ -136,7 +136,8 @@ impl CachedGmailAccount {
     }
 
     fn days_left(&self, now_ms: i64) -> Option<i64> {
-        (self.grant_ends_at_ms > 0).then(|| (self.grant_ends_at_ms.saturating_sub(now_ms) / 86_400_000).max(0))
+        (self.grant_ends_at_ms > 0)
+            .then(|| (self.grant_ends_at_ms.saturating_sub(now_ms) / 86_400_000).max(0))
     }
 
     fn to_public(&self, now_ms: i64) -> GmailAccount {

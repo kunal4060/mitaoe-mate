@@ -121,7 +121,7 @@ fn same_origin(base_url: &str, url: &reqwest::Url) -> bool {
     };
     base.scheme() == url.scheme()
         && base.host_str() == url.host_str()
-        && base.port_or_known_port() == url.port_or_known_port()
+        && base.port_or_known_default() == url.port_or_known_default()
 }
 
 fn error_text(body: &Value, fallback: &str) -> String {
@@ -671,8 +671,7 @@ mod tests {
         wiremock::Mock::given(wiremock::matchers::method("GET"))
             .and(wiremock::matchers::path("/v1/whoami"))
             .respond_with(
-                wiremock::ResponseTemplate::new(302)
-                    .insert_header("location", location.as_str()),
+                wiremock::ResponseTemplate::new(302).insert_header("location", location.as_str()),
             )
             .mount(&server)
             .await;

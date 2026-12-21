@@ -156,8 +156,16 @@ fn consent_canonicalisation_matches_initialize_binding() {
     gate.grant("test\u{202e}client", Scope::Read);
     assert!(gate.check("testclient", Scope::Read).is_ok());
     // An empty id matches nothing, not even demo allow-all.
-    assert!(ConsentGate::demo_allow_all().check("", Scope::Read).is_err());
-    assert!(ConsentGate::demo_allow_all().check("  ", Scope::Read).is_err());
+    assert!(
+        ConsentGate::demo_allow_all()
+            .check("", Scope::Read)
+            .is_err()
+    );
+    assert!(
+        ConsentGate::demo_allow_all()
+            .check("  ", Scope::Read)
+            .is_err()
+    );
 }
 
 #[test]
@@ -470,7 +478,10 @@ fn remaining_default_ignorable_chars_never_reach_audit_or_args() {
     // carrying them bound a distinct id that looked identical in
     // the audit log.
     let mut server = Server::new(MockCore, ConsentGate::demo_allow_all());
-    init(&mut server, "test\u{180b}client\u{180f}\u{206a}\u{e0000}\u{e0080}");
+    init(
+        &mut server,
+        "test\u{180b}client\u{180f}\u{206a}\u{e0000}\u{e0080}",
+    );
     let response = rpc(
         &mut server,
         json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
@@ -523,7 +534,6 @@ fn notices_limit_keeps_the_newest() {
     assert_eq!(notices.len(), 1);
     assert_eq!(notices[0]["date"], "2026-01-05");
 }
-
 
 // --- Shard 57 round-4 regressions ------------------------------------------
 
@@ -626,9 +636,7 @@ fn leading_bom_does_not_kill_the_first_line() {
     // does not remove U+FEFF, so `initialize` died as a parse error.
     let mut server = Server::new(MockCore, ConsentGate::demo_allow_all());
     let line = server
-        .handle_line(
-            "\u{feff}{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}",
-        )
+        .handle_line("\u{feff}{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}")
         .expect("ping response");
     let response: Value = serde_json::from_str(&line).expect("JSON");
     assert_eq!(response["result"], json!({}));

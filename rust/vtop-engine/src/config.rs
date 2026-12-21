@@ -118,7 +118,8 @@ fn edge_url_ok(url: &str) -> bool {
 /// key, or a constant-step run (`0, 1, 2, …`, `255, 254, …`, step
 /// taken modulo 256; step 0 is the all-equal key).
 fn weak_vault_key(key: &[u8; 32]) -> bool {
-    let periodic = (1..=16).any(|period| key.iter().enumerate().all(|(i, b)| *b == key[i % period]));
+    let periodic =
+        (1..=16).any(|period| key.iter().enumerate().all(|(i, b)| *b == key[i % period]));
     let step = key[1].wrapping_sub(key[0]);
     let arithmetic = key
         .windows(2)

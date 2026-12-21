@@ -155,7 +155,7 @@ pub(crate) fn check_token(headers: &HeaderMap, accepted: &[Option<&str>]) -> Res
         .iter()
         .flatten()
         .filter(|token| !token.is_empty())
-        .any(|token| tokens::hashes_equal(&tokens::hash(*token), &presented))
+        .any(|token| tokens::hashes_equal(&tokens::hash(token), &presented))
     {
         return Err(ApiError::new(
             StatusCode::UNAUTHORIZED,

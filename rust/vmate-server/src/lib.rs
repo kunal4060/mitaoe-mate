@@ -174,7 +174,7 @@ impl<F: Fn(&str) -> Option<String>> EnvConfig<F> {
                 || host.starts_with('.')
                 || host.contains("..")
                 || hex_label
-                || (numeric && host.parse::<std::net::Ipv4Addr>().is_err())
+                || (numeric && host.parse::<Ipv4Addr>().is_err())
             {
                 return Err(invalid());
             }
@@ -457,8 +457,7 @@ mod tests {
     /// on the same port (which would widen the bind to all interfaces).
     #[tokio::test]
     async fn bind_dual_stack_never_widens_a_specific_bind() {
-        let Ok(first) = TcpListener::bind(SocketAddr::from((Ipv6Addr::LOCALHOST, 0))).await
-        else {
+        let Ok(first) = TcpListener::bind(SocketAddr::from((Ipv6Addr::LOCALHOST, 0))).await else {
             return; // No IPv6 on this host; nothing to widen from.
         };
         let port = first.local_addr().unwrap().port();

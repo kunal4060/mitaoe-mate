@@ -379,7 +379,9 @@ pub fn newest_mess_menu(docs: &[Doc]) -> Option<Doc> {
 pub fn normalize_mess_menus(docs: &mut [Doc]) {
     let mut keep: Option<usize> = None;
     for (i, doc) in docs.iter().enumerate() {
-        if doc.as_mess_menu && keep.is_none_or(|k| doc.added_at > docs[k].added_at) {
+        if doc.as_mess_menu
+            && keep.is_none_or(|k| docs.get(k).is_none_or(|kept| doc.added_at > kept.added_at))
+        {
             keep = Some(i);
         }
     }
@@ -641,8 +643,7 @@ pub fn reconcile_docs(
             !uri.is_empty() && seen_uris.insert(uri)
         })
         .collect();
-    let by_uri: HashMap<&str, &FolderFile> =
-        files.iter().map(|f| (f.uri.trim(), *f)).collect();
+    let by_uri: HashMap<&str, &FolderFile> = files.iter().map(|f| (f.uri.trim(), *f)).collect();
     let known: HashSet<&str> = docs
         .iter()
         .filter_map(|d| d.uri.as_deref().map(str::trim))

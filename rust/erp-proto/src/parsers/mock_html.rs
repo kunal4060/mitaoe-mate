@@ -398,7 +398,10 @@ fn raw_text_element(bytes: &[u8], index: usize) -> Option<&'static str> {
     ];
     let start = index + 1;
     let mut end = start;
-    while bytes.get(end).is_some_and(|byte| byte.is_ascii_alphanumeric()) {
+    while bytes
+        .get(end)
+        .is_some_and(|byte| byte.is_ascii_alphanumeric())
+    {
         end += 1;
     }
     if !bytes
@@ -417,7 +420,9 @@ fn raw_text_element(bytes: &[u8], index: usize) -> Option<&'static str> {
 /// True when `index` starts the raw-text element's closing tag
 /// (`</script` at a tag delimiter, so `</scriptx>` stays text).
 fn is_raw_text_end(bytes: &[u8], index: usize, raw: &str) -> bool {
-    let tail = &bytes[index..];
+    let Some(tail) = bytes.get(index..) else {
+        return false;
+    };
     tail.starts_with(b"</")
         && tail
             .get(2..2 + raw.len())
@@ -433,7 +438,7 @@ fn is_raw_text_end(bytes: &[u8], index: usize, raw: &str) -> bool {
 /// their quoted junk must not open a tag for the needle scan.
 fn skip_tag_tail(bytes: &[u8], from: usize) -> Option<usize> {
     let mut quote: Option<u8> = None;
-    for (offset, byte) in bytes[from..].iter().enumerate() {
+    for (offset, byte) in bytes.get(from..)?.iter().enumerate() {
         match quote {
             Some(open) if *byte == open => quote = None,
             Some(_) => {}
@@ -467,7 +472,9 @@ fn find_attr_needle(html: &str, needle: &str, from: usize, scan: &mut TagScan) -
         TagPhase::BeforeAttr
     };
     while index < bytes.len() {
-        let byte = bytes[index];
+        let Some(&byte) = bytes.get(index) else {
+            break;
+        };
         if !scan.in_tag {
             if let Some(raw) = scan.raw_text {
                 // Raw-text content is text until its closing tag;
@@ -490,8 +497,11 @@ fn find_attr_needle(html: &str, needle: &str, from: usize, scan: &mut TagScan) -
             // `--!>` end a comment in HTML too: searching only for
             // `-->` swallowed every row after one of those (or
             // failed the scan outright when no `-->` followed).
-            if bytes[index..].starts_with(b"<!--") {
-                let tail = &bytes[index + 4..];
+            if bytes
+                .get(index..)
+                .is_some_and(|tail| tail.starts_with(b"<!--"))
+            {
+                let tail = bytes.get(index + 4..).unwrap_or_default();
                 if tail.starts_with(b">") {
                     index += 5;
                     continue;
@@ -517,8 +527,11 @@ fn find_attr_needle(html: &str, needle: &str, from: usize, scan: &mut TagScan) -
                 index += 4 + end;
                 continue;
             }
-            if bytes[index..].starts_with(b"<!") || bytes[index..].starts_with(b"<?") {
-                let end = bytes[index..].iter().position(|byte| *byte == b'>')?;
+            if bytes
+                .get(index..)
+                .is_some_and(|tail| tail.starts_with(b"<!") || tail.starts_with(b"<?"))
+            {
+                let end = bytes.get(index..)?.iter().position(|byte| *byte == b'>')?;
                 index += end + 1;
                 continue;
             }
@@ -528,14 +541,17 @@ fn find_attr_needle(html: &str, needle: &str, from: usize, scan: &mut TagScan) -
             // in HTML, ending at the first '>' with quotes carrying
             // no meaning: skipping it quote-aware let one stray
             // quote swallow the real rows after it.
-            if bytes[index..].starts_with(b"</") {
+            if bytes
+                .get(index..)
+                .is_some_and(|tail| tail.starts_with(b"</"))
+            {
                 if bytes
                     .get(index + 2)
                     .is_some_and(|next| next.is_ascii_alphabetic())
                 {
                     index = skip_tag_tail(bytes, index)?;
                 } else {
-                    let end = bytes[index..].iter().position(|byte| *byte == b'>')?;
+                    let end = bytes.get(index..)?.iter().position(|byte| *byte == b'>')?;
                     index += end + 1;
                 }
                 continue;
@@ -868,7 +884,7 @@ fn tag_end(after: &str) -> Option<usize> {
 fn parse_attrs(page: &str, tag: &str, budget: &mut PageBudget) -> ErpResult<Vec<(String, String)>> {
     let bytes = tag.as_bytes();
     let byte_at = |index: usize| bytes.get(index).copied();
-    let mut attrs = Vec::new();
+    let mut attrs: Vec<(String, String)> = Vec::new();
     // Keys of valueless `data-*` attributes: absent as values, but
     // still present as attributes for the duplicate and per-row
     // caps below. Bounded by MAX_ATTRS_PER_ROW like `attrs`.
@@ -887,9 +903,7 @@ fn parse_attrs(page: &str, tag: &str, budget: &mut PageBudget) -> ErpResult<Vec<
             continue;
         }
         let name_start = index;
-        while byte_at(index)
-            .is_some_and(|byte| !is_html_ws(byte) && byte != b'=' && byte != b'/')
-        {
+        while byte_at(index).is_some_and(|byte| !is_html_ws(byte) && byte != b'=' && byte != b'/') {
             index += 1;
         }
         let name = tag.get(name_start..index).unwrap_or_default();

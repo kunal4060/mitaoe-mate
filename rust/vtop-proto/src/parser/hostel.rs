@@ -31,7 +31,8 @@ const MAX_OUTING_DAYS: u32 = 3660;
 
 /// A page-supplied day limit, or `default` when it is missing or absurd.
 fn sane_days(days: Option<u32>, default: u32) -> u32 {
-    days.filter(|days| *days <= MAX_OUTING_DAYS).unwrap_or(default)
+    days.filter(|days| *days <= MAX_OUTING_DAYS)
+        .unwrap_or(default)
 }
 
 pub fn parse_general_outing(html: &str, now_unix: u64) -> GeneralOutingData {
@@ -290,8 +291,7 @@ fn request_rows(table: Element<'_>) -> Vec<RequestRow> {
             // A header row written with <td> instead of <th>: without this
             // it becomes a blank request and every field reads as empty.
             if headers.is_empty() {
-                let named: Vec<String> =
-                    cells.iter().map(|cell| normalize_header(cell)).collect();
+                let named: Vec<String> = cells.iter().map(|cell| normalize_header(cell)).collect();
                 let known = named
                     .iter()
                     .filter(|header| {

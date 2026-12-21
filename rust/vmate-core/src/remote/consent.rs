@@ -298,9 +298,7 @@ fn run_transition<T>(
     step: impl FnOnce(&mut State) -> (T, Vec<ConsentEffect>),
 ) -> T {
     let effects_lock = shared.consent().effects.clone();
-    let effects_guard = effects_lock
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
+    let effects_guard = effects_lock.lock().unwrap_or_else(PoisonError::into_inner);
     let (value, pending) = {
         let mut state = shared.consent();
         let (value, effects) = step(&mut state);

@@ -780,7 +780,10 @@ fn a_panicking_clear_leaves_sign_out_and_revocation_retryable() {
     }));
     assert!(panicked.is_err());
     assert!(active.is_shared());
-    assert_eq!(active.header_for(VTOP).as_deref(), Some("JSESSIONID=active"));
+    assert_eq!(
+        active.header_for(VTOP).as_deref(),
+        Some("JSESSIONID=active")
+    );
     assert!(!active.activate_if(&shared, true, || false));
     assert!(!active.is_shared());
     assert_eq!(port.cookie(VTOP.into()), None);
@@ -800,7 +803,7 @@ impl VtopClock for PanicClock {
     fn sleep(
         &self,
         _dur: std::time::Duration,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+    ) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send>> {
         Box::pin(async {})
     }
 }

@@ -645,9 +645,7 @@ impl VtopClient {
                 // Scoped to the URL that answered, not the one asked for:
                 // a redirect-following transport may have landed on
                 // another path, whose default cookie path is its own.
-                self.jar
-                    .as_store()
-                    .set_cookies(&response.url, &set_cookies);
+                self.jar.as_store().set_cookies(&response.url, &set_cookies);
                 // A deletion removes the cookie from the jar, so the merge
                 // above would keep the explicit copy riding on the next hop
                 // — resurrecting exactly what the server just ended (a
@@ -696,27 +694,27 @@ impl VtopClient {
         // echoing a server-supplied value, say) would desync the shared
         // connection pool or send the session to a virtual host the TLS
         // certificate never vouched for. The transport frames the body.
-        let mut headers: Vec<(String, String)> = Vec::new();
+        let mut kept: Vec<(String, String)> = Vec::new();
         for (name, value) in headers {
             let name = name.to_ascii_lowercase();
             if matches!(
                 name.as_str(),
                 "host" | "content-length" | "transfer-encoding" | "connection"
-            ) || headers.iter().any(|(present, _)| *present == name)
+            ) || kept.iter().any(|(present, _)| *present == name)
             {
                 continue;
             }
-            headers.push((name, value));
+            kept.push((name, value));
         }
         for (name, value) in http::DEFAULT_HEADERS {
-            if !headers.iter().any(|(present, _)| present == name) {
-                headers.push((name.to_string(), value.to_string()));
+            if !kept.iter().any(|(present, _)| present == name) {
+                kept.push((name.to_string(), value.to_string()));
             }
         }
         Hop {
             method: method.to_string(),
             url,
-            headers,
+            headers: kept,
             body,
             timeout: self.config.request_timeout,
             connect_timeout: self.config.connect_timeout,
@@ -998,9 +996,7 @@ impl VtopClient {
 /// as the jar's replacement does; keeping both would let the server read
 /// the stale first one while the jar holds the fresh last one.
 fn cookie_lines(cookie: &str) -> VtopResult<Vec<String>> {
-    let invalid = || {
-        VtopError::ConfigurationError("invalid cookie header".to_string())
-    };
+    let invalid = || VtopError::ConfigurationError("invalid cookie header".to_string());
     if cookie.len() > 512 * 1024 {
         return Err(invalid());
     }
@@ -1162,10 +1158,9 @@ fn origin(url: &str) -> Option<(String, String)> {
             (format!("[{}]", host.to_ascii_lowercase()), port)
         }
         None => {
-            if !authority
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b':'))
-            {
+            if !authority.bytes().all(|byte| {
+                byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b':')
+            }) {
                 return None;
             }
             match authority.rsplit_once(':') {

@@ -624,7 +624,7 @@ async fn stale_clear_effects_do_not_wipe_a_newer_identity() {
         Effect::SaveRefresh(None),
         Effect::SaveJwt(None),
     ]);
-    assert_eq!(core.device().jwt, Some(jwt));
+    assert!(core.device().jwt == Some(jwt));
     assert_eq!(core.device().refresh.unwrap().regno, "22BCE0001");
     assert_eq!(edge.lock().unwrap().auth, auth);
 }
