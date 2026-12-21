@@ -169,7 +169,7 @@ internal fun boundaryInMs(today: Int, minute: Int, second: Int, day: Int, bounda
  * [atMs] is when the data was fetched/added (epoch ms); null when unknown.
  * Full form ("Updated 2 h ago") for tall widgets, compact ("2h ago") for the short row.
  */
-internal class DataAge(val full: String, val compact: String)
+class DataAge(val full: String, val compact: String)
 
 internal fun dataAge(atMs: Long, nowMs: Long, verb: String = "Updated"): DataAge? {
     if (atMs <= 0) return null

@@ -19,7 +19,20 @@ use vmate_domain::policy::server_code::ServerCode;
 
 /// Normalises a server URL so a trailing `/` never hides a kept refresh token.
 pub(crate) fn normalize_server(url: &str) -> String {
-    url.trim().trim_end_matches('/').to_string()
+    // Strip trailing slashes from the path only: never eat the "//" of the
+    // scheme itself ("https://" must not collapse to "https:", which made a
+    // saved JWT/refresh token stop matching its own server).
+    let mut out = url.trim();
+    while out.ends_with('/') && !out.ends_with("://") {
+        out = &out[..out.len() - 1];
+    }
+    out.to_string()
+}
+
+/// Whether a stored server value names `server` (already normalised), after
+/// normalising the stored side too: older saves may carry a trailing slash.
+fn server_matches(stored: &str, server: &str) -> bool {
+    normalize_server(stored) == server
 }
 
 /// Identifies the identity (`generation`) and specific JWT (`jwt_epoch`) a call or watch ran
@@ -204,7 +217,7 @@ struct ProvedTicket {
 
 impl ProvedTicket {
     fn holds(&self, server: &str, regno: Option<&str>) -> bool {
-        self.server == server && regno.is_some_and(|r| r.eq_ignore_ascii_case(&self.regno))
+        server_matches(&self.server, server) && regno.is_some_and(|r| r.eq_ignore_ascii_case(&self.regno))
     }
 }
 
@@ -318,7 +331,7 @@ impl AuthMachine {
         matches!(
             &self.phase,
             Phase::Ready(jwt)
-                if jwt.server == server
+                if server_matches(&jwt.server, server)
                     && regno.is_none_or(|r| r.eq_ignore_ascii_case(&jwt.regno))
         )
     }
@@ -332,7 +345,7 @@ impl AuthMachine {
         let server = normalize_server(input.server);
         let mut effects = Vec::new();
         if let Phase::Ready(jwt) = &self.phase {
-            let server_matches = jwt.server == server;
+            let server_matches = server_matches(&jwt.server, server);
             let regno_matches = input
                 .regno
                 .is_none_or(|r| r.eq_ignore_ascii_case(&jwt.regno));
@@ -350,7 +363,7 @@ impl AuthMachine {
             let new_generation = !server_matches || !regno_matches;
             self.drop_jwt("next_step", reason, new_generation, &mut effects);
         } else if let Some(saved) = input.saved_jwt.filter(|saved| {
-            saved.server == server
+            server_matches(&saved.server, server)
                 && input
                     .regno
                     .is_some_and(|r| r.eq_ignore_ascii_case(&saved.regno))

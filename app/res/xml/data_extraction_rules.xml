@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Android 12+: only the settings go to Google Drive or a new phone. Keys, the ERP session and
-     password and cached pages stay on this phone; a reinstall signs in again and
-     joins the student's forwarding address with a fresh device key. -->
+<!-- Android 12+: only the settings go to Google Drive or a new phone. Keys,
+     any ERP session/password and cached pages stay on this phone; this is a
+     phone-only build with no server account to rejoin after a reinstall. -->
 <data-extraction-rules>
   <cloud-backup>
     <include domain="sharedpref" path="settings.xml" />

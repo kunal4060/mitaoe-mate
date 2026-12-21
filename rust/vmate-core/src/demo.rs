@@ -22,7 +22,8 @@ use serde_json::value::RawValue;
 use tracing::{info, warn};
 
 use crate::{Account, Core, Slot, dev, obs, traced};
-use vmate_domain::account::SignIn;
+use vmate_domain::account::{SemesterState, SignIn};
+use vmate_domain::foundations::session_phase::{AppPhase, SessionEvent, Setup};
 use vmate_domain::policy::problem::CoreError;
 
 /// Not a VTOP registration number, so no student lands here by mistake.
@@ -239,6 +240,22 @@ impl Core {
         // Never call `save` or activate shared cookies: disk credentials & real VTOP cookies stay untouched.
         // `install` notifies `account_changed()`, which wakes `follow_account` with semesters already in RAM.
         self.install(session);
+        // Drive the phase here as well as via `follow_account`: whichever of
+        // the two runs first lands in Ready (the other then sees the same
+        // user already Ready and does nothing), so the preview never sits
+        // on PickingSemester waiting for the follow task to be scheduled.
+        let phase = self.step_phase(SessionEvent::Account {
+            user: Some(USERNAME.into()),
+        });
+        if matches!(phase, AppPhase::LoadingAccount { .. }) {
+            let semesters =
+                self.semester_read_cache(crate::obs::mint_flow_id("semesters.check"));
+            let picked = matches!(&semesters, SemesterState::Ready { semesters, .. } if semesters.selected.is_some());
+            self.step_phase(SessionEvent::AccountRead {
+                picked,
+                setup: Setup::Done,
+            });
+        }
         info!(pages, "demo preview started (in-memory)");
         Ok(())
     }

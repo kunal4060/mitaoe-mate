@@ -247,7 +247,18 @@ pub enum GateRefusal {
 /// out into a retry loop.
 #[derive(Debug)]
 pub struct AttemptPermit {
-    _private: (),
+    /// The gate instance that issued this permit and its sequence number:
+    /// a permit recorded on a different gate (or a stale permit from an
+    /// earlier attempt) is ignored instead of clearing that gate's
+    /// in-flight state, lock or cooldown.
+    gate_id: u64,
+    seq: u64,
+}
+
+fn next_gate_id() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
 /// The single-attempt login gate. Persist this (it is serialisable) so
@@ -258,6 +269,15 @@ pub struct AttemptGate {
     cooldown_until_unix: u64,
     lock: LockState,
     in_flight: bool,
+    /// Instance identity binding permits to this gate; not persisted, so a
+    /// permit issued before a restart can never record on the restored gate.
+    #[serde(skip, default = "next_gate_id")]
+    gate_id: u64,
+    /// Sequence of the in-flight permit (0 = none).
+    #[serde(default)]
+    in_flight_seq: u64,
+    #[serde(default)]
+    next_seq: u64,
 }
 
 impl Default for AttemptGate {
@@ -273,6 +293,9 @@ impl AttemptGate {
             cooldown_until_unix: 0,
             lock: LockState::NotLocked,
             in_flight: false,
+            gate_id: next_gate_id(),
+            in_flight_seq: 0,
+            next_seq: 0,
         }
     }
 
@@ -300,6 +323,11 @@ impl AttemptGate {
         user_initiated: bool,
         now_unix: u64,
     ) -> Result<AttemptPermit, GateRefusal> {
+        // User-action check first: a non-user attempt must not mutate gate
+        // state (e.g. clear an elapsed lock) or learn lock/cooldown timing.
+        if !user_initiated {
+            return Err(GateRefusal::UserActionRequired);
+        }
         if self.in_flight {
             return Err(GateRefusal::AttemptInFlight);
         }
@@ -324,16 +352,41 @@ impl AttemptGate {
                 until_unix: self.cooldown_until_unix,
             });
         }
-        if !user_initiated {
-            return Err(GateRefusal::UserActionRequired);
-        }
         self.in_flight = true;
-        Ok(AttemptPermit { _private: () })
+        self.next_seq = self.next_seq.wrapping_add(1).max(1);
+        self.in_flight_seq = self.next_seq;
+        Ok(AttemptPermit {
+            gate_id: self.gate_id,
+            seq: self.in_flight_seq,
+        })
+    }
+
+    /// True when `permit` is this gate's in-flight attempt.
+    fn owns(&self, permit: &AttemptPermit) -> bool {
+        self.in_flight && permit.gate_id == self.gate_id && permit.seq == self.in_flight_seq
+    }
+
+    /// The attempt was abandoned before its outcome was known (user backed
+    /// out, transport cancelled): no longer in flight, but a base cooldown
+    /// applies, since the ERP may have counted it. Dropping a permit
+    /// without recording/abandoning leaves the gate in flight until
+    /// [`AttemptGate::recover_after_restart`] — deliberately conservative.
+    pub fn abandon(&mut self, permit: AttemptPermit, now_unix: u64) {
+        if self.owns(&permit) {
+            self.in_flight = false;
+            self.in_flight_seq = 0;
+            let until = now_unix.saturating_add(Backoff::AUTH.base_secs);
+            self.cooldown_until_unix = self.cooldown_until_unix.max(until);
+        }
     }
 
     /// Records a successful login: budget, cooldown and lock all reset.
-    pub fn record_success(&mut self, _permit: AttemptPermit) {
+    pub fn record_success(&mut self, permit: AttemptPermit) {
+        if !self.owns(&permit) {
+            return;
+        }
         self.in_flight = false;
+        self.in_flight_seq = 0;
         self.consecutive_credential_failures = 0;
         self.cooldown_until_unix = 0;
         self.lock = LockState::NotLocked;
@@ -344,12 +397,16 @@ impl AttemptGate {
     /// `retry_after_secs` is the ERP-printed lockout wait, when known.
     pub fn record_failure(
         &mut self,
-        _permit: AttemptPermit,
+        permit: AttemptPermit,
         kind: FailureKind,
         retry_after_secs: Option<u64>,
         now_unix: u64,
     ) {
+        if !self.owns(&permit) {
+            return;
+        }
         self.in_flight = false;
+        self.in_flight_seq = 0;
         if kind == FailureKind::LockedOut {
             self.lock = match retry_after_secs {
                 Some(secs) => LockState::Until {
@@ -373,7 +430,9 @@ impl AttemptGate {
     pub fn clear_lockout_after_user_confirms(&mut self, now_unix: u64) {
         if self.lock == LockState::UnknownDuration {
             self.lock = LockState::NotLocked;
-            self.cooldown_until_unix = now_unix.saturating_add(Backoff::AUTH.base_secs);
+            // Never shorten a longer cooldown already running.
+            let until = now_unix.saturating_add(Backoff::AUTH.base_secs);
+            self.cooldown_until_unix = self.cooldown_until_unix.max(until);
         }
     }
 
@@ -384,6 +443,7 @@ impl AttemptGate {
     pub fn recover_after_restart(&mut self, now_unix: u64) {
         if self.in_flight {
             self.in_flight = false;
+            self.in_flight_seq = 0;
             let until = now_unix.saturating_add(Backoff::AUTH.base_secs);
             if until > self.cooldown_until_unix {
                 self.cooldown_until_unix = until;
@@ -641,6 +701,30 @@ mod tests {
         assert_eq!(
             restored.begin(true, 2_000).err(),
             Some(GateRefusal::CoolingDown { until_unix: 2_030 })
+        );
+    }
+
+    #[test]
+    fn a_permit_from_another_gate_records_nothing() {
+        let mut a = AttemptGate::new();
+        let mut b = AttemptGate::new();
+        let permit_a = a.begin(true, 1_000).expect("a attempt");
+        let permit_b = b.begin(true, 1_000).expect("b attempt");
+        // Recording A's permit on B must not clear B's in-flight state.
+        b.record_success(permit_a);
+        assert!(b.attempt_in_flight());
+        assert_eq!(
+            b.begin(true, 1_000).err(),
+            Some(GateRefusal::AttemptInFlight)
+        );
+        // Abandoning B's own permit clears it with a base cooldown.
+        b.abandon(permit_b, 1_000);
+        assert!(!b.attempt_in_flight());
+        assert_eq!(b.cooldown_until_unix(), 1_030);
+        // Non-user attempts are refused before any state is read/mutated.
+        assert_eq!(
+            b.begin(false, 999_999).err(),
+            Some(GateRefusal::UserActionRequired)
         );
     }
 

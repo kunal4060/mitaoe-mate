@@ -146,12 +146,12 @@ impl CoreData for MockCore {
     fn attendance(&self) -> Result<Snapshot, CoreError> {
         mock_snapshot(json!({
             "demo": true,
-            "overall_percent_printed": 82.5,
+            "overall_percent_printed": 79.2,
             "threshold_note": "75% line is app-side config, not an ERP-printed rule; \
                                no skip verdict until the rule is sourced",
             "subjects": [
                 {"course_code": "DEMO101", "course_name": "Demo Subject One",
-                 "present": 33, "absent": 6, "od": 1, "percent_printed": 85.0},
+                 "present": 33, "absent": 6, "od": 1, "percent_printed": 82.5},
                 {"course_code": "DEMO102", "course_name": "Demo Subject Two",
                  "present": 24, "absent": 8, "od": 0, "percent_printed": 75.0}
             ]
@@ -167,6 +167,8 @@ impl CoreData for MockCore {
         if let Some(code) = &args.course_code {
             rows.retain(|row| row["course_code"].as_str() == Some(code.as_str()));
         }
+        // Tool contract is newest first; limit then keeps the newest.
+        rows.sort_by(|a, b| b["date"].as_str().cmp(&a["date"].as_str()));
         if let Some(limit) = args.limit {
             rows.truncate(limit as usize);
         }
@@ -228,7 +230,7 @@ impl CoreData for MockCore {
         mock_snapshot(json!({
             "demo": true,
             "note": "read-only display as printed; no payment in app or via MCP",
-            "academic": {"total": 100000, "paid": 60000, "balance": 40000,
+            "academic": {"currency": "INR", "total_paise": 10000000, "paid_paise": 6000000, "balance_paise": 4000000,
                          "due_date": null, "instalments": [], "fine": null},
             "hostel": null,
             "hostel_note": "hostel figures only once a non-payment read source is verified"

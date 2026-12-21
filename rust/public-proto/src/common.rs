@@ -204,11 +204,56 @@ pub fn parse_flexible_date(raw: &str) -> Option<String> {
 /// Start year of an academic-year label (`2026-27` / `2026-2027` /
 /// `2026–27` → 2026). `None` when the label carries no 4-digit year.
 pub fn academic_year_start(label: &str) -> Option<i32> {
-    let digits: String = label.chars().take_while(|c| c.is_ascii_digit()).collect();
-    if digits.len() != 4 {
+    // Exact shapes only: `2026`, `2026-27`, `2026-2027` (en-dash allowed),
+    // with the second year the start year + 1. `2026abc` or `2026-99`
+    // must not pass a currency guard.
+    let text = label.trim().replace('\u{2013}', "-");
+    let (start_raw, end_raw) = match text.split_once('-') {
+        Some((start, end)) => (start, Some(end)),
+        None => (text.as_str(), None),
+    };
+    if start_raw.len() != 4 || !start_raw.chars().all(|c| c.is_ascii_digit()) {
         return None;
     }
-    digits.parse().ok()
+    let start: i32 = start_raw.parse().ok()?;
+    match end_raw {
+        None => Some(start),
+        Some(end) if end.len() == 2 && end.chars().all(|c| c.is_ascii_digit()) => {
+            (end.parse::<i32>().ok()? == (start + 1) % 100).then_some(start)
+        }
+        Some(end) if end.len() == 4 && end.chars().all(|c| c.is_ascii_digit()) => {
+            (end.parse::<i32>().ok()? == start + 1).then_some(start)
+        }
+        Some(_) => None,
+    }
+}
+
+/// True for a well-formed https URL with a real host: no whitespace or
+/// control characters, no embedded credentials, host contains a dot or
+/// is a plain hostname label. Prefix-only checks let `https://`,
+/// `https://user:pw@host` and `https://exa mple` through.
+pub fn is_safe_https_url(url: &str) -> bool {
+    if url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return false;
+    }
+    let Some(rest) = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("HTTPS://"))
+    else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    if authority.is_empty() || authority.contains('@') {
+        return false;
+    }
+    let host = authority.split(':').next().unwrap_or_default();
+    !host.is_empty()
+        && host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'))
+        && !host.starts_with(['.', '-'])
+        && !host.ends_with(['.', '-'])
+        && !host.contains("..")
 }
 
 /// `HH:MM` (24h) or `H:MM AM/PM` to minutes since midnight.
@@ -369,6 +414,19 @@ impl Headers {
             .filter(|v| !v.is_empty())
     }
 
+    /// Keys printed more than once (first value would silently win).
+    pub fn duplicate_keys(&self) -> Vec<&str> {
+        let mut seen: Vec<&str> = Vec::new();
+        let mut duplicates: Vec<&str> = Vec::new();
+        for (key, _) in &self.entries {
+            if seen.contains(&key.as_str()) && !duplicates.contains(&key.as_str()) {
+                duplicates.push(key);
+            }
+            seen.push(key);
+        }
+        duplicates
+    }
+
     pub fn require(&self, feed: &str, key: &str) -> PublicResult<&str> {
         self.get(key)
             .ok_or_else(|| PublicError::missing_stamp(feed, format!("missing `{key}:` header")))
@@ -429,6 +487,12 @@ pub fn source_stamp(
     fetched_at_unix: u64,
     published_required: bool,
 ) -> PublicResult<SourceStamp> {
+    if let Some(key) = headers.duplicate_keys().first() {
+        return Err(PublicError::layout(
+            feed,
+            format!("duplicate `{key}:` header — refusing to guess which value wins"),
+        ));
+    }
     let source_label = headers.require(feed, "source")?.to_string();
     let published_on = match headers.get("published") {
         Some(raw) => Some(parse_flexible_date(raw).ok_or_else(|| {

@@ -178,12 +178,32 @@ pub fn parse_exam_timetable(text: &str, fetched_at_unix: u64) -> PublicResult<Ex
     })
 }
 
-/// Marks every calendar exam window for this timetable's exam as
-/// superseded and returns how many were replaced. The timetable's
-/// printed dates win over the calendar window on conflict — always,
-/// even when they agree — because only the timetable is authoritative.
-/// Non-exam events and other exams' windows are untouched.
+/// Marks calendar exam windows for this timetable's exam as superseded
+/// and returns how many were replaced. The timetable's printed dates win
+/// over the calendar window on conflict — even when they agree — because
+/// only the timetable is authoritative. Non-exam events and other exams'
+/// windows are untouched.
+///
+/// Year guard: a timetable must never supersede another academic year's
+/// window that happens to share the `MSE`/`ESE` label. When both feeds
+/// print an academic year they must match; and the timetable's dates must
+/// fall within half a year of the window (the verified conflict moved
+/// MSE by two weeks, not by a year).
 pub fn apply_supersession(calendar: &mut AcademicCalendar, timetable: &ExamTimetable) -> usize {
+    if let (Some(calendar_year), Some(timetable_year)) =
+        (&calendar.academic_year, &timetable.academic_year)
+        && !calendar_year
+            .trim()
+            .eq_ignore_ascii_case(timetable_year.trim())
+    {
+        return 0;
+    }
+    let Some((first, last)) = timetable.date_range() else {
+        return 0;
+    };
+    let (Some(first_days), Some(last_days)) = (iso_days(first), iso_days(last)) else {
+        return 0;
+    };
     let mut replaced = 0;
     for event in &mut calendar.events {
         if event.superseded {
@@ -191,10 +211,32 @@ pub fn apply_supersession(calendar: &mut AcademicCalendar, timetable: &ExamTimet
         }
         if let CalendarEventKind::ExamWindow { exam } = &event.kind
             && timetable.exam.matches_calendar_exam(exam)
+            && let (Some(start), Some(end)) = (iso_days(&event.start), iso_days(event.last_day()))
+            && first_days <= end + 183
+            && last_days >= start - 183
         {
             event.superseded = true;
             replaced += 1;
         }
     }
     replaced
+}
+
+/// Days since the civil epoch for an ISO `YYYY-MM-DD` date (Howard
+/// Hinnant's algorithm); `None` for anything else.
+fn iso_days(text: &str) -> Option<i64> {
+    let mut parts = text.split('-');
+    let year: i64 = parts.next()?.parse().ok()?;
+    let month: i64 = parts.next()?.parse().ok()?;
+    let day: i64 = parts.next()?.parse().ok()?;
+    if parts.next().is_some() || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = (month + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    Some(era * 146_097 + doe)
 }

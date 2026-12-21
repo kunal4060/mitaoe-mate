@@ -15,7 +15,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::common::{SourceStamp, opt_cell, require_cell, source_stamp, split_feed};
+use crate::common::{SourceStamp, is_safe_https_url, opt_cell, require_cell, source_stamp, split_feed};
 use crate::error::{PublicError, PublicResult};
 
 pub const FEED: &str = "study-links";
@@ -72,6 +72,9 @@ pub struct StudyLink {
     pub item_count: Option<u32>,
     /// Permission/credit note shown next to the link. Mandatory.
     pub credit_note: String,
+    /// Always true; a cache JSON carrying `false` fails to load instead
+    /// of quietly dropping the deep-link-only rule.
+    #[serde(deserialize_with = "require_deep_link_only")]
     pub deep_link_only: bool,
 }
 
@@ -118,7 +121,7 @@ pub fn parse_study_links(text: &str, fetched_at_unix: u64) -> PublicResult<Study
     for row in &rows {
         let title = require_cell(FEED, row, 0, "title")?.to_string();
         let url = require_cell(FEED, row, 2, "url")?.to_string();
-        if !url.to_ascii_lowercase().starts_with("https://") {
+        if !is_safe_https_url(&url) {
             return Err(PublicError::validation(
                 FEED,
                 format!("study link {title:?} is not an https deep-link: {url:?}"),
@@ -155,4 +158,17 @@ pub fn parse_study_links(text: &str, fetched_at_unix: u64) -> PublicResult<Study
         links,
         fetched_at_unix,
     })
+}
+
+fn require_deep_link_only<'de, D>(deserializer: D) -> Result<bool, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    if bool::deserialize(deserializer)? {
+        Ok(true)
+    } else {
+        Err(serde::de::Error::custom(
+            "deep_link_only must be true: study material is linked, never bundled",
+        ))
+    }
 }

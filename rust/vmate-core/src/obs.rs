@@ -245,6 +245,14 @@ pub fn obs_init(data_dir: String) {
             .with(tracing_subscriber::filter::LevelFilter::INFO)
             .with(Pipeline::new(Arc::new(DynamicSink)))
             .try_init();
+        // Bridge the `log` crate (vtop-client's auth/network lines) into the
+        // pipeline above; without this those records go nowhere and the
+        // documented `rust.auth` lines never reach app.jsonl.
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a second logger registration keeps the first"
+        )]
+        let _ = tracing_log::LogTracer::init();
         // The release build unwinds, so the FFI boundary hands the host an exception for the one
         // call; this keeps the message and file:line in app.jsonl while chaining the previous hook
         // so test runners still capture and display panic output.

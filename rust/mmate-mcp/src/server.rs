@@ -84,6 +84,25 @@ impl<C: CoreData> Server<C> {
         };
         let id = object.get("id").cloned();
         let is_notification = id.is_none();
+        // JSON-RPC 2.0 envelope: version must be exactly "2.0" and an id,
+        // when present, a string or integer (null id is a request, not a
+        // notification).
+        let valid_id = match &id {
+            None | Some(Value::Null) | Some(Value::String(_)) => true,
+            Some(Value::Number(number)) => number.is_i64() || number.is_u64(),
+            Some(_) => false,
+        };
+        if object.get("jsonrpc").and_then(Value::as_str) != Some("2.0") || !valid_id {
+            return if is_notification {
+                None
+            } else {
+                Some(error_value(
+                    id.unwrap_or(Value::Null),
+                    -32600,
+                    "invalid request",
+                ))
+            };
+        }
         let Some(method) = object.get("method").and_then(Value::as_str) else {
             return if is_notification {
                 None
@@ -95,20 +114,39 @@ impl<C: CoreData> Server<C> {
                 ))
             };
         };
-        let params = object.get("params").cloned().unwrap_or(Value::Null);
-
-        let result = match method {
-            "initialize" => Ok(self.initialize(&params)),
-            "ping" => Ok(json!({})),
-            "tools/list" => Ok(json!({"tools": tool_definitions()})),
-            "tools/call" => self.tools_call(&params),
-            _ if method.starts_with("notifications/") => return None,
-            _ => Err((-32601, format!("method not found: {method}"))),
-        };
-
+        // Notifications never execute request methods: a notification
+        // naming tools/call or initialize must not run a tool, write an
+        // audit entry, or mutate session state. Only notifications/*
+        // are accepted, silently.
         if is_notification {
             return None;
         }
+        let params = object.get("params").cloned().unwrap_or(Value::Null);
+
+        let result = match method {
+            "initialize" if self.initialized => {
+                // Client identity is bound at first initialize: allowing a
+                // re-initialize under a consented client's name would
+                // bypass per-client consent mid-session.
+                Err((-32600, "already initialized".to_string()))
+            }
+            "initialize" => Ok(self.initialize(&params)),
+            "ping" | "tools/list" if !self.initialized => {
+                Err((-32002, "server not initialized".to_string()))
+            }
+            "ping" => Ok(json!({})),
+            "tools/list" => Ok(json!({"tools": tool_definitions()})),
+            "tools/call" => self.tools_call(&params),
+            _ if method.starts_with("notifications/") => {
+                return Some(error_value(
+                    id.unwrap_or(Value::Null),
+                    -32600,
+                    "notification sent as request",
+                ));
+            }
+            _ => Err((-32601, format!("method not found: {method}"))),
+        };
+
         let id = id.unwrap_or(Value::Null);
         Some(match result {
             Ok(value) => json!({"jsonrpc": "2.0", "id": id, "result": value}),
@@ -159,6 +197,12 @@ impl<C: CoreData> Server<C> {
             .consent
             .check(&self.client_id, Scope::Read)
             .and_then(|()| call_tool(&self.core, name, params.get("arguments")));
+        // Bounded in-memory audit: a long-running server must not grow
+        // without limit. Oldest entries drop first.
+        const AUDIT_CAP: usize = 1_000;
+        if self.audit.len() >= AUDIT_CAP {
+            self.audit.drain(..self.audit.len() + 1 - AUDIT_CAP);
+        }
         self.audit.push(AuditEntry {
             at_unix: SystemTime::now()
                 .duration_since(UNIX_EPOCH)
@@ -180,17 +224,31 @@ impl<C: CoreData> Server<C> {
     /// Serve newline-delimited JSON-RPC until EOF on `input`.
     pub fn serve_stdio<R: BufRead, W: Write>(
         &mut self,
-        input: R,
+        mut input: R,
         mut output: W,
     ) -> std::io::Result<()> {
-        for line in input.lines() {
-            let line = line?;
+        // One message per line, capped: a hostile/buggy local client must
+        // not force an unbounded allocation with a newline-free stream.
+        const MAX_LINE_BYTES: u64 = 1024 * 1024;
+        loop {
+            let mut line = String::new();
+            let read = std::io::Read::by_ref(&mut input)
+                .take(MAX_LINE_BYTES + 1)
+                .read_line(&mut line)?;
+            if read == 0 {
+                return Ok(());
+            }
+            if read as u64 > MAX_LINE_BYTES && !line.ends_with('\n') {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "JSON-RPC line exceeds 1 MiB cap",
+                ));
+            }
             if let Some(response) = self.handle_line(&line) {
                 writeln!(output, "{response}")?;
                 output.flush()?;
             }
         }
-        Ok(())
     }
 }
 

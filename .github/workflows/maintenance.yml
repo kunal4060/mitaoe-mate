@@ -3,8 +3,15 @@ name: Maintenance (manual)
 # (fmt/clippy/test/deny) BEFORE committing, then commits to main. Exists
 # because the dev VM has no cargo. workflow_dispatch only, main only.
 # NOTE: GITHUB_TOKEN pushes do not trigger push workflows, so verification
-# happens inside this job; dispatch Rust Check + App Build afterwards for
-# the same-commit record.
+# happens inside this workflow; dispatch Rust Check + App Build afterwards
+# for the same-commit record.
+#
+# Two jobs on purpose (RED-TEAM-2 P0-3): `verify` runs crate code
+# (clippy/test execute build scripts and proc-macros) with a read-only
+# token and hands the verified diff over as a patch artifact; `commit`
+# holds the write token but runs no crate code, applies exactly that
+# patch, and pushes without rebasing — if main moved meanwhile the push
+# fails non-fast-forward instead of committing an unverified merge.
 on:
   workflow_dispatch:
     inputs:
@@ -13,18 +20,19 @@ on:
         required: false
         default: ""
 permissions:
-  contents: write
+  contents: read
 concurrency:
   group: maintenance
   cancel-in-progress: false
 jobs:
-  fmt-and-lock:
-    name: cargo fmt + lockfile refresh (verified before commit)
+  verify:
+    name: cargo fmt + lockfile refresh (verify, read-only)
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    permissions:
+      contents: read
     steps:
-      # Third-party actions run BEFORE checkout persists the write token.
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: nightly-2026-11-01
@@ -33,7 +41,9 @@ jobs:
         with:
           tool: cargo-deny
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - name: Format workspace and erp-proto
+        with:
+          persist-credentials: false
+      - name: Format workspace (erp-proto/public-proto/mmate-mcp are members)
         run: |
           cargo fmt --manifest-path rust/Cargo.toml
           cargo fmt --manifest-path rust/erp-proto/Cargo.toml
@@ -54,21 +64,54 @@ jobs:
         run: |
           bash scripts/ci-annotate.sh maint-fmt cargo fmt --manifest-path rust/Cargo.toml --check
           bash scripts/ci-annotate.sh maint-erp-fmt cargo fmt --manifest-path rust/erp-proto/Cargo.toml --check
-          bash scripts/ci-annotate.sh maint-clippy cargo clippy --manifest-path rust/Cargo.toml --workspace --all-targets -- -D warnings
-          bash scripts/ci-annotate.sh maint-test cargo test --manifest-path rust/Cargo.toml --workspace
-          bash scripts/ci-annotate.sh maint-erp-clippy cargo clippy --manifest-path rust/erp-proto/Cargo.toml --all-targets -- -D warnings
-          bash scripts/ci-annotate.sh maint-erp-test cargo test --manifest-path rust/erp-proto/Cargo.toml
-          bash scripts/ci-annotate.sh maint-public-clippy cargo clippy --manifest-path rust/public-proto/Cargo.toml --all-targets -- -D warnings
-          bash scripts/ci-annotate.sh maint-public-test cargo test --manifest-path rust/public-proto/Cargo.toml
-          bash scripts/ci-annotate.sh maint-mcp-clippy cargo clippy --manifest-path rust/mmate-mcp/Cargo.toml --all-targets -- -D warnings
-          bash scripts/ci-annotate.sh maint-mcp-test cargo test --manifest-path rust/mmate-mcp/Cargo.toml
+          bash scripts/ci-annotate.sh maint-public-fmt cargo fmt --manifest-path rust/public-proto/Cargo.toml --check
+          bash scripts/ci-annotate.sh maint-mcp-fmt cargo fmt --manifest-path rust/mmate-mcp/Cargo.toml --check
+          bash scripts/ci-annotate.sh maint-clippy cargo clippy --locked --manifest-path rust/Cargo.toml --workspace --all-targets -- -D warnings
+          bash scripts/ci-annotate.sh maint-test cargo test --locked --manifest-path rust/Cargo.toml --workspace
+          bash scripts/ci-annotate.sh maint-erp-clippy cargo clippy --locked --manifest-path rust/erp-proto/Cargo.toml --all-targets -- -D warnings
+          bash scripts/ci-annotate.sh maint-erp-test cargo test --locked --manifest-path rust/erp-proto/Cargo.toml
+          bash scripts/ci-annotate.sh maint-public-clippy cargo clippy --locked --manifest-path rust/public-proto/Cargo.toml --all-targets -- -D warnings
+          bash scripts/ci-annotate.sh maint-public-test cargo test --locked --manifest-path rust/public-proto/Cargo.toml
+          bash scripts/ci-annotate.sh maint-mcp-clippy cargo clippy --locked --manifest-path rust/mmate-mcp/Cargo.toml --all-targets -- -D warnings
+          bash scripts/ci-annotate.sh maint-mcp-test cargo test --locked --manifest-path rust/mmate-mcp/Cargo.toml
           (cd rust && bash ../scripts/ci-annotate.sh maint-deny cargo deny check)
-      - name: Commit if changed (scoped)
+      - name: Capture verified diff as patch
         run: |
-          if git diff --quiet; then
+          git diff --stat
+          unexpected="$(git status --porcelain | grep -vE '^ M rust/.*\.(rs|toml)$|^ M rust/Cargo\.lock$' || true)"
+          if [ -n "$unexpected" ]; then
+            echo "unexpected changes outside rust fmt/lock scope:"; echo "$unexpected"; exit 1
+          fi
+          git diff --binary > maintenance.patch
+          wc -c maintenance.patch
+      - uses: actions/upload-artifact@v4
+        with:
+          name: maintenance-patch
+          path: maintenance.patch
+          if-no-files-found: error
+          retention-days: 1
+  commit:
+    name: Commit verified patch (write token, no crate code)
+    needs: verify
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: maintenance-patch
+      - name: Apply verified patch and commit if changed (scoped)
+        run: |
+          if [ ! -s maintenance.patch ]; then
             echo "no changes"
             exit 0
           fi
+          git apply --check maintenance.patch
+          git apply maintenance.patch
+          rm maintenance.patch
           git diff --stat
           unexpected="$(git status --porcelain | grep -vE '^ M rust/.*\.(rs|toml)$|^ M rust/Cargo\.lock$' || true)"
           if [ -n "$unexpected" ]; then
@@ -78,5 +121,6 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -u -- 'rust/**/*.rs' 'rust/**/*.toml' rust/Cargo.lock
           git commit -m "maintenance: cargo fmt + lockfile refresh (manual workflow, verified in-job)"
-          git pull --rebase origin main
+          # No pull --rebase: the pushed tree must be exactly the verified
+          # tree. If main moved, this fails and the workflow is re-run.
           git push origin main

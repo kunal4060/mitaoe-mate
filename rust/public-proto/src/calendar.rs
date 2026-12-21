@@ -137,7 +137,11 @@ impl AcademicCalendar {
     pub fn pending_exam_windows(&self) -> Vec<&CalendarEvent> {
         self.events
             .iter()
-            .filter(|e| !e.superseded && matches!(e.kind, CalendarEventKind::ExamWindow { .. }))
+            .filter(|e| {
+                !e.superseded
+                    && e.provisional
+                    && matches!(e.kind, CalendarEventKind::ExamWindow { .. })
+            })
             .collect()
     }
 }

@@ -385,6 +385,30 @@ fn protocol_edges() {
     assert_eq!(parse["error"]["code"], -32700);
     assert_eq!(parse["id"], Value::Null);
 
+    // A notification naming a request method executes nothing: no tool
+    // run, no audit entry, no response.
+    let audit_before = server.audit_log().len();
+    assert!(
+        server
+            .handle_line(
+                r#"{"jsonrpc":"2.0","method":"tools/call","params":{"name":"attendance","arguments":{}}}"#
+            )
+            .is_none()
+    );
+    assert_eq!(server.audit_log().len(), audit_before);
+
+    // Re-initialize under another (consented) name is refused: client
+    // identity is bound at first initialize.
+    let reinit = rpc(
+        &mut server,
+        json!({
+            "jsonrpc": "2.0", "id": 5, "method": "initialize",
+            "params": {"protocolVersion": "2025-06-18",
+                       "clientInfo": {"name": "someone-else"}}
+        }),
+    );
+    assert_eq!(reinit["error"]["code"], -32600);
+
     assert!(server.handle_line("").is_none());
     assert!(
         server

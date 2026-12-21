@@ -1,6 +1,6 @@
 //! Clubs & fest (PLAN.md P2).
 //!
-//! **22 club cards** were verified on the public site (second pass
+//! **22 active club cards** were verified on the public site (second pass
 //! 21 Dec 2026), Equilibrium is the tech fest, Ranangan has no official
 //! page (do not build for it), and TEDx is dormant since 2023 — labelled
 //! dormant or omitted, never listed as active. Club names/descriptions
@@ -20,8 +20,9 @@ use crate::error::{PublicError, PublicResult};
 
 pub const FEED: &str = "clubs";
 
-/// Club cards verified on the public site (21 Dec 2026). A parsed feed
-/// with a different active-club count is drift to surface, not an error
+/// Active club cards verified on the public site (21 Dec 2026);
+/// dormant/fest cards are extra and do not count toward it. A parsed
+/// feed with a different active count is drift to surface, not an error
 /// to hide behind — see [`ClubsFeed::count_warning`].
 pub const EXPECTED_CLUB_CARDS: usize = 22;
 
@@ -110,9 +111,9 @@ impl ClubsFeed {
     }
 
     /// Drift warning when the active-club count differs from the 22
-    /// cards verified on 21 Dec 2026. `None` when it matches. The feed
-    /// still renders — the warning tells the UI/maintainer the public
-    /// list changed since verification.
+    /// active cards verified on 21 Dec 2026. `None` when it matches. The
+    /// feed still renders — the warning tells the UI/maintainer the
+    /// public list changed since verification.
     pub fn count_warning(&self) -> Option<String> {
         let active = self.active().len();
         if active == EXPECTED_CLUB_CARDS {

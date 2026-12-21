@@ -130,9 +130,19 @@ pub const EXCLUDED_MENU_LABELS: &[(&str, &str)] = &[
 /// [`EXCLUDED_MENU_LABELS`]): recognised for drift detection, never
 /// resolved to an href or navigated.
 pub fn is_excluded_menu_label(section: &str, label: &str) -> bool {
+    // Normalised compare: menu HTML varies in case/whitespace, and an
+    // excluded payment item must not slip through as "unknown" (or worse,
+    // navigable) because the portal printed "online payment ".
+    fn norm(text: &str) -> String {
+        text.split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_ascii_lowercase()
+    }
+    let (section, label) = (norm(section), norm(label));
     EXCLUDED_MENU_LABELS
         .iter()
-        .any(|(s, l)| *s == section && *l == label)
+        .any(|(s, l)| norm(s) == section && norm(l) == label)
 }
 
 /// Student Complete Detail tabs exactly as recon saw them, verbatim.
@@ -230,7 +240,7 @@ impl NavSpec {
 /// name, and the session's discovered href for the page's [`NavSpec`]
 /// label. There is deliberately no semester-only field: a semester
 /// label without its session is not an identity (RED-TEAM-2 P0-5).
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Clone, Copy, Default)]
 pub struct Query<'a> {
     pub term: Option<&'a TermKey>,
     pub args: &'a [(&'a str, &'a str)],
@@ -238,6 +248,24 @@ pub struct Query<'a> {
     /// layer from the menu/tab/widget label. `None` until discovery runs.
     /// Session-scoped: never persisted or logged.
     pub discovered_href: Option<&'a str>,
+}
+
+impl std::fmt::Debug for Query<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // `discovered_href` is session-scoped and must never be logged;
+        // arg values can carry course/student identifiers, so names only.
+        f.debug_struct("Query")
+            .field("term", &self.term)
+            .field(
+                "arg_names",
+                &self.args.iter().map(|(name, _)| *name).collect::<Vec<_>>(),
+            )
+            .field(
+                "discovered_href",
+                &self.discovered_href.map(|_| "<redacted>"),
+            )
+            .finish()
+    }
 }
 
 impl Query<'static> {

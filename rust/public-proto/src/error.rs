@@ -2,8 +2,8 @@ use serde::Serialize;
 
 /// Every failure the public-web data layer can report.
 ///
-/// Variants are part of the app-facing API (mirrored by the FFI layer when
-/// this crate joins the workspace), so add new variants rather than
+/// Variants are part of the app-facing API (mirrored by the FFI layer),
+/// so add new variants rather than
 /// reshaping existing ones. Payloads must never carry a credential —
 /// nothing in this crate ever sees one.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, thiserror::Error)]

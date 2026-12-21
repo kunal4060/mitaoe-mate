@@ -18,8 +18,10 @@ unverified parsers would export wrong numbers with false confidence.
 - **No network, no credentials, no hosting.** Dependencies are
   `serde`/`serde_json` only; there is no HTTP client in this crate.
   Hosted remote is decision gate **D3** (undecided) and is not built.
-- **Consent gate, deny-by-default** (§4e): per-student, per-client,
-  revocable. The binary denies every tool call unless run with
+- **Consent gate, deny-by-default** (§4e): per-client, revocable (one
+  student per server process; the client name is a self-asserted label
+  for the student's own local client, bound at first `initialize` —
+  re-initialize is refused — not authentication). The binary denies every tool call unless run with
   `--demo`, which grants demo consent to read the mock data.
 - **Honesty envelope:** every result carries a freshness stamp
   (`erp`/`cache`/`mock`, fetch time, age, stale flag). Stale data is
@@ -51,9 +53,7 @@ cargo test
 
 Stdout is the newline-delimited JSON-RPC channel; logs go to stderr.
 
-Standalone crate (own `[workspace]`, like `../erp-proto`): not yet a
-member of the parent workspace. When the real core lands, delete the
-`[workspace]` table in `Cargo.toml`, add `mmate-mcp` to the parent
-members, and implement `core::CoreData` over
+Workspace member (like `../erp-proto`); CI also checks it in isolation.
+When the real core lands, implement `core::CoreData` over
 `erp-proto`/`erp-client`/`erp-analytics`/`mmate-core` with the same
 cache/TTL, drift and auth-safety rules as the app.

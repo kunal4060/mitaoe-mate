@@ -82,9 +82,9 @@ jobs:
             !~/.gradle/caches/**/*.lock
           key: kotlin-deps-${{ runner.os }}-${{ hashFiles('kotlin', 'project.yaml', '**/module.yaml') }}
           restore-keys: kotlin-deps-${{ runner.os }}-
-      # No setup-android step: this relies on the runner image's preinstalled SDK
-      # (ANDROID_HOME) or the Kotlin toolchain provisioning its own. Print what is
-      # there so a compileSdk/platform failure is diagnosable from the log alone.
+      # setup-android (SHA-pinned) + explicit platform install below; the
+      # SDK listing after it keeps a compileSdk/platform failure diagnosable
+      # from the log alone.
       # compileSdk 37.1 is preinstalled on ubuntu-latest today (verified
       # 21 Dec 2026); install explicitly so weekly image drift cannot
       # silently break the build. Package is platforms;android-37.1

@@ -88,7 +88,8 @@ coordinator (and the manual maintenance bot for verified fmt/lock commits).
 
 ## Requests (workers append here if blocked on another workstream)
 
-- ci-verify -> coordinator/scaffold: `mise run detekt` task in mise.toml still lists deleted `iosApp/src` as a detekt input (CI workflow already dropped it); local detekt will fail until the task is fixed. Outside ci-verify's file scope (.github/**, docs/CI.md). See docs/CI.md risk 6.
+- (resolved) `mise run detekt` no longer lists deleted `iosApp/src`; its
+  input list matches CI and it warns when local detekt != CI pin 1.23.8.
 
 - shell+screens -> erp-data-layer: when proto types land, need field lists for
   fees (heads/instalments/receipts), notices (category/attachment/read-state),

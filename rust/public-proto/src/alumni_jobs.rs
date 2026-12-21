@@ -59,8 +59,13 @@ pub fn parse_salary_band(raw: &str) -> SalaryBand {
         };
     }
     let is_lpa = lower.contains("lpa") || lower.contains("lakh");
-    let is_monthly =
-        lower.contains("per month") || lower.contains("/month") || lower.contains("pm");
+    // Word-boundary monthly markers only: a bare substring "pm" would
+    // false-positive on unrelated text.
+    let is_monthly = lower.contains("per month")
+        || lower.contains("/month")
+        || lower.contains("monthly")
+        || lower.contains("p.m.")
+        || lower.split_whitespace().any(|word| word == "pm");
     // Strip unit words, then split the numeric range.
     let mut numeric = lower.clone();
     for word in [
@@ -71,12 +76,17 @@ pub fn parse_salary_band(raw: &str) -> SalaryBand {
         "per month",
         "/month",
         "p.a.",
-        "pa",
-        "pm",
+        "p.m.",
         "ctc",
     ] {
         numeric = numeric.replace(word, " ");
     }
+    // Standalone "pa"/"pm" tokens only, never inside other words.
+    let numeric = numeric
+        .split_whitespace()
+        .filter(|word| !matches!(*word, "pa" | "pm"))
+        .collect::<Vec<_>>()
+        .join(" ");
     let numeric = numeric.replace(['–', '—'], "-");
     let bounds: Vec<Option<i64>> = numeric
         .split('-')
@@ -126,8 +136,18 @@ fn parse_band_amount(raw: &str, is_lpa: bool, is_monthly: bool) -> Option<i64> {
             1 => frac_raw.parse::<i64>().ok()? * 10,
             _ => frac_raw.parse().ok()?,
         };
-        // Hundredths of a lakh → rupees (×1000) → paise (×100).
-        return (whole * 100 + frac).checked_mul(100_000);
+        // Hundredths of a lakh → rupees (×1000) → paise (×100), checked
+        // at every step; a monthly lakh figure annualises ×12 like any
+        // other monthly band ("0.5 lakh per month" is ₹6 LPA, not 0.5).
+        let paise = whole
+            .checked_mul(100)?
+            .checked_add(frac)?
+            .checked_mul(100_000)?;
+        return if is_monthly {
+            paise.checked_mul(12)
+        } else {
+            Some(paise)
+        };
     }
     let paise = parse_rupees_to_paise(text)?;
     if is_monthly {

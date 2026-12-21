@@ -96,7 +96,7 @@ impl FeeStructure {
         if self.components.is_empty() {
             return None;
         }
-        Some(self.components.iter().map(|c| c.amount_paise).sum())
+        Some(self.components.iter().fold(0i64, |acc, c| acc.saturating_add(c.amount_paise)))
     }
 
     /// True when printed components sum exactly to the printed total.
@@ -133,8 +133,13 @@ impl FeeStructure {
             (Some(payable), _) => payable,
             (None, Some(basis_points)) => {
                 // total * (10000 - bp) / 10000, rounded to the nearest paise.
-                let keep = i64::from(10_000_u32.saturating_sub(basis_points));
-                (self.total_paise * keep + 5_000) / 10_000
+                // i128 intermediate: a corrupt/huge printed total must
+                // not overflow-panic or wrap into a wrong estimate.
+                let keep = i128::from(10_000_u32.saturating_sub(basis_points));
+                let amount = (i128::from(self.total_paise) * keep + 5_000) / 10_000;
+                i64::try_from(amount).map_err(|_| {
+                    PublicError::validation(FEED, "fee estimate out of range".to_string())
+                })?
             }
             (None, None) => {
                 return Err(PublicError::validation(
@@ -168,6 +173,12 @@ pub fn parse_fee_structure(text: &str, fetched_at_unix: u64) -> PublicResult<Fee
     let total_paise = parse_rupees_to_paise(total_raw).ok_or_else(|| {
         PublicError::layout(FEED, format!("`Total:` is not an amount: {total_raw:?}"))
     })?;
+    if total_paise <= 0 {
+        return Err(PublicError::validation(
+            FEED,
+            "printed fee total is not positive".to_string(),
+        ));
+    }
     if rows.is_empty() {
         return Err(PublicError::layout(
             FEED,
@@ -210,6 +221,23 @@ pub fn parse_fee_structure(text: &str, fetched_at_unix: u64) -> PublicResult<Fee
                     })?),
                     None => None,
                 };
+                if categories
+                    .iter()
+                    .any(|row: &FeeCategoryRow| row.category.eq_ignore_ascii_case(&category))
+                {
+                    return Err(PublicError::validation(
+                        FEED,
+                        format!("category {category:?} is listed twice"),
+                    ));
+                }
+                if payable_paise.is_some_and(|payable| payable > total_paise) {
+                    return Err(PublicError::validation(
+                        FEED,
+                        format!(
+                            "category {category:?} payable exceeds the printed total"
+                        ),
+                    ));
+                }
                 if payable_paise.is_none() && concession_basis_points.is_none() {
                     return Err(PublicError::validation(
                         FEED,

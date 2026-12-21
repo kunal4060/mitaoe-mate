@@ -45,21 +45,20 @@ jobs:
         run: bash ../scripts/ci-annotate.sh fmt cargo fmt --check
       - name: Feature-isolation checks
         run: |
-          bash ../scripts/ci-annotate.sh check-domain cargo check -p vmate-domain -p vtop-analytics
-          bash ../scripts/ci-annotate.sh check-core cargo check -p vmate-core --no-default-features
-          bash ../scripts/ci-annotate.sh check-client cargo check -p vtop-client --no-default-features
-          bash ../scripts/ci-annotate.sh check-proof cargo check -p vtop-proof --no-default-features
-          bash ../scripts/ci-annotate.sh check-server cargo check -p vmate-server --no-default-features
-          bash ../scripts/ci-annotate.sh check-ffi cargo check -p vmate-ffi --no-default-features
+          bash ../scripts/ci-annotate.sh check-domain cargo check --locked -p vmate-domain -p vtop-analytics
+          bash ../scripts/ci-annotate.sh check-core cargo check --locked -p vmate-core --no-default-features
+          bash ../scripts/ci-annotate.sh check-client cargo check --locked -p vtop-client --no-default-features
+          bash ../scripts/ci-annotate.sh check-proof cargo check --locked -p vtop-proof --no-default-features
+          bash ../scripts/ci-annotate.sh check-server cargo check --locked -p vmate-server --no-default-features
+          bash ../scripts/ci-annotate.sh check-ffi cargo check --locked -p vmate-ffi --no-default-features
       - name: Clippy
-        run: bash ../scripts/ci-annotate.sh clippy cargo clippy --workspace --all-targets -- -D warnings
+        run: bash ../scripts/ci-annotate.sh clippy cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Test
-        run: bash ../scripts/ci-annotate.sh test cargo test --workspace
+        run: bash ../scripts/ci-annotate.sh test cargo test --locked --workspace
   erp-proto:
-    # Standalone crate under rust/ (own empty [workspace] table, not a member
-    # of the parent workspace), so --workspace above never sees it. Check it
-    # separately or it would land with no CI at all.
-    name: erp-proto (own-crate check)
+    # Workspace member (also covered by --workspace above); checked on its
+    # own too so its signal is isolated from legacy-crate failures.
+    name: erp-proto (isolated check)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     defaults:
@@ -80,12 +79,13 @@ jobs:
       - name: Format
         run: bash ../../scripts/ci-annotate.sh erp-fmt cargo fmt --check
       - name: Clippy
-        run: bash ../../scripts/ci-annotate.sh erp-clippy cargo clippy --all-targets -- -D warnings
+        run: bash ../../scripts/ci-annotate.sh erp-clippy cargo clippy --locked --all-targets -- -D warnings
       - name: Test
-        run: bash ../../scripts/ci-annotate.sh erp-test cargo test
-  standalone:
-    # New MITAOE crates, also checked on their own: public-web data + MCP skeleton.
-    name: ${{ matrix.crate }} (own-crate check)
+        run: bash ../../scripts/ci-annotate.sh erp-test cargo test --locked
+  isolated:
+    # Workspace members, also checked on their own for isolated signal:
+    # public-web data + MCP skeleton.
+    name: ${{ matrix.crate }} (isolated check)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -110,9 +110,9 @@ jobs:
       - name: Format
         run: bash ../../scripts/ci-annotate.sh ${{ matrix.crate }}-fmt cargo fmt --check
       - name: Clippy
-        run: bash ../../scripts/ci-annotate.sh ${{ matrix.crate }}-clippy cargo clippy --all-targets -- -D warnings
+        run: bash ../../scripts/ci-annotate.sh ${{ matrix.crate }}-clippy cargo clippy --locked --all-targets -- -D warnings
       - name: Test
-        run: bash ../../scripts/ci-annotate.sh ${{ matrix.crate }}-test cargo test
+        run: bash ../../scripts/ci-annotate.sh ${{ matrix.crate }}-test cargo test --locked
   deny:
     name: cargo deny (advisories, licences)
     runs-on: ubuntu-latest

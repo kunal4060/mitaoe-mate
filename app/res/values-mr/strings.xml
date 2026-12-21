@@ -6,7 +6,7 @@
   <string name="shortcut_attendance">हजेरी</string>
   <string name="shortcut_exams">परीक्षा</string>
   <string name="widget_timetable_description">तुमचा पुढचा वर्ग आणि आजचे वेळापत्रक</string>
-  <string name="widget_attendance_description" formatted="false">75% च्या सर्वात जवळचे कोर्स, किती वर्ग हजर राहायचे किंवा सोडायचे</string>
+  <string name="widget_attendance_description">हजेरी मर्यादेच्या सर्वात जवळचे कोर्स, किती वर्ग हजर राहायचे किंवा सोडायचे</string>
   <string name="widget_exams">परीक्षा</string>
   <string name="widget_exams_description">तुमच्या पुढच्या परीक्षेची उलटी गणना, ठिकाण आणि आसनासह</string>
   <!-- Core UI strings, mirrored from design Strings.kt (nav, attendance, timetable,
@@ -108,4 +108,5 @@
   <string name="demo_unavailable_body">डेमो खाते आत्ता उपलब्ध नाही. थोड्या वेळाने पुन्हा प्रयत्न करा.</string>
   <string name="show_another_semester">दुसरा सेमिस्टर पहा</string>
   <string name="show_semester">सेमिस्टर दाखवा</string>
+  <string name="tile_in_class">वर्गात</string>
 </resources>

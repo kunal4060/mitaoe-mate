@@ -14,7 +14,7 @@ lives here; the app/engine transport carries the
   done outside this repo; no credentials or real student data here): menu
   Academic / Examination / Administration (no library/mess/transport),
   dashboard widgets, the 13 Student Complete Detail tabs, and the columns
-  encoded in `src/types.rs`. All ERP data has a page — 26 read pages.
+  encoded in `src/types.rs`. All ERP data has a page — 25 read pages in the registry visitor, plus the disabled hostel-fees spec (26 specs total).
 - **URLs are session-encrypted.** There is no fixed path per page.
   Navigation is by visible label: the session layer resolves each page's
   `NavSpec` menu/tab/widget label to that session's encrypted href
@@ -33,10 +33,9 @@ lives here; the app/engine transport carries the
   session lifetime, captcha-on-relogin, lockout behaviour. Generic
   label/value rows carry tabs whose columns recon did not verify
   (Mentor-Mentee, Disciplinary, Feedback, Grievance, Revaluation Details).
-- **Not in the workspace yet.** This crate is deliberately *not* listed in
-  `../Cargo.toml` workspace members. Its own `Cargo.toml` carries an empty
-  `[workspace]` table so it builds/tests standalone. Wiring it into the
-  workspace is a later, separate step (instructions in `Cargo.toml`).
+- **Workspace member.** Listed in `../Cargo.toml` members (shared lockfile,
+  lints and cargo-deny coverage); CI also checks it in isolation for a
+  fast signal.
 - **Not compiled in the authoring VM** (no cargo there). First CI
   `cargo test` in this directory is the real check.
 
@@ -45,7 +44,7 @@ lives here; the app/engine transport carries the
 | Path | What |
 |---|---|
 | `src/types.rs` | Typed page data (`DashboardData`, `AttendanceCourse`, `TimetableSlot`, `InternalMarkComponent`, `FeeRow`, `Notice`, `ExamSlot`, `OdRecord`, `PlacementDrive`, …) |
-| `src/pagespec.rs` | The registry: 26 pages, `NavSpec` label navigation, `MENU_SECTIONS` / `STUDENT_COMPLETE_DETAIL_TABS` vocabulary, `each()`/`names()` visitor, `Query` args |
+| `src/pagespec.rs` | The registry: 25 visited pages + 1 disabled hostel spec, `NavSpec` label navigation, `MENU_SECTIONS` / `STUDENT_COMPLETE_DETAIL_TABS` vocabulary, `each()`/`names()` visitor, `Query` args |
 | `src/parsers/` | One parser per page, typed errors, mock-fixture parsing |
 | `src/error.rs` | `ErpError` — every failure the layer can report |
 | `src/http.rs` | Request/response shapes a transport carries (no I/O) |
@@ -63,9 +62,11 @@ lives here; the app/engine transport carries the
 - Internal Marks: course table + component popup (Assessment Type,
   Obtained, Max). No IA/MSE/ESE scheme or maxima assumed — printed Max only.
 - Fees: Year, Semester, Category, Total, Paid, Balance, Concession,
-  Refund, Total Due; instalments with due date/fine/payable; HDFC gateway
-  for Online Payment; hostel payment is a separate ledger/page. Paying is
-  a write action, never done by this layer.
+  Refund, Total Due; instalments with due date/fine/payable. Read-only
+  display only: **no payment in the app, ever** — Online Payment /
+  Online Payment Hostel are excluded menu labels, never navigated, and
+  there is no gateway field or hand-off. The hostel spec is disabled
+  until a non-payment read source is verified.
 - Write actions (OD Apply submit, registrations, revaluation form,
-  feedback, grievance filing, payment) are not read pages; only their
+  feedback, grievance filing) are not read pages; only their
   read sides (records/grids/history/balances) are.

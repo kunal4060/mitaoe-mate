@@ -1,7 +1,8 @@
 # Branding — MITAOE Mate
 
-Status: placeholder icon in place (21 Dec 2026). Real artwork still needed
-before any public release. Inspiration, not a patched copy, of Vitap Mate
+Status: refined cookie-M icon in place (21 Dec 2026), generated from one
+geometry by `scripts/generate_logo.py` (preview PNG + Android vectors).
+On-device check still needed before any public release (see below). Inspiration, not a patched copy, of Vitap Mate
 (design/themes reused under MIT licence, credit retained in `LICENSE`/README;
 logic/screens written clean for MITAOE), and its name, icon and
 branding are its own — nothing below reuses the Vitap Mate mascot.
@@ -13,10 +14,29 @@ branding are its own — nothing below reuses the Vitap Mate mascot.
 - **applicationId:** `com.mitaoe.mate`, version 0.1.0.
 - **Palette:** Graphite `#3F3F46`, indigo accent `#4F46E5` (plus white for
   legibility on coloured backgrounds).
-- **Mark (placeholder):** a scalloped "cookie" badge (9 lobes,
-  `r = R(1 + 0.045·cos 9θ)/1.045`, matching the design language's cookie
-  badge) with a geometric filled **M** and a small accent chip dot on the
-  rim, tilted −5° (kept so `SplashExit.kt`'s tilt maths still lines up).
+- **Mark:** a scalloped "cookie" badge (9 lobes,
+  `r = R(1 + 0.04·cos 9(θ+π/2))/1.04`, matching the design language's
+  cookie badge; the phase centres a lobe at the top so the badge is
+  mirror-symmetric left/right) with a geometric **M** (twin pillars,
+  deep vertex — open book / campus gate), an indigo diamond set into
+  the M's vertex (edges parallel to the diagonals, tips flush with the
+  vertices), a thin unbroken inner scallop ring echoing the badge
+  edge, and a white-ringed indigo chip on the north-east diagonal,
+  clear of the inner ring. The mark is upright (the earlier −5° tilt
+  and the chip cutting the ring were removed 21 Dec 2026 as visual
+  imperfections; `SplashExit.kt`'s `TILT = -5` should follow to 0).
+  Badge + chip stay inside the adaptive safe zone (chip outer edge
+  30 units from centre in the 108 viewport; safe radius 33). Original
+  artwork — no MITAOE/MasterSoft logo, crest or wordmark is copied or
+  imitated.
+- **Preview:** `docs/logo-preview.png` (1024×1024, shown in the README) is
+  the light colourway (white badge, graphite M) on an indigo→graphite
+  field. It is a brand presentation, not the default launcher icon: the
+  installed default is still the dark badge on the yellow background of
+  the 5-variant system below.
+- **Regenerating:** `python3 scripts/generate_logo.py` (Pillow) rewrites
+  the preview and the six badge vectors from the same geometry, so they
+  cannot drift apart. Edit the geometry/palette there, not in the XML.
 
 ## Audit (43 files under `app/res/`, plus the manifest)
 
@@ -24,8 +44,8 @@ What still carried Vitap Mate branding before this change:
 
 | Asset | Was | Now |
 |---|---|---|
-| `drawable/ic_launcher_foreground.xml` | mascot head (dark, winking) | graphite badge, white M, indigo chip |
-| `drawable/ic_launcher_foreground_light.xml` | mascot head (white) | white badge, indigo M, graphite chip |
+| `drawable/ic_launcher_foreground.xml` | mascot head (dark, winking) | graphite badge, white M, indigo-400 diamond/ring, white-ringed indigo chip |
+| `drawable/ic_launcher_foreground_light.xml` | mascot head (white) | white badge, graphite M, indigo diamond/ring/chip |
 | `drawable/ic_launcher_monochrome.xml` | mascot, face cut out | badge, M cut out (`evenOdd`) |
 | `drawable/ic_notification.xml` | mascot head cut out | badge, M cut out, 24dp |
 | `drawable/splash_mascot{,_light}.xml` | mascot, blinking eye | renamed `splash_badge{,_light}.xml`, same badge artwork, chip pulses |
@@ -33,8 +53,8 @@ What still carried Vitap Mate branding before this change:
 | `mipmap-anydpi/launcher_icon{,_orange,_green,_blue,_white}.xml` | mascot foreground/monochrome | same wiring, new badge drawables; comments updated |
 | `values/icon_colors.xml` | 5 background colours | **values unchanged** (see below), comment warns why |
 | `values-v31/themes.xml`, `values-night-v31/themes.xml` | splash = mascot | splash = badge (same styles/colours), comments updated |
-| `values/strings.xml` | no Vitap/VTOP wording (shortcut/widget labels only) | added `app_name`; nothing else changed |
-| `xml/shortcuts.xml` + `drawable/shortcut_*.xml` | generic Lucide icons, Timetable/Attendance/Outing labels, `com.mitaoe.mate` target | unchanged — no branding to replace (whether "Outing" exists in the MITAOE ERP is a screens/data question, not branding) |
+| `values/strings.xml` (+ hi/mr) | no Vitap/VTOP wording | `app_name` plus the full UI string table (105 entries per locale incl. shortcut/widget/tile labels, mirrored with design `Strings.kt`) |
+| `xml/shortcuts.xml` + `drawable/shortcut_*.xml` | generic Lucide icons, Timetable/Attendance/Exams labels, `com.mitaoe.mate` target | unchanged — no branding to replace |
 | `drawable/widget_*.xml`, `tile_class.xml` | generic Lucide/cookie/row shapes, tinted in code | unchanged — no mascot, no Vitap wording |
 | `AndroidManifest.xml` | label `MITAOE Mate` hard-coded, 5 `Icon*` aliases with shortcuts | label now `@string/app_name`; aliases/shortcuts unchanged |
 
@@ -47,13 +67,11 @@ branding workstream's file scope. Only the artwork inside changed.
 
 ### Leftovers found, not fixed here (other workstreams)
 
-- `app/res/xml/data_extraction_rules.xml` — comment still says "the VTOP
-  session". Comment-only, but the rules themselves should be re-checked
-  against what the MITAOE data layer actually stores.
-- `app/res/xml/network_security_config.xml` — comment still describes
-  VTOP's missing intermediate and `rust/vtop-client/assets/sectigo_dv_r36.pem`.
-  The config itself only trusts system CAs; whether the MITAOE ERP chain
-  needs a bundled intermediate is an ERP/data-layer decision.
+- `app/res/xml/data_extraction_rules.xml` /
+  `network_security_config.xml` — comments fixed (settings-only backup,
+  phone-only; system CAs only, no bundled intermediate shipped). Rules
+  should still be re-checked against what the MITAOE data layer stores
+  once real login lands.
 - `SplashExit.kt` (Kotlin, outside this scope) still models the old head:
   `HEAD = RectF(29, 33.5, 79, 74.5)`, `HEAD_RADIUS = 14.5`, `TILT = -5`.
   The badge occupies roughly x/y 31–77 in the 108 viewport, so the exit
@@ -84,11 +102,11 @@ yellow/white, light badge on orange/green/blue (`lightHead` in
 
 ## Still needs real artwork
 
-1. **Final app icon** — the cookie-badge M is a placeholder drawn as
-   vector paths. A designer pass should produce the real mark (and check
-   it at 48dp, in themed/monochrome mode, and under circle/squircle/
-   rounded-square masks; current badge + chip stay inside the adaptive
-   safe zone).
+1. **Final app icon** — the cookie-badge M is now the refined mark above,
+   drawn as vector paths from `scripts/generate_logo.py` and checked
+   legible at 48px in the preview render. Still check on device at 48dp,
+   in themed/monochrome mode, and under circle/squircle/rounded-square
+   masks before any public release; a designer pass remains optional.
 2. **Store/listing assets** if ever published: 512×512 icon, feature
    graphic, screenshots — none exist yet.
 3. **Splash** — badge is fine, but confirm the chip pulse + `SplashExit`

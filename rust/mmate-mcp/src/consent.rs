@@ -1,7 +1,11 @@
 //! Consent gate stub (PLAN.md section 4e).
 //!
 //! No client reads anything until the student grants that client a scope.
-//! Consent is per-student, per-client and revocable; read and (future)
+//! Consent is per-client and revocable (one student per server process:
+//! the client name from `initialize` is a self-asserted label for the
+//! student's own local client, not authentication — which is why the
+//! server binds it at first initialize and refuses re-initialize); read
+//! and (future)
 //! write scopes are separate. This stub is an in-memory allowlist only —
 //! persistence, the grant UX and revocation plumbing belong to the real
 //! core wiring, and any hosted variant is gate D3. There is deliberately
@@ -51,6 +55,14 @@ impl ConsentGate {
 
     pub fn revoke_all(&mut self, client_id: &str) {
         self.granted.retain(|(id, _)| id != client_id);
+        // Revoking must also end demo allow-all, or the revocation is a
+        // no-op for every client.
+        self.demo_allow_all = false;
+    }
+
+    /// Ends demo allow-all mode (mock core only).
+    pub fn disable_demo_allow_all(&mut self) {
+        self.demo_allow_all = false;
     }
 
     pub fn check(&self, client_id: &str, scope: Scope) -> Result<(), CoreError> {

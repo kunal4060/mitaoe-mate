@@ -11,7 +11,7 @@ fetches, this crate parses and validates.
 - **Sources verified, layouts not captured.** The second-pass public web
   check (21 Dec 2026, PLAN.md §3b) verified that these surfaces exist:
   academic calendar, published MSE/ESE timetables, the FY 2026-27 fee
-  figure, published contacts, the `alumni` jobs feed, 22 club cards,
+  figure, published contacts, the `alumni` jobs feed, 22 active club cards,
   the GitHub org `mitaoe` PYQ/notes links, and a mess-menu PDF dated
   2024-25. It did **not** capture page/PDF layouts into this repo.
 - **Parsers therefore parse a documented line format** (header lines +
@@ -20,8 +20,8 @@ fetches, this crate parses and validates.
   `fixtures/` (labelled MOCK, invented values) pin the typed-output
   contract. A body in no recognised shape fails as
   `UnrecognisedLayout`, never as a silent empty result.
-- **Not in the workspace yet**, same as `erp-proto`: its own `Cargo.toml`
-  carries an empty `[workspace]` table so it builds/tests standalone.
+- **Workspace member**, same as `erp-proto` (shared lockfile/lints/deny);
+  CI also checks it in isolation.
 - **Not compiled in the authoring VM** (no cargo there). First CI
   `cargo test` in this directory is the real check.
 
@@ -34,7 +34,7 @@ fetches, this crate parses and validates.
 | Fee calculator is read-only and an estimate; FY 2026-27 reference ₹2,12,737; the ERP-printed balance (erp-proto E7) is truth; no payment type exists here | `fees` |
 | Contacts hub lists published contacts only; no faculty directory exists; no guessed YourDost URL; OPAC is IP-only HTTP (link-out warning, never embed) | `contacts::ContactsHub::warnings` |
 | Alumni jobs shown as printed, salary band verbatim + parsed | `alumni_jobs` |
-| 22 club cards expected; Equilibrium is the tech fest; TEDx dormant since 2023, never listed active | `clubs` |
+| 22 active club cards expected; Equilibrium is the tech fest; TEDx dormant since 2023, never listed active | `clubs` |
 | PYQ/notes are deep-links only (5,795 papers), permission/credit note required, no bundling/mirroring/scraping | `study_links` |
 | Mess menu carries its academic year; a non-current menu (the found PDF is 2024-25) is labelled stale, never shown as today's | `mess::MessMenu::currency` |
 

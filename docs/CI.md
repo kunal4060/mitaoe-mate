@@ -67,9 +67,8 @@ Triggers: push to `main`, pull requests (both ignoring `**/*.md` and
   `core/src@android`, `core/src@ios`, `design/src`, `design/src@android`,
   `design/src@ios`, `widgets/src`, `features`, `themes` — with `detekt.yml`
   on top of the defaults, excluding generated `**/VmateFfi*.kt`. All 11
-  paths exist on disk (511 files under them). Note this is the CI list, not
-  the `mise run detekt` task, which still names the removed `iosApp/src`
-  (see Risks).
+  paths exist on disk. The `mise run detekt` task uses the same input
+  list and warns when the local detekt is not the CI pin (1.23.8).
 - **build-apk** (90 min cap): mise installs `java` + `kotlin-toolchain`
   (0.13.0, both present in `mise.toml` `[tools]`); pinned Rust
   `nightly-2026-11-01` with `rust-src` and the `aarch64-linux-android` /
@@ -108,7 +107,7 @@ so any future platform failure is diagnosable from annotations alone.
 ### `.github/workflows/rust-check.yml` — "Rust Check"
 
 Triggers: push to `main` / PRs touching `rust/**`, the workflow itself, or
-`scripts/ci-annotate.sh`; manual dispatch. Three jobs, mirroring
+`scripts/ci-annotate.sh`; manual dispatch. Four jobs, mirroring
 `mise run check-rust`:
 
 - **check** (60 min cap): `cargo fmt --check`, the six feature-isolation
@@ -116,9 +115,13 @@ Triggers: push to `main` / PRs touching `rust/**`, the workflow itself, or
   `cargo clippy --workspace --all-targets -- -D warnings`,
   `cargo test --workspace` — 17 workspace members (the 14 legacy crates plus
   erp-proto, public-proto and mmate-mcp).
-- **erp-proto** (30 min cap): own-crate fmt/clippy/test job for
-  `rust/erp-proto/` (also a workspace member, so the workspace job covers it
+- **erp-proto** (30 min cap): isolated fmt/clippy/test job for
+  `rust/erp-proto/` (a workspace member, so the workspace job covers it
   too; this job is the fast, isolated signal).
+- **isolated** (30 min cap, matrix): same isolated fmt/clippy/test for
+  `public-proto` and `mmate-mcp` (also workspace members).
+- Cargo check/clippy/test commands run with `--locked` in CI and in
+  `mise run check-rust`.
 - **deny** (30 min cap): `cargo deny check` against `rust/deny.toml`
   (advisories, licence allow-list). Separate job because a newly published
   RUSTSEC advisory can turn it red with zero code change; that must not mask
@@ -128,26 +131,31 @@ Triggers: push to `main` / PRs touching `rust/**`, the workflow itself, or
 ### `.github/workflows/maintenance.yml` — "Maintenance (manual)"
 
 Manual-dispatch only, `main` only (`if: github.ref == 'refs/heads/main'`),
-60 min cap, one job (`fmt-and-lock`), concurrency group `maintenance` with
-`cancel-in-progress: false` (never cancel a half-committed maintenance run).
-It exists because the dev VM has no cargo: formatting Rust and refreshing
-yanked lockfile entries has to happen somewhere with a toolchain.
+concurrency group `maintenance` with `cancel-in-progress: false` (never
+cancel a half-committed maintenance run). It exists because the dev VM has
+no cargo: formatting Rust and refreshing yanked lockfile entries has to
+happen somewhere with a toolchain.
 
-Flow: optional `update_packages` input (space-separated, each spec validated
-against `^[A-Za-z0-9_-]+(@[0-9][A-Za-z0-9.+-]*)?$` before use) →
-`cargo fmt` on the workspace and erp-proto → `cargo update -p …` for the
-named packages only (empty input = fmt only) → **verify before commit**,
-mirroring Rust Check in-job (fmt --check ×2, workspace clippy + test,
-erp-proto clippy + test, cargo deny) → commit only if something changed.
+Two jobs (RED-TEAM-2 P0-3 token isolation): **verify** (60 min cap,
+`contents: read`, `persist-credentials: false`) runs crate code; **commit**
+(15 min cap, `contents: write`) runs no crate code. Flow: optional
+`update_packages` input (space-separated, each spec validated against
+`^[A-Za-z0-9_-]+(@[0-9][A-Za-z0-9.+-]*)?$` before use) → `cargo fmt` on the
+workspace (erp-proto/public-proto/mmate-mcp are members, also formatted
+per-crate) → `cargo update -p …` for the named packages only (empty input
+= fmt only) → **verify before commit**, mirroring Rust Check in-job
+(fmt --check ×4, workspace + per-crate clippy/test `--locked`, cargo deny)
+→ the verified diff is captured as a patch artifact → commit job applies
+exactly that patch and commits only if something changed.
 
-Commit guardrails: the job refuses to commit if `git status` shows anything
-outside `rust/**/*.rs`, `rust/**/*.toml` modifications or `rust/Cargo.lock`;
-it stages with `git add -u` over `rust/**/*.rs`, `rust/**/*.toml` and
-`rust/Cargo.lock`, commits as `github-actions[bot]`, then
-`git pull --rebase origin main` and pushes. Third-party actions are
-SHA-pinned and run **before** checkout persists the write token. This is
-the only workflow with `contents: write`; App Build and Rust Check are
-`contents: read` with `persist-credentials: false`.
+Commit guardrails: both jobs refuse anything outside `rust/**/*.rs`,
+`rust/**/*.toml` modifications or `rust/Cargo.lock`; staging is
+`git add -u` over those pathspecs, commit as `github-actions[bot]`, then
+push **without** `pull --rebase` — if main moved during verification the
+push fails non-fast-forward and the workflow is re-run, so the pushed tree
+is always exactly the verified tree. This is the only workflow with a
+`contents: write` job; App Build and Rust Check are `contents: read` with
+`persist-credentials: false`.
 
 Two consequences to know:
 
@@ -155,16 +163,9 @@ Two consequences to know:
   maintenance commit gets no automatic App Build / Rust Check run. The
   in-job verification is the check; dispatch Rust Check + App Build manually
   afterwards for the same-commit record.
-- **Known holes (RED-TEAM-2 P0-3, not yet fixed):** the persisted write
-  token is in `.git/config` while `cargo clippy/test` executes build scripts
-  and proc-macros of ~350 crates, including a just-`cargo update`d version —
-  a compromised crate could push to `main`. (erp-proto is now a workspace
-  member under the root `rust/Cargo.lock` + deny coverage, and the add
-  pathspec no longer names a non-existent `rust/erp-proto/Cargo.lock`.)
-  The verify-then-`pull --rebase` order is a TOCTOU: what gets pushed is a
-  rebase product that was never verified. Fix direction: token isolation
-  (verify in a read-only job, commit in a separate job that runs no crate
-  code).
+- **P0-3 token isolation is implemented** (verify/commit job split above);
+  it needs its first green manual dispatch to be proven in CI, since the
+  workflow shape changed.
 
 ### `scripts/ci-annotate.sh` — failure output as annotations
 
@@ -200,11 +201,11 @@ Usage: `bash scripts/ci-annotate.sh <label> <command...>` (label must match
 
 ## Static verification done (21 Dec 2026, scaffold-time)
 
-- Both workflow files parse as YAML; `project.yaml` and all 28
+- Workflow files parse as YAML; `project.yaml` and all 30
   `module.yaml` files parse too.
-- `project.yaml` lists 28 modules; all 28 exist on disk with a
+- `project.yaml` lists 30 modules; all 30 exist on disk with a
   `module.yaml`. `iosApp` is not listed and does not exist.
-- All 28 module namespaces are renamed (`mitaoemate`, `mitaoemate.core`,
+- All 30 module namespaces are renamed (`mitaoemate`, `mitaoemate.core`,
   `mitaoemate.ui`, `mitaoemate.shell`, `mitaoemate.widgets`,
   `mitaoemate.features.*` ×17, `mitaoemate.themes.*` ×6); no
   `vitapmate`/`vmate` namespace or applicationId remains in any
@@ -227,11 +228,10 @@ Usage: `bash scripts/ci-annotate.sh <label> <command...>` (label must match
   `actions/cache@v4`, `actions/upload-artifact@v4`, `jdx/mise-action@v2`,
   `dtolnay/rust-toolchain@v1`, `Swatinem/rust-cache@v2`,
   `nttld/setup-ndk@v1.6.0`, `taiki-e/install-action@v2`.
-- Firebase absence is handled in code: `PushService.kt` guards
-  `FirebaseApp` initialisation and the manifest removes
-  `FirebaseInitProvider`, so building without `firebase.xml` should link
-  and run (push simply stays off). No code or manifest entry references
-  the `google_app_id`-style resources that `mise run firebase` would write.
+- No Firebase in this build: no `PushService`, no `FirebaseInitProvider`
+  manifest entry, no `mise run firebase` task, and no code/manifest
+  reference to `google_app_id`-style resources. `firebase.xml` stays
+  gitignored/absent.
 
 ## What CI proves
 
@@ -279,11 +279,9 @@ its fixture tests pass (clippy step fails first, test step never runs).
    fixture tests have never run in CI; workspace tests fail 4 in
    `vmate-core`, all in demo/remote-auth code the P0 purge is removing.
    Until both are green, "CI green" claims must name the workflow.
-2. **Maintenance workflow write-token exposure (RED-TEAM-2 P0-3).** See the
-   maintenance section: persisted `contents: write` token + untrusted crate
-   build code in the same job, erp-proto lockfile/deny gap, verify→rebase
-   TOCTOU. Manual-dispatch only limits who can trigger it, not what a
-   compromised dependency could do once triggered.
+2. **Maintenance job-split unproven in CI.** Token isolation (P0-3) is
+   implemented as verify/commit jobs; first manual dispatch after the
+   change is the proof.
 3. **Cancelled runs hide verdicts.** Both push workflows use
    `cancel-in-progress: true`; a burst of pushes (as on 21 Dec, App Build
    #23-#29) cancels every intermediate run, so only the last head gets a
@@ -291,23 +289,20 @@ its fixture tests pass (clippy step fails first, test step never runs).
    but do not read a cancelled run as either pass or fail.
 4. **Floating inputs.** `ubuntu-latest`, mise `cache: true`, detekt jar
    downloaded without a checksum, most actions pinned by major tag only
-   (maintenance + setup-android are SHA-pinned; the rest are not), no
-   `--locked` on cargo commands except the boltffi install, no Kotlin
+   (maintenance + setup-android are SHA-pinned; the rest are not), no Kotlin
    dependency lockfile. A green run proves that day's combination.
    Node.js 20 deprecation warnings already appear on every run
    (checkout/cache/upload-artifact/mise-action forced onto Node 24).
-5. **`mise run detekt` locally still points at the deleted `iosApp/src`**
-   (CI's input list already dropped it) and will fail until that task is
-   fixed. Flagged to the coordinator; outside CI's files.
-6. **cargo deny going red on its own.** A new RUSTSEC advisory against any
+5. **cargo deny going red on its own.** A new RUSTSEC advisory against any
    workspace dependency fails the deny job with no code change. That is the
    job working as intended - triage via `rust/deny.toml`'s
-   ignore-with-reason convention, don't delete the job. (erp-proto deps are
-   not covered at all - see risk 2.)
-7. **erp-proto drift.** Its job assumes `rust/erp-proto/Cargo.toml` with the
-   empty `[workspace]` table. If the crate is later added to the parent
-   workspace without removing this job, CI double-checks it (harmless); if
-   it moves, the job fails on a missing directory (visible, easy fix).
+   ignore-with-reason convention, don't delete the job. Coverage is the
+   whole workspace, erp-proto/public-proto/mmate-mcp included. Cargo
+   commands run `--locked`; the detekt jar checksum and action SHA pins
+   remain floating-input gaps (risk 4).
+6. **Isolated per-crate jobs double-check workspace members** (harmless;
+   they exist for fast signal). If a crate moves, its job fails on a
+   missing directory (visible, easy fix).
 
 ### First-run risks that are now resolved (kept for the record)
 

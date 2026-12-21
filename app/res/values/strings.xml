@@ -6,7 +6,7 @@
   <string name="shortcut_attendance">Attendance</string>
   <string name="shortcut_exams">Exams</string>
   <string name="widget_timetable_description">Your next class and today\'s timetable</string>
-  <string name="widget_attendance_description" formatted="false">Courses closest to 75%, with classes to attend or skip</string>
+  <string name="widget_attendance_description">Courses closest to the attendance threshold, with classes to attend or skip</string>
   <string name="widget_exams">Exams</string>
   <string name="widget_exams_description">A countdown to your next exam, with its venue and seat</string>
   <!-- Core UI strings, mirrored from design Strings.kt (nav, attendance, timetable,
@@ -108,4 +108,5 @@
   <string name="demo_unavailable_body">The demo account isn\'t available right now. Try again in a moment.</string>
   <string name="show_another_semester">Show another semester</string>
   <string name="show_semester">Show semester</string>
+  <string name="tile_in_class">In class</string>
 </resources>

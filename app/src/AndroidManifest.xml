@@ -31,8 +31,11 @@
       android:theme="@style/AppTheme"
       android:networkSecurityConfig="@xml/network_security_config"
       android:dataExtractionRules="@xml/data_extraction_rules"
-      android:fullBackupContent="@xml/backup_rules">
-    <profileable android:shell="true" />
+      android:fullBackupContent="@xml/backup_rules"
+      android:allowBackup="true"
+      android:usesCleartextTraffic="false">
+    <!-- No <profileable>: release builds must not be shell-profileable;
+         debug builds are profileable by virtue of being debuggable. -->
     <activity
         android:name="mitaoemate.MainActivity"
         android:exported="true"
@@ -147,7 +150,7 @@
       </intent-filter>
       <meta-data android:name="android.appwidget.provider" android:resource="@xml/timetable_widget" />
     </receiver>
-    <!-- Home-screen widget: the courses most at risk of falling below 75% (AttendanceWidget.kt). -->
+    <!-- Home-screen widget: courses closest to the attendance threshold (AttendanceWidget.kt). -->
     <receiver android:name="mitaoemate.AttendanceWidgetReceiver" android:exported="true" android:label="@string/shortcut_attendance">
       <intent-filter>
         <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
@@ -165,7 +168,7 @@
     <service
         android:name="mitaoemate.ClassTile"
         android:exported="true"
-        android:label="In class"
+        android:label="@string/tile_in_class"
         android:icon="@drawable/tile_class"
         android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
       <intent-filter>

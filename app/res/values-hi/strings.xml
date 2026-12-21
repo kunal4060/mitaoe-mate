@@ -6,7 +6,7 @@
   <string name="shortcut_attendance">उपस्थिति</string>
   <string name="shortcut_exams">परीक्षाएँ</string>
   <string name="widget_timetable_description">आपकी अगली कक्षा और आज की समय-सारणी</string>
-  <string name="widget_attendance_description" formatted="false">75% के सबसे करीब कोर्स, कितनी कक्षाएँ उपस्थित हों या छोड़ें</string>
+  <string name="widget_attendance_description">उपस्थिति सीमा के सबसे करीब कोर्स, कितनी कक्षाएँ उपस्थित हों या छोड़ें</string>
   <string name="widget_exams">परीक्षाएँ</string>
   <string name="widget_exams_description">आपकी अगली परीक्षा की उलटी गिनती, स्थान और सीट के साथ</string>
   <!-- Core UI strings, mirrored from design Strings.kt (nav, attendance, timetable,
@@ -108,4 +108,5 @@
   <string name="demo_unavailable_body">डेमो खाता अभी उपलब्ध नहीं है। थोड़ी देर में फिर कोशिश करें।</string>
   <string name="show_another_semester">दूसरा सेमेस्टर देखें</string>
   <string name="show_semester">सेमेस्टर दिखाएँ</string>
+  <string name="tile_in_class">कक्षा में</string>
 </resources>

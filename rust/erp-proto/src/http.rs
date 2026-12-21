@@ -15,8 +15,9 @@ pub enum Method {
     Post,
 }
 
-/// One request. `Debug` shows only the method and the URL without its query:
-/// the body can carry a password and the headers a session cookie.
+/// One request. `Debug` shows only the method, scheme and host: the body can
+/// carry a password, the headers a session cookie, and the URL path can carry
+/// a session-scoped encrypted href, which must never be logged.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Request {
     pub method: Method,
@@ -40,7 +41,10 @@ impl Request {
         }
     }
 
-    /// A `POST` with an `application/x-www-form-urlencoded` body.
+    /// A `POST` with an `application/x-www-form-urlencoded` body. Not
+    /// retryable by default: a form submitted twice is two submissions
+    /// (login attempts count). Read-only form posts opt in with
+    /// [`Request::retryable`].
     pub fn form(url: impl Into<String>, pairs: &[(&str, &str)]) -> Self {
         Self {
             method: Method::Post,
@@ -50,13 +54,20 @@ impl Request {
                 "application/x-www-form-urlencoded".into(),
             )],
             body: form_encode(pairs).into_bytes(),
-            retry: true,
+            retry: false,
         }
     }
 
     /// Sent at most once: see [`Request::retry`].
     pub fn once(mut self) -> Self {
         self.retry = false;
+        self
+    }
+
+    /// The transport may send this again after a failed attempt. Only for
+    /// idempotent reads; never for actions or login.
+    pub fn retryable(mut self) -> Self {
+        self.retry = true;
         self
     }
 
@@ -68,10 +79,19 @@ impl Request {
 
 impl fmt::Debug for Request {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let url = self.url.split('?').next().unwrap_or_default();
+        // Scheme + host only: path segments can be session-encrypted hrefs,
+        // and userinfo/query/fragment can carry secrets.
+        let origin = match self.url.split_once("://") {
+            Some((scheme, rest)) => {
+                let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+                let host = authority.rsplit('@').next().unwrap_or_default();
+                format!("{scheme}://{host}")
+            }
+            None => "<relative>".to_string(),
+        };
         f.debug_struct("Request")
             .field("method", &self.method)
-            .field("url", &url)
+            .field("origin", &origin)
             .field("retry", &self.retry)
             .finish_non_exhaustive()
     }
@@ -154,11 +174,17 @@ mod tests {
     #[test]
     fn request_debug_hides_query_and_body() {
         let req = Request::form(
-            "https://example.invalid/login?tok=secret",
+            "https://user:pw@example.invalid/enc-href-abc/login?tok=secret#frag",
             &[("pw", "hunter2")],
         );
         let shown = format!("{req:?}");
-        assert!(!shown.contains("secret"));
-        assert!(!shown.contains("hunter2"));
+        assert!(shown.contains("https://example.invalid"), "{shown}");
+        for secret in ["secret", "hunter2", "enc-href-abc", "user:pw", "frag"] {
+            assert!(!shown.contains(secret), "{secret} in {shown}");
+        }
+        // Form posts are not retryable unless explicitly opted in.
+        assert!(!req.retry);
+        assert!(req.retryable().retry);
+        assert!(Request::get("https://example.invalid/").retry);
     }
 }

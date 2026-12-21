@@ -316,7 +316,11 @@ impl AttendanceCourse {
 
     /// The percentage to display: ERP-printed first, computed as fallback.
     pub fn percent(&self) -> Option<f32> {
-        self.erp_percent.or_else(|| self.computed_percent())
+        // An ERP-printed percent outside 0..=100 (or NaN/inf from a corrupt
+        // cache) is not displayable; fall back to the computed value.
+        self.erp_percent
+            .filter(|p| p.is_finite() && (0.0..=100.0).contains(p))
+            .or_else(|| self.computed_percent())
     }
 
     /// Classes that can still be skipped while staying at or above
@@ -340,6 +344,9 @@ impl AttendanceCourse {
     pub fn skippable_with_rule(&self, threshold_percent: f32, rule: OdRule) -> Option<u32> {
         let effective = self.effective_present(rule)?;
         // effective / (total + skip) >= t  =>  skip <= effective/t - total
+        if !threshold_percent.is_finite() || !(0.0..=100.0).contains(&threshold_percent) {
+            return None;
+        }
         let t = threshold_percent / 100.0;
         if t <= 0.0 {
             return Some(0);
@@ -356,17 +363,27 @@ impl AttendanceCourse {
     /// `threshold_percent`; 0 when already at/above it. Present-only,
     /// hence a conservative upper bound (see [`Self::skippable`]).
     pub fn classes_needed(&self, threshold_percent: f32) -> u32 {
+        // `u32::MAX` when the threshold is unreachable/invalid: never 0,
+        // which would falsely read as "already safe".
         self.classes_needed_with_rule(threshold_percent, OdRule::PresentOnly)
-            .unwrap_or(0)
+            .unwrap_or(u32::MAX)
     }
 
     /// [`Self::classes_needed`] under an explicit OD rule; `None` when
     /// the rule is [`OdRule::Unknown`].
     pub fn classes_needed_with_rule(&self, threshold_percent: f32, rule: OdRule) -> Option<u32> {
         let effective = self.effective_present(rule)?;
+        if !threshold_percent.is_finite() || !(0.0..=100.0).contains(&threshold_percent) {
+            return None;
+        }
         let t = threshold_percent / 100.0;
-        if t <= 0.0 || t >= 1.0 {
+        if t <= 0.0 {
             return Some(0);
+        }
+        if t >= 1.0 {
+            // 100% is reachable only when already perfect; attending more
+            // classes can never erase a past absence.
+            return (effective >= self.classes_total).then_some(0);
         }
         // (effective + n) / (total + n) >= t
         //   =>  n >= (t*total - effective)/(1-t)
@@ -433,15 +450,16 @@ pub enum Weekday {
 impl Weekday {
     /// Parses `Mon`/`Monday`/`MON` style labels; `None` for anything else.
     pub fn parse(raw: &str) -> Option<Self> {
-        let lower = raw.trim().to_ascii_lowercase();
-        match lower.get(..3)? {
-            "mon" => Some(Weekday::Mon),
-            "tue" => Some(Weekday::Tue),
-            "wed" => Some(Weekday::Wed),
-            "thu" => Some(Weekday::Thu),
-            "fri" => Some(Weekday::Fri),
-            "sat" => Some(Weekday::Sat),
-            "sun" => Some(Weekday::Sun),
+        // Exact known labels only: a prefix match would read drifted text
+        // like "MonXYZ" or "Sundayy" as a weekday.
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "mon" | "monday" => Some(Weekday::Mon),
+            "tue" | "tues" | "tuesday" => Some(Weekday::Tue),
+            "wed" | "wednesday" => Some(Weekday::Wed),
+            "thu" | "thur" | "thurs" | "thursday" => Some(Weekday::Thu),
+            "fri" | "friday" => Some(Weekday::Fri),
+            "sat" | "saturday" => Some(Weekday::Sat),
+            "sun" | "sunday" => Some(Weekday::Sun),
             _ => None,
         }
     }
@@ -651,29 +669,64 @@ pub struct FeeStatus {
     pub fetched_at_unix: u64,
 }
 
+/// True for a real `YYYY-MM-DD` calendar date (leap years included).
+fn is_valid_iso_date(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    if bytes.len() != 10
+        || bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || !bytes
+            .iter()
+            .enumerate()
+            .all(|(i, b)| i == 4 || i == 7 || b.is_ascii_digit())
+    {
+        return false;
+    }
+    let digits = |range: std::ops::Range<usize>| -> Option<u32> {
+        text[range].parse().ok()
+    };
+    let (Some(year), Some(month), Some(day)) = (digits(0..4), digits(5..7), digits(8..10))
+    else {
+        return false;
+    };
+    if !(1..=12).contains(&month) || day == 0 {
+        return false;
+    }
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days = match month {
+        2 if leap => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    };
+    day <= days
+}
+
 impl FeeStatus {
-    /// Sum of the ERP-printed row balances.
+    /// Sum of the ERP-printed row balances (saturating: corrupt cache
+    /// values must not overflow-panic or wrap).
     pub fn balance_paise(&self) -> i64 {
-        self.rows.iter().map(|r| r.balance_paise).sum()
+        self.rows.iter().fold(0i64, |acc, r| acc.saturating_add(r.balance_paise))
     }
 
     /// Sum of the ERP-printed Total Due column.
     pub fn total_due_paise(&self) -> i64 {
-        self.rows.iter().map(|r| r.total_due_paise).sum()
+        self.rows.iter().fold(0i64, |acc, r| acc.saturating_add(r.total_due_paise))
     }
 
     pub fn is_cleared(&self) -> bool {
         !self.rows.is_empty() && self.balance_paise() <= 0 && self.total_due_paise() <= 0
     }
 
-    /// Earliest instalment due date still shown, for Due/Overdue state.
-    /// ISO dates compare lexicographically; raw-text dates are skipped
-    /// rather than guessed at.
+    /// Earliest instalment due date still shown, for Due/Overdue state
+    /// (may be in the past: that is the overdue case). Only real ISO
+    /// calendar dates count; raw-text or impossible dates (`2026-99-99`)
+    /// are skipped rather than guessed at.
     pub fn next_due_date(&self) -> Option<&str> {
         self.installments
             .iter()
             .filter_map(|i| i.due_date.as_deref())
-            .filter(|d| d.len() == 10 && d.as_bytes().get(4) == Some(&b'-'))
+            .filter(|d| is_valid_iso_date(d))
             .min()
     }
 }

@@ -1,5 +1,7 @@
 [tools]
 java = "26"
+# kotlinc is a dev REPL convenience only (no task/CI build uses it; the
+# pinned kotlin-toolchain below is the compiler), so it floats.
 kotlin = { version = "latest", asset_pattern = "kotlin-compiler-*.zip", bin_path = "kotlinc/bin" }
 kotlin-toolchain = { version = "0.13.0", bin = "kotlin", checksum_url = "https://packages.jetbrains.team/maven/p/amper/amper/org/jetbrains/kotlin/kotlin-cli/{{ version }}/kotlin-cli-{{ version }}-wrapper.sha256", platforms = { windows-arm64 = { bin = "kotlin.bat", checksum_url = "https://packages.jetbrains.team/maven/p/amper/amper/org/jetbrains/kotlin/kotlin-cli/{{ version }}/kotlin-cli-{{ version }}-wrapper.bat.sha256", url = "https://packages.jetbrains.team/maven/p/amper/amper/org/jetbrains/kotlin/kotlin-cli/{{ version }}/kotlin-cli-{{ version }}-wrapper.bat" }, windows-x64 = { bin = "kotlin.bat", checksum_url = "https://packages.jetbrains.team/maven/p/amper/amper/org/jetbrains/kotlin/kotlin-cli/{{ version }}/kotlin-cli-{{ version }}-wrapper.bat.sha256", url = "https://packages.jetbrains.team/maven/p/amper/amper/org/jetbrains/kotlin/kotlin-cli/{{ version }}/kotlin-cli-{{ version }}-wrapper.bat" } }, url = "https://packages.jetbrains.team/maven/p/amper/amper/org/jetbrains/kotlin/kotlin-cli/{{ version }}/kotlin-cli-{{ version }}-wrapper", version_list_url = "https://packages.jetbrains.team/maven/p/amper/amper/org/jetbrains/kotlin/kotlin-cli/maven-metadata.xml", version_regex = '<version>(\d+\.\d+\.\d+)</version>' }
 
@@ -47,6 +49,7 @@ run = [
   # nightly in rust/rust-toolchain.toml, as for every other build.
   "rustup target add aarch64-linux-android armv7-linux-androideabi",
   '''
+  env -u VMATE_SERVER_URL \
   CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="-Zfmt-debug=shallow" \
   CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_RUSTFLAGS="-Zfmt-debug=shallow" \
     boltffi pack android --release --deny-skipped \
@@ -70,6 +73,7 @@ run = [
   # run `mise run rust-android` before testing on 32-bit Android or building a release.
   "rustup target add aarch64-linux-android",
   '''
+  env -u VMATE_SERVER_URL \
   CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 \
   CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="-Zfmt-debug=shallow" \
     boltffi --overlay boltffi.dev.toml pack android --release --deny-skipped
@@ -104,20 +108,20 @@ usage = 'flag "-n" help="Print the checks without running them"'
 run = 'scripts/check-changed.sh ${usage_n:+-n}'
 
 [tasks.check-rust]
-description = "Rust as Rust Check runs it: cargo fmt --check, feature-isolation checks, clippy -D warnings, cargo test, cargo deny (brew install cargo-deny), plus own-crate checks for erp-proto/public-proto/mmate-mcp"
+description = "Rust as Rust Check runs it: cargo fmt --check, feature-isolation checks, clippy -D warnings, cargo test, cargo deny (brew install cargo-deny), plus isolated checks for erp-proto/public-proto/mmate-mcp (workspace members)"
 dir = "rust"
 run = [
   "cargo fmt --check",
-  "cargo check -p vmate-domain -p vtop-analytics",
-  "cargo check -p vmate-core --no-default-features",
-  "cargo check -p vtop-client --no-default-features",
-  "cargo check -p vtop-proof --no-default-features",
-  "cargo check -p vmate-server --no-default-features",
-  "cargo check -p vmate-ffi --no-default-features",
-  "cargo clippy --workspace --all-targets -- -D warnings",
-  "cargo test --workspace",
+  "cargo check --locked -p vmate-domain -p vtop-analytics",
+  "cargo check --locked -p vmate-core --no-default-features",
+  "cargo check --locked -p vtop-client --no-default-features",
+  "cargo check --locked -p vtop-proof --no-default-features",
+  "cargo check --locked -p vmate-server --no-default-features",
+  "cargo check --locked -p vmate-ffi --no-default-features",
+  "cargo clippy --locked --workspace --all-targets -- -D warnings",
+  "cargo test --locked --workspace",
   "cargo deny check",
-  "for c in erp-proto public-proto mmate-mcp; do cargo fmt --manifest-path $c/Cargo.toml --check && cargo clippy --manifest-path $c/Cargo.toml --all-targets -- -D warnings && cargo test --manifest-path $c/Cargo.toml || exit 1; done",
+  "for c in erp-proto public-proto mmate-mcp; do cargo fmt --manifest-path $c/Cargo.toml --check && cargo clippy --locked --manifest-path $c/Cargo.toml --all-targets -- -D warnings && cargo test --locked --manifest-path $c/Cargo.toml || exit 1; done",
 ]
 
 [tasks.fuzz]
@@ -201,8 +205,8 @@ echo "$aab (local-only; upload to Play Console)"
 '''
 
 [tasks.detekt]
-description = "Lint the Kotlin with detekt (brew install detekt): detekt.yml on top of the defaults, as CI runs it"
-run = "detekt --input app/src,shell/src,core/src,core/src@android,core/src@ios,design/src,design/src@android,design/src@ios,widgets/src,features,themes --excludes '**/VmateFfi*.kt' --config detekt.yml --build-upon-default-config"
+description = "Lint the Kotlin with detekt 1.23.8 (CI-pinned; brew install detekt): detekt.yml on top of the defaults, as CI runs it"
+run = "detekt --version 2>/dev/null | grep -q '1.23.8' || echo 'warning: local detekt is not 1.23.8 (CI pin); results may differ' >&2; detekt --input app/src,shell/src,core/src,core/src@android,core/src@ios,design/src,design/src@android,design/src@ios,widgets/src,features,themes --excludes '**/VmateFfi*.kt' --config detekt.yml --build-upon-default-config"
 
 # The adb tasks below use the SDK's adb ($ANDROID_HOME, else ~/Library/Android/sdk), which
 # talks to the device in $ANDROID_SERIAL when it is set.

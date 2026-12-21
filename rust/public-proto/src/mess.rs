@@ -124,9 +124,26 @@ impl MessMenu {
         }
     }
 
+    /// True when all seven weekdays are present. A partial menu (PDF
+    /// extraction dropped days) must be labelled partial, never shown
+    /// as a complete week.
+    pub fn is_complete_week(&self) -> bool {
+        [
+            Weekday::Mon,
+            Weekday::Tue,
+            Weekday::Wed,
+            Weekday::Thu,
+            Weekday::Fri,
+            Weekday::Sat,
+            Weekday::Sun,
+        ]
+        .iter()
+        .all(|day| self.day(day).is_some())
+    }
+
     /// On-screen label, always naming the menu's year and source.
     pub fn display_label(&self, current_academic_year: &str) -> String {
-        match self.currency(current_academic_year) {
+        let label = match self.currency(current_academic_year) {
             MenuCurrency::Current => format!(
                 "Mess menu {} · {}",
                 self.academic_year,
@@ -137,6 +154,11 @@ impl MessMenu {
                 self.academic_year,
                 self.source.display_line()
             ),
+        };
+        if self.is_complete_week() {
+            label
+        } else {
+            format!("{label} · partial week ({} days)", self.days.len())
         }
     }
 }
@@ -162,7 +184,12 @@ pub fn parse_mess_menu(text: &str, fetched_at_unix: u64) -> PublicResult<MessMen
     let mut days: Vec<MessDay> = Vec::new();
     for row in &rows {
         let weekday = Weekday::parse(require_cell(FEED, row, 0, "weekday")?);
-        if days.iter().any(|d: &MessDay| d.weekday == weekday) {
+        if days.iter().any(|d: &MessDay| {
+            d.weekday == weekday
+                || d.weekday
+                    .label()
+                    .eq_ignore_ascii_case(weekday.label())
+        }) {
             return Err(PublicError::validation(
                 FEED,
                 format!("duplicate mess-menu day: {}", weekday.label()),

@@ -17,7 +17,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::common::{SourceStamp, opt_cell, require_cell, source_stamp, split_feed};
+use crate::common::{SourceStamp, is_safe_https_url, opt_cell, require_cell, source_stamp, split_feed};
 use crate::error::{PublicError, PublicResult};
 
 pub const FEED: &str = "contacts";
@@ -87,6 +87,14 @@ impl SupportContact {
             if lower.starts_with("http://") {
                 warnings.push(format!(
                     "{}: insecure http:// link — link out with a warning, never embed",
+                    self.name
+                ));
+            } else if !is_safe_https_url(url)
+                && !lower.starts_with("mailto:")
+                && !lower.starts_with("tel:")
+            {
+                warnings.push(format!(
+                    "{}: link is not a safe https URL — do not open it",
                     self.name
                 ));
             }
@@ -164,8 +172,20 @@ pub fn parse_contacts(text: &str, fetched_at_unix: u64) -> PublicResult<Contacts
                 ),
             ));
         }
+        if let Some(url) = &contact.url {
+            let lower = url.to_ascii_lowercase();
+            if ["javascript:", "data:", "file:", "vbscript:"]
+                .iter()
+                .any(|scheme| lower.starts_with(scheme))
+            {
+                return Err(PublicError::validation(
+                    FEED,
+                    format!("contact {:?} URL uses a refused scheme", contact.name),
+                ));
+            }
+        }
         if let Some(email) = &contact.email
-            && !email.contains('@')
+            && !is_plausible_email(email)
         {
             return Err(PublicError::layout(
                 FEED,
@@ -182,4 +202,22 @@ pub fn parse_contacts(text: &str, fetched_at_unix: u64) -> PublicResult<Contacts
         contacts,
         fetched_at_unix,
     })
+}
+
+/// One `@`, non-empty local part, dotted domain, no whitespace.
+fn is_plausible_email(email: &str) -> bool {
+    if email.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return false;
+    }
+    let Some((local, domain)) = email.split_once('@') else {
+        return false;
+    };
+    !local.is_empty()
+        && !domain.contains('@')
+        && domain.contains('.')
+        && !domain.starts_with(['.', '-'])
+        && !domain.ends_with(['.', '-'])
+        && domain
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
 }

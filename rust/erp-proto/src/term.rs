@@ -27,9 +27,27 @@ use crate::auth::FailureKind;
 /// Construct via [`TermKey::new`] (validates); fields are private so a
 /// key cannot be assembled from unvalidated or half-empty labels.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "TermKeyWire")]
 pub struct TermKey {
     session: String,
     semester: String,
+}
+
+/// Wire shape for [`TermKey`]: deserialisation goes through
+/// [`TermKey::new`], so a corrupt/hand-edited cache cannot smuggle in an
+/// empty or control-character label the constructor would refuse.
+#[derive(Deserialize)]
+struct TermKeyWire {
+    session: String,
+    semester: String,
+}
+
+impl TryFrom<TermKeyWire> for TermKey {
+    type Error = TermKeyError;
+
+    fn try_from(wire: TermKeyWire) -> Result<Self, Self::Error> {
+        TermKey::new(wire.session, wire.semester)
+    }
 }
 
 /// Why a [`TermKey`] could not be built. Empty labels are a discovery
@@ -194,15 +212,22 @@ pub struct RolloverPlan {
 /// term — never "first item of a list"). Pure; pair with
 /// [`apply_rollover`] to mutate records.
 pub fn plan_rollover(existing: &[TermRecord], discovered: &TermKey) -> RolloverPlan {
-    let archive: Vec<TermKey> = existing
-        .iter()
-        .filter(|record| record.is_active() && &record.key != discovered)
-        .map(|record| record.key.clone())
-        .collect();
+    // Duplicate records for one term are cache corruption: plan over the
+    // distinct keys, and never call a duplicated list "unchanged".
+    let mut archive: Vec<TermKey> = Vec::new();
+    for record in existing {
+        if record.is_active() && &record.key != discovered && !archive.contains(&record.key) {
+            archive.push(record.key.clone());
+        }
+    }
+    let has_duplicates = existing.iter().enumerate().any(|(index, record)| {
+        existing[..index].iter().any(|earlier| earlier.key == record.key)
+    });
     let discovered_record = existing.iter().find(|record| &record.key == discovered);
     let reactivated_from_archive = matches!(discovered_record, Some(record) if !record.is_active());
-    let unchanged =
-        archive.is_empty() && matches!(discovered_record, Some(record) if record.is_active());
+    let unchanged = !has_duplicates
+        && archive.is_empty()
+        && matches!(discovered_record, Some(record) if record.is_active());
     RolloverPlan {
         activate: discovered.clone(),
         archive,
@@ -220,6 +245,22 @@ pub fn apply_rollover(
     now_unix: u64,
 ) -> RolloverPlan {
     let plan = plan_rollover(existing, discovered);
+    // Merge duplicate records for the same term (corruption, not history):
+    // keep the first, with Active winning so no live term is lost.
+    let mut index = 0;
+    while index < existing.len() {
+        if let Some(first) = existing[..index]
+            .iter()
+            .position(|earlier| earlier.key == existing[index].key)
+        {
+            if existing[index].is_active() {
+                existing[first].reactivate();
+            }
+            existing.remove(index);
+        } else {
+            index += 1;
+        }
+    }
     for record in existing.iter_mut() {
         if record.key == *discovered {
             record.reactivate();
@@ -259,7 +300,14 @@ pub fn term_selection(discovered: &[TermKey], failure: Option<FailureKind>) -> T
     if let Some(kind) = failure {
         return TermSelection::DiscoveryFailed(kind);
     }
-    match discovered {
+    // The same term listed twice is one term, not a choice.
+    let mut distinct: Vec<TermKey> = Vec::new();
+    for key in discovered {
+        if !distinct.contains(key) {
+            distinct.push(key.clone());
+        }
+    }
+    match distinct.as_slice() {
         [] => TermSelection::NoTermsProvisioned,
         [only] => TermSelection::Ready(only.clone()),
         many => TermSelection::ChooseFrom(many.to_vec()),
@@ -316,6 +364,29 @@ mod tests {
         let hostile = key("../2026-27", "../../etc");
         assert!(!hostile.cache_dir().contains(".."));
         assert_eq!(hostile.cache_dir().matches('/').count(), 2);
+    }
+
+    #[test]
+    fn term_key_deserialize_validates_and_duplicates_merge() {
+        let bad: Result<TermKey, _> =
+            serde_json::from_str(r#"{"session":"","semester":"Sem 5"}"#);
+        assert!(bad.is_err());
+        let bad: Result<TermKey, _> =
+            serde_json::from_str(r#"{"session":"2026-27","semester":"Sem\n5"}"#);
+        assert!(bad.is_err());
+        let sem5 = key("2026-27", "Sem 5");
+        assert_eq!(
+            term_selection(&[sem5.clone(), sem5.clone()], None),
+            TermSelection::Ready(sem5.clone())
+        );
+        let mut records = vec![
+            TermRecord::active(sem5.clone()),
+            TermRecord::active(sem5.clone()),
+        ];
+        assert!(!plan_rollover(&records, &sem5).unchanged);
+        apply_rollover(&mut records, &sem5, 1_000);
+        assert_eq!(records.len(), 1);
+        assert!(records[0].is_active());
     }
 
     #[test]

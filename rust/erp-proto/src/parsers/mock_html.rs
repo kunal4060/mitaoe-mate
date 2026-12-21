@@ -49,9 +49,11 @@ impl MockRow {
     pub(crate) fn opt_f32(&self, page: &str, key: &str) -> ErpResult<Option<f32>> {
         match self.get(key) {
             None => Ok(None),
-            Some(raw) => raw.trim().parse::<f32>().map(Some).map_err(|_| {
-                ErpError::layout(page, format!("data-{key} is not a number: {raw:?}"))
-            }),
+            Some(raw) => parse_non_negative_f32(raw)
+                .map(Some)
+                .ok_or_else(|| {
+                    ErpError::layout(page, format!("data-{key} is not a number: {raw:?}"))
+                }),
         }
     }
 
@@ -82,6 +84,16 @@ impl MockRow {
     pub(crate) fn fields(&self) -> Vec<LabelValue> {
         parse_fields(self.get("fields"))
     }
+}
+
+/// Percent/credits/marks/SGPA values: finite and non-negative. Rust's
+/// parser happily accepts `NaN`/`inf`/negatives, none of which a page
+/// may print for these columns.
+fn parse_non_negative_f32(raw: &str) -> Option<f32> {
+    raw.trim()
+        .parse::<f32>()
+        .ok()
+        .filter(|value| value.is_finite() && *value >= 0.0)
 }
 
 fn parse_bool(page: &str, key: &str, raw: &str) -> ErpResult<bool> {
@@ -115,10 +127,22 @@ pub(crate) fn parse_fields(raw: Option<&str>) -> Vec<LabelValue> {
 
 /// Generic record rows of one mock kind, status lifted out.
 pub(crate) fn mock_record_rows(page: &str, html: &str, kind: &str) -> ErpResult<Vec<RecordRow>> {
-    Ok(mock_rows(page, html, kind)?
+    // A generic row with no fields is layout drift, not an empty record
+    // to render as a blank card.
+    mock_rows(page, html, kind)?
         .iter()
-        .map(|row| RecordRow::new(row.fields()))
-        .collect())
+        .map(|row| {
+            let fields = row.fields();
+            if fields.is_empty() {
+                Err(ErpError::layout(
+                    page,
+                    format!("mock {kind} row has no data-fields"),
+                ))
+            } else {
+                Ok(RecordRow::new(fields))
+            }
+        })
+        .collect()
 }
 
 /// All rows tagged `data-mock-row="<kind>"`. Errors when the page carries no
@@ -163,7 +187,7 @@ pub(crate) fn mock_page_attr(html: &str, key: &str) -> Option<String> {
 pub(crate) fn mock_page_f32(page: &str, html: &str, key: &str) -> ErpResult<Option<f32>> {
     match mock_page_attr(html, key) {
         None => Ok(None),
-        Some(raw) => raw.trim().parse::<f32>().map(Some).map_err(|_| {
+        Some(raw) => parse_non_negative_f32(&raw).map(Some).ok_or_else(|| {
             ErpError::layout(page, format!("data-mock-{key} is not a number: {raw:?}"))
         }),
     }
@@ -215,11 +239,13 @@ fn parse_attrs(tag: &str) -> Vec<(String, String)> {
 }
 
 fn decode_entities(text: &str) -> String {
-    text.replace("&amp;", "&")
-        .replace("&lt;", "<")
+    // `&amp;` last: decoding it first double-decodes `&amp;lt;` to `<`
+    // instead of the literal text `&lt;`.
+    text.replace("&lt;", "<")
         .replace("&gt;", ">")
         .replace("&quot;", "\"")
         .replace("&#39;", "'")
+        .replace("&amp;", "&")
 }
 
 /// `HH:MM` (24h) to minutes since midnight; `None` when malformed.

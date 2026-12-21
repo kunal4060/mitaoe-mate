@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The system CAs plus the intermediate the ERP may leave out of its chain (a copy of
-     the ERP client CA bundle, phase 2), for HttpEngine (Developer → HttpEngine), which
-     verifies with the platform's trust and honours this file. AndroidHttp brings its own. -->
+<!-- System CAs only, cleartext refused (manifest usesCleartextTraffic=false).
+     No bundled intermediate CA is shipped; if the ERP chain ever needs one,
+     add it here explicitly with its source. HttpEngine (Developer →
+     HttpEngine) verifies with the platform's trust and honours this file. -->
 <network-security-config>
   <base-config>
     <trust-anchors>
