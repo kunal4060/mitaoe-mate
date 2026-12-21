@@ -429,7 +429,8 @@ fn is_cookie_attribute_name(name: &str) -> bool {
 }
 
 /// Splits a `Cookie`/`Set-Cookie`-ish header into `name=value` pairs, dropping
-/// attributes and keeping the last value for a repeated name.
+/// attributes and keeping the last value for a repeated name, at the last
+/// occurrence's position.
 pub fn cookie_pairs(cookie_header: &str) -> Vec<(String, String)> {
     let mut pairs: Vec<(String, String)> = Vec::new();
     for part in cookie_header.split(';') {
@@ -469,14 +470,13 @@ pub fn cookie_pairs(cookie_header: &str) -> Vec<(String, String)> {
             continue;
         }
 
-        if let Some(existing) = pairs
-            .iter_mut()
-            .find(|(existing_name, _)| existing_name.eq_ignore_ascii_case(name))
+        if let Some(at) = pairs
+            .iter()
+            .position(|(existing_name, _)| existing_name.eq_ignore_ascii_case(name))
         {
-            *existing = (name.to_string(), value.to_string());
-        } else {
-            pairs.push((name.to_string(), value.to_string()));
+            pairs.remove(at);
         }
+        pairs.push((name.to_string(), value.to_string()));
     }
     pairs
 }
@@ -702,8 +702,8 @@ mod tests {
         assert_eq!(
             pairs,
             vec![
-                ("jsessionid".to_string(), "b".to_string()),
                 ("SERVERID".to_string(), "x".to_string()),
+                ("jsessionid".to_string(), "b".to_string()),
             ]
         );
     }

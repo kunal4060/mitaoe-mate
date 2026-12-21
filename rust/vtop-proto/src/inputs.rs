@@ -19,7 +19,9 @@ fn required_text(value: &str, label: &str) -> VtopResult<String> {
     }
     // These end up in form bodies, multipart fields and URLs; a control
     // character (CR/LF above all) is never part of a real id or name.
-    if trimmed.chars().any(char::is_control) {
+    // Checked on the raw value, not the trimmed one: trailing CR/LF
+    // would otherwise trim away and slip through.
+    if value.chars().any(char::is_control) {
         return Err(VtopError::ConfigurationError(format!(
             "{label} is not valid"
         )));

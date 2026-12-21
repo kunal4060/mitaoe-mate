@@ -791,6 +791,19 @@ fn close_call_cases() {
 
     for &(label, kind, key, att, total, seq, slot, expected) in cases {
         let fixture = Fixture::new();
+        // The default calendar covers 60 class days (FAT at +70) and the
+        // report only counts history inside the semester window, so a
+        // longer run needs a calendar that spans it.
+        let days: i32 = seq.iter().map(|run| run.0).sum();
+        if days > 60 {
+            fixture.page(
+                CALENDAR,
+                &calendar(
+                    d0()..d0() + days + 10,
+                    &[(d0() + days + 20, "Final Assessment Test")],
+                ),
+            );
+        }
         fixture.page(
             ATTENDANCE,
             &attendance("AP2", vec![course("CSE1001", kind, att, total)]),

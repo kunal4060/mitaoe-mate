@@ -229,9 +229,18 @@ fn standing_advice_lab_sessions_and_vtop_percentage() {
             c[3].safe,
             c[3].must_attend
         ),
-        (ClassKind::Lab, 79.0, "SWE1002.lab", true, 0)
+        // Third ELA / second ETH row of the same code: repeats get
+        // unique keys (course id, then a counter), as in
+        // shard78_regressions — they must not share one history.
+        (
+            ClassKind::Lab,
+            79.0,
+            "SWE1002.lab.AM_SWE1002_00200.2",
+            true,
+            0,
+        )
     );
-    assert_eq!(c[4].key, "SWE1002.theory");
+    assert_eq!(c[4].key, "SWE1002.theory.AM_SWE1002_00200");
 
     // VTOP reported percentage overrides counts (unposted lab sessions, 74% below line, 74.5 -> 75%).
     let lab = &courses(vec![record("ELA", "22", "32", "79%")])[0];

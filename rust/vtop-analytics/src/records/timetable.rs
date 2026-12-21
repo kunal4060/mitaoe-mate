@@ -268,10 +268,12 @@ impl From<TimetableData> for Timetable {
             })
             .collect();
         slots.sort_by_key(|slot| (slot.day, slot.start));
-        // Join back-to-back periods of the same lab into one session. Only truly
-        // contiguous periods in the same room with the same faculty merge: the same
-        // lab code again in the afternoon (or in another room) is a second session,
-        // and merging across the gap would invent one mega-session covering the break.
+        // Join back-to-back periods of the same lab into one session. VTOP's lab
+        // grid leaves a minute or two between periods (08:01-08:49, then
+        // 08:51-09:40), so that much of a gap still merges; anything wider, or
+        // another room/faculty, is a second session — the same lab code again
+        // in the afternoon must not merge across the break into one
+        // mega-session covering it.
         let mut merged: Vec<ClassSlot> = Vec::with_capacity(slots.len());
         for slot in slots {
             match merged.last_mut() {
@@ -280,7 +282,7 @@ impl From<TimetableData> for Timetable {
                         && prev.kind == ClassKind::Lab
                         && slot.kind == ClassKind::Lab
                         && prev.code == slot.code
-                        && prev.end == slot.start
+                        && (0..=2).contains(&(slot.start - prev.end))
                         && prev.room == slot.room
                         && prev.block == slot.block
                         && prev.faculty == slot.faculty =>

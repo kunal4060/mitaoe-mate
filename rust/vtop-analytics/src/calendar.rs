@@ -398,6 +398,20 @@ impl SemesterCalendar {
             .min_by_key(|entry| entry.mark as u8)
     }
 
+    /// Whether any entry of `day` calls classes off. Not just the most
+    /// notable one: a Lab FAT outranks a holiday for display, but a day
+    /// listed as both holds no classes — the holiday wins.
+    fn blocked(&self, day: i32) -> bool {
+        self.entries.get(&day).is_some_and(|entries| {
+            entries.iter().any(|entry| {
+                matches!(
+                    entry.mark,
+                    CalendarMark::Holiday | CalendarMark::NoClasses | CalendarMark::Exam
+                )
+            })
+        })
+    }
+
     /// The day's most notable kind, and whether a day off has its own name
     /// (a festival, not the weekly Sunday).
     pub fn kind_on(&self, day: i32) -> Option<(CalendarKind, bool)> {
@@ -466,15 +480,9 @@ impl SemesterCalendar {
     /// for labs only before the first Lab FAT day.
     pub fn holds_classes(&self, day: i32, lab: bool) -> bool {
         // VTOP can list a day as both instructional and a holiday or
-        // exam; the more notable entry (entry_on's priority) decides.
-        let blocked = self.entry_on(day).is_some_and(|entry| {
-            matches!(
-                entry.mark,
-                CalendarMark::Holiday | CalendarMark::NoClasses | CalendarMark::Exam
-            )
-        });
+        // exam; the day-off entry decides (see `blocked`).
         self.instructional.contains(&day)
-            && !blocked
+            && !self.blocked(day)
             && (!lab || self.lab_fat_days.first().is_none_or(|&start| day < start))
     }
 
@@ -486,13 +494,8 @@ impl SemesterCalendar {
             return ClassDay::Held;
         }
         // A Lab FAT day also listed as a holiday/exam is off, not the
-        // lab exam: the more notable entry decides, as in holds_classes.
-        if self.entry_on(day).is_some_and(|entry| {
-            matches!(
-                entry.mark,
-                CalendarMark::Holiday | CalendarMark::NoClasses | CalendarMark::Exam
-            )
-        }) {
+        // lab exam: the holiday wins, as in holds_classes.
+        if self.blocked(day) {
             return ClassDay::Off;
         }
         if lab && self.lab_fat_days.contains(&day) {
@@ -500,15 +503,10 @@ impl SemesterCalendar {
             // exam (above), so it cannot be a course's first one
             // either: the course's exam moves to its next lab day in
             // the run instead of vanishing altogether.
-            let first = self.lab_fat_days.iter().find(|&&fat| {
-                lab_weekdays.contains(&self.weekday_of(fat))
-                    && !self.entry_on(fat).is_some_and(|entry| {
-                        matches!(
-                            entry.mark,
-                            CalendarMark::Holiday | CalendarMark::NoClasses | CalendarMark::Exam
-                        )
-                    })
-            });
+            let first = self
+                .lab_fat_days
+                .iter()
+                .find(|&&fat| lab_weekdays.contains(&self.weekday_of(fat)) && !self.blocked(fat));
             return if first == Some(&day) {
                 ClassDay::LabFat
             } else {

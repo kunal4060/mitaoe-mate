@@ -38,8 +38,10 @@ dependencies:
   # Shell.kt imports androidx.navigation3.runtime.NavEntry directly; it
   # previously arrived only transitively through navigation3-ui, so a
   # navigation3 bump that reshapes ui's deps could break shell alone.
-  # Same 1.2.0 as ui (the pair ships together).
-  - org.jetbrains.androidx.navigation3:navigation3-runtime:1.2.0: exported
+  # Same 1.2.0 as ui (the pair ships together). Runtime is the Google
+  # androidx artifact ui itself depends on; there is no
+  # org.jetbrains.androidx.navigation3:navigation3-runtime artifact.
+  - androidx.navigation3:navigation3-runtime:1.2.0: exported
   - org.jetbrains.androidx.navigation3:navigation3-ui:1.2.0: exported
 
 settings:
