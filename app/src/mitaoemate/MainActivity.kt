@@ -284,10 +284,10 @@ class MainActivity : ComponentActivity() {
             }
         } catch (e: BadParcelableException) {
             unreadable = e
-            emptyList()
+            emptyList<Uri>()
         } catch (e: ClassCastException) {
             unreadable = e
-            emptyList()
+            emptyList<Uri>()
         }
         // Some senders carry the files only in ClipData (which is also where the read
         // grant rides); without this fallback that share silently imported nothing. The

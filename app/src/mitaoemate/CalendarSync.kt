@@ -144,8 +144,8 @@ object CalendarSync {
                     // recreate below. Duplicates (an older build, a reinstall) would
                     // otherwise keep stale events forever: only the first was ever synced or
                     // deleted. Drop the rest; the primary is diff-synced to the full plan.
-                    val (deleted, live) = found.partition { it.second }
-                    val stale = deleted.map { it.first } + live.drop(1).map { it.first }
+                    val (deletedCals, live) = found.partition { it.second }
+                    val stale = deletedCals.map { it.first } + live.drop(1).map { it.first }
                     if (stale.isNotEmpty()) {
                         val n = deleteCalendars(cr, stale)
                         Log.info("calendar", "removed duplicate/deleted calendars", f, mapOf("calendars" to "$n"))
@@ -156,7 +156,7 @@ object CalendarSync {
                     // the diff delete and re-insert every event on every sync. A null cursor
                     // aborts for the same reason as above (empty rows = full re-insert).
                     val rows = cr.query(Events.CONTENT_URI.asAdapter(), PROJECTION, "${Events.CALENDAR_ID}=? AND ${Events.DELETED}=0", arrayOf("$cal"), null)?.use { cur ->
-                        buildList {
+                        buildList<CalendarRow> {
                             while (cur.moveToNext()) add(CalendarRow(cur.getLong(0), cur.getString(1)?.let { SyncEvent(it, cur.getString(2).orEmpty(), cur.getLong(3), cur.getLong(4), cur.getInt(5) == 1, cur.getString(6).orEmpty(), cur.getString(7).orEmpty()) }))
                         }
                     } ?: return@withLock Log.warn("calendar", "events query failed", f)
