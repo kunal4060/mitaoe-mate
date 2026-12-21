@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Splash icon (API 31+): the MITAOE Mate badge, chip pulsing once on a slower start (splash_blink.xml). -->
+<animated-vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:drawable="@drawable/splash_badge">
+  <target android:name="chip" android:animation="@animator/splash_blink" />
+</animated-vector>

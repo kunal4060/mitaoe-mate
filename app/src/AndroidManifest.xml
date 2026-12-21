@@ -1,0 +1,229 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
+  <uses-permission android:name="android.permission.INTERNET" />
+  <!-- HttpEngine (Developer → HttpEngine) watches the network; without it, it crashes on start. -->
+  <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+  <!-- Downloads/mitaoemate below API 29 (MediaStore takes over from 29). -->
+  <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
+  <!-- Device auth before the Account page (platform BiometricPrompt). -->
+  <uses-permission android:name="android.permission.USE_BIOMETRIC" />
+  <!-- Background sync's change notifications (asked for when it is turned on, Android 13+). -->
+  <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+  <!-- Live updates (LiveUpdates.kt, Android 16+): promoted ongoing notifications; re-armed after a reboot. -->
+  <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
+  <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+  <!-- In class (ClassMode.kt): the app's own Do Not Disturb rule, once the student allows it. -->
+  <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
+  <!-- Settings → Calendar (CalendarSync.kt): classes and exams in the app's own calendar, asked for when it is turned on. -->
+  <uses-permission android:name="android.permission.READ_CALENDAR" />
+  <uses-permission android:name="android.permission.WRITE_CALENDAR" />
+  <!-- Gmail sign-in keeps the app awake while the student is in the browser (SignInService.kt). -->
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+  <!-- Play Services' QR scanner (QrScanner.kt) visibility on Android 11+. -->
+  <queries>
+    <intent>
+      <action android:name="com.google.android.gms.mlkit.ACTION_SCAN_BARCODE" />
+    </intent>
+    <!-- Mail forwarding's Gmail links (GmailLinks.kt): the default browser, so they skip the Gmail app. -->
+    <intent>
+      <action android:name="android.intent.action.VIEW" />
+      <category android:name="android.intent.category.BROWSABLE" />
+      <data android:scheme="https" />
+    </intent>
+  </queries>
+  <application
+      android:name="mitaoemate.MitaoemateApp"
+      android:label="@string/app_name"
+      android:icon="@mipmap/launcher_icon"
+      android:enableOnBackInvokedCallback="true"
+      android:theme="@style/AppTheme"
+      android:networkSecurityConfig="@xml/network_security_config"
+      android:dataExtractionRules="@xml/data_extraction_rules"
+      android:fullBackupContent="@xml/backup_rules">
+    <profileable android:shell="true" />
+    <activity
+        android:name="mitaoemate.MainActivity"
+        android:exported="true"
+        android:windowSoftInputMode="adjustResize"
+        android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode|density">
+      <!-- Android's Modes opens the app from the "In class" rule (ClassMode.kt). -->
+      <intent-filter>
+        <action android:name="android.app.action.AUTOMATIC_ZEN_RULE" />
+        <category android:name="android.intent.category.DEFAULT" />
+      </intent-filter>
+      <!-- A mess menu shared from, or opened in, any app (MessImport.kt): spreadsheets, PDFs and photos.
+           One that isn't a menu is kept in Docs. -->
+      <intent-filter>
+        <action android:name="android.intent.action.SEND" />
+        <action android:name="android.intent.action.SEND_MULTIPLE" />
+        <action android:name="android.intent.action.VIEW" />
+        <category android:name="android.intent.category.DEFAULT" />
+        <data android:mimeType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" />
+        <data android:mimeType="application/vnd.ms-excel.sheet.macroEnabled.12" />
+        <data android:mimeType="application/vnd.ms-excel" />
+        <data android:mimeType="application/vnd.oasis.opendocument.spreadsheet" />
+        <data android:mimeType="application/pdf" />
+        <data android:mimeType="image/*" />
+      </intent-filter>
+    </activity>
+    <!-- The launcher entries, one for each app icon; AppIcon.kt keeps exactly one enabled (yellow at first).
+         Each carries the long-press shortcuts: Timetable, Attendance, Outing. -->
+    <activity-alias
+        android:name="mitaoemate.IconYellow"
+        android:targetActivity="mitaoemate.MainActivity"
+        android:icon="@mipmap/launcher_icon"
+        android:enabled="true"
+        android:exported="true">
+      <intent-filter>
+        <action android:name="android.intent.action.MAIN" />
+        <category android:name="android.intent.category.LAUNCHER" />
+      </intent-filter>
+      <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+    </activity-alias>
+    <activity-alias
+        android:name="mitaoemate.IconOrange"
+        android:targetActivity="mitaoemate.MainActivity"
+        android:icon="@mipmap/launcher_icon_orange"
+        android:enabled="false"
+        android:exported="true">
+      <intent-filter>
+        <action android:name="android.intent.action.MAIN" />
+        <category android:name="android.intent.category.LAUNCHER" />
+      </intent-filter>
+      <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+    </activity-alias>
+    <activity-alias
+        android:name="mitaoemate.IconGreen"
+        android:targetActivity="mitaoemate.MainActivity"
+        android:icon="@mipmap/launcher_icon_green"
+        android:enabled="false"
+        android:exported="true">
+      <intent-filter>
+        <action android:name="android.intent.action.MAIN" />
+        <category android:name="android.intent.category.LAUNCHER" />
+      </intent-filter>
+      <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+    </activity-alias>
+    <activity-alias
+        android:name="mitaoemate.IconBlue"
+        android:targetActivity="mitaoemate.MainActivity"
+        android:icon="@mipmap/launcher_icon_blue"
+        android:enabled="false"
+        android:exported="true">
+      <intent-filter>
+        <action android:name="android.intent.action.MAIN" />
+        <category android:name="android.intent.category.LAUNCHER" />
+      </intent-filter>
+      <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+    </activity-alias>
+    <activity-alias
+        android:name="mitaoemate.IconWhite"
+        android:targetActivity="mitaoemate.MainActivity"
+        android:icon="@mipmap/launcher_icon_white"
+        android:enabled="false"
+        android:exported="true">
+      <intent-filter>
+        <action android:name="android.intent.action.MAIN" />
+        <category android:name="android.intent.category.LAUNCHER" />
+      </intent-filter>
+      <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+    </activity-alias>
+    <!-- A change notification's "Mark as seen" (BackgroundSync.kt). -->
+    <receiver android:name="mitaoemate.SeenReceiver" android:exported="false" />
+    <!-- Stop on Wrapped's campus-times notification (BiometricFetch.kt); WorkManager's own cancel intent needs SystemForegroundService, removed below. -->
+    <receiver android:name="mitaoemate.data.BiometricFetchStop" android:exported="false" />
+    <!-- Live updates' class alarm and In class's, and re-arming them after a reboot or an update (LiveUpdates.kt). -->
+    <receiver android:name="mitaoemate.LiveUpdateReceiver" android:exported="false">
+      <intent-filter>
+        <action android:name="android.intent.action.BOOT_COMPLETED" />
+        <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+      </intent-filter>
+    </receiver>
+    <!-- Push from the edge: new FCM tokens and messages (PushService.kt). -->
+    <service android:name="mitaoemate.PushService" android:exported="false">
+      <intent-filter>
+        <action android:name="com.google.firebase.MESSAGING_EVENT" />
+      </intent-filter>
+    </service>
+    <!-- WorkManager's foreground service: no worker runs in the foreground, and with its boot receiver Play flags it as a foreground service started at boot (Android 15). -->
+    <service android:name="androidx.work.impl.foreground.SystemForegroundService" tools:node="remove" />
+    <!-- Gmail sign-in: awake until Google's redirect and the token exchange, 3 minutes at most. -->
+    <service android:name="mitaoemate.data.SignInService" android:exported="false" android:foregroundServiceType="shortService" />
+    <!-- Settings → Assistant: app functions for Android's assistant (AssistantFunctions.kt generates the class and the XML). -->
+    <service
+        android:name="mitaoemate.MitaoemateFunctions"
+        android:exported="true"
+        android:permission="android.permission.BIND_APP_FUNCTION_SERVICE">
+      <property android:name="android.app.appfunctions.v2" android:value="mitaoemate_functions.xml" />
+      <intent-filter>
+        <action android:name="android.app.appfunctions.AppFunctionService" />
+      </intent-filter>
+    </service>
+    <!-- Home-screen widgets (Glance; Widgets.kt): next class and today's timetable (TimetableWidget.kt). -->
+    <receiver android:name="mitaoemate.TimetableWidgetReceiver" android:exported="true" android:label="@string/shortcut_timetable">
+      <intent-filter>
+        <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+      </intent-filter>
+      <meta-data android:name="android.appwidget.provider" android:resource="@xml/timetable_widget" />
+    </receiver>
+    <!-- Home-screen widget: the courses most at risk of falling below 75% (AttendanceWidget.kt). -->
+    <receiver android:name="mitaoemate.AttendanceWidgetReceiver" android:exported="true" android:label="@string/shortcut_attendance">
+      <intent-filter>
+        <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+      </intent-filter>
+      <meta-data android:name="android.appwidget.provider" android:resource="@xml/attendance_widget" />
+    </receiver>
+    <!-- Home-screen widget: a countdown to the next exam paper (ExamsWidget.kt). -->
+    <receiver android:name="mitaoemate.ExamsWidgetReceiver" android:exported="true" android:label="@string/widget_exams">
+      <intent-filter>
+        <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+      </intent-filter>
+      <meta-data android:name="android.appwidget.provider" android:resource="@xml/exams_widget" />
+    </receiver>
+    <!-- Home-screen widget: today's mess menu, the meal on now or next (MessWidget.kt). -->
+    <receiver android:name="mitaoemate.MessWidgetReceiver" android:exported="true" android:label="@string/widget_mess">
+      <intent-filter>
+        <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+      </intent-filter>
+      <meta-data android:name="android.appwidget.provider" android:resource="@xml/mess_widget" />
+    </receiver>
+    <!-- Quick Settings tile that switches In class (ClassTile.kt). -->
+    <service
+        android:name="mitaoemate.ClassTile"
+        android:exported="true"
+        android:label="In class"
+        android:icon="@drawable/tile_class"
+        android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+      <intent-filter>
+        <action android:name="android.service.quicksettings.action.QS_TILE" />
+      </intent-filter>
+      <meta-data android:name="android.service.quicksettings.TOGGLEABLE_TILE" android:value="true" />
+    </service>
+    <!-- WorkManager initializes on demand via MitaoemateApp (Configuration.Provider) so launches with background sync off never open workdb or start Room/SQLite. -->
+    <provider
+        android:name="androidx.startup.InitializationProvider"
+        android:authorities="${applicationId}.androidx-startup"
+        android:exported="false"
+        tools:node="merge">
+      <meta-data
+          android:name="androidx.work.WorkManagerInitializer"
+          android:value="androidx.startup"
+          tools:node="remove" />
+    </provider>
+    <!-- Firebase initializes lazily when a server identity exists or an FCM message arrives (Push.ensureFirebase). -->
+    <provider
+        android:name="com.google.firebase.provider.FirebaseInitProvider"
+        android:authorities="${applicationId}.firebaseinitprovider"
+        tools:node="remove" />
+    <!-- Shares the log file from the Inspector (share sheet). -->
+    <provider
+        android:name="androidx.core.content.FileProvider"
+        android:authorities="${applicationId}.logs"
+        android:exported="false"
+        android:grantUriPermissions="true">
+      <meta-data
+          android:name="android.support.FILE_PROVIDER_PATHS"
+          android:resource="@xml/log_paths" />
+    </provider>
+  </application>
+</manifest>

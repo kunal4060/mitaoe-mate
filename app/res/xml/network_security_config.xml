@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The system CAs plus the intermediate the ERP may leave out of its chain (a copy of
+     the ERP client CA bundle, phase 2), for HttpEngine (Developer → HttpEngine), which
+     verifies with the platform's trust and honours this file. AndroidHttp brings its own. -->
+<network-security-config>
+  <base-config>
+    <trust-anchors>
+      <certificates src="system" />
+    </trust-anchors>
+  </base-config>
+</network-security-config>

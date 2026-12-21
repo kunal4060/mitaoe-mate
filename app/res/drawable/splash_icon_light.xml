@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- splash_icon.xml for the coloured app icons (light badge). -->
+<animated-vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:drawable="@drawable/splash_badge_light">
+  <target android:name="chip" android:animation="@animator/splash_blink" />
+</animated-vector>
