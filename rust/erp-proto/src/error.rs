@@ -36,9 +36,11 @@ pub enum ErpError {
     /// before any sign-in or network use.
     #[error("Invalid argument: {0}")]
     InvalidArgument(String),
-    /// The page's request builder is still a stub: ERP recon has not yet
-    /// verified the real path/fields, so no request may be sent.
-    #[error("ERP recon pending for page: {0}")]
+    /// The page's request builder is still a stub. ERP structure and menu
+    /// labels are recon-verified, but paths are session-encrypted and the
+    /// request mechanics (form fields, popup endpoints, toggle posts) are
+    /// not captured yet, so no request may be sent for this page.
+    #[error("ERP request mechanics pending capture for page: {0}")]
     ReconPending(String),
     #[error("{0}")]
     ConfigurationError(String),

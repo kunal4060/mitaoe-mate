@@ -7,12 +7,21 @@
 //! cached JSON for a page immediately, then a background fetch through the
 //! authenticated session replaces it (see `docs/ERP-DATA-LAYER.md`).
 //!
-//! **Recon pending.** No real ERP page has been observed yet. Parsers parse
-//! only the MOCK fixtures under `fixtures/`, and every request builder
-//! returns [`error::ErpError::ReconPending`] rather than guessing a URL.
+//! **Recon done (21 Dec 2026), request mechanics pending.** The ERP's
+//! structure is verified: menu (Academic / Examination / Administration,
+//! no library/mess/transport), dashboard widgets, Student Complete Detail
+//! tabs, and the columns in [`types`]. URLs carry session-encrypted path
+//! segments, so navigation is by visible label → per-session href
+//! discovery (see [`pagespec`]), never by fixed/guessed URL. Parsers still
+//! parse only the MOCK fixtures under `fixtures/` (verified columns,
+//! invented values) until redacted real captures land, and every request
+//! builder returns [`error::ErpError::ReconPending`] until its request
+//! mechanics are captured. Still unverified: SGPA/result schema (Result
+//! and Marks Details were empty), assignments detail behind the count,
+//! session lifetime, captcha-on-relogin, and lockout behaviour.
 //!
-//! Nothing here logs. Passwords, cookies and session tokens never appear in
-//! a `Debug` output (see [`http::Request`]).
+//! Nothing here logs. Passwords, cookies, session tokens and discovered
+//! encrypted hrefs never appear in a `Debug` output (see [`http::Request`]).
 #![forbid(unsafe_code)]
 #![cfg_attr(
     not(test),
@@ -33,9 +42,10 @@ pub mod types;
 
 pub use error::{ErpError, ErpResult};
 
-/// The ERP hostname (MasterSoft/IITMS instance for MITAOE).
+/// The ERP hostname (MasterSoft instance for MITAOE).
 pub const ERP_HOST: &str = "mitaoe.mastersofterp.in";
 
-/// The ERP origin, without a trailing slash. Paths under it are unverified
-/// until recon; request builders must not invent them.
+/// The ERP origin, without a trailing slash. Paths under it are
+/// session-encrypted and discovered per session by menu label (see
+/// [`pagespec`]); request builders must never invent or persist them.
 pub const ERP_ORIGIN: &str = "https://mitaoe.mastersofterp.in";

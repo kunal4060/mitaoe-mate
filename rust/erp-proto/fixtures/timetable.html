@@ -1,9 +1,12 @@
 <!DOCTYPE html>
-<!-- MOCK FIXTURE: invented sample data. Not a real ERP page. No real student data. -->
-<html><body data-mock-semester="Sem 5">
+<!-- MOCK FIXTURE: invented sample data. Recon-verified: Class Time Table
+     is slot + course code only (Mon-Sat), no faculty/room/name.
+     Not a real ERP page. No real student data. -->
+<html><body data-mock-semester="Sem 5" data-mock-session="2026-27">
 <table>
-  <tr data-mock-row="timetable" data-day="Mon" data-start="09:00" data-end="10:00" data-code="MOCK301" data-name="Mock Data Structures" data-component="Theory" data-faculty="Prof. Mock A" data-room="M-101"></tr>
-  <tr data-mock-row="timetable" data-day="Monday" data-start="10:00" data-end="11:00" data-code="MOCK302" data-name="Mock Operating Systems" data-room="M-102"></tr>
-  <tr data-mock-row="timetable" data-day="Wed" data-start="13:00" data-end="15:00" data-code="MOCK303" data-name="Mock DS Lab" data-component="Lab" data-room="Lab-M1" data-batch="M1"></tr>
+  <tr data-mock-row="timetable" data-day="Mon" data-slot="09:00-10:00" data-code="MOCK301"></tr>
+  <tr data-mock-row="timetable" data-day="Monday" data-slot="10:00-11:00" data-code="MOCK302"></tr>
+  <tr data-mock-row="timetable" data-day="Wed" data-slot="13:00-15:00" data-code="MOCK303"></tr>
+  <tr data-mock-row="timetable" data-day="Sat" data-slot="Slot 1" data-code="MOCK304"></tr>
 </table>
 </body></html>

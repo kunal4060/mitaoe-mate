@@ -4,12 +4,12 @@ version = "0.1.0"
 edition = "2024"
 license = "MIT"
 publish = false
-description = "MITAOE MasterSoft ERP without I/O: types, PageSpec registry and sans-I/O parsers (mock-fixture stage, ERP recon pending)"
+description = "MITAOE MasterSoft ERP without I/O: types, PageSpec registry and sans-I/O parsers (recon-verified structure, mock fixtures, request mechanics pending)"
 
 # Standalone on purpose: this crate is NOT yet a member of ../Cargo.toml's
 # workspace (see README.md). The empty [workspace] table detaches it from the
 # parent workspace so `cargo test` here does not try to build the app crates.
-# When ERP recon lands and the crate is wired into the engine, delete this
+# When the crate is wired into the engine, delete this
 # table, add "erp-proto" to the parent workspace members, and switch the
 # dependency versions below to `workspace = true` where the parent defines them.
 [workspace]

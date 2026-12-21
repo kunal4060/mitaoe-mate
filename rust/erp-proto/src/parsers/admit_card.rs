@@ -1,41 +1,28 @@
-//! Admit-card cover-data parser. The card PDF itself is a host download
-//! through the session, never parsed here. Mock stage: see mod docs.
+//! Admit Card table parser (Examination menu). Recon-verified: a table
+//! with a Seat No column, empty in the recon session (no card issued yet
+//! is a legitimate empty state). The card document is a host download
+//! through the session, never parsed here. Mock extraction: see mod docs.
 
-use crate::error::{ErpError, ErpResult};
-use crate::parsers::mock_html::{mock_page_attr, mock_rows};
-use crate::types::AdmitCardData;
+use crate::error::ErpResult;
+use crate::parsers::mock_html::{mock_page_bool, mock_rows};
+use crate::types::{AdmitCardData, AdmitCardRow};
 
 pub const PAGE: &str = "admit_card";
 
 pub fn parse_admit_card(html: &str, fetched_at_unix: u64) -> ErpResult<AdmitCardData> {
-    // Calling mock_rows validates the mock marker even though the cover
-    // data rides on page attributes; an unrecognised layout still errors.
-    let _ = mock_rows(PAGE, html, "admit-card")?;
-    let download_available = match mock_page_attr(html, "download-available").as_deref() {
-        None | Some("false") => false,
-        Some("true") => true,
-        Some(other) => {
-            return Err(ErpError::layout(
-                PAGE,
-                format!("download-available is not a boolean: {other:?}"),
-            ));
-        }
-    };
+    let mut rows = Vec::new();
+    for row in mock_rows(PAGE, html, "admit-card-row")? {
+        rows.push(AdmitCardRow {
+            course_code: row.opt_string("code"),
+            course_name: row.opt_string("course"),
+            exam_name: row.opt_string("exam"),
+            seat_no: row.opt_string("seat-no"),
+            extra: row.fields(),
+        });
+    }
     Ok(AdmitCardData {
-        exam_name: mock_page_attr(html, "exam-name"),
-        student_name: mock_page_attr(html, "student-name"),
-        prn: mock_page_attr(html, "prn"),
-        seat_no: mock_page_attr(html, "seat-no"),
-        centre: mock_page_attr(html, "centre"),
-        reporting_min: match mock_page_attr(html, "reporting") {
-            None => None,
-            Some(raw) => Some(
-                crate::parsers::mock_html::parse_hhmm(&raw).ok_or_else(|| {
-                    ErpError::layout(PAGE, format!("bad reporting time: {raw:?}"))
-                })?,
-            ),
-        },
-        download_available,
+        rows,
+        download_available: mock_page_bool(PAGE, html, "download-available")?,
         fetched_at_unix,
     })
 }

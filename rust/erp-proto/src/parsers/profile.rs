@@ -1,13 +1,15 @@
-//! Student profile parser. Mock-fixture stage: see `parsers::mod` docs.
+//! Student Information parser (Academic menu). Identity fields are typed;
+//! anything else the ERP shows rides in `extra` verbatim until verified.
+//! Mock extraction: see `parsers::mod` docs.
 
 use crate::error::{ErpError, ErpResult};
-use crate::parsers::mock_html::{mock_page_attr, mock_rows};
+use crate::parsers::mock_html::{mock_page_attr, parse_fields, require_mock_marker};
 use crate::types::StudentProfile;
 
 pub const PAGE: &str = "profile";
 
 pub fn parse_profile(html: &str, fetched_at_unix: u64) -> ErpResult<StudentProfile> {
-    let _ = mock_rows(PAGE, html, "profile")?; // validates recognised layout
+    require_mock_marker(PAGE, html)?;
     let name = mock_page_attr(html, "name")
         .ok_or_else(|| ErpError::layout(PAGE, "profile missing data-mock-name"))?;
     Ok(StudentProfile {
@@ -20,7 +22,7 @@ pub fn parse_profile(html: &str, fetched_at_unix: u64) -> ErpResult<StudentProfi
         batch: mock_page_attr(html, "batch"),
         email: mock_page_attr(html, "email"),
         phone: mock_page_attr(html, "phone"),
-        mentor: mock_page_attr(html, "mentor"),
+        extra: parse_fields(mock_page_attr(html, "fields").as_deref()),
         fetched_at_unix,
     })
 }

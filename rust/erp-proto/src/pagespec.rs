@@ -1,16 +1,48 @@
 //! Every signed-in read page, once: its name and arguments (as the app
-//! sends them to the fetch engine), the app's cache file, how fresh the
-//! cache may be, how to build its request, how to parse the response, and
-//! how to tell an empty result. Same registry contract as
-//! `vtop-proto::spec`: a new read page is one [`PageSpec`] here, listed in
-//! [`each`], plus its parser. Names and cache files are stable once shipped
-//! (old caches and the change inbox key off them); never rename one.
+//! sends them to the fetch engine), where it lives in the ERP
+//! ([`NavSpec`]), the app's cache file, how fresh the cache may be, how to
+//! build its request, how to parse the response, and how to tell an empty
+//! result. Same registry contract as `vtop-proto::spec`: a new read page
+//! is one [`PageSpec`] here, listed in [`each`], plus its parser. Names
+//! and cache files are stable once shipped (old caches and the change
+//! inbox key off them); never rename one.
 //!
-//! **Request builders are recon stubs.** Each validates its arguments, then
-//! returns [`ErpError::ReconPending`] — no ERP path has been verified yet,
-//! and a guessed URL must never be sent. After recon, a builder returns the
-//! real [`Request`] for the authenticated session to carry; the signature
-//! does not change.
+//! ## Navigation: menu label → session-encrypted path discovery
+//!
+//! Recon-verified (21 Dec 2026): MasterSoft ERP URLs carry
+//! **session-encrypted path segments**, so there is no fixed URL per page
+//! to hard-code — a path captured in one session is meaningless in the
+//! next. Navigation therefore works like Vitap Mate's page specs, by
+//! *label*, never by guessed URL:
+//!
+//! 1. After login, the session layer reads the ERP menu and builds a
+//!    label → href map for that session only, matching the exact visible
+//!    labels in [`MENU_SECTIONS`] (e.g. `Academic` → `OD Apply`).
+//! 2. A page's [`NavSpec`] says which menu label (and then which Student
+//!    Complete Detail tab, dashboard widget, or row popup) leads to it.
+//!    The session layer resolves that label to this session's encrypted
+//!    href and passes it to the builder as [`Query::discovered_href`].
+//! 3. Discovered hrefs are session-scoped secrets-in-effect: never cached
+//!    to disk, never logged, never shared across sessions. On
+//!    `SessionExpired` the map is rebuilt after re-login.
+//! 4. Popup pages (`attendance_history`, `internal_marks_detail`) are one
+//!    click deeper: the parent table's course-code row carries the popup
+//!    target, resolved the same way, keyed by the `course_code` argument.
+//!
+//! **Request builders are still stubs.** Structure and labels are
+//! recon-verified, but request mechanics (form fields, popup endpoints,
+//! semester/session toggle posts) are not captured yet, so each builder
+//! validates its arguments and then returns
+//! [`ErpError::ReconPending`] — even with a discovered href, no request
+//! may be sent until its mechanics are verified against a captured
+//! session. When they are, builders return the real [`Request`] built on
+//! `discovered_href`; the signature does not change.
+//!
+//! Write actions (OD Apply submit, Course/Backlog/Re-Medial Registration,
+//! Revaluation Form, Feedback submit, Grievance filing, HDFC payment) are
+//! deliberately **not** read pages here. Their read sides (records, grids,
+//! history, balances) are; submitting anything is a separate, explicitly
+//! user-confirmed action spec, never a background sync step.
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -18,26 +50,144 @@ use serde::de::DeserializeOwned;
 use crate::error::{ErpError, ErpResult};
 use crate::http::Request;
 use crate::parsers::{
-    academic_calendar, admit_card, attendance, exam_schedule, fees, marks, notices, profile,
-    results, timetable,
+    admit_card, assignments, attendance, attendance_history, course_registered, dashboard,
+    disciplinary, exam_registration, exam_schedule, feedback, fees, grievance_history, holidays,
+    hostel_fees, internal_marks, internal_marks_detail, marks_details, mentor, notices,
+    od_records, placement, profile, results, revaluation_details, student_detail, timetable,
 };
 use crate::types::{
-    AcademicCalendarData, AdmitCardData, AttendanceData, ExamScheduleData, FeeStatus, MarksData,
-    NoticesData, ResultData, StudentProfile, TimetableData,
+    AdmitCardData, AssignmentsData, AttendanceData, AttendanceHistoryData, CourseRegisteredData,
+    DashboardData, DisciplinaryData, ExamRegistrationData, ExamScheduleData, FeedbackData,
+    FeeStatus, GrievanceData, HolidaysData, InternalMarksData, InternalMarksDetailData,
+    MarksDetailsData, MentorData, NoticesData, OdRecordsData, PlacementData, ResultData,
+    RevaluationData, StudentDetailData, StudentProfile, TimetableData,
 };
 
+/// The ERP menu exactly as recon saw it: section → item labels, verbatim.
+/// This is the discovery vocabulary for label → encrypted-href mapping.
+/// There is no library, mess or transport section in this ERP.
+pub const MENU_SECTIONS: &[(&str, &[&str])] = &[
+    (
+        "Academic",
+        &[
+            "Online Payment",
+            "Online Payment Hostel",
+            "Student Complete Detail",
+            "Student Information",
+            "Course Registration",
+            "Student Feedback Form",
+            "OD Apply",
+        ],
+    ),
+    (
+        "Examination",
+        &[
+            "Revaluation Form",
+            "Backlog Registration",
+            "Re-Medial Registration",
+            "EXAM REGISTRATION",
+            "Admit Card",
+        ],
+    ),
+    ("Administration", &["Grievance Redressal"]),
+];
+
+/// Student Complete Detail tabs exactly as recon saw them, verbatim.
+pub const STUDENT_COMPLETE_DETAIL_TABS: &[&str] = &[
+    "Student Info",
+    "Personal",
+    "Address",
+    "Qualification",
+    "Fees Details",
+    "Course Registered",
+    "Attendance Details",
+    "Disciplinary",
+    "Result Details",
+    "Revaluation Details",
+    "Marks Details",
+    "Internal Marks",
+    "Mentor-Mentee",
+];
+
+/// Where a page lives in the ERP, by visible label. Exactly one route is
+/// primary: a menu item, a Student Complete Detail tab (reached via the
+/// `Student Complete Detail` menu item), a dashboard widget, or a row
+/// popup on a parent page. Labels are verbatim ERP text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NavSpec {
+    /// Menu section (`Academic` / `Examination` / `Administration`).
+    pub menu_section: Option<&'static str>,
+    /// Menu item label to resolve to this session's encrypted href.
+    pub menu_label: Option<&'static str>,
+    /// Student Complete Detail tab label, when the page is a tab.
+    pub tab_label: Option<&'static str>,
+    /// Dashboard widget title, when the page is sourced from the dashboard.
+    pub dashboard_widget: Option<&'static str>,
+    /// Parent page name when this page is a row-click popup on it
+    /// (course-code click); the popup target is discovered per row.
+    pub popup_of: Option<&'static str>,
+}
+
+impl NavSpec {
+    const fn menu(section: &'static str, label: &'static str) -> Self {
+        Self {
+            menu_section: Some(section),
+            menu_label: Some(label),
+            tab_label: None,
+            dashboard_widget: None,
+            popup_of: None,
+        }
+    }
+
+    const fn tab(label: &'static str) -> Self {
+        Self {
+            menu_section: Some("Academic"),
+            menu_label: Some("Student Complete Detail"),
+            tab_label: Some(label),
+            dashboard_widget: None,
+            popup_of: None,
+        }
+    }
+
+    const fn dashboard(widget: &'static str) -> Self {
+        Self {
+            menu_section: None,
+            menu_label: None,
+            tab_label: None,
+            dashboard_widget: Some(widget),
+            popup_of: None,
+        }
+    }
+
+    const fn popup(parent: &'static str) -> Self {
+        Self {
+            menu_section: None,
+            menu_label: None,
+            tab_label: None,
+            dashboard_widget: None,
+            popup_of: Some(parent),
+        }
+    }
+}
+
 /// A page's arguments as they travel: the semester (None for a page not
-/// kept per semester) and [`PageSpec::args`] by name.
+/// kept per semester), [`PageSpec::args`] by name, and the session's
+/// discovered href for the page's [`NavSpec`] label.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Query<'a> {
     pub semester: Option<&'a str>,
     pub args: &'a [(&'a str, &'a str)],
+    /// This session's encrypted href for the page, resolved by the session
+    /// layer from the menu/tab/widget label. `None` until discovery runs.
+    /// Session-scoped: never persisted or logged.
+    pub discovered_href: Option<&'a str>,
 }
 
 impl Query<'static> {
     pub const NONE: Self = Query {
         semester: None,
         args: &[],
+        discovered_href: None,
     };
 }
 
@@ -46,6 +196,7 @@ impl<'a> Query<'a> {
         Self {
             semester: Some(semester),
             args: &[],
+            discovered_href: None,
         }
     }
 
@@ -72,10 +223,12 @@ impl<'a> Query<'a> {
 
 /// One read page of the ERP.
 pub struct PageSpec<T> {
-    /// Stable page name (`attendance`, `exam_schedule`, …).
+    /// Stable page name (`attendance`, `od_records`, …).
     pub name: &'static str,
     /// Argument names the page takes, beyond the semester.
     pub args: &'static [&'static str],
+    /// Where the page lives in the ERP, by label (see module docs).
+    pub nav: NavSpec,
     /// The app's cache copy, under `pages/` (`pages/<semester>/` for a
     /// semester's page). Parsed JSON, rendered cache-first offline.
     pub cache_file: &'static str,
@@ -84,13 +237,17 @@ pub struct PageSpec<T> {
     /// always renders cache first regardless of age.
     pub freshness_ttl_secs: u64,
     /// Validates arguments, then builds the request for the authenticated
-    /// session. Stub until recon: returns [`ErpError::ReconPending`].
+    /// session on `Query::discovered_href`. Stub until request mechanics
+    /// are captured: returns [`ErpError::ReconPending`].
     pub build_request: fn(&Query) -> ErpResult<Request>,
     /// Parses a response body into typed data, stamped `fetched_at_unix`.
     pub parse: fn(&str, u64) -> ErpResult<T>,
     /// True when the parsed result holds no meaningful data. Used to warn
     /// when a large 200 OK body parses empty after an ERP layout change,
-    /// and to keep an empty parse from overwriting a good cache.
+    /// and to keep an empty parse from overwriting a good cache. Pages
+    /// that are legitimately empty right now (results, marks_details,
+    /// admit_card, disciplinary) still report empty here; the sync layer
+    /// treats first-fetch empty as a valid state for them, not drift.
     pub is_empty: fn(&T) -> bool,
 }
 
@@ -105,16 +262,32 @@ pub trait Visit {
 }
 
 pub fn each(visit: &mut impl Visit) {
+    visit.page(&DASHBOARD);
     visit.page(&ATTENDANCE);
+    visit.page(&ATTENDANCE_HISTORY);
     visit.page(&TIMETABLE);
-    visit.page(&MARKS);
+    visit.page(&INTERNAL_MARKS);
+    visit.page(&INTERNAL_MARKS_DETAIL);
+    visit.page(&MARKS_DETAILS);
     visit.page(&RESULTS);
     visit.page(&FEES);
+    visit.page(&HOSTEL_FEES);
     visit.page(&NOTICES);
     visit.page(&EXAM_SCHEDULE);
+    visit.page(&EXAM_REGISTRATION);
     visit.page(&ADMIT_CARD);
     visit.page(&PROFILE);
-    visit.page(&ACADEMIC_CALENDAR);
+    visit.page(&STUDENT_DETAIL);
+    visit.page(&COURSE_REGISTERED);
+    visit.page(&OD_RECORDS);
+    visit.page(&PLACEMENT);
+    visit.page(&HOLIDAYS);
+    visit.page(&ASSIGNMENTS);
+    visit.page(&MENTOR);
+    visit.page(&FEEDBACK);
+    visit.page(&GRIEVANCE_HISTORY);
+    visit.page(&DISCIPLINARY);
+    visit.page(&REVALUATION_DETAILS);
 }
 
 /// Each spec's name, in [`each`]'s order.
@@ -122,7 +295,10 @@ pub fn names() -> Vec<&'static str> {
     struct Names(Vec<&'static str>);
 
     impl Visit for Names {
-        fn page<T: Serialize + Send + 'static>(&mut self, spec: &'static PageSpec<T>) {
+        fn page<T: Serialize + DeserializeOwned + Send + 'static>(
+            &mut self,
+            spec: &'static PageSpec<T>,
+        ) {
             self.0.push(spec.name);
         }
     }
@@ -132,9 +308,9 @@ pub fn names() -> Vec<&'static str> {
     names.0
 }
 
-/// The recon stub every builder shares until its real path is verified.
+/// The stub every builder shares until its request mechanics are captured.
 /// Argument validation still runs first in each builder, so callers get
-/// `InvalidArgument` for a malformed query even before recon lands.
+/// `InvalidArgument` for a malformed query even before mechanics land.
 fn recon_pending(page: &str) -> ErpResult<Request> {
     Err(ErpError::ReconPending(page.to_string()))
 }
@@ -142,9 +318,22 @@ fn recon_pending(page: &str) -> ErpResult<Request> {
 const HOUR: u64 = 3_600;
 const DAY: u64 = 24 * HOUR;
 
+pub const DASHBOARD: PageSpec<DashboardData> = PageSpec {
+    name: dashboard::PAGE,
+    args: &[],
+    // The landing page after login; every widget rides on it.
+    nav: NavSpec::dashboard("Dashboard"),
+    cache_file: "dashboard.json",
+    freshness_ttl_secs: 6 * HOUR,
+    build_request: |_| recon_pending(dashboard::PAGE),
+    parse: dashboard::parse_dashboard,
+    is_empty: |d| d.is_empty(),
+};
+
 pub const ATTENDANCE: PageSpec<AttendanceData> = PageSpec {
     name: attendance::PAGE,
     args: &[],
+    nav: NavSpec::tab("Attendance Details"),
     cache_file: "attendance.json",
     freshness_ttl_secs: 6 * HOUR,
     build_request: |_| recon_pending(attendance::PAGE),
@@ -152,9 +341,24 @@ pub const ATTENDANCE: PageSpec<AttendanceData> = PageSpec {
     is_empty: |d| d.courses.is_empty(),
 };
 
+pub const ATTENDANCE_HISTORY: PageSpec<AttendanceHistoryData> = PageSpec {
+    name: attendance_history::PAGE,
+    args: &["course_code"],
+    nav: NavSpec::popup(attendance::PAGE),
+    cache_file: "attendance_history.json",
+    freshness_ttl_secs: 6 * HOUR,
+    build_request: |q| {
+        q.require_arg("course_code")?;
+        recon_pending(attendance_history::PAGE)
+    },
+    parse: attendance_history::parse_attendance_history,
+    is_empty: |d| d.entries.is_empty(),
+};
+
 pub const TIMETABLE: PageSpec<TimetableData> = PageSpec {
     name: timetable::PAGE,
     args: &[],
+    nav: NavSpec::dashboard("Class Time Table"),
     cache_file: "timetable.json",
     freshness_ttl_secs: DAY,
     build_request: |_| recon_pending(timetable::PAGE),
@@ -162,19 +366,46 @@ pub const TIMETABLE: PageSpec<TimetableData> = PageSpec {
     is_empty: |d| d.slots.is_empty(),
 };
 
-pub const MARKS: PageSpec<MarksData> = PageSpec {
-    name: marks::PAGE,
+pub const INTERNAL_MARKS: PageSpec<InternalMarksData> = PageSpec {
+    name: internal_marks::PAGE,
     args: &[],
-    cache_file: "marks.json",
+    nav: NavSpec::tab("Internal Marks"),
+    cache_file: "internal_marks.json",
     freshness_ttl_secs: 6 * HOUR,
-    build_request: |_| recon_pending(marks::PAGE),
-    parse: marks::parse_marks,
-    is_empty: |d| d.assessments.is_empty(),
+    build_request: |_| recon_pending(internal_marks::PAGE),
+    parse: internal_marks::parse_internal_marks,
+    is_empty: |d| d.courses.is_empty(),
+};
+
+pub const INTERNAL_MARKS_DETAIL: PageSpec<InternalMarksDetailData> = PageSpec {
+    name: internal_marks_detail::PAGE,
+    args: &["course_code"],
+    nav: NavSpec::popup(internal_marks::PAGE),
+    cache_file: "internal_marks_detail.json",
+    freshness_ttl_secs: 6 * HOUR,
+    build_request: |q| {
+        q.require_arg("course_code")?;
+        recon_pending(internal_marks_detail::PAGE)
+    },
+    parse: internal_marks_detail::parse_internal_marks_detail,
+    is_empty: |d| d.components.is_empty(),
+};
+
+pub const MARKS_DETAILS: PageSpec<MarksDetailsData> = PageSpec {
+    name: marks_details::PAGE,
+    args: &[],
+    nav: NavSpec::tab("Marks Details"),
+    cache_file: "marks_details.json",
+    freshness_ttl_secs: DAY,
+    build_request: |_| recon_pending(marks_details::PAGE),
+    parse: marks_details::parse_marks_details,
+    is_empty: |d| d.rows.is_empty(),
 };
 
 pub const RESULTS: PageSpec<ResultData> = PageSpec {
     name: results::PAGE,
     args: &[],
+    nav: NavSpec::tab("Result Details"),
     cache_file: "results.json",
     freshness_ttl_secs: DAY,
     build_request: |_| recon_pending(results::PAGE),
@@ -184,20 +415,32 @@ pub const RESULTS: PageSpec<ResultData> = PageSpec {
 
 pub const FEES: PageSpec<FeeStatus> = PageSpec {
     name: fees::PAGE,
-    args: &["academic_year"],
+    args: &[],
+    // Fees Details tab carries the ledger; Online Payment (same section)
+    // carries instalments + the HDFC gateway hand-off.
+    nav: NavSpec::tab("Fees Details"),
     cache_file: "fees.json",
     freshness_ttl_secs: DAY,
-    build_request: |q| {
-        q.require_arg("academic_year")?;
-        recon_pending(fees::PAGE)
-    },
+    build_request: |_| recon_pending(fees::PAGE),
     parse: fees::parse_fees,
-    is_empty: |d| d.components.is_empty() && d.total_due_paise == 0,
+    is_empty: |d| d.rows.is_empty(),
+};
+
+pub const HOSTEL_FEES: PageSpec<FeeStatus> = PageSpec {
+    name: hostel_fees::PAGE,
+    args: &[],
+    nav: NavSpec::menu("Academic", "Online Payment Hostel"),
+    cache_file: "hostel_fees.json",
+    freshness_ttl_secs: DAY,
+    build_request: |_| recon_pending(hostel_fees::PAGE),
+    parse: hostel_fees::parse_hostel_fees,
+    is_empty: |d| d.rows.is_empty(),
 };
 
 pub const NOTICES: PageSpec<NoticesData> = PageSpec {
     name: notices::PAGE,
     args: &[],
+    nav: NavSpec::dashboard("Notice/News"),
     cache_file: "notices.json",
     freshness_ttl_secs: 6 * HOUR,
     build_request: |_| recon_pending(notices::PAGE),
@@ -208,6 +451,7 @@ pub const NOTICES: PageSpec<NoticesData> = PageSpec {
 pub const EXAM_SCHEDULE: PageSpec<ExamScheduleData> = PageSpec {
     name: exam_schedule::PAGE,
     args: &[],
+    nav: NavSpec::dashboard("Exam Time Table"),
     cache_file: "exam_schedule.json",
     freshness_ttl_secs: DAY,
     build_request: |_| recon_pending(exam_schedule::PAGE),
@@ -215,22 +459,32 @@ pub const EXAM_SCHEDULE: PageSpec<ExamScheduleData> = PageSpec {
     is_empty: |d| d.exams.is_empty(),
 };
 
+pub const EXAM_REGISTRATION: PageSpec<ExamRegistrationData> = PageSpec {
+    name: exam_registration::PAGE,
+    args: &[],
+    nav: NavSpec::menu("Examination", "EXAM REGISTRATION"),
+    cache_file: "exam_registration.json",
+    freshness_ttl_secs: DAY,
+    build_request: |_| recon_pending(exam_registration::PAGE),
+    parse: exam_registration::parse_exam_registration,
+    is_empty: |d| d.rows.is_empty(),
+};
+
 pub const ADMIT_CARD: PageSpec<AdmitCardData> = PageSpec {
     name: admit_card::PAGE,
-    args: &["exam"],
+    args: &[],
+    nav: NavSpec::menu("Examination", "Admit Card"),
     cache_file: "admit_card.json",
     freshness_ttl_secs: DAY,
-    build_request: |q| {
-        q.require_arg("exam")?;
-        recon_pending(admit_card::PAGE)
-    },
+    build_request: |_| recon_pending(admit_card::PAGE),
     parse: admit_card::parse_admit_card,
-    is_empty: |d| !d.download_available && d.seat_no.is_none(),
+    is_empty: |d| d.rows.is_empty() && !d.download_available,
 };
 
 pub const PROFILE: PageSpec<StudentProfile> = PageSpec {
     name: profile::PAGE,
     args: &[],
+    nav: NavSpec::menu("Academic", "Student Information"),
     cache_file: "profile.json",
     freshness_ttl_secs: 7 * DAY,
     build_request: |_| recon_pending(profile::PAGE),
@@ -238,15 +492,124 @@ pub const PROFILE: PageSpec<StudentProfile> = PageSpec {
     is_empty: |d| d.name.trim().is_empty(),
 };
 
-pub const ACADEMIC_CALENDAR: PageSpec<AcademicCalendarData> = PageSpec {
-    name: academic_calendar::PAGE,
-    args: &["academic_year"],
-    cache_file: "academic_calendar.json",
+pub const STUDENT_DETAIL: PageSpec<StudentDetailData> = PageSpec {
+    name: student_detail::PAGE,
+    args: &[],
+    // Covers the Student Info / Personal / Address / Qualification tabs.
+    nav: NavSpec::tab("Student Info"),
+    cache_file: "student_detail.json",
     freshness_ttl_secs: 7 * DAY,
-    build_request: |q| {
-        q.require_arg("academic_year")?;
-        recon_pending(academic_calendar::PAGE)
-    },
-    parse: academic_calendar::parse_academic_calendar,
-    is_empty: |d| d.entries.is_empty(),
+    build_request: |_| recon_pending(student_detail::PAGE),
+    parse: student_detail::parse_student_detail,
+    is_empty: |d| d.sections.is_empty(),
+};
+
+pub const COURSE_REGISTERED: PageSpec<CourseRegisteredData> = PageSpec {
+    name: course_registered::PAGE,
+    args: &[],
+    nav: NavSpec::tab("Course Registered"),
+    cache_file: "course_registered.json",
+    freshness_ttl_secs: DAY,
+    build_request: |_| recon_pending(course_registered::PAGE),
+    parse: course_registered::parse_course_registered,
+    is_empty: |d| d.courses.is_empty(),
+};
+
+pub const OD_RECORDS: PageSpec<OdRecordsData> = PageSpec {
+    name: od_records::PAGE,
+    args: &[],
+    nav: NavSpec::menu("Academic", "OD Apply"),
+    cache_file: "od_records.json",
+    freshness_ttl_secs: 6 * HOUR,
+    build_request: |_| recon_pending(od_records::PAGE),
+    parse: od_records::parse_od_records,
+    is_empty: |d| d.records.is_empty(),
+};
+
+pub const PLACEMENT: PageSpec<PlacementData> = PageSpec {
+    name: placement::PAGE,
+    args: &[],
+    nav: NavSpec::dashboard("Placement Scheduled"),
+    cache_file: "placement.json",
+    freshness_ttl_secs: DAY,
+    build_request: |_| recon_pending(placement::PAGE),
+    parse: placement::parse_placement,
+    is_empty: |d| d.drives.is_empty(),
+};
+
+pub const HOLIDAYS: PageSpec<HolidaysData> = PageSpec {
+    name: holidays::PAGE,
+    args: &[],
+    nav: NavSpec::dashboard("Holiday List"),
+    cache_file: "holidays.json",
+    freshness_ttl_secs: 7 * DAY,
+    build_request: |_| recon_pending(holidays::PAGE),
+    parse: holidays::parse_holidays,
+    is_empty: |d| d.holidays.is_empty(),
+};
+
+pub const ASSIGNMENTS: PageSpec<AssignmentsData> = PageSpec {
+    name: assignments::PAGE,
+    args: &[],
+    nav: NavSpec::dashboard("Assignments"),
+    cache_file: "assignments.json",
+    freshness_ttl_secs: 6 * HOUR,
+    build_request: |_| recon_pending(assignments::PAGE),
+    parse: assignments::parse_assignments,
+    is_empty: |d| d.count.is_none(),
+};
+
+pub const MENTOR: PageSpec<MentorData> = PageSpec {
+    name: mentor::PAGE,
+    args: &[],
+    nav: NavSpec::tab("Mentor-Mentee"),
+    cache_file: "mentor.json",
+    freshness_ttl_secs: 7 * DAY,
+    build_request: |_| recon_pending(mentor::PAGE),
+    parse: mentor::parse_mentor,
+    is_empty: |d| d.sections.is_empty(),
+};
+
+pub const FEEDBACK: PageSpec<FeedbackData> = PageSpec {
+    name: feedback::PAGE,
+    args: &[],
+    nav: NavSpec::menu("Academic", "Student Feedback Form"),
+    cache_file: "feedback.json",
+    freshness_ttl_secs: DAY,
+    build_request: |_| recon_pending(feedback::PAGE),
+    parse: feedback::parse_feedback,
+    is_empty: |d| d.rows.is_empty(),
+};
+
+pub const GRIEVANCE_HISTORY: PageSpec<GrievanceData> = PageSpec {
+    name: grievance_history::PAGE,
+    args: &[],
+    nav: NavSpec::menu("Administration", "Grievance Redressal"),
+    cache_file: "grievance_history.json",
+    freshness_ttl_secs: DAY,
+    build_request: |_| recon_pending(grievance_history::PAGE),
+    parse: grievance_history::parse_grievance_history,
+    is_empty: |d| d.history.is_empty(),
+};
+
+pub const DISCIPLINARY: PageSpec<DisciplinaryData> = PageSpec {
+    name: disciplinary::PAGE,
+    args: &[],
+    nav: NavSpec::tab("Disciplinary"),
+    cache_file: "disciplinary.json",
+    freshness_ttl_secs: 7 * DAY,
+    build_request: |_| recon_pending(disciplinary::PAGE),
+    parse: disciplinary::parse_disciplinary,
+    is_empty: |d| d.rows.is_empty(),
+};
+
+pub const REVALUATION_DETAILS: PageSpec<RevaluationData> = PageSpec {
+    name: revaluation_details::PAGE,
+    args: &[],
+    nav: NavSpec::tab("Revaluation Details"),
+    cache_file: "revaluation_details.json",
+    freshness_ttl_secs: DAY,
+    build_request: |_| recon_pending(revaluation_details::PAGE),
+    parse: revaluation_details::parse_revaluation_details,
+    is_empty: |d| d.rows.is_empty(),
 };

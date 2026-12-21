@@ -1,8 +1,10 @@
 <!DOCTYPE html>
-<!-- MOCK FIXTURE: invented sample data. Not a real ERP page. No real student data. -->
+<!-- MOCK FIXTURE: invented sample data encoding the recon-verified Exam
+     Time Table columns (Date, Slot, CCode, Course, Semester,
+     Regular/Backlog). Not a real ERP page. No real student data. -->
 <html><body data-mock-semester="Sem 5">
 <table>
-  <tr data-mock-row="exam" data-code="MOCK301" data-name="Mock Data Structures" data-kind="ESE" data-date="2027-05-03" data-start="10:00" data-end="13:00" data-venue="Mock Block A" data-seat="M-42"></tr>
-  <tr data-mock-row="exam" data-code="MOCK302" data-name="Mock Operating Systems" data-kind="ESE" data-date="2027-05-05" data-start="10:00" data-end="13:00"></tr>
+  <tr data-mock-row="exam" data-date="2027-05-03" data-slot="10:00-13:00" data-code="MOCK301" data-course="Mock Data Structures" data-semester="Sem 5" data-regular-backlog="Regular"></tr>
+  <tr data-mock-row="exam" data-date="2027-05-05" data-slot="Slot 2" data-code="MOCK201" data-course="Mock Mathematics" data-semester="Sem 4" data-regular-backlog="Backlog"></tr>
 </table>
 </body></html>

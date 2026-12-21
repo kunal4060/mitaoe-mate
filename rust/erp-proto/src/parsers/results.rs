@@ -1,7 +1,10 @@
-//! Results page parser. Mock-fixture stage: see `parsers::mod` docs.
+//! Result Details tab parser. The tab was empty in the recon session, so
+//! the SGPA/grade schema is **unverified** and this shape is provisional;
+//! an empty result is a legitimate current state. Mock extraction: see
+//! `parsers::mod` docs.
 
 use crate::error::ErpResult;
-use crate::parsers::mock_html::{mock_page_attr, mock_rows};
+use crate::parsers::mock_html::{mock_page_attr, mock_page_f32, mock_rows};
 use crate::types::{ResultCourse, ResultData};
 
 pub const PAGE: &str = "results";
@@ -18,25 +21,12 @@ pub fn parse_results(html: &str, fetched_at_unix: u64) -> ErpResult<ResultData> 
             total_marks: row.opt_f32(PAGE, "total")?,
         });
     }
-    // SGPA/CGPA ride on the mock page element; parse strictly when present.
-    let sgpa = parse_page_f32(html, "sgpa")?;
-    let cgpa = parse_page_f32(html, "cgpa")?;
     Ok(ResultData {
         semester: mock_page_attr(html, "semester"),
+        session: mock_page_attr(html, "session"),
         courses,
-        sgpa,
-        cgpa,
+        sgpa: mock_page_f32(PAGE, html, "sgpa")?,
+        cgpa: mock_page_f32(PAGE, html, "cgpa")?,
         fetched_at_unix,
     })
-}
-
-fn parse_page_f32(html: &str, key: &str) -> ErpResult<Option<f32>> {
-    match mock_page_attr(html, key) {
-        None => Ok(None),
-        Some(raw) => raw
-            .trim()
-            .parse::<f32>()
-            .map(Some)
-            .map_err(|_| crate::ErpError::layout(PAGE, format!("{key} is not a number: {raw:?}"))),
-    }
 }

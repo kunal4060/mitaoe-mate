@@ -1,55 +1,56 @@
-//! Fees page parser. Amounts are integer paise. Mock stage: see mod docs.
+//! Fees parser (Fees Details tab + Online Payment instalments; the hostel
+//! ledger reuses it via `hostel_fees`). Recon-verified row columns: Year,
+//! Semester, Category, Total, Paid, Balance, Concession, Refund, Total
+//! Due. Instalments carry due date, fine and payable. Amounts are integer
+//! paise. Paying (HDFC gateway) is a write action, never parsed or done
+//! here. Mock extraction: see `parsers::mod` docs.
 
-use crate::error::{ErpError, ErpResult};
+use crate::error::ErpResult;
 use crate::parsers::mock_html::{mock_page_attr, mock_rows};
-use crate::types::{FeeComponent, FeeReceipt, FeeStatus};
+use crate::types::{FeeInstallment, FeeKind, FeeRow, FeeStatus};
 
 pub const PAGE: &str = "fees";
 
 pub fn parse_fees(html: &str, fetched_at_unix: u64) -> ErpResult<FeeStatus> {
-    let mut components = Vec::new();
-    for row in mock_rows(PAGE, html, "fee-component")? {
-        components.push(FeeComponent {
-            head: row.require(PAGE, "head")?.to_string(),
-            amount_paise: row
-                .opt_i64(PAGE, "amount-paise")?
-                .ok_or_else(|| ErpError::layout(PAGE, "fee component missing data-amount-paise"))?,
-            paid_paise: row.opt_i64(PAGE, "paid-paise")?,
-            due_date: row.opt_string("due-date"),
+    parse_fee_status(PAGE, FeeKind::Academic, html, fetched_at_unix)
+}
+
+/// Shared extraction for the academic and hostel ledgers; `page` names the
+/// layout error, `kind` stamps the payload.
+pub(crate) fn parse_fee_status(
+    page: &str,
+    kind: FeeKind,
+    html: &str,
+    fetched_at_unix: u64,
+) -> ErpResult<FeeStatus> {
+    let mut rows = Vec::new();
+    for row in mock_rows(page, html, "fee-row")? {
+        rows.push(FeeRow {
+            year: row.require(page, "year")?.to_string(),
+            semester: row.opt_string("semester"),
+            category: row.require(page, "category")?.to_string(),
+            total_paise: row.i64_field(page, "total-paise")?,
+            paid_paise: row.i64_field(page, "paid-paise")?,
+            balance_paise: row.i64_field(page, "balance-paise")?,
+            concession_paise: row.i64_field(page, "concession-paise")?,
+            refund_paise: row.i64_field(page, "refund-paise")?,
+            total_due_paise: row.i64_field(page, "total-due-paise")?,
         });
     }
-    let mut receipts = Vec::new();
-    for row in mock_rows(PAGE, html, "fee-receipt")? {
-        receipts.push(FeeReceipt {
-            receipt_no: row.opt_string("receipt-no"),
-            date: row.opt_string("date"),
-            amount_paise: row
-                .opt_i64(PAGE, "amount-paise")?
-                .ok_or_else(|| ErpError::layout(PAGE, "fee receipt missing data-amount-paise"))?,
-            mode: row.opt_string("mode"),
+    let mut installments = Vec::new();
+    for row in mock_rows(page, html, "fee-installment")? {
+        installments.push(FeeInstallment {
+            label: row.opt_string("label"),
+            due_date: row.opt_string("due-date"),
+            fine_paise: row.opt_i64(page, "fine-paise")?,
+            payable_paise: row.opt_i64(page, "payable-paise")?,
         });
     }
     Ok(FeeStatus {
-        academic_year: mock_page_attr(html, "academic-year"),
-        components,
-        total_due_paise: page_i64(html, "total-due-paise")?,
-        total_paid_paise: page_i64(html, "total-paid-paise")?,
-        erp_balance_paise: match mock_page_attr(html, "balance-paise") {
-            None => None,
-            Some(raw) => Some(raw.trim().parse::<i64>().map_err(|_| {
-                ErpError::layout(PAGE, format!("balance-paise is not an integer: {raw:?}"))
-            })?),
-        },
-        receipts,
-        due_date: mock_page_attr(html, "due-date"),
+        kind,
+        rows,
+        installments,
+        gateway: mock_page_attr(html, "gateway"),
         fetched_at_unix,
     })
-}
-
-fn page_i64(html: &str, key: &str) -> ErpResult<i64> {
-    let raw = mock_page_attr(html, key)
-        .ok_or_else(|| ErpError::layout(PAGE, format!("page missing data-mock-{key}")))?;
-    raw.trim()
-        .parse::<i64>()
-        .map_err(|_| ErpError::layout(PAGE, format!("{key} is not an integer: {raw:?}")))
 }

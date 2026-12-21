@@ -1,103 +1,228 @@
-//! Fixture parse tests. Fixtures are MOCK (invented data, labelled in each
-//! file); these tests pin the typed-output contract that real-layout
-//! parsers must keep after ERP recon.
+//! Fixture parse tests. Fixtures are MOCK (invented values, labelled in
+//! each file) encoding the recon-verified ERP structure; these tests pin
+//! the typed-output contract that real-layout parsers must keep when
+//! redacted captures replace the mock extraction.
 
 use erp_proto::error::ErpError;
-use erp_proto::pagespec::{self, Query};
+use erp_proto::pagespec::{self, Query, MENU_SECTIONS, STUDENT_COMPLETE_DETAIL_TABS};
 use erp_proto::parsers::{
-    academic_calendar, admit_card, attendance, exam_schedule, fees, marks, notices, profile,
-    results, timetable,
+    admit_card, assignments, attendance, attendance_history, course_registered, dashboard,
+    disciplinary, exam_registration, exam_schedule, feedback, fees, grievance_history, holidays,
+    hostel_fees, internal_marks, internal_marks_detail, marks_details, mentor, notices,
+    od_records, placement, profile, results, revaluation_details, student_detail, timetable,
 };
-use erp_proto::types::{AssessmentKind, Weekday};
+use erp_proto::types::{
+    AttendanceStatus, CourseType, ExamRegistrationKind, FeeKind, Weekday,
+    ATTENDANCE_THRESHOLD_PERCENT,
+};
 
 const NOW: u64 = 1_767_225_600; // fixed stamp; parsers never read a clock
 
 #[test]
-fn attendance_fixture_parses() {
+fn dashboard_fixture_parses_every_widget() {
+    let data = dashboard::parse_dashboard(include_str!("../fixtures/dashboard.html"), NOW)
+        .expect("mock dashboard parses");
+    assert_eq!(data.institute.len(), 2);
+    assert_eq!(data.attendance_overall_percent, Some(81.11));
+    assert_eq!(data.assignments_count, Some(3));
+    assert_eq!(data.announcements.len(), 1);
+    assert_eq!(data.notifications.len(), 1);
+    assert_eq!(data.today_timetable.len(), 2);
+    assert_eq!(data.today_timetable[0].course_code, "MOCK301");
+    assert_eq!(data.class_timetable.len(), 2);
+    assert_eq!(data.class_timetable[1].weekday, Weekday::Sat);
+    assert_eq!(data.class_timetable[1].start_min, None); // named slot
+    assert_eq!(data.attendance_by_subject.len(), 2);
+    assert_eq!(data.attendance_by_subject[0].lectures_present, 34);
+    assert_eq!(data.attendance_by_subject[0].lectures_total, 40);
+    assert_eq!(data.exam_timetable.len(), 1);
+    assert_eq!(data.placement.len(), 1);
+    assert_eq!(
+        data.placement[0].degree_branch.as_deref(),
+        Some("B.Tech & Mock Branch")
+    );
+    assert_eq!(data.holidays.len(), 1);
+    assert_eq!(data.notices.len(), 1);
+    assert_eq!(
+        data.notices[0]
+            .attachment
+            .as_ref()
+            .and_then(|a| a.label.as_deref()),
+        Some("View Attachment")
+    );
+    assert!(!data.is_empty());
+    assert!(!pagespec::DASHBOARD.is_empty(&data));
+}
+
+#[test]
+fn attendance_fixture_parses_verified_columns() {
     let data = attendance::parse_attendance(include_str!("../fixtures/attendance.html"), NOW)
         .expect("mock attendance parses");
     assert_eq!(data.semester.as_deref(), Some("Sem 5"));
+    assert_eq!(data.session.as_deref(), Some("2026-27"));
+    assert_eq!(data.summary.total, 90);
+    assert_eq!(data.summary.present, 73);
+    assert_eq!(data.summary.absent, 16);
+    assert_eq!(data.summary.od, 1);
+    assert_eq!(data.summary.percent, Some(81.11));
     assert_eq!(data.courses.len(), 3);
     let first = &data.courses[0];
     assert_eq!(first.course_code, "MOCK301");
+    assert_eq!(first.course_type, CourseType::Theory);
+    assert_eq!(first.classes_total, 40);
+    assert_eq!(first.classes_absent, 5);
+    assert_eq!(first.classes_od, 1);
     assert_eq!(first.percent(), Some(85.0)); // ERP-printed value wins
-    assert_eq!(first.skippable(75.0), 5);
-    assert_eq!(first.history.len(), 3); // per-lecture grain when ERP posts it
-    assert_eq!(data.courses[1].history.len(), 0); // totals-only degrades
+    assert_eq!(first.skippable(ATTENDANCE_THRESHOLD_PERCENT), 5);
+    assert!(first.history.is_empty()); // popup grain, not this table
     let lab = &data.courses[2];
+    assert_eq!(lab.course_type, CourseType::Lab);
     assert_eq!(lab.erp_percent, None);
     assert_eq!(lab.percent(), Some(100.0)); // computed fallback
     assert!(!pagespec::ATTENDANCE.is_empty(&data));
 }
 
 #[test]
-fn timetable_fixture_parses() {
+fn attendance_history_popup_parses_present_absent_od() {
+    let data = attendance_history::parse_attendance_history(
+        include_str!("../fixtures/attendance_history.html"),
+        NOW,
+    )
+    .expect("mock attendance history parses");
+    assert_eq!(data.course_code, "MOCK301");
+    assert_eq!(data.entries.len(), 3);
+    assert_eq!(data.entries[0].status, AttendanceStatus::Present);
+    assert_eq!(data.entries[1].status, AttendanceStatus::Absent);
+    assert_eq!(data.entries[2].status, AttendanceStatus::Od);
+    assert_eq!(data.entries[2].label.as_deref(), Some("OD"));
+    assert_eq!(data.entries[0].slot.as_deref(), Some("09:00-10:00"));
+    assert_eq!(data.entries[0].session_type.as_deref(), Some("Theory"));
+}
+
+#[test]
+fn timetable_is_slot_and_code_only() {
     let data = timetable::parse_timetable(include_str!("../fixtures/timetable.html"), NOW)
         .expect("mock timetable parses");
-    assert_eq!(data.slots.len(), 3);
+    assert_eq!(data.slots.len(), 4);
     assert_eq!(data.slots[0].weekday, Weekday::Mon);
-    assert_eq!(data.slots[0].start_min, 9 * 60);
+    assert_eq!(data.slots[0].slot_label, "09:00-10:00");
+    assert_eq!(data.slots[0].start_min, Some(9 * 60));
+    assert_eq!(data.slots[0].end_min, Some(10 * 60));
     assert_eq!(data.slots[1].weekday, Weekday::Mon); // "Monday" also parses
-    assert_eq!(data.slots[2].end_min, 15 * 60);
-    assert_eq!(data.slots[2].batch.as_deref(), Some("M1"));
+    // Recon-verified absent from the ERP grid: always None, never guessed.
+    for slot in &data.slots {
+        assert_eq!(slot.course_name, None);
+        assert_eq!(slot.faculty, None);
+        assert_eq!(slot.room, None);
+    }
+    assert_eq!(data.slots[3].weekday, Weekday::Sat);
+    assert_eq!(data.slots[3].start_min, None); // named slot "Slot 1"
 }
 
 #[test]
-fn marks_fixture_parses_with_30_20_50_scheme() {
-    let data = marks::parse_marks(include_str!("../fixtures/marks.html"), NOW)
-        .expect("mock marks parse");
-    assert_eq!(data.assessments.len(), 5);
-    assert_eq!(data.assessments[0].kind, AssessmentKind::Ia);
-    assert_eq!(data.assessments[0].effective_max(), Some(30.0));
-    assert_eq!(data.assessments[0].sub_components.len(), 3); // IA sub-split
-    assert_eq!(data.assessments[0].sub_components[1].obtained, Some(9.5));
-    assert_eq!(data.assessments[1].kind, AssessmentKind::Mse);
-    assert_eq!(data.assessments[1].effective_max(), Some(20.0));
-    // ESE not yet declared: obtained stays None, never 0.
-    assert_eq!(data.assessments[2].kind, AssessmentKind::Ese);
-    assert_eq!(data.assessments[2].obtained, None);
-    assert_eq!(data.assessments[2].effective_max(), Some(50.0));
-    // Unknown label stays Other with its printed max.
-    assert_eq!(data.assessments[4].kind, AssessmentKind::Other);
-    assert_eq!(data.assessments[4].effective_max(), Some(50.0));
+fn internal_marks_course_table_and_component_popup() {
+    let data = internal_marks::parse_internal_marks(
+        include_str!("../fixtures/internal_marks.html"),
+        NOW,
+    )
+    .expect("mock internal marks parse");
+    assert_eq!(data.courses.len(), 3);
+    assert!(data.courses[0].components.is_empty()); // popup grain
+
+    let detail = internal_marks_detail::parse_internal_marks_detail(
+        include_str!("../fixtures/internal_marks_detail.html"),
+        NOW,
+    )
+    .expect("mock internal marks detail parses");
+    assert_eq!(detail.course_code, "MOCK301");
+    assert_eq!(detail.components.len(), 3);
+    assert_eq!(detail.components[0].assessment_type, "Mock Assessment 1");
+    assert_eq!(detail.components[0].obtained, Some(8.0));
+    assert_eq!(detail.components[0].max, Some(10.0));
+    // Not posted yet: obtained stays None, never 0; printed Max only.
+    assert_eq!(detail.components[1].obtained, None);
+    assert_eq!(detail.components[1].max, Some(10.0));
+    assert_eq!(detail.components[2].obtained, Some(15.5));
 }
 
 #[test]
-fn results_fixture_parses() {
-    let data = results::parse_results(include_str!("../fixtures/results.html"), NOW)
-        .expect("mock results parse");
-    assert_eq!(data.courses.len(), 2);
-    assert_eq!(data.sgpa, Some(8.42));
-    assert_eq!(data.cgpa, Some(8.15));
-    assert_eq!(data.courses[0].grade.as_deref(), Some("A"));
+fn marks_details_and_results_empty_states_parse() {
+    // Both tabs were empty in the recon session; empty is legitimate and
+    // the SGPA schema stays unverified (no invented values asserted).
+    let marks = marks_details::parse_marks_details(
+        include_str!("../fixtures/marks_details.html"),
+        NOW,
+    )
+    .expect("empty marks details parse");
+    assert!(marks.rows.is_empty());
+    assert!(pagespec::MARKS_DETAILS.is_empty(&marks));
+
+    let result = results::parse_results(include_str!("../fixtures/results.html"), NOW)
+        .expect("empty results parse");
+    assert!(result.courses.is_empty());
+    assert_eq!(result.sgpa, None);
+    assert_eq!(result.cgpa, None);
+    assert!(pagespec::RESULTS.is_empty(&result));
 }
 
 #[test]
-fn fees_fixture_parses_in_paise() {
+fn fees_fixture_parses_exact_columns_in_paise() {
     let data = fees::parse_fees(include_str!("../fixtures/fees.html"), NOW)
         .expect("mock fees parse");
-    assert_eq!(data.components.len(), 2);
-    assert_eq!(data.total_due_paise, 12_500_000);
-    assert_eq!(data.balance_paise(), 6_000_000); // ERP-printed balance
+    assert_eq!(data.kind, FeeKind::Academic);
+    assert_eq!(data.gateway.as_deref(), Some("HDFC"));
+    assert_eq!(data.rows.len(), 2);
+    let row = &data.rows[0];
+    assert_eq!(row.year, "2026-27");
+    assert_eq!(row.semester.as_deref(), Some("Sem 5"));
+    assert_eq!(row.category, "Mock Tuition Fee");
+    assert_eq!(row.total_paise, 11_000_000);
+    assert_eq!(row.paid_paise, 5_500_000);
+    assert_eq!(row.balance_paise, 5_500_000);
+    assert_eq!(row.concession_paise, 0);
+    assert_eq!(row.refund_paise, 0);
+    assert_eq!(row.total_due_paise, 5_500_000);
+    assert_eq!(data.rows[1].concession_paise, 100_000);
+    assert_eq!(data.balance_paise(), 6_000_000); // sum of printed balances
+    assert_eq!(data.total_due_paise(), 5_900_000);
     assert!(!data.is_cleared());
-    assert_eq!(data.receipts.len(), 1);
-    assert_eq!(data.receipts[0].amount_paise, 6_500_000);
-    assert_eq!(data.components[0].paid_paise, Some(5_500_000));
-    assert_eq!(data.due_date.as_deref(), Some("2027-01-15"));
+    assert_eq!(data.installments.len(), 2);
+    assert_eq!(data.installments[0].due_date.as_deref(), Some("2027-01-15"));
+    assert_eq!(data.installments[0].fine_paise, Some(0));
+    assert_eq!(data.installments[0].payable_paise, Some(3_000_000));
+    assert_eq!(data.installments[1].fine_paise, Some(50_000));
+    assert_eq!(data.next_due_date(), Some("2027-01-15"));
 }
 
 #[test]
-fn notices_fixture_parses() {
+fn hostel_fees_are_a_separate_ledger() {
+    let data = hostel_fees::parse_hostel_fees(include_str!("../fixtures/hostel_fees.html"), NOW)
+        .expect("mock hostel fees parse");
+    assert_eq!(data.kind, FeeKind::Hostel);
+    assert_eq!(data.rows.len(), 1);
+    assert_eq!(data.rows[0].category, "Mock Hostel Fee");
+    assert!(data.is_cleared());
+    assert_eq!(data.gateway, None); // hostel gateway unverified
+}
+
+#[test]
+fn notices_carry_view_attachment() {
     let data = notices::parse_notices(include_str!("../fixtures/notices.html"), NOW)
         .expect("mock notices parse");
     assert_eq!(data.notices.len(), 2);
     assert_eq!(data.notices[0].id.as_deref(), Some("mock-n1"));
+    let attachment = data.notices[0].attachment.as_ref().expect("attachment");
+    assert_eq!(attachment.label.as_deref(), Some("View Attachment"));
+    assert_eq!(
+        attachment.url.as_deref(),
+        Some("https://example.invalid/mock-notice-attachment")
+    );
+    assert_eq!(data.notices[1].attachment, None);
     assert_eq!(data.notices[1].id, None);
-    assert_eq!(data.notices[0].source.as_deref(), Some("Mock Library"));
 }
 
 #[test]
-fn exam_schedule_fixture_parses() {
+fn exam_schedule_parses_verified_columns() {
     let data = exam_schedule::parse_exam_schedule(
         include_str!("../fixtures/exam_schedule.html"),
         NOW,
@@ -105,70 +230,223 @@ fn exam_schedule_fixture_parses() {
     .expect("mock exam schedule parses");
     assert_eq!(data.exams.len(), 2);
     assert_eq!(data.exams[0].date, "2027-05-03");
+    assert_eq!(data.exams[0].slot_label, "10:00-13:00");
     assert_eq!(data.exams[0].start_min, Some(10 * 60));
-    assert_eq!(data.exams[1].venue, None);
+    assert_eq!(
+        data.exams[0].course_name.as_deref(),
+        Some("Mock Data Structures")
+    );
+    assert_eq!(data.exams[0].registration_kind, ExamRegistrationKind::Regular);
+    assert_eq!(data.exams[1].registration_kind, ExamRegistrationKind::Backlog);
+    assert_eq!(data.exams[1].start_min, None); // named slot
 }
 
 #[test]
-fn admit_card_fixture_parses() {
+fn exam_registration_grid_status() {
+    let data = exam_registration::parse_exam_registration(
+        include_str!("../fixtures/exam_registration.html"),
+        NOW,
+    )
+    .expect("mock exam registration parses");
+    assert_eq!(data.rows.len(), 2);
+    assert_eq!(data.rows[0].status.as_deref(), Some("REGISTERED"));
+    assert!(data.rows[0].is_registered());
+    assert!(data.rows.iter().all(|r| r.is_registered()));
+    assert_eq!(data.rows[0].extra.len(), 1);
+}
+
+#[test]
+fn admit_card_empty_now_and_seat_no_when_issued() {
+    // Recon state: table exists with a Seat No column, no card issued.
     let data = admit_card::parse_admit_card(include_str!("../fixtures/admit_card.html"), NOW)
-        .expect("mock admit card parses");
-    assert!(data.download_available);
-    assert_eq!(data.seat_no.as_deref(), Some("M-42"));
-    assert_eq!(data.reporting_min, Some(9 * 60 + 30));
-    assert_eq!(data.prn.as_deref(), Some("MOCK0000001"));
-    assert!(!pagespec::ADMIT_CARD.is_empty(&data));
+        .expect("empty admit card parses");
+    assert!(data.rows.is_empty());
+    assert!(!data.download_available);
+    assert!(pagespec::ADMIT_CARD.is_empty(&data));
+
+    // Invented issued-card row: Seat No is typed, the rest generic.
+    let issued = admit_card::parse_admit_card(
+        "<!-- MOCK FIXTURE --><html><body data-mock-download-available=\"true\">\
+         <tr data-mock-row=\"admit-card-row\" data-code=\"MOCK301\" \
+         data-course=\"Mock Data Structures\" data-seat-no=\"M-42\"></tr></body></html>",
+        NOW,
+    )
+    .expect("issued admit card parses");
+    assert!(issued.download_available);
+    assert_eq!(issued.rows[0].seat_no.as_deref(), Some("M-42"));
+    assert!(!pagespec::ADMIT_CARD.is_empty(&issued));
 }
 
 #[test]
-fn profile_fixture_parses() {
+fn profile_and_student_detail_parse() {
     let data = profile::parse_profile(include_str!("../fixtures/profile.html"), NOW)
         .expect("mock profile parses");
     assert_eq!(data.name, "Mock Student");
     assert_eq!(data.prn.as_deref(), Some("MOCK0000001"));
     assert_eq!(data.phone, None);
+    assert_eq!(data.extra.len(), 2);
+
+    let detail = student_detail::parse_student_detail(
+        include_str!("../fixtures/student_detail.html"),
+        NOW,
+    )
+    .expect("mock student detail parses");
+    assert_eq!(detail.sections.len(), 4);
+    let titles: Vec<&str> = detail.sections.iter().map(|s| s.title.as_str()).collect();
+    assert_eq!(
+        titles,
+        vec!["Student Info", "Personal", "Address", "Qualification"]
+    );
+    assert_eq!(
+        detail.sections[0].get("PRN"),
+        Some("MOCK0000001")
+    );
 }
 
 #[test]
-fn academic_calendar_fixture_parses() {
-    let data = academic_calendar::parse_academic_calendar(
-        include_str!("../fixtures/academic_calendar.html"),
+fn course_registered_flags_and_slip() {
+    let data = course_registered::parse_course_registered(
+        include_str!("../fixtures/course_registered.html"),
         NOW,
     )
-    .expect("mock calendar parses");
-    assert_eq!(data.academic_year.as_deref(), Some("2026-27"));
-    assert_eq!(data.entries.len(), 2);
-    assert_eq!(data.entries[0].end_date.as_deref(), Some("2027-01-02"));
+    .expect("mock course registered parses");
+    assert_eq!(data.courses.len(), 5);
+    assert!(data.registration_slip_available);
+    assert_eq!(data.courses[0].credits, Some(4.0));
+    assert_eq!(data.courses[0].course_type, Some(CourseType::Theory));
+    assert_eq!(data.courses[1].course_type, Some(CourseType::Lab));
+    assert!(data.courses[2].is_honor);
+    assert!(data.courses[3].is_backlog);
+    assert!(data.courses[4].is_audit);
+    assert!(!data.courses[0].is_backlog);
+}
+
+#[test]
+fn od_records_carry_status() {
+    let data = od_records::parse_od_records(include_str!("../fixtures/od_records.html"), NOW)
+        .expect("mock OD records parse");
+    assert_eq!(data.records.len(), 2);
+    assert_eq!(data.records[0].status.as_deref(), Some("Approved"));
+    assert_eq!(data.records[1].status.as_deref(), Some("Pending"));
+    assert_eq!(data.records[0].from_date.as_deref(), Some("2026-12-05"));
+    assert_eq!(data.records[0].extra.len(), 1);
+}
+
+#[test]
+fn placement_holidays_assignments_parse() {
+    let placement = placement::parse_placement(include_str!("../fixtures/placement.html"), NOW)
+        .expect("mock placement parses");
+    assert_eq!(placement.drives.len(), 2);
+    assert_eq!(placement.drives[0].company, "MockSoft Systems");
+    assert_eq!(placement.drives[0].salary.as_deref(), Some("Mock 6 LPA"));
+    assert_eq!(
+        placement.drives[0].eligibility.as_deref(),
+        Some("Mock 7.0 CGPA")
+    );
+    assert_eq!(
+        placement.drives[0].degree_branch.as_deref(),
+        Some("B.Tech & Mock Branch")
+    );
+
+    let holidays = holidays::parse_holidays(include_str!("../fixtures/holidays.html"), NOW)
+        .expect("mock holidays parse");
+    assert_eq!(holidays.holidays.len(), 2);
+    assert_eq!(holidays.holidays[0].date, "2026-12-25");
+    assert_eq!(holidays.holidays[0].day.as_deref(), Some("Friday"));
+
+    let assignments =
+        assignments::parse_assignments(include_str!("../fixtures/assignments.html"), NOW)
+            .expect("mock assignments parse");
+    assert_eq!(assignments.count, Some(3)); // count only; detail unverified
+    assert!(!pagespec::ASSIGNMENTS.is_empty(&assignments));
+}
+
+#[test]
+fn generic_tabs_parse_without_invented_columns() {
+    let mentor = mentor::parse_mentor(include_str!("../fixtures/mentor.html"), NOW)
+        .expect("mock mentor parses");
+    assert_eq!(mentor.mentor_name.as_deref(), Some("Prof. Mock Mentor"));
+    assert_eq!(mentor.sections.len(), 1);
+
+    let feedback = feedback::parse_feedback(include_str!("../fixtures/feedback.html"), NOW)
+        .expect("mock feedback parses");
+    assert_eq!(feedback.rows.len(), 2);
+    assert_eq!(feedback.rows[0].status.as_deref(), Some("Submitted"));
+    assert_eq!(feedback.rows[1].status.as_deref(), Some("Pending"));
+
+    let grievance = grievance_history::parse_grievance_history(
+        include_str!("../fixtures/grievance_history.html"),
+        NOW,
+    )
+    .expect("mock grievance history parses");
+    assert_eq!(grievance.history.len(), 1);
+    assert_eq!(grievance.history[0].status.as_deref(), Some("Resolved"));
+
+    let disciplinary =
+        disciplinary::parse_disciplinary(include_str!("../fixtures/disciplinary.html"), NOW)
+            .expect("empty disciplinary parses");
+    assert!(disciplinary.rows.is_empty());
+
+    let revaluation = revaluation_details::parse_revaluation_details(
+        include_str!("../fixtures/revaluation_details.html"),
+        NOW,
+    )
+    .expect("mock revaluation details parse");
+    assert_eq!(revaluation.rows.len(), 1);
+    assert_eq!(revaluation.rows[0].status.as_deref(), Some("In Process"));
 }
 
 #[test]
 fn unrecognised_layout_is_a_typed_error_never_empty() {
     // Anything without the mock marker — e.g. a real ERP page today — must
-    // fail loudly instead of parsing as empty data.
+    // fail loudly instead of parsing as empty data, even on pages that are
+    // legitimately empty in the ERP right now.
     let err = attendance::parse_attendance("<html><body>real page?</body></html>", NOW)
         .expect_err("unknown layout must error");
     assert!(matches!(
         err,
         ErpError::UnrecognisedLayout { ref page, .. } if page == "attendance"
     ));
+    let err = results::parse_results("<html><body>real page?</body></html>", NOW)
+        .expect_err("unknown layout must error even when results are empty");
+    assert!(matches!(
+        err,
+        ErpError::UnrecognisedLayout { ref page, .. } if page == "results"
+    ));
 }
 
 #[test]
-fn registry_has_ten_unique_pages() {
+fn registry_has_26_unique_pages() {
     let names = pagespec::names();
     assert_eq!(
         names,
         vec![
+            "dashboard",
             "attendance",
+            "attendance_history",
             "timetable",
-            "marks",
+            "internal_marks",
+            "internal_marks_detail",
+            "marks_details",
             "results",
             "fees",
+            "hostel_fees",
             "notices",
             "exam_schedule",
+            "exam_registration",
             "admit_card",
             "profile",
-            "academic_calendar",
+            "student_detail",
+            "course_registered",
+            "od_records",
+            "placement",
+            "holidays",
+            "assignments",
+            "mentor",
+            "feedback",
+            "grievance_history",
+            "disciplinary",
+            "revaluation_details",
         ]
     );
     let mut sorted = names.clone();
@@ -178,34 +456,152 @@ fn registry_has_ten_unique_pages() {
 }
 
 #[test]
-fn request_builders_refuse_until_recon() {
-    // No guessed URLs: every builder is a ReconPending stub for now.
+fn menu_and_tab_labels_are_the_recon_vocabulary() {
+    // Exact labels are the navigation contract (label -> encrypted href
+    // discovery); a typo here breaks discovery, so pin them.
+    let sections: Vec<&str> = MENU_SECTIONS.iter().map(|(s, _)| *s).collect();
+    assert_eq!(sections, vec!["Academic", "Examination", "Administration"]);
+    let academic = MENU_SECTIONS[0].1;
+    assert_eq!(
+        academic,
+        [
+            "Online Payment",
+            "Online Payment Hostel",
+            "Student Complete Detail",
+            "Student Information",
+            "Course Registration",
+            "Student Feedback Form",
+            "OD Apply",
+        ]
+        .as_slice()
+    );
+    assert_eq!(
+        MENU_SECTIONS[1].1,
+        [
+            "Revaluation Form",
+            "Backlog Registration",
+            "Re-Medial Registration",
+            "EXAM REGISTRATION",
+            "Admit Card",
+        ]
+        .as_slice()
+    );
+    assert_eq!(MENU_SECTIONS[2].1, ["Grievance Redressal"].as_slice());
+    assert_eq!(STUDENT_COMPLETE_DETAIL_TABS.len(), 13);
+    assert!(STUDENT_COMPLETE_DETAIL_TABS.contains(&"Attendance Details"));
+    assert!(STUDENT_COMPLETE_DETAIL_TABS.contains(&"Mentor-Mentee"));
+    // No library/mess/transport exists in this ERP.
+    for (_, items) in MENU_SECTIONS {
+        for item in *items {
+            let lower = item.to_ascii_lowercase();
+            assert!(
+                !lower.contains("library")
+                    && !lower.contains("mess")
+                    && !lower.contains("transport"),
+                "unexpected menu item: {item}"
+            );
+        }
+    }
+}
+
+#[test]
+fn nav_specs_point_at_real_labels() {
+    // Every menu/tab label a NavSpec names must exist in the recon
+    // vocabulary, so discovery can never chase a label the ERP lacks.
+    struct Check;
+    impl pagespec::Visit for Check {
+        fn page<T: serde::Serialize + serde::de::DeserializeOwned + Send + 'static>(
+            &mut self,
+            spec: &'static pagespec::PageSpec<T>,
+        ) {
+            if let Some(label) = spec.nav.menu_label {
+                let section = spec.nav.menu_section.expect("menu label has section");
+                let items = MENU_SECTIONS
+                    .iter()
+                    .find(|(s, _)| *s == section)
+                    .map(|(_, items)| *items)
+                    .expect("known menu section");
+                assert!(items.contains(&label), "{}: unknown menu label {label}", spec.name);
+            }
+            if let Some(tab) = spec.nav.tab_label {
+                assert!(
+                    STUDENT_COMPLETE_DETAIL_TABS.contains(&tab),
+                    "{}: unknown tab {tab}",
+                    spec.name
+                );
+            }
+            // Exactly one primary route per page.
+            let routes = [
+                spec.nav.menu_label.is_some() && spec.nav.tab_label.is_none(),
+                spec.nav.tab_label.is_some(),
+                spec.nav.dashboard_widget.is_some(),
+                spec.nav.popup_of.is_some(),
+            ]
+            .iter()
+            .filter(|r| **r)
+            .count();
+            assert_eq!(routes, 1, "{}: exactly one nav route", spec.name);
+        }
+    }
+    pagespec::each(&mut Check);
+}
+
+#[test]
+fn request_builders_refuse_until_mechanics_captured() {
+    // No guessed URLs: builders stay ReconPending even though structure
+    // and labels are verified — paths are session-encrypted and request
+    // mechanics are not captured yet.
     assert_eq!(
         (pagespec::ATTENDANCE.build_request)(&Query::NONE),
         Err(ErpError::ReconPending("attendance".to_string()))
     );
-    // Argument validation still runs before the stub.
-    assert!(matches!(
-        (pagespec::FEES.build_request)(&Query::NONE),
-        Err(ErpError::InvalidArgument(_))
-    ));
-    let fees_query = Query {
+    assert_eq!(
+        (pagespec::DASHBOARD.build_request)(&Query::NONE),
+        Err(ErpError::ReconPending("dashboard".to_string()))
+    );
+    // A discovered href alone does not unlock a builder.
+    let with_href = Query {
         semester: None,
-        args: &[("academic_year", "2026-27")],
+        args: &[],
+        discovered_href: Some("/mock-session-encrypted-path"),
     };
     assert_eq!(
-        (pagespec::FEES.build_request)(&fees_query),
-        Err(ErpError::ReconPending("fees".to_string()))
+        (pagespec::OD_RECORDS.build_request)(&with_href),
+        Err(ErpError::ReconPending("od_records".to_string()))
     );
+    // Argument validation still runs before the stub (popup pages).
+    assert!(matches!(
+        (pagespec::ATTENDANCE_HISTORY.build_request)(&Query::NONE),
+        Err(ErpError::InvalidArgument(_))
+    ));
+    let popup_query = Query {
+        semester: None,
+        args: &[("course_code", "MOCK301")],
+        discovered_href: None,
+    };
+    assert_eq!(
+        (pagespec::ATTENDANCE_HISTORY.build_request)(&popup_query),
+        Err(ErpError::ReconPending("attendance_history".to_string()))
+    );
+    assert!(matches!(
+        (pagespec::INTERNAL_MARKS_DETAIL.build_request)(&Query::NONE),
+        Err(ErpError::InvalidArgument(_))
+    ));
 }
 
 #[test]
 fn cache_json_round_trips() {
     // The cache stores parsed JSON; it must read back identically.
-    let data = attendance::parse_attendance(include_str!("../fixtures/attendance.html"), NOW)
-        .expect("mock attendance parses");
+    let data = dashboard::parse_dashboard(include_str!("../fixtures/dashboard.html"), NOW)
+        .expect("mock dashboard parses");
     let json = serde_json::to_string(&data).expect("serializes");
-    let back: erp_proto::types::AttendanceData =
+    let back: erp_proto::types::DashboardData =
         serde_json::from_str(&json).expect("deserializes");
     assert_eq!(back, data);
+
+    let fees = fees::parse_fees(include_str!("../fixtures/fees.html"), NOW)
+        .expect("mock fees parse");
+    let json = serde_json::to_string(&fees).expect("serializes");
+    let back: erp_proto::types::FeeStatus = serde_json::from_str(&json).expect("deserializes");
+    assert_eq!(back, fees);
 }

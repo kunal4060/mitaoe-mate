@@ -1,9 +1,14 @@
 <!DOCTYPE html>
-<!-- MOCK FIXTURE: invented sample data. Amounts in paise. Not a real ERP page. -->
-<html><body data-mock-academic-year="2026-27" data-mock-total-due-paise="12500000" data-mock-total-paid-paise="6500000" data-mock-balance-paise="6000000" data-mock-due-date="2027-01-15">
+<!-- MOCK FIXTURE: invented sample data, amounts in paise, encoding the
+     recon-verified Fees Details columns (Year, Semester, Category, Total,
+     Paid, Balance, Concession, Refund, Total Due) plus Online Payment
+     instalments (due date, fine, payable) via the HDFC gateway.
+     Not a real ERP page. No real student data. -->
+<html><body data-mock-gateway="HDFC">
 <table>
-  <tr data-mock-row="fee-component" data-head="Mock Tuition Fee" data-amount-paise="11000000" data-paid-paise="5500000" data-due-date="2027-01-15"></tr>
-  <tr data-mock-row="fee-component" data-head="Mock Development Fee" data-amount-paise="1500000" data-paid-paise="1000000"></tr>
-  <tr data-mock-row="fee-receipt" data-receipt-no="MOCK-R-001" data-date="2026-07-15" data-amount-paise="6500000" data-mode="Online"></tr>
+  <tr data-mock-row="fee-row" data-year="2026-27" data-semester="Sem 5" data-category="Mock Tuition Fee" data-total-paise="11000000" data-paid-paise="5500000" data-balance-paise="5500000" data-concession-paise="0" data-refund-paise="0" data-total-due-paise="5500000"></tr>
+  <tr data-mock-row="fee-row" data-year="2026-27" data-semester="Sem 5" data-category="Mock Development Fee" data-total-paise="1500000" data-paid-paise="1000000" data-balance-paise="500000" data-concession-paise="100000" data-refund-paise="0" data-total-due-paise="400000"></tr>
+  <tr data-mock-row="fee-installment" data-label="Mock Installment 2" data-due-date="2027-01-15" data-fine-paise="0" data-payable-paise="3000000"></tr>
+  <tr data-mock-row="fee-installment" data-label="Mock Installment 3" data-due-date="2027-03-15" data-fine-paise="50000" data-payable-paise="2950000"></tr>
 </table>
 </body></html>

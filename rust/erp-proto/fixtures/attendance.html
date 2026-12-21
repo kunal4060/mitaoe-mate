@@ -1,10 +1,11 @@
 <!DOCTYPE html>
-<!-- MOCK FIXTURE: invented sample data for erp-proto parser tests.
-     Not a real ERP page. No real student data. ERP recon pending. -->
-<html><body data-mock-semester="Sem 5">
+<!-- MOCK FIXTURE: invented sample data encoding the recon-verified
+     Attendance Details columns (Code, Name, Type, Total, Present, Absent,
+     OD, %) and summary boxes. Not a real ERP page. No real student data. -->
+<html><body data-mock-semester="Sem 5" data-mock-session="2026-27" data-mock-summary-total="90" data-mock-summary-present="73" data-mock-summary-absent="16" data-mock-summary-od="1" data-mock-summary-percent="81.11">
 <table>
-  <tr data-mock-row="attendance" data-code="MOCK301" data-name="Mock Data Structures" data-component="Theory" data-faculty="Prof. Mock A" data-held="40" data-present="34" data-percent="85.0" data-history="2026-12-01:P;2026-12-02:P;2026-12-03:A"></tr>
-  <tr data-mock-row="attendance" data-code="MOCK302" data-name="Mock Operating Systems" data-component="Theory" data-faculty="Prof. Mock B" data-held="38" data-present="27" data-percent="71.05"></tr>
-  <tr data-mock-row="attendance" data-code="MOCK303" data-name="Mock DS Lab" data-component="Lab" data-held="12" data-present="12"></tr>
+  <tr data-mock-row="attendance" data-code="MOCK301" data-name="Mock Data Structures" data-type="Theory" data-total="40" data-present="34" data-absent="5" data-od="1" data-percent="85.0"></tr>
+  <tr data-mock-row="attendance" data-code="MOCK302" data-name="Mock Operating Systems" data-type="Theory" data-total="38" data-present="27" data-absent="11" data-od="0" data-percent="71.05"></tr>
+  <tr data-mock-row="attendance" data-code="MOCK303" data-name="Mock DS Lab" data-type="Lab" data-total="12" data-present="12" data-absent="0" data-od="0"></tr>
 </table>
 </body></html>
