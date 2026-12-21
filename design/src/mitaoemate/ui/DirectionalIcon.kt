@@ -52,7 +52,7 @@ fun ImageVector.autoMirrored(): ImageVector {
             // any glyph that was not flat paths under the root, as Lucide's happen to be.
             fun addGroup(group: VectorGroup) {
                 builder.addGroup(
-                    group = group.name,
+                    name = group.name,
                     rotate = group.rotation,
                     pivotX = group.pivotX,
                     pivotY = group.pivotY,

@@ -52,6 +52,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -2199,7 +2200,7 @@ object LiquidGlassNavBarRenderer : NavBarRenderer {
             ) {
                 // AbsoluteTopLeft: the lens translationX is a physical left; TopStart would
                 // re-base it at the right edge in RTL and push the lens off the bar.
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.AbsoluteTopLeft) {
+                Box(Modifier.fillMaxSize(), contentAlignment = AbsoluteAlignment.TopLeft) {
                     // Moving clear magnifying lens pill behind the tab icons
                     if (barSize.width > 4 && barSize.height > 4) {
                         val trackW = (barSize.width - padPx * 2f).coerceAtLeast(1f)

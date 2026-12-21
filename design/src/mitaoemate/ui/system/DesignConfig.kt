@@ -131,8 +131,11 @@ data class DesignConfig(
         savedPresets = run {
             // Select survivors by sanitized ID first, so a huge crafted list does
             // not pay full config normalization for entries the cap discards.
-            val ids = savedPresets.map { sanitizeId(it.id, "") }
-            val keep = ids.indices.asReversed().distinctBy { ids[it] }.asReversed()
+            val ids: List<String> = savedPresets.map { sanitizeId(it.id, "") }
+            // ids.indices is an IntRange, not a List, so asReversed() (List/MutableList
+            // receivers only) cannot apply to it directly; materialise it first.
+            val keep: List<Int> = ids.indices.toList().asReversed()
+                .distinctBy<Int, String> { ids[it] }.asReversed()
                 .takeLast(MAX_SAVED_PRESETS)
             keep.map { idx ->
                 val preset = savedPresets[idx]

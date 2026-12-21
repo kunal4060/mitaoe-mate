@@ -9,6 +9,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -180,7 +181,9 @@ fun <T> ConnectedChoice(
                         }
                             .onPlaced { bounds[i] = it.boundsInParent() }
                             // Role.RadioButton alone announces no state; selected carries it.
-                            .semantics { role = Role.RadioButton; selected = on }
+                            // this.: the `selected: T` parameter shadows the receiver's
+                            // Boolean property, so unqualified it assigns to the val.
+                            .semantics { role = Role.RadioButton; this.selected = on }
                             .testTag("$tag.${key(option)}"),
                         shapes = shapes[i],
                         colors = clear,
@@ -239,7 +242,7 @@ fun <T> ConnectedChoice(
                         modifier = Modifier
                             // boundsInParent + offset are physical lefts: TopStart would re-base
                             // the pill at the right edge in RTL and push it off the bar.
-                            .align(Alignment.AbsoluteTopLeft)
+                            .align(AbsoluteAlignment.TopLeft)
                             .offset { IntOffset(lPx.roundToInt(), topPx.roundToInt()) }
                             .size(with(density) { wPx.toDp() }, with(density) { hPx.toDp() }),
                         fill = colors.checkedContainerColor,

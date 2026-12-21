@@ -239,7 +239,7 @@ private fun autoFilledIcon(icon: ImageVector): ImageVector {
         // Copy the tree as-is (DirectionalIcon's rule): flattening silently un-rotates,
         // un-scales and un-clips any glyph that is not flat paths under the root.
         builder.addGroup(
-            group = group.name,
+            name = group.name,
             rotate = group.rotation,
             pivotX = group.pivotX,
             pivotY = group.pivotY,

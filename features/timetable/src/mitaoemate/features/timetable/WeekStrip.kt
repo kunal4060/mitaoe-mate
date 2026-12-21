@@ -1,5 +1,6 @@
 package mitaoemate.features.timetable
 
+import androidx.compose.ui.AbsoluteAlignment
 import mitaoemate.ui.rememberHaptics
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.*
@@ -70,7 +71,7 @@ fun WeekStrip(dates: List<Int>, today: Int, selectedDay: Int, position: () -> Fl
                     modifier = Modifier
                         // pillX is a physical left; the Box default TopStart would re-base
                         // it at the right edge in RTL and push the pill off the strip.
-                        .align(Alignment.AbsoluteTopLeft)
+                        .align(AbsoluteAlignment.TopLeft)
                         .offset { IntOffset(l.roundToInt(), 0) }
                         .size(with(density) { (r - l).toDp() }, with(density) { stripSize.height.toDp() }),
                     fill = pill,
