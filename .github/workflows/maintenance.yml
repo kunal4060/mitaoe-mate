@@ -1,0 +1,53 @@
+name: Maintenance (manual)
+# Manual-only: formats Rust and refreshes yanked lockfile entries, then
+# commits the result. Exists because the dev VM has no cargo, so fmt/lock
+# fixes cannot be produced locally. workflow_dispatch only (repo
+# collaborators), never on push/PR, so it cannot loop or run unreviewed
+# code from forks. Review its commit like any other.
+on:
+  workflow_dispatch:
+    inputs:
+      update_packages:
+        description: "Space-separated packages for cargo update -p (empty = fmt only)"
+        required: false
+        default: ""
+permissions:
+  contents: write
+concurrency:
+  group: maintenance
+  cancel-in-progress: false
+jobs:
+  fmt-and-lock:
+    name: cargo fmt + lockfile refresh
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: nightly-2026-11-01
+          components: rustfmt
+      - name: Format workspace and erp-proto
+        run: |
+          cargo fmt --manifest-path rust/Cargo.toml
+          cargo fmt --manifest-path rust/erp-proto/Cargo.toml
+      - name: Refresh lockfile packages
+        if: inputs.update_packages != ''
+        env:
+          PKGS: ${{ inputs.update_packages }}
+        run: |
+          args=""
+          for p in $PKGS; do args="$args -p $p"; done
+          cargo update --manifest-path rust/Cargo.toml $args
+      - name: Commit if changed
+        run: |
+          if git diff --quiet; then
+            echo "no changes"
+            exit 0
+          fi
+          git diff --stat
+          git config user.name "mitaoe-mate maintenance"
+          git config user.email "actions@github.com"
+          git add -A
+          git commit -m "maintenance: cargo fmt + lockfile refresh (manual workflow)"
+          git push
