@@ -37,6 +37,8 @@ jobs:
         run: |
           cargo fmt --manifest-path rust/Cargo.toml
           cargo fmt --manifest-path rust/erp-proto/Cargo.toml
+          cargo fmt --manifest-path rust/public-proto/Cargo.toml
+          cargo fmt --manifest-path rust/mmate-mcp/Cargo.toml
       - name: Refresh lockfile packages
         if: inputs.update_packages != ''
         env:
@@ -56,6 +58,10 @@ jobs:
           bash scripts/ci-annotate.sh maint-test cargo test --manifest-path rust/Cargo.toml --workspace
           bash scripts/ci-annotate.sh maint-erp-clippy cargo clippy --manifest-path rust/erp-proto/Cargo.toml --all-targets -- -D warnings
           bash scripts/ci-annotate.sh maint-erp-test cargo test --manifest-path rust/erp-proto/Cargo.toml
+          bash scripts/ci-annotate.sh maint-public-clippy cargo clippy --manifest-path rust/public-proto/Cargo.toml --all-targets -- -D warnings
+          bash scripts/ci-annotate.sh maint-public-test cargo test --manifest-path rust/public-proto/Cargo.toml
+          bash scripts/ci-annotate.sh maint-mcp-clippy cargo clippy --manifest-path rust/mmate-mcp/Cargo.toml --all-targets -- -D warnings
+          bash scripts/ci-annotate.sh maint-mcp-test cargo test --manifest-path rust/mmate-mcp/Cargo.toml
           (cd rust && bash ../scripts/ci-annotate.sh maint-deny cargo deny check)
       - name: Commit if changed (scoped)
         run: |
