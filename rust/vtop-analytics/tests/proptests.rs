@@ -593,28 +593,50 @@ proptest! {
         prop_assert_eq!(t1, t2);
         prop_assert!(!t1.contains("NaN") && !t1.contains("inf"));
 
-        // Expected total: per assessment index, max of original & re-eval weightage_mark and weightage.
+        // Expected total, mirroring `weighted_total`'s documented
+        // semantics: only rows with a positive weightage count (a gain
+        // with no denominator is dropped, never printed alone), a
+        // re-evaluation folds into its base assessment keeping the
+        // better attempt (the weightage is the same here, so the larger
+        // weighted mark), and the total is blank only when no row
+        // counts — a posted zero still prints, as "0 / 0.1", so it is
+        // not mistaken for "no mark posted yet" (see the unit test
+        // `a_posted_zero_weighted_total_is_not_blank`).
         let mut best: BTreeMap<usize, (f64, f64)> = BTreeMap::new();
         for (i, wm_tenths, w_tenths, _) in forward {
+            if w_tenths == 0 {
+                continue;
+            }
             let wm = format!("{:.1}", f64::from(wm_tenths) / 10.0)
                 .parse::<f64>()
                 .unwrap();
             let w = format!("{:.1}", f64::from(w_tenths) / 10.0)
                 .parse::<f64>()
                 .unwrap();
-            let entry = best.entry(i).or_insert((0.0, 0.0));
+            let entry = best.entry(i).or_insert((0.0, w));
             entry.0 = entry.0.max(wm);
-            entry.1 = entry.1.max(w);
         }
-        let (gained, possible) = best
-            .values()
-            .fold((0.0, 0.0), |(g, p), (gm, pm)| (g + gm, p + pm));
-        if gained == 0.0 {
-            prop_assert!(t1.is_empty(), "expected empty total when gained == 0, got {t1:?}");
-        } else if possible > 0.0 {
-            prop_assert!(t1.contains(" / "), "expected 'gained / possible', got {t1:?}");
+        if best.is_empty() {
+            prop_assert!(
+                t1.is_empty(),
+                "expected empty total when no row counts, got {t1:?}"
+            );
         } else {
-            prop_assert!(!t1.is_empty() && !t1.contains(" / "), "got {t1:?}");
+            let (gained, possible) = best
+                .values()
+                .fold((0.0, 0.0), |(g, p), (gm, pm)| (g + gm, p + pm));
+            prop_assert!(t1.contains(" / "), "expected 'gained / possible', got {t1:?}");
+            let (shown_gained, shown_possible) = t1.split_once(" / ").unwrap();
+            let shown_gained: f64 = shown_gained.parse().unwrap();
+            let shown_possible: f64 = shown_possible.parse().unwrap();
+            prop_assert!(
+                (shown_gained - gained).abs() < 1e-6,
+                "shown gained {shown_gained} != expected {gained} in {t1:?}"
+            );
+            prop_assert!(
+                (shown_possible - possible).abs() < 1e-6,
+                "shown possible {shown_possible} != expected {possible} in {t1:?}"
+            );
         }
     }
 }

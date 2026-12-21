@@ -17,6 +17,7 @@ import mitaoemate.core.Marks
 import mitaoemate.core.MarksCourse
 import mitaoemate.core.PageId
 import mitaoemate.data.AppStore
+import mitaoemate.data.username
 import mitaoemate.data.Settings
 import mitaoemate.data.rememberPage
 import mitaoemate.observability.Log

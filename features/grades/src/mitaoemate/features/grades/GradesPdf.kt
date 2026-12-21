@@ -2,6 +2,7 @@ package mitaoemate.features.grades
 
 import mitaoemate.data.AppCore
 import mitaoemate.data.AppStore
+import mitaoemate.data.username
 import mitaoemate.data.demo
 import mitaoemate.data.PdfTable
 import mitaoemate.data.Settings

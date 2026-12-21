@@ -17,6 +17,7 @@ import mitaoemate.core.Grades
 import mitaoemate.core.PageId
 import mitaoemate.core.Semester
 import mitaoemate.data.AppStore
+import mitaoemate.data.username
 import mitaoemate.data.PageState
 import mitaoemate.data.SemesterChoice
 import mitaoemate.ui.SemesterPicker
