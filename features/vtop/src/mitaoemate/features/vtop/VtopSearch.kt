@@ -1,0 +1,106 @@
+package mitaoemate.features.vtop
+
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.text.input.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.*
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.*
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.text.style.TextAlign
+import com.composables.icons.lucide.ChevronRight
+import com.composables.icons.lucide.History
+import com.composables.icons.lucide.Lucide
+import com.composables.icons.lucide.Search
+import com.composables.icons.lucide.X
+import mitaoemate.ui.AppSheet
+import mitaoemate.ui.AppTheme
+import mitaoemate.ui.IconAction
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import mitaoemate.ui.Space
+import mitaoemate.ui.labelSmallSemiBold
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+internal fun VtopSearch(pages: List<VtopPage>?, recent: List<VtopPage>, onSelect: (VtopPage) -> Unit, onDismiss: () -> Unit) {
+    val field = rememberTextFieldState()
+    val query = field.text.toString()
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { focus.requestFocus() }
+    val all = pages.orEmpty()
+    val words = query.trim().lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
+    val matches = all.filter { p -> "${p.title} ${p.section}".lowercase().let { t -> words.all(t::contains) } }
+        .sortedBy { if (words.isNotEmpty() && it.title.lowercase().contains(words.first())) 0 else 1 }
+    val sections = all.groupBy { it.section }.let { g -> g.filterKeys { it.isNotEmpty() } + (g[""]?.let { mapOf("Other" to it) } ?: emptyMap()) }
+    AppSheet(onDismiss, "vtop.search") {
+        Column(Modifier.fillMaxHeight(0.88f)) {
+            SearchBarDefaults.InputField(
+                textFieldState = field,
+                searchBarState = rememberSearchBarState(SearchBarValue.Expanded),
+                onSearch = {},
+                modifier = Modifier.fillMaxWidth().padding(horizontal = Space.page).clip(AppTheme.shapes.pill)
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh).focusRequester(focus).testTag("vtop.search.field"),
+                placeholder = { Text("Search ERP pages") },
+                leadingIcon = { Icon(Lucide.Search, null, Modifier.size(20.dp)) },
+                trailingIcon = {
+                    if (query.isNotEmpty()) IconAction(Lucide.X, { field.clearText() }, "Clear search", Modifier.testTag("vtop.search.clear"))
+                },
+            )
+            LazyColumn(Modifier.fillMaxWidth().testTag("vtop.search.list")) {
+                fun group(title: String, list: List<VtopPage>, tag: String, showSection: Boolean, recentIcon: Boolean = false) {
+                    item(key = "h:$tag") {
+                        Text(
+                            title.uppercase(),
+                            Modifier.padding(start = Space.page + Space.xs, top = Space.lg, bottom = Space.xs),
+                            style = MaterialTheme.typography.labelSmallSemiBold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    itemsIndexed(list, key = { _, page -> "$tag:${page.url}" }) { i, p ->
+                        val big = AppTheme.shapes.cornerRadius(20.dp)
+                        val small = AppTheme.shapes.cornerRadius(4.dp)
+                        val shape = RoundedCornerShape(
+                            topStart = if (i == 0) big else small, topEnd = if (i == 0) big else small,
+                            bottomStart = if (i == list.lastIndex) big else small, bottomEnd = if (i == list.lastIndex) big else small,
+                        )
+                        ListItem(
+                            supportingContent = if (showSection && p.section.isNotEmpty()) ({ Text(p.section) }) else null,
+                            leadingContent = if (recentIcon) ({ Icon(Lucide.History, null, Modifier.padding(end = 4.dp).size(18.dp)) }) else null,
+                            trailingContent = { Icon(Lucide.ChevronRight, null, Modifier.padding(start = 4.dp).size(18.dp)) },
+                            shapes = ListItemDefaults.shapes(RectangleShape),
+                            colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                            elevation = ListItemDefaults.elevation(0.dp),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                            modifier = Modifier.padding(horizontal = Space.page, vertical = 1.dp).clip(shape)
+                                .clickable { onSelect(p) }.testTag("vtop.search.page"),
+                        ) { Text(p.title) }
+                    }
+                }
+                when {
+                    words.isNotEmpty() && matches.isEmpty() -> item { Message("No ERP page matches \"${query.trim()}\".") }
+                    words.isNotEmpty() -> group("${matches.size} pages", matches, "match", showSection = true)
+                    else -> {
+                        if (recent.isNotEmpty()) group("Recent", recent, "recent", showSection = true, recentIcon = true)
+                        sections.forEach { (section, list) -> group(section, list, "s:$section", showSection = false) }
+                        if (pages == null) item { Box(Modifier.fillMaxWidth().padding(Space.xl), Alignment.Center) { LoadingIndicator() } }
+                        else if (all.isEmpty()) item { Message("ERP pages appear once ERP has finished loading.") }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Message(text: String) = Text(
+    text,
+    Modifier.fillMaxWidth().padding(Space.xl).testTag("vtop.search.empty"),
+    style = MaterialTheme.typography.bodyMedium,
+    color = MaterialTheme.colorScheme.onSurfaceVariant,
+    textAlign = TextAlign.Center,
+)

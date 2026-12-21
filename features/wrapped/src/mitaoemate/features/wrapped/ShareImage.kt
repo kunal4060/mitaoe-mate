@@ -1,0 +1,73 @@
+package mitaoemate.features.wrapped
+
+import androidx.compose.foundation.layout.Box
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.*
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.*
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import mitaoemate.data.Docs
+import mitaoemate.data.attempt
+
+private const val WIDTH = 1080
+private const val HEIGHT = 1920
+
+internal const val PLAY_LINK = "https://play.google.com/store/apps/details?id=com.mitaoe.mate"
+
+internal class Capture(val slide: Slide, val context: SlideContext) {
+    val image = CompletableDeferred<ImageBitmap>()
+}
+
+internal fun shareFrame(wallpaper: Boolean) = Frame(DESIGN_WIDTH, if (wallpaper) CONTENT_HEIGHT + FOOTER_HEIGHT else CONTENT_HEIGHT)
+
+/**
+ * Draws [capture]'s slide off screen into a graphics layer at 1080 × 1920 (a 360 × 564 frame and
+ * the footer at density 3, or a 360 × 640 frame for a wallpaper), without the progress bar or
+ * buttons, with the first name unless hidden. It takes no space and never shows: the layer is
+ * recorded, not drawn.
+ */
+@Composable
+internal fun CaptureBox(capture: Capture) {
+    val layer = rememberGraphicsLayer()
+    val recorded = remember(capture) { CompletableDeferred<Unit>() }
+    Box(
+        Modifier
+            .layout { measurable, _ ->
+                val placeable = measurable.measure(Constraints.fixed(WIDTH, HEIGHT))
+                layout(0, 0) { placeable.place(0, 0) }
+            }
+            .drawWithContent {
+                layer.record { this@drawWithContent.drawContent() }
+                recorded.complete(Unit)
+            },
+    ) {
+        CompositionLocalProvider(LocalDensity provides Density(WIDTH / DESIGN_WIDTH, 1f), LocalFrame provides shareFrame(capture.context.wallpaper)) {
+            SlideCanvas(capture.slide, capture.context)
+        }
+    }
+    LaunchedEffect(capture) {
+        recorded.await()
+        // A failed capture reaches the share's toast instead of crashing.
+        attempt { layer.toImageBitmap() }.onSuccess { capture.image.complete(it) }.onFailure { capture.image.completeExceptionally(it) }
+    }
+}
+
+internal suspend fun saveImage(image: ImageBitmap, semester: String, semesterName: String, slide: String, flow: String) {
+    val bytes = withContext(Dispatchers.Default) { encodeImagePng(image) }
+    val safe = semester.replace(Regex("[^A-Za-z0-9_-]"), "_")
+    Docs.save("Wrapped ${semesterName.ifBlank { semester }} $slide.png", "image/png", bytes, source = "wrapped", id = "wrapped-$safe-$slide", flow = flow)
+}
+
+@Composable
+internal fun rememberShareWrappedCard(): suspend (ImageBitmap, String, String) -> Unit =
+    rememberShareWrappedCardPlatform()
+
+internal expect fun encodeImagePng(image: ImageBitmap): ByteArray
+
+@Composable
+internal expect fun rememberShareWrappedCardPlatform(): suspend (ImageBitmap, String, String) -> Unit

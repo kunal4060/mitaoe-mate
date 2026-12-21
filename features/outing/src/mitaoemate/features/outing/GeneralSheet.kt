@@ -1,0 +1,213 @@
+package mitaoemate.features.outing
+
+import mitaoemate.ui.rememberHaptics
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.*
+import androidx.compose.ui.draw.*
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.input.*
+import androidx.compose.ui.unit.dp
+import com.composables.icons.lucide.Calendar
+import com.composables.icons.lucide.Clock
+import com.composables.icons.lucide.Lucide
+import mitaoemate.core.GeneralOuting
+import mitaoemate.core.GeneralOutingForm
+import mitaoemate.core.OutingAction
+import mitaoemate.core.OutingKind
+import mitaoemate.core.OutingMoment
+import mitaoemate.core.OutingResult
+import mitaoemate.core.checkGeneralOuting
+import mitaoemate.core.generalOutingTimes
+import mitaoemate.core.generalReturnLastDay
+import mitaoemate.data.Settings
+import mitaoemate.ui.AppTheme
+import mitaoemate.ui.Button
+import mitaoemate.ui.ButtonVariant
+import mitaoemate.ui.DayPicker
+import mitaoemate.ui.Space
+import mitaoemate.ui.clock
+import mitaoemate.ui.formatDay
+import mitaoemate.ui.is24Hour
+import mitaoemate.ui.rememberNow
+import mitaoemate.ui.labelMediumSemiBold
+
+private enum class Picking { LeaveDate, LeaveTime, BackDate, BackTime }
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun GeneralSheet(kind: OutingKind, form: GeneralOuting, onDismiss: () -> Unit, onMaybeSent: () -> Unit, onSent: (OutingResult) -> Unit) {
+    val haptics = rememberHaptics()
+    val now by rememberNow()
+    val start = remember(form.rules) { generalOutingTimes(form.rules, now) }
+    var place by rememberSaveable { mutableStateOf("") }
+    var purpose by rememberSaveable { mutableStateOf("") }
+    var leaveDay by rememberSaveable { mutableIntStateOf(start.leaving.day) }
+    var leaveMinute by rememberSaveable { mutableIntStateOf(start.leaving.minute) }
+    var backDay by rememberSaveable { mutableIntStateOf(start.returning.day) }
+    var backMinute by rememberSaveable { mutableIntStateOf(start.returning.minute) }
+    var showErrors by rememberSaveable { mutableStateOf(false) }
+    var phase by rememberSaveable(stateSaver = ApplyPhase.Saver) { mutableStateOf<ApplyPhase>(ApplyPhase.Editing()) }
+    var picking by remember { mutableStateOf<Picking?>(null) }
+    val leaving = OutingMoment(leaveDay, leaveMinute)
+    val returning = OutingMoment(backDay, backMinute)
+    val check = remember(form.rules, place, purpose, leaving, returning, now) { checkGeneralOuting(form.rules, place, purpose, leaving, returning, now) }
+    val h24 = is24Hour()
+    val vacation = kind == OutingKind.VACATION
+    fun moment(m: OutingMoment, pattern: String = "EEE d MMM") = "${formatDay(m.day, pattern)}, ${clock(m.minute, h24)}"
+
+    ApplySheet(
+        if (vacation) "Vacation request" else "General outing",
+        form.hostel,
+        phase,
+        "outing.sheet.${kind.key}",
+        onReview = {
+            if (listOf(check.place, check.purpose, check.leaving, check.returning).any { it != null }) {
+                showErrors = true
+                phase = ApplyPhase.Editing("Check the fields marked in red.")
+            } else {
+                phase = ApplyPhase.Confirming
+            }
+        },
+        onDismiss = onDismiss,
+        onSent = onSent,
+    ) {
+        TextInput(
+            place, { place = it }, "Place of visit", form.rules.placeMaxLength.toInt(), check.place.takeIf { showErrors }, "outing.place",
+            KeyboardOptions(KeyboardCapitalization.Words, imeAction = ImeAction.Next),
+        )
+        Spacer(Modifier.height(Space.sm))
+        TextInput(
+            purpose, { purpose = it }, "Purpose", form.rules.purposeMaxLength.toInt(), check.purpose.takeIf { showErrors }, "outing.purpose",
+            KeyboardOptions(KeyboardCapitalization.Sentences, imeAction = ImeAction.Done),
+        )
+        Spacer(Modifier.height(Space.md))
+        FieldLabel("Leaving", form.outWindow)
+        MomentRow(leaving, check.leaving != null, h24, "outing.leaving", { picking = Picking.LeaveDate }, { picking = Picking.LeaveTime })
+        // Timing problems show at once: they come from the pickers, not typing.
+        FieldError(check.leaving, Modifier.testTag("outing.leaving.error"))
+        check.away.takeIf { Settings.current.calculatedInsights }?.let {
+            val line = MaterialTheme.colorScheme.outlineVariant
+            val dashed = Modifier.height(2.dp).drawBehind {
+                drawLine(line, Offset(0f, size.height / 2), Offset(size.width, size.height / 2), size.height, pathEffect = PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 5.dp.toPx())))
+            }
+            Row(Modifier.fillMaxWidth().padding(vertical = Space.sm), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1f).then(dashed))
+                Text(
+                    it,
+                    Modifier.padding(horizontal = Space.sm).background(AppTheme.tones.accentTone.subtle, AppTheme.shapes.pill).padding(horizontal = Space.md, vertical = Space.xs).testTag("outing.away"),
+                    style = MaterialTheme.typography.labelMediumSemiBold,
+                    color = AppTheme.tones.accentTone.onSubtle,
+                )
+                Box(Modifier.weight(1f).then(dashed))
+            }
+        } ?: Spacer(Modifier.height(Space.md))
+        FieldLabel("Back by", form.inWindow)
+        MomentRow(returning, check.returning != null, h24, "outing.returning", { picking = Picking.BackDate }, { picking = Picking.BackTime })
+        FieldError(check.returning, Modifier.testTag("outing.returning.error"))
+    }
+
+    when (val p = picking) {
+        Picking.LeaveDate, Picking.BackDate -> {
+            val leave = p == Picking.LeaveDate
+            val range = if (leave) form.firstDay..form.lastDay else leaveDay..generalReturnLastDay(form.rules, leaveDay)
+            DayPicker(
+                if (leave) leaveDay else backDay,
+                range,
+                onDismiss = { picking = null },
+                modifier = Modifier.testTag("outing.picker.date"),
+                setButton = Modifier.testTag("outing.picker.ok"),
+            ) { day ->
+                picking = null
+                if (leave) {
+                    // Keep the trip's length when the leaving day moves, within the longest stay.
+                    val gap = backDay - leaveDay
+                    leaveDay = day
+                    backDay = (day + gap).coerceAtMost(generalReturnLastDay(form.rules, day))
+                } else backDay = day
+            }
+        }
+        Picking.LeaveTime, Picking.BackTime -> {
+            val leave = p == Picking.LeaveTime
+            TimeDialog(
+                if (leave) "Leaving at" else "Back by",
+                if (leave) leaveMinute else backMinute,
+                if (leave) form.outWindow else form.inWindow,
+                h24,
+                onDismiss = { picking = null },
+            ) { minute ->
+                picking = null
+                if (leave) leaveMinute = minute else backMinute = minute
+            }
+        }
+        null -> {}
+    }
+
+    if (phase == ApplyPhase.Confirming) {
+        ConfirmDialog(
+            if (vacation) "Apply for vacation?" else "Apply for general outing?",
+            listOfNotNull(
+                "Place" to tidy(place),
+                "Purpose" to tidy(purpose),
+                "Leaving" to moment(leaving),
+                "Back by" to moment(returning),
+                form.hostel?.let { "Room" to it },
+            ),
+            onApply = {
+                phase = ApplyPhase.Sending
+                val application = GeneralOutingForm(tidy(place), tidy(purpose), leaving, returning)
+                sendApplication(
+                    kind.key,
+                    { id, core ->
+                        core.outingAction(id, if (vacation) OutingAction.ApplyVacation(application) else OutingAction.ApplyGeneral(application))
+                    },
+                    onResult = { result -> if (result.done) { haptics.confirm(); phase = ApplyPhase.Sent(result) } else { haptics.reject(); phase = ApplyPhase.Editing(result.message) } },
+                    onError = { message ->
+                        phase = ApplyPhase.Editing(message)
+                        onMaybeSent()
+                    },
+                    // Sent but no answer to show (the OTP prompt took over, or it stopped).
+                    onDone = { if (phase == ApplyPhase.Sending) phase = ApplyPhase.Editing() },
+                )
+            },
+            onEdit = { phase = ApplyPhase.Editing() },
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun MomentRow(moment: OutingMoment, error: Boolean, h24: Boolean, tag: String, onDate: () -> Unit, onTime: () -> Unit) {
+    val inner = ListItemDefaults.segmentedShapes(1, 3).shape
+    Row(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.large)) {
+        PickerField(Lucide.Calendar, formatDay(moment.day, "EEE d MMM"), error, onDate, Modifier.weight(3f).testTag("$tag.date"), inner)
+        Spacer(Modifier.width(ListItemDefaults.SegmentedGap))
+        PickerField(Lucide.Clock, clock(moment.minute, h24), error, onTime, Modifier.weight(2f).testTag("$tag.time"), inner)
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun TimeDialog(title: String, minute: Int, hint: String?, h24: Boolean, onDismiss: () -> Unit, onPick: (Int) -> Unit) {
+    val state = rememberTimePickerState(minute / 60, minute % 60, h24)
+    TimePickerDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = { Button({ onPick(state.hour * 60 + state.minute) }, Modifier.testTag("outing.picker.ok"), variant = ButtonVariant.Ghost) { Text("Set") } },
+        title = {
+            androidx.compose.foundation.layout.Column {
+                Text(title)
+                hint?.let { Text(it, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            }
+        },
+        modifier = Modifier.testTag("outing.picker.time"),
+        dismissButton = { Button(onDismiss, variant = ButtonVariant.Ghost) { Text("Cancel") } },
+    ) { TimePicker(state) }
+}
+
+internal fun tidy(text: String) = text.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }.joinToString(" ")

@@ -1,0 +1,67 @@
+package mitaoemate.features.outing
+
+import androidx.compose.animation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.*
+import mitaoemate.ui.AppTheme
+import mitaoemate.ui.Motion
+import mitaoemate.core.OutingResult
+import kotlinx.coroutines.delay
+import mitaoemate.ui.LocalContentPadding
+import mitaoemate.ui.AppSheet
+import mitaoemate.ui.rememberAppSheetState
+import androidx.compose.ui.platform.testTag
+import mitaoemate.ui.Space
+import mitaoemate.ui.Callout
+import com.composables.icons.lucide.Lucide
+import com.composables.icons.lucide.TriangleAlert
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class, ExperimentalComposeUiApi::class)
+@Composable
+internal fun ApplySheet(
+    title: String,
+    subtitle: String?,
+    phase: ApplyPhase,
+    tag: String,
+    onReview: () -> Unit,
+    onDismiss: () -> Unit,
+    onSent: (OutingResult) -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val sending = phase == ApplyPhase.Sending || phase is ApplyPhase.Sent
+    if (phase is ApplyPhase.Sent) LaunchedEffect(phase) {
+        delay(Motion.LINGER.toLong())
+        onSent(phase.result)
+    }
+    val failure = (phase as? ApplyPhase.Editing)?.failure
+    val busy by rememberUpdatedState(sending)
+    AppSheet({ if (!busy) onDismiss() }, tag, rememberAppSheetState { it != SheetValue.Hidden || !busy }, MaterialTheme.colorScheme.surface) {
+        CompositionLocalProvider(LocalContentPadding provides PaddingValues()) {
+            // Full height, so the sheet never resizes as it reaches the top (that left it "settling" and eating taps; see SemesterSheet).
+            Column(Modifier.fillMaxWidth().fillMaxHeight().imePadding()) {
+                Column(Modifier.padding(horizontal = Space.xl)) {
+                    Text(title, style = MaterialTheme.typography.headlineSmallEmphasized)
+                    subtitle?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                }
+                Column(
+                    Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = Space.xl, vertical = Space.lg),
+                    content = content,
+                )
+                Column(Modifier.padding(start = Space.xl, end = Space.xl, bottom = Space.lg)) {
+                    AnimatedVisibility(failure != null, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
+                        Callout(
+                            Lucide.TriangleAlert,
+                            AppTheme.tones.danger,
+                            failure.orEmpty(),
+                            Modifier.padding(bottom = Space.sm).testTag("outing.failure"),
+                        )
+                    }
+                    SendButton(phase, onReview)
+                }
+            }
+        }
+    }
+}
