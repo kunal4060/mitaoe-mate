@@ -155,13 +155,13 @@ fun WeeklyGrid(
     // tracked by block index, not slot equality: an identical slot on another day is not live,
     // and every clashing class under way now is. A class that does not meet on the displayed
     // date (holiday, exam, theory on a Lab FAT day) is never live, as in the agenda.
-    val liveBlocks by remember(blocks, todayIndex, now) {
-        derivedStateOf {
+    val liveBlocks: Set<Int> by remember(blocks, todayIndex, now) {
+        derivedStateOf<Set<Int>> {
             val m = istMinute(now.value)
             if (todayIndex < 0) {
-                emptySet()
+                emptySet<Int>()
             } else {
-                blocks.indices.filterTo(mutableSetOf()) {
+                blocks.indices.filterTo(mutableSetOf<Int>()) {
                     blocks[it].column == todayIndex && !blocks[it].off && blocks[it].slot.start <= m && blocks[it].slot.end > m
                 }
             }
