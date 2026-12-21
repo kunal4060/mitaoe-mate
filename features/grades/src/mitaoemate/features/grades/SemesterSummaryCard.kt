@@ -48,7 +48,11 @@ internal fun SemesterSummaryCard(courses: List<GradeCourse>, summary: SemesterSu
             }
         }
         Spacer(Modifier.height(Space.sm))
-        var shown by remember { mutableStateOf(isReducedMotion()) }
+        // Hoisted: isReducedMotion() is @Composable, so it cannot run
+        // inside remember's non-composable calculation; only its first
+        // value seeds `shown` (reduced motion starts already shown).
+        val reduced = isReducedMotion()
+        var shown by remember { mutableStateOf(reduced) }
         LaunchedEffect(Unit) { shown = true }
         val fade = animateFloatAsState(if (shown) 1f else 0f, MaterialTheme.motionScheme.slowEffectsSpec())
         val letter = MaterialTheme.typography.labelLargeEmphasized

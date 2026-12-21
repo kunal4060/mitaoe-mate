@@ -21,7 +21,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.awaitClose
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -57,17 +56,19 @@ internal fun PdfDocumentView(doc: Doc, embedded: Boolean, onFailed: (Throwable) 
     // Tagged with the uri it was opened for (produceState keeps the previous
     // value while a new key's producer runs): a bare value showed — and
     // rendered pages from — the previous document under the new one.
-    // awaitClose owns the close, and the open itself is NonCancellable:
+    // awaitDispose owns the close, and the open itself is NonCancellable:
     // leaving mid-open used to cancel at the withContext return, after
     // openPdfDocument had already handed back a document (and its fd)
-    // that nothing then closed. Now the open always lands, awaitClose
+    // that nothing then closed. Now the open always lands, awaitDispose
     // fires at once on the cancelled producer, and it closes there.
-    val pdf by produceState<Pair<String, PdfDocument?>?>(null, doc.uri) {
+    // (awaitDispose is ProduceStateScope's member; awaitClose is
+    // callbackFlow's ProducerScope extension and does not exist here.)
+    val pdf by produceState<Pair<String?, PdfDocument?>?>(null, doc.uri) {
         val opened = attempt {
             withContext(NonCancellable + Dispatchers.IO) { openPdfDocument(doc) }
         }.onFailure { if (isActive) onFailed(it) }.getOrNull()
         value = doc.uri to opened
-        awaitClose { opened?.close() }
+        awaitDispose { opened?.close() }
     }
     // Was a blank box while opening (and on failure, until the parent swapped in its
     // error): every other viewer shows the loading indicator here.

@@ -272,9 +272,9 @@ private fun TargetCard(plan: GpaPlan, modifier: Modifier, onTarget: (Double) -> 
             // Steps land on exact hundredths (no float drift), and
             // the floor is 0, not 5: a default target under 5 must
             // be reachable again after raising past it.
-            StepButton(Lucide.Minus, if (plan.target > 0.001) ({ onTarget(maxOf(0.0, ((plan.target - 0.05) * 100).round() / 100)) }) else null, "Lower target", Modifier.testTag("grades.plan.target.less"))
+            StepButton(Lucide.Minus, if (plan.target > 0.001) ({ onTarget(maxOf(0.0, round((plan.target - 0.05) * 100) / 100)) }) else null, "Lower target", Modifier.testTag("grades.plan.target.less"))
             Text(plan.target.fixed2(), Modifier.width(64.dp), style = MaterialTheme.typography.titleLargeEmphasized.nums(), textAlign = TextAlign.Center)
-            StepButton(Lucide.Plus, if (plan.target < 9.995) ({ onTarget(minOf(10.0, ((plan.target + 0.05) * 100).round() / 100)) }) else null, "Raise target", Modifier.testTag("grades.plan.target.more"))
+            StepButton(Lucide.Plus, if (plan.target < 9.995) ({ onTarget(minOf(10.0, round((plan.target + 0.05) * 100) / 100)) }) else null, "Raise target", Modifier.testTag("grades.plan.target.more"))
         }
         Spacer(Modifier.height(6.dp))
         val style = MaterialTheme.typography.bodyMedium.nums()

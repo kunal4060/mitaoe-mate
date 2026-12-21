@@ -30,7 +30,11 @@ internal fun GradeMix(counts: List<GradeCount>, modifier: Modifier = Modifier) {
     val tones = positive.map { gradeTone(it.grade).base }
     val letter = MaterialTheme.typography.labelLargeEmphasized.copy(color = AppTheme.colors.background)
     val measurer = rememberTextMeasurer()
-    var shown by remember { mutableStateOf(isReducedMotion()) }
+    // Hoisted: isReducedMotion() is @Composable, so it cannot run
+    // inside remember's non-composable calculation; only its first
+    // value seeds `shown` (reduced motion starts already shown).
+    val reduced = isReducedMotion()
+    var shown by remember { mutableStateOf(reduced) }
     LaunchedEffect(Unit) { shown = true }
     val grow by animateFloatAsState(if (shown) 1f else 0f, MaterialTheme.motionScheme.slowSpatialSpec())
     val outerDp = AppTheme.shapes.cornerRadius(15.dp)
