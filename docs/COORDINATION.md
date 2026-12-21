@@ -58,3 +58,19 @@ graph is hub-and-spoke with back-and-forth via the hub + these shared files.
   (no backend; convex/shared fate deferred, server crates frozen until
   Phase 1 deletion decision with Kunal). Crate naming: mmate-* for core
   crates, erp-* for data layer, pending Kunal confirm before Phase 2 rename.
+- 21 Dec 2026 (Kunal's standing testing order): after build, 5-loop
+  verification before release (PLAN §9 "Testing phase"): 1 compile/CI all
+  workflows green, 2 unit+parser fixture tests, 3 line-by-line code review
+  per module, 4 security audit (credential sealing, session handling, no
+  secrets in repo, consent, network scope, dependency audit), 5 repeat full
+  loop until clean — minimum 5 documented loops, each with numbers here.
+  Loop 1 started Phase 0.5: detekt green 21 Dec; Rust fmt + cargo-deny red,
+  App Build APK pending (run links recorded when green).
+
+## Verification loops (numbers, appended per loop)
+
+- Loop 1 / Phase 0.5 (in progress, head e413ab10): App Build #17 detekt
+  PASS; Rust Check #8 FAIL (fmt workspace, fmt erp-proto, cargo-deny);
+  Build APK job still running at last check. Job logs unreadable from VM
+  (API wrapper truncates non-JSON at 2000 chars) — workflows now re-emit
+  failure tails as annotations via scripts/ci-annotate.sh.
