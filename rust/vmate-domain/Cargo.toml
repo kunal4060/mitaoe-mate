@@ -1,0 +1,25 @@
+[package]
+name = "vmate-domain"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "Pure mitaoe-mate app domain logic, state machines, view models and calculators (zero I/O, zero async)"
+
+[features]
+default = []
+# Enabled only by vmate-ffi so pure domain tests compile with zero BoltFFI overhead.
+ffi = ["dep:boltffi", "vtop-analytics/ffi"]
+
+[dependencies]
+vtop-analytics = { path = "../vtop-analytics" }
+vtop-proto = { path = "../vtop-proto" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+boltffi = { version = "0.32.1", optional = true }
+
+[dev-dependencies]
+proptest = { workspace = true }
+
+[lints]
+workspace = true
