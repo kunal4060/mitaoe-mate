@@ -143,7 +143,7 @@ object BuiltInExtrasPack : ThemePack {
             id = "emerald",
             label = "Emerald",
             primarySwatch = Color(0xFF047857),
-            accentSwatch = Color(0xFF065F46) // 7.16:1 on surfaceSwatch (was 2.36:1),
+            accentSwatch = Color(0xFF065F46), // 7.16:1 on surfaceSwatch (was 2.36:1)
             surfaceSwatch = Color(0xFFF3F8F5),
             resolve = { dark, black -> seededColorScheme(Color(0xFF047857), dark, black) },
         ),
@@ -151,7 +151,7 @@ object BuiltInExtrasPack : ThemePack {
             id = "rose",
             label = "Rose",
             primarySwatch = Color(0xFFBE123C),
-            accentSwatch = Color(0xFFD81B4C) // 4.63:1 on surfaceSwatch (was 3.39:1),
+            accentSwatch = Color(0xFFD81B4C), // 4.63:1 on surfaceSwatch (was 3.39:1)
             surfaceSwatch = Color(0xFFFBF4F6),
             resolve = { dark, black -> seededColorScheme(Color(0xFFBE123C), dark, black) },
         ),
@@ -159,7 +159,7 @@ object BuiltInExtrasPack : ThemePack {
             id = "amber",
             label = "Amber",
             primarySwatch = Color(0xFFB45309),
-            accentSwatch = Color(0xFF92400E) // 6.69:1 on surfaceSwatch (was 2.03:1),
+            accentSwatch = Color(0xFF92400E), // 6.69:1 on surfaceSwatch (was 2.03:1)
             surfaceSwatch = Color(0xFFFBF8F2),
             resolve = { dark, black -> seededColorScheme(Color(0xFFB45309), dark, black) },
         ),
