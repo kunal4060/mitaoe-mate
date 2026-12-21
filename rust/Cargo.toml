@@ -1,0 +1,62 @@
+[workspace]
+# 2: dev-dependency features (vmate-core's tests turn on vtop-client/reqwest)
+# stay out of the app build.
+resolver = "2"
+members = ["convex-client", "vmate-shared", "vtop-proto", "vtop-analytics", "vtop-client", "vmate-server", "vtop-engine", "vtop-mcp", "vtop-proof", "vtop-verifier", "vitian-proto", "vmate-domain", "vmate-core", "vmate-ffi"]
+# Fuzzers build on nightly with their own workspaces (`mise run fuzz`).
+exclude = ["vtop-proto/fuzz", "vtop-proof/fuzz"]
+
+[workspace.dependencies]
+# 0.13's `rustls` feature means aws-lc-rs and the system's certificates, which the server
+# images do not carry: clients get a preconfigured rustls with ring and the bundled
+# webpki roots instead (`vtop_client::client::https_client`), as 0.12's `rustls-tls-webpki-roots`.
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "http2", "json", "multipart", "cookies", "gzip", "brotli", "form", "query"] }
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+tokio = { version = "1.43.0" }
+log = "0.4"
+proptest = "1"
+
+# Every crate opts in with `[lints] workspace = true`. Clippy's settings for
+# these are in clippy.toml. unwrap_used, expect_used, indexing_slicing, panic and string_slice
+# stay in the `#![cfg_attr(not(test), deny(...))]` header of the crates that ship to phones
+# (convex-client, vmate-shared, vtop-proto, vitian-proto, vtop-analytics, vtop-client, vmate-domain,
+# vmate-core, vmate-ffi), since the server crates differ.
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unused_qualifications = "warn"
+
+[workspace.lints.clippy]
+dbg_macro = "deny"
+todo = "deny"
+# Logs go through `log`/`tracing`. A binary's last-resort error line says why in an #[expect].
+print_stdout = "deny"
+print_stderr = "deny"
+undocumented_unsafe_blocks = "deny"
+allow_attributes_without_reason = "deny"
+let_underscore_must_use = "deny"
+significant_drop_in_scrutinee = "deny"
+
+# The app library is size-optimised. The server builds with `--profile server`.
+[profile.release]
+panic = "unwind" # A panic fails the one FFI call (BoltFFI turns it into an exception) instead of closing the app
+codegen-units = 1 # Compile crates one after another so the compiler can optimize better
+lto = true # Enables link to optimizations
+opt-level = "z" # Optimize more aggressively for binary size
+strip = true # Remove debug symbols
+
+[profile.release.package.vtop-proto]
+opt-level = 3
+
+[profile.server]
+inherits = "release"
+opt-level = 3
+lto = "thin"
+codegen-units = 16
+strip = true
+
+# Line tables only: backtraces keep file:line, and dev builds and target/ stay smaller.
+[profile.dev]
+debug = "line-tables-only"

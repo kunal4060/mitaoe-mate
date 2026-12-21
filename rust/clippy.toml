@@ -1,0 +1,5 @@
+# Clippy settings for the workspace's crates. Clippy reads the nearest clippy.toml, so
+# vmate-core keeps its own (vmate-core/clippy.toml, with disallowed-methods) and duplicates
+# these two lines there.
+allow-print-in-tests = true
+allow-dbg-in-tests = true

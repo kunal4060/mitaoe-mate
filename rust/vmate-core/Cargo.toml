@@ -1,0 +1,45 @@
+[package]
+name = "vmate-core"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "OS-neutral mitaoe-mate core runtime, orchestration, store, sync and remote routes"
+
+[features]
+default = ["proof"]
+# Account proof via Burn-After-Proving TLS 1.2 (disable in fast dev builds).
+proof = ["dep:vtop-proof"]
+
+[dependencies]
+convex-client = { path = "../convex-client" }
+vitian-proto = { path = "../vitian-proto" }
+vmate-domain = { path = "../vmate-domain" }
+vtop-analytics = { path = "../vtop-analytics" }
+vtop-client = { path = "../vtop-client" }
+vmate-shared = { path = "../vmate-shared" }
+# The account proof's prover; it runs on any executor, so no tokio here either.
+vtop-proof = { path = "../vtop-proof", optional = true }
+futures = { version = "0.3", default-features = false, features = ["std"] }
+# Minimal runtime sub-crates (runtime.rs): executor, channels, locks and futures helpers
+# without pulling async-io/polling/socket2/blocking thread pools into the Android .so.
+async-channel = "2"
+async-executor = "1"
+async-lock = "3"
+futures-lite = "2"
+async-trait = "0.1"
+serde = { workspace = true }
+serde_json = { workspace = true }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "std", "tracing-log"] }
+tracing-log = { version = "0.2", default-features = false, features = ["log-tracer", "std"] }
+
+[dev-dependencies]
+# Host tests have no app transport: vtop-client's reqwest one stands in (resolver 2 keeps this
+# feature out of the app build).
+vtop-client = { path = "../vtop-client", features = ["reqwest"] }
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "net", "io-util", "time", "sync"] }
+vtop-proof = { path = "../vtop-proof", features = ["fake-vtop"] }
+
+[lints]
+workspace = true
