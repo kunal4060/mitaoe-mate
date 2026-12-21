@@ -39,17 +39,6 @@ impl MockRow {
             .map_err(|_| ErpError::layout(page, format!("data-{key} is not a count: {raw:?}")))
     }
 
-    pub(crate) fn opt_u32(&self, page: &str, key: &str) -> ErpResult<Option<u32>> {
-        match self.get(key) {
-            None => Ok(None),
-            Some(raw) => {
-                raw.trim().parse::<u32>().map(Some).map_err(|_| {
-                    ErpError::layout(page, format!("data-{key} is not a count: {raw:?}"))
-                })
-            }
-        }
-    }
-
     pub(crate) fn i64_field(&self, page: &str, key: &str) -> ErpResult<i64> {
         let raw = self.require(page, key)?;
         raw.trim()
