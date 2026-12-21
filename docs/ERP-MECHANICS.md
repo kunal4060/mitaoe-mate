@@ -1,0 +1,326 @@
+# ERP mechanics — MITAOE Mate (no-probe record)
+
+What can be stated about the MasterSoft/IITMS ERP at
+`mitaoe.mastersofterp.in` **without probing it**. Written 21 Dec 2026 from
+repo sources only (`docs/ERP-DATA-LAYER.md`, `docs/ARCHITECTURE.md`,
+`docs/PLAN.md`, `rust/erp-proto/`) plus the read-only recon facts of
+21 Dec 2026 already recorded there. **No ERP login, no credentials and no
+network call to the ERP were used to write this file.** Request mechanics
+(form fields, endpoints, cookies) were not captured in recon, so nothing
+below invents them: every builder in `erp-proto` still returns
+`ErpError::ReconPending`, and all 26 fixtures are invented MOCK values
+encoding verified columns, not real pages.
+
+**Claim labels — every factual claim carries one:**
+
+- **[V] verified** — seen in the 21 Dec 2026 read-only recon, or present in
+  repo code/docs as recon output.
+- **[I] inferred** — design consequence or assumption drawn from [V] facts
+  (e.g. the Vitap Mate technique applied to this ERP); not observed.
+- **[O] open** — unknown until Phase 2 capture (§8); must not be coded as fact.
+
+## 1. Login and session: verified vs assumed
+
+| # | Claim | Label |
+|---|---|---|
+| 1.1 | Login form = username + password + **text captcha**, with a **Remember Me** option. | [V] |
+| 1.2 | A login with the student's own credentials succeeded in recon and reached the dashboard/menu. | [V] |
+| 1.3 | Post-login URLs carry **session-encrypted path segments under the root**; a path from one session is meaningless in the next, so there are no stable deep links. | [V] |
+| 1.4 | The identifier type (PRN vs roll no. vs email), hidden form tokens, field names, POST shape and redirect chain were **not captured**. Code/strings must not pick a term (PRN/roll) yet. | [O] |
+| 1.5 | Whether the captcha appears on **every** login, only first login, or also on re-login after expiry. Recon saw it once; frequency is unmeasured. | [O] |
+| 1.6 | What Remember Me actually does (cookie lifetime, whether it skips captcha, whether it survives password change). | [O] |
+| 1.7 | Session lifetime, idle-vs-absolute expiry, concurrent-session behaviour (does app login kick the portal session, or vice versa), and the expiry signal (login-page bounce vs 401/403 vs error text). | [O] |
+| 1.8 | Lockout policy: attempts allowed, lock duration, unlock route. To be sourced by asking the student/college or published policy — **never by probing with failed logins**. | [O] |
+| 1.9 | Server-side session exists (encrypted paths imply it); the app will hold it as a cookie jar owned by the transport/host layer, sealed at rest with an Android Keystore AES-GCM key, never logged, never in `Debug` output, wiped on sign-out. | [I] |
+| 1.10 | Transport never follows redirects silently; each 3xx and `Set-Cookie` surfaces to the session machine (the `vtop-proto::http` shape), so the login dance is explicit and fixture-testable. | [I] |
+| 1.11 | Password, if saved at all, is opt-in, Keystore-sealed, plaintext only transiently in memory during the login POST, backup-excluded, never leaves the phone. Default: not saved. | [I] |
+
+## 2. Navigation model: page-spec registry, not URLs
+
+- [V] Top-level menu has exactly 3 sections — **Academic / Examination /
+  Administration** — and there is **no library, mess or transport** module.
+  Exact labels are the navigation vocabulary, recorded verbatim in
+  `pagespec::MENU_SECTIONS` (13 items: 7 Academic, 5 Examination,
+  1 Administration) and `STUDENT_COMPLETE_DETAIL_TABS` (13 tabs, §3).
+- [V] Because paths are session-encrypted (1.3), no page has a hard-codable
+  URL. [I] Therefore a `PageSpec` names a page by **where it lives**, like
+  Vitap Mate: `NavSpec` = menu section+label, or Complete Detail tab, or
+  dashboard widget, or row popup on a parent page (keyed by `course_code`).
+  The registry is `pagespec::each()` — **26 pages**, each with name, args,
+  `NavSpec`, cache file, TTL, builder, parser and `is_empty` drift check.
+- [I] Per session, after login, the session layer reads the menu/dashboard
+  and builds a label → href map **for that session only**, resolves each
+  spec's label to this session's encrypted href, and passes it as
+  `Query::discovered_href`. Builders construct requests on that href once
+  mechanics are captured; signatures do not change.
+- [I] Discovered hrefs are session-scoped secrets: in memory only, never
+  cached to disk, never logged, never committed in fixtures (fixture hrefs
+  are invented placeholders), never reused across sessions. On
+  `SessionExpired` the map is rebuilt after re-login.
+- [I] Label matching is exact-first, then normalised (trim/case/whitespace)
+  **within the expected section** (duplicate labels across sections resolve
+  by section). A label that stops matching is a loud drift error
+  (`NavTargetMissing` / `UnrecognisedLayout`), never a guessed URL and
+  never a silent miss. No fuzzy matching that could fetch the wrong page.
+- [O] Whether labels vary by semester/role, whether tabs/popups are
+  separate requests or in-page fragments, popup endpoints, and the
+  semester/session toggle request shape (attendance has such a toggle [V]).
+  Form actions for write pages are likewise assumed per-session [I] and
+  must be extracted from the served form at submit time, never hard-coded.
+
+## 3. Read pages → proto types
+
+[V] Dashboard widgets: Institute Details · Attendance overall % ·
+Assignments count · Announcement · Notifications · Today's Time Table
+(Slot, CCode) · Class Time Table (Mon–Sat grid, slot + course code only) ·
+Attendance per subject (Subject, Lectures present/total, %) · Exam Time
+Table (Date, Slot, CCode, Course, Semester, Regular/Backlog) · Placement
+Scheduled (Company, Date, Salary, Eligibility, Degree&Branch) · Holiday
+List · Notice/News (+ View Attachment).
+
+[V] Student Complete Detail has **13 tabs**: Student Info · Personal ·
+Address · Qualification · Fees Details · Course Registered · Attendance
+Details · Disciplinary · Result Details · Revaluation Details · Marks
+Details · Internal Marks · Mentor-Mentee.
+
+[V] Column-level facts: attendance subject table (Code clickable, Name,
+Type Theory/Lab, Total, Present, Absent, OD, %; summary boxes
+Total/Present/Absent/OD/%) with a date-wise popup (Date, Slot+type, Status
+**PRESENT/ABSENT/OD**); internal marks course table + component popup
+(Assessment Type, Obtained, Max); fees (Year, Semester, Category, Total,
+Paid, Balance, Concession, Refund, Total Due) plus instalments with due
+date/fine/payable via an **HDFC gateway**, hostel payment a separate
+ledger; Course Registered (Code, Name, Credits, Audit/Honor/Backlog flags,
+Type, Session, Semester + Registration Slip); EXAM REGISTRATION grid with
+`REGISTERED` status; Admit Card table with Seat No (empty at recon); OD
+Apply form + record table with status; feedback form table; grievance
+form + history. [V] Timetable is **slot + course code only — no faculty,
+no room** anywhere. [V] **No attendance threshold exists in the ERP**; the
+app applies **75%** itself as config, labelled app-side, until sourced.
+[V] Result Details and Marks Details were **empty** that session, so the
+SGPA/grade/credit schema is **unverified** and `ResultData` is provisional.
+[V] Assignments is a verified **count**; detail behind it is unverified.
+
+Mapping ([V] route/columns where noted; [I] type/TTL design; TTLs from
+`ERP-DATA-LAYER.md` — note `ARCHITECTURE.md` §6 lists `dashboard` at 1 h
+vs 6 h here, [O] to reconcile before Phase 2):
+
+| Page | Route | Proto type | Cache / TTL |
+|---|---|---|---|
+| `dashboard` | dashboard widgets | `DashboardData` | `dashboard.json` / 6 h |
+| `attendance` | tab Attendance Details | `AttendanceData` | `attendance.json` / 6 h |
+| `attendance_history` | popup of `attendance`, arg `course_code` | `AttendanceHistoryData` | `attendance_history.json` / 6 h |
+| `timetable` | widget Class Time Table | `TimetableData` (faculty/room `None`) | `timetable.json` / 24 h |
+| `internal_marks` | tab Internal Marks | `InternalMarksData` | `internal_marks.json` / 6 h |
+| `internal_marks_detail` | popup of `internal_marks`, arg `course_code` | `InternalMarksDetailData` | `internal_marks_detail.json` / 6 h |
+| `marks_details` | tab Marks Details (empty [V]) | `MarksDetailsData` (generic rows) | `marks_details.json` / 24 h |
+| `results` | tab Result Details (empty [V]) | `ResultData` (provisional) | `results.json` / 24 h |
+| `fees` | tab Fees Details | `FeeStatus` (academic, HDFC) | `fees.json` / 24 h |
+| `hostel_fees` | Academic → Online Payment Hostel | `FeeStatus` (hostel) | `hostel_fees.json` / 24 h |
+| `notices` | widget Notice/News | `NoticesData` / `Notice` (+ attachment) | `notices.json` / 6 h |
+| `exam_schedule` | widget Exam Time Table | `ExamScheduleData` / `ExamSlot` | `exam_schedule.json` / 24 h |
+| `exam_registration` | Examination → EXAM REGISTRATION | `ExamRegistrationData` | `exam_registration.json` / 24 h |
+| `admit_card` | Examination → Admit Card (empty [V]) | `AdmitCardData` (Seat No) | `admit_card.json` / 24 h |
+| `profile` | Academic → Student Information | `StudentProfile` | `profile.json` / 7 d |
+| `student_detail` | tabs Student Info/Personal/Address/Qualification | `StudentDetailData` (generic) | `student_detail.json` / 7 d |
+| `course_registered` | tab Course Registered | `CourseRegisteredData` | `course_registered.json` / 24 h |
+| `od_records` | Academic → OD Apply (read side) | `OdRecordsData` | `od_records.json` / 6 h |
+| `placement` | widget Placement Scheduled | `PlacementData` | `placement.json` / 24 h |
+| `holidays` | widget Holiday List | `HolidaysData` | `holidays.json` / 7 d |
+| `assignments` | widget Assignments (count only [V]) | `AssignmentsData` | `assignments.json` / 6 h |
+| `mentor` | tab Mentor-Mentee | `MentorData` (generic) | `mentor.json` / 7 d |
+| `feedback` | Academic → Student Feedback Form (read side) | `FeedbackData` (generic) | `feedback.json` / 24 h |
+| `grievance_history` | Administration → Grievance Redressal (read side) | `GrievanceData` (generic) | `grievance_history.json` / 24 h |
+| `disciplinary` | tab Disciplinary | `DisciplinaryData` (generic) | `disciplinary.json` / 7 d |
+| `revaluation_details` | tab Revaluation Details | `RevaluationData` (generic) | `revaluation_details.json` / 24 h |
+
+- [I] Tabs whose columns recon did not verify (identity tabs, Disciplinary,
+  Revaluation Details, Marks Details, Mentor-Mentee) parse into generic
+  label/value `RecordRow`/`DetailSection` rows — all data carried, no column
+  invented. Typed columns are added only where a capture verifies them.
+- [I] Conventions: money is integer **paise** (placement salary verbatim
+  text); slot labels verbatim, start/end minutes derived only for time-range
+  labels; dates ISO when parseable, else raw ERP text; `Option` = "ERP
+  didn't show it (yet)", never zero (unposted component = `obtained: None`).
+  ERP-printed values (attendance %, fee balance, printed Max) are stored
+  next to computed ones and preferred for display.
+- [O] Whether ERP attendance % counts OD as present; assessment-type
+  vocabulary/scheme per course type (no IA 30/MSE 20/ESE 50 assumption);
+  hostel gateway; fee receipt shape; concession/refund semantics in Total
+  Due; registration-slip and admit-card download shapes; notice attachment
+  file types/categories/expiry; slot-label format range across semesters;
+  whether dashboard widgets refresh independently or only with the
+  dashboard fetch; HTML vs JSON/XHR per page (popups especially) — capture
+  decides, same `PageSpec`/type/cache either way [I].
+
+Write actions are **not** read pages [V they exist; I the policy]: OD Apply
+submit, Course/Backlog/Re-Medial Registration, Revaluation Form, Feedback
+submit, Grievance filing and HDFC payment change ERP state. None runs in
+background sync; each needs explicit user confirmation on the exact payload
+(two-step confirm + read-back), and payment hands off to the ERP/HDFC
+WebView flow — the app never collects card/UPI input.
+
+## 4. Cache and sync implications
+
+- [I] Render path: screen → `pages/<semester>/<cache_file>.json` → render
+  immediately with a freshness stamp (`fetched_at_unix` in every payload).
+  No network on the render path; fully usable offline on last-synced data.
+  Cache is keyed by semester so last semester never renders as current.
+- [I] Refresh path: cache older than TTL, or pull-to-refresh → ensure
+  session → resolve labels (§2) → fetch stale pages **serially** → parse →
+  replace cache atomically (temp + rename) only on a good parse.
+- [I] Drift guard: a parse failure, or `is_empty` on a previously non-empty
+  page, **never overwrites** a good cache; it records a layout-drift
+  warning and keeps stale-but-good data. First-fetch empty is legitimate
+  for `results`, `marks_details`, `admit_card`, `disciplinary` [V empty or
+  possibly empty at recon], not drift.
+- [I] Dashboard-first sync: the dashboard fetch that nav discovery already
+  needs also refreshes attendance %, today's TT, exam TT, holidays, notices,
+  assignments count and announcements — the cheapest sync, and what makes
+  manual refresh feel alive if sessions prove short.
+- [I] Popup pages sync per registered course code, bounded by the course
+  list (e.g. ~6–8 courses ⇒ that many extra fetches per full sync), still
+  serial. A full stale sweep is therefore on the order of 26 pages + 2×N
+  popups, not per-screen traffic — the ERP sees a handful of requests per
+  sync at human rate.
+- [I] Change inbox: old-vs-new payload diffs ("Attendance 71% → 73%",
+  "OD Pending → Approved", "Fees ₹X due by <date>") stored locally.
+  [O]/gated: inbox UI, notifications, widgets and **background** sync stay
+  gated until session lifetime is measured (guide: session survives
+  ~24 h and refreshes without captcha, lockout known, concurrent-session
+  behaviour safe). Until then sync is foreground and user-initiated; a
+  stale widget is worse than none.
+
+## 5. Captcha handling — open decision
+
+[V] A text captcha exists on the login page (1.1). [O] Its image format,
+length/charset, refresh behaviour, failure message, and whether it gates
+re-login are all uncaptured. Options, undecided — this section records the
+trade-off, it does not pick one:
+
+| Option | How it would work | Costs / risks |
+|---|---|---|
+| **A. Manual entry (student solves)** [I] | App fetches login page, shows the captcha image, student types the answer, one user-initiated POST. `ErpError::CaptchaRequired` already models it. Cookie jar + Remember Me [O effect] make this rare if sessions are long. | Friction every fresh login; background sync impossible while expired; but simplest, most defensible posture (student's own login, solved by the student), no ToS/Play circumvention question. |
+| **B. On-device model (Vitap Mate style)** [I] | A small OCR/classifier model in the app reads the captcha image locally and fills the answer; student confirms. Vitap Mate does this for VTOP. | [V, repo] Upstream's solver (767 LOC + model + 40 sample JPEGs) is trained on **VTOP's** captcha and does not transfer; a MasterSoft model needs a labelled sample set that can only be gathered in Phase 2 with consent, plus training/maintenance as the captcha changes. [O] Accuracy on this captcha unknown. Circumvents a deliberate control — ToS/Play deceptive-behaviour risk must be read before adopting; prior docs (PLAN F6, ARCHITECTURE §5) ruled automated solving **out**, so adopting B needs Kunal's explicit reversal with that reading in hand. |
+| **C. WebView login fallback** [I] | Student logs in inside the "Open ERP" WebView; app adopts the resulting session cookies for sync. | Escape hatch if login gains unmodelable steps; typing credentials into a WebView must never be the presented normal flow. Always available regardless of A/B. |
+| **D. Captcha-solving service** | Send image to a third-party solver. | **Not planned** [I]: credential-adjacent data leaves the device; ruled out in repo docs. |
+
+[O] Decision inputs Phase 2 must supply: captcha frequency (1.5), session
+lifetime (1.7), Remember Me effect (1.6), failure/lockout behaviour (1.8),
+and the MasterSoft/MITAOE terms reading. If sessions last ~24 h+, A is
+nearly free; if sessions die in ~30 min with captcha each time, A means
+foreground-only sync (a shippable degraded mode [I]) and B's appeal — and
+its policy cost — both rise. OTP, if capture finds one, follows A: surfaced
+to the student, typed by the student, never harvested from SMS/email [I].
+
+## 6. Session expiry and re-login design
+
+- [O] Expiry signal and lifetime are unmeasured (1.7); the design must not
+  assume either. [I] A fetch landing back on the login page (or whatever
+  signal capture identifies) maps to `SessionExpired`.
+- [I] On expiry: discard the label→href map, keep all caches, mark data
+  stale with its freshness stamp, and nudge — "session expired, tap to log
+  in again". Screens keep rendering cache; nothing blanks, nothing zeroes.
+- [O] **Doc conflict to resolve before coding:** `ERP-DATA-LAYER.md`
+  sketches silent re-login once with the sealed password + one retry;
+  `ARCHITECTURE.md` §5 / PLAN F6–F8 say **no silent auto-relogin** —
+  sealed password may prefill, submission with captcha is always
+  user-initiated. The stricter rule governs until measurements (1.5–1.8)
+  prove a captcha-free refresh exists; if silent re-login is ever enabled,
+  it is capped at **one** attempt, then surfaces to the user — no loops,
+  precisely because lockout behaviour is unknown.
+- [I] Auth-safety hard rules, implemented before any real login: one
+  user-initiated attempt = one login POST; never retry after
+  `InvalidCredentials` or captcha failure without explicit user action;
+  exponential backoff + circuit breaker on auth failure across sync,
+  pull-to-refresh and any periodic work; detect password-change/
+  expired-password signals and stop rather than replay a dead password;
+  if concurrent-session invalidation is ever observed, warn before login
+  and never re-login unprompted.
+- [I] Writes under expiry: a write whose POST outcome is unknown (network
+  died, session expired mid-submit) is labelled unknown with a "check in
+  ERP" action, never silently re-sent — duplicate OD/grievance submissions
+  are the student's problem to explain otherwise.
+
+## 7. Rate and politeness rules
+
+[I] throughout — design commitments, since no ERP rate limit is published
+or measured [O]:
+
+1. **Own credentials, own device, own data only.** The app logs in as the
+   student, on the student's phone, fetches only that student's pages. No
+   other student's data is fetched, parsed or stored; division notices or
+   mentor lists embedding other names render as served, never extracted.
+   No credential or cookie ever leaves the device; v1 has no backend.
+2. **Cache-first, TTL-bound.** Reads come from cache (§4); the ERP is hit
+   only when a page's TTL (6 h / 24 h / 7 d, §3) has lapsed or the student
+   explicitly refreshes. No per-screen, per-widget or polling traffic.
+3. **Serial, single-session.** Fetches are serialised per session, one
+   session at a time; no parallel hammering. Dashboard-first (§4) collapses
+   most refreshes into 1 fetch + only the stale detail pages.
+4. **Infrequent sync.** Foreground/user-initiated until the §4 gate passes;
+   any future periodic worker respects the same TTLs, backs off on 5xx,
+   and stops entirely on auth failure (§6 circuit breaker).
+5. **Human-portal shape.** Same pages the portal serves the student's
+   browser, in menu order; source preference rendered HTML > print views >
+   undocumented XHR/JSON > PDF parsing. No unofficial mobile-API reverse
+   engineering beyond what the student's own session calls, no scraping of
+   third-party sites, PDFs are host downloads into Docs, not parsed.
+6. **No probing.** No failed-login experiments (1.8), no URL guessing (§2),
+   no load/rate-limit discovery by stress. If the college/MasterSoft asks
+   the project to stop, distribution pauses first, discussion second.
+
+## 8. What remains unverified, and Phase 2 verification
+
+Everything [O] above, collected: login mechanics (identifier, hidden
+tokens, field names, captcha frequency/format/failure, Remember Me effect);
+session lifetime, idle/absolute expiry, concurrent-session behaviour,
+expiry signal; lockout policy; per-page request mechanics (form fields,
+popup endpoints, toggle posts, HTML-vs-JSON); SGPA/grade/credit schema
+(Result/Marks empty [V]); assignments detail; admit-card columns/download
+at first issue; generic-tab columns; whether attendance % counts OD;
+assessment scheme; hostel gateway and receipt shape; 75% threshold and
+condonation rules as college policy (app-side config until sourced);
+dashboard TTL 1 h vs 6 h; MasterSoft/MITAOE automated-access terms.
+
+**Phase 2 verifies these with Kunal's friend's consent** [I, per repo
+protocol] — the friend is the MITAOE student whose account recon used;
+he is recon participant, fixture capturer and device tester, the only
+live-login dependency. Rules:
+
+1. **Consent and custody.** Capture happens in a student-present session
+   with the friend's own login, entered by him via the secure-card flow —
+   credentials never pasted into chat, never recorded in the repo, never
+   used by an agent unattended. Scope agreed up front: which pages, reads
+   only, no write submits and no payment during capture.
+2. **Capture.** For each of the 26 pages: response body (HTML or JSON) +
+   request shape (method, label→href resolution, form fields, popup
+   endpoints, toggle posts) and the full login sequence. Note session
+   lifetime by observation over days, captcha-on-relogin, Remember Me
+   effect, concurrent-session behaviour, expiry signal. Lockout policy by
+   asking, never by failed-login probing. Encrypted hrefs themselves are
+   never committed — only the label route.
+3. **Redact before repo.** Preferred: structural rebuild — rebuild each
+   fixture with invented values (name, identifier, marks, amounts, photo
+   URLs, hidden tokens, encrypted hrefs) preserving structure; the original
+   capture never enters the repo. Scrubbed originals only with scripted
+   redaction + second-person grep (scrubber ≠ reviewer). Never another
+   student's data in any form. A fixture still saying MOCK means that
+   page's extraction is unverified, even if its columns are [V].
+4. **Rewrite extraction page by page.** Each parser's mock `data-*`
+   scanning is replaced with real-layout extraction; typed output, error
+   contract and `PageSpec` entries do not change; generic pages gain typed
+   columns only where capture verifies them; builders stop returning
+   `ReconPending` one page at a time as mechanics are verified. The §5
+   captcha decision and §6 re-login conflict are settled with the measured
+   numbers, by Kunal, before the login machine is coded.
+5. **Verify.** Parser tests against redacted-real fixtures with asserted
+   values; `is_empty`/layout-error paths get a deliberately broken fixture
+   each; then a live end-to-end sync on the friend's phone compares app
+   numbers against the portal screen-by-screen (attendance %, internal
+   marks totals, fee balance) before anything ships. Result/Marks Details
+   and Admit Card are re-verified the first time they are non-empty — the
+   SGPA schema stays provisional and the planner hidden until then.
+6. **Thereafter.** ERP drift becomes a visible warning + stale-but-good
+   cache (§4), not wrong numbers; the drift loop is friend reports →
+   capture under this protocol → parser fix + golden → CI → release.
