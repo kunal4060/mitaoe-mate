@@ -1043,12 +1043,13 @@ internal class VtopBrowser(
         override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
             if (this@VtopBrowser.view !== view) return
             Log.warn(SRC, "load failed", flow, mapOf("path" to pathOf(request.url), "code" to error.errorCode.toString(), "main" to request.isForMainFrame.toString()))
-            // ERROR_ABORTED is our own stopLoading/navigation superseding a load,
-            // not a failure: it must not overwrite a payment notice or invent an
-            // outage. Blocked departures keep their notice for the same reason.
-            if (request.isForMainFrame && error.errorCode != WebViewClient.ERROR_ABORTED &&
-                !blockedPage(request.url.toString())
-            ) {
+            // No aborted-load check is needed (or possible) here: WebViewClient
+            // has no ERROR_ABORTED constant, and WebView itself never delivers
+            // an aborted load — our own stopLoading, a superseding navigation,
+            // or a shouldOverrideUrlLoading interception — to onReceivedError.
+            // So nothing arriving here can overwrite a payment notice that way.
+            // Blocked departures keep their notice for the same reason.
+            if (request.isForMainFrame && !blockedPage(request.url.toString())) {
                 pageLoading = false
                 reloading = false
                 progress = 0
