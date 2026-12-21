@@ -1,0 +1,28 @@
+package mitaoemate
+
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import mitaoemate.data.AppStore
+import mitaoemate.data.Settings
+import mitaoemate.data.demo
+import mitaoemate.ui.Nav
+
+private val defaultNavTabs = listOf("timetable", "attendance", "more")
+
+val navTabs: List<String>
+    get() = Settings.current.navTabs.filter { id -> tabChoices.any { it.id == id && available(it) } }.ifEmpty { defaultNavTabs }
+
+@Composable
+fun rememberNavTabs(): List<String> {
+    val configured = Settings.current.navTabs
+    val demo = AppStore.view.account.demo
+    return remember(configured, demo) {
+        configured.filter { id -> tabChoices.any { it.id == id && available(it) } }.ifEmpty { defaultNavTabs }
+    }
+}
+
+val Nav.tab: String? get() = tabIn(navTabs)
+
+@Composable
+fun rememberNav(): Nav = rememberSaveable(saver = Nav.saver) { Nav(listOf(navTabs.first())) }

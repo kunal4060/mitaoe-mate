@@ -1,0 +1,81 @@
+package mitaoemate
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.*
+import androidx.compose.ui.draw.*
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.dp
+import com.composables.icons.lucide.ChevronRight
+import com.composables.icons.lucide.Lucide
+import mitaoemate.core.Core
+import mitaoemate.core.WrappedReport
+import mitaoemate.data.Activity
+import mitaoemate.data.SemesterChoice
+import mitaoemate.data.Settings
+import mitaoemate.data.coreFlow
+import mitaoemate.features.wrapped.wrappedFeature
+import mitaoemate.observability.Log
+import mitaoemate.ui.AppTheme
+import mitaoemate.ui.LocalNav
+import mitaoemate.ui.Route
+import mitaoemate.ui.formatDay
+import mitaoemate.ui.heroCookie
+import mitaoemate.ui.tappable
+import mitaoemate.data.attempt
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+fun WrappedCard() {
+    val nav = LocalNav.current
+    val cookie9 = MaterialShapes.Cookie9Sided.toShape()
+    val sunny = MaterialShapes.Sunny.toShape()
+    // Read again after each ERP run (a calendar that arrives while More is open), like the
+    // Changes count; Settings.wrappedSeen is state, so opening Wrapped turns the card into the row.
+    val last = Activity.latestFinished?.flow
+    val report by produceState<WrappedReport?>(null, SemesterChoice.selected, last) {
+        value = attempt {
+            coreFlow("more.wrapped", Core::cachedWrapped)
+        }.getOrElse { e ->
+            // A failed read (a Rust panic) means no card, never a crash; the flow logged its error.
+            Log.warn("ui.more", "wrapped card read failed", fields = mapOf("error" to (e::class.simpleName ?: "Throwable")))
+            null
+        }
+    }
+    val r = report ?: return
+    val tones = AppTheme.tones
+    val open = { nav.push(Route.Screen(wrappedFeature.id)) }
+    val outer = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
+    if (r.semesterId in Settings.current.wrappedSeen) {
+        Row(
+            outer.height(60.dp).clip(CircleShape).background(tones.accentTone.subtle).heroCookie()
+                .tappable(open, "${r.semesterName} wrapped", Role.Button)
+                .padding(start = 10.dp, end = 18.dp).testTag("more.wrapped_row"),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(Modifier.size(40.dp).background(tones.accentTone.base, cookie9))
+            Text("${r.semesterName} wrapped", Modifier.weight(1f), style = MaterialTheme.typography.titleMediumEmphasized, color = MaterialTheme.colorScheme.onSurface, maxLines = 1)
+            Icon(Lucide.ChevronRight, null, tint = tones.accentTone.onSubtle)
+        }
+        return
+    }
+    val dates = "${formatDay(r.firstDay, "d MMM")} – ${formatDay(r.lastDay, "d MMM")}"
+    Box(
+        outer.heightIn(min = 168.dp).clip(MaterialTheme.shapes.extraLarge).background(tones.accentTone.subtle)
+            .tappable(open, "Your ${r.semesterName}, wrapped, $dates", Role.Button).testTag("more.wrapped_card"),
+    ) {
+        Box(Modifier.align(Alignment.TopEnd).offset(38.dp, 38.dp).size(170.dp).background(tones.accentTone.base, cookie9))
+        Box(Modifier.align(Alignment.TopEnd).offset((-90).dp, 16.dp).size(70.dp).background(tones.success.base, sunny))
+        Box(Modifier.align(Alignment.TopEnd).offset((-30).dp, 122.dp).rotate(-16f).size(84.dp, 32.dp).background(tones.warning.base, CircleShape))
+        // A column, so a long semester name grows the card instead of running into the dates.
+        Column(Modifier.padding(start = 20.dp, top = 22.dp, bottom = 18.dp).widthIn(max = 190.dp).heightIn(min = 128.dp), verticalArrangement = Arrangement.SpaceBetween) {
+            Text("Your ${r.semesterName}, wrapped", style = MaterialTheme.typography.headlineSmallEmphasized, color = MaterialTheme.colorScheme.onSurface)
+            Text("$dates · tap to see", Modifier.padding(top = 12.dp), style = MaterialTheme.typography.labelLarge, color = tones.accentTone.onSubtle)
+        }
+    }
+}

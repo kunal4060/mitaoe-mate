@@ -1,0 +1,170 @@
+package mitaoemate
+
+import androidx.compose.ui.graphics.Color
+import androidx.compose.animation.*
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.*
+import androidx.compose.ui.semantics.*
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.composables.icons.lucide.CloudOff
+import com.composables.icons.lucide.Lucide
+import mitaoemate.core.VitianStatus
+import mitaoemate.data.Activity
+import mitaoemate.data.AppStore
+import mitaoemate.data.OtpPrompt
+import mitaoemate.data.SemesterChoice
+import mitaoemate.data.demo
+import mitaoemate.data.epochDayOf
+import mitaoemate.data.isRunning
+import mitaoemate.data.problem
+import mitaoemate.features.developer.ActivitySheet
+import mitaoemate.features.settings.SemesterPickerSheet
+import mitaoemate.ui.AppTheme
+import mitaoemate.ui.Avatar
+import mitaoemate.ui.Feature
+import mitaoemate.ui.LocalUser
+import mitaoemate.ui.PdfMenu
+import mitaoemate.ui.formatDay
+import mitaoemate.ui.neutralTone
+import mitaoemate.ui.rememberHaptics
+import mitaoemate.ui.rememberNow
+import mitaoemate.ui.seasonIcon
+import mitaoemate.ui.shortSemesterName
+
+/** "Refreshing attendance" as "Attendance": the spinner next to it already says it is loading, and the bar is short. */
+private fun thing(label: String) = label.removePrefix("Refreshing ").removePrefix("Loading ").replaceFirstChar { it.uppercase() }
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+fun TabBarLead() {
+    var activity by rememberSaveable { mutableStateOf(false) }
+    val now by rememberNow()
+    val entries = Activity.entries
+    val running = entries.lastOrNull { it.isRunning }
+    val runningCount = entries.count { it.isRunning }
+    val label = running?.let { thing(it.label) + (runningCount - 1).let { more -> if (more > 0) " +$more" else "" } }
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            Modifier.clip(MaterialTheme.shapes.large).clickable(onClickLabel = "show activity") { activity = true }.padding(horizontal = 8.dp, vertical = 6.dp).testTag("bar.activity"),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            AnimatedContent(
+                label,
+                transitionSpec = { (slideInVertically { it / 2 } + fadeIn()) togetherWith (slideOutVertically { -it / 2 } + fadeOut()) },
+                label = "bar-lead",
+            ) { text ->
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (text != null) LoadingIndicator(Modifier.size(20.dp))
+                    val today = epochDayOf(now)
+                    Text(
+                        text ?: remember(today) { formatDay(today, "EEE, d MMM") },
+                        style = MaterialTheme.typography.titleMedium,
+                        color = if (text != null) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+        AnimatedVisibility(Activity.offline && running == null, enter = scaleIn() + fadeIn(), exit = scaleOut() + fadeOut()) {
+            IconButton({ activity = true }, Modifier.testTag("bar.offline")) {
+                Icon(Lucide.CloudOff, "Offline", Modifier.size(20.dp), tint = neutralTone.base)
+            }
+        }
+    }
+    if (activity) ActivitySheet { activity = false }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+fun ActivityTitle(title: String) {
+    var activity by rememberSaveable { mutableStateOf(false) }
+    val running = Activity.entries.lastOrNull { it.isRunning }?.label?.let(::thing)
+    Box(Modifier.clip(MaterialTheme.shapes.large).clickable(onClickLabel = "show activity") { activity = true }.testTag("bar.activity")) {
+        AnimatedContent(
+            running,
+            transitionSpec = { (slideInVertically { it / 2 } + fadeIn()) togetherWith (slideOutVertically { -it / 2 } + fadeOut()) },
+            label = "bar-title",
+        ) { label ->
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (label != null) LoadingIndicator(Modifier.size(24.dp))
+                Text(
+                    label ?: title,
+                    color = if (label != null) MaterialTheme.colorScheme.onSurfaceVariant else Color.Unspecified,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+    if (activity) ActivitySheet { activity = false }
+}
+
+@Composable
+fun AccountButton(feature: Feature?, onClick: () -> Unit) {
+    val tones = AppTheme.tones
+    val scheme = MaterialTheme.colorScheme
+    val haptics = rememberHaptics()
+    var menu by remember { mutableStateOf(false) }
+    val pdf = feature?.pdf
+    val otp by OtpPrompt.challenge.collectAsState()
+    val vitian = AppStore.view.vitian
+    val vitianExpired = AppStore.view.features.vitianBackup && vitian.available && !AppStore.view.account.demo && vitian.enabled && vitian.status is VitianStatus.Expired
+    val dot = when {
+        otp != null -> tones.accentTone.base
+        vitianExpired || Activity.latestFinished?.problem != null -> tones.warning.base
+        else -> null
+    }
+    Box {
+        Box(
+            Modifier.size(48.dp).clip(CircleShape)
+                .combinedClickable(
+                    onClickLabel = "Settings",
+                    onLongClickLabel = if (pdf != null) "Share or print as PDF" else null,
+                    onLongClick = pdf?.let { { haptics.tick(); menu = true } },
+                    onClick = onClick,
+                )
+                .testTag("header.account"),
+            Alignment.Center,
+        ) {
+            Box {
+                Avatar(LocalUser.current?.firstOrNull()?.uppercase().orEmpty(), 32.dp)
+                if (dot != null) {
+                    Box(Modifier.align(Alignment.TopEnd).size(10.dp).border(2.dp, scheme.background, CircleShape).padding(2.dp).background(dot, CircleShape))
+                }
+            }
+        }
+        if (pdf != null) PdfMenu(feature.id, menu, { menu = false }, pdf)
+    }
+}
+
+@Composable
+fun SemesterButton() {
+    var open by rememberSaveable { mutableStateOf(false) }
+    val list = SemesterChoice.semesters
+    val other = list?.takeIf { it.selected != null && it.items.firstOrNull()?.id != it.selected }?.items?.firstOrNull { it.id == list.selected }
+    AnimatedVisibility(other != null, enter = scaleIn() + fadeIn(), exit = scaleOut() + fadeOut()) {
+        val shown = other ?: return@AnimatedVisibility
+        val warning = AppTheme.tones.warning
+        Row(
+            Modifier.minimumInteractiveComponentSize().testTag("bar.semester")
+                .semantics(mergeDescendants = true) { contentDescription = "Showing ${shortSemesterName(shown)}; a newer semester is out" }
+                .clip(CircleShape).background(warning.subtle).clickable(onClickLabel = "choose semester") { open = true }
+                .padding(start = 8.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(seasonIcon(shown.season), null, Modifier.size(18.dp), tint = warning.onSubtle)
+            Text(shortSemesterName(shown), style = MaterialTheme.typography.labelLarge, color = warning.onSubtle, maxLines = 1)
+        }
+    }
+    if (open) SemesterPickerSheet { open = false }
+}
