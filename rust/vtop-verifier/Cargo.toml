@@ -1,0 +1,31 @@
+[package]
+name = "vtop-verifier"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "Legacy Vitap Mate server, slated for removal (MITAOE is phone-only): burn-after-proving verifier relaying TLS 1.2 to VTOP"
+
+[dependencies]
+vtop-client = { path = "../vtop-client", features = ["reqwest"] }
+vmate-server = { path = "../vmate-server", features = ["http"] }
+vmate-shared = { path = "../vmate-shared" }
+vtop-proof = { path = "../vtop-proof", features = ["mozilla-roots"] }
+axum = { version = "0.8", features = ["ws"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-util", "signal", "time", "sync"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+futures = "0.3"
+reqwest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+async-trait = "0.1"
+tracing = "0.1"
+
+[dev-dependencies]
+vtop-proof = { path = "../vtop-proof", features = ["fake-vtop"] }
+tokio = { workspace = true, features = ["test-util"] }
+tokio-tungstenite = "0.29"
+wiremock = "0.6"
+
+[lints]
+workspace = true
