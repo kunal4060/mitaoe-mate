@@ -488,7 +488,9 @@ async fn a_cancelled_otp_makes_the_next_relogin_start_fresh() {
                 asker: None,
                 asked_at: None,
                 expires_at: None,
-                server: "".into(),
+                // A real server identity: an empty one is refused before
+                // the sheet (cookies must never go to an unnamed server).
+                server: "https://example.com".into(),
             },
         )
         .await,

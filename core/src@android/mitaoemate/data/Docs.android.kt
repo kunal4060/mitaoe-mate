@@ -177,7 +177,9 @@ actual object Docs : DocLibrary() {
     override fun extensionOf(mime: String): String? =
         MimeTypeMap.getSingleton().getExtensionFromMimeType(mime.substringBefore(';').trim().lowercase())
 
-    override suspend fun deleteFile(uri: String) = Downloads.delete(Uri.parse(uri))
+    override suspend fun deleteFile(uri: String) {
+        Downloads.delete(Uri.parse(uri))
+    }
 
     override fun listFiles(): List<FolderFile>? = Downloads.list()
 

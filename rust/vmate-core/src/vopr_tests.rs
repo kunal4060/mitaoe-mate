@@ -1094,19 +1094,20 @@ impl VoprSim {
 
     fn seed_initial_files(fs: &InMemoryFs, dir: &Path, seed: u64) {
         let mut r = SplitMix64::new(seed ^ 0xA5A5_5A5A_1234_5678);
-        let hex32 = |r: &mut SplitMix64| -> String {
-            format!(
-                "{:016x}{:016x}{:016x}{:016x}",
-                r.next_u64(),
-                r.next_u64(),
-                r.next_u64(),
-                r.next_u64()
-            )
+        // The real key formats (base64url 32-byte seeds), drawn from the
+        // sim RNG: hex strings decode to the wrong length, so signed
+        // calls refused the identity as damaged.
+        let mut fill = |buf: &mut [u8]| {
+            for chunk in buf.chunks_mut(8) {
+                chunk.copy_from_slice(&r.next_u64().to_le_bytes()[..chunk.len()]);
+            }
         };
+        let device_seed = vmate_shared::device_sig::generate_seed_with_rng(&mut fill);
+        let (seal_secret, seal_key) = vmate_shared::mail_seal::generate_keypair_with_rng(fill);
         let stored_device = StoredDevice {
-            seed: hex32(&mut r),
-            seal_secret: hex32(&mut r),
-            seal_key: hex32(&mut r),
+            seed: device_seed,
+            seal_secret,
+            seal_key,
             refresh: Some(crate::remote::backend::identity::StoredRefresh {
                 server: EDGE_ORIGIN.to_owned(),
                 token: format!("vrt_init_{seed:016x}"),

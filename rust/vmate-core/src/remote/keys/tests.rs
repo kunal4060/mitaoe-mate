@@ -372,8 +372,10 @@ async fn the_sheet_shows_who_asked_and_a_no_sends_no_status() {
         200,
         json!([{
             "requestId": "r1",
-            "askedAt": 1_000_i64,
-            "expiresAt": 121_000_i64,
+            // Far future (2100): a request already expired never reaches
+            // the Asking sheet this test reads.
+            "askedAt": 4_102_444_680_000_i64,
+            "expiresAt": 4_102_444_800_000_i64,
             "wantCredentials": false,
             "asker": { "keyLabel": "Chrome on MacBook", "via": "extension", "ip": { "address": "203.0.113.7", "seen": true } },
         }]),
@@ -399,8 +401,8 @@ async fn the_sheet_shows_who_asked_and_a_no_sends_no_status() {
         })
         .collect();
     assert_eq!(asks.len(), 1);
-    assert_eq!(asks[0].asked_at, Some(1_000));
-    assert_eq!(asks[0].expires_at, Some(121_000));
+    assert_eq!(asks[0].asked_at, Some(4_102_444_680_000));
+    assert_eq!(asks[0].expires_at, Some(4_102_444_800_000));
     assert_eq!(
         asks[0].asker.as_ref().map(|a| a.key_label.as_str()),
         Some("Chrome on MacBook")

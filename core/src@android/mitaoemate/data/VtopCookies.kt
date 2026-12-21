@@ -825,25 +825,27 @@ object VtopCookies : CookiePort {
 
     override fun cookie(url: String): String? = guard("read", null) { jar.cookie(url) }
 
-    override fun setCookies(url: String, cookies: List<String>) = guard("store", Unit) {
-        // Generation captured at entry: if a sign-out/account-switch clear lands while
-        // this store is under way, the clear wins — neither the jar write nor the
-        // WebView mirror below may bring the previous account's cookies back.
-        val generation = jar.generation()
-        // Only the jar's accepted, host-only-normalized headers are mirrored: the raw
-        // response headers could carry Domain=mastersofterp.in, which Chromium would
-        // honour even though the jar rejected it.
-        val accepted = jar.setCookies(url, cookies, generation)
-        if (accepted.isEmpty()) return@guard
-        if (!webViewAttached) return@guard
-        synchronized(webViewLock) {
-            // Re-checked under the lock clear() holds while emptying Chromium: a mirror
-            // delayed past that clear is dropped, not applied to the emptied store
-            // (where syncFromWebView would later read it back into the jar).
-            if (!webViewAttached || jar.generation() != generation) return@synchronized
-            runCatching {
-                val cm = CookieManager.getInstance()
-                accepted.forEach { cm.setCookie(url, it) }
+    override fun setCookies(url: String, cookies: List<String>) {
+        guard("store", Unit) {
+            // Generation captured at entry: if a sign-out/account-switch clear lands while
+            // this store is under way, the clear wins — neither the jar write nor the
+            // WebView mirror below may bring the previous account's cookies back.
+            val generation = jar.generation()
+            // Only the jar's accepted, host-only-normalized headers are mirrored: the raw
+            // response headers could carry Domain=mastersofterp.in, which Chromium would
+            // honour even though the jar rejected it.
+            val accepted = jar.setCookies(url, cookies, generation)
+            if (accepted.isEmpty()) return@guard
+            if (!webViewAttached) return@guard
+            synchronized(webViewLock) {
+                // Re-checked under the lock clear() holds while emptying Chromium: a mirror
+                // delayed past that clear is dropped, not applied to the emptied store
+                // (where syncFromWebView would later read it back into the jar).
+                if (!webViewAttached || jar.generation() != generation) return@synchronized
+                runCatching {
+                    val cm = CookieManager.getInstance()
+                    accepted.forEach { cm.setCookie(url, it) }
+                }
             }
         }
     }

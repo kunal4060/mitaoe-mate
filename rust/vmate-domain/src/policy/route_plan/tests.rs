@@ -157,3 +157,20 @@ fn a_stale_result_does_not_clear_or_replace_a_newer_one() {
         })
     );
 }
+
+#[test]
+fn a_backwards_clock_jump_lets_the_next_failure_skip_again() {
+    let mut plan = plan(Route::Proxy);
+    plan.on_result(Route::Proxy, failed("502"), NOW);
+    // The wall clock jumps back past the failure: the skip is over, and
+    // observing that must retire the entry — otherwise its future
+    // timestamp refuses the next failure as stale and the route is
+    // never skipped again.
+    let jumped = NOW - 600;
+    assert!(plan.status(jumped).skipped.is_empty());
+    assert!(plan.active(Route::Proxy, jumped));
+    plan.on_result(Route::Proxy, failed("connect"), jumped);
+    assert!(!plan.active(Route::Proxy, jumped));
+    assert_eq!(plan.status(jumped).skipped[0].reason, "connect");
+    assert_eq!(plan.status(jumped).retry_in_secs, Some(SKIP_S));
+}

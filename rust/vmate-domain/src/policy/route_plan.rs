@@ -119,13 +119,20 @@ impl RoutePlan {
         self.chosen
     }
 
+    /// Drops skips that are no longer live at `now` (expired, or the wall
+    /// clock jumped back before the failure). Observed dead is dead: left
+    /// in place, the entry's future `failed_at` would also refuse the
+    /// next genuine failure as "stale" in [`Self::on_result`], so the
+    /// route could fail forever without ever being skipped again.
+    fn prune(&mut self, now: i64) {
+        self.skipped
+            .retain(|_, (failed_at, _)| skip_active(*failed_at, now));
+    }
+
     /// Whether `route` should be tried now: it is the chosen route and isn't skipped.
-    pub fn active(&self, route: Route, now: i64) -> bool {
-        self.chosen == route
-            && self
-                .skipped
-                .get(&route)
-                .is_none_or(|(failed_at, _)| !skip_active(*failed_at, now))
+    pub fn active(&mut self, route: Route, now: i64) -> bool {
+        self.prune(now);
+        self.chosen == route && !self.skipped.contains_key(&route)
     }
 
     pub fn on_result(&mut self, route: Route, outcome: Outcome, now: i64) {
@@ -169,7 +176,8 @@ impl RoutePlan {
         self.last = None;
     }
 
-    pub fn status(&self, now: i64) -> RouteStatus {
+    pub fn status(&mut self, now: i64) -> RouteStatus {
+        self.prune(now);
         let mut active_skips: Vec<(i64, SkippedRoute)> = self
             .skipped
             .iter()

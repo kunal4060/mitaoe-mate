@@ -282,7 +282,7 @@ mod tests {
             );
         }
         assert_eq!(
-            aes_decrypt("v2BT\nCNrPzbhMN1l+YP1ag==\r\n").as_deref(),
+            aes_decrypt("v2BT\nCrNrPzbhMN1l+YP1ag==\r\n").as_deref(),
             Ok(r#"{"result":"1"}"#)
         );
         assert_eq!(

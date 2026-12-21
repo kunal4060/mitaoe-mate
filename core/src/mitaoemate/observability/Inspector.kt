@@ -63,12 +63,12 @@ object Inspector {
      * streak, by class only: the log line itself is an append the next poll would read.
      */
     fun <T> tail(max: Int = 2000, watch: () -> Any? = { null }, read: (LogView) -> T): Flow<T> = flow {
-        val dir: String = run {
-            while (true) {
-                attachedDir?.let { return@run it }
-                delay(500.milliseconds)
-            }
+        var attached = attachedDir
+        while (attached == null) {
+            delay(500.milliseconds)
+            attached = attachedDir
         }
+        val dir: String = attached ?: error("attachedDir wait loop exited without a directory")
         LogView(dir, max.coerceAtLeast(1).toUInt()).use { view ->
             var watched: Any? = null
             var dirty = true

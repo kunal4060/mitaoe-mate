@@ -804,12 +804,20 @@ fn grade_details_wait_for_a_lane() {
             .map(drop)
         }
     });
-    let key = RunKey::Spec {
-        name: vtop_client::spec::GRADE_DETAILS.name,
-        args: "AP2025261000123".into(),
-        semester: Some(semester.into()),
-    };
+    // The key `saved` queues under, built the same way: hardcoding its
+    // args encoding here spun forever when that encoding changed.
+    let key = core.request_key(
+        vtop_client::spec::GRADE_DETAILS.name,
+        Some(semester),
+        &[("course_id", "AP2025261000123")],
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while !core.schedule.flight.is_running(&key) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "grade details never queued; asked: {:?}",
+            vtop.asked()
+        );
         std::thread::yield_now();
     }
     assert!(vtop.asked().is_empty(), "queued behind the lane");

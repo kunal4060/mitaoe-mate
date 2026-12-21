@@ -392,7 +392,7 @@ fun isSafeStagedFileName(name: String): Boolean =
         name.all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it in "._-" } &&
         SENSITIVE_NAME_PARTS.none { it in name.lowercase() }
 
-/** A plain `type/subtype` (or `*/*`-style) MIME type; anything else is refused, not guessed. */
+/** A plain `type/subtype` (or star-slash-star-style) MIME type; anything else is refused, not guessed. */
 fun isSafeShareMime(mime: String): Boolean {
     val parts = mime.trim().lowercase().split('/')
     if (parts.size != 2) return false
@@ -458,7 +458,7 @@ fun containsPaymentLink(text: String): Boolean {
     // An intent URI naming a payment scheme (`#Intent;scheme=phonepe;end`)
     // is that app's deep link with the scheme in a parameter.
     if (PAYMENT_LINK_SCHEMES.any { "scheme=$it" in lower }) return true
-    for rawToken in text.split(Regex("\\s+"))) {
+    for (rawToken in text.split(Regex("\\s+"))) {
         // Fold fullwidth spellings first: `ｕｐｉ：／／ｐａｙ` and
         // `razorpay。com/plink` are the links they spell to a browser.
         val token = normalizedPaymentText(rawToken)

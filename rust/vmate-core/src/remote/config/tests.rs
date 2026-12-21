@@ -532,10 +532,20 @@ fn background_sync_keeps_its_cooldown_revalidates_and_fails_open() {
     sync(&phone);
     assert_eq!(phone.http.hops(), 2, "a 304 restarts the cooldown");
 
-    // Unreachable, then garbage: the kept config stays in force.
+    // Unreachable, then garbage: the kept config stays in force. A failed
+    // attempt also starts the cooldown, so the garbage answer is only
+    // fetched once that has passed too.
     phone.clock.advance(CONFIG_BG_COOLDOWN_SECS * 1000);
     sync(&phone);
+    assert_eq!(phone.http.hops(), 3);
     phone.http.reply(Ok((200, Vec::new(), b"<html>".to_vec())));
+    sync(&phone);
+    assert_eq!(
+        phone.http.hops(),
+        3,
+        "a failed attempt restarts the cooldown"
+    );
+    phone.clock.advance(CONFIG_BG_COOLDOWN_SECS * 1000);
     sync(&phone);
     assert_eq!(phone.http.hops(), 4);
     assert!(phone.core.paused_for("background_sync").is_some());

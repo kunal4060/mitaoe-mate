@@ -146,16 +146,18 @@ actual object Downloads {
         }
     }
 
-    suspend fun delete(uri: Uri) = lock.withLock {
-        val context = app ?: return@withLock
-        // Bookkeeping first: if the Forget persist fails it throws and entry and file
-        // both stay, so the delete can simply be retried. Deleting the file first
-        // would leave the entry pointing at a file that is gone.
-        val core = AppCore.await()
-        withContext(Dispatchers.IO) { core.downloadAction("downloads.delete", DownloadAction.Forget(uri.toString())) }
-        // NonCancellable: the Forget has landed, so a cancelled caller must not strand the
-        // file in the folder for Docs reconcile to resurrect as a new document.
-        withContext(NonCancellable + Dispatchers.IO) { delete(context, uri) }
+    suspend fun delete(uri: Uri) {
+        lock.withLock {
+            val context = app ?: return@withLock
+            // Bookkeeping first: if the Forget persist fails it throws and entry and file
+            // both stay, so the delete can simply be retried. Deleting the file first
+            // would leave the entry pointing at a file that is gone.
+            val core = AppCore.await()
+            withContext(Dispatchers.IO) { core.downloadAction("downloads.delete", DownloadAction.Forget(uri.toString())) }
+            // NonCancellable: the Forget has landed, so a cancelled caller must not strand the
+            // file in the folder for Docs reconcile to resurrect as a new document.
+            withContext(NonCancellable + Dispatchers.IO) { delete(context, uri) }
+        }
     }
 
     fun exists(uri: Uri): Boolean = runCatching { ctx.contentResolver.openFileDescriptor(uri, "r")?.use { true } ?: false }.getOrDefault(false)
@@ -165,7 +167,7 @@ actual object Downloads {
      * default folder Android shows the app only the files it saved itself. Disk/binder: off the
      * main thread.
      */
-    internal fun list(): List<FolderFile>? = runCatching {
+    internal fun list(): List<FolderFile>? = runCatching<List<FolderFile>?> {
         // Mid-move the folder is a partial view (new folder, files still
         // arriving, index not yet remapped): null, so reconcile defers.
         if (moving) return@runCatching null
@@ -184,7 +186,7 @@ actual object Downloads {
                 val sizeCol = c.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
                 val mimeCol = c.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
                 if (idCol < 0 || nameCol < 0 || sizeCol < 0 || mimeCol < 0) return@use null
-                buildList {
+                buildList<FolderFile> {
                     while (c.moveToNext()) {
                         if (c.getString(mimeCol) == DocumentsContract.Document.MIME_TYPE_DIR) continue
                         // One provider row with no id/name must not lose the whole listing
@@ -203,7 +205,7 @@ actual object Downloads {
                 val nameCol = c.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
                 val sizeCol = c.getColumnIndex(MediaStore.MediaColumns.SIZE)
                 if (idCol < 0 || nameCol < 0 || sizeCol < 0) return@use null
-                buildList {
+                buildList<FolderFile> {
                     while (c.moveToNext()) {
                         val name = c.getString(nameCol)?.takeIf { it.isNotEmpty() } ?: continue
                         add(FolderFile(android.content.ContentUris.withAppendedId(MediaStore.Downloads.EXTERNAL_CONTENT_URI, c.getLong(idCol)).toString(), name, c.getLong(sizeCol).coerceAtLeast(0)))
@@ -226,7 +228,7 @@ actual object Downloads {
                 return@runCatching null
             }
             val seen = mutableSetOf<String>()
-            buildList {
+            buildList<FolderFile> {
                 for (root in downloadRoots(ctx)) {
                     if (!root.isDirectory) continue
                     val files = root.listFiles() ?: return@runCatching null
