@@ -70,7 +70,7 @@ jobs:
       - name: Build Rust library
         env:
           ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
-        run: mise run rust-android
+        run: bash scripts/ci-annotate.sh rust-android mise run rust-android
       - name: Cache Kotlin Toolchain downloads
         uses: actions/cache@v4
         with:
@@ -89,8 +89,9 @@ jobs:
         run: |
           echo "ANDROID_HOME=${ANDROID_HOME:-unset} ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-unset}"
           ls "${ANDROID_HOME:-/nonexistent}/platforms" 2>/dev/null || echo "no platforms dir under ANDROID_HOME"
+          echo "::notice title=Android SDK::ANDROID_HOME=${ANDROID_HOME:-unset} platforms=$(ls "${ANDROID_HOME:-/nonexistent}/platforms" 2>/dev/null | tr '\n' ' ')"
       - name: Build app
-        run: ./kotlin build
+        run: bash scripts/ci-annotate.sh kotlin-build ./kotlin build
       # Both ABIs' native libraries must be inside the APK; a missing .so would
       # otherwise only surface as a crash on a phone.
       - name: Verify APK contents
@@ -110,4 +111,4 @@ jobs:
           if-no-files-found: error
           retention-days: 30
       - name: Test
-        run: ./kotlin test
+        run: bash scripts/ci-annotate.sh kotlin-test ./kotlin test
