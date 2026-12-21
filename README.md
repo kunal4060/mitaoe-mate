@@ -21,9 +21,16 @@ Unofficial student companion app for **MIT Academy of Engineering (MITAOE), Alan
 
 ## Approach
 
-Architecture inspired by [Vitap Mate](https://github.com/itsAster0/vitap-mate) (MIT licensed): a fast native core, cache-first offline data, background sync with a "what changed" inbox, and credentials that never leave the student's phone.
+Same technique and design language as [Vitap Mate](https://github.com/itsAster0/vitap-mate) (MIT licensed):
 
-MITAOE runs a MasterSoft/IITMS ERP (`mitaoe.mastersofterp.in`). The data layer will be built against whatever that ERP actually exposes, verified first — no assumptions.
+- **Rust is the app, Kotlin is the shell** — core logic in Rust, UI in Kotlin + Compose
+- **Authenticated session + page parsing** to bring ERP data into the app, the same way Vitap Mate brings VTOP data in — no official API needed
+- **Cache-first, offline-first** — parsed data stored on-device, app opens instantly without network
+- **Background sync + "what changed" inbox** — attendance/marks/timetable changes surfaced as diffs
+- **Same design** — clean cards, today-first home, attendance rings, timetable grid, themes and widgets in the Vitap Mate style (own name and branding)
+- Credentials sealed with the Android Keystore, never leave the student's phone
+
+MITAOE runs a MasterSoft/IITMS ERP (`mitaoe.mastersofterp.in`). The parsers will be built against what that ERP actually returns, verified first — no assumptions.
 
 ## Privacy
 
