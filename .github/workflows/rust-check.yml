@@ -1,0 +1,102 @@
+name: Rust Check
+on:
+  push:
+    branches: [main]
+    paths:
+      - "rust/**"
+      - ".github/workflows/rust-check.yml"
+  pull_request:
+    paths:
+      - "rust/**"
+      - ".github/workflows/rust-check.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: rust-check-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  check:
+    name: Rust workspace (fmt, clippy, test)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      # Same pinned nightly as rust/rust-toolchain.toml (the Android .so needs
+      # -Zbuild-std and -Zfmt-debug=shallow); explicit so a toolchain-file edit
+      # that breaks CI is visible in this file's diff too.
+      - uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: nightly-2026-11-01
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+          cache-on-failure: true
+      # Mirrors `mise run check-rust`, minus cargo deny (its own job below).
+      - name: Format
+        run: cargo fmt --check
+      - name: Feature-isolation checks
+        run: |
+          cargo check -p vmate-domain -p vtop-analytics
+          cargo check -p vmate-core --no-default-features
+          cargo check -p vtop-client --no-default-features
+          cargo check -p vtop-proof --no-default-features
+          cargo check -p vmate-server --no-default-features
+          cargo check -p vmate-ffi --no-default-features
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Test
+        run: cargo test --workspace
+  erp-proto:
+    # Standalone crate under rust/ (own empty [workspace] table, not a member
+    # of the parent workspace), so --workspace above never sees it. Check it
+    # separately or it would land with no CI at all.
+    name: erp-proto (standalone crate)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: rust/erp-proto
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: nightly-2026-11-01
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust/erp-proto
+          cache-on-failure: true
+      - name: Format
+        run: cargo fmt --check
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Test
+        run: cargo test
+  deny:
+    name: cargo deny (advisories, licences)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny
+      # rust/deny.toml: targets, licence allow-list, one documented RUSTSEC
+      # ignore. Separate job: a new advisory can turn this red without any
+      # code change, and that should not mask fmt/clippy/test results.
+      - name: cargo deny check
+        run: cargo deny check

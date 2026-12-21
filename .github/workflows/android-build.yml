@@ -1,0 +1,113 @@
+name: App Build
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "**/*.md"
+      - "docs/**"
+  pull_request:
+    paths-ignore:
+      - "**/*.md"
+      - "docs/**"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: android-build-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  MISE_AUTO_INSTALL: "false"
+jobs:
+  detekt:
+    name: Kotlin lint (detekt)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      DETEKT: "1.23.8"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@v2
+        with:
+          install_args: java
+          cache: true
+      - name: Run detekt
+        run: |
+          curl -fLo detekt.jar "https://github.com/detekt/detekt/releases/download/v$DETEKT/detekt-cli-$DETEKT-all.jar"
+          java -jar detekt.jar --input app/src,shell/src,core/src,core/src@android,core/src@ios,design/src,design/src@android,design/src@ios,widgets/src,features,themes \
+            --excludes '**/VmateFfi*.kt' --config detekt.yml --build-upon-default-config
+  build-apk:
+    name: Build APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@v2
+        with:
+          install_args: java kotlin-toolchain
+          cache: true
+      - uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: nightly-2026-11-01
+          components: rust-src
+          targets: aarch64-linux-android,armv7-linux-androideabi
+      - name: Install boltffi_cli
+        run: cargo install boltffi_cli --version 0.32.1 --locked
+      - name: Set up Android NDK
+        id: ndk
+        uses: nttld/setup-ndk@v1.6.0
+        with:
+          ndk-version: r28c
+          add-to-path: false
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+          cache-on-failure: true
+      # Local-only build: no VMATE_SERVER_URL, so no default backend is baked in.
+      - name: Build Rust library
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+        run: mise run rust-android
+      - name: Cache Kotlin Toolchain downloads
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/JetBrains/Kotlin
+            !~/.cache/JetBrains/Kotlin/telemetry
+            ~/.gradle/caches
+            ~/.gradle/wrapper/dists
+            !~/.gradle/caches/**/*.lock
+          key: kotlin-deps-${{ runner.os }}-${{ hashFiles('kotlin', 'project.yaml', '**/module.yaml') }}
+          restore-keys: kotlin-deps-${{ runner.os }}-
+      # No setup-android step: this relies on the runner image's preinstalled SDK
+      # (ANDROID_HOME) or the Kotlin toolchain provisioning its own. Print what is
+      # there so a compileSdk/platform failure is diagnosable from the log alone.
+      - name: Show Android SDK
+        run: |
+          echo "ANDROID_HOME=${ANDROID_HOME:-unset} ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-unset}"
+          ls "${ANDROID_HOME:-/nonexistent}/platforms" 2>/dev/null || echo "no platforms dir under ANDROID_HOME"
+      - name: Build app
+        run: ./kotlin build
+      # Both ABIs' native libraries must be inside the APK; a missing .so would
+      # otherwise only surface as a crash on a phone.
+      - name: Verify APK contents
+        run: |
+          apk=build/tasks/_app_buildAndroidDebug/gradle-project-debug.apk
+          test -f "$apk"
+          for abi in arm64-v8a armeabi-v7a; do
+            unzip -l "$apk" | grep -q "lib/$abi/libvmate_ffi.so" || { echo "$apk is missing $abi libvmate_ffi.so" >&2; exit 1; }
+          done
+          ls -lh "$apk"
+      # Upload before the tests so a test failure still leaves a usable APK.
+      - name: Upload debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: mitaoemate-debug-apk
+          path: build/tasks/_app_buildAndroidDebug/gradle-project-debug.apk
+          if-no-files-found: error
+          retention-days: 30
+      - name: Test
+        run: ./kotlin test
