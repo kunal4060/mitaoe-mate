@@ -1,0 +1,42 @@
+package mitaoemate.features.calendar
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.*
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import mitaoemate.core.CalendarDay
+import mitaoemate.ui.AppTheme
+import mitaoemate.ui.Dot
+import mitaoemate.ui.StatusChip
+import mitaoemate.ui.formatDay
+import mitaoemate.ui.neutralTone
+import mitaoemate.ui.nums
+
+@Composable
+fun DayLine(day: CalendarDay, today: Int, modifier: Modifier = Modifier) {
+    val scheme = MaterialTheme.colorScheme
+    val tone = day.mark?.let { markTone(it) }
+    val away = when (val d = day.day - today) {
+        0 -> "Today"
+        1 -> "Tomorrow"
+        -1 -> "1 day ago"
+        else -> if (d > 0) "In $d days" else "${-d} days ago"
+    }
+    Row(
+        modifier.fillMaxWidth().background(tone?.subtle ?: scheme.surfaceContainerHigh, MaterialTheme.shapes.large).padding(horizontal = 14.dp, vertical = 10.dp).testTag("calendar.selected"),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        val hollow = day.mark?.let(::hollow) == true
+        if (tone != null) Dot(size = 8.dp, color = if (hollow) Color.Transparent else tone.base, ring = if (hollow) tone.base else null)
+        Column(Modifier.weight(1f)) {
+            Text(formatDay(day.day, "EEE d MMM"), style = MaterialTheme.typography.labelLarge.nums(color = scheme.onSurface))
+            Text(day.label.ifBlank { "Not on the calendar" }, style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
+        }
+        StatusChip(away, (tone ?: neutralTone).copy(subtle = AppTheme.colors.card), Modifier.testTag("calendar.selected.away"))
+    }
+}

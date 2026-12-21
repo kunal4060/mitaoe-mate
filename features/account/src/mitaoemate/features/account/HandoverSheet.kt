@@ -1,0 +1,265 @@
+package mitaoemate.features.account
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.*
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.*
+import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.style.TextAlign
+import com.composables.icons.lucide.Bot
+import com.composables.icons.lucide.Check
+import com.composables.icons.lucide.Globe
+import com.composables.icons.lucide.KeyRound
+import com.composables.icons.lucide.Lucide
+import com.composables.icons.lucide.Puzzle
+import com.composables.icons.lucide.TimerOff
+import com.composables.icons.lucide.TriangleAlert
+import kotlinx.coroutines.delay
+import mitaoemate.core.ConsentAnswer
+import mitaoemate.core.ConsentAsk
+import mitaoemate.core.HandoverAnswer
+import mitaoemate.core.HandoverAsk
+import mitaoemate.core.HandoverSheetPhase
+import mitaoemate.data.AppStore
+import mitaoemate.data.Consent
+import mitaoemate.data.byAiApp
+import mitaoemate.data.who
+import mitaoemate.platform.nowMs
+import mitaoemate.ui.AppSheet
+import mitaoemate.ui.AppTheme
+import mitaoemate.ui.Button
+import mitaoemate.ui.ButtonVariant
+import mitaoemate.ui.Space
+import mitaoemate.ui.agoMs
+import mitaoemate.ui.nums
+import mitaoemate.ui.rememberHaptics
+import mitaoemate.ui.rememberNow
+import androidx.compose.foundation.background
+import androidx.compose.ui.unit.dp
+
+private const val SENT_CLOSE_MS = 2_500L
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class, ExperimentalComposeUiApi::class)
+@Composable
+fun HandoverSheet() {
+    val shown = AppStore.view.consent as? ConsentAsk.Handover ?: return
+    val haptics = rememberHaptics()
+    val scheme = MaterialTheme.colorScheme
+    fun close() {
+        val mapped = ConsentAnswer.Handover(
+            if (shown.phase is HandoverSheetPhase.Asking) HandoverAnswer.DENY else HandoverAnswer.DISMISS,
+        )
+        Consent.answer(shown.flow, shown.id, mapped)
+    }
+    if (shown.phase is HandoverSheetPhase.Sent) LaunchedEffect(shown) {
+        haptics.confirm()
+        delay(SENT_CLOSE_MS)
+        close()
+    }
+    AppSheet(::close, "handover.sheet", haptic = false) {
+        // No taps through an overlay another app draws over the sheet (tapjacking).
+        GuardTapjacking()
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = Space.xl).padding(bottom = Space.lg),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            val ask = shown.ask
+            Hero(shown)
+            Text(
+                title(shown),
+                Modifier.fillMaxWidth().semantics { heading() }.testTag("handover.title"),
+                style = MaterialTheme.typography.headlineSmall,
+                color = scheme.onSurface,
+                textAlign = TextAlign.Center,
+            )
+            Text(
+                subtitle(shown),
+                Modifier.padding(top = 8.dp),
+                style = MaterialTheme.typography.bodyMedium,
+                color = scheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
+            Details(ask, Modifier.padding(top = 20.dp))
+            if (shown.phase is HandoverSheetPhase.Asking) Countdown(ask, Modifier.padding(top = 14.dp))
+            Actions(
+                shown.phase,
+                Modifier.padding(top = 16.dp),
+                onAnswer = { approve ->
+                    if (shown.phase !is HandoverSheetPhase.Asking) return@Actions
+                    if (approve) haptics.confirm()
+                    Consent.answer(
+                        shown.flow,
+                        shown.id,
+                        ConsentAnswer.Handover(if (approve) HandoverAnswer.APPROVE else HandoverAnswer.DENY),
+                    )
+                },
+                onClose = ::close,
+            )
+            ServerFooter(ask.server, Modifier.padding(top = 14.dp))
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun Hero(shown: ConsentAsk.Handover) {
+    val tones = AppTheme.tones
+    val look = when (shown.phase) {
+        HandoverSheetPhase.Sent -> HeroLook(MaterialShapes.Sunny, tones.success.subtle, tones.success.onSubtle, Lucide.Check)
+        is HandoverSheetPhase.Failed -> HeroLook(MaterialShapes.Cookie7Sided, tones.danger.subtle, tones.danger.onSubtle, Lucide.TriangleAlert)
+        HandoverSheetPhase.Expired -> HeroLook(MaterialShapes.Cookie7Sided, MaterialTheme.colorScheme.surfaceContainerHighest, MaterialTheme.colorScheme.onSurfaceVariant, Lucide.TimerOff)
+        else -> HeroLook(MaterialShapes.Cookie7Sided, tones.accent, tones.onAccent, if (shown.ask.byAiApp) Lucide.Bot else Lucide.Puzzle)
+    }
+    Box(Modifier.padding(bottom = 14.dp).size(64.dp).background(look.background, look.shape.toShape()), Alignment.Center) {
+        Icon(look.icon, null, Modifier.size(28.dp), tint = look.tint)
+    }
+}
+
+private data class HeroLook(val shape: androidx.graphics.shapes.RoundedPolygon, val background: Color, val tint: Color, val icon: ImageVector)
+
+private fun title(shown: ConsentAsk.Handover) = when (shown.phase) {
+    HandoverSheetPhase.Asking, HandoverSheetPhase.Sending -> "Sign in ${shown.ask.who}?"
+    HandoverSheetPhase.Sent -> "${shown.ask.who} is signed in"
+    is HandoverSheetPhase.Failed -> "Couldn't sign in ${shown.ask.who}"
+    HandoverSheetPhase.Expired -> "This request expired"
+}
+
+private fun subtitle(shown: ConsentAsk.Handover) = when (val phase = shown.phase) {
+    HandoverSheetPhase.Asking -> if (shown.ask.byAiApp) {
+        "This AI app wants to sign in to ERP directly to view a page it can't read otherwise."
+    } else {
+        "Wants to sign you in to ERP in this browser."
+    }
+    HandoverSheetPhase.Sending -> "Signing in to VTOP…"
+    HandoverSheetPhase.Sent -> "ERP is opening there. This closes in a moment."
+    is HandoverSheetPhase.Failed -> phase.reason
+    HandoverSheetPhase.Expired -> "It waited too long. Ask again from ${shown.ask.who}."
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun Details(ask: HandoverAsk, modifier: Modifier = Modifier) {
+    val tones = AppTheme.tones
+    val now by rememberNow(1_000)
+    Column(modifier.fillMaxWidth().clip(MaterialTheme.shapes.largeIncreased), verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
+        DetailRow(
+            Lucide.KeyRound,
+            "App",
+            ask.who,
+            tag = "handover.key",
+            chip = DetailChip(if (ask.byAiApp) "AI app" else "Extension", tones.accentTone.subtle, tones.accentTone.onSubtle),
+        )
+        ask.asker?.ip?.let { ip ->
+            DetailRow(
+                Lucide.Globe,
+                "Asked from",
+                ip.address,
+                tag = "handover.ip",
+                mono = true,
+                note = ask.askedAt?.let { "Asked ${agoMs(it, now, seconds = true)}" },
+                chip = if (ip.seen) DetailChip("Seen before", tones.success.subtle, tones.success.onSubtle) else DetailChip("New network", tones.warning.subtle, tones.warning.onSubtle),
+                warn = !ip.seen,
+            )
+        }
+    }
+}
+
+private data class DetailChip(val text: String, val background: Color, val content: Color)
+
+@Composable
+private fun DetailRow(icon: ImageVector, label: String, value: String, tag: String, mono: Boolean = false, note: String? = null, chip: DetailChip? = null, warn: Boolean = false) {
+    val scheme = MaterialTheme.colorScheme
+    val tones = AppTheme.tones
+    Row(
+        Modifier.fillMaxWidth().background(scheme.surfaceContainerHigh, MaterialTheme.shapes.extraSmall).padding(horizontal = 14.dp, vertical = 12.dp).testTag(tag),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Box(
+            Modifier.size(36.dp).background(if (warn) tones.warning.subtle else scheme.surfaceContainerHighest, MaterialTheme.shapes.medium),
+            Alignment.Center,
+        ) { Icon(icon, null, Modifier.size(18.dp), tint = if (warn) tones.warning.onSubtle else tones.accentTone.base) }
+        Column(Modifier.weight(1f)) {
+            Text(label, style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant)
+            Text(
+                value,
+                style = MaterialTheme.typography.titleMedium.let { if (mono) it.nums() else it },
+                color = scheme.onSurface,
+            )
+            note?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant) }
+        }
+        chip?.let {
+            Text(
+                it.text,
+                Modifier.background(it.background, AppTheme.shapes.pill).padding(horizontal = 10.dp, vertical = 4.dp),
+                style = MaterialTheme.typography.labelMedium,
+                color = it.content,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun Countdown(ask: HandoverAsk, modifier: Modifier = Modifier) {
+    val expiresAt = ask.expiresAt ?: return
+    val scheme = MaterialTheme.colorScheme
+    val now by rememberNow(1_000)
+    val total = remember(ask) { (expiresAt - (ask.askedAt ?: nowMs())).coerceAtLeast(1) }
+    val left = (expiresAt - now).coerceAtLeast(0)
+    Row(modifier.fillMaxWidth().testTag("handover.countdown"), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        LinearWavyProgressIndicator(
+            progress = { (left.toFloat() / total).coerceIn(0f, 1f) },
+            modifier = Modifier.weight(1f),
+            color = AppTheme.tones.accentTone.base,
+            trackColor = scheme.surfaceContainerHighest,
+        )
+        Text("${left / 60_000}:${(left / 1000 % 60).toString().padStart(2, '0')} left", style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant)
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun Actions(phase: HandoverSheetPhase, modifier: Modifier = Modifier, onAnswer: (Boolean) -> Unit, onClose: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        val tall = Modifier.heightIn(min = 56.dp)
+        when (phase) {
+            HandoverSheetPhase.Asking, HandoverSheetPhase.Sending -> {
+                val sending = phase is HandoverSheetPhase.Sending
+                Button(
+                    if (sending) null else { { onAnswer(false) } },
+                    tall.weight(1f).testTag("handover.deny"),
+                    variant = ButtonVariant.Tonal,
+                ) { Text("Deny", maxLines = 1) }
+                Button(
+                    if (sending) null else { { onAnswer(true) } },
+                    tall.weight(1.4f).testTag("handover.approve"),
+                ) {
+                    if (sending) LoadingIndicator(Modifier.size(28.dp), color = scheme.onSurfaceVariant) else Text("Approve", maxLines = 1)
+                }
+            }
+            else -> Button(
+                onClose,
+                tall.weight(1f).testTag("handover.close"),
+                variant = ButtonVariant.Tonal,
+            ) { Text(if (phase is HandoverSheetPhase.Sent) "Done" else "Close", maxLines = 1) }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun ServerFooter(server: String, modifier: Modifier = Modifier) {
+    val scheme = MaterialTheme.colorScheme
+    Row(modifier.testTag("handover.server"), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Box(Modifier.size(14.dp).background(scheme.onSurfaceVariant, MaterialShapes.Flower.toShape()))
+        Text("Via ", style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+        Text(server, Modifier.padding(start = 0.dp), style = MaterialTheme.typography.labelMedium, color = scheme.onSurface)
+    }
+}

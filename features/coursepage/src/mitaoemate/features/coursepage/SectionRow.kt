@@ -1,0 +1,80 @@
+package mitaoemate.features.coursepage
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.*
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.composables.icons.lucide.Check
+import com.composables.icons.lucide.ChevronRight
+import com.composables.icons.lucide.Lucide
+import mitaoemate.core.CourseSection
+import mitaoemate.data.Settings
+import mitaoemate.ui.AppTheme
+import mitaoemate.ui.Space
+import mitaoemate.ui.ToneBadge
+import mitaoemate.ui.tappable
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+internal fun SectionRow(section: CourseSection, selected: Boolean, onPress: () -> Unit, modifier: Modifier = Modifier) {
+    val scheme = MaterialTheme.colorScheme
+    val accent = AppTheme.tones.accentTone
+    val mine = Settings.current.calculatedInsights && section.mine
+    Card(
+        modifier.fillMaxWidth()
+            .tappable(onPress, section.faculty, Role.Button, haptic = true, pressedScale = 0.98f)
+            .testTag("coursepage.section.${section.classId}"),
+        shape = AppTheme.shapes.large,
+        colors = CardDefaults.cardColors(containerColor = if (selected) accent.subtle else AppTheme.colors.card),
+    ) {
+        Row(Modifier.padding(horizontal = Space.lg, vertical = Space.md), verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier.size(42.dp).background(
+                    if (mine) AppTheme.tones.accent else scheme.secondaryContainer,
+                    if (mine) MaterialShapes.Cookie9Sided.toShape() else AppTheme.shapes.pill,
+                ),
+                Alignment.Center,
+            ) {
+                Text(
+                    initials(section.faculty),
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.W700),
+                    color = if (mine) AppTheme.tones.onAccent else scheme.onSecondaryContainer,
+                )
+            }
+            Spacer(Modifier.width(Space.md))
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        section.faculty,
+                        Modifier.weight(1f, fill = false),
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.W700),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (mine) {
+                        Spacer(Modifier.width(Space.sm))
+                        ToneBadge("YOURS", tone = accent)
+                    }
+                }
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    listOf(section.slot, section.school).filter { it.isNotBlank() }.joinToString(" · "),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = scheme.onSurfaceVariant,
+                )
+            }
+            Icon(
+                if (selected) Lucide.Check else Lucide.ChevronRight,
+                null,
+                Modifier.size(16.dp),
+                tint = if (selected) accent.base else scheme.onSurfaceVariant,
+            )
+        }
+    }
+}

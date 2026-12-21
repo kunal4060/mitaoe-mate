@@ -1,0 +1,275 @@
+package mitaoemate.features.account
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.*
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.*
+import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.ui.platform.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.*
+import com.composables.icons.lucide.BellOff
+import com.composables.icons.lucide.Copy
+import com.composables.icons.lucide.Globe
+import com.composables.icons.lucide.KeyRound
+import com.composables.icons.lucide.Download
+import com.composables.icons.lucide.ExternalLink
+import com.composables.icons.lucide.Link
+import com.composables.icons.lucide.Smartphone
+import mitaoemate.core.KeyOwner
+import mitaoemate.core.KeyPhone
+import com.composables.icons.lucide.Lucide
+import com.composables.icons.lucide.Scan
+import com.composables.icons.lucide.Sparkles
+import kotlinx.coroutines.launch
+import mitaoemate.core.AccessKey
+import mitaoemate.core.ConnectedApps
+import mitaoemate.core.Core
+import mitaoemate.core.KeyKind
+import mitaoemate.core.LiveTopic
+import mitaoemate.core.ServerPush
+import mitaoemate.core.SettingChange
+import mitaoemate.data.AppStore
+import mitaoemate.data.Foreground
+import mitaoemate.data.ProblemKind
+import mitaoemate.data.Settings
+import mitaoemate.data.rememberLive
+import mitaoemate.observability.Log
+import mitaoemate.platform.Platform
+import mitaoemate.ui.AppDialog
+import mitaoemate.ui.AppTheme
+import mitaoemate.ui.Button
+import mitaoemate.ui.CONNECTED_APPS
+import mitaoemate.ui.Chevron
+import mitaoemate.ui.GroupItem
+import mitaoemate.ui.InviteOnlyView
+import mitaoemate.ui.ListGroup
+import mitaoemate.ui.LiveProblemBanner
+import mitaoemate.ui.Page
+import mitaoemate.ui.Pips
+import mitaoemate.ui.ProblemView
+import mitaoemate.ui.ProofProgress
+import mitaoemate.ui.ServerCalls
+import mitaoemate.ui.ServerLoad
+import mitaoemate.ui.Space
+import mitaoemate.ui.Tile
+import mitaoemate.ui.after
+import mitaoemate.ui.ago
+import mitaoemate.ui.ready
+import mitaoemate.ui.rememberHaptics
+import mitaoemate.ui.rememberServer
+import mitaoemate.ui.rememberServerActions
+import mitaoemate.ui.showToast
+
+/** The extension's latest build (Chrome zip and signed Firefox add-on), replaced by CI. */
+private const val EXTENSION_URL = "https://github.com/kunal4060/mitaoe-mate"
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+fun ConnectedAppsScreen() {
+    val scope = rememberCoroutineScope()
+    val uri = LocalUriHandler.current
+    val mcpUrl = rememberServer() + "/mcp"
+    var phase by remember { mutableStateOf<ServerLoad<ConnectedApps>>(ServerLoad.Loading) }
+    var pairing by remember { mutableStateOf(false) }
+    var newMcp by remember { mutableStateOf(false) }
+    var signIns by remember { mutableStateOf(false) }
+    var opened by remember { mutableStateOf<AccessKey?>(null) }
+    val deviceAuth = rememberDeviceAuth()
+    val haptics = rememberHaptics()
+    var busy by remember { mutableStateOf(false) }
+    var moving by remember { mutableStateOf<KeyPhone?>(null) }
+    val actions = rememberServerActions(appsCall)
+
+    val connectedAppsEnabled = AppStore.view.features.connectedApps
+
+    fun load() {
+        scope.launch { phase = phase.after(appsCall("load") { c, f -> c.connectedApps(f) }) }
+    }
+    LaunchedEffect(connectedAppsEnabled) {
+        if (connectedAppsEnabled) {
+            phase = ServerLoad.Loading
+            load()
+        }
+    }
+    val change by rememberLive(LiveTopic.ACCOUNT, connectedAppsEnabled && phase is ServerLoad.Ready)
+    LaunchedEffect(change) { if (connectedAppsEnabled && change > 0) load() }
+    fun change(title: String, name: String, done: String, call: suspend (Core, String) -> Unit) {
+        deviceAuth.confirm(title) {
+            scope.launch {
+                busy = true
+                appsCall(name, call).onSuccess { haptics.confirm(); showToast(done, ""); load() }.onFailure { haptics.reject() }
+                busy = false
+            }
+        }
+    }
+
+    val failedInvite = (phase as? ServerLoad.Failed)?.problem?.takeIf { it.kind == ProblemKind.INVITE_REQUIRED }
+    val inviteRequired = !connectedAppsEnabled || failedInvite != null
+
+    Page("Connected apps", CONNECTED_APPS) { padding ->
+        if (inviteRequired) {
+            Box(
+                Modifier.fillMaxSize().padding(padding).padding(horizontal = Space.xl, vertical = Space.lg),
+                contentAlignment = Alignment.TopCenter,
+            ) {
+                InviteOnlyView(
+                    modifier = Modifier.fillMaxSize(),
+                    message = failedInvite?.message,
+                    fillHeight = true,
+                )
+            }
+        } else LazyColumn(contentPadding = padding) {
+            if (phase is ServerLoad.Ready) item { LiveProblemBanner(LiveTopic.ACCOUNT, ::load) }
+            item {
+                ListGroup("Add", footer = "Use the browser extension for one-click ERP sign-in in Chrome or Firefox, or connect AI apps like Claude to check your classes and marks. Neither sees your password.") {
+                    Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
+                        Tile("Pair an app", "connected_apps.pair", Lucide.Scan, MaterialShapes.Cookie9Sided.toShape(), "Scan the QR code from the browser extension or an AI app", true, Modifier.weight(1f), onClick = { pairing = true })
+                        Tile("Copy AI app link", "connected_apps.copy_mcp", Lucide.Copy, MaterialShapes.Sunny.toShape(), "Paste into Claude or another MCP-compatible AI app, then scan the code it shows", false, Modifier.weight(1f), onClick = { copy("AI app link", mcpUrl) })
+                    }
+                    GroupItem("Create an access key", "connected_apps.new_mcp", Lucide.KeyRound, "For AI apps that ask for an API key instead of QR pairing", onClick = { newMcp = true }, trailing = { Chevron() })
+                    GroupItem("Get the extension", "connected_apps.get_extension", Lucide.Download, "Download for Chrome or Firefox from GitHub", onClick = { uri.openUri(EXTENSION_URL) }, trailing = { Icon(Lucide.ExternalLink, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) })
+                }
+            }
+            when (val p = phase) {
+                is ServerLoad.Ready -> item {
+                    val current = p.value
+                    ListGroup("Connected", footer = "Up to 10 connections. Remove any you no longer use to cut off access immediately.", titleEnd = if (current.linked) "${current.keys.size} of 10" else null, belowTitle = if (current.linked) ({ Pips(current.keys.size, 10) }) else null) {
+                        // After a reinstall: the server lists the account's keys only to a linked phone.
+                        if (!current.linked) GroupItem(
+                            "Link this phone",
+                            "connected_apps.link",
+                            Lucide.Link,
+                            "Your keys show once this phone is linked to your account",
+                            enabled = !busy,
+                            onClick = { change("Link this phone", "link", "Phone linked") { c, f -> c.linkPhone(f) } },
+                            trailing = { Chevron() },
+                        ) else if (current.keys.isEmpty()) GroupItem("No keys yet", "connected_apps.empty", Lucide.KeyRound, "Pair a browser or an AI app above")
+                        if (current.keys.isNotEmpty()) PushWarning(current.push)
+                        current.keys.forEach { key ->
+                            GroupItem(key.label, "connected_apps.key.${key.id}", key.kind.icon, onClick = { opened = key }, trailing = { Chevron() }, iconShape = key.kind.shape, below = { KeyTags(key) })
+                        }
+                    }
+                    if (current.elsewhere.isNotEmpty()) ListGroup("On another device", footer = "Connected apps ask the phone that paired them to approve sign-ins. Reinstalled the app? Move them to this phone.") {
+                        current.elsewhere.forEachIndexed { i, phone ->
+                            val accent = AppTheme.tones.accentTone
+                            Column(Modifier.fillMaxWidth().clip(ListItemDefaults.segmentedShapes(1, 3).shape).background(accent.subtle).padding(16.dp)) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Box(Modifier.size(40.dp).background(AppTheme.colors.card, CircleShape), Alignment.Center) {
+                                        Icon(Lucide.Smartphone, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurface)
+                                    }
+                                    Column(Modifier.weight(1f)) {
+                                        Text("Move ${keys(phone)} to this phone", style = MaterialTheme.typography.titleMediumEmphasized, color = MaterialTheme.colorScheme.onSurface)
+                                        Text(
+                                            when (val owner = phone.owner) {
+                                                is KeyOwner.Phone -> "From ${owner.label ?: "another phone"}, seen ${ago(owner.seenAt)}"
+                                                KeyOwner.Unlinked -> "From a phone that is no longer linked"
+                                            },
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = accent.onSubtle,
+                                        )
+                                    }
+                                }
+                                Button(
+                                    if (busy) null else { { moving = phone } },
+                                    Modifier.fillMaxWidth().padding(top = 14.dp).height(48.dp).testTag("connected_apps.move.$i"),
+                                ) { Text("Move") }
+                            }
+                        }
+                    }
+                }
+                is ServerLoad.Failed -> item { ProblemView(p.problem, onRetry = { phase = ServerLoad.Loading; load() }, Modifier.fillMaxWidth()) }
+                ServerLoad.Loading -> item { ProofProgress(Modifier.testTag("connected_apps.loading")) }
+            }
+            phase.ready?.let { current ->
+                item { SessionHandover(current, actions, ::load) }
+                item { HandoverDetails(current) { signIns = true } }
+            }
+        }
+    }
+
+    moving?.let { phone ->
+        AppDialog(
+            { moving = null },
+            "Move ${keys(phone)} to this phone?",
+            "Move",
+            {
+                moving = null
+                change("Move keys", "move", "Keys moved") { c, f -> c.moveKeys(f, (phone.owner as? KeyOwner.Phone)?.id) }
+            },
+            icon = Lucide.Smartphone,
+            confirmTag = "connected_apps.move.confirm",
+        ) {
+            val unlinks = when (val owner = phone.owner) {
+                is KeyOwner.Phone -> " ${owner.label ?: "The other phone"} is unlinked from your account; it can link again."
+                KeyOwner.Unlinked -> ""
+            }
+            Text("This phone will answer for ${if (phone.keys == 1u) "it" else "them"}.$unlinks")
+        }
+    }
+    actions.Dialog { done ->
+        // Choosing storage here answers the one-time note about it.
+        if (done.name.startsWith("storage")) Settings.set(SettingChange.StorageNoteSeen(true))
+        load()
+    }
+    if (signIns) SignInsSheet { signIns = false }
+    if (pairing) PairSheet(onDone = { pairing = false; load() }, onDismiss = { pairing = false })
+    if (newMcp) NewMcpSheet(onDone = { load() }, onDismiss = { newMcp = false })
+    opened?.let { key -> KeySheet(key, onChanged = { opened = null; load() }, onDismiss = { opened = null }) }
+}
+
+@Composable
+private fun PushWarning(push: ServerPush) {
+    val resumes = Foreground.resumes
+    val canNotify = remember(resumes) { Platform.actions.canNotify() }
+    val ask = rememberNotificationPermissionRequester { granted ->
+        Log.info("ui.connected_apps", "notifications", fields = mapOf("granted" to "$granted"))
+    }
+    when {
+        !canNotify -> GroupItem(
+            "Allow notifications",
+            "connected_apps.push_warning",
+            Lucide.BellOff,
+            "Turn on notifications so you can approve sign-in requests when MITAOE Mate is closed",
+            onClick = ask,
+            tone = AppTheme.tones.warning,
+        )
+        push == ServerPush.NO_TOKEN -> GroupItem(
+            "Background notifications unavailable",
+            "connected_apps.push_warning",
+            Lucide.BellOff,
+            "This phone can't receive sign-in alerts while the app is closed (Google Play Services may be missing). Keep MITAOE Mate open when connecting.",
+            tone = AppTheme.tones.warning,
+        )
+    }
+}
+
+private fun keys(phone: KeyPhone) = if (phone.keys == 1u) "1 key" else "${phone.keys} keys"
+
+internal val KeyKind.icon get() = if (this == KeyKind.BROWSER) Lucide.Globe else Lucide.Sparkles
+internal val KeyKind.label get() = if (this == KeyKind.BROWSER) "Browser" else "AI app"
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+internal val KeyKind.shape: Shape @Composable get() = if (this == KeyKind.BROWSER) CircleShape else MaterialShapes.Cookie7Sided.toShape()
+
+@Composable
+private fun KeyTags(key: AccessKey) {
+    val scheme = MaterialTheme.colorScheme
+    val tag = @Composable { text: String, fill: Color, color: Color ->
+        Text(text, Modifier.background(fill, AppTheme.shapes.pill).padding(horizontal = 8.dp, vertical = 2.dp), style = MaterialTheme.typography.labelMedium, color = color)
+    }
+    Row(Modifier.padding(top = 5.dp), horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+        tag(key.kind.label, scheme.surfaceContainerHigh, scheme.onSurface)
+        Text(key.lastUsedAt?.let { "used ${ago(it)}" } ?: "never used", style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant)
+        if (key.outings) tag("outings on", AppTheme.tones.warning.subtle, AppTheme.tones.warning.base)
+    }
+}
+
+internal val appsCall = ServerCalls("connected_apps", "Connected apps")
+
+internal fun copy(label: String, text: String) {
+    if (Platform.actions.copyText(label, text)) showToast("Copied", label)
+}

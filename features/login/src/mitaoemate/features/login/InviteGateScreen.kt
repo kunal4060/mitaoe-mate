@@ -1,0 +1,308 @@
+package mitaoemate.features.login
+
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
+import com.composables.icons.lucide.CloudOff
+import com.composables.icons.lucide.Copy
+import com.composables.icons.lucide.Info
+import com.composables.icons.lucide.Lock
+import com.composables.icons.lucide.LogOut
+import com.composables.icons.lucide.Lucide
+import com.composables.icons.lucide.RefreshCw
+import com.composables.icons.lucide.Sparkles
+import com.composables.icons.lucide.TriangleAlert
+import kotlinx.coroutines.launch
+import mitaoemate.core.InviteFailureKind
+import mitaoemate.core.InviteStatus
+import mitaoemate.data.attempt
+import mitaoemate.data.coreFlow
+import mitaoemate.data.problemOf
+import mitaoemate.data.signOut
+import mitaoemate.platform.Platform
+import mitaoemate.ui.AppTheme
+import mitaoemate.ui.Button
+import mitaoemate.ui.ButtonVariant
+import mitaoemate.ui.ContactLinks
+import mitaoemate.ui.IconAction
+import mitaoemate.ui.Space
+import mitaoemate.ui.neutralTone
+import mitaoemate.ui.rememberHaptics
+import mitaoemate.ui.safeDiscordUrl
+import mitaoemate.ui.showToast
+import mitaoemate.ui.system.IconActionKind
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+fun InviteGateScreen(status: InviteStatus) {
+    val scheme = MaterialTheme.colorScheme
+    val scope = rememberCoroutineScope()
+    var retrying by remember { mutableStateOf(false) }
+    var openingDemo by remember { mutableStateOf(false) }
+
+    fun retry() {
+        if (retrying) return
+        retrying = true
+        scope.launch {
+            attempt { coreFlow("access.retry") { core, f -> core.retryAccessCheck(f) } }
+            retrying = false
+        }
+    }
+
+    fun openDemo() {
+        if (openingDemo) return
+        openingDemo = true
+        scope.launch {
+            var flowId = ""
+            attempt {
+                coreFlow("invite.demo") { core, f ->
+                    flowId = f
+                    core.enterDemoPreview(f)
+                }
+            }.onFailure { e ->
+                showToast("Couldn't open demo", problemOf(e, flowId, server = true).message)
+            }
+            openingDemo = false
+        }
+    }
+
+    Box(
+        Modifier.fillMaxSize().background(scheme.background).safeDrawingPadding().testTag("screen.invite_gate"),
+        contentAlignment = Alignment.TopCenter,
+    ) {
+        Column(
+            Modifier.widthIn(max = 460.dp).fillMaxSize().padding(horizontal = Space.xl, vertical = Space.xl),
+        ) {
+            Column(
+                Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
+            ) {
+                AnimatedContent(status, label = "invite-gate-status") { current ->
+                    when (current) {
+                        InviteStatus.Checking -> CheckingContent()
+                        is InviteStatus.NotInvited -> NotInvitedContent(current.regno, current.message)
+                        is InviteStatus.Verifying -> VerifyingContent(current.regno)
+                        is InviteStatus.Failed -> FailedContent(current.regno, current.message, current.kind)
+                    }
+                }
+            }
+            Spacer(Modifier.height(Space.lg))
+            if (status is InviteStatus.NotInvited) {
+                ContactLinks(safeDiscordUrl(status.discordUrl))
+                Spacer(Modifier.height(Space.md))
+                Button(
+                    if (openingDemo) null else ::openDemo,
+                    Modifier.fillMaxWidth().heightIn(min = ButtonDefaults.MediumContainerHeight).testTag("invite.demo"),
+                    prefix = if (openingDemo) null else Lucide.Sparkles,
+                ) {
+                    if (openingDemo) {
+                        LoadingIndicator(Modifier.size(22.dp))
+                        Text("Opening demo…", style = MaterialTheme.typography.titleSmall)
+                    } else {
+                        Text("Try demo", style = MaterialTheme.typography.titleSmall)
+                    }
+                }
+                Spacer(Modifier.height(Space.sm))
+            }
+            val signInAgain = (status as? InviteStatus.Failed)?.kind == InviteFailureKind.SIGN_IN_AGAIN
+            if (status is InviteStatus.Failed && !signInAgain) {
+                Button(
+                    if (retrying) null else ::retry,
+                    Modifier.fillMaxWidth().heightIn(min = ButtonDefaults.MediumContainerHeight).testTag("invite.retry"),
+                    prefix = if (retrying) null else Lucide.RefreshCw,
+                ) {
+                    if (retrying) {
+                        LoadingIndicator(Modifier.size(22.dp))
+                        Text("Checking…", style = MaterialTheme.typography.titleSmall)
+                    } else {
+                        Text("Try again", style = MaterialTheme.typography.titleSmall)
+                    }
+                }
+                Spacer(Modifier.height(Space.sm))
+            }
+            Button(
+                { signOut() },
+                Modifier.fillMaxWidth().heightIn(min = ButtonDefaults.MediumContainerHeight).testTag(if (signInAgain) "invite.sign_in_again" else "invite.sign_out"),
+                variant = if (signInAgain) ButtonVariant.Primary else ButtonVariant.Tonal,
+                prefix = Lucide.LogOut,
+            ) {
+                Text(if (signInAgain) "Sign in again" else "Sign out", style = MaterialTheme.typography.titleSmall)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun GateBadge(
+    container: Color,
+    content: Color,
+    icon: ImageVector? = null,
+    loading: Boolean = false,
+) {
+    Box(
+        Modifier.padding(top = 18.dp, bottom = 24.dp).size(116.dp)
+            .background(container, MaterialShapes.Cookie9Sided.toShape()),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (loading) {
+            LoadingIndicator(Modifier.size(48.dp), color = content)
+        } else if (icon != null) {
+            Icon(icon, null, Modifier.size(48.dp), tint = content)
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun CheckingContent() {
+    val scheme = MaterialTheme.colorScheme
+    Column(Modifier.fillMaxWidth().testTag("invite.checking")) {
+        GateBadge(scheme.primaryContainer, scheme.onPrimaryContainer, loading = true)
+        Text(
+            "Checking access",
+            style = MaterialTheme.typography.displaySmallEmphasized.copy(lineHeight = 1.06.em),
+        )
+        Text(
+            "Just a moment while we check your account…",
+            Modifier.padding(top = Space.md),
+            style = MaterialTheme.typography.bodyLarge,
+            color = scheme.onSurfaceVariant,
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun NotInvitedContent(regno: String, message: String?) {
+    val scheme = MaterialTheme.colorScheme
+    val cardColor = AppTheme.colors.card
+    val haptics = rememberHaptics()
+    Column(Modifier.fillMaxWidth().testTag("invite.not_invited")) {
+        GateBadge(scheme.primaryContainer, scheme.onPrimaryContainer, icon = Lucide.Lock)
+        Text(
+            "MITAOE Mate is invite-only",
+            style = MaterialTheme.typography.displaySmallEmphasized.copy(lineHeight = 1.06.em),
+        )
+        Text(
+            message ?: "Access is currently limited to invited students.",
+            Modifier.padding(top = Space.md),
+            style = MaterialTheme.typography.bodyLarge,
+            color = scheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(Space.xl))
+        Row(
+            Modifier.fillMaxWidth().clip(MaterialTheme.shapes.extraLarge).background(cardColor)
+                .padding(horizontal = Space.lg, vertical = Space.md),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("Your registration number", style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant)
+                Text(
+                    regno,
+                    Modifier.padding(top = 2.dp).testTag("invite.regno"),
+                    style = MaterialTheme.typography.titleLarge.copy(fontFamily = FontFamily.Monospace),
+                    color = scheme.onSurface,
+                )
+            }
+            IconAction(
+                Lucide.Copy,
+                {
+                    if (Platform.actions.copyText("Registration number", regno)) {
+                        haptics.confirm()
+                        showToast("Copied", regno)
+                    }
+                },
+                "Copy registration number",
+                Modifier.testTag("invite.copy_regno"),
+                kind = IconActionKind.Plain,
+            )
+        }
+        Spacer(Modifier.height(Space.md))
+        Text(
+            "If your registration number is in the test group, this screen unlocks automatically.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = scheme.onSurfaceVariant,
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun VerifyingContent(regno: String) {
+    val scheme = MaterialTheme.colorScheme
+    val tones = AppTheme.tones
+    Column(Modifier.fillMaxWidth().testTag("invite.verifying")) {
+        GateBadge(tones.success.subtle, tones.success.base, loading = true)
+        Text(
+            "Verifying your account",
+            style = MaterialTheme.typography.displaySmallEmphasized.copy(lineHeight = 1.06.em),
+        )
+        Text(
+            "Confirming $regno. This only takes a few seconds.",
+            Modifier.padding(top = Space.md),
+            style = MaterialTheme.typography.bodyLarge,
+            color = scheme.onSurfaceVariant,
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun FailedContent(regno: String?, message: String, kind: InviteFailureKind) {
+    val scheme = MaterialTheme.colorScheme
+    val tones = AppTheme.tones
+    val offline = kind == InviteFailureKind.OFFLINE
+    Column(Modifier.fillMaxWidth().testTag("invite.failed")) {
+        val tone = if (offline) neutralTone else tones.danger
+        GateBadge(
+            tone.subtle,
+            tone.base,
+            icon = if (offline) Lucide.CloudOff else Lucide.TriangleAlert,
+        )
+        Text(
+            when (kind) {
+                InviteFailureKind.OFFLINE -> "No internet connection"
+                InviteFailureKind.RETRY -> "Couldn't check your access"
+                InviteFailureKind.SIGN_IN_AGAIN -> "Sign in again"
+            },
+            style = MaterialTheme.typography.displaySmallEmphasized.copy(lineHeight = 1.06.em),
+        )
+        Text(
+            message,
+            Modifier.padding(top = Space.md),
+            style = MaterialTheme.typography.bodyLarge,
+            color = scheme.onSurfaceVariant,
+        )
+        if (regno != null) {
+            Spacer(Modifier.height(Space.lg))
+            Row(
+                Modifier.fillMaxWidth().clip(MaterialTheme.shapes.large).background(scheme.surfaceContainerHighest)
+                    .padding(Space.md),
+                horizontalArrangement = Arrangement.spacedBy(Space.sm),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Lucide.Info, null, Modifier.size(18.dp), tint = scheme.onSurfaceVariant)
+                Text(
+                    "Signed in as $regno",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.onSurfaceVariant,
+                    textAlign = TextAlign.Start,
+                )
+            }
+        }
+    }
+}

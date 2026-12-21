@@ -1,0 +1,128 @@
+package mitaoemate.features.calendar
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.*
+import androidx.compose.ui.draw.*
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.*
+import androidx.compose.ui.unit.*
+import mitaoemate.core.CalendarEvent
+import mitaoemate.core.CalendarEventPart
+import mitaoemate.core.CalendarMonth
+import mitaoemate.ui.AppTheme
+import mitaoemate.ui.Dot
+import mitaoemate.ui.Space
+import mitaoemate.ui.StatusChip
+import mitaoemate.ui.ToneBadge
+import mitaoemate.ui.formatDay
+import mitaoemate.ui.neutralTone
+import mitaoemate.ui.nums
+import mitaoemate.ui.labelMediumSemiBold
+
+@Composable
+fun MonthEvents(month: CalendarMonth, today: Int, modifier: Modifier = Modifier) {
+    val scheme = MaterialTheme.colorScheme
+    if (month.events.isEmpty()) {
+        Text(
+            "Regular classes all month.",
+            modifier.fillMaxWidth().padding(vertical = Space.lg),
+            style = MaterialTheme.typography.bodyMedium,
+            color = scheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+        )
+        return
+    }
+    val firstOfMonth = month.days.first().day
+    val next = month.events.firstOrNull { it.last >= today }
+    Column(modifier.fillMaxWidth().clip(MaterialTheme.shapes.extraLarge), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        month.events.forEach { event ->
+            EventRow(event, startsBefore = event.first < firstOfMonth, past = event.last < today, today = today.takeIf { event == next })
+        }
+    }
+}
+
+private val DATE_WIDTH = 48.dp
+
+@Composable
+private fun EventRow(event: CalendarEvent, startsBefore: Boolean, past: Boolean, today: Int?) {
+    val scheme = MaterialTheme.colorScheme
+    val tone = markTone(event.mark) ?: neutralTone
+    val days = event.last - event.first + 1
+    val range = event.last != event.first
+    val mixed = event.parts.size > 1
+    val subtitle = listOfNotNull(
+        if (range) "${formatDay(event.first, if (sameMonth(event)) "EEE d" else "EEE d MMM")} – ${formatDay(event.last, "EEE d MMM")}" else null,
+        if (range && !mixed) "$days days" else null,
+    ).joinToString(" · ")
+    Column(
+        Modifier.fillMaxWidth().alpha(if (past) 0.5f else 1f).background(AppTheme.colors.card, MaterialTheme.shapes.extraSmall)
+            .testTag("calendar.event.${event.firstDate}").padding(horizontal = Space.lg, vertical = Space.md),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(
+                Modifier.size(DATE_WIDTH, 52.dp).background(tone.subtle, MaterialTheme.shapes.large),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Text(
+                    formatDay(event.first, if (startsBefore) "MMM" else "EEE"),
+                    style = MaterialTheme.typography.labelSmallEmphasized,
+                    color = tone.onSubtle,
+                )
+                Text(formatDay(event.first, "d"), style = MaterialTheme.typography.titleLarge.nums(fontWeight = FontWeight.ExtraBold, color = tone.onSubtle, lineHeight = 22.sp))
+            }
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f)) {
+                Text(event.title, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (subtitle.isNotEmpty()) {
+                    Text(subtitle, Modifier.padding(top = 2.dp), style = MaterialTheme.typography.bodySmall.nums(color = scheme.onSurfaceVariant))
+                }
+                today?.let {
+                    val inDays = event.first - it
+                    StatusChip(
+                        when {
+                            inDays < 0 -> "Now"
+                            inDays == 0 -> "Next · today"
+                            inDays == 1 -> "Next · in 1 day"
+                            else -> "Next · in $inDays days"
+                        },
+                        tone,
+                        Modifier.padding(top = Space.xs).testTag("calendar.next"),
+                        solid = true,
+                    )
+                }
+            }
+            Spacer(Modifier.width(Space.sm))
+            ToneBadge(markLabel(event.mark), tone = tone)
+        }
+        if (mixed) {
+            Spacer(Modifier.height(Space.sm))
+            Column(Modifier.padding(start = DATE_WIDTH + 14.dp), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
+                event.parts.forEach { PartLine(it) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PartLine(part: CalendarEventPart) {
+    val scheme = MaterialTheme.colorScheme
+    val tone = markTone(part.mark) ?: neutralTone
+    val days = if (part.first == part.last) formatDay(part.first, "EEE d") else "${formatDay(part.first, "EEE d")} – ${formatDay(part.last, "EEE d")}"
+    Row(
+        Modifier.fillMaxWidth().background(scheme.surfaceContainerHigh, MaterialTheme.shapes.small).padding(horizontal = Space.md, vertical = Space.sm),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Dot(size = 6.dp, color = if (hollow(part.mark)) Color.Transparent else tone.base, ring = if (hollow(part.mark)) tone.base else null)
+        Spacer(Modifier.width(Space.sm))
+        Text(days, Modifier.width(96.dp), style = MaterialTheme.typography.labelMediumSemiBold.nums(color = scheme.onSurfaceVariant))
+        Text(part.title, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+private fun sameMonth(event: CalendarEvent) = event.firstDate.take(7) == event.lastDate.take(7)

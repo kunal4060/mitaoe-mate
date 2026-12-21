@@ -1,0 +1,74 @@
+package mitaoemate.features.coursepage
+
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.IO
+import kotlinx.coroutines.withContext
+import mitaoemate.core.Core
+import mitaoemate.core.Doc
+import mitaoemate.core.DocKind
+import mitaoemate.core.FileLink
+import mitaoemate.data.AppCore
+import mitaoemate.data.Docs
+import mitaoemate.data.askedOtp
+import mitaoemate.data.attempt
+import mitaoemate.data.problemOf
+import mitaoemate.observability.Log
+import mitaoemate.observability.flow
+import mitaoemate.ui.DetailOpener
+import mitaoemate.ui.showToast
+
+internal interface CourseFilePlatform {
+    suspend fun download(
+        id: String,
+        source: String,
+        flow: String,
+        reuse: Boolean,
+        link: suspend () -> FileLink,
+    ): Pair<Doc, Boolean>
+
+    fun openExternal(doc: Doc, flow: String): Boolean
+}
+
+@Composable
+internal expect fun rememberCourseFilePlatform(): CourseFilePlatform
+
+@Composable
+internal fun rememberCourseFileOpener(
+    opener: DetailOpener,
+): suspend (id: String, kind: String, keep: Boolean, fetch: suspend (Core, String) -> FileLink) -> Unit {
+    val platform = rememberCourseFilePlatform()
+    return remember(platform, opener) {
+        { id, kind, keep, fetch -> openCourseFile(platform, opener, id, kind, keep, fetch) }
+    }
+}
+
+internal suspend fun openCourseFile(
+    platform: CourseFilePlatform,
+    opener: DetailOpener,
+    id: String,
+    kind: String,
+    keep: Boolean,
+    fetch: suspend (Core, String) -> FileLink,
+) {
+    attempt {
+        flow("coursepage.file") { f ->
+            val (doc, kept) = platform.download("coursepage:$id", "coursepage", f, reuse = keep) {
+                withContext(Dispatchers.IO) { fetch(AppCore.await(), f) }
+            }
+            Log.info("ui.coursepage", "file ready", f, mapOf("kind" to kind, "kept" to "$kept", "bytes" to "${doc.size}"))
+            if (doc.kind != DocKind.FILE) {
+                opener.open("docs", doc.id, doc.name)
+                return@flow
+            }
+            Docs.opened(doc.id)
+            if (!platform.openExternal(doc, f)) {
+                showToast("Saved to Docs", "No app on this phone opens this file.")
+            }
+        }
+    }.onFailure { e ->
+        if (askedOtp(e)) return
+        showToast("Couldn't get the file", problemOf(e, "").message)
+    }
+}

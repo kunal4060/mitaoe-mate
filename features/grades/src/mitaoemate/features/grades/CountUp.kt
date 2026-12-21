@@ -1,0 +1,19 @@
+package mitaoemate.features.grades
+
+import androidx.compose.animation.core.Animatable
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.TextStyle
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+internal fun CountUp(value: Double, style: TextStyle, modifier: Modifier = Modifier, color: Color = Color.Unspecified) {
+    val shown = remember { Animatable(0f) }
+    val spec = MaterialTheme.motionScheme.slowEffectsSpec<Float>()
+    LaunchedEffect(value) { shown.animateTo(value.toFloat(), spec) }
+    // The last frame lands exactly on the value, not the float's rounding of it.
+    val text = if (shown.isRunning) shown.value.toDouble().fixed2() else value.fixed2()
+    Text(text, modifier, style = style, color = color, maxLines = 1)
+}

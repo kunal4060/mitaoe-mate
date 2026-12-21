@@ -1,0 +1,164 @@
+package mitaoemate.features.biometric
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.*
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import com.composables.icons.lucide.LogIn
+import com.composables.icons.lucide.LogOut
+import com.composables.icons.lucide.Lucide
+import com.composables.icons.lucide.ScanFace
+import mitaoemate.core.BiometricDay
+import mitaoemate.core.Punch
+import mitaoemate.core.PunchKind
+import mitaoemate.data.Settings
+import mitaoemate.ui.AppTheme
+import mitaoemate.ui.EmptyView
+import mitaoemate.ui.LocalContentPadding
+import mitaoemate.ui.ScrollToTopOnReselect
+import mitaoemate.ui.SectionHeader
+import mitaoemate.ui.Surface
+import mitaoemate.ui.Space
+import mitaoemate.ui.Tone
+import mitaoemate.ui.ToneBadge
+import mitaoemate.ui.UpdatedFooter
+import mitaoemate.ui.clock
+import mitaoemate.ui.formatDay
+import mitaoemate.ui.is24Hour
+import mitaoemate.ui.nums
+
+@Composable
+internal fun DayView(data: BiometricDay, isToday: Boolean) {
+    val list = rememberLazyListState()
+    ScrollToTopOnReselect(list)
+    val h24 = is24Hour()
+    val insights = Settings.current.calculatedInsights
+    LazyColumn(
+        Modifier.fillMaxSize().testTag("biometric.list"),
+        list,
+        contentPadding = PaddingValues(start = Space.page, end = Space.page, top = Space.sm, bottom = LocalContentPadding.current.calculateBottomPadding() + Space.xl),
+    ) {
+        val latest = data.punches.firstOrNull()
+        if (latest == null) {
+            item("empty") {
+                EmptyView(Lucide.ScanFace, "No punches", Modifier.fillMaxWidth().testTag("biometric.empty"), message = formatDay(data.day, "EEE d MMM"))
+            }
+        } else {
+            if (insights) item("status") { Status(latest, isToday, h24, data.entries, data.exits, Modifier.animateItem()) }
+            item("header") {
+                SectionHeader(formatDay(data.day, "EEEE, d MMMM"), Modifier.animateItem()) {
+                    Text(
+                        if (insights) "${data.entries} in · ${data.exits} out"
+                        else "${data.punches.size} ${if (data.punches.size == 1) "punch" else "punches"}",
+                    )
+                }
+            }
+            item("punches") {
+                Surface(Modifier.animateItem().testTag("biometric.punches"), padding = PaddingValues(horizontal = Space.md + 2.dp, vertical = Space.sm)) {
+                    Column {
+                        data.punches.forEachIndexed { i, punch ->
+                            PunchRow(punch, h24, insights, first = i == 0, last = i == data.punches.lastIndex, Modifier.testTag("biometric.punch.$i"))
+                        }
+                    }
+                }
+            }
+        }
+        item("footer") { UpdatedFooter(Modifier.animateItem()) }
+    }
+}
+
+private data class Look(val tone: Tone, val label: String, val icon: ImageVector)
+
+@Composable
+private fun PunchKind.look(): Look = AppTheme.tones.let { t ->
+    when (this) {
+        PunchKind.ENTRY -> Look(t.success, "ENTRY", Lucide.LogIn)
+        PunchKind.EXIT -> Look(t.warning, "EXIT", Lucide.LogOut)
+        PunchKind.OTHER -> Look(t.accentTone, "PUNCH", Lucide.ScanFace)
+    }
+}
+
+private fun Punch.at(h24: Boolean) = minute?.let { clock(it, h24) } ?: time
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun Status(latest: Punch, isToday: Boolean, h24: Boolean, entries: Int, exits: Int, modifier: Modifier = Modifier) {
+    val look = latest.kind.look()
+    val tone = look.tone
+    val at = latest.at(h24)
+    val (title, detail) = if (isToday) {
+        when (latest.kind) {
+            PunchKind.ENTRY -> "Inside ${latest.place}" to "since $at"
+            PunchKind.EXIT -> "Out of ${latest.place}" to "since $at"
+            PunchKind.OTHER -> "Last seen at ${latest.place}" to at
+        }
+    } else {
+        "Last punch" to "${if (latest.kind == PunchKind.EXIT) "Exit" else "Entry"} at ${latest.place}, $at"
+    }
+    Column(modifier.fillMaxWidth().clip(MaterialTheme.shapes.extraLarge).background(tone.subtle).testTag("biometric.status").padding(Space.lg)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(48.dp).background(tone.base, MaterialShapes.Cookie9Sided.toShape()), Alignment.Center) {
+                Icon(look.icon, null, Modifier.size(22.dp), tint = tone.subtle)
+            }
+            Spacer(Modifier.width(Space.md))
+            Column {
+                Text(title, style = MaterialTheme.typography.bodyLargeEmphasized, color = tone.onSubtle)
+                Text(detail, style = MaterialTheme.typography.bodyMedium, color = tone.onSubtle)
+            }
+        }
+        Row(Modifier.padding(top = Space.md), horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
+            Count("In", entries, Modifier.weight(1f))
+            Count("Out", exits, Modifier.weight(1f))
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun Count(label: String, count: Int, modifier: Modifier) {
+    Column(modifier.background(AppTheme.colors.card, MaterialTheme.shapes.medium).padding(horizontal = Space.md, vertical = Space.sm)) {
+        Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("$count", style = MaterialTheme.typography.titleLargeEmphasized.nums())
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun PunchRow(punch: Punch, h24: Boolean, insights: Boolean, first: Boolean, last: Boolean, modifier: Modifier = Modifier) {
+    val look = if (insights) punch.kind.look() else Look(AppTheme.tones.accentTone, "PUNCH", Lucide.ScanFace)
+    val line = MaterialTheme.colorScheme.outlineVariant
+    val shape = if (!insights) CircleShape else when (punch.kind) {
+        PunchKind.ENTRY -> CircleShape
+        PunchKind.EXIT -> MaterialShapes.Cookie9Sided.toShape()
+        PunchKind.OTHER -> MaterialTheme.shapes.medium
+    }
+    Row(modifier.fillMaxWidth().height(IntrinsicSize.Min), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.width(40.dp).fillMaxHeight(), Alignment.Center) {
+            Column(Modifier.fillMaxHeight()) {
+                Box(Modifier.width(2.dp).weight(1f).background(if (first) line.copy(alpha = 0f) else line))
+                Box(Modifier.width(2.dp).weight(1f).background(if (last) line.copy(alpha = 0f) else line))
+            }
+            Box(Modifier.size(40.dp).background(look.tone.subtle, shape), Alignment.Center) {
+                Icon(look.icon, null, Modifier.size(18.dp), tint = look.tone.base)
+            }
+        }
+        Spacer(Modifier.width(Space.md))
+        Column(Modifier.weight(1f).padding(vertical = Space.sm + 2.dp), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
+            if (insights) ToneBadge(look.label, tone = look.tone)
+            Text(
+                punch.venue,
+                style = if (insights) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium,
+                color = if (insights) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+            )
+        }
+        Spacer(Modifier.width(Space.sm))
+        Text(punch.at(h24), style = MaterialTheme.typography.titleMediumEmphasized.nums())
+    }
+}

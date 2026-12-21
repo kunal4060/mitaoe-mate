@@ -1,0 +1,18 @@
+# Account, server connection, connected apps and consent prompts: depends on design (and through it core), never on another feature.
+product:
+  type: kmp/lib
+  platforms: [android, iosArm64, iosSimulatorArm64]
+
+apply:
+  - ../../kmp-lib.module-template.yaml
+
+dependencies:
+  - //design
+
+dependencies@android:
+  # Activity result launchers (notifications permission, device auth keyguard, Play Services QR scanner).
+  - androidx.activity:activity-compose:1.13.0
+
+settings:
+  android:
+    namespace: mitaoemate.features.account

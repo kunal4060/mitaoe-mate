@@ -1,0 +1,264 @@
+package mitaoemate.features.login
+
+import mitaoemate.data.attempt
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.*
+import androidx.compose.ui.platform.*
+import androidx.compose.ui.semantics.*
+import androidx.compose.ui.unit.dp
+import com.composables.icons.lucide.ChevronDown
+import com.composables.icons.lucide.ChevronUp
+import com.composables.icons.lucide.FileBraces
+import com.composables.icons.lucide.LogIn
+import com.composables.icons.lucide.Lucide
+import com.composables.icons.lucide.MailCheck
+import com.composables.icons.lucide.TriangleAlert
+import com.composables.icons.lucide.Unplug
+import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.IO
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import mitaoemate.data.AppCore
+import mitaoemate.data.Gmail
+import mitaoemate.observability.Log
+import mitaoemate.observability.flow
+import mitaoemate.ui.AppDialog
+import mitaoemate.ui.AppSwitch
+import mitaoemate.ui.AppTheme
+import mitaoemate.ui.Button
+import mitaoemate.ui.ButtonVariant
+import mitaoemate.ui.Space
+import mitaoemate.ui.showToast
+
+private const val SRC = "ui.gmail"
+
+private val steps = listOf(
+    Triple(
+        "Create a Google Cloud project",
+        "https://console.cloud.google.com/projectcreate",
+        "Sign in with your personal Gmail (…@gmail.com), not your college account. Name it anything (mitaoe-mate), leave Location as \"No organization\", tap Create, then pick the new project in the picker at the top.",
+    ),
+    Triple(
+        "Turn on the Gmail API",
+        "https://console.cloud.google.com/apis/library/gmail.googleapis.com",
+        "Check the picker at the top shows your project, then tap Enable.",
+    ),
+    Triple(
+        "Set up the consent screen",
+        "https://console.cloud.google.com/auth/branding",
+        "Tap Get started. App name \"MITAOE Mate\", support email your Gmail. Audience: External (Internal only works for Workspace organisations). Contact: your Gmail, tick the policy box, then Create.",
+    ),
+    Triple(
+        "Add your college email as a test user",
+        "https://console.cloud.google.com/auth/audience",
+        "Under Test users tap Add users, enter your @vitapstudent.ac.in email and Save. Sharing the project with friends? Add their college emails too.",
+    ),
+    Triple(
+        "Create a Desktop app client",
+        "https://console.cloud.google.com/auth/clients",
+        "Tap Create client, Application type Desktop app (not Android or Web), then Create. In the popup tap Download JSON right away: Google never shows the secret again. On a computer? Move the file to this phone.",
+    ),
+    Triple(
+        "Publish the app (optional)",
+        "https://console.cloud.google.com/auth/audience",
+        "Under Publishing status tap Publish app, then Confirm; skip the verification prompt. If Google doesn't let you publish, just skip this step — Testing works fine with step 4, you'll only tap Reconnect once a week.",
+    ),
+)
+
+private val troubleshooting = listOf(
+    "Error 403: access_denied" to "Your college email isn't a test user (step 4), or you picked the wrong Google account.",
+    "\"Use your @vitapstudent.ac.in Google account\"" to "You chose a personal account in Google's picker. Try again and choose your college account.",
+    "\"Create a 'Desktop app' credential…\"" to "The JSON is from a Web or Android client. Redo step 5 and choose Desktop app.",
+    "\"Gmail didn't let the app in\"" to "The Gmail API isn't on in this project (step 2). It can take a minute to apply.",
+    "Google won't let me publish the app" to "Publishing is optional — skip step 6 and connect while in Testing (you'll just tap Reconnect every 7 days). If you want to publish, open Branding, make sure all fields are saved, then try Publish app again.",
+    "Worked, then stopped after a week" to "The project is in Testing, so Google expires it every 7 days. Tap Reconnect Google (no need to re-import the JSON), or publish the app in step 6 and reconnect.",
+    "Error 403: org_internal" to "The audience is Internal. Open Audience and switch it to External (step 3).",
+    "Access blocked by your admin" to "VIT's Workspace policy blocks the app. Use mail forwarding instead.",
+    "Using a friend's JSON?" to "It works and gives them no access to your Gmail, but they must add your college email as a test user unless their app is published.",
+)
+
+@Composable
+internal fun GmailContent() {
+    val account = Gmail.account
+    // Above the branch: the sign-in that connects Gmail outlives Setup giving way to Connected.
+    val connecting = rememberConnecting()
+    var confirmOff by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { flow("gmail.open") { Log.info(SRC, "open", it, mapOf("connected" to "${account != null}")) } }
+    if (account != null) Connected(account, connecting) { confirmOff = true } else Setup(connecting)
+    if (confirmOff) {
+        val scope = rememberCoroutineScope()
+        AppDialog(
+            { confirmOff = false },
+            "Disconnect Gmail?",
+            "Disconnect",
+            {
+                confirmOff = false
+                scope.launch { attempt { flow("gmail.disconnect") { Gmail.disconnect(it) } } }
+            },
+            icon = Lucide.Unplug,
+            danger = true,
+            confirmTag = "gmail.off.confirm",
+        ) { Text("MITAOE Mate will stop reading OTPs from Gmail and remove its access.") }
+    }
+}
+
+@Stable
+private class Connecting(private val scope: CoroutineScope) {
+    var job by mutableStateOf<Job?>(null)
+        private set
+    var problem by mutableStateOf<String?>(null)
+
+    fun toggle(client: Gmail.Client) {
+        job?.let { it.cancel(); return }
+        problem = null
+        job = scope.launch {
+            try {
+                flow("gmail.connect") { id ->
+                    // The college address ends with the registration number (not the ERP username).
+                    val regno = withContext(Dispatchers.IO) { AppCore.await().savedAccount(id)?.registrationNumber }.orEmpty()
+                    Gmail.connect(client, regno, id)
+                }
+                showToast("Gmail connected", "ERP's OTP now fills in from your Gmail.")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Gmail.GmailException) {
+                Log.info(SRC, "connect failed: ${e.id}")
+                problem = e.message
+            } catch (e: Throwable) {
+                Log.warn(SRC, "connect failed: ${e::class.simpleName}")
+                problem = "Couldn't connect Gmail. Try again."
+            } finally {
+                job = null
+            }
+        }
+    }
+}
+
+@Composable
+private fun rememberConnecting(): Connecting {
+    val scope = rememberCoroutineScope()
+    return remember { Connecting(scope) }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun ConnectButton(connecting: Connecting, client: Gmail.Client?, label: String, modifier: Modifier) {
+    val busy = connecting.job != null
+    Button(
+        if (busy || client != null) ({ client?.let(connecting::toggle) ?: connecting.job?.cancel() }) else null,
+        modifier.testTag("gmail.connect"),
+        variant = if (busy) ButtonVariant.Outline else ButtonVariant.Primary,
+        prefix = if (busy) null else Lucide.LogIn,
+    ) {
+        if (busy) LoadingIndicator(Modifier.size(20.dp))
+        Text(if (busy) "Cancel" else label)
+    }
+}
+
+/** Android freezes the app behind the browser, so Google's answer waits until the student is back. */
+@Composable
+private fun WaitingHint() = Callout(
+    Lucide.LogIn,
+    AppTheme.tones.accentTone,
+    "Signing in with Google… After Continue on Google's page, come back here; it finishes as soon as you do.",
+)
+
+@Composable
+private fun Connected(account: Gmail.Account, connecting: Connecting, onOff: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    val tones = AppTheme.tones
+    val days = account.daysLeft
+    when {
+        account.needsReconnect -> Callout(Lucide.TriangleAlert, tones.warning, "Google expired this connection for ${account.email} (happens every 7 days while your Google Cloud project is in Testing). Tap Reconnect — no need to re-import the file.")
+        else -> Callout(Lucide.MailCheck, tones.success, "ERP's OTP fills in from ${account.email}.") {
+            Text("Project: ${account.client.project}", style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+        }
+    }
+    if (account.needsReconnect || (days != null && days <= 2)) {
+        ConnectButton(connecting, account.client, "Reconnect Google", Modifier.fillMaxWidth())
+    }
+    connecting.problem?.let { Callout(Lucide.TriangleAlert, tones.danger, it) }
+    if (connecting.job != null) WaitingHint()
+    if (days != null && !account.needsReconnect) {
+        Text(
+            "Connection expires in ${if (days == 0L) "less than a day" else "$days ${if (days == 1L) "day" else "days"}"} because the project is in Testing. Tap Reconnect when it expires, or publish the project in Google Cloud and reconnect.",
+            Modifier.testTag("gmail.grant"),
+            style = MaterialTheme.typography.bodySmall,
+            color = scheme.onSurfaceVariant,
+        )
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text("Delete the OTP mail after reading", style = MaterialTheme.typography.bodyLarge)
+            Text("When off, OTP emails are just marked as read", style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+        }
+        AppSwitch(account.deleteAfterReading, Gmail::setDeleteAfterReading, Modifier.testTag("gmail.delete_after"))
+    }
+    Button(onOff, Modifier.fillMaxWidth().testTag("gmail.off"), variant = ButtonVariant.Outline) { Text("Disconnect", color = scheme.error) }
+}
+
+@Composable
+private fun Setup(connecting: Connecting) {
+    val scheme = MaterialTheme.colorScheme
+    val scope = rememberCoroutineScope()
+    var client by remember { mutableStateOf<Gmail.Client?>(null) }
+    var help by remember { mutableStateOf(false) }
+    val pickJson = rememberJsonFilePicker { bytes ->
+        scope.launch {
+            flow("gmail.import") { id ->
+                if (bytes == null) {
+                    Log.warn(SRC, "client file unreadable", id)
+                    connecting.problem = "Couldn't read that file."
+                    return@flow
+                }
+                try {
+                    client = Gmail.parseClient(bytes)
+                    connecting.problem = null
+                    Log.info(SRC, "client imported", id)
+                } catch (e: Gmail.GmailException) {
+                    Log.info(SRC, "client refused: ${e.id}", id)
+                    connecting.problem = e.message
+                }
+            }
+        }
+    }
+    Text(
+        "Reads ERP's OTP mail straight from your college Gmail through your own Google Cloud project, so no one else holds access. About 10 minutes, once; a computer makes steps 1–6 easier.",
+        style = MaterialTheme.typography.bodyMedium,
+        color = scheme.onSurfaceVariant,
+    )
+    steps.forEachIndexed { i, (title, link, body) -> Step(i + 1, title, link, "Open in Google Cloud", tag = "gmail") { body } }
+    Step(7, "Connect", null, null, tag = "gmail", last = true) {
+        "Import the JSON, tap Connect Google and choose your @vitapstudent.ac.in account. On \"Google hasn't verified this app\", check the name is yours, then Continue. Tick the Gmail permission, tap Continue, then come back to MITAOE Mate: Android pauses the app while you're in the browser, so Google's page keeps loading until you do."
+    }
+    connecting.problem?.let { Callout(Lucide.TriangleAlert, AppTheme.tones.danger, it) }
+    if (connecting.job != null) WaitingHint()
+    client?.let { Text("${it.project} · ${it.shortId}", Modifier.testTag("gmail.client"), style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant) }
+    Row(horizontalArrangement = Arrangement.spacedBy(Space.sm), verticalAlignment = Alignment.CenterVertically) {
+        Button(
+            if (connecting.job == null) pickJson else null,
+            Modifier.weight(1f).testTag("gmail.import"),
+            variant = if (client == null) ButtonVariant.Primary else ButtonVariant.Outline,
+            prefix = Lucide.FileBraces,
+        ) { Text(if (client == null) "Import JSON" else "Change JSON") }
+        ConnectButton(connecting, client, "Connect Google", Modifier.weight(1f))
+    }
+    Row(Modifier.fillMaxWidth().clickable { help = !help }.testTag("gmail.help"), verticalAlignment = Alignment.CenterVertically) {
+        Text("Something went wrong?", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+        Icon(if (help) Lucide.ChevronUp else Lucide.ChevronDown, null, Modifier.size(18.dp))
+    }
+    if (help) {
+        troubleshooting.forEach { (title, fix) ->
+            Column {
+                Text(title, style = MaterialTheme.typography.bodyMedium)
+                Text(fix, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+            }
+        }
+    }
+}

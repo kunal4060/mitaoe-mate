@@ -1,0 +1,467 @@
+package mitaoemate.features.account
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.unit.*
+import androidx.compose.foundation.*
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.*
+import androidx.compose.ui.focus.*
+import androidx.compose.ui.platform.*
+import androidx.compose.ui.text.input.*
+import com.composables.icons.lucide.Copy
+import com.composables.icons.lucide.History
+import com.composables.icons.lucide.Lucide
+import com.composables.icons.lucide.Pencil
+import com.composables.icons.lucide.Scan
+import com.composables.icons.lucide.Trash2
+import com.composables.icons.lucide.TriangleAlert
+import kotlinx.coroutines.launch
+import mitaoemate.core.AccessKey
+import mitaoemate.core.KeyAction
+import mitaoemate.core.KeyKind
+import mitaoemate.core.LiveTopic
+import mitaoemate.core.NewKey
+import mitaoemate.core.PairApp
+import mitaoemate.core.ServerSignIn
+import mitaoemate.core.SignInOutcome
+import mitaoemate.core.pairCode
+import mitaoemate.data.rememberLive
+import mitaoemate.observability.Log
+import mitaoemate.platform.Platform
+import mitaoemate.ui.AppDialog
+import mitaoemate.ui.AppSheet
+import mitaoemate.ui.AppTheme
+import mitaoemate.ui.Button
+import mitaoemate.ui.ButtonVariant
+import mitaoemate.ui.GroupItem
+import mitaoemate.ui.IconAction
+import mitaoemate.ui.ItemSwitch
+import mitaoemate.ui.ProblemView
+import mitaoemate.ui.ServerLoad
+import mitaoemate.ui.Space
+import mitaoemate.ui.TimelineItem
+import mitaoemate.ui.after
+import mitaoemate.ui.ago
+import mitaoemate.ui.nums
+import mitaoemate.ui.proofStage
+import mitaoemate.ui.rememberHaptics
+import mitaoemate.ui.rememberServer
+import mitaoemate.ui.showToast
+import mitaoemate.ui.system.IconActionKind
+
+private fun shown(code: String) = "${code.take(5)}-${code.drop(5)}"
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun Sheet(tag: String, onDismiss: () -> Unit, full: Boolean = false, content: @Composable () -> Unit) {
+    AppSheet(onDismiss, tag) {
+        Column(
+            // [full]: a list that can come near the screen's height; see SemesterSheet for why it then fills it.
+            Modifier.fillMaxWidth().then(if (full) Modifier.fillMaxHeight() else Modifier).verticalScroll(rememberScrollState())
+                .padding(horizontal = Space.xl).padding(bottom = Space.xl),
+            verticalArrangement = Arrangement.spacedBy(Space.lg),
+        ) { content() }
+    }
+}
+
+@Composable
+private fun KeyNameField(name: String, onName: (String) -> Unit, tag: String, enabled: Boolean = true, onDone: (() -> Unit)? = null) = OutlinedTextField(
+    mitaoemate.ui.rememberSyncedTextFieldState(name) { onName(it) },
+    Modifier.fillMaxWidth().testTag(tag),
+    enabled = enabled,
+    label = { Text("Name") },
+    placeholder = { Text("Chrome on my laptop") },
+    inputTransformation = InputTransformation.maxLengthReject(KEY_NAME_MAX),
+    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Done),
+    onKeyboardAction = { onDone?.invoke() },
+    lineLimits = TextFieldLineLimits.SingleLine,
+    shape = MaterialTheme.shapes.large,
+)
+
+/** The server's limit for a key's name (`MAX_LABEL_CHARS`). */
+private const val KEY_NAME_MAX = 60
+
+@Composable
+private fun Note(text: String) = Text(text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+internal fun PairSheet(onDone: () -> Unit, onDismiss: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    val deviceAuth = rememberDeviceAuth()
+    val haptics = rememberHaptics()
+    val typing = remember { FocusRequester() }
+    // A paired app's session requests reach a phone off screen only as a notification.
+    val notify = rememberNotificationPermissionRequester { granted ->
+        Log.info("ui.connected_apps", "notifications", fields = mapOf("granted" to "$granted"))
+    }
+    var text by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var naming by remember { mutableStateOf<Pairing?>(null) }
+    var name by remember { mutableStateOf("") }
+    val code = pairCode(text)
+
+    fun pair(code: String) {
+        scope.launch {
+            busy = true
+            val app = appsCall("pair_app") { c, f -> c.pairApp(f, code) }.getOrElse { busy = false; haptics.reject(); return@launch }
+            busy = false
+            name = app?.name.orEmpty()
+            naming = Pairing(code, app)
+        }
+    }
+
+    fun connect(pairing: Pairing) {
+        val app = pairing.app
+        val code = pairing.code
+        deviceAuth.confirm(app?.let { "Connect ${it.name} (${it.host})" } ?: "Pair an app") {
+            scope.launch {
+                busy = true
+                appsCall("pair") { c, f -> c.createKey(f, false, code, name.ifBlank { null }) }
+                    .onSuccess {
+                        haptics.confirm()
+                        if (app == null) showToast("Browser paired", "The extension signs in to ERP by itself now.")
+                        else showToast("${app.name} connected", "It can read your ERP data now; outings stay off unless you turn them on.")
+                        if (!Platform.actions.canNotify()) notify()
+                        onDone()
+                    }
+                    .onFailure { haptics.reject() }
+                busy = false
+            }
+        }
+    }
+
+    val scan = rememberQrScanner(
+        onResult = { raw ->
+            val scanned = pairCode(raw)
+            Log.info("ui.connected_apps", "scanned", fields = mapOf("pair_code" to "${scanned != null}"))
+            if (scanned == null) {
+                showToast("Not a pairing code", "Scan the QR code the extension or the AI app's sign-in page shows.")
+            } else {
+                text = shown(scanned)
+                pair(scanned)
+            }
+        },
+        onUnavailable = { why ->
+            Log.info("ui.connected_apps", "scanner unavailable", fields = mapOf("why" to why))
+            showToast("Scanner not ready", "Type the code the extension shows instead.")
+            runCatching { typing.requestFocus() }
+        },
+    )
+
+    naming?.let { pairing ->
+        Sheet("connected_apps.pair_name_sheet", onDismiss) {
+            Text(pairing.app?.let { "Name ${it.name}" } ?: "Name this browser", style = MaterialTheme.typography.titleLarge)
+            Note("Shown in Connected apps and whenever it asks to sign in. You can rename it anytime.")
+            KeyNameField(name, { name = it }, "connected_apps.pair_name", enabled = !busy) { if (!busy) connect(pairing) }
+            Button(if (busy) null else { { connect(pairing) } }, Modifier.fillMaxWidth().testTag("connected_apps.pair_connect")) {
+                if (busy) LoadingIndicator() else Text(if (pairing.app == null) "Pair" else "Connect")
+            }
+            if (busy) Note(proofStage())
+        }
+        return
+    }
+
+    Sheet("connected_apps.pair_sheet", onDismiss) {
+        Text("Pair an app", style = MaterialTheme.typography.titleLarge)
+        Note("Open the MITAOE Mate extension in Chrome or Firefox, or add ${rememberServer()}/mcp in an AI app like Claude. Scan the QR code or enter the 10-character code shown there.")
+        Button(if (busy) null else scan, Modifier.fillMaxWidth().height(60.dp).testTag("connected_apps.scan"), prefix = Lucide.Scan) { Text("Scan QR code") }
+        OutlinedTextField(
+            mitaoemate.ui.rememberSyncedTextFieldState(text) { text = it },
+            Modifier.fillMaxWidth().focusRequester(typing).testTag("connected_apps.code"),
+            enabled = !busy,
+            textStyle = MaterialTheme.typography.bodyLarge.nums().copy(letterSpacing = 0.12.em),
+            label = { Text("Or type the code") },
+            placeholder = { Text("XXXXX-XXXXX") },
+            isError = text.isNotBlank() && code == null && text.filter { it.isLetterOrDigit() }.length >= 10,
+            inputTransformation = InputTransformation.maxLengthReject(16),
+            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters, autoCorrectEnabled = false, keyboardType = KeyboardType.Ascii, imeAction = ImeAction.Done),
+            onKeyboardAction = { code?.let(::pair) },
+            lineLimits = TextFieldLineLimits.SingleLine,
+            shape = MaterialTheme.shapes.large,
+        )
+        Button(code?.takeIf { !busy }?.let { { pair(it) } }, Modifier.fillMaxWidth().testTag("connected_apps.pair_confirm"), variant = ButtonVariant.Outline) {
+            if (busy) LoadingIndicator() else Text("Pair")
+        }
+        if (busy) Note(proofStage())
+        Note("Outing applications stay off by default. You can remove access here anytime.")
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+internal fun NewMcpSheet(onDone: () -> Unit, onDismiss: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    val deviceAuth = rememberDeviceAuth()
+    val haptics = rememberHaptics()
+    var outings by remember { mutableStateOf(false) }
+    var name by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var made by remember { mutableStateOf<NewKey?>(null) }
+
+    Sheet("connected_apps.mcp_sheet", onDismiss) {
+        Text("New AI app key", style = MaterialTheme.typography.titleLarge)
+        val key = made
+        if (key == null) {
+            Note("Connect MITAOE Mate to Claude or another MCP-compatible AI app so it can read your timetable, attendance, marks and more.")
+            KeyNameField(name, { name = it }, "connected_apps.mcp_name", enabled = !busy)
+            GroupItem(
+                "Outings",
+                "connected_apps.mcp_outings",
+                null,
+                "Let it apply for and cancel outings (it asks you first)",
+                onClick = { outings = !outings; haptics.toggle(outings) },
+                trailing = { ItemSwitch(outings, { outings = it; haptics.toggle(it) }) },
+                on = outings,
+            )
+            Button(
+                if (busy) null else {
+                    {
+                        deviceAuth.confirm("New AI app key") {
+                            scope.launch {
+                                busy = true
+                                appsCall("new_mcp") { c, f -> c.createKey(f, outings, null, name.ifBlank { null }) }
+                                    .onSuccess { made = it; haptics.confirm(); onDone() }
+                                    .onFailure { haptics.reject() }
+                                busy = false
+                            }
+                        }
+                    }
+                },
+                Modifier.fillMaxWidth().testTag("connected_apps.mcp_create"),
+            ) { if (busy) LoadingIndicator() else Text("Create key") }
+        } else {
+            Copyable("Key", key.key, "connected_apps.mcp_key") { copy("MCP key", key.key) }
+            val server = rememberServer()
+            val mcpUrl = key.mcpUrl.ifBlank { "$server/mcp" }
+            Copyable("MCP URL", mcpUrl, "connected_apps.mcp_url") { copy("MCP URL", mcpUrl) }
+            val warning = AppTheme.tones.warning
+            Row(Modifier.fillMaxWidth().background(warning.subtle, AppTheme.shapes.inset).padding(horizontal = 14.dp, vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Icon(Lucide.TriangleAlert, null, Modifier.size(18.dp), tint = warning.base)
+                Text("This key is shown only once. Copy it into your AI app now; if you lose it, revoke it and make another.", style = MaterialTheme.typography.bodyMedium, color = warning.onSubtle)
+            }
+            Button(onDismiss, Modifier.fillMaxWidth().testTag("connected_apps.mcp_done"), variant = ButtonVariant.Outline) { Text("Done") }
+        }
+    }
+}
+
+@Composable
+private fun Copyable(label: String, value: String, tag: String, onCopy: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    Column(Modifier.fillMaxWidth().background(scheme.surfaceContainerHighest, MaterialTheme.shapes.large).padding(start = Space.lg, top = Space.md, bottom = Space.md, end = Space.xs)) {
+        Text(label, style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(value, Modifier.weight(1f).testTag(tag), style = MaterialTheme.typography.bodyLarge.nums())
+            IconAction(Lucide.Copy, onCopy, "Copy $label", Modifier.testTag("$tag.copy"), kind = IconActionKind.Plain)
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+internal fun KeySheet(key: AccessKey, onChanged: () -> Unit, onDismiss: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    val haptics = rememberHaptics()
+    var outings by remember { mutableStateOf(key.outings) }
+    var session by remember { mutableStateOf(key.session) }
+    var label by remember { mutableStateOf(key.label) }
+    var renaming by remember { mutableStateOf<String?>(null) }
+    var confirmRevoke by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+
+    fun setOutings(on: Boolean) {
+        if (busy) return
+        scope.launch {
+            busy = true
+            appsCall("outings") { c, f -> c.keyAction(f, KeyAction.SetOutings(key.id, on)) }.onSuccess { outings = on; haptics.toggle(on) }
+            busy = false
+        }
+    }
+
+    fun setSession(on: Boolean) {
+        if (busy) return
+        scope.launch {
+            busy = true
+            appsCall("session") { c, f -> c.keyAction(f, KeyAction.SetSession(key.id, on)) }.onSuccess { session = on; haptics.toggle(on) }
+            busy = false
+        }
+    }
+
+    Sheet("connected_apps.key_sheet", onDismiss, full = true) {
+        Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(52.dp).background(MaterialTheme.colorScheme.secondaryContainer, key.kind.shape), Alignment.Center) {
+                Icon(key.kind.icon, null, Modifier.size(24.dp), tint = MaterialTheme.colorScheme.onSecondaryContainer)
+            }
+            Column(Modifier.weight(1f)) {
+                Text(label, Modifier.testTag("connected_apps.key_name"), style = MaterialTheme.typography.titleLarge)
+                Note("${key.kind.label} · made ${ago(key.createdAt)}")
+            }
+            IconAction(Lucide.Pencil, if (busy) null else { { renaming = label } }, "Rename", Modifier.testTag("connected_apps.rename"), kind = IconActionKind.Plain)
+        }
+        Column(Modifier.clip(MaterialTheme.shapes.largeIncreased).background(MaterialTheme.colorScheme.surfaceContainerHigh).padding(horizontal = 14.dp)) {
+            GroupItem(
+                "Outings",
+                "connected_apps.key_outings",
+                null,
+                "Apply for and cancel outings with this key",
+                enabled = !busy,
+                onClick = { setOutings(!outings) },
+                trailing = { ItemSwitch(outings, ::setOutings, enabled = !busy) },
+                on = outings,
+            )
+            // The extension always signs in as the student; only an AI app's key asks.
+            if (key.kind == KeyKind.MCP) GroupItem(
+                "Let it sign in to ERP as you",
+                "connected_apps.key_session",
+                null,
+                "It can then do anything you can do on ERP",
+                enabled = !busy,
+                onClick = { setSession(!session) },
+                trailing = { ItemSwitch(session, ::setSession, enabled = !busy) },
+                on = session,
+            )
+        }
+        Column {
+            Text("Last uses", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+            if (key.uses.isEmpty()) Note("Not used yet.")
+            else Column(Modifier.padding(top = 8.dp).clip(MaterialTheme.shapes.largeIncreased).background(MaterialTheme.colorScheme.surfaceContainerHigh).padding(vertical = 4.dp)) {
+                key.uses.forEachIndexed { i, use ->
+                    TimelineItem(if (use.via == KeyKind.BROWSER) "Browser extension" else "AI app", "connected_apps.use.$i", ago(use.at))
+                }
+            }
+        }
+        Button(
+            if (busy) null else { { confirmRevoke = true } },
+            Modifier.fillMaxWidth().height(54.dp).testTag("connected_apps.revoke"),
+            variant = ButtonVariant.Danger,
+            prefix = Lucide.Trash2,
+        ) {
+            Text("Revoke", style = MaterialTheme.typography.titleSmallEmphasized)
+        }
+    }
+
+    renaming?.let { draft ->
+        AppDialog(
+            { renaming = null },
+            "Rename key",
+            "Rename",
+            {
+                renaming = null
+                scope.launch {
+                    busy = true
+                    appsCall("rename") { c, f -> c.keyAction(f, KeyAction.Rename(key.id, draft)) }.onSuccess {
+                        label = draft.trim()
+                        haptics.confirm()
+                        onChanged()
+                    }
+                    busy = false
+                }
+            },
+            icon = Lucide.Pencil,
+            confirmEnabled = draft.isNotBlank(),
+            confirmTag = "connected_apps.rename.confirm",
+        ) { KeyNameField(draft, { renaming = it }, "connected_apps.rename_name") }
+    }
+
+    if (confirmRevoke) {
+        AppDialog(
+            { confirmRevoke = false },
+            "Revoke $label?",
+            "Revoke",
+            {
+                confirmRevoke = false
+                scope.launch {
+                    busy = true
+                    appsCall("revoke") { c, f -> c.keyAction(f, KeyAction.Revoke(key.id)) }.onSuccess {
+                        haptics.confirm()
+                        showToast("Key revoked", "$label no longer works.")
+                        onChanged()
+                    }
+                    busy = false
+                }
+            },
+            icon = Lucide.Trash2,
+            danger = true,
+            confirmTag = "connected_apps.revoke.confirm",
+        ) { Text("It stops working at once. To use it again, pair the browser or make a new key.") }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+internal fun SignInsSheet(onDismiss: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    val haptics = rememberHaptics()
+    var phase by remember { mutableStateOf<ServerLoad<List<ServerSignIn>>>(ServerLoad.Loading) }
+    var confirmClear by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    fun load() {
+        scope.launch { phase = phase.after(appsCall("sign_ins") { c, f -> c.serverSignIns(f) }) }
+    }
+    val change by rememberLive(LiveTopic.SIGN_INS, phase is ServerLoad.Ready)
+    LaunchedEffect(change) { if (change > 0) load() }
+
+    Sheet("connected_apps.sign_ins_sheet", onDismiss, full = true) {
+        Text("Recent sign-ins", style = MaterialTheme.typography.titleLarge)
+        Note("Each time a phone or the server signed in to ERP for a connected app.")
+        when (val p = phase) {
+            ServerLoad.Loading -> LoadingIndicator(Modifier.testTag("connected_apps.sign_ins.loading"))
+            is ServerLoad.Failed -> ProblemView(p.problem, onRetry = { phase = ServerLoad.Loading; load() }, Modifier.fillMaxWidth())
+            is ServerLoad.Ready -> if (p.value.isEmpty()) Note("No sign-ins yet.") else {
+                Column(Modifier.clip(MaterialTheme.shapes.largeIncreased).background(MaterialTheme.colorScheme.surfaceContainerHigh).padding(vertical = 4.dp)) {
+                    p.value.forEachIndexed { i, signIn ->
+                        val failed = signIn.outcome as? SignInOutcome.Failed
+                        TimelineItem(
+                            "${if (failed == null) "Signed in" else "Failed"} on ${if (signIn.byServer) "the server" else "a phone"}",
+                            "connected_apps.sign_in.$i",
+                            ago(signIn.at),
+                            failed?.reason,
+                            failed = failed != null,
+                        )
+                    }
+                }
+                Button(
+                    if (busy) null else { { confirmClear = true } },
+                    Modifier.fillMaxWidth().testTag("connected_apps.sign_ins.clear"),
+                    variant = ButtonVariant.Outline,
+                    prefix = Lucide.History,
+                ) {
+                    Text("Clear history")
+                }
+            }
+        }
+    }
+
+    if (confirmClear) {
+        AppDialog(
+            { confirmClear = false },
+            "Clear the sign-in history?",
+            "Clear",
+            {
+                confirmClear = false
+                scope.launch {
+                    busy = true
+                    appsCall("clear_sign_ins") { c, f -> c.clearServerSignIns(f) }.onSuccess { done ->
+                        if (done) {
+                            haptics.confirm()
+                            showToast("Sign-ins", "The history is cleared.")
+                            load()
+                        } else {
+                            showToast("Sign-ins", "This isn't available yet. Try updating the app.")
+                        }
+                    }.onFailure { haptics.reject() }
+                    busy = false
+                }
+            },
+            icon = Lucide.History,
+            danger = true,
+            confirmTag = "connected_apps.sign_ins.clear.confirm",
+        ) { Text("The server forgets these sign-ins. New ones are recorded again.") }
+    }
+}
+
+private class Pairing(val code: String, val app: PairApp?)
