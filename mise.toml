@@ -1,0 +1,368 @@
+[tools]
+bun = "latest"
+firebase = "latest"
+java = "26"
+kotlin = { version = "latest", asset_pattern = "kotlin-compiler-*.zip", bin_path = "kotlinc/bin" }
+kotlin-toolchain = { version = "0.13.0", bin = "kotlin", checksum_url = "https://packages.jetbrains.team/maven/p/amper/amper/org/jetbrains/kotlin/kotlin-cli/{{ version }}/kotlin-cli-{{ version }}-wrapper.sha256", platforms = { windows-arm64 = { bin = "kotlin.bat", checksum_url = "https://packages.jetbrains.team/maven/p/amper/amper/org/jetbrains/kotlin/kotlin-cli/{{ version }}/kotlin-cli-{{ version }}-wrapper.bat.sha256", url = "https://packages.jetbrains.team/maven/p/amper/amper/org/jetbrains/kotlin/kotlin-cli/{{ version }}/kotlin-cli-{{ version }}-wrapper.bat" }, windows-x64 = { bin = "kotlin.bat", checksum_url = "https://packages.jetbrains.team/maven/p/amper/amper/org/jetbrains/kotlin/kotlin-cli/{{ version }}/kotlin-cli-{{ version }}-wrapper.bat.sha256", url = "https://packages.jetbrains.team/maven/p/amper/amper/org/jetbrains/kotlin/kotlin-cli/{{ version }}/kotlin-cli-{{ version }}-wrapper.bat" } }, url = "https://packages.jetbrains.team/maven/p/amper/amper/org/jetbrains/kotlin/kotlin-cli/{{ version }}/kotlin-cli-{{ version }}-wrapper", version_list_url = "https://packages.jetbrains.team/maven/p/amper/amper/org/jetbrains/kotlin/kotlin-cli/maven-metadata.xml", version_regex = '<version>(\d+\.\d+\.\d+)</version>' }
+ruby = "3.4.12"
+
+[tasks.setup]
+description = "Bootstrap a fresh checkout: install boltffi_cli if missing, generate the Kotlin bindings + app/jniLibs (arm64 dev build; --both for arm64 + armv7), and write local firebase.xml / keystore.properties when secrets exist"
+usage = 'flag "--both" help="Run full rust-android (arm64-v8a + armeabi-v7a, full LTO) instead of rust-android-dev"'
+run = '''
+set -eu
+if ! command -v boltffi >/dev/null 2>&1; then
+  cargo install boltffi_cli --version 0.32.1 --locked
+fi
+if [ "${usage_both:-false}" = true ]; then
+  mise run rust-android
+else
+  [ "${SKIP_RUST:-0}" = "1" ] || mise run rust-android-dev
+fi
+if [ -f .env.json ]; then
+  mise run firebase
+else
+  echo "skipping app/res/values/firebase.xml (no .env.json)"
+fi
+if [ -f keystore/keystore.properties ]; then
+  mise run signing
+else
+  echo "skipping app/keystore.properties (no keystore/keystore.properties)"
+fi
+'''
+
+[tasks.bindings]
+description = "Generate the Kotlin bindings (VmateFfiCommon.kt, VmateFfiNative.android.kt and VmateFfiNative.ios.kt in core, gitignored) without compiling the Rust libraries"
+dir = "rust"
+run = [
+  "boltffi generate kotlin --deny-skipped",
+  "python3 ../scripts/gen-kmp-ffi.py",
+]
+
+[tasks.rust-android]
+description = "Build libvmate_ffi.so (arm64: phones and Apple-silicon emulators; armeabi-v7a: phones on 32-bit Android) into app/jniLibs and generate the Kotlin bindings (set VMATE_SERVER_URL to bake in a default server URL; unset = local-only)"
+dir = "rust"
+run = [
+  # API 28 = the app's minSdk (ATrace needs 23+). armeabi-v7a: budget phones with a 64-bit
+  # chip on 32-bit Android (Redmi 9A/9i/9C, Galaxy A13/A03), which Play hides 64-bit-only apps from.
+  # The .so builds std from source on a pinned nightly (needs rust-src), smaller by
+  # building std for size (optimize_for_size, keeping `backtrace`), folding identical code (ICF)
+  # and dropping derived Debug fields (`shallow` keeps the variant names; `none` would blank the
+  # logs, since obs.rs formats every tracing field, the message too, with {:?}). Panics unwind,
+  # so a panic fails one call, not the app, and obs.rs logs its message and file:line. Android
+  # crates also deny unwrap/expect/indexing/panic in non-test code.
+  # The flags are per Android target and live only in this step. The toolchain is the pinned
+  # nightly in rust/rust-toolchain.toml, as for every other build.
+  "rustup target add aarch64-linux-android armv7-linux-androideabi",
+  '''
+  CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="-Zfmt-debug=shallow" \
+  CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_RUSTFLAGS="-Zfmt-debug=shallow" \
+    boltffi pack android --release --deny-skipped \
+    --cargo-arg -Zbuild-std=std,panic_unwind \
+    --cargo-arg -Zbuild-std-features=panic-unwind,backtrace,optimize_for_size
+  ''',
+  "python3 ../scripts/gen-kmp-ffi.py",
+  # The Kotlin toolchain doesn't see changes in app/jniLibs, so an APK built
+  # earlier would keep the old library: drop the cached Android builds.
+  "rm -rf ../build/tasks/_app_buildAndroidDebug ../build/tasks/_app_buildAndroidRelease ../build/tasks/_app_bundleAndroid",
+]
+
+[tasks.rust-android-dev]
+description = "Faster rust-android for iterating: arm64-v8a only, no full LTO, prebuilt std (bigger .so); same bindings (set VMATE_SERVER_URL to bake in a default server URL; unset = local-only)"
+dir = "rust"
+run = [
+  # Tradeoff: a bigger, slightly slower .so for a much faster build. It skips armeabi-v7a, full
+  # LTO with one codegen unit and -Zbuild-std (std prebuilt, still panic=unwind). It keeps
+  # the pinned nightly for -Zfmt-debug=shallow, so derived Debug fields stay out of the logs as
+  # in release. A leftover armeabi-v7a .so in app/jniLibs is stale against the new bindings:
+  # run `mise run rust-android` before testing on 32-bit Android or building a release.
+  "rustup target add aarch64-linux-android",
+  '''
+  CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 \
+  CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="-Zfmt-debug=shallow" \
+    boltffi --overlay boltffi.dev.toml pack android --release --deny-skipped
+  ''',
+  "python3 ../scripts/gen-kmp-ffi.py",
+  "rm -rf ../build/tasks/_app_buildAndroidDebug ../build/tasks/_app_buildAndroidRelease ../build/tasks/_app_bundleAndroid",
+]
+
+[tasks.rust-ios]
+description = "Build rust/apple/VmateFfi.xcframework (iOS simulator + full-LTO iPhone arm64 slice; --device-only skips the simulator slice) and generate the Kotlin bindings (set VMATE_SERVER_URL to bake in a default server URL; unset = local-only)"
+usage = 'flag "--device-only" help="Build only the aarch64-apple-ios device slice (skip the simulator slice)"'
+run = [
+  'if [ "${usage_device_only:-false}" = true ]; then scripts/build-rust-ios.sh --device-only; else scripts/build-rust-ios.sh --device; fi',
+  "python3 scripts/gen-kmp-ffi.py",
+]
+
+[tasks.rust-ios-dev]
+description = "Build rust/apple/VmateFfi.xcframework for the Apple-silicon iOS simulator without full LTO (--device: also iPhones), and generate the Kotlin bindings (set VMATE_SERVER_URL to bake in a default server URL; unset = local-only)"
+usage = 'flag "--device" help="Also build the aarch64-apple-ios slice"'
+run = [
+  'CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 scripts/build-rust-ios.sh ${usage_device:+--device}',
+  "python3 scripts/gen-kmp-ffi.py",
+]
+
+[tasks.check]
+description = "Run what CI runs: check-rust, check-kotlin, check-edge-kit, check-backend, check-workers, check-deploy and check-ext"
+depends = ["check-rust", "check-kotlin", "check-edge-kit", "check-backend", "check-workers", "check-deploy", "check-ext"]
+
+[tasks.check-changed]
+description = "Only the checks for what the working copy changes (jj diff, else git diff): per-crate fmt, clippy and test, cargo deny, Kotlin tests and detekt, backend, Workers, deploy, extension (-n: list them)"
+usage = 'flag "-n" help="Print the checks without running them"'
+run = 'scripts/check-changed.sh ${usage_n:+-n}'
+
+[tasks.check-rust]
+description = "Rust as Rust Check runs it: cargo fmt --check, standalone feature-isolation checks, clippy -D warnings, cargo test, cargo deny (brew install cargo-deny)"
+dir = "rust"
+run = [
+  "cargo fmt --check",
+  "cargo check -p vmate-domain -p vtop-analytics",
+  "cargo check -p vmate-core --no-default-features",
+  "cargo check -p vtop-client --no-default-features",
+  "cargo check -p vtop-proof --no-default-features",
+  "cargo check -p vmate-server --no-default-features",
+  "cargo check -p vmate-ffi --no-default-features",
+  "cargo clippy --workspace --all-targets -- -D warnings",
+  "cargo test --workspace",
+  "cargo deny check",
+]
+
+[tasks.fuzz]
+description = "Fuzz the VTOP parsers for a minute (nightly, cargo-fuzz): no input may panic; a crash lands in rust/vtop-proto/fuzz/artifacts"
+dir = "rust/vtop-proto/fuzz"
+run = [
+  "cargo fuzz --version >/dev/null 2>&1 || cargo install cargo-fuzz --locked",
+  "./seed.sh",
+  "cargo fuzz run parsers -- -max_total_time=60",
+]
+
+[tasks.check-kotlin]
+description = "Kotlin as App Build runs it: generate the bindings if missing, run the tests (on a Mac the iOS simulator's too, which need `mise run rust-ios-dev`), then detekt"
+run = ["[ -f core/src/mitaoemate/core/VmateFfiCommon.kt ] || mise run bindings", "./kotlin test", "mise run detekt"]
+
+[tasks.check-edge-kit]
+description = "The shared packages/edge-kit package (zero dependencies): type checks and unit tests"
+dir = "packages/edge-kit"
+run = ["bunx tsc --noEmit", "bun test"]
+
+[tasks.check-backend]
+description = "The Convex backend as Server Check runs it: type checks and tests"
+dir = "backend"
+run = ["[ -d node_modules ] || bun install --frozen-lockfile", "bun run check", "bun run test"]
+
+[tasks.check-workers]
+description = "The mail and proxy Workers as Server Check runs them: type checks and tests"
+run = [
+  "cd mail && { [ -d node_modules ] || bun install --frozen-lockfile; } && bun run check && bun run test",
+  "cd proxy && { [ -d node_modules ] || bun install --frozen-lockfile; } && bun run check && bun run test",
+]
+
+[tasks.check-deploy]
+description = "The Alchemy stack (deploy/alchemy.run.ts): type checks"
+dir = "deploy"
+run = ["[ -d node_modules ] || bun install --frozen-lockfile", "bun run check"]
+
+[tasks.check-ext]
+description = "The browser extension as Extension Build runs it: checks, tests and the Chrome build"
+dir = "extension"
+run = ["[ -d node_modules ] || bun install --frozen-lockfile", "bun run check", "bun run test", "bun run build"]
+
+[tasks.firebase]
+description = "Write app/res/values/firebase.xml (gitignored) from .env.json, the resources Firebase starts from; prints no secrets (--test: mitaoemate.aster0.dev test app)"
+usage = 'flag "--test" help="Use FIREBASE_TEST_ANDROID_APP_ID (mitaoemate.aster0.dev) instead of the Play app"'
+run = '''
+set -eu
+python3 - <<'PY'
+import json, os
+from xml.sax.saxutils import escape
+env = json.load(open(".env.json"))
+app_id_key = "FIREBASE_TEST_ANDROID_APP_ID" if os.environ.get("usage_test") == "true" else "FIREBASE_ANDROID_APP_ID"
+keys = {
+    "google_app_id": app_id_key,
+    "google_api_key": "FIREBASE_ANDROID_API_KEY",
+    "gcm_defaultSenderId": "FIREBASE_MESSAGING_SENDER_ID",
+    "project_id": "FIREBASE_PROJECT_ID",
+    "google_storage_bucket": "FIREBASE_STORAGE_BUCKET",
+}
+missing = [v for v in keys.values() if not env.get(v)]
+if missing:
+    raise SystemExit("missing in .env.json: " + ", ".join(missing))
+lines = [f'  <string name="{k}" translatable="false">{escape(env[v])}</string>' for k, v in keys.items()]
+os.umask(0o077)
+with open("app/res/values/firebase.xml", "w") as f:
+    f.write("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<!-- Written by `mise run firebase` from .env.json; not committed. -->\n<resources>\n" + "\n".join(lines) + "\n</resources>\n")
+print(f"wrote app/res/values/firebase.xml ({app_id_key})")
+PY
+'''
+
+[tasks.signing]
+description = "Write app/keystore.properties (gitignored) from keystore/keystore.properties; prints no secrets"
+run = '''
+set -eu
+props="$PWD/keystore/keystore.properties"
+[ -f "$props" ] || { echo "no $props (put the release keystore and its properties in keystore/)" >&2; exit 1; }
+get() { awk -F= -v k="$1" '$1 == k { sub(/^[^=]*=/, ""); sub(/\r$/, ""); print; exit }' "$props"; }
+# The properties keep the old Flutter shape: one password for store and key,
+# storeFile relative to the old android/app. The keystore sits next to them.
+store="$PWD/keystore/$(basename "$(get storeFile)")"
+[ -e "$store" ] || { echo "no keystore at $store" >&2; exit 1; }
+umask 077
+printf 'storeFile=%s\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' \
+  "$(realpath "$store")" "$(get password)" "$(get keyAlias)" "$(get password)" > app/keystore.properties
+echo "wrote app/keystore.properties (keystore $store)"
+'''
+
+[tasks.release]
+description = "Signed, minified release APK for 64-bit phones: build/mitaoemate-release.apk (--both: also build/mitaoemate-release-32bit.apk)"
+depends = ["signing"]
+usage = 'flag "--both" help="Also build build/mitaoemate-release-32bit.apk, for phones on 32-bit Android"'
+run = '''
+set -eu
+if [ -f .env.json ]; then
+  mise run firebase
+fi
+[ "${SKIP_RUST:-0}" = "1" ] || mise run rust-android
+./kotlin build -v release
+tools="$(ls -d "${ANDROID_HOME:-$HOME/Library/Android/sdk}"/build-tools/* | tail -1)"
+# English only: the app has no translations, but its libraries bring ~80 locales (about 445 KB of
+# resources.arsc). Play's AAB already splits by language; this is for the sideloaded APK.
+tmp="$(mktemp -d)"
+"$tools/aapt2" optimize -c en -o "$tmp/en.apk" build/tasks/_app_buildAndroidRelease/gradle-project-release.apk
+prop() { sed -n "s/^$1=//p" app/keystore.properties; }
+# The build holds both ABIs (the AAB needs them); each APK keeps one, so neither carries the other's libraries.
+apk() {
+  cp "$tmp/en.apk" "$tmp/$1.apk"
+  # The build's own v1 (JAR) signature: minSdk 28 needs only the v2+ signature apksigner adds
+  # (and it adds no v1 one of its own: --v1-signing-enabled false).
+  zip -qd "$tmp/$1.apk" "lib/$2/*" 'META-INF/MANIFEST.MF' 'META-INF/*.SF' 'META-INF/*.RSA'
+  "$tools/zipalign" -P 16 -f 4 "$tmp/$1.apk" "$tmp/$1-aligned.apk"
+  STORE_PASS="$(prop storePassword)" KEY_PASS="$(prop keyPassword)" "$tools/apksigner" sign --v1-signing-enabled false \
+    --ks "$(prop storeFile)" --ks-key-alias "$(prop keyAlias)" \
+    --ks-pass env:STORE_PASS --key-pass env:KEY_PASS --out "$3" "$tmp/$1-aligned.apk"
+  "$tools/apksigner" verify "$3"
+  echo "$3 (phone: adb install -r $3)"
+}
+apk arm64 armeabi-v7a build/mitaoemate-release.apk
+if [ "${usage_both:-false}" = true ]; then apk armv7 arm64-v8a build/mitaoemate-release-32bit.apk; fi
+rm -rf "$tmp"
+'''
+
+[tasks.release-ios]
+description = "Unsigned Release iOS IPA (arm64, sideloadable via AltStore/SideStore/Sideloadly): build/mitaoemate-release.ipa (set SKIP_RUST=1 to reuse VmateFfi.xcframework)"
+run = "scripts/build-ios-ipa.sh"
+
+[tasks.bundle]
+description = "Signed, minified release App Bundle for Play, 64-bit and 32-bit: build/mitaoemate-release.aab (requires VMATE_SERVER_URL unless VMATE_LOCAL_ONLY=1)"
+depends = ["signing"]
+run = '''
+set -eu
+if [ -z "${VMATE_SERVER_URL:-}" ] && [ "${VMATE_LOCAL_ONLY:-0}" != "1" ]; then
+  echo "VMATE_SERVER_URL is not set (set VMATE_SERVER_URL=https://, or VMATE_LOCAL_ONLY=1 to build local-only)" >&2
+  exit 1
+fi
+if [ -f .env.json ]; then
+  mise run firebase
+fi
+[ "${SKIP_RUST:-0}" = "1" ] || mise run rust-android
+./kotlin package -m app -p android -f aab -v release
+aab=build/mitaoemate-release.aab
+cp build/tasks/_app_bundleAndroid/gradle-project-release.aab "$aab"
+# jarsigner exits 0 on an unsigned bundle too, so look for the verdict.
+jarsigner -verify "$aab" | grep -q '^jar verified' || { echo "$aab is not signed" >&2; exit 1; }
+# Verify both 64-bit and 32-bit native libraries are bundled.
+for abi in arm64-v8a armeabi-v7a; do
+  unzip -l "$aab" | grep -q "base/lib/$abi/libvmate_ffi.so" || { echo "$aab is missing $abi libvmate_ffi.so" >&2; exit 1; }
+done
+echo "$aab (server: ${VMATE_SERVER_URL:-local-only}; Play: bundle exec fastlane android upload_internal)"
+'''
+
+[tasks.distribute]
+description = "Build a signed arm64-only mitaoemate.aster0.dev test APK (build/mitaoemate-test.apk) via rust-android-dev and push an update to Firebase App Distribution (defaults to all dashboard groups)"
+usage = '''
+flag "--groups <groups>" help="Comma-separated Firebase App Distribution group aliases (default: all dashboard groups)"
+flag "--testers <testers>" help="Comma-separated tester emails"
+flag "--notes <notes>" help="Release notes (default: latest git commit)"
+flag "--both" help="Full rust-android build with both arm64-v8a and armeabi-v7a (slower, full LTO)"
+flag "--skip-rust" help="Reuse existing app/jniLibs without rebuilding Rust"
+flag "--build-only" help="Build build/mitaoemate-test.apk without uploading to Firebase"
+'''
+run = 'scripts/firebase-distribute.sh'
+
+[tasks.notes]
+description = "Draft user-facing release notes from commits since the last release (or [since]), plus server-drift checklist (--append adds to CHANGELOG.md [Unreleased])"
+usage = '''
+arg "[since]" help="The revision to start from (default: the last v* tag, else chore(release) commit)"
+flag "--append" help="Append draft bullets into CHANGELOG.md [Unreleased]"
+'''
+run = 'bun scripts/release.ts notes ${usage_since:+"$usage_since"} ${usage_append:+--append}'
+
+[tasks.release-prep]
+description = "Promote CHANGELOG.md [Unreleased] into <version> and update app/module.yaml, Play changelog, updates.json, guideFiles.ts, and fastlane/priorities.json"
+usage = '''
+arg "<version>" help="Version to release, e.g. 3.2.8"
+flag "--code <code>" help="Explicit versionCode (default: auto from M mmm p bb)"
+flag "--priority <priority>" help="Play in-app update priority 0-5 (default: 2)"
+flag "--date <date>" help="Release date YYYY-MM-DD (default: today)"
+flag "--summary <summary>" help="One-sentence release summary"
+flag "--allow-empty" help="Allow promoting when [Unreleased] has no bullets"
+'''
+run = 'bun scripts/release.ts prep "$usage_version" ${usage_code:+--code "$usage_code"} ${usage_priority:+--priority "$usage_priority"} ${usage_date:+--date "$usage_date"} ${usage_summary:+--summary "$usage_summary"} ${usage_allow_empty:+--allow-empty}'
+
+[tasks.release-sync]
+description = "Regenerate Play changelog, updates.json releases, guideFiles.ts, and fastlane/priorities.json from CHANGELOG.md"
+run = "bun scripts/release.ts sync"
+
+[tasks.release-check]
+description = "Verify CHANGELOG.md matches app/module.yaml, Play changelog (<=500 chars), updates.json, and fastlane/priorities.json"
+run = "bun scripts/release.ts check"
+
+[tasks.detekt]
+description = "Lint the Kotlin with detekt (brew install detekt): detekt.yml on top of the defaults, as CI runs it"
+run = "detekt --input app/src,shell/src,core/src,core/src@android,core/src@ios,design/src,design/src@android,design/src@ios,widgets/src,features,themes --excludes '**/VmateFfi*.kt' --config detekt.yml --build-upon-default-config"
+
+# The adb tasks below use the SDK's adb ($ANDROID_HOME, else ~/Library/Android/sdk), which
+# talks to the device in $ANDROID_SERIAL when it is set.
+[tasks.logs]
+description = "Follow the app's log (Kotlin and Rust) in logcat"
+run = "${ANDROID_HOME:-$HOME/Library/Android/sdk}/platform-tools/adb logcat -v time -s mitaoemate"
+
+[tasks.logs-pull]
+description = "Print the app's JSON-lines log file (cache/logs/app.jsonl)"
+run = "${ANDROID_HOME:-$HOME/Library/Android/sdk}/platform-tools/adb exec-out run-as com.mitaoe.mate cat cache/logs/app.jsonl"
+
+[tasks.trace]
+description = "Capture 10 s of Perfetto (app + Rust spans, gfx, view) to traces/"
+run = '''
+set -e
+adb="${ANDROID_HOME:-$HOME/Library/Android/sdk}/platform-tools/adb"
+out="traces/mitaoemate-$(date +%Y%m%d-%H%M%S).perfetto-trace"
+mkdir -p traces
+"$adb" shell perfetto -o /data/misc/perfetto-traces/mitaoemate.perfetto-trace -t 10s -a com.mitaoe.mate gfx view sched freq
+"$adb" pull /data/misc/perfetto-traces/mitaoemate.perfetto-trace "$out"
+echo "$out (open in ui.perfetto.dev, or query:)"
+echo "  trace_processor $out -q <(echo \"select name, dur/1e6 as ms from slice where name like 'core.%' or name like 'flow.%' order by ts\")"
+'''
+
+[tasks.ui-dump]
+description = "Dump the on-screen UI tree (test tags show as resource-id, e.g. tab.attendance, screen.timetable)"
+run = '''
+adb="${ANDROID_HOME:-$HOME/Library/Android/sdk}/platform-tools/adb"
+"$adb" shell uiautomator dump /sdcard/ui.xml >/dev/null
+"$adb" exec-out cat /sdcard/ui.xml
+'''
+
+[tasks.state]
+description = "Dump the running debug app's state (route, settings, pages, last 20 flows) to files/state.json and print it"
+run = '''
+adb="${ANDROID_HOME:-$HOME/Library/Android/sdk}/platform-tools/adb ${ANDROID_SERIAL:+-s $ANDROID_SERIAL}"
+$adb shell run-as com.mitaoe.mate rm -f files/state.json
+$adb shell am broadcast -a mitaoemate.DUMP -p com.mitaoe.mate >/dev/null
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+  if $adb shell run-as com.mitaoe.mate test -s files/state.json; then
+    exec $adb exec-out run-as com.mitaoe.mate cat files/state.json
+  fi
+  sleep 0.3
+done
+echo "no files/state.json: is a debug build of com.mitaoe.mate running?" >&2
+exit 1
+'''

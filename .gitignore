@@ -1,0 +1,65 @@
+# Miscellaneous
+*.class
+*.log
+*.pyc
+*.swp
+.DS_Store
+.history
+.svn/
+
+# IntelliJ related
+*.iml
+*.ipr
+*.iws
+.idea/
+
+# The .vscode folder contains launch configuration and tasks you configure in
+# VS Code which you may wish to be included in version control, so this line
+# is commented out by default.
+#.vscode/
+
+# Build outputs (Kotlin toolchain)
+/build/
+*.apk
+*.aab
+*.ipa
+*.idsig
+
+# Release signing and Firebase config: kept in keystore/ on this machine only.
+/keystore/
+app/keystore.properties
+app/res/values/firebase.xml
+*.jks
+*.keystore
+google-services.json
+
+# Fastlane secrets and reports
+/fastlane/key.json
+/fastlane/report.xml
+
+.env.json
+.env
+
+# Wrangler local cache
+.wrangler/
+
+# direnv & mise local overrides, per machine
+.envrc
+mise.local.toml
+
+# Built Rust libraries, generated BoltFFI Kotlin bindings, and Perfetto captures
+app/jniLibs/
+core/src/mitaoemate/core/VmateFfi.kt
+core/src/mitaoemate/core/VmateFfiCommon.kt
+core/src@android/mitaoemate/core/VmateFfiNative.android.kt
+core/src@ios/mitaoemate/core/VmateFfiNative.ios.kt
+rust/apple/*.xcframework/
+rust/apple/**/*.a
+rust/apple/.build/
+traces/
+backend/.env*.local
+backend/node_modules
+backend/.convex
+
+# Claude Code agent worktrees
+.claude/worktrees/

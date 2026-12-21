@@ -1,0 +1,31 @@
+# One module per layer; features never depend on each other (the build
+# enforces it). See AGENTS.md "Where a change goes".
+modules:
+  - app
+  - core
+  - design
+  - features/account
+  - features/attendance
+  - features/biometric
+  - features/calendar
+  - features/coursepage
+  - features/developer
+  - features/docs
+  - features/exams
+  - features/grades
+  - features/login
+  - features/marks
+  - features/outing
+  - features/profile
+  - features/settings
+  - features/timetable
+  - features/vtop
+  - features/wrapped
+  - shell
+  - themes/cyberpunk
+  - themes/holiday
+  - themes/liquidglass
+  - themes/notebook
+  - themes/nothing
+  - themes/retropixel
+  - widgets
