@@ -40,7 +40,7 @@ jobs:
           cache-on-failure: true
       # Mirrors `mise run check-rust`, minus cargo deny (its own job below).
       - name: Format
-        run: cargo fmt --check
+        run: bash ../scripts/ci-annotate.sh fmt cargo fmt --check
       - name: Feature-isolation checks
         run: |
           cargo check -p vmate-domain -p vtop-analytics
@@ -50,9 +50,9 @@ jobs:
           cargo check -p vmate-server --no-default-features
           cargo check -p vmate-ffi --no-default-features
       - name: Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: bash ../scripts/ci-annotate.sh clippy cargo clippy --workspace --all-targets -- -D warnings
       - name: Test
-        run: cargo test --workspace
+        run: bash ../scripts/ci-annotate.sh test cargo test --workspace
   erp-proto:
     # Standalone crate under rust/ (own empty [workspace] table, not a member
     # of the parent workspace), so --workspace above never sees it. Check it
@@ -76,11 +76,11 @@ jobs:
           workspaces: rust/erp-proto
           cache-on-failure: true
       - name: Format
-        run: cargo fmt --check
+        run: bash ../../scripts/ci-annotate.sh erp-fmt cargo fmt --check
       - name: Clippy
-        run: cargo clippy --all-targets -- -D warnings
+        run: bash ../../scripts/ci-annotate.sh erp-clippy cargo clippy --all-targets -- -D warnings
       - name: Test
-        run: cargo test
+        run: bash ../../scripts/ci-annotate.sh erp-test cargo test
   deny:
     name: cargo deny (advisories, licences)
     runs-on: ubuntu-latest
@@ -99,4 +99,4 @@ jobs:
       # ignore. Separate job: a new advisory can turn this red without any
       # code change, and that should not mask fmt/clippy/test results.
       - name: cargo deny check
-        run: cargo deny check
+        run: bash ../scripts/ci-annotate.sh deny cargo deny check
