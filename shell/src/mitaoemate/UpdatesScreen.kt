@@ -333,6 +333,7 @@ private fun openLink(url: String) {
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun Credits() {
     fun open(url: String) = openLink(url)

@@ -219,7 +219,7 @@ suspend fun pageOpened(page: String) {
 
 @Composable
 fun rememberUnseenChanges(): Int =
-    AppStore.view.unseenChanges.coerceAtMost(Int.MAX_VALUE.toULong()).toInt()
+    AppStore.view.unseenChanges.coerceAtMost(Int.MAX_VALUE.toUInt()).toInt()
 
 @Composable
 fun InboxRow(count: Int) {
@@ -274,7 +274,7 @@ internal fun inboxFreshIds(unseen: Set<String>, firstIds: Set<String>, shownIds:
  * that rose meanwhile). Without this the open list — empty state included —
  * stayed stale under a rising badge until the student left and re-entered.
  */
-internal fun inboxShouldReload(unseen: ULong, loaded: Boolean): Boolean = loaded && unseen > 0u
+internal fun inboxShouldReload(unseen: UInt, loaded: Boolean): Boolean = loaded && unseen > 0u
 
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
