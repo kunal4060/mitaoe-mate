@@ -146,7 +146,7 @@ private fun mainNumber(value: String): String? {
         if (ch.isDigit()) '0' + ch.digitToInt() else ch
     }.joinToString("")
     val usable = main.isNotEmpty() &&
-        main.count { it == '+' } == if (main.startsWith('+')) 1 else 0 &&
+        main.count { it == '+' } == (if (main.startsWith('+')) 1 else 0) &&
         main.all { it in '0'..'9' || it in " +-()." }
     return main.takeIf { usable }
 }
