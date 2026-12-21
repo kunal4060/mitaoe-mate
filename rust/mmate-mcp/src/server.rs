@@ -11,7 +11,7 @@
 //! problems (parse errors, unknown methods/tools, calls before
 //! `initialize`) are JSON-RPC errors.
 
-use std::io::{BufRead, Write};
+use std::io::{BufRead, Read, Write};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
@@ -232,7 +232,8 @@ impl<C: CoreData> Server<C> {
         const MAX_LINE_BYTES: u64 = 1024 * 1024;
         loop {
             let mut line = String::new();
-            let read = std::io::Read::by_ref(&mut input)
+            let read = input
+                .by_ref()
                 .take(MAX_LINE_BYTES + 1)
                 .read_line(&mut line)?;
             if read == 0 {

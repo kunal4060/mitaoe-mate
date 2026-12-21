@@ -96,7 +96,11 @@ impl FeeStructure {
         if self.components.is_empty() {
             return None;
         }
-        Some(self.components.iter().fold(0i64, |acc, c| acc.saturating_add(c.amount_paise)))
+        Some(
+            self.components
+                .iter()
+                .fold(0i64, |acc, c| acc.saturating_add(c.amount_paise)),
+        )
     }
 
     /// True when printed components sum exactly to the printed total.
@@ -233,9 +237,7 @@ pub fn parse_fee_structure(text: &str, fetched_at_unix: u64) -> PublicResult<Fee
                 if payable_paise.is_some_and(|payable| payable > total_paise) {
                     return Err(PublicError::validation(
                         FEED,
-                        format!(
-                            "category {category:?} payable exceeds the printed total"
-                        ),
+                        format!("category {category:?} payable exceeds the printed total"),
                     ));
                 }
                 if payable_paise.is_none() && concession_basis_points.is_none() {

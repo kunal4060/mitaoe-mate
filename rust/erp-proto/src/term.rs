@@ -221,7 +221,10 @@ pub fn plan_rollover(existing: &[TermRecord], discovered: &TermKey) -> RolloverP
         }
     }
     let has_duplicates = existing.iter().enumerate().any(|(index, record)| {
-        existing[..index].iter().any(|earlier| earlier.key == record.key)
+        existing
+            .iter()
+            .take(index)
+            .any(|earlier| earlier.key == record.key)
     });
     let discovered_record = existing.iter().find(|record| &record.key == discovered);
     let reactivated_from_archive = matches!(discovered_record, Some(record) if !record.is_active());
@@ -249,12 +252,16 @@ pub fn apply_rollover(
     // keep the first, with Active winning so no live term is lost.
     let mut index = 0;
     while index < existing.len() {
-        if let Some(first) = existing[..index]
-            .iter()
-            .position(|earlier| earlier.key == existing[index].key)
-        {
-            if existing[index].is_active() {
-                existing[first].reactivate();
+        let duplicate_of = existing.get(index).and_then(|record| {
+            existing
+                .iter()
+                .take(index)
+                .position(|earlier| earlier.key == record.key)
+                .map(|first| (first, record.is_active()))
+        });
+        if let Some((first, was_active)) = duplicate_of {
+            if was_active && let Some(first_record) = existing.get_mut(first) {
+                first_record.reactivate();
             }
             existing.remove(index);
         } else {
@@ -368,8 +375,7 @@ mod tests {
 
     #[test]
     fn term_key_deserialize_validates_and_duplicates_merge() {
-        let bad: Result<TermKey, _> =
-            serde_json::from_str(r#"{"session":"","semester":"Sem 5"}"#);
+        let bad: Result<TermKey, _> = serde_json::from_str(r#"{"session":"","semester":"Sem 5"}"#);
         assert!(bad.is_err());
         let bad: Result<TermKey, _> =
             serde_json::from_str(r#"{"session":"2026-27","semester":"Sem\n5"}"#);

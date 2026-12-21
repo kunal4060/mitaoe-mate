@@ -217,7 +217,8 @@ struct ProvedTicket {
 
 impl ProvedTicket {
     fn holds(&self, server: &str, regno: Option<&str>) -> bool {
-        server_matches(&self.server, server) && regno.is_some_and(|r| r.eq_ignore_ascii_case(&self.regno))
+        server_matches(&self.server, server)
+            && regno.is_some_and(|r| r.eq_ignore_ascii_case(&self.regno))
     }
 }
 

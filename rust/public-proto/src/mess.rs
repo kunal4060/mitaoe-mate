@@ -185,10 +185,7 @@ pub fn parse_mess_menu(text: &str, fetched_at_unix: u64) -> PublicResult<MessMen
     for row in &rows {
         let weekday = Weekday::parse(require_cell(FEED, row, 0, "weekday")?);
         if days.iter().any(|d: &MessDay| {
-            d.weekday == weekday
-                || d.weekday
-                    .label()
-                    .eq_ignore_ascii_case(weekday.label())
+            d.weekday == weekday || d.weekday.label().eq_ignore_ascii_case(weekday.label())
         }) {
             return Err(PublicError::validation(
                 FEED,

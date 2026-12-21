@@ -254,7 +254,7 @@ fn demo_preview_stays_in_ram_and_preserves_saved_account() {
     assert!(core.is_demo_preview());
     assert_eq!(
         core.current_phase(),
-        vmate_domain::foundations::session_phase::AppPhase::Ready {
+        AppPhase::Ready {
             user: USERNAME.into(),
         }
     );

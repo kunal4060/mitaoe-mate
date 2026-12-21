@@ -248,8 +248,7 @@ impl Core {
             user: Some(USERNAME.into()),
         });
         if matches!(phase, AppPhase::LoadingAccount { .. }) {
-            let semesters =
-                self.semester_read_cache(crate::obs::mint_flow_id("semesters.check"));
+            let semesters = self.semester_read_cache(obs::mint_flow_id("semesters.check"));
             let picked = matches!(&semesters, SemesterState::Ready { semesters, .. } if semesters.selected.is_some());
             self.step_phase(SessionEvent::AccountRead {
                 picked,

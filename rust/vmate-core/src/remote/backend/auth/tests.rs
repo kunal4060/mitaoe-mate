@@ -138,8 +138,14 @@ fn trailing_slash_in_server_url_still_matches_refresh_token() {
 #[test]
 fn normalize_server_never_eats_the_scheme_slashes() {
     assert_eq!(normalize_server("https://"), "https://");
-    assert_eq!(normalize_server("https://example.invalid///"), "https://example.invalid");
-    assert_eq!(normalize_server("  https://example.invalid/  "), "https://example.invalid");
+    assert_eq!(
+        normalize_server("https://example.invalid///"),
+        "https://example.invalid"
+    );
+    assert_eq!(
+        normalize_server("  https://example.invalid/  "),
+        "https://example.invalid"
+    );
 }
 
 #[test]

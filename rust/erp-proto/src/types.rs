@@ -673,8 +673,8 @@ pub struct FeeStatus {
 fn is_valid_iso_date(text: &str) -> bool {
     let bytes = text.as_bytes();
     if bytes.len() != 10
-        || bytes[4] != b'-'
-        || bytes[7] != b'-'
+        || bytes.get(4) != Some(&b'-')
+        || bytes.get(7) != Some(&b'-')
         || !bytes
             .iter()
             .enumerate()
@@ -682,11 +682,8 @@ fn is_valid_iso_date(text: &str) -> bool {
     {
         return false;
     }
-    let digits = |range: std::ops::Range<usize>| -> Option<u32> {
-        text[range].parse().ok()
-    };
-    let (Some(year), Some(month), Some(day)) = (digits(0..4), digits(5..7), digits(8..10))
-    else {
+    let digits = |range: std::ops::Range<usize>| -> Option<u32> { text.get(range)?.parse().ok() };
+    let (Some(year), Some(month), Some(day)) = (digits(0..4), digits(5..7), digits(8..10)) else {
         return false;
     };
     if !(1..=12).contains(&month) || day == 0 {
@@ -706,12 +703,16 @@ impl FeeStatus {
     /// Sum of the ERP-printed row balances (saturating: corrupt cache
     /// values must not overflow-panic or wrap).
     pub fn balance_paise(&self) -> i64 {
-        self.rows.iter().fold(0i64, |acc, r| acc.saturating_add(r.balance_paise))
+        self.rows
+            .iter()
+            .fold(0i64, |acc, r| acc.saturating_add(r.balance_paise))
     }
 
     /// Sum of the ERP-printed Total Due column.
     pub fn total_due_paise(&self) -> i64 {
-        self.rows.iter().fold(0i64, |acc, r| acc.saturating_add(r.total_due_paise))
+        self.rows
+            .iter()
+            .fold(0i64, |acc, r| acc.saturating_add(r.total_due_paise))
     }
 
     pub fn is_cleared(&self) -> bool {

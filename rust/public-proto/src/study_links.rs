@@ -15,7 +15,9 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::common::{SourceStamp, is_safe_https_url, opt_cell, require_cell, source_stamp, split_feed};
+use crate::common::{
+    SourceStamp, is_safe_https_url, opt_cell, require_cell, source_stamp, split_feed,
+};
 use crate::error::{PublicError, PublicResult};
 
 pub const FEED: &str = "study-links";

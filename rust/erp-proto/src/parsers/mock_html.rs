@@ -49,11 +49,9 @@ impl MockRow {
     pub(crate) fn opt_f32(&self, page: &str, key: &str) -> ErpResult<Option<f32>> {
         match self.get(key) {
             None => Ok(None),
-            Some(raw) => parse_non_negative_f32(raw)
-                .map(Some)
-                .ok_or_else(|| {
-                    ErpError::layout(page, format!("data-{key} is not a number: {raw:?}"))
-                }),
+            Some(raw) => parse_non_negative_f32(raw).map(Some).ok_or_else(|| {
+                ErpError::layout(page, format!("data-{key} is not a number: {raw:?}"))
+            }),
         }
     }
 
