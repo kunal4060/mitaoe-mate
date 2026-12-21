@@ -53,16 +53,27 @@ import mitaoemate.ui.system.IconActionKind
 
 @Composable
 internal fun DocViewer(id: String) {
-    if (!Docs.isLoaded) return Loading()
-    val doc = Docs.byId(id) ?: return EmptyView(Lucide.FileX, "Document not found", Modifier.testTag("docs.viewer.missing"))
-    LaunchedEffect(id) {
-        flow("docs.view") { f ->
-            Log.info(SRC, "view", f, mapOf("kind" to doc.kind.name, "bytes" to "${doc.size}"))
-            Docs.opened(id)
+    // No early returns anywhere in this file: a return out of a composable (or a
+    // labelled return out of an inline composable lambda such as `key`) made the
+    // compiler emit a $$$$$NON_LOCAL_RETURN$$$$$ synthetic that D8 cannot dex
+    // (App Build #55). Branch instead; the UI shown is unchanged.
+    if (!Docs.isLoaded) {
+        Loading()
+    } else {
+        val doc = Docs.byId(id)
+        if (doc == null) {
+            EmptyView(Lucide.FileX, "Document not found", Modifier.testTag("docs.viewer.missing"))
+        } else {
+            LaunchedEffect(id) {
+                flow("docs.view") { f ->
+                    Log.info(SRC, "view", f, mapOf("kind" to doc.kind.name, "bytes" to "${doc.size}"))
+                    Docs.opened(id)
+                }
+            }
+            LaunchedEffect(doc) { StateRegistry.report("ui.docs.viewer", mapOf("kind" to doc.kind.name, "page" to doc.page, "zoom" to doc.zoom)) }
+            Box(Modifier.fillMaxSize().padding(LocalContentPadding.current).testTag("docs.viewer")) { DocContent(doc, embedded = false) }
         }
     }
-    LaunchedEffect(doc) { StateRegistry.report("ui.docs.viewer", mapOf("kind" to doc.kind.name, "page" to doc.page, "zoom" to doc.zoom)) }
-    Box(Modifier.fillMaxSize().padding(LocalContentPadding.current).testTag("docs.viewer")) { DocContent(doc, embedded = false) }
 }
 
 @Composable
@@ -93,47 +104,47 @@ internal fun DocContent(doc: Doc, embedded: Boolean) {
         val retryAction: (@Composable () -> Unit)? = if (embedded) null else {
             { Button({ retry++ }, Modifier.testTag("docs.viewer.retry"), variant = ButtonVariant.Outline) { Text("Try again") } }
         }
-        when (there) {
-            null -> return@key Loading()
-            false -> return@key EmptyView(
+        // One when, in the old early-exit order: still checking, file missing,
+        // unreadable, then the preview itself. (See DocViewer for why no return@key.)
+        val error = failed
+        when {
+            there == null -> Loading()
+            there == false -> EmptyView(
                 Lucide.FileX,
                 "File missing",
                 Modifier.testTag("docs.viewer.missing_file"),
                 message = "It's no longer in your download folder.",
                 action = retryAction,
             )
-            true -> Unit
-        }
-        failed?.let { error ->
-            // iOS cannot preview spreadsheets yet; saying "couldn't read" blamed the file.
-            val unsupported = error is UnsupportedOperationException
-            return@key EmptyView(
-                Lucide.FileX,
-                if (unsupported) "Preview not available here" else "Couldn't read this file",
-                Modifier.testTag("docs.viewer.unreadable"),
-                message = if (unsupported) "This kind of file can't be previewed in the app yet." else null,
-                action = if (unsupported && !embedded) {
-                    {
-                        val openDocExternally = rememberDocExternalOpener()
-                        val scope = rememberCoroutineScope()
-                        Button(
-                            {
-                                scope.launch {
-                                    attempt { openDocExternally(doc) }.onFailure { e ->
-                                        Log.warn(SRC, "open failed: ${e::class.simpleName}")
-                                        showToast("Couldn't open that file", "Please try again.")
+            error != null -> {
+                // iOS cannot preview spreadsheets yet; saying "couldn't read" blamed the file.
+                val unsupported = error is UnsupportedOperationException
+                EmptyView(
+                    Lucide.FileX,
+                    if (unsupported) "Preview not available here" else "Couldn't read this file",
+                    Modifier.testTag("docs.viewer.unreadable"),
+                    message = if (unsupported) "This kind of file can't be previewed in the app yet." else null,
+                    action = if (unsupported && !embedded) {
+                        {
+                            val openDocExternally = rememberDocExternalOpener()
+                            val scope = rememberCoroutineScope()
+                            Button(
+                                {
+                                    scope.launch {
+                                        attempt { openDocExternally(doc) }.onFailure { e ->
+                                            Log.warn(SRC, "open failed: ${e::class.simpleName}")
+                                            showToast("Couldn't open that file", "Please try again.")
+                                        }
                                     }
-                                }
-                            },
-                            variant = ButtonVariant.Outline,
-                        ) { Text("Open with…") }
-                    }
-                } else {
-                    retryAction
-                },
-            )
-        }
-        when {
+                                },
+                                variant = ButtonVariant.Outline,
+                            ) { Text("Open with…") }
+                        }
+                    } else {
+                        retryAction
+                    },
+                )
+            }
             doc.kind == DocKind.PDF -> PdfDocumentView(doc, embedded, fail)
             doc.kind == DocKind.IMAGE -> ImageView(doc, embedded, fail)
             doc.kind == DocKind.SPREADSHEET -> SheetView(doc, embedded, fail)
@@ -183,39 +194,43 @@ private fun TextView(doc: Doc, embedded: Boolean, onFailed: (Throwable) -> Unit)
     }
     val text = loaded?.takeIf { it.first == doc.uri }?.second
     var query by rememberSaveable { mutableStateOf("") }
-    val body = text ?: return Loading()
-    val needle = query.trim()
-    // One past the cap, so hitting it is known and said instead of silently truncating.
-    // A lazy sequence, capped in both branches: split() materialised every line of a
-    // 1M-char file (hundreds of thousands of strings) to show the first 100, and the
-    // no-search branch never capped the list at all.
-    val matches = remember(body, needle) {
-        body.lineSequence()
-            .filter { needle.isEmpty() || it.contains(needle, ignoreCase = true) }
-            .take(101)
-            .toList()
-    }
-    val lines = matches.take(100)
-    val highlight = MaterialTheme.colorScheme.primary.copy(alpha = 0.24f)
-    Column(Modifier.fillMaxSize().testTag("docs.viewer.text")) {
-        if (!embedded) ViewerSearch(query) { query = it }
-        SelectionContainer {
-            LazyColumn(Modifier.fillMaxSize().padding(horizontal = Space.sm).background(AppTheme.colors.card, MaterialTheme.shapes.medium).padding(Space.md)) {
-                if (lines.isEmpty()) item { Text("No matches found.", color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                items(lines) { line ->
-                    Text(marked(line, needle, highlight), fontSize = 13.sp, lineHeight = 19.sp)
-                }
-                if (matches.size > lines.size) {
-                    item {
-                        Text(
-                            // With no search these are not "matching" lines, and telling
-                            // the student to search more specifically made no sense.
-                            if (needle.isEmpty()) "Showing the first 100 lines. Search to find something further down."
-                            else "Showing the first 100 matching lines. Search for something more specific to see the rest.",
-                            Modifier.padding(top = Space.sm).testTag("docs.viewer.text.truncated"),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+    val body = text
+    if (body == null) {
+        Loading()
+    } else {
+        val needle = query.trim()
+        // One past the cap, so hitting it is known and said instead of silently truncating.
+        // A lazy sequence, capped in both branches: split() materialised every line of a
+        // 1M-char file (hundreds of thousands of strings) to show the first 100, and the
+        // no-search branch never capped the list at all.
+        val matches = remember(body, needle) {
+            body.lineSequence()
+                .filter { needle.isEmpty() || it.contains(needle, ignoreCase = true) }
+                .take(101)
+                .toList()
+        }
+        val lines = matches.take(100)
+        val highlight = MaterialTheme.colorScheme.primary.copy(alpha = 0.24f)
+        Column(Modifier.fillMaxSize().testTag("docs.viewer.text")) {
+            if (!embedded) ViewerSearch(query) { query = it }
+            SelectionContainer {
+                LazyColumn(Modifier.fillMaxSize().padding(horizontal = Space.sm).background(AppTheme.colors.card, MaterialTheme.shapes.medium).padding(Space.md)) {
+                    if (lines.isEmpty()) item { Text("No matches found.", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                    items(lines) { line ->
+                        Text(marked(line, needle, highlight), fontSize = 13.sp, lineHeight = 19.sp)
+                    }
+                    if (matches.size > lines.size) {
+                        item {
+                            Text(
+                                // With no search these are not "matching" lines, and telling
+                                // the student to search more specifically made no sense.
+                                if (needle.isEmpty()) "Showing the first 100 lines. Search to find something further down."
+                                else "Showing the first 100 matching lines. Search for something more specific to see the rest.",
+                                Modifier.padding(top = Space.sm).testTag("docs.viewer.text.truncated"),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                 }
             }
@@ -238,15 +253,16 @@ internal fun marked(text: String, needle: String, color: Color): AnnotatedString
         text
     }
     append(shown)
-    if (needle.isEmpty()) return@buildAnnotatedString
-    // ignoreCase search on the original text: lowercasing first can change its length
-    // (e.g. İ -> i̇), shifting every later index and styling the wrong span or past the end.
-    var at = shown.indexOf(needle, ignoreCase = true)
-    var spans = 0
-    while (at >= 0 && spans < MAX_MARKED_SPANS) {
-        addStyle(SpanStyle(background = color, fontWeight = FontWeight.ExtraBold), at, at + needle.length)
-        spans++
-        at = shown.indexOf(needle, at + needle.length, ignoreCase = true)
+    if (needle.isNotEmpty()) {
+        // ignoreCase search on the original text: lowercasing first can change its length
+        // (e.g. İ -> i̇), shifting every later index and styling the wrong span or past the end.
+        var at = shown.indexOf(needle, ignoreCase = true)
+        var spans = 0
+        while (at >= 0 && spans < MAX_MARKED_SPANS) {
+            addStyle(SpanStyle(background = color, fontWeight = FontWeight.ExtraBold), at, at + needle.length)
+            spans++
+            at = shown.indexOf(needle, at + needle.length, ignoreCase = true)
+        }
     }
 }
 
@@ -261,46 +277,51 @@ private fun SheetView(doc: Doc, embedded: Boolean, onFailed: (Throwable) -> Unit
     val tables = loaded?.takeIf { it.first == doc.uri }?.second
     var sheet by rememberSaveable { mutableIntStateOf(0) }
     var query by rememberSaveable { mutableStateOf("") }
-    val data = tables ?: return Loading()
-    if (data.isEmpty()) return EmptyView(Lucide.FileX, "No readable sheets")
-    val names = data.keys.toList()
-    val picked = sheet.coerceIn(0, names.lastIndex)
-    val needle = query.trim()
-    val rows = remember(data, picked, needle) {
-        data.getValue(names[picked]).filter { row -> row.any { it.isNotEmpty() } && (needle.isEmpty() || row.any { it.contains(needle, ignoreCase = true) }) }
-    }
-    val highlight = MaterialTheme.colorScheme.primary.copy(alpha = 0.24f)
-    val border = AppTheme.colors.border
-    Column(Modifier.fillMaxSize().testTag("docs.viewer.sheet")) {
-        if (!embedded) ViewerSearch(query) { query = it }
-        if (names.size > 1) {
-            LazyRow(contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = Space.sm), horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
-                itemsIndexed(names) { i, name -> val haptics = rememberHaptics(); ChoiceChip(i == picked, { haptics.tick(); sheet = i }, name, Modifier.testTag("docs.viewer.sheet.$i")) }
+    val data = tables
+    if (data == null) {
+        Loading()
+    } else if (data.isEmpty()) {
+        EmptyView(Lucide.FileX, "No readable sheets")
+    } else {
+        val names = data.keys.toList()
+        val picked = sheet.coerceIn(0, names.lastIndex)
+        val needle = query.trim()
+        val rows = remember(data, picked, needle) {
+            data.getValue(names[picked]).filter { row -> row.any { it.isNotEmpty() } && (needle.isEmpty() || row.any { it.contains(needle, ignoreCase = true) }) }
+        }
+        val highlight = MaterialTheme.colorScheme.primary.copy(alpha = 0.24f)
+        val border = AppTheme.colors.border
+        Column(Modifier.fillMaxSize().testTag("docs.viewer.sheet")) {
+            if (!embedded) ViewerSearch(query) { query = it }
+            if (names.size > 1) {
+                LazyRow(contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = Space.sm), horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
+                    itemsIndexed(names) { i, name -> val haptics = rememberHaptics(); ChoiceChip(i == picked, { haptics.tick(); sheet = i }, name, Modifier.testTag("docs.viewer.sheet.$i")) }
+                }
             }
-        }
-        if (rows.isEmpty()) {
-            // Was a blank, zero-width grid: a search with no hits (or an all-empty sheet)
-            // looked like the preview had failed to load.
-            Text(
-                if (needle.isEmpty()) "This sheet is empty." else "No matches found.",
-                Modifier.padding(Space.md).testTag("docs.viewer.sheet.none"),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            return@Column
-        }
-        val tableWidth = CELL * (rows.maxOfOrNull { it.size } ?: 0)
-        Box(Modifier.fillMaxSize().horizontalScroll(rememberScrollState())) {
-            LazyColumn(Modifier.width(tableWidth + Space.lg).padding(Space.sm)) {
-                items(rows) { row ->
-                    Row {
-                        row.forEach { cell ->
-                            Text(
-                                marked(cell, needle, highlight),
-                                Modifier.width(CELL).border(0.5.dp, border).padding(6.dp),
-                                style = MaterialTheme.typography.bodySmall,
-                                maxLines = 6,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+            if (rows.isEmpty()) {
+                // Was a blank, zero-width grid: a search with no hits (or an all-empty sheet)
+                // looked like the preview had failed to load.
+                Text(
+                    if (needle.isEmpty()) "This sheet is empty." else "No matches found.",
+                    Modifier.padding(Space.md).testTag("docs.viewer.sheet.none"),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                val tableWidth = CELL * (rows.maxOfOrNull { it.size } ?: 0)
+                Box(Modifier.fillMaxSize().horizontalScroll(rememberScrollState())) {
+                    LazyColumn(Modifier.width(tableWidth + Space.lg).padding(Space.sm)) {
+                        items(rows) { row ->
+                            Row {
+                                row.forEach { cell ->
+                                    Text(
+                                        marked(cell, needle, highlight),
+                                        Modifier.width(CELL).border(0.5.dp, border).padding(6.dp),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        maxLines = 6,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
                         }
                     }
                 }
