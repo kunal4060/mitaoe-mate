@@ -56,10 +56,9 @@ rm -rf "$out"
 xcodebuild -create-xcframework "${args[@]}" -output "$out"
 
 # The Kotlin toolchain doesn't detect changes inside the local SwiftPM xcframework,
-# so drop cached SwiftPM/cinterop and iOS app build outputs.
+# so drop cached SwiftPM/cinterop build outputs.
 rm -rf \
   ../build/tasks/_core_swiftPMImport* \
   ../build/tasks/_core_cinteropIos* \
-  ../build/tasks/_iosApp_buildIosApp* \
   ../build/incremental.state/_core_cinteropIos* \
   ../build/incremental.state/*swiftPMImport*

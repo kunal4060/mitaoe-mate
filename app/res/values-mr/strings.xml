@@ -4,13 +4,11 @@
   <string name="app_name">MITAOE Mate</string>
   <string name="shortcut_timetable">वेळापत्रक</string>
   <string name="shortcut_attendance">हजेरी</string>
-  <string name="shortcut_outing">बाहेर जाणे</string>
+  <string name="shortcut_exams">परीक्षा</string>
   <string name="widget_timetable_description">तुमचा पुढचा वर्ग आणि आजचे वेळापत्रक</string>
-  <string name="widget_attendance_description">75% च्या सर्वात जवळचे कोर्स, किती वर्ग हजर राहायचे किंवा सोडायचे</string>
+  <string name="widget_attendance_description" formatted="false">75% च्या सर्वात जवळचे कोर्स, किती वर्ग हजर राहायचे किंवा सोडायचे</string>
   <string name="widget_exams">परीक्षा</string>
   <string name="widget_exams_description">तुमच्या पुढच्या परीक्षेची उलटी गणना, ठिकाण आणि आसनासह</string>
-  <string name="widget_mess">मेस मेनू</string>
-  <string name="widget_mess_description">तुमच्या मेस मेनूमधील आजचे जेवण, आत्ताचे किंवा पुढचे</string>
   <!-- Core UI strings, mirrored from design Strings.kt (nav, attendance, timetable,
        login, settings). Compose reads the typed table; these serve Android-side
        surfaces and keep the translations reviewable as resources. Keep in sync. -->
@@ -24,14 +22,10 @@
   <string name="calendar">कॅलेंडर</string>
   <string name="course_page">कोर्स पेज</string>
   <string name="docs">कागदपत्रे</string>
-  <string name="mess">मेस</string>
-  <string name="outing">बाहेर जाणे</string>
-  <string name="biometric">बायोमेट्रिक</string>
   <string name="profile">प्रोफाइल</string>
   <string name="erp">ERP</string>
   <string name="wrapped">रॅप्ड</string>
   <string name="inspector">इन्स्पेक्टर</string>
-  <string name="mess_or_exams">मेस किंवा परीक्षा</string>
   <string name="edit_tabs">टॅब बदला</string>
   <string name="in_the_bar">बारमध्ये आहे</string>
   <string name="classes_group">वर्ग</string>
@@ -61,7 +55,7 @@
   <string name="classes_missed">चुकलेले वर्ग</string>
   <string name="can_skip">तुम्ही सोडू शकता</string>
   <string name="must_attend">तुम्हाला हजर राहावे लागेल</string>
-  <string name="below75">75% पेक्षा कमी</string>
+  <string name="below75" formatted="false">75% पेक्षा कमी</string>
   <string name="today">आज</string>
   <string name="tomorrow">उद्या</string>
   <string name="next_class">पुढचा वर्ग</string>
@@ -89,8 +83,6 @@
   <string name="couldnt_open_demo">डेमो उघडता आला नाही</string>
   <string name="try_again_moment">थोड्या वेळाने पुन्हा प्रयत्न करा.</string>
   <string name="login_disclaimer">अनधिकृत अ‍ॅप: MITAOE Mate चा MITAOE किंवा MasterSoft शी कोणताही संबंध नाही. तुमच्याच MITAOE ERP लॉगिनने साइन इन करा.\n\nतुमची लॉगिन माहिती याच डिव्हाइसवर राहते, Android Keystore मध्ये सुरक्षित. ती आमच्या कोणत्याही सर्व्हरवर कधीही पाठवली जात नाही — फक्त साइन इन करताना MITAOE ERP कडेच पाठवली जाते.\n\nERP साइन इन करताना कॅप्चा मागतो, म्हणून अ‍ॅप तो तुम्हाला सोडवायला दाखवतो; तो तुमच्यासाठी कधीही सोडवत नाही. तुमचे ERP सत्र संपल्यावर अ‍ॅप गुपचूप पुन्हा साइन इन करणार नाही — ते तुम्हाला पुन्हा साइन इन करायला सांगेल.</string>
-  <string name="otp_unsupported_title">OTP साइन-इन समर्थित नाही</string>
-  <string name="otp_unsupported_body">ERP ने एकदाच वापरायचा कोड मागितला. MITAOE Mate या फोनवर तुमच्या ERP युजरनेम आणि पासवर्डने साइन इन करतो — पुन्हा प्रयत्न करा, किंवा ERP वेबसाइटवर साइन इन करा.</string>
   <string name="choose_semester">तुमचा सेमिस्टर निवडा</string>
   <string name="choose_semester_body">अ‍ॅप या सेमिस्टरचे वेळापत्रक, हजेरी आणि गुण दाखवतो. तुम्ही नंतर सेटिंग्जमध्ये ते बदलू शकता.</string>
   <string name="appearance">रूप</string>
@@ -107,8 +99,6 @@
   <string name="since_last_checked">तुम्ही शेवटचे पाहिल्यापासून</string>
   <string name="refresh_all">सर्व रिफ्रेश करा</string>
   <string name="refresh_all_subtitle">तुमची सर्व ERP पाने आता अपडेट करा</string>
-  <string name="connected_apps">जोडलेली अ‍ॅप्स</string>
-  <string name="connected_apps_subtitle">ब्राउझर एक्स्टेंशन आणि AI अ‍ॅप्स</string>
   <string name="whats_new_credits">नवीन काय आहे आणि श्रेय</string>
   <string name="version_whats_new">आवृत्ती %1$s · नवीन काय आहे आणि श्रेय</string>
   <string name="login_subtitle_demo">MITAOE ERP मधील तुमचे वेळापत्रक, हजेरी आणि गुण, तुमच्या फोनवर. ERP लॉगिन लवकरच येत आहे — तोपर्यंत डेमो पहा.</string>

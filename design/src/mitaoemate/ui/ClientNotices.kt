@@ -37,7 +37,6 @@ import mitaoemate.core.ClientNotice
 import mitaoemate.core.NoticeSeverity
 import mitaoemate.core.PausedScope
 import mitaoemate.core.StatusFixAction
-import mitaoemate.core.VitianStatus
 import mitaoemate.data.AppStore
 import mitaoemate.data.coreFlow
 import mitaoemate.data.orNull
@@ -441,11 +440,7 @@ private fun StatusSheet(
     val scheme = MaterialTheme.colorScheme
     val tones = AppTheme.tones
     val check = rememberConfigCheck(checkScope, onCleared)
-    val vitian = AppStore.view.vitian
-    val working = buildList {
-        add("Saved data")
-        if (config.pausedFor("vitian_backup") == null && vitian.enabled && vitian.status is VitianStatus.Connected) add("VITian backup")
-    }
+    val working = listOf("Saved data")
     TrackScreenUpdateOffer("sheet.update", fixAction is StatusFixAction.Update)
     AppSheet(onDismiss, tag) {
         Column(

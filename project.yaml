@@ -1,5 +1,5 @@
 # One module per layer; features never depend on each other (the build
-# enforces it). See AGENTS.md "Where a change goes".
+# enforces it). See docs/COORDINATION.md (ownership) and docs/ARCHITECTURE.md.
 modules:
   - app
   - core
@@ -7,7 +7,6 @@ modules:
   - features/account
   - features/admitcard
   - features/attendance
-  - features/biometric
   - features/calendar
   - features/coursepage
   - features/developer
@@ -19,7 +18,6 @@ modules:
   - features/marks
   - features/notices
   - features/od
-  - features/outing
   - features/profile
   - features/settings
   - features/timetable

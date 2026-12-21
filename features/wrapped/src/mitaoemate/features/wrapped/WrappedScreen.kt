@@ -30,7 +30,6 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
-import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -42,13 +41,11 @@ import mitaoemate.data.Problem
 import mitaoemate.data.ProblemKind
 import mitaoemate.data.SemesterChoice
 import mitaoemate.data.Settings
-import mitaoemate.data.askedOtp
 import mitaoemate.data.problemOf
 import mitaoemate.observability.Log
 import mitaoemate.observability.StateRegistry
 import mitaoemate.observability.flow
 import mitaoemate.observability.logAction
-import mitaoemate.platform.Platform
 import mitaoemate.ui.AppSheet
 import mitaoemate.ui.AppTheme
 import mitaoemate.ui.Button
@@ -68,7 +65,7 @@ private const val MAX_SCALE = 1.2f
 
 private const val MAX_FRAME_WIDTH = 420f
 
-private class Loaded(val report: WrappedReport?, val missing: List<Int>, val name: String?)
+private class Loaded(val report: WrappedReport?, val name: String?)
 
 private sealed interface Phase {
     data object Loading : Phase
@@ -106,52 +103,15 @@ internal fun WrappedScreen() {
             if (reread()) {
                 problem = attempt { fetchMissing(f, semester) }.getOrElse { problemOf(it, f) }
                 reread()
-                Log.info("ui.wrapped", "open", f, mapOf("report" to "${loaded?.report != null}", "missing_days" to "${loaded?.missing?.size}", "problem" to "${problem?.kind}"))
+                Log.info("ui.wrapped", "open", f, mapOf("report" to "${loaded?.report != null}", "problem" to "${problem?.kind}"))
             }
             phase = problem?.let(Phase::Failed) ?: Phase.Done
-        }
-    }
-    val work by remember(semester) { semester?.let { Platform.biometricFetch.state(it) } ?: flowOf(null) }.collectAsState(null)
-    val running = work?.let { it.enqueued || it.running } == true
-    var sawRunning by remember(semester) { mutableStateOf(false) }
-    LaunchedEffect(running) {
-        if (running) sawRunning = true
-        else if (sawRunning) {
-            sawRunning = false
-            flow("wrapped.reload") { f ->
-                try {
-                    loaded = read(f)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Throwable) {
-                    Log.warn("ui.wrapped", "reload failed", f, mapOf("error" to (e::class.simpleName ?: "Throwable"), "kept" to "${loaded?.report != null}"))
-                    // While opening still runs, its own outcome follows.
-                    if (loaded?.report == null && phase != Phase.Loading) phase = Phase.Failed(problemOf(e, f))
-                }
-            }
         }
     }
     val report = loaded?.report
     when {
         semester != null && report != null -> {
-            val scope = rememberCoroutineScope()
-            val missing = loaded?.missing.orEmpty()
-            // A hand-over starts a fresh run whose progress is empty until its first count: keep the last one.
-            var shown by remember(semester) { mutableStateOf(0 to 0) }
-            LaunchedEffect(work, running) {
-                val w = work
-                if (!running) shown = 0 to 0 else if (w != null && w.total > 0) shown = w.done to w.total
-            }
-            val campus = CampusFetch(
-                missing,
-                running,
-                shown.first,
-                shown.second.takeIf { it > 0 } ?: missing.size,
-            ) {
-                scope.logAction("wrapped.fetch", "ui.wrapped", "campus fetch", mapOf("days" to "${missing.size}"))
-                Platform.biometricFetch.start(semester, missing)
-            }
-            Story(report, semester, loaded?.name, campus)
+            Story(report, semester, loaded?.name)
         }
         phase == Phase.Loading -> Box(Modifier.fillMaxSize().background(Ink.Accent.tone().subtle), Alignment.Center) {
             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -174,7 +134,7 @@ internal fun WrappedScreen() {
 
 private suspend fun read(f: String): Loaded = withContext(Dispatchers.IO) {
     val core = AppCore.await()
-    Loaded(core.cachedWrapped(f), core.wrappedMissingDays(f).toList(), core.cachedProfile(f)?.name?.let(::firstName))
+    Loaded(core.cachedWrapped(f), core.cachedProfile(f)?.name?.let(::firstName))
 }
 
 /**
@@ -195,7 +155,6 @@ private suspend fun fetchMissing(f: String, semester: String): Problem? {
         val p = problemOf(e, f)
         Log.warn("ui.wrapped", "fetch failed, left out", f, mapOf("page" to page, "error" to (e::class.simpleName ?: "Throwable"), "kind" to p.kind.name))
         if (first == null) first = p
-        askedOtp(e)
         p.kind == ProblemKind.UNEXPECTED
     }
     suspend fun <T> cached(read: (Core) -> T): T = withContext(Dispatchers.IO) { read(core) }
@@ -210,8 +169,6 @@ private suspend fun fetchMissing(f: String, semester: String): Problem? {
         Triple("grades", { stale.grades }, { it.fetchGrades(f, semester) }),
         Triple("grade_history", { stale.gradeHistory }, { it.fetchGradeHistory(f) }),
         Triple("exams", { it.cachedExams(f, "") == null }, { it.fetchExams(f, "") }),
-        Triple("general_outing", { it.cachedGeneralOuting(f) == null }, { it.fetchGeneralOuting(f) }),
-        Triple("weekend_outing", { it.cachedWeekendOuting(f) == null }, { it.fetchWeekendOuting(f) }),
         Triple("previous", { true }, { it.fetchWrappedPrevious(f) }),
     )
     for ((page, needed, fetch) in pages) if (cached(needed) && !step(page, fetch)) return first
@@ -219,7 +176,7 @@ private suspend fun fetchMissing(f: String, semester: String): Problem? {
 }
 
 @Composable
-private fun Story(report: WrappedReport, semester: String, name: String?, campus: CampusFetch) {
+private fun Story(report: WrappedReport, semester: String, name: String?) {
     val shareWrappedCard = rememberShareWrappedCard()
     val close = rememberCloseWrapped()
     val scope = rememberCoroutineScope()
@@ -231,12 +188,12 @@ private fun Story(report: WrappedReport, semester: String, name: String?, campus
     val slide = slides[at]
     var privacy by remember(semester) {
         val s = Settings.current
-        mutableStateOf(Privacy(semester in s.wrappedHideGrades, s.wrappedHideName, s.wrappedHideHostel))
+        mutableStateOf(Privacy(semester in s.wrappedHideGrades, s.wrappedHideName))
     }
     var sharing by remember { mutableStateOf<Slide?>(null) }
     var capture by remember { mutableStateOf<Capture?>(null) }
     LaunchedEffect(slide.name, slides.size) {
-        StateRegistry.report("ui.wrapped", mapOf("slide" to slide.name, "index" to at, "slides" to slides.size, "hide_grades" to privacy.grades, "hide_name" to privacy.name, "hide_hostel" to privacy.hostel))
+        StateRegistry.report("ui.wrapped", mapOf("slide" to slide.name, "index" to at, "slides" to slides.size, "hide_grades" to privacy.grades, "hide_name" to privacy.name))
     }
     fun go(to: Int) {
         if (to !in slides.indices || to == at) return
@@ -249,11 +206,10 @@ private fun Story(report: WrappedReport, semester: String, name: String?, campus
         val next = (if (p.grades) current + semester else current - semester).sorted()
         Settings.set(SettingChange.WrappedHideGrades(next))
         Settings.set(SettingChange.WrappedHideName(p.name))
-        Settings.set(SettingChange.WrappedHideHostel(p.hostel))
     }
     fun export(target: Slide, wallpaper: Boolean, action: String, use: suspend (ImageBitmap, String) -> Unit) {
         if (capture != null) return
-        val shot = Capture(target, SlideContext(report, name, share = true, privacy = privacy, campus = campus, state = state, wallpaper = wallpaper))
+        val shot = Capture(target, SlideContext(report, name, share = true, privacy = privacy, state = state, wallpaper = wallpaper))
         capture = shot
         scope.launch {
             try {
@@ -268,7 +224,7 @@ private fun Story(report: WrappedReport, semester: String, name: String?, campus
                     use(image, f)
                     Log.info(
                         "ui.wrapped", action, f,
-                        mapOf("slide" to target.name, "wallpaper" to "$wallpaper", "hide_grades" to "${privacy.grades}", "hide_name" to "${privacy.name}", "hide_hostel" to "${privacy.hostel}", "named" to "${name != null}"),
+                        mapOf("slide" to target.name, "wallpaper" to "$wallpaper", "hide_grades" to "${privacy.grades}", "hide_name" to "${privacy.name}", "named" to "${name != null}"),
                     )
                 }
             } catch (e: CancellationException) {
@@ -361,7 +317,7 @@ private fun Story(report: WrappedReport, semester: String, name: String?, campus
                     },
                     label = "slide",
                 ) { i ->
-                    SlideCanvas(slides[i], SlideContext(report, name, share = false, privacy = Privacy(), campus = campus, state = state, outro = outro))
+                    SlideCanvas(slides[i], SlideContext(report, name, share = false, privacy = Privacy(), state = state, outro = outro))
                 }
             }
             Box(Modifier.fillMaxWidth().background(foot).windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom))) {
@@ -376,7 +332,7 @@ private fun Story(report: WrappedReport, semester: String, name: String?, campus
     sharing?.let { target ->
         ShareSheet(
             target,
-            { p, wallpaper -> SlideContext(report, name, share = true, privacy = p, campus = campus, state = state, wallpaper = wallpaper) },
+            { p, wallpaper -> SlideContext(report, name, share = true, privacy = p, state = state, wallpaper = wallpaper) },
             privacy,
             { p ->
                 haptics.tick()
@@ -491,7 +447,6 @@ private fun ShareSheet(
                 listOf(
                     Triple("Hide grades", privacy.grades, privacy.copy(grades = !privacy.grades)),
                     Triple("Hide name", privacy.name, privacy.copy(name = !privacy.name)),
-                    Triple("Hide hostel & outings", privacy.hostel, privacy.copy(hostel = !privacy.hostel)),
                 ).forEach { (label, on, next) ->
                     ChoiceChip(
                         selected = on,

@@ -58,7 +58,7 @@ struct BackendState {
     next_id: u64,
 }
 
-/// Convex with `config:status`, its live watch and the demo bundle.
+/// Convex with `config:status` and its live watch. (The demo bundle is embedded; no route serves it.)
 #[derive(Default)]
 struct ConfigBackend(Mutex<BackendState>);
 
@@ -103,9 +103,6 @@ impl Backend for ConfigBackend {
                 .payload
                 .clone()
                 .ok_or_else(|| CallError::Message("no config".into())),
-            "guides:demo" => Ok(json!({ "schema": 1, "pages": {
-                "semesters": { "semesters": [{ "id": "AP1", "name": "Fall 2026" }], "update_time": 1 }
-            } })),
             _ => Err(CallError::Message(format!("unexpected path: {path}"))),
         };
         Box::pin(async move { (result, Served::Server) })
@@ -353,7 +350,8 @@ fn login_switch_blocks_sign_in_before_any_hop_while_the_demo_signs_in() {
     assert!(phone.shown().paused_for("page:semesters").is_some());
     let core = phone.core.clone();
     let semesters = phone.run(async move { core.fetch_semesters("f".into()).await });
-    assert_eq!(semesters.unwrap().items.len(), 1);
+    let semesters = semesters.unwrap();
+    assert!(!semesters.items.is_empty() && semesters.selected.is_some());
 }
 
 #[test]

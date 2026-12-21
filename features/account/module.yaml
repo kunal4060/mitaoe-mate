@@ -1,4 +1,6 @@
-# Account, server connection, connected apps and consent prompts: depends on design (and through it core), never on another feature.
+# Demo-only account page (sign-out + login-disabled explanation; no credential fields
+# while ERP login is hard-disabled): depends on design (and through it core), never on
+# another feature.
 product:
   type: kmp/lib
   platforms: [android, iosArm64, iosSimulatorArm64]
@@ -8,10 +10,6 @@ apply:
 
 dependencies:
   - //design
-
-dependencies@android:
-  # Activity result launchers (notifications permission, device auth keyguard, Play Services QR scanner).
-  - androidx.activity:activity-compose:1.13.0
 
 settings:
   android:

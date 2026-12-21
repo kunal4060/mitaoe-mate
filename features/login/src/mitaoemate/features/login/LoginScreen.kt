@@ -104,7 +104,7 @@ fun LoginScreen(core: suspend () -> Core = { AppCore.await() }, onSignedIn: () -
                 { result ->
                     when (result) {
                         is SignIn.Done -> LoginPhase.Idle.also { onSignedIn() }
-                        // The demo account has no OTP step; anything else is a broken demo bundle.
+                        // The demo account has no extra sign-in step; anything else is a broken demo bundle.
                         is SignIn.NeedsOtp -> LoginPhase.Failed(demoUnavailable(flowId, strings))
                     }
                 },
@@ -262,6 +262,7 @@ private fun demoUnavailable(flow: String, strings: AppStrings) = Problem(
 
 private const val MITAOE_ERP_URL = "https://mitaoe.mastersofterp.in"
 
-// The demo account (vmate-core/src/demo.rs): canned data, never ERP.
+// The demo account (vmate-core/src/demo.rs): fictional data from the bundle embedded
+// in the core (vmate-core/assets/demo.json), opened offline — never ERP, never a server.
 private const val DEMO_USERNAME = "DEMO2026"
 private const val DEMO_PASSWORD = "mitaoemate-demo"

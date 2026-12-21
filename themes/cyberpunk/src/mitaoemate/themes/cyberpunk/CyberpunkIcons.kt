@@ -102,32 +102,6 @@ private val Grades: ImageVector by lazy {
     hudIcon("Grades", listOf("M5 10L12 5L19 10", "M5 15L12 10L19 15", "M5 20L12 15L19 20"))
 }
 
-private val Outing: ImageVector by lazy {
-    hudIcon("Outing", listOf("M12 3H6L4 5V19L6 21H12", "M9 12H20.5", "M16.5 8L20.5 12L16.5 16"))
-}
-
-private val Biometric: ImageVector by lazy {
-    hudIcon(
-        "Biometric",
-        listOf(
-            "M3 8V3H8",
-            "M16 3H21V8",
-            "M21 16V21H16",
-            "M8 21H3V16",
-            "M8 16V10.5L12 7.5L16 10.5V13",
-            "M12 11.5V17",
-        ),
-        listOf(node(16f, 16.5f)),
-    )
-}
-
-private val Mess: ImageVector by lazy {
-    hudIcon(
-        "Mess",
-        listOf("M3 11H21L18 18H6Z", "M8 21H16", "M8 3L9.5 5L8 7", "M12 3L13.5 5L12 7", "M16 3L17.5 5L16 7"),
-    )
-}
-
 private val Docs: ImageVector by lazy {
     hudIcon("Docs", listOf("M3 4H10L12 6H21V18L18 21H3Z", "M3 10H21", "M7 15H12"), listOf(node(16.5f, 15f)))
 }
@@ -165,9 +139,6 @@ internal object CyberpunkIcons {
         "marks" -> Marks
         "grades" -> Grades
         "calendar" -> Calendar
-        "outing" -> Outing
-        "biometric" -> Biometric
-        "mess", "mess_or_exams" -> Mess
         "docs" -> Docs
         "profile" -> Profile
         "vtop" -> Vtop

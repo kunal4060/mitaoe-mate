@@ -126,24 +126,6 @@ actual object Docs : DocLibrary() {
         return register(dest.toString(), fileName, size, "import", null, flow)
     }
 
-    class Staged(val name: String, val mime: String?, val file: File)
-
-    suspend fun stage(context: Context, uri: Uri): Staged = withContext(Dispatchers.IO) {
-        val resolver = context.contentResolver
-        val display = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
-            ?: uri.lastPathSegment ?: "Document"
-        val mime = resolver.getType(uri)
-        val name = fileNameOf(display, mime)
-        val file = File(File(context.cacheDir, "docs").apply { mkdirs() }, "${System.nanoTime()}-$name")
-        try {
-            (resolver.openInputStream(uri) ?: error("can't read the file")).use { input -> file.outputStream().use(input::copyTo) }
-        } catch (e: Throwable) {
-            file.delete()
-            throw e
-        }
-        Staged(name, mime, file)
-    }
-
     /**
      * The document [id] from Docs when [reuse] and its file is still there (second: true), else
      * [fetch]ed by Rust to a temporary file and saved as [id] named [name], replacing any old copy

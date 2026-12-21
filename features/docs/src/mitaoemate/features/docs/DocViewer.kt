@@ -48,16 +48,16 @@ internal fun DocViewer(id: String) {
     val doc = Docs.byId(id) ?: return EmptyView(Lucide.FileX, "Document not found", Modifier.testTag("docs.viewer.missing"))
     LaunchedEffect(id) {
         flow("docs.view") { f ->
-            Log.info(SRC, "view", f, mapOf("kind" to doc.kind.name, "bytes" to "${doc.size}", "menu" to "${doc.asMessMenu}"))
+            Log.info(SRC, "view", f, mapOf("kind" to doc.kind.name, "bytes" to "${doc.size}"))
             Docs.opened(id)
         }
     }
-    LaunchedEffect(doc) { StateRegistry.report("ui.docs.viewer", mapOf("kind" to doc.kind.name, "menu" to doc.asMessMenu, "page" to doc.page, "zoom" to doc.zoom)) }
+    LaunchedEffect(doc) { StateRegistry.report("ui.docs.viewer", mapOf("kind" to doc.kind.name, "page" to doc.page, "zoom" to doc.zoom)) }
     Box(Modifier.fillMaxSize().padding(LocalContentPadding.current).testTag("docs.viewer")) { DocContent(doc, embedded = false) }
 }
 
 @Composable
-internal fun DocContent(doc: Doc, embedded: Boolean, inTab: Boolean = false) {
+internal fun DocContent(doc: Doc, embedded: Boolean) {
     var failed by remember(doc.uri) { mutableStateOf<Throwable?>(null) }
     val fail: (Throwable) -> Unit = { e ->
         Log.warn(SRC, "unreadable: ${e::class.simpleName}", fields = mapOf("kind" to doc.kind.name))
@@ -72,7 +72,6 @@ internal fun DocContent(doc: Doc, embedded: Boolean, inTab: Boolean = false) {
     }
     failed?.let { return EmptyView(Lucide.FileX, "Couldn't read this file") }
     when {
-        doc.kind == DocKind.SPREADSHEET && doc.asMessMenu -> ActiveMessMenu(compact = embedded, inTab = inTab)
         doc.kind == DocKind.PDF -> PdfDocumentView(doc, embedded, fail)
         doc.kind == DocKind.IMAGE -> ImageView(doc, embedded, fail)
         doc.kind == DocKind.SPREADSHEET -> SheetView(doc, embedded, fail)

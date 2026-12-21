@@ -12,11 +12,8 @@ import androidx.compose.ui.platform.*
 import androidx.compose.ui.unit.dp
 import com.composables.icons.lucide.Bug
 import com.composables.icons.lucide.Lucide
-import com.composables.icons.lucide.Server
 import com.composables.icons.lucide.Share2
-import com.composables.icons.lucide.Smartphone
 import com.composables.icons.lucide.SquareActivity
-import com.composables.icons.lucide.Unplug
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import mitaoemate.data.offMain
@@ -28,7 +25,6 @@ import mitaoemate.core.Core
 import mitaoemate.core.CustomRow
 import mitaoemate.core.DevAction
 import mitaoemate.core.DevOutcome
-import mitaoemate.core.ServerDevice
 import mitaoemate.core.SettingAction
 import mitaoemate.core.SettingChange
 import mitaoemate.core.SettingRow
@@ -36,10 +32,8 @@ import mitaoemate.core.SwitchKey
 import mitaoemate.core.tunables
 import mitaoemate.data.AppCore
 import mitaoemate.data.AppScope
-import mitaoemate.data.OtpPrompt
 import mitaoemate.data.SemesterChoice
 import mitaoemate.data.Settings
-import mitaoemate.data.accountVersion
 import mitaoemate.data.attempt
 import mitaoemate.data.coreFlow
 import mitaoemate.observability.Log
@@ -47,26 +41,16 @@ import mitaoemate.observability.flow
 import mitaoemate.platform.Platform
 import mitaoemate.ui.AppTheme
 import mitaoemate.ui.DEVELOPER
-import mitaoemate.ui.GroupItem
 import mitaoemate.ui.INSPECTOR
 import mitaoemate.ui.ItemSwitch
 import mitaoemate.ui.LocalNav
 import mitaoemate.ui.Page
 import mitaoemate.ui.Route
-import mitaoemate.ui.ServerCalls
-import mitaoemate.ui.ServerConfirm
-import mitaoemate.ui.ServerLoad
 import mitaoemate.ui.SettingsGroup
-import mitaoemate.ui.StatusChip
-import mitaoemate.ui.TextDialog
 import mitaoemate.ui.Tile
 import mitaoemate.ui.ToastTone
-import mitaoemate.ui.after
-import mitaoemate.ui.ago
 import mitaoemate.ui.groups
-import mitaoemate.ui.neutralTone
 import mitaoemate.ui.rememberHaptics
-import mitaoemate.ui.rememberServerActions
 import mitaoemate.ui.showToast
 
 class DeveloperHost(
@@ -85,12 +69,8 @@ fun DeveloperScreen(host: DeveloperHost) {
     val nav = LocalNav.current
     val dumpState = rememberStateDumpAction()
     val scope = rememberCoroutineScope()
-    var editServer by remember { mutableStateOf(false) }
-    var setAccount by remember { mutableStateOf(false) }
     var previewUpdate by remember { mutableStateOf(false) }
     val haptics = rememberHaptics()
-    var serverRead by remember { mutableIntStateOf(0) }
-    val server by produceState<String?>(null, serverRead) { value = dev("dev.server") { c, f -> c.devForwardingServer(f) } }
     val rows = host.rows
     val onSwitch = host.onSwitch
 
@@ -111,7 +91,8 @@ fun DeveloperScreen(host: DeveloperHost) {
                 dumpState()
                 showToast("State dumped", "files/state.json")
             }
-            SettingAction.SET_ACCOUNT -> setAccount = true
+            // No credential entry anywhere while ERP login is hard-disabled (P0-1).
+            SettingAction.SET_ACCOUNT -> showToast("ERP login is disabled", "This build is demo-only; credentials cannot be set.", tone = ToastTone.Error)
             SettingAction.COPY_COOKIES -> scope.launch {
                 val json = dev("dev.copy_cookies") { c, f -> (c.devAction(f, DevAction.CookieEditorJson) as? DevOutcome.Text)?.value.orEmpty() }
                 when {
@@ -123,7 +104,6 @@ fun DeveloperScreen(host: DeveloperHost) {
                 }
             }
             SettingAction.CLEAR_SESSION -> scope.launch {
-                if (OtpPrompt.pending) OtpPrompt.cancel()
                 dev("dev.clear_session") { c, f -> c.devAction(f, DevAction.ClearSession) }?.let {
                     // Clears lightweight ERP cookies and WebView cookies only if WebView was opened.
                     offMain("ui.dev", "web view cookies") { clearWebViewCookies() }
@@ -186,8 +166,6 @@ fun DeveloperScreen(host: DeveloperHost) {
                 Tile("Inspector", "dev.inspector", Lucide.SquareActivity, MaterialShapes.Cookie9Sided.toShape(), "Flows with their Kotlin and Rust lines", true, Modifier.weight(1f), onClick = { nav.push(Route.Screen(INSPECTOR)) })
                 Tile("Share logs", "dev.share_logs", Lucide.Share2, CircleShape, "The log file, through the share sheet", false, Modifier.weight(1f), onClick = { scope.launch { shareLogs() } })
             }
-            CustomRow.SERVER -> GroupItem("Server", "dev.forwarding_server", Lucide.Server, server?.ifEmpty { "Not set (local only)" } ?: "…", onClick = { editServer = true })
-            CustomRow.SERVER_DEVICE -> ServerDeviceRows()
             else -> Unit
         }
     }
@@ -200,28 +178,6 @@ fun DeveloperScreen(host: DeveloperHost) {
     }
 
     if (previewUpdate) UpdatePreviewDialog(host.onPreviewUpdate, host.onPreviewConfig) { previewUpdate = false }
-    if (setAccount) CredentialsDialog({ setAccount = false }) { username, password ->
-        scope.launch {
-            dev("dev.set_account") { c, f -> c.devAction(f, DevAction.SetAccount(username, password)) }?.let {
-                accountVersion++
-                haptics.confirm()
-                showToast("Credentials set", "Not checked with ERP.")
-            } ?: showToast("Action failed", "See flow dev.set_account in the Inspector.", tone = ToastTone.Error)
-        }
-    }
-    if (editServer) {
-        TextDialog(
-            "Server",
-            "Every server call goes here: Convex, e.g. http://127.0.0.1:3210 with adb reverse. A forwarding address made on another server stops working here.",
-            server.orEmpty(),
-            number = false,
-            check = { it.trim().startsWith("http://") || it.trim().startsWith("https://") },
-            onDismiss = { editServer = false },
-            onDefault = { act("dev.server", { serverRead++; "Default server" to "New setups use the default." }) { c, f -> c.devAction(f, DevAction.SetForwardingServer(null)) } },
-        ) { url ->
-            act("dev.server", { serverRead++; "Server set" to url.trim() }) { c, f -> c.devAction(f, DevAction.SetForwardingServer(url)) }
-        }
-    }
 }
 
 /** Clears cached pages: running fetches stop (they'd save again) and open pages read nothing, so they fetch. */
@@ -239,55 +195,3 @@ private suspend fun <T : Any> dev(name: String, work: suspend (Core, String) -> 
     null
 }
 
-private val devServerCall = ServerCalls("dev", "Developer")
-
-@Composable
-private fun ServerDeviceRows() {
-    val scope = rememberCoroutineScope()
-    val actions = rememberServerActions(devServerCall)
-    var phase by remember { mutableStateOf<ServerLoad<ServerDevice>>(ServerLoad.Loading) }
-    fun load() {
-        scope.launch { phase = phase.after(devServerCall("server_device") { c, f -> c.serverDevice(f) }) }
-    }
-    LaunchedEffect(Unit) { load() }
-    when (val p = phase) {
-        ServerLoad.Loading -> GroupItem("This phone on the server", "dev.server_device", Lucide.Smartphone, "…")
-        is ServerLoad.Failed -> GroupItem("This phone on the server", "dev.server_device", Lucide.Smartphone, p.problem.message, onClick = { phase = ServerLoad.Loading; load() })
-        is ServerLoad.Ready -> when (val d = p.value) {
-            is ServerDevice.Unregistered -> GroupItem(d.label, "dev.server_device", Lucide.Smartphone, "Not registered: no identity on the server yet")
-            is ServerDevice.Registered -> {
-                GroupItem(
-                    d.label,
-                    "dev.server_device",
-                    Lucide.Smartphone,
-                    listOfNotNull("Id ${d.id}…", d.registeredAt?.let { "registered ${ago(it)}" }).joinToString(" · "),
-                    below = {
-                        Row(Modifier.padding(top = 4.dp)) {
-                            if (d.pushToken) StatusChip("Push token set", AppTheme.tones.success) else StatusChip("No push token", neutralTone)
-                        }
-                    },
-                )
-                GroupItem(
-                    "Remove this phone from the server",
-                    "dev.server_device.remove",
-                    Lucide.Unplug,
-                    "Its keys and push token; it registers again later",
-                    enabled = !actions.busy,
-                    tone = AppTheme.tones.danger,
-                    onClick = {
-                        actions.ask(
-                            ServerConfirm(
-                                "Remove this phone from the server?",
-                                "The server deletes this phone's keys and push token, unlinks it from your account and takes it off the forwarding address (deleting the address if it's the only phone on it). Your account and its other phones stay. The phone registers again the next time it talks to the server.",
-                                "Remove",
-                                "remove_device",
-                                "This phone is removed from the server.",
-                            ) { c, f -> c.deleteServerDevice(f) },
-                        )
-                    },
-                )
-            }
-        }
-    }
-    actions.Dialog { load() }
-}

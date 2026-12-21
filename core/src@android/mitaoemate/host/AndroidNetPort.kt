@@ -50,7 +50,7 @@ internal interface WsSink {
 
 /**
  * Android [NetPort] combining [AndroidHttp] / [AndroidHttpEngine] and RFC 6455 [WebSocket]s for
- * Convex and account proofs. All sockets cross FFI as opaque [ULong] handle IDs.
+ * socket traffic. All sockets cross FFI as opaque [ULong] handle IDs.
  */
 class AndroidNetPort internal constructor(
     private val http: HttpClient,
@@ -85,7 +85,7 @@ class AndroidNetPort internal constructor(
     ) : this(AndroidHttp(null, emptyList()), scope, tls, cleartext)
 
     /**
-     * Attaches [core] to receive incoming Convex WebSocket events, flushing any events buffered
+     * Attaches [core] to receive incoming WebSocket events, flushing any events buffered
      * before [Core] construction returned.
      */
     fun attach(core: Core) = attach(

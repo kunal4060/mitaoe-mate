@@ -17,7 +17,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::common::{
-    bool_cell, opt_cell, parse_flexible_date, require_cell, source_stamp, split_feed, SourceStamp,
+    SourceStamp, bool_cell, opt_cell, parse_flexible_date, require_cell, source_stamp, split_feed,
 };
 use crate::error::{PublicError, PublicResult};
 
@@ -137,10 +137,7 @@ impl AcademicCalendar {
     pub fn pending_exam_windows(&self) -> Vec<&CalendarEvent> {
         self.events
             .iter()
-            .filter(|e| {
-                !e.superseded
-                    && matches!(e.kind, CalendarEventKind::ExamWindow { .. })
-            })
+            .filter(|e| !e.superseded && matches!(e.kind, CalendarEventKind::ExamWindow { .. }))
             .collect()
     }
 }
@@ -162,19 +159,20 @@ pub fn parse_calendar(text: &str, fetched_at_unix: u64) -> PublicResult<Academic
         let start = parse_flexible_date(start_raw).ok_or_else(|| {
             PublicError::layout(FEED, format!("start is not a date: {start_raw:?}"))
         })?;
-        let end = match opt_cell(row, 3) {
-            Some(raw) => Some(parse_flexible_date(&raw).ok_or_else(|| {
-                PublicError::layout(FEED, format!("end is not a date: {raw:?}"))
-            })?),
-            None => None,
-        };
-        if let Some(end_date) = &end {
-            if end_date < &start {
-                return Err(PublicError::validation(
-                    FEED,
-                    format!("event {title:?} ends ({end_date}) before it starts ({start})"),
-                ));
-            }
+        let end =
+            match opt_cell(row, 3) {
+                Some(raw) => Some(parse_flexible_date(&raw).ok_or_else(|| {
+                    PublicError::layout(FEED, format!("end is not a date: {raw:?}"))
+                })?),
+                None => None,
+            };
+        if let Some(end_date) = &end
+            && end_date < &start
+        {
+            return Err(PublicError::validation(
+                FEED,
+                format!("event {title:?} ends ({end_date}) before it starts ({start})"),
+            ));
         }
         // Exam windows are provisional by nature unless the calendar
         // explicitly says otherwise (PLAN.md §3b MSE conflict).

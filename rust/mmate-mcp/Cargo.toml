@@ -6,16 +6,12 @@ license = "MIT"
 publish = false
 description = "MITAOE Mate MCP server skeleton: local stdio, read-only tools over a core-data trait (mock core; no network, no credentials, no payment tool ever)"
 
-# Standalone on purpose, like ../erp-proto: NOT a member of ../Cargo.toml's
-# workspace yet (docs/PLAN.md section 4e phases MCP after the core data layer
-# is verified against the real ERP). The empty [workspace] table detaches it
-# so `cargo test` here does not build the app crates. When the real core is
-# wired in, delete this table and add "mmate-mcp" to the parent members.
-[workspace]
-
 # Deliberately minimal: JSON only. No HTTP client, no async runtime, no
 # credential store — this skeleton cannot reach the ERP or any network.
 # Hosting/remote transport is gate D3 (PLAN.md section 4e), undecided.
 [dependencies]
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

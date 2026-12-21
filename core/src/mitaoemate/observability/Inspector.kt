@@ -10,15 +10,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import mitaoemate.core.LogView
 import mitaoemate.core.Run
-import mitaoemate.data.OtpPrompt
 import mitaoemate.platform.nowMs
 import mitaoemate.platform.readFileBytes
 import mitaoemate.platform.writeFileBytes
@@ -51,11 +47,10 @@ object Inspector {
         }
     }.flowOn(Dispatchers.IO)
 
-    /** Runs in the last [max] lines (and the saved ones when [older]), newest first, with the OTP prompt's state. */
+    /** Runs in the last [max] lines (and the saved ones when [older]), newest first. */
     @OptIn(ExperimentalCoroutinesApi::class)
     private fun runs(max: Int, older: Boolean): Flow<List<Run>> =
-        OtpPrompt.challenge.map { it != null }.distinctUntilChanged()
-            .flatMapLatest { pending -> tail(max) { it.runs(startedAt, pending, older) } }
+        tail(max) { it.runs(startedAt, false, older) }
 
     // Kept a minute after the last viewer leaves, so the sheet opens again at once.
     private val shared = CoroutineScope(SupervisorJob() + Dispatchers.Default)

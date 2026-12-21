@@ -4,13 +4,11 @@
   <string name="app_name">MITAOE Mate</string>
   <string name="shortcut_timetable">Timetable</string>
   <string name="shortcut_attendance">Attendance</string>
-  <string name="shortcut_outing">Outing</string>
+  <string name="shortcut_exams">Exams</string>
   <string name="widget_timetable_description">Your next class and today\'s timetable</string>
-  <string name="widget_attendance_description">Courses closest to 75%, with classes to attend or skip</string>
+  <string name="widget_attendance_description" formatted="false">Courses closest to 75%, with classes to attend or skip</string>
   <string name="widget_exams">Exams</string>
   <string name="widget_exams_description">A countdown to your next exam, with its venue and seat</string>
-  <string name="widget_mess">Mess menu</string>
-  <string name="widget_mess_description">Today\'s meals from your mess menu, with the one on now or next</string>
   <!-- Core UI strings, mirrored from design Strings.kt (nav, attendance, timetable,
        login, settings). Compose reads the typed table; these serve Android-side
        surfaces and keep the translations reviewable as resources. Keep in sync. -->
@@ -24,14 +22,10 @@
   <string name="calendar">Calendar</string>
   <string name="course_page">Course page</string>
   <string name="docs">Docs</string>
-  <string name="mess">Mess</string>
-  <string name="outing">Outing</string>
-  <string name="biometric">Biometric</string>
   <string name="profile">Profile</string>
   <string name="erp">ERP</string>
   <string name="wrapped">Wrapped</string>
   <string name="inspector">Inspector</string>
-  <string name="mess_or_exams">Mess or exams</string>
   <string name="edit_tabs">Edit tabs</string>
   <string name="in_the_bar">in the bar</string>
   <string name="classes_group">Classes</string>
@@ -61,7 +55,7 @@
   <string name="classes_missed">Classes missed</string>
   <string name="can_skip">You can skip</string>
   <string name="must_attend">You must attend</string>
-  <string name="below75">Below 75%</string>
+  <string name="below75" formatted="false">Below 75%</string>
   <string name="today">Today</string>
   <string name="tomorrow">Tomorrow</string>
   <string name="next_class">Next class</string>
@@ -89,8 +83,6 @@
   <string name="couldnt_open_demo">Couldn\'t open demo</string>
   <string name="try_again_moment">Try again in a moment.</string>
   <string name="login_disclaimer">Unofficial app: MITAOE Mate is not affiliated with MITAOE or MasterSoft. Sign in with your own MITAOE ERP login.\n\nYour credentials stay on this device, sealed in the Android Keystore. They are never sent to any server of ours — only to the MITAOE ERP itself when you sign in.\n\nThe ERP asks for a captcha at sign-in, so the app shows it for you to solve; it never solves it for you. When your ERP session expires, the app won\'t silently sign you back in — it will ask you to sign in again.</string>
-  <string name="otp_unsupported_title">OTP sign-in isn\'t supported</string>
-  <string name="otp_unsupported_body">ERP asked for a one-time code. MITAOE Mate signs in with your ERP username and password on this phone — try again, or sign in on the ERP website.</string>
   <string name="choose_semester">Choose your semester</string>
   <string name="choose_semester_body">The app shows this semester\'s timetable, attendance and marks. You can change it later in Settings.</string>
   <string name="appearance">Appearance</string>
@@ -107,8 +99,6 @@
   <string name="since_last_checked">Since you last checked</string>
   <string name="refresh_all">Refresh all</string>
   <string name="refresh_all_subtitle">Update all your ERP pages now</string>
-  <string name="connected_apps">Connected apps</string>
-  <string name="connected_apps_subtitle">Browser extension and AI apps</string>
   <string name="whats_new_credits">What\'s new and credits</string>
   <string name="version_whats_new">Version %1$s · What\'s new and credits</string>
   <string name="login_subtitle_demo">Your timetable, attendance and marks from the MITAOE ERP, on your phone. ERP login is coming soon — explore the demo meanwhile.</string>

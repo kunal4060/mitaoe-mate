@@ -32,7 +32,6 @@ import com.composables.icons.lucide.Route
 import com.composables.icons.lucide.Share2
 import com.composables.icons.lucide.Split
 import kotlinx.coroutines.launch
-import mitaoemate.core.DataSource
 import mitaoemate.core.FlowDetail
 import mitaoemate.core.FlowState
 import mitaoemate.core.FlowTick
@@ -145,8 +144,8 @@ private fun SummaryCard(detail: FlowDetail, modifier: Modifier) {
             if (route != null) {
                 FlowPill(
                     route,
-                    tone = if (s.source == DataSource.VITIAN) tones.accentTone else null,
-                    icon = routeIcon(s.routeKind, s.source),
+                    tone = null,
+                    icon = routeIcon(s.routeKind),
                 )
             } else {
                 FlowPill("No ERP call")

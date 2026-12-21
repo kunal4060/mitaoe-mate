@@ -3,12 +3,10 @@ dependencies:
   - //shell
   - //widgets
   - androidx.activity:activity-compose:1.13.0
-  # Push from the edge (session requests, the event log); configured by `mise run firebase`.
-  - com.google.firebase:firebase-messaging:26.0.2
   # Play's flexible in-app updates (PlayUpdate).
   - com.google.android.play:app-update:2.1.0
-  # Pins credentials → biometric's appcompat 1.2.0 up: its keep rule for SearchView held all of
-  # AppCompat and its PNGs in the APK; 1.7.1 lets R8 drop them (~170 KB).
+  # Pins credentials' appcompat up: its keep rule for SearchView held all of AppCompat and
+  # its PNGs in the APK; 1.7.1 lets R8 drop them (~170 KB).
   - androidx.appcompat:appcompat:1.7.1
   # Settings → Assistant: the timetable and attendance as Android app functions (AssistantFunctions, Android 16+).
   - androidx.appfunctions:appfunctions:1.0.0

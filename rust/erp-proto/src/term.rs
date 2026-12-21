@@ -101,18 +101,22 @@ impl TermKey {
 }
 
 /// Escapes one label into a single safe cache path segment:
-/// `[A-Za-z0-9._-]` pass through, every other byte is percent-encoded
-/// (UTF-8 aware). `.` and `..` are fully encoded so a hostile or odd
-/// label can never traverse out of the cache directory. Also used for
-/// popup argument segments (course codes) in `pagespec` cache paths.
+/// `[A-Za-z0-9_-]` pass through, every other byte is percent-encoded
+/// (UTF-8 aware). A dot passes only between two non-dot bytes, so
+/// `.`, `..`, `../x`, `a..b` and a trailing dot can never form a
+/// traversal (or Windows-trimmed) segment — encoding just the whole
+/// label "." / ".." would leave `../2026-27` carrying a literal `..`.
+/// Also used for popup argument segments (course codes) in `pagespec`
+/// cache paths.
 pub fn escape_cache_segment(raw: &str) -> String {
-    let encode_dots = raw == "." || raw == "..";
+    let bytes = raw.as_bytes();
     let mut out = String::with_capacity(raw.len());
-    for byte in raw.bytes() {
-        let safe = byte.is_ascii_alphanumeric()
-            || byte == b'-'
-            || byte == b'_'
-            || (byte == b'.' && !encode_dots);
+    for (index, &byte) in bytes.iter().enumerate() {
+        let interior_dot = byte == b'.'
+            && index > 0
+            && bytes.get(index - 1) != Some(&b'.')
+            && index + 1 < bytes.len();
+        let safe = byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_' || interior_dot;
         if safe {
             out.push(byte as char);
         } else {
@@ -196,8 +200,7 @@ pub fn plan_rollover(existing: &[TermRecord], discovered: &TermKey) -> RolloverP
         .map(|record| record.key.clone())
         .collect();
     let discovered_record = existing.iter().find(|record| &record.key == discovered);
-    let reactivated_from_archive =
-        matches!(discovered_record, Some(record) if !record.is_active());
+    let reactivated_from_archive = matches!(discovered_record, Some(record) if !record.is_active());
     let unchanged =
         archive.is_empty() && matches!(discovered_record, Some(record) if record.is_active());
     RolloverPlan {
@@ -274,7 +277,10 @@ mod tests {
     #[test]
     fn term_key_requires_both_labels() {
         assert_eq!(TermKey::new("", "Sem 5"), Err(TermKeyError::EmptySession));
-        assert_eq!(TermKey::new("2026-27", "  "), Err(TermKeyError::EmptySemester));
+        assert_eq!(
+            TermKey::new("2026-27", "  "),
+            Err(TermKeyError::EmptySemester)
+        );
         assert_eq!(
             TermKey::new("2026-27", "Sem\n5"),
             Err(TermKeyError::ControlCharacter)

@@ -25,7 +25,6 @@ import com.composables.icons.lucide.Pointer
 import com.composables.icons.lucide.SquareActivity
 import com.composables.icons.lucide.Timer
 import com.composables.icons.lucide.TriangleAlert
-import mitaoemate.core.DataSource
 import mitaoemate.core.PageHit
 import mitaoemate.core.Run
 import mitaoemate.core.RunKind
@@ -59,8 +58,8 @@ internal fun RunDetails(run: Run, now: Long, background: Color) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             StatusChip(triggerText(run.trigger), neutralTone, icon = if (run.kind == RunKind.BACKGROUND) Lucide.Bot else Lucide.Pointer)
             run.route?.let {
-                val tone = if (run.source == DataSource.VITIAN) AppTheme.tones.accentTone else neutralTone
-                StatusChip(it, tone, Modifier.testTag("route.chip"), icon = routeIcon(run.routeKind, run.source))
+                val tone = neutralTone
+                StatusChip(it, tone, Modifier.testTag("route.chip"), icon = routeIcon(run.routeKind))
             }
             StatusChip(clock(minuteOf(run.startT), is24Hour()), neutralTone, icon = Lucide.Clock)
             if (!run.running && !run.waiting) StatusChip(durationText(total), neutralTone, icon = Lucide.Timer)
@@ -141,14 +140,13 @@ private fun StepBar(step: RunStep, now: Long, from: Long, total: Long) {
             val at = Offset(x, 0f)
             val box = Size(w, size.height)
             if (phase != null) drawRoundRect(stripes(color, phase.value), at, box, r)
-            else drawRoundRect(if (step.state == StepState.WAITING_OTP) color.copy(alpha = 0.5f) else color, at, box, r)
+            else drawRoundRect(color, at, box, r)
         },
     )
 }
 
 private fun whyOf(step: RunStep): String? = when (step.state) {
     StepState.CACHED -> "Shown from saved data on your phone"
-    StepState.WAITING_OTP -> step.reason ?: "Waiting for the OTP"
     else -> step.reason
 }
 

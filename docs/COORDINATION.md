@@ -12,7 +12,7 @@ the hub routes it and can send follow-ups back and forth.
 Kunal -> main agent -> coordinator (hub)
                          |- plan+design         -> docs/PLAN.md, DESIGN-AUDIT/REVIEW.md, SCREENS.md
                          |- erp-data-layer      -> rust/erp-proto/, docs/ERP-DATA-LAYER.md, ERP-MECHANICS.md
-                         |- p0-purge            -> rust/vmate-core (remote/otp/gmail), features/login|account|settings, core/
+                         |- p0-purge            -> excise copied logic (remote/otp/gmail etc.), clean-write login/settings/core; account deleted, not patched
                          |- new-screens         -> features/fees|notices|od|admitcard/, design/
                          |- mcp+public          -> rust/mmate-mcp/, rust/public-proto/
                          |- rust-core           -> docs/RUST-CORE.md, rust/ARCHITECTURE.md
@@ -39,7 +39,7 @@ under "Requests" or in your final report, don't edit them from a workstream.
 | `docs/COORDINATION.md`, `project.yaml`, `mise.toml` | coordinator (hub) | Shared state / module list / tasks; workers propose, hub applies |
 | `.github/workflows/**`, `scripts/ci-annotate.sh`, `docs/CI.md` | ci+docs | ci-annotate is CI-load-bearing (docs/CI.md); interface changes need all 3 workflows updated together |
 | `rust/erp-proto/**`, `docs/ERP-DATA-LAYER.md`, `docs/ERP-MECHANICS.md` | erp-data-layer | Mock fixtures only, no credentials, no payment parsing/navigation |
-| `rust/vmate-core/**`, `core/**`, `features/login/**`, `features/account/**`, `features/settings/**` | p0-purge | RED-TEAM-2 P0-1/P0-2 deletion/rewiring; test failures here are purge fallout, fix by finishing the purge |
+| `rust/vmate-core/**`, `core/**`, `features/login/**`, `features/account/**`, `features/settings/**` | p0-purge | RED-TEAM-2 P0-1/P0-2 by excision + clean rewrite (21 Dec clarification): delete copied logic, write MITAOE login/settings/core ourselves; test failures in copied code are deleted with it, never fixed by repairing its connections |
 | `features/fees/**`, `features/notices/**`, `features/od/**`, `features/admitcard/**`, `design/**` | new-screens | New feature modules register in `project.yaml` via hub only |
 | `rust/mmate-mcp/**`, `rust/public-proto/**` | mcp+public | Payment-never in MCP; no ERP credentials |
 | `app/res/**`, `docs/BRANDING.md` | branding/i18n | strings.xml + values-hi/mr; other workstreams request string keys, don't add inline |
@@ -55,10 +55,25 @@ coordinator (and the manual maintenance bot for verified fmt/lock commits).
 
 ## Shared facts (all workers)
 
-- Copy-first from Vitap Mate approved (MIT licence, credit retained), same
-  design (Graphite, cookie badge, floating pill nav, 6 themes) + same data
-  technique (authenticated session, page specs/parsers, sans-I/O proto,
-  cache-first offline). Own name/branding/icon: MITAOE Mate, com.mitaoe.mate.
+- **Inspiration, not patched copy (Kunal clarification, 21 Dec 2026 —
+  supersedes the earlier copy-first line).** Do NOT copy Vitap Mate code
+  and patch its connections to MITAOE. Take inspiration from its
+  code/design and write the code ourselves properly. **Design/themes
+  copy remains approved** (MIT licence, credit retained: Graphite,
+  cookie badge, floating pill nav, 6 themes, design primitives/tokens/
+  motion). **Logic, data layer and screens are written clean for
+  MITAOE** (same data technique as inspiration: authenticated session,
+  page specs/parsers, sans-I/O proto, cache-first offline), not patched
+  VTOP code. Already-copied non-design code is reference/scaffold
+  evidence only: read it, learn, write our version. **Where copied
+  code causes dangling churn (dead server/OTP/Gmail/VTOP wiring, rename
+  residue, tests failing in unwanted code), delete and rewrite fresh —
+  do not repair its connections to get green; a green build achieved by
+  reviving unwanted upstream logic does not count.** Build/CI config
+  may be reused as scaffold only where it drags no app logic; config
+  referencing dead modules is rewritten clean. Own name/branding/icon:
+  MITAOE Mate, com.mitaoe.mate. Effort re-priced in PLAN §9: v1 40–67
+  focused days (was 37–61 copy-adapt-strip).
 - Scaffold: 1,099 files copied from clean HEAD, package vitapmate->mitaoemate.
 - MITAOE ERP (MasterSoft, mitaoe.mastersofterp.in) login recon DONE
   21 Dec 2026 (read-only, secure-card login by Kunal; see
@@ -86,7 +101,7 @@ coordinator (and the manual maintenance bot for verified fmt/lock commits).
 
 ## Decisions log
 
-- 21 Dec 2026: copy-first approved; Google Sans Flex removed (licence),
+- 21 Dec 2026: copy-first approved (**superseded later the same day by Kunal's inspiration clarification below — design/themes copy only**); Google Sans Flex removed (licence),
   system font fallback; default server URL removed (local-only build);
   version reset to 0.1.0 / versionCode 1; iosApp excluded from scaffold.
 - 21 Dec 2026 (coordinator, from rust-core requests): phone-only for now
@@ -104,12 +119,40 @@ coordinator (and the manual maintenance bot for verified fmt/lock commits).
   non-payment read source is verified. No "pay on ERP portal" link;
   generic-portal-link + WebView manual-navigation blocking are open
   questions for Kunal (PLAN §4d). Effort delta: 0 priced days (payment
-  was bundled in PLAN §9I/§9J, both cleaned; v1 stays 37–61). Docs
+  was bundled in PLAN §9I/§9J, both cleaned; v1 stayed 37–61 at that point — later re-priced 40–67 by the inspiration clarification below). Docs
   updated: PLAN, ARCHITECTURE, SCREENS, ERP-DATA-LAYER, ERP-MECHANICS.
   Code follow-up owed (not done in the docs change): retire/re-route
   the `hostel_fees` spec routed via Online Payment Hostel, drop the
   fee `gateway` field, and never resolve the Online Payment menu
   labels to hrefs.
+- 21 Dec 2026 Kunal clarification: **inspiration, not patched copy.**
+  Do not copy Vitap Mate code and patch its connections; take
+  inspiration from its code/design and write the code ourselves
+  properly. Design/themes copy remains approved (design/, Expressive +
+  theme packs, primitives/tokens/motion; MIT licence + credit
+  retained). Logic, data layer and screens are written clean for
+  MITAOE, not patched VTOP. Already-copied non-design tree is
+  reference/scaffold evidence only; where copied code causes dangling
+  churn, delete and rewrite fresh — green-by-reviving-unwanted-logic
+  does not count, and Phase 0.5 is redefined as toolchain proof on
+  design copy + minimal clean skeleton (PLAN §8), Phase 1 as excision
+  + clean skeleton (not strip/prune/rename), F11 FFI-rename phase
+  deleted (clean MITAOE-only `mmate-ffi` from the start), D1 narrowed
+  to delete-vs-reference (no adapting frozen crates, MCP included —
+  `mmate-mcp`/`mmate-engine` written clean, upstream read for pattern).
+  Effort honestly re-priced (PLAN §9): B 6–9→4–7, C 1–2→0–1 (delete
+  wholesale beats pruning/patching), F 3–5→4–6, G 5–8→7–11, H 3–5→4–7,
+  I 6–10→8–13, N 6–10→7–11; **v1 37–61 → 40–67 focused days,
+  v1+v1.1 44–74, MCP local 7–11 / with remote+writes 18–30**. Price
+  holds only for the deliberately narrow MITAOE-only core; replicating
+  upstream breadth clean invalidates it. Docs updated in this change:
+  PLAN, ARCHITECTURE, COORDINATION. **Stale on this point until their
+  owners revise:** SCREENS.md, RUST-CORE.md, ERP-DATA-LAYER.md,
+  ERP-MECHANICS.md, DESIGN-AUDIT/REVIEW.md still carry copy-adapt
+  wording in places — PLAN/ARCHITECTURE win where they conflict.
+  Code follow-up owed (not done in this docs change): workers stop
+  patching copied-logic connections; hub to re-scope in-flight
+  purge/adapt tasks as excise + clean-write.
 - 21 Dec 2026 (Kunal's standing testing order): after build, 5-loop
   verification before release (PLAN §9 "Testing phase"): 1 compile/CI all
   workflows green, 2 unit+parser fixture tests, 3 line-by-line code review

@@ -254,10 +254,11 @@ async fn a_proved_regno_gets_the_owner_hash_of_its_sessions() {
         body["ownerHash"],
         owner_hash(&state.config.vault_key, "23ABC4567")
     );
-    // Pinned for the all-zero test key, as Convex stores it.
+    // Pinned for the all-zero test key under the MITAOE owner-hash domain
+    // (renamed from the Vitap Mate original 21 Dec 2026).
     assert_eq!(
         body["ownerHash"],
-        "943f2cf09a99e88ac7f3a1da32010f9709b1cf3b523708eabe6dc7eeaab5cd62"
+        "783e1deca058769c505f9d66b1288e6cf50d4c632bb7c934c3b4ff2ee857bfc3"
     );
     assert_eq!(
         post(&app, vmate_shared::engine::OWNER_HASH, RELAY, ask(" "))

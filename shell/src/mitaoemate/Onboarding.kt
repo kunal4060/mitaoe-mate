@@ -12,11 +12,9 @@ import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.Sparkles
 import mitaoemate.core.CustomRow
 import mitaoemate.data.SemesterChoice
-import mitaoemate.data.Settings
 import mitaoemate.features.settings.BackgroundSyncSetting
 import mitaoemate.features.settings.InsightsSetting
 import mitaoemate.features.settings.LiveUpdatesSetting
-import mitaoemate.features.settings.SyncOptions
 import mitaoemate.ui.Space
 import mitaoemate.ui.shortSemesterName
 
@@ -50,7 +48,6 @@ fun Onboarding(onDone: () -> Unit) {
                 host.HostSettingRow(CustomRow.CLASS_MODE)
                 LiveUpdatesSetting()
                 BackgroundSyncSetting {}
-                if (Settings.current.backgroundSync) SyncOptions()
                 host.HostSettingRow(CustomRow.CALENDAR)
                 Spacer(Modifier.height(Space.lg))
             }

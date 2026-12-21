@@ -8,13 +8,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
-import com.composables.icons.lucide.File
 import com.composables.icons.lucide.FilePlus
 import com.composables.icons.lucide.Files
 import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.Search
 import com.composables.icons.lucide.Trash2
-import com.composables.icons.lucide.Utensils
 import kotlinx.coroutines.launch
 import mitaoemate.core.Doc
 import mitaoemate.core.DocKind
@@ -62,10 +60,9 @@ internal fun DocsScreen() {
         StateRegistry.report(SRC, mapOf("docs" to all.size, "shown" to shown.size, "sort" to sort.name, "bytes" to all.sumOf { it.size }, "kinds" to all.groupingBy { it.kind.name }.eachCount()))
     }
 
-    var adding by remember { mutableStateOf(false) }
     fun open(doc: Doc) {
         scope.launch {
-            flow("docs.open") { f -> Log.info(SRC, "open", f, mapOf("kind" to doc.kind.name, "menu" to "${doc.asMessMenu}")) }
+            flow("docs.open") { f -> Log.info(SRC, "open", f, mapOf("kind" to doc.kind.name)) }
             if (doc.kind == DocKind.FILE) {
                 openDocExternally(doc)
                 Docs.opened(doc.id)
@@ -81,16 +78,13 @@ internal fun DocsScreen() {
                 Lucide.Files,
                 "Your documents",
                 Modifier.testTag("docs.empty"),
-                message = "Downloaded course files, outing passes, PDFs and your mess menu live here.",
+                message = "Downloaded course files, PDFs and documents you import live here.",
                 action = {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Button({ import() }, Modifier.testTag("docs.import")) {
                         Icon(Lucide.FilePlus, null, Modifier.size(16.dp))
                         Text("Import a document")
                     }
-                    Button(MessImport::pick, Modifier.testTag("docs.import_menu"), variant = ButtonVariant.Ghost) { Text("or add your mess menu") }
-                }
-            })
+                })
         }
     }
 
@@ -133,15 +127,9 @@ internal fun DocsScreen() {
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                Box {
-                    Button({ adding = true }, Modifier.testTag("docs.add")) {
-                        Icon(Lucide.FilePlus, null, Modifier.size(16.dp))
-                        Text("Add")
-                    }
-                    DropdownMenu(adding, { adding = false }) {
-                        DropdownMenuItem({ Text("Import a document") }, { adding = false; import() }, Modifier.testTag("docs.add.file"), leadingIcon = { Icon(Lucide.File, null) })
-                        DropdownMenuItem({ Text("Add mess menu") }, { adding = false; MessImport.pick() }, Modifier.testTag("docs.add.menu"), leadingIcon = { Icon(Lucide.Utensils, null) })
-                    }
+                Button({ import() }, Modifier.testTag("docs.add")) {
+                    Icon(Lucide.FilePlus, null, Modifier.size(16.dp))
+                    Text("Add")
                 }
             }
         }

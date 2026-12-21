@@ -6,7 +6,6 @@ import mitaoemate.data.demo
 import mitaoemate.data.Settings
 import mitaoemate.observability.Log
 import mitaoemate.platform.nowMs
-import mitaoemate.ui.CONNECTED_APPS
 import mitaoemate.ui.Chevron
 import mitaoemate.ui.GroupItem
 import mitaoemate.ui.INBOX
@@ -37,7 +36,6 @@ import com.composables.icons.lucide.Bell
 import com.composables.icons.lucide.ChevronRight
 import com.composables.icons.lucide.Info
 import com.composables.icons.lucide.Lucide
-import com.composables.icons.lucide.Unplug
 import com.composables.icons.lucide.Pin
 import mitaoemate.ui.AppTheme
 import mitaoemate.ui.Feature
@@ -146,8 +144,6 @@ fun MoreScreen() {
                     appItems.forEach { f ->
                         GroupItem(strings.featureLabel(f.id) ?: f.label, "more.${f.id}", f.icon, onClick = { nav.push(Route.Screen(f.id)) }, trailing = { Chevron() })
                     }
-                    // The demo account reaches no server.
-                    if (!demo && AppStore.view.features.serverConfigured) GroupItem(strings.connectedApps, "more.connected_apps", Lucide.Unplug, strings.connectedAppsSubtitle, onClick = { nav.push(Route.Screen(CONNECTED_APPS)) }, trailing = { Chevron() })
                     GroupItem(strings.about, "more.about", Lucide.Info, version?.let { strings.format(strings.versionWhatsNew, it) } ?: strings.whatsNewCredits, onClick = { nav.push(Route.Screen(UPDATES)) }, trailing = { Chevron() })
                 }
             }

@@ -24,14 +24,14 @@
     </intent>
   </shortcut>
   <shortcut
-      android:shortcutId="outing"
-      android:icon="@drawable/shortcut_outing"
-      android:shortcutShortLabel="@string/shortcut_outing">
+      android:shortcutId="exams"
+      android:icon="@drawable/shortcut_exams"
+      android:shortcutShortLabel="@string/shortcut_exams">
     <intent
         android:action="android.intent.action.VIEW"
         android:targetPackage="com.mitaoe.mate"
         android:targetClass="mitaoemate.MainActivity">
-      <extra android:name="open" android:value="outing" />
+      <extra android:name="open" android:value="exams" />
     </intent>
   </shortcut>
 </shortcuts>

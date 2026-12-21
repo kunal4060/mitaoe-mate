@@ -15,14 +15,25 @@ use vtop_analytics::records::{ClassDay, ClassStatus};
 use crate::pages::changes;
 use crate::remote::{consent, edge, forwarding, route};
 use crate::store::cookies;
+#[cfg(feature = "remote-server")]
 use vmate_domain::policy::handover_board::HandoverAsk;
 
 /// The cache folder of every test that opens a real [`Core::new`]. The log pipeline is
 /// process-wide ([`obs::obs_init`]): the first core's cache folder gets the one log file, so
-/// these tests share it, and never remove it.
+/// these tests share it, and never remove it. Asking for it also primes the pipeline at
+/// that folder, so a test that opens a real core on its own cache folder (and deletes it
+/// afterwards) cannot steal the one log file first: it calls [`prime_shared_log`] instead.
 pub(crate) fn shared_cache() -> String {
     let dir = std::env::temp_dir().join(format!("vmate-core-cache-{}", std::process::id()));
-    dir.to_string_lossy().into()
+    let dir: String = dir.to_string_lossy().into();
+    obs::obs_init(dir.clone());
+    dir
+}
+
+/// Points the process-wide log at [`shared_cache`] before a test opens a real core on a
+/// cache folder of its own; see [`shared_cache`].
+pub(crate) fn prime_shared_log() {
+    drop(shared_cache());
 }
 
 #[tokio::test]
@@ -37,35 +48,42 @@ async fn calls_log_ms_and_outcome_without_secrets() {
     fs::create_dir_all(dir.join(PAGES).join("AP1")).unwrap();
     fs::write(dir.join(SELECTED), r#""AP1""#).unwrap();
     let dir_s = dir.to_string_lossy().into();
-    let core = Core::open("f-new".into(), dir_s, shared_cache(), Shared::default()).unwrap();
+    // Capture this thread's log lines instead of reading the shared `app.jsonl` back:
+    // parallel tests append to that file (over 1 MiB a run, so it rolls to `.1` mid-run
+    // and can carry this test's lines away), reuse flow IDs like `f-otp`, and use the
+    // same fixture secrets, so reading it races all three. The cache stays the shared
+    // one, so the process-wide pipeline still primes there for the other tests.
+    let ((), log) = obs::with_captured_log_lines(async {
+        let core = Core::open("f-new".into(), dir_s, shared_cache(), Shared::default()).unwrap();
 
-    // Both fail before any network call.
-    let signed_in = core
-        .sign_in("f-sign".into(), " ".into(), "hunter2-secret".into())
-        .await;
-    assert_eq!(signed_in, Err(CoreError::InvalidCredentials));
-    core.sign_out_here("f-out");
-    assert_eq!(core.signed_in_user("f-user".into()), None);
-    // Signing out forgets the semester pick and every cached page.
-    assert!(!dir.join(PAGES).exists() && !dir.join(SELECTED).exists());
-    let otp = core.submit_otp("f-otp".into(), "493817".into()).await;
-    assert_eq!(otp, Err(CoreError::NotSignedIn));
-    log_event(
-        "info".into(),
-        "ui.test".into(),
-        Some("f-ui".into()),
-        "shown".into(),
-        HashMap::from([("count".into(), "3".into())]),
-    );
+        // Both fail before any network call.
+        let signed_in = core
+            .sign_in("f-sign".into(), " ".into(), "hunter2-secret".into())
+            .await;
+        assert_eq!(signed_in, Err(CoreError::InvalidCredentials));
+        core.sign_out_here("f-out");
+        assert_eq!(core.signed_in_user("f-user".into()), None);
+        // Signing out forgets the semester pick and every cached page.
+        assert!(!dir.join(PAGES).exists() && !dir.join(SELECTED).exists());
+        let otp = core.submit_otp("f-otp".into(), "493817".into()).await;
+        assert_eq!(otp, Err(CoreError::NotSignedIn));
+        log_event(
+            "info".into(),
+            "ui.test".into(),
+            Some("f-ui".into()),
+            "shown".into(),
+            HashMap::from([("count".into(), "3".into())]),
+        );
+    })
+    .await;
 
-    let log = fs::read_to_string(PathBuf::from(shared_cache()).join("logs/app.jsonl")).unwrap();
+    let log = log.join("\n");
     for secret in ["hunter2-secret", "493817", "pw-secret-1", "cookie-secret"] {
         assert!(!log.contains(secret), "{secret} logged");
     }
-    // Other tests' threads may still be appending: a half-written last line is skipped.
     let lines: Vec<Value> = log
         .lines()
-        .filter_map(|line| serde_json::from_str(line).ok())
+        .map(|line| serde_json::from_str(line).unwrap())
         .collect();
     let line = |flow: &str| lines.iter().rfind(|line| line["flow"] == flow).unwrap();
     assert_eq!(line("f-new")["outcome"], "ok");

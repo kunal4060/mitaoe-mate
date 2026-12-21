@@ -140,11 +140,7 @@ fn all_pages() -> Vec<(&'static str, &'static str, ParseEmpty, ParseRoundTrip, b
                 marks_details::parse_marks_details(h, NOW)
                     .map(|d| pagespec::MARKS_DETAILS.is_empty(&d))
             },
-            |h| {
-                round_trip(
-                    &marks_details::parse_marks_details(h, NOW).map_err(|e| e.to_string())?,
-                )
-            },
+            |h| round_trip(&marks_details::parse_marks_details(h, NOW).map_err(|e| e.to_string())?),
             true,
         ),
         (
@@ -182,11 +178,7 @@ fn all_pages() -> Vec<(&'static str, &'static str, ParseEmpty, ParseRoundTrip, b
                 exam_schedule::parse_exam_schedule(h, NOW)
                     .map(|d| pagespec::EXAM_SCHEDULE.is_empty(&d))
             },
-            |h| {
-                round_trip(
-                    &exam_schedule::parse_exam_schedule(h, NOW).map_err(|e| e.to_string())?,
-                )
-            },
+            |h| round_trip(&exam_schedule::parse_exam_schedule(h, NOW).map_err(|e| e.to_string())?),
             false,
         ),
         (
@@ -311,11 +303,7 @@ fn all_pages() -> Vec<(&'static str, &'static str, ParseEmpty, ParseRoundTrip, b
                 disciplinary::parse_disciplinary(h, NOW)
                     .map(|d| pagespec::DISCIPLINARY.is_empty(&d))
             },
-            |h| {
-                round_trip(
-                    &disciplinary::parse_disciplinary(h, NOW).map_err(|e| e.to_string())?,
-                )
-            },
+            |h| round_trip(&disciplinary::parse_disciplinary(h, NOW).map_err(|e| e.to_string())?),
             true,
         ),
         (
@@ -346,8 +334,7 @@ fn every_fixture_parses_with_expected_emptiness_and_round_trips() {
             expected_empty,
             "{page} emptiness"
         );
-        parse_round_trip(fixture)
-            .unwrap_or_else(|e| panic!("{page} cache JSON round-trips: {e}"));
+        parse_round_trip(fixture).unwrap_or_else(|e| panic!("{page} cache JSON round-trips: {e}"));
     }
 }
 
@@ -395,21 +382,33 @@ fn renamed_or_corrupted_columns_fail_loudly() {
     // Corrupted counts / percent: strict number parsing, no coercion.
     assert_layout(
         attendance::parse_attendance(
-            &mutate(attendance_fixture, "data-total=\"40\"", "data-total=\"forty\""),
+            &mutate(
+                attendance_fixture,
+                "data-total=\"40\"",
+                "data-total=\"forty\"",
+            ),
             NOW,
         ),
         "attendance",
     );
     assert_layout(
         attendance::parse_attendance(
-            &mutate(attendance_fixture, "data-present=\"34\"", "data-present=\"-1\""),
+            &mutate(
+                attendance_fixture,
+                "data-present=\"34\"",
+                "data-present=\"-1\"",
+            ),
             NOW,
         ),
         "attendance",
     );
     assert_layout(
         attendance::parse_attendance(
-            &mutate(attendance_fixture, "data-percent=\"85.0\"", "data-percent=\"85%\""),
+            &mutate(
+                attendance_fixture,
+                "data-percent=\"85.0\"",
+                "data-percent=\"85%\"",
+            ),
             NOW,
         ),
         "attendance",
@@ -429,10 +428,7 @@ fn renamed_or_corrupted_columns_fail_loudly() {
         "fees",
     );
     assert_layout(
-        fees::parse_fees(
-            &mutate(fees_fixture, "data-category=", "data-head="),
-            NOW,
-        ),
+        fees::parse_fees(&mutate(fees_fixture, "data-category=", "data-head="), NOW),
         "fees",
     );
 
@@ -505,7 +501,11 @@ fn renamed_or_corrupted_columns_fail_loudly() {
     );
     assert_layout(
         notices::parse_notices(
-            &mutate(include_str!("../fixtures/notices.html"), "data-title=", "data-headline="),
+            &mutate(
+                include_str!("../fixtures/notices.html"),
+                "data-title=",
+                "data-headline=",
+            ),
             NOW,
         ),
         "notices",
@@ -548,8 +548,16 @@ fn vanished_rows_parse_empty_and_guard_keeps_good_cache() {
         "data-mock-row=",
         "data-mock-rows=",
     );
-    drifted = mutate(&drifted, "data-mock-attendance-overall-percent=", "data-mock-attendance=");
-    drifted = mutate(&drifted, "data-mock-assignments-count=", "data-mock-assignments=");
+    drifted = mutate(
+        &drifted,
+        "data-mock-attendance-overall-percent=",
+        "data-mock-attendance=",
+    );
+    drifted = mutate(
+        &drifted,
+        "data-mock-assignments-count=",
+        "data-mock-assignments=",
+    );
     let parsed = dashboard::parse_dashboard(&drifted, NOW).expect("marker still recognised");
     assert!(parsed.is_empty());
     assert_eq!(
@@ -723,20 +731,29 @@ fn cache_paths_are_term_and_arg_keyed() {
     );
 
     // Popup pages key by course code: course B cannot overwrite A.
-    let popup = |code: &'static str| Query {
+    // Each Query borrows a named arg array, so no temporary is built
+    // inside a closure and returned by reference.
+    let course_a_args = [("course_code", "MOCK301")];
+    let course_b_args = [("course_code", "MOCK302")];
+    let popup_a = Query {
         term: Some(&sem5),
-        args: &[("course_code", code)],
+        args: &course_a_args,
+        discovered_href: None,
+    };
+    let popup_b = Query {
+        term: Some(&sem5),
+        args: &course_b_args,
         discovered_href: None,
     };
     assert_eq!(
         pagespec::ATTENDANCE_HISTORY
-            .cache_path(&popup("MOCK301"))
+            .cache_path(&popup_a)
             .expect("popup path"),
         "pages/2026-27/Sem%205/attendance_history/MOCK301.json"
     );
     assert_ne!(
-        pagespec::ATTENDANCE_HISTORY.cache_path(&popup("MOCK301")),
-        pagespec::ATTENDANCE_HISTORY.cache_path(&popup("MOCK302"))
+        pagespec::ATTENDANCE_HISTORY.cache_path(&popup_a),
+        pagespec::ATTENDANCE_HISTORY.cache_path(&popup_b)
     );
     assert!(matches!(
         pagespec::ATTENDANCE_HISTORY.cache_path(&Query::for_term(&sem5)),
@@ -766,15 +783,27 @@ fn rollover_keeps_archived_term_cache_identity() {
 #[test]
 fn auth_taxonomy_next_steps_and_gate_integration() {
     // Every auth failure has a distinct, non-replay next step.
-    assert_eq!(FailureKind::CaptchaRequired.next_step(), NextStep::ShowCaptcha);
-    assert_eq!(FailureKind::CaptchaWrong.next_step(), NextStep::ReenterCaptcha);
+    assert_eq!(
+        FailureKind::CaptchaRequired.next_step(),
+        NextStep::ShowCaptcha
+    );
+    assert_eq!(
+        FailureKind::CaptchaWrong.next_step(),
+        NextStep::ReenterCaptcha
+    );
     assert_eq!(FailureKind::LockedOut.next_step(), NextStep::WaitForUnlock);
-    assert_eq!(FailureKind::SessionExpired.next_step(), NextStep::SignInAgain);
+    assert_eq!(
+        FailureKind::SessionExpired.next_step(),
+        NextStep::SignInAgain
+    );
     assert_eq!(
         FailureKind::InvalidCredentials.next_step(),
         NextStep::FixCredentials
     );
-    assert_eq!(FailureKind::Drift.next_step(), NextStep::KeepCacheReportDrift);
+    assert_eq!(
+        FailureKind::Drift.next_step(),
+        NextStep::KeepCacheReportDrift
+    );
     assert!(matches!(
         FailureKind::Network.next_step(),
         NextStep::RetryLater { .. }
@@ -826,7 +855,10 @@ fn od_maths_consistent_with_fixture_percents() {
         Some(with_od.skippable(75.0))
     );
     assert_eq!(with_od.skippable_with_rule(75.0, OdRule::Unknown), None);
-    assert_eq!(with_od.classes_needed_with_rule(75.0, OdRule::Unknown), None);
+    assert_eq!(
+        with_od.classes_needed_with_rule(75.0, OdRule::Unknown),
+        None
+    );
     // OD = 0 course cannot distinguish the rules.
     assert_eq!(
         data.courses[1].percent_consistency(),
@@ -863,12 +895,14 @@ fn cross_page_fixture_consistency() {
             .expect("assignments");
     assert_eq!(assignments_data.count, dashboard_data.assignments_count);
     // Internal marks course table covers the same courses as attendance.
-    let marks = internal_marks::parse_internal_marks(
-        include_str!("../fixtures/internal_marks.html"),
-        NOW,
-    )
-    .expect("internal marks");
-    let mark_codes: Vec<&str> = marks.courses.iter().map(|c| c.course_code.as_str()).collect();
+    let marks =
+        internal_marks::parse_internal_marks(include_str!("../fixtures/internal_marks.html"), NOW)
+            .expect("internal marks");
+    let mark_codes: Vec<&str> = marks
+        .courses
+        .iter()
+        .map(|c| c.course_code.as_str())
+        .collect();
     let attendance_codes: Vec<&str> = attendance_data
         .courses
         .iter()
@@ -881,29 +915,26 @@ fn cross_page_fixture_consistency() {
         NOW,
     )
     .expect("course registered");
-    let exams = exam_schedule::parse_exam_schedule(
-        include_str!("../fixtures/exam_schedule.html"),
-        NOW,
-    )
-    .expect("exam schedule");
+    let exams =
+        exam_schedule::parse_exam_schedule(include_str!("../fixtures/exam_schedule.html"), NOW)
+            .expect("exam schedule");
     let backlog_exam = exams
         .exams
         .iter()
         .find(|e| e.registration_kind == erp_proto::types::ExamRegistrationKind::Backlog)
         .expect("one backlog exam");
-    assert!(registered
-        .courses
-        .iter()
-        .any(|c| c.course_code == backlog_exam.course_code && c.is_backlog));
+    assert!(
+        registered
+            .courses
+            .iter()
+            .any(|c| c.course_code == backlog_exam.course_code && c.is_backlog)
+    );
     // Dashboard holiday/placement rows appear on their own pages.
     let holidays_data =
         holidays::parse_holidays(include_str!("../fixtures/holidays.html"), NOW).expect("holidays");
-    assert!(
-        holidays_data.holidays.iter().any(|h| {
-            h.title == dashboard_data.holidays[0].title
-                && h.date == dashboard_data.holidays[0].date
-        })
-    );
+    assert!(holidays_data.holidays.iter().any(|h| {
+        h.title == dashboard_data.holidays[0].title && h.date == dashboard_data.holidays[0].date
+    }));
     let placement_data =
         placement::parse_placement(include_str!("../fixtures/placement.html"), NOW)
             .expect("placement");

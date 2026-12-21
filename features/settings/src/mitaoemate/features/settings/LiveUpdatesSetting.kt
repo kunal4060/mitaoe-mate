@@ -23,7 +23,7 @@ import com.composables.icons.lucide.CalendarClock
 import com.composables.icons.lucide.ExternalLink
 import com.composables.icons.lucide.GraduationCap
 import com.composables.icons.lucide.Lucide
-import com.composables.icons.lucide.MapPin
+import com.composables.icons.lucide.Bell
 import kotlinx.coroutines.launch
 import mitaoemate.core.CustomRow
 import mitaoemate.core.LiveUpdateKind
@@ -84,7 +84,8 @@ fun LiveUpdateKinds() {
     ) {
         GroupSegment(Modifier.testTag("settings.live_updates.kinds")) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                for (kind in LiveUpdateKind.entries) {
+                // Classes and exams only: there are no outing live updates in MITAOE Mate.
+                for (kind in LiveUpdateKind.entries.filter { it != LiveUpdateKind.OUTINGS }) {
                     val on = s.liveUpdateEnabled(kind)
                     KindCard(kind, on, Modifier.weight(1f)) {
                         Settings.set(SettingChange.LiveUpdate(kind, !on))
@@ -133,5 +134,5 @@ private val LiveUpdateKind.icon: ImageVector
     get() = when (this) {
         LiveUpdateKind.TIMETABLE -> Lucide.CalendarClock
         LiveUpdateKind.EXAMS -> Lucide.GraduationCap
-        LiveUpdateKind.OUTINGS -> Lucide.MapPin
+        else -> Lucide.Bell
     }

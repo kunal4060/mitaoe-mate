@@ -15,22 +15,44 @@ use tokio::net::TcpListener;
 use vmate_shared::device_sig;
 
 use crate::Core;
+#[cfg(feature = "remote-server")]
 use crate::remote::backend::identity::Refresh;
 use crate::remote::backend::{Backend, Kind};
-#[cfg(feature = "remote-server")]
-use convex_client::{CallError, Served};
 #[cfg(not(feature = "remote-server"))]
 use crate::remote::backend::{CallError, Served};
+#[cfg(feature = "remote-server")]
+use convex_client::{CallError, Served};
 use vmate_domain::policy::server_code::ServerCode;
 
 /// One call the fake server got.
 pub(crate) struct Request {
     /// The function (`mail:inbox`), or an HTTP path.
     pub(crate) path: String,
+    #[cfg_attr(
+        not(feature = "remote-server"),
+        expect(
+            dead_code,
+            reason = "only asserted on by the frozen remote-server tests"
+        )
+    )]
     pub(crate) flow: String,
     /// The arguments without `flow`; a signed call's payload.
+    #[cfg_attr(
+        not(feature = "remote-server"),
+        expect(
+            dead_code,
+            reason = "only asserted on by the frozen remote-server tests"
+        )
+    )]
     pub(crate) body: Value,
     /// A signed call: its signature verified. Any other: it went with a JWT.
+    #[cfg_attr(
+        not(feature = "remote-server"),
+        expect(
+            dead_code,
+            reason = "only asserted on by the frozen remote-server tests"
+        )
+    )]
     pub(crate) signed: bool,
 }
 
@@ -55,6 +77,13 @@ pub(crate) struct Edge {
     /// Unreachable: every call fails as a closed socket does, and none is recorded.
     pub(crate) offline: bool,
     /// For each watch stopped, how many requests had come in by then.
+    #[cfg_attr(
+        not(feature = "remote-server"),
+        expect(
+            dead_code,
+            reason = "only asserted on by the frozen remote-server tests"
+        )
+    )]
     pub(crate) unwatched: Vec<usize>,
     /// VTOP mock state for burn-after-proving tests.
     pub(crate) vtop_logged_out: bool,
@@ -70,6 +99,7 @@ pub(crate) const ID: &str = "k3f9x2ab7q";
 /// The ticket `auth:proveStart` hands out.
 pub(crate) const CHALLENGE: &str = "00112233445566778899aabbccddeeff";
 /// The refresh token [`keep_token`] keeps.
+#[cfg(feature = "remote-server")]
 pub(crate) const REFRESH: &str = "vrt_kept";
 
 /// Functions that take a signature, not a JWT.
@@ -345,6 +375,7 @@ fn answer(edge: &mut Edge, path: &str, body: &Value) -> Result<Value, CallError>
 
 /// A fake server: its URL, which also answers VTOP's session check and the public HTTP
 /// actions (from `canned`, by path).
+#[cfg(feature = "remote-server")]
 pub(crate) async fn serve(edge: Arc<Mutex<Edge>>) -> String {
     let (url, _task) = spawn_http_server(edge.clone()).await;
     register_edge(url.clone(), &edge);
@@ -518,6 +549,7 @@ pub(crate) fn signed_in(dir: &std::path::Path, base: String) -> Core {
 
 /// Keeps refresh token [`REFRESH`] for 22BCE0001 on `server`, as a proof would, so jwt calls
 /// go without proving.
+#[cfg(feature = "remote-server")]
 pub(crate) fn keep_token(core: &Core, server: &str) {
     core.keep_refresh(Some(Refresh {
         server: server.into(),

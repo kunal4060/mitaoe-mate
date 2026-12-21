@@ -5,17 +5,17 @@
 //! fee estimate) that real-layout adapters must keep.
 
 use public_proto::alumni_jobs::{parse_alumni_jobs, parse_salary_band};
-use public_proto::calendar::{parse_calendar, CalendarEventKind};
-use public_proto::clubs::{parse_clubs, ClubStatus, EXPECTED_CLUB_CARDS};
-use public_proto::common::{format_inr, Weekday};
-use public_proto::contacts::{parse_contacts, ContactKind};
+use public_proto::calendar::{CalendarEventKind, parse_calendar};
+use public_proto::clubs::{ClubStatus, EXPECTED_CLUB_CARDS, parse_clubs};
+use public_proto::common::{Weekday, format_inr};
+use public_proto::contacts::{ContactKind, parse_contacts};
 use public_proto::error::PublicError;
-use public_proto::exam_timetable::{apply_supersession, parse_exam_timetable, ExamKind};
+use public_proto::exam_timetable::{ExamKind, apply_supersession, parse_exam_timetable};
 use public_proto::fees::{
-    parse_fee_structure, ESTIMATE_DISCLAIMER, REFERENCE_FY_2026_27_TOTAL_PAISE,
+    ESTIMATE_DISCLAIMER, REFERENCE_FY_2026_27_TOTAL_PAISE, parse_fee_structure,
 };
-use public_proto::mess::{parse_mess_menu, MenuCurrency, KNOWN_STALE_MENU_YEAR};
-use public_proto::study_links::{parse_study_links, StudyLinkKind, PYQ_PAPER_COUNT_VERIFIED};
+use public_proto::mess::{KNOWN_STALE_MENU_YEAR, MenuCurrency, parse_mess_menu};
+use public_proto::study_links::{PYQ_PAPER_COUNT_VERIFIED, StudyLinkKind, parse_study_links};
 
 const NOW: u64 = 1_767_225_600; // fixed stamp; parsers never read a clock
 
@@ -71,10 +71,7 @@ fn mse_timetable_fixture_parses_printed_dates_only() {
         .expect("mock MSE timetable parses");
     assert_eq!(timetable.exam, ExamKind::Mse);
     assert_eq!(timetable.slots.len(), 4);
-    assert_eq!(
-        timetable.date_range(),
-        Some(("2099-10-05", "2099-10-08"))
-    );
+    assert_eq!(timetable.date_range(), Some(("2099-10-05", "2099-10-08")));
     assert_eq!(timetable.slots[0].start_min, Some(600));
     assert_eq!(timetable.slots[1].date, "2099-10-06");
     assert_eq!(timetable.slots[2].start_min, Some(840));
@@ -105,7 +102,11 @@ fn published_timetable_supersedes_calendar_window() {
     // disagree, exactly like the verified real conflict: timetable wins.
     assert_eq!(apply_supersession(&mut calendar, &timetable), 1);
     assert!(calendar.events[1].superseded);
-    assert_eq!(calendar.pending_exam_windows().len(), 1, "ESE window remains");
+    assert_eq!(
+        calendar.pending_exam_windows().len(),
+        1,
+        "ESE window remains"
+    );
     assert!(
         calendar.events_on("2099-09-25").is_empty(),
         "superseded window no longer renders"
@@ -188,8 +189,8 @@ fn fee_calculator_refuses_unlisted_category_and_bad_sums() {
 
 #[test]
 fn contacts_fixture_parses_published_directory() {
-    let hub = parse_contacts(include_str!("../fixtures/contacts.txt"), NOW)
-        .expect("mock contacts parse");
+    let hub =
+        parse_contacts(include_str!("../fixtures/contacts.txt"), NOW).expect("mock contacts parse");
     assert_eq!(hub.contacts.len(), 5);
     assert_eq!(hub.by_kind(&ContactKind::StudentSupport).len(), 1);
     assert_eq!(hub.by_kind(&ContactKind::LearningPlatform).len(), 1);

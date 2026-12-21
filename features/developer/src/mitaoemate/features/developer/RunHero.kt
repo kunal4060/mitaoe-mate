@@ -28,7 +28,7 @@ import mitaoemate.ui.AppTheme
 import mitaoemate.ui.nums
 import mitaoemate.ui.rememberNow
 
-/** The run going on now, or waiting for the OTP, pinned above the list; opens like a card. */
+/** The run going on now, or waiting, pinned above the list; opens like a card. */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun LiveRunHero(run: Run, modifier: Modifier = Modifier) {
@@ -64,7 +64,7 @@ internal fun LiveRunHero(run: Run, modifier: Modifier = Modifier) {
                     }
                 } else LoadingIndicator(Modifier.size(42.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(if (waiting) "Waiting for the OTP" else "Running now", Modifier.alpha(0.85f), style = MaterialTheme.typography.labelMedium)
+                    Text(if (waiting) "Waiting" else "Running now", Modifier.alpha(0.85f), style = MaterialTheme.typography.labelMedium)
                     Text(run.title, style = MaterialTheme.typography.titleLargeEmphasized, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 Text(clockText(now - run.startT), Modifier.align(Alignment.Top), style = MaterialTheme.typography.titleSmallEmphasized.nums())
@@ -82,7 +82,7 @@ internal fun LiveRunHero(run: Run, modifier: Modifier = Modifier) {
     }
 }
 
-/** One segment per step sized by its time; a faint slot for what follows the OTP. */
+/** One segment per step sized by its time; a faint slot for what follows. */
 @Composable
 private fun HeroTrack(run: Run, now: Long, modifier: Modifier) {
     val steps = run.realSteps()

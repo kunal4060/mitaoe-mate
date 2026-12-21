@@ -11,13 +11,6 @@ internal expect fun DocsBackHandler(enabled: Boolean, onBack: () -> Unit)
 @Composable
 internal expect fun rememberDocImportPicker(onImported: (Doc) -> Unit = {}): () -> Unit
 
-/** Opens the system's file picker; [onPicked] gets the file's URI, for [rememberStageMessFile]. */
-@Composable
-internal expect fun rememberMessImportPicker(onPicked: (String) -> Unit): () -> Unit
-
-@Composable
-internal expect fun rememberStageMessFile(): suspend (String) -> StagedMessFile
-
 @Composable
 internal expect fun rememberDocExternalOpener(): (Doc) -> Unit
 

@@ -26,8 +26,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::common::{
-    format_inr, opt_cell, parse_rupees_to_paise, require_cell, source_stamp, split_feed,
-    SourceStamp,
+    SourceStamp, format_inr, opt_cell, parse_rupees_to_paise, require_cell, source_stamp,
+    split_feed,
 };
 use crate::error::{PublicError, PublicResult};
 
@@ -108,7 +108,10 @@ impl FeeStructure {
 
     /// Category names the structure actually lists, as printed.
     pub fn category_names(&self) -> Vec<&str> {
-        self.categories.iter().map(|c| c.category.as_str()).collect()
+        self.categories
+            .iter()
+            .map(|c| c.category.as_str())
+            .collect()
     }
 
     /// Read-only estimate for one printed category. A printed payable
@@ -166,7 +169,10 @@ pub fn parse_fee_structure(text: &str, fetched_at_unix: u64) -> PublicResult<Fee
         PublicError::layout(FEED, format!("`Total:` is not an amount: {total_raw:?}"))
     })?;
     if rows.is_empty() {
-        return Err(PublicError::layout(FEED, "no component/category rows found"));
+        return Err(PublicError::layout(
+            FEED,
+            "no component/category rows found",
+        ));
     }
     let mut components = Vec::new();
     let mut categories = Vec::new();

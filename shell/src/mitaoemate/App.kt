@@ -17,20 +17,12 @@ import mitaoemate.core.AppPhase
 import mitaoemate.core.ClientNotice
 import mitaoemate.core.InstallChannel
 import mitaoemate.core.PausedScope
-import mitaoemate.data.AppCore
 import mitaoemate.data.AppScope
 import mitaoemate.data.InspectorOpener
 import mitaoemate.data.LocalInspector
 import mitaoemate.data.attempt
 import mitaoemate.data.coreFlow
 import mitaoemate.features.developer.FlowScreen
-import mitaoemate.core.ConsentAnswer
-import mitaoemate.core.ConsentAsk
-import mitaoemate.core.CookieAnswer
-import mitaoemate.core.HandoverAnswer
-import mitaoemate.core.HandoverSheetPhase
-import mitaoemate.data.Consent
-import mitaoemate.data.OtpPrompt
 import mitaoemate.data.signOut
 import mitaoemate.features.login.ChooseSemester
 import mitaoemate.features.login.LoginScreen
@@ -55,7 +47,6 @@ import mitaoemate.ui.PausedStatusSheet
 import mitaoemate.ui.Route
 import mitaoemate.ui.ToastHost
 import mitaoemate.ui.noticeById
-import mitaoemate.ui.showToast
 import mitaoemate.ui.tagsAsResourceIds
 
 @OptIn(ExperimentalComposeUiApi::class)
@@ -70,13 +61,12 @@ fun App() {
     LaunchedEffect(signedIn) {
         if (!signedIn && session !is AppPhase.Booting) nav.goTab(navTabs.first())
     }
-    // A problem's "Sign in": signed in (ERP rejected the password, or turned the saved details
-    // down), they are fixed on the Account page in place, so the cache stays; signed out, the
-    // login screen is already up.
+    // A problem's "Sign in": ERP login is hard-disabled in this demo-only build, so this
+    // only opens the Account page's explanation (no credential fields there either).
     val signIn: () -> Unit = remember(nav) {
         {
             if (AppStore.view.account.username != null) {
-                Log.info("ui.shell", "update password")
+                Log.info("ui.shell", "account (login disabled)")
                 nav.push(Route.Screen(ACCOUNT))
             } else {
                 Log.info("ui.shell", "sign in again")
@@ -111,27 +101,6 @@ fun App() {
     }
     val showUpdateRequired = host.updateBlocked || (!isDemo && remoteUpdate?.forceUpdate == true && !offlineReadOverride)
     val settingsEnv = remember(host) { host.makeSettingsEnv() }
-    // Phone-only build: server cookie/handover consent and OTP entry were removed, so any
-    // such ask Rust still raises is denied/cancelled at once — nothing is shared, no prompt hangs.
-    val consentAsk = AppStore.view.consent
-    LaunchedEffect(consentAsk) {
-        when (val ask = consentAsk) {
-            is ConsentAsk.Cookie -> Consent.answer(ask.flow, ask.id, ConsentAnswer.Cookie(CookieAnswer.Deny))
-            is ConsentAsk.Handover -> Consent.answer(
-                ask.flow,
-                ask.id,
-                ConsentAnswer.Handover(if (ask.phase is HandoverSheetPhase.Asking) HandoverAnswer.DENY else HandoverAnswer.DISMISS),
-            )
-            ConsentAsk.None, is ConsentAsk.Regno -> Unit
-        }
-    }
-    val otpChallenge by OtpPrompt.challenge.collectAsState()
-    LaunchedEffect(otpChallenge?.id) {
-        if (otpChallenge != null) {
-            OtpPrompt.cancel()
-            showToast("OTP sign-in isn't supported", "MITAOE Mate signs in with your ERP username and password on this phone.")
-        }
-    }
     CompositionLocalProvider(
         LocalNav provides nav,
         LocalPage provides pageHost,
@@ -167,19 +136,19 @@ fun App() {
                     AppPhase.SignedOut -> {
                         // Rust's status moves the app on once signed in; addresses a sign-out couldn't
                         // leave (offline) are left now, not at the next start.
-                        LoginScreen { AppCore.leaveOldForwarding() }
+                        LoginScreen {}
                         (nav.top as? Route.FlowLog)?.let {
                             host.HostBackHandler { nav.pop() }
                             FlowScreen(it.flow)
                         }
                     }
-                    // Invite gating was removed (phone-only build); Rust can still surface this
-                    // phase from older state, so say so plainly instead of asking for a code.
+                    // MITAOE Mate has no invite gate; if older saved state surfaces this phase,
+                    // say so plainly instead of asking for a code that does not exist.
                     is AppPhase.InviteGate -> EmptyState(
                         Lucide.TriangleAlert,
                         "Sign-in isn't available",
                         Modifier.align(Alignment.Center),
-                        message = "MITAOE Mate doesn't use invite codes. Sign out and sign in again with your ERP username and password.",
+                        message = "MITAOE Mate doesn't use invite codes, and ERP login is disabled in this demo-only build. Sign out to return to the demo.",
                         action = { TextButton({ signOut() }) { Text("Sign out") } },
                     )
                     is AppPhase.PickingSemester -> ChooseSemester()
@@ -188,7 +157,6 @@ fun App() {
                     }
                     is AppPhase.Ready -> Shell(nav)
                 }
-                VitianExpiredPrompt(nav, suppressed = openNotice != null || openPaused != null)
                 val forcedOverridePill = if (offlineReadOverride && !isDemo && remoteUpdate?.forceUpdate == true) {
                     UpdatePill.RemoteAvailable(
                         version = remoteUpdate.latestVersion,

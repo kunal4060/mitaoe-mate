@@ -368,7 +368,10 @@ const MATRIX: &[PersistedFileCase] = &[
                 );
             } else {
                 assert!(
-                    matches!(reopened.forwarding_status("f".into()), Forwarding::Off { .. }),
+                    matches!(
+                        reopened.forwarding_status("f".into()),
+                        Forwarding::Off { .. }
+                    ),
                     "{ctx}"
                 );
             }
@@ -397,11 +400,7 @@ const MATRIX: &[PersistedFileCase] = &[
             } else {
                 Route::Direct
             };
-            assert_eq!(
-                reopened.route_status("f".into()).chosen,
-                expected,
-                "{ctx}"
-            );
+            assert_eq!(reopened.route_status("f".into()).chosen, expected, "{ctx}");
         },
     },
     PersistedFileCase {

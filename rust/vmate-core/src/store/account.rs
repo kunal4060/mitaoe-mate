@@ -169,6 +169,7 @@ impl Core {
     }
 
     /// The saved `(username, registration_number)` without opening the password.
+    #[cfg(feature = "remote-server")]
     pub(crate) fn saved_account_identity(&self) -> Option<(String, Option<String>)> {
         let stored = self.read_stored()?;
         Some((stored.username.clone(), stored.registration_number.clone()))
@@ -180,6 +181,7 @@ impl Core {
     }
 
     /// The regno saved for `username`; None when the saved account is another's.
+    #[cfg(feature = "remote-server")]
     pub(crate) fn saved_regno_of(&self, username: &str) -> Option<String> {
         self.read_stored()
             .filter(|stored| stored.username.eq_ignore_ascii_case(username))?

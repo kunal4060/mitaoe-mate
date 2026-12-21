@@ -1,7 +1,5 @@
 package mitaoemate.platform
 
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.flowOf
 import mitaoemate.data.PdfTable
 
 enum class HapticKind {
@@ -32,7 +30,6 @@ interface PlatformActions {
     fun copyText(label: String, text: String): Boolean
     fun readClipboardText(): String? = null
     fun openUrl(url: String): Boolean
-    fun openMailApp(): Boolean = false
     fun canNotify(): Boolean
     fun shareText(title: String, text: String): Boolean
     fun shareFile(path: String, mime: String, title: String): Boolean
@@ -46,25 +43,6 @@ interface PlatformPdf {
     fun share(path: String)
     fun print(path: String)
     fun fileSize(path: String): Long
-}
-
-interface PlatformPasswords {
-    fun offerSave(username: String, password: String)
-    suspend fun pick(): Pair<String, String>?
-}
-
-data class BiometricFetchState(
-    val running: Boolean,
-    val enqueued: Boolean,
-    val succeeded: Boolean,
-    val failed: Boolean,
-    val done: Int,
-    val total: Int,
-)
-
-interface PlatformBiometricFetch {
-    fun start(semester: String, days: List<Int>)
-    fun state(semester: String): Flow<BiometricFetchState?>
 }
 
 private val DefaultCapabilities = PlatformCapabilities(
@@ -99,16 +77,6 @@ private object NoOpPlatformPdf : PlatformPdf {
     override fun fileSize(path: String): Long = 0L
 }
 
-private object NoOpPlatformPasswords : PlatformPasswords {
-    override fun offerSave(username: String, password: String) = Unit
-    override suspend fun pick(): Pair<String, String>? = null
-}
-
-private object NoOpPlatformBiometricFetch : PlatformBiometricFetch {
-    override fun start(semester: String, days: List<Int>) = Unit
-    override fun state(semester: String): Flow<BiometricFetchState?> = flowOf(null)
-}
-
 /**
  * Process-wide registry of coarse platform services (installed at app start by the host shell).
  * Defaults to safe no-op implementations so unit tests run without platform setup.
@@ -116,23 +84,15 @@ private object NoOpPlatformBiometricFetch : PlatformBiometricFetch {
 object Platform {
     private val actionsRef = AtomicRef<PlatformActions>(NoOpPlatformActions)
     private val pdfRef = AtomicRef<PlatformPdf>(NoOpPlatformPdf)
-    private val passwordsRef = AtomicRef<PlatformPasswords>(NoOpPlatformPasswords)
-    private val biometricFetchRef = AtomicRef<PlatformBiometricFetch>(NoOpPlatformBiometricFetch)
 
     val actions: PlatformActions get() = actionsRef.get()
     val pdf: PlatformPdf get() = pdfRef.get()
-    val passwords: PlatformPasswords get() = passwordsRef.get()
-    val biometricFetch: PlatformBiometricFetch get() = biometricFetchRef.get()
 
     fun install(
         actions: PlatformActions = NoOpPlatformActions,
         pdf: PlatformPdf = NoOpPlatformPdf,
-        passwords: PlatformPasswords = NoOpPlatformPasswords,
-        biometricFetch: PlatformBiometricFetch = NoOpPlatformBiometricFetch,
     ) {
         actionsRef.set(actions)
         pdfRef.set(pdf)
-        passwordsRef.set(passwords)
-        biometricFetchRef.set(biometricFetch)
     }
 }

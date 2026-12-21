@@ -52,7 +52,7 @@ fun <T> PageScaffold(
         if (!busy) scope.launch {
             busy = true
             try { onRefresh() } finally { busy = false }
-            // Pulls and retries only: the student asked, so the result is felt (an OTP prompt is not a failure).
+            // Pulls and retries only: the student asked, so the result is felt.
             when (val now = latest) {
                 is PageState.Ready -> when (val a = now.activity) {
                     is PageActivity.Stale -> if (a.problem.toasts) haptics.reject()
@@ -77,7 +77,6 @@ fun <T> PageScaffold(
         val ready: @Composable () -> Unit = {
             // Each new failure once, as a toast: "Sign in" when the account needs it, else Retry.
             // Only for refreshes the student asked for (unless "Show background errors"); an
-            // OTP is part of signing in, not an error: its prompt handles it (Problem.toasts).
             val signIn = LocalSignIn.current
             val activity = s.activity
             LaunchedEffect((activity as? PageActivity.Stale)?.problem) {

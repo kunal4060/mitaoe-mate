@@ -23,8 +23,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::calendar::{AcademicCalendar, CalendarEventKind};
 use crate::common::{
-    opt_cell, parse_flexible_date, parse_time_range, require_cell, source_stamp, split_feed,
-    SourceStamp,
+    SourceStamp, opt_cell, parse_flexible_date, parse_time_range, require_cell, source_stamp,
+    split_feed,
 };
 use crate::error::{PublicError, PublicResult};
 
@@ -144,13 +144,13 @@ pub fn parse_exam_timetable(text: &str, fetched_at_unix: u64) -> PublicResult<Ex
         })?;
         let time_label = require_cell(FEED, row, 1, "time")?.to_string();
         let (start_min, end_min) = parse_time_range(&time_label);
-        if let (Some(start), Some(end)) = (start_min, end_min) {
-            if end <= start {
-                return Err(PublicError::validation(
-                    FEED,
-                    format!("exam on {date} ends at/before it starts ({time_label:?})"),
-                ));
-            }
+        if let (Some(start), Some(end)) = (start_min, end_min)
+            && end <= start
+        {
+            return Err(PublicError::validation(
+                FEED,
+                format!("exam on {date} ends at/before it starts ({time_label:?})"),
+            ));
         }
         slots.push(ExamSlot {
             date,
@@ -189,11 +189,11 @@ pub fn apply_supersession(calendar: &mut AcademicCalendar, timetable: &ExamTimet
         if event.superseded {
             continue;
         }
-        if let CalendarEventKind::ExamWindow { exam } = &event.kind {
-            if timetable.exam.matches_calendar_exam(exam) {
-                event.superseded = true;
-                replaced += 1;
-            }
+        if let CalendarEventKind::ExamWindow { exam } = &event.kind
+            && timetable.exam.matches_calendar_exam(exam)
+        {
+            event.superseded = true;
+            replaced += 1;
         }
     }
     replaced

@@ -6,8 +6,9 @@ import mitaoemate.core.CustomRow
 import mitaoemate.ui.Feature
 
 /**
- * Platform services, app-level resources and cross-feature sheets that the app composition root
- * supplies to `features/settings`, so settings never depends on `app/` or sibling features.
+ * Platform services and cross-feature hooks the composition root supplies to
+ * `features/settings`, so settings never depends on `app/` or a sibling feature.
+ * Everything here is on-device: MITAOE Mate has no server to configure.
  */
 class SettingsEnv(
     val classModeSupported: () -> Boolean,
@@ -16,18 +17,14 @@ class SettingsEnv(
     val liveUpdatesSupported: () -> Boolean,
     val liveUpdatesPromotable: () -> Boolean,
     val refreshLiveUpdates: suspend (String) -> Unit,
-    val syncAvailable: () -> Boolean,
     val applySync: () -> Unit,
     val refreshWidgets: suspend () -> Unit,
     val onInsightsChanged: suspend () -> Unit,
-    val messTimingsSummary: @Composable () -> String,
-    val messTimingsSheet: @Composable (onDismiss: () -> Unit) -> Unit,
     val extraCustomRow: @Composable (CustomRow) -> Unit,
     val navTabs: () -> List<String>,
     val tabChoices: List<Feature>,
     val featureById: (String) -> Feature?,
     val featureAvailable: (Feature) -> Boolean,
-    val messOrExamsId: String,
     val launcherForeground: Int = 0,
     val launcherForegroundLight: Int = 0,
     val splashStyle: (AppIcon) -> Int = { 0 },

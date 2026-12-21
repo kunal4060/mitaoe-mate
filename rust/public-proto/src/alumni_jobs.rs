@@ -15,8 +15,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::common::{
-    opt_cell, parse_flexible_date, parse_rupees_to_paise, require_cell, source_stamp, split_feed,
-    SourceStamp,
+    SourceStamp, opt_cell, parse_flexible_date, parse_rupees_to_paise, require_cell, source_stamp,
+    split_feed,
 };
 use crate::error::{PublicError, PublicResult};
 
@@ -104,7 +104,10 @@ fn parse_band_amount(raw: &str, is_lpa: bool, is_monthly: bool) -> Option<i64> {
     }
     if is_lpa {
         // Decimal lakhs without float: "6.5" = 650 hundredths of a lakh.
-        let cleaned = text.replace(['₹', ','], "").replace("rs.", "").replace("rs", "");
+        let cleaned = text
+            .replace(['₹', ','], "")
+            .replace("rs.", "")
+            .replace("rs", "");
         let cleaned = cleaned.trim();
         let (whole_raw, frac_raw) = match cleaned.split_once('.') {
             Some((w, f)) => (w, f),

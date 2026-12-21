@@ -21,13 +21,10 @@ import com.composables.icons.lucide.ChevronDown
 import com.composables.icons.lucide.ChevronUp
 import com.composables.icons.lucide.ChevronsDown
 import com.composables.icons.lucide.Github
-import com.composables.icons.lucide.Globe
-import com.composables.icons.lucide.Instagram
 import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.Sparkles
 import mitaoemate.ui.AppTheme
 import mitaoemate.ui.ConnectedChoice
-import mitaoemate.ui.DiscordIcon
 import mitaoemate.ui.GroupSegment
 import mitaoemate.ui.ListGroup
 import mitaoemate.ui.Page
@@ -38,16 +35,12 @@ import mitaoemate.ui.ToastTone
 import mitaoemate.ui.UPDATES
 import mitaoemate.ui.heroCookie
 import mitaoemate.ui.rememberGuide
-import mitaoemate.ui.safeDiscordUrl
 import mitaoemate.ui.showToast
 import mitaoemate.core.GuideRelease
 import mitaoemate.core.GuideSection
-import mitaoemate.data.AppStore
 import mitaoemate.ui.tappable
 
-private const val WEBSITE = "https://github.com/kunal4060/mitaoe-mate"
 private const val GITHUB = "https://github.com/kunal4060/mitaoe-mate"
-private const val INSTAGRAM = "https://github.com/kunal4060/mitaoe-mate"
 
 private const val NOTES_SHOWN = 3
 
@@ -103,16 +96,20 @@ private fun Hero(version: String?) {
                 Lucide.Sparkles,
                 solid = true,
             )
-            HeroLink("Website", "updates.hero.website", Lucide.Globe) { uri.openUri(WEBSITE) }
             HeroLink("Source code", "updates.hero.github", Lucide.Github) { uri.openUri(GITHUB) }
-            HeroLink("Instagram", "updates.hero.instagram", Lucide.Instagram) { uri.openUri(INSTAGRAM) }
         }
     }
 }
 
 @Composable
 private fun HeroLink(label: String, tag: String, icon: ImageVector, onClick: () -> Unit) =
-    Box(Modifier.size(48.dp).clip(CircleShape) // was 40dp (P1 #10).background(AppTheme.colors.card).tappable(onClick, label, Role.Button).semantics { contentDescription = label }.testTag(tag), Alignment.Center) {
+    // 48dp touch target (was 40dp, DESIGN-REVIEW P1).
+    Box(
+        Modifier.size(48.dp).clip(CircleShape).background(AppTheme.colors.card)
+            .tappable(onClick, label, Role.Button)
+            .semantics { contentDescription = label }.testTag(tag),
+        Alignment.Center,
+    ) {
         Icon(icon, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurface)
     }
 
@@ -276,27 +273,17 @@ private fun SectionTile(title: String, count: Int, icon: ImageVector, shape: Sha
 @Composable
 private fun Credits() {
     val uri = LocalUriHandler.current
-    val discordUrl = safeDiscordUrl(AppStore.view.discordUrl)
     fun open(url: String) {
         runCatching { uri.openUri(url) }
             .onFailure { showToast("Couldn't open the link", "No app on this phone can open it.", tone = ToastTone.Error) }
     }
-    ListGroup("Credits", footer = "Built by Aster0.") {
-        if (discordUrl != null) {
-            Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
-                Tile("Discord", "updates.discord", DiscordIcon, MaterialShapes.Sunny.toShape(), "Join server", false, Modifier.weight(1f), onClick = { open(discordUrl) })
-                Tile("Instagram", "updates.instagram", Lucide.Instagram, MaterialShapes.Cookie7Sided.toShape(), "kunal4060/mitaoe-mate", false, Modifier.weight(1f), onClick = { open(INSTAGRAM) })
-            }
-            Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
-                Tile("Website", "updates.website", Lucide.Globe, CircleShape, "github.com/kunal4060/mitaoe-mate", false, Modifier.weight(1f), onClick = { open(WEBSITE) })
-                Tile("Source code", "updates.github", Lucide.Github, MaterialShapes.Clover4Leaf.toShape(), "kunal4060/mitaoe-mate", false, Modifier.weight(1f), onClick = { open(GITHUB) })
-            }
-        } else {
-            Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
-                Tile("Website", "updates.website", Lucide.Globe, CircleShape, "github.com/kunal4060/mitaoe-mate", false, Modifier.weight(1f), onClick = { open(WEBSITE) })
-                Tile("Source code", "updates.github", Lucide.Github, MaterialShapes.Clover4Leaf.toShape(), "kunal4060/mitaoe-mate", false, Modifier.weight(1f), onClick = { open(GITHUB) })
-                Tile("Instagram", "updates.instagram", Lucide.Instagram, MaterialShapes.Cookie7Sided.toShape(), "kunal4060/mitaoe-mate", false, Modifier.weight(1f), onClick = { open(INSTAGRAM) })
-            }
+    ListGroup(
+        "Credits",
+        footer = "Design inspired by Vitap Mate by itsAster0 and contributors (MIT licensed). " +
+            "MITAOE Mate is unofficial and not affiliated with MITAOE or MasterSoft.",
+    ) {
+        Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
+            Tile("Source code", "updates.github", Lucide.Github, MaterialShapes.Clover4Leaf.toShape(), "kunal4060/mitaoe-mate", false, Modifier.weight(1f), onClick = { open(GITHUB) })
         }
     }
 }

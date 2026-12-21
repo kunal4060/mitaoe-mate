@@ -1,0 +1,30 @@
+# public-proto is sans-I/O MITAOE code: callers bring the transport and the
+# clock, this crate only describes requests and parses what comes back.
+# (Clippy reads only the nearest clippy.toml, hence the two print lines
+# duplicated from ../clippy.toml.)
+allow-print-in-tests = true
+allow-dbg-in-tests = true
+
+disallowed-types = [
+    { path = "std::fs::File", reason = "public-proto has no filesystem I/O" },
+    { path = "std::fs::OpenOptions", reason = "public-proto has no filesystem I/O" },
+    { path = "std::net::TcpStream", reason = "public-proto has no network I/O" },
+    { path = "std::net::UdpSocket", reason = "public-proto has no network I/O" },
+    { path = "std::process::Command", reason = "public-proto spawns no processes" },
+]
+
+disallowed-methods = [
+    { path = "std::time::SystemTime::now", reason = "public-proto is pure: pass timestamps in from the caller" },
+    { path = "std::time::Instant::now", reason = "public-proto is pure: pass timestamps in from the caller" },
+    { path = "std::fs::read", reason = "public-proto has no filesystem I/O" },
+    { path = "std::fs::read_to_string", reason = "public-proto has no filesystem I/O" },
+    { path = "std::fs::write", reason = "public-proto has no filesystem I/O" },
+    { path = "std::fs::remove_file", reason = "public-proto has no filesystem I/O" },
+    { path = "std::fs::remove_dir", reason = "public-proto has no filesystem I/O" },
+    { path = "std::fs::remove_dir_all", reason = "public-proto has no filesystem I/O" },
+    { path = "std::fs::rename", reason = "public-proto has no filesystem I/O" },
+    { path = "std::fs::read_dir", reason = "public-proto has no filesystem I/O" },
+    { path = "std::env::var", reason = "public-proto reads no environment variables" },
+    { path = "std::env::var_os", reason = "public-proto reads no environment variables" },
+    { path = "std::thread::spawn", reason = "public-proto spawns no threads" },
+]

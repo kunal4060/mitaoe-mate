@@ -42,7 +42,7 @@ internal const val OP_PONG = 0xA
 private const val CONNECT_MS = 10_000
 private const val HANDSHAKE_READ_MS = 10_000
 
-/** A backstop only: Rust drops a socket silent for 30 s (Convex pings every ~15 s). */
+/** A backstop only: Rust drops a socket silent for 30 s (the peer pings regularly). */
 private const val IDLE_MS = 60_000
 
 /**
@@ -54,7 +54,7 @@ internal const val PROOF_IDLE_MS = 90_000
 /** How long a close waits for the other side's close before the socket is shut. */
 internal const val CLOSE_WAIT_MS = 5_000L
 
-/** The largest message read by default (Convex snapshots); a bigger one fails the socket. */
+/** The largest message read by default (socket snapshots); a bigger one fails the socket. */
 internal const val MAX_MESSAGE = 64 shl 20
 
 /** Proof sockets carry small TLSNotary protocol frames only. */
@@ -79,7 +79,7 @@ internal interface SocketEvents {
 
 /**
  * A small RFC 6455 client over a plain [Socket] (wss: TLS with SNI and the platform's hostname
- * check; ws only to hosts the network security config lets in clear), for the server's Convex
+ * check; ws only to hosts the network security config lets in clear), for the socket
  * socket and the account proof's (`AndroidNetPort`). One coroutine on
  * [scope] connects and then reads; another writes the queued frames in order. So [send] and
  * [disconnect] never block or call [events], and [events] hears [SocketEvents.opened] once the

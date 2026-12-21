@@ -33,19 +33,54 @@ pub(crate) struct Locks {
     /// `forwarding.json`.
     pub(crate) forwarding: Mutex<()>,
     /// The forwarding addresses still to leave on the server.
+    #[cfg_attr(
+        not(feature = "remote-server"),
+        expect(
+            dead_code,
+            reason = "frozen remote-server file lock; nothing local reads it"
+        )
+    )]
     pub(crate) forwarding_leave: Mutex<()>,
     /// The change inbox, kept decoded once read so unchanged refreshes skip disk I/O.
     pub(crate) changes: Mutex<Option<ChangeStore>>,
     /// Developer's demo recording.
     pub(crate) demo: Mutex<()>,
     /// `regno_sharing.json`.
+    #[cfg_attr(
+        not(feature = "remote-server"),
+        expect(
+            dead_code,
+            reason = "frozen remote-server file lock; nothing local reads it"
+        )
+    )]
     pub(crate) regno: Mutex<()>,
     /// `access.json`.
+    #[cfg_attr(
+        not(feature = "remote-server"),
+        expect(
+            dead_code,
+            reason = "frozen remote-server file lock; nothing local reads it"
+        )
+    )]
     pub(crate) access: Mutex<()>,
     /// `client_config.json`; may nest `Shared::client_config` ([`crate::remote::config`]).
+    #[cfg_attr(
+        not(feature = "remote-server"),
+        expect(
+            dead_code,
+            reason = "frozen remote-server file lock; nothing local reads it"
+        )
+    )]
     pub(crate) config: Mutex<()>,
     /// `vitian_session.sealed`, one change at a time ([`vitian`]). Async (Level 1): sealing
     /// calls the Keystore, which no `Mutex` may be held across.
+    #[cfg_attr(
+        not(feature = "remote-server"),
+        expect(
+            dead_code,
+            reason = "frozen remote-server file lock; nothing local reads it"
+        )
+    )]
     pub(crate) vitian: futures::lock::Mutex<()>,
 }
 

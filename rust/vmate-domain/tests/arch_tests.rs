@@ -94,12 +94,17 @@ fn pure_and_protocol_crates_keep_exact_workspace_dependencies() {
         .filter_map(|pkg| pkg["name"].as_str())
         .collect();
 
-    const EXPECTED: [(&str, &[&str]); 5] = [
+    const EXPECTED: [(&str, &[&str]); 8] = [
         ("vtop-proto", &[]),
         ("vitian-proto", &["vtop-proto"]),
         ("convex-client", &[]),
         ("vtop-analytics", &["vtop-proto"]),
         ("vmate-domain", &["vtop-analytics", "vtop-proto"]),
+        // The MITAOE crates are sans-I/O / local-stdio by design: no
+        // workspace dependency may sneak a transport or server into them.
+        ("erp-proto", &[]),
+        ("public-proto", &[]),
+        ("mmate-mcp", &[]),
     ];
 
     for (crate_name, expected_deps) in EXPECTED {
@@ -160,7 +165,14 @@ fn platform_neutral_crates_have_no_target_os_cfgs() {
     ));
     assert!(!has_target_os_cfg("// #[cfg(target_os = \"android\")]"));
 
-    const CRATES: [&str; 4] = ["vmate-core", "vmate-domain", "vtop-analytics", "vtop-proto"];
+    const CRATES: [&str; 6] = [
+        "vmate-core",
+        "vmate-domain",
+        "vtop-analytics",
+        "vtop-proto",
+        "erp-proto",
+        "public-proto",
+    ];
 
     let mut offenders = Vec::new();
     for crate_name in CRATES {

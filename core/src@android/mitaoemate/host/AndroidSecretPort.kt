@@ -17,7 +17,7 @@ import mitaoemate.observability.Log
 /**
  * Pure Android Keystore AES-GCM sealing and opening for Rust (`SecretPort`). Keys are stored under
  * `"mitaoemate.<alias>"` (preserving existing keys such as `"mitaoemate.account.password"` and
- * `"mitaoemate.gmail"`). Output format is the 12-byte IV followed by the GCM ciphertext + tag.
+ * `"mitaoemate.erp"`). Output format is the 12-byte IV followed by the GCM ciphertext + tag.
  * Performs zero file I/O and zero Base64 encoding; Rust owns persistence and wire formatting.
  * Failures log only exception class names, never secrets or ciphertext.
  */

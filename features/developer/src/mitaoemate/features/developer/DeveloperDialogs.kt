@@ -2,7 +2,6 @@ package mitaoemate.features.developer
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.input.*
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -10,33 +9,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import mitaoemate.core.ConfigPreviewKind
-import mitaoemate.ui.AppDialog
 import mitaoemate.ui.Button
 import mitaoemate.ui.ButtonVariant
-import mitaoemate.ui.PasswordField
 
 enum class UpdatePreviewKind { AVAILABLE, READY, BLOCKED }
-
-@Composable
-internal fun CredentialsDialog(onDismiss: () -> Unit, onSave: (String, String) -> Unit) {
-    val username = rememberTextFieldState()
-    var password by remember { mutableStateOf("") }
-    val ok = username.text.isNotBlank() && password.isNotEmpty()
-    AppDialog(
-        onDismiss,
-        "Set credentials",
-        "Save",
-        {
-            onSave(username.text.toString().trim(), password)
-            onDismiss()
-        },
-        confirmEnabled = ok,
-        confirmTag = "dev.account.save",
-    ) {
-        OutlinedTextField(username, Modifier.testTag("dev.account.username"), label = { Text("Username") }, lineLimits = TextFieldLineLimits.SingleLine)
-        PasswordField(password, { password = it }, "Password", "dev.account.password", Modifier.padding(top = 12.dp))
-    }
-}
 
 @Composable
 internal fun UpdatePreviewDialog(

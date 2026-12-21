@@ -446,6 +446,7 @@ impl ManualClock {
 
     /// Jumps wall-clock time backwards or forwards by `delta_ms` without perturbing monotonic
     /// `sleep` timers (modeling NTP / DST / user clock adjustments).
+    #[cfg(feature = "remote-server")]
     pub(crate) fn jump_wall(&self, delta_ms: i64) {
         let mut state = self.lock();
         state.wall_offset_ms = state.wall_offset_ms.saturating_add(delta_ms);

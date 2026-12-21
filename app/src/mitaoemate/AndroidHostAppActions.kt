@@ -23,7 +23,7 @@ import mitaoemate.features.settings.AppIcon
 import mitaoemate.features.settings.SettingsEnv
 import mitaoemate.observability.Log
 
-/** Android implementation of [HostAppActions] backed by Play, Firebase, WorkManager, and Activity APIs. */
+/** Android implementation of [HostAppActions] backed by Play, WorkManager, and Activity APIs. */
 class AndroidHostAppActions(private val activity: Activity) : HostAppActions {
     private val appContext = activity.applicationContext
 
@@ -136,8 +136,7 @@ class AndroidHostAppActions(private val activity: Activity) : HostAppActions {
         allowClassMode = { ClassMode.allow(activity) },
         liveUpdatesSupported = LiveUpdates::supported,
         liveUpdatesPromotable = { LiveUpdates.promotable(appContext) },
-        refreshLiveUpdates = { trigger -> LiveUpdates.refresh(appContext, trigger); LiveUpdates.outings(appContext, trigger) },
-        syncAvailable = BackgroundSync::available,
+        refreshLiveUpdates = { trigger -> LiveUpdates.refresh(appContext, trigger) },
         applySync = { BackgroundSync.apply(appContext) },
         refreshWidgets = { Widgets.refresh(appContext) },
         onInsightsChanged = {

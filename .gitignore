@@ -18,8 +18,11 @@
 # is commented out by default.
 #.vscode/
 
-# Build outputs (Kotlin toolchain)
+# Build outputs (Kotlin toolchain + Rust)
 /build/
+build/
+rust/target/
+**/target/
 *.apk
 *.aab
 *.ipa
@@ -33,15 +36,8 @@ app/res/values/firebase.xml
 *.keystore
 google-services.json
 
-# Fastlane secrets and reports
-/fastlane/key.json
-/fastlane/report.xml
-
 .env.json
 .env
-
-# Wrangler local cache
-.wrangler/
 
 # direnv & mise local overrides, per machine
 .envrc
@@ -57,10 +53,6 @@ rust/apple/*.xcframework/
 rust/apple/**/*.a
 rust/apple/.build/
 traces/
-backend/.env*.local
-backend/node_modules
-backend/.convex
 
 # Claude Code agent worktrees
 .claude/worktrees/
-build/

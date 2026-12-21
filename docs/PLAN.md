@@ -1,9 +1,11 @@
 # MITAOE Mate — Plan (revised, red-team loop 1 + ERP recon loop 2 + MCP loop 3 + web second pass loop 4)
 
 Unofficial student companion for MIT Academy of Engineering (MITAOE), Alandi, Pune.
-Copy-first from Vitap Mate (MIT licensed, github.com/itsAster0/vitap-mate), same design
+Inspired by Vitap Mate (MIT licensed, github.com/itsAster0/vitap-mate): same design
 language and same data technique, own name/branding/icon, MITAOE MasterSoft ERP data
-layer built after recon. Companion docs: [DESIGN-AUDIT.md](DESIGN-AUDIT.md) (design
+layer built after recon. **Not a patched copy** — see the 21 Dec 2026 clarification
+immediately below, which supersedes every earlier "copy-first / copy, adapt /
+strip-and-patch" line in this plan. Companion docs: [DESIGN-AUDIT.md](DESIGN-AUDIT.md) (design
 claims verified against clone code), [PLAN-REVIEW.md](PLAN-REVIEW.md) (critic's 31
 findings F1–F31; §12 maps every finding to the change made here), SCREENS.md,
 RUST-CORE.md, CI.md, ERP-DATA-LAYER.md, BRANDING.md, COORDINATION.md,
@@ -12,6 +14,33 @@ RUST-CORE.md, CI.md, ERP-DATA-LAYER.md, BRANDING.md, COORDINATION.md,
 cache migration, account switch, graduation/alumni, maintainer succession;
 proposed hooks and open decisions L1–L10 there — it does not decide D2).
 
+> **INSPIRATION, NOT PATCHED COPY (Kunal clarification, 21 Dec 2026).**
+> Do **not** copy Vitap Mate code and patch its connections to MITAOE.
+> Take **inspiration** from Vitap Mate's code and design, and **write
+> the code ourselves, properly**. The one copy approval that remains is
+> **design/themes**: `design/`, the Expressive theme and theme packs,
+> design primitives/tokens/motion may be copied (MIT licence + credit
+> retained, §7). **Logic, data layer and screens are written clean for
+> MITAOE** — MasterSoft page shapes, MITAOE names and rules — not
+> patched VTOP code. The already-copied non-design tree is reference /
+> scaffold evidence only: read it to learn how upstream solved a
+> problem, then write our version; do not repair its dangling
+> connections (dead server/OTP/Gmail/VTOP wiring, rename residue, tests
+> failing in code we do not want) to make it compile. **Where copied
+> code causes dangling churn, delete it and rewrite fresh** — a green
+> build achieved by reviving unwanted upstream logic does not count.
+> Build/CI configuration may be reused as scaffold only where it does
+> not drag app logic with it; config referencing dead modules is
+> rewritten clean, not patched task by task. Effort is re-priced for
+> rewrite-vs-strip in §9: **v1 40–67 focused days** (was 37–61 under
+> copy-adapt-strip), because clean screens/core cost more to write
+> than adapting copied ones, partly offset by deleting wholesale
+> instead of pruning/patching. This is only affordable because the
+> clean core is deliberately **narrower** than upstream — MITAOE
+> read-all needs only, no attempt to replicate ~225k LOC or
+> `vmate-core`'s breadth; replicating upstream breadth clean would
+> invalidate the §9 estimate entirely.
+>
 > **ERP RECON DONE (21 Dec 2026, loop 2).** Real MasterSoft ERP mapped
 > (`mitaoe.mastersofterp.in`, session-encrypted paths, page-spec navigation):
 > Academic (Online Payment + Online Payment Hostel — payment pages,
@@ -32,7 +61,7 @@ proposed hooks and open decisions L1–L10 there — it does not decide D2).
 > core, read-only tools first, writes later and off by default, no
 > payment in app or via MCP. It is phased **after** the core app data layer works
 > (parsers verified against the real ERP) and priced separately in §9 —
-> it does not enter the v1 read-all total (37–61 focused days) and does
+> it does not enter the v1 read-all total (40–67 focused days) and does
 > not block v1. The v1 app itself stays phone-only with no backend; MCP
 > is an opt-in surface beside it, local-stdio first (§4e, gate D3).
 
@@ -62,9 +91,9 @@ retired: MasterSoft's actual login/data shape, and whether this renamed tree com
 at all. Neither is retired. This revision therefore (a) treats a **captcha-present,
 possibly short-session ERP as the base case**, not a footnote; (b) labels every
 unsourced academic rule **UNVERIFIED** and gates scope/types/effort on recon; (c)
-inserts a **green-CI baseline (Phase 0.5) before any strip/rename**; (d) cuts a true
+inserts a **green-CI baseline (Phase 0.5) before any excision/rewrite** (redefined by the inspiration clarification above: toolchain proof on the design copy + a minimal clean skeleton, never green-at-any-cost on the copied logic tree); (d) cuts a true
 MVP instead of replicating ~225k LOC; and (e) re-prices effort bottom-up, including
-work the first draft left unpriced (strip, recon, fixture scrubbing, device testing,
+work the first draft left unpriced (excision/rewrite, recon, fixture scrubbing, device testing,
 Play closed testing). Where a decision is not the plan author's to make, it is named
 as a decision gate with an owner — not silently assumed.
 
@@ -98,8 +127,8 @@ Corrections to the README's shorthand, verified in code (full detail in DESIGN-A
 
 ## 1. Architecture — Rust is the app, Kotlin is the shell
 
-Same split as upstream, which is the reason copy-first works: the ERP-specific surface
-is a small, well-isolated fraction of the tree. **Names below are today's names**;
+Same split as upstream, taken as inspiration: the ERP-specific surface
+is a small, well-isolated fraction, so a clean MITAOE-only core stays narrow (§9). **Names below are today's names**;
 renames (`erp-*`, `mmate-*`) happen only in their gated phases (§2/§8).
 
 ```
@@ -118,12 +147,13 @@ renames (`erp-*`, `mmate-*`) happen only in their gated phases (§2/§8).
 │   erp-proto      NEW standalone: sans-I/O MasterSoft parsers (provisional) │
 │   vtop-proto / vtop-analytics / vtop-client   upstream; replaced, not      │
 │                    renamed in place (RUST-CORE §4), deleted last           │
-│   vmate-domain / vmate-core / vmate-ffi       upstream; pruned in Phase 1  │
+│   vmate-domain / vmate-core / vmate-ffi       copied reference only;       │
+│                    replaced by clean-written mmate-* (Phase 1–2)         │
 │   8 server/backend crates                     fate = decision gate D1 (§2)│
 └───────────────────────────────────────────────────────────────────────────┘
 ```
 
-Target shape after strip + recon (not current state): `erp-proto`, `erp-analytics`,
+Target shape after excision/rewrite + recon (not current state): `erp-proto`, `erp-analytics`,
 `erp-client`, `mmate-domain`, `mmate-core`, `mmate-ffi` — 6 crates. Getting there is
 Phases 1–2 + the F11 rename phase, priced in §9.
 
@@ -174,7 +204,7 @@ Principles:
    depends on sync freshness, which depends on unmeasured session lifetime. It
    re-enters only when §5's session measurements justify it (§4 MVP cut, F19).
 
-## 2. Module layout — keep / rename / drop, and the MVP cut
+## 2. Module layout — copy (design/themes only) / write clean / drop, and the MVP cut
 
 Upstream sizes are text LOC at HEAD `935395e`. Tree today: ~225,345 LOC of
 `.kt`+`.rs`, 28 modules in `project.yaml`, all still compiling into every CI build —
@@ -226,29 +256,29 @@ package Q modules, not v1 kept modules.
 
 | Module | Files / LOC | Decision |
 |---|---|---|
-| `design` | 109 / 9,415 | **Copy as-is**, font resource swapped in Phase 1 (§7/F15) |
-| `themes/*` (6 packs) | 34 / 14,906 | **Cut from v1** (above). Keep in tree only until Phase 1 strip decides delete-vs-exclude-from-build; do not ship |
-| `shell` | 22 / 3,650 | Copy, adapt: nav/More/onboarding stay; inbox post-v1; feature list + strings change |
-| `core` | 71 / 9,058 | Copy, adapt: drop Gmail/OTP-forwarding/mess-menu/consent/handover paths (F23), rename VTOP cookie handling to ERP |
-| `app` | 59 files | Copy, adapt: own icon (one variant for v1, §7/F18)/splash/shortcuts/strings; **strip Firebase push + Play in-app-update** (F23) |
-| `widgets` | 7 / 930 | **Post-v1** (above); mess widget receiver removed from manifest in Phase 1 regardless (F12/F18) |
-| `features/timetable` | 26 / 2,548 | Adapt to recon shape: Today's TT (Slot, CCode) + Class TT Mon–Sat, **code-only, no faculty/room**; course name joined from Course Registered (E13) |
-| `features/attendance` | 19 / 2,399 | Adapt: subject table + overall % + date-wise popup (PRESENT/ABSENT/**OD**); calculator on app-side 75% config (no ERP threshold) |
-| `features/marks` | 8 / 619 | Adapt to Internal Marks: component popup (Type, Obtained, Max) rendered generically; IA/MSE/ESE scheme still UNVERIFIED, never assumed 30/20/50 |
-| `features/grades` | 24 / 1,655 | Adapt to Result/Marks tabs — **empty in recon**; honest empty state, SGPA/planner hidden until ERP posts + scale sourced |
-| `features/exams` | 8 / 587 | Adapt: Exam TT (Date, Slot, CCode, Course, Sem, Reg/Backlog), EXAM REGISTRATION status, Admit Card seat no., revaluation/backlog/re-medial status |
-| `features/profile` | 8 / 584 | Adapt: Student Complete Detail tabs (Student Info, Personal, Address, Qualification, Disciplinary) + Student Information; identifier name still UNVERIFIED |
-| `features/settings` | 17 / 3,048 | Shrink: Appearance + essentials; Theme Studio + Tabs editor post-v1 |
-| `features/login` | 24 / 3,532 | Adapt hard: LoginScreen shape + **captcha entry UX** (§5); drop OTP sheet/Gmail forwarding/**invite gate** (F23) unless recon proves an OTP step |
-| `features/docs` | 19 / 2,666 | PDF viewer/list for notice attachments, admit card, registration slip |
-| `features/calendar` | 10 / 732 | Adapt: Holiday List + Exam TT dates from ERP (E16/E10), plus public calendar events + MSE timetable parser post-v1 (P4/P5) — **never hard-code exam dates**; show source + date (§3b) |
-| `features/coursepage` | 14 / 954 | Adapt → Subjects / Course Registered hub (credits/flags/slip, E13); no LMS files assumed |
-| `features/account` | 20 / 3,318 | **Drop** (backup/connected apps/handover — server features; consent copy describing dead data flows must not ship, F23) |
-| `features/vtop` | 17 / 3,305 | Shrink to an "Open ERP" WebView escape hatch (also the F24 verify-in-portal path and F6 WebView-login fallback); never ship VTOP branding |
-| `features/outing` | 24 / 1,620 | **Drop permanently** — real flow is OD Apply (E14), built fresh, not resurrected outing code |
-| `features/biometric` | 4 / 323 | **Drop permanently** — no punch feed in ERP menu |
-| `features/wrapped` | 20 / 3,749 | Post-v1 |
-| `features/developer` | 16 / 2,282 | Debug builds only; **removed from release** (F26) |
+| `design` | 109 / 9,415 | **Copy approved** (design/themes exception), font resource swapped in Phase 1 (§7/F15); any seam where design code drags app logic/data is severed and that seam written clean |
+| `themes/*` (6 packs) | 34 / 14,906 | **Copy approved, cut from v1** (above). Keep in tree only until Phase 1 decides delete-vs-exclude-from-build; do not ship |
+| `shell` | 22 / 3,650 | **Write clean**, inspired by upstream nav/More/onboarding; inbox post-v1; MITAOE feature list + strings from the start |
+| `core` | 71 / 9,058 | **Write clean**: only the MITAOE data/platform layer (store, page state, host ports); Gmail/OTP-forwarding/mess-menu/consent/handover paths are never carried over, so there is nothing to strip (F23) |
+| `app` | 59 files | **Write clean**: own icon (one variant for v1, §7/F18)/splash/shortcuts/strings; Firebase push + Play in-app-update are never added (F23) |
+| `widgets` | 7 / 930 | **Post-v1, write clean** (above); no mess widget receiver is ever declared (F12/F18) |
+| `features/timetable` | 26 / 2,548 | **Write clean** to recon shape: Today's TT (Slot, CCode) + Class TT Mon–Sat, **code-only, no faculty/room**; course name joined from Course Registered (E13) |
+| `features/attendance` | 19 / 2,399 | **Write clean**: subject table + overall % + date-wise popup (PRESENT/ABSENT/**OD**); calculator on app-side 75% config (no ERP threshold) |
+| `features/marks` | 8 / 619 | **Write clean** to Internal Marks: component popup (Type, Obtained, Max) rendered generically; IA/MSE/ESE scheme still UNVERIFIED, never assumed 30/20/50 |
+| `features/grades` | 24 / 1,655 | **Write clean** to Result/Marks tabs — **empty in recon**; honest empty state, SGPA/planner hidden until ERP posts + scale sourced |
+| `features/exams` | 8 / 587 | **Write clean**: Exam TT (Date, Slot, CCode, Course, Sem, Reg/Backlog), EXAM REGISTRATION status, Admit Card seat no., revaluation/backlog/re-medial status |
+| `features/profile` | 8 / 584 | **Write clean**: Student Complete Detail tabs (Student Info, Personal, Address, Qualification, Disciplinary) + Student Information; identifier name still UNVERIFIED |
+| `features/settings` | 17 / 3,048 | **Write clean, small**: Appearance + essentials; Theme Studio + Tabs editor post-v1 |
+| `features/login` | 24 / 3,532 | **Write clean**: login screen inspired by upstream shape + **captcha entry UX** (§5); drop OTP sheet/Gmail forwarding/**invite gate** (F23) unless recon proves an OTP step |
+| `features/docs` | 19 / 2,666 | **Write clean**: PDF viewer/list for notice attachments, admit card, registration slip |
+| `features/calendar` | 10 / 732 | **Write clean**: Holiday List + Exam TT dates from ERP (E16/E10), plus public calendar events + MSE timetable parser post-v1 (P4/P5) — **never hard-code exam dates**; show source + date (§3b) |
+| `features/coursepage` | 14 / 954 | **Write clean** → Subjects / Course Registered hub (credits/flags/slip, E13); no LMS files assumed |
+| `features/account` | 20 / 3,318 | **Drop — never carried over** (backup/connected apps/handover are server features; no consent copy describing dead data flows is ever written, F23) |
+| `features/vtop` | 17 / 3,305 | **Write clean, small**: an "Open ERP" WebView escape hatch (also the F24 verify-in-portal path and F6 WebView-login fallback); never ship VTOP branding |
+| `features/outing` | 24 / 1,620 | **Drop permanently — never carried over**; real flow is OD Apply (E14), written clean, not resurrected outing code |
+| `features/biometric` | 4 / 323 | **Drop permanently — never carried over**; no punch feed in ERP menu |
+| `features/wrapped` | 20 / 3,749 | Post-v1; if revived, written clean |
+| `features/developer` | 16 / 2,282 | If built at all, written clean for debug builds only; **absent from release** (F26) |
 | `iosApp` | — | **Dropped already.** Android-only v1 |
 
 ### 2c. Rust crates — and decision gate D1 (server crates, F20)
@@ -256,19 +286,23 @@ package Q modules, not v1 kept modules.
 PLAN, RUST-CORE and COORDINATION previously disagreed (drop 8 / keep 2 deferred /
 frozen pending Kunal). That disagreement is now explicit instead of papered over:
 
-> **Decision gate D1 — owner: Kunal — before Phase 1 strip begins;
+> **Decision gate D1 — owner: Kunal — before Phase 1 excision begins;
 > narrowed by the MCP decision (loop 3, §4e).** "Phone-only forever" is
 > superseded: an MCP server **will** be made, so `vtop-mcp`/`vtop-engine`/
-> `vtop-verifier` are frozen as the adaptation base for `mmate-mcp`/
-> `mmate-engine` (and a verifier only if the session-proof pattern proves
-> feasible, §4e) — frozen meaning **excluded from CI and from the phone
-> build graph**, not compiled on every push. The v1 app remains
+> `vtop-verifier` are frozen as **reference only** for the clean-written
+> `mmate-mcp`/`mmate-engine` (and a verifier only if the session-proof
+> pattern proves feasible, §4e) — frozen meaning **excluded from CI and
+> from the phone build graph**, not compiled on every push, and not an
+> adaptation base: per the inspiration clarification, MCP logic is
+> written ourselves, with upstream read for its pattern. The v1 app remains
 > phone-only with no backend either way; MCP is a post-v1 opt-in beside
 > it, never a v1 dependency. What D1 still decides: delete vs
-> freeze-and-exclude for the other 5 server crates (convex-client,
-> vmate-shared, vitian-proto, vmate-server, vtop-proof; plan's
-> recommendation: delete leaf-inward per RUST-CORE Phase 1), and
-> confirmation of the freeze-and-exclude treatment for the 3 MCP crates.
+> keep-as-out-of-build-reference for all 8 server crates (convex-client,
+> vmate-shared, vitian-proto, vmate-server, vtop-proof, and the 3 MCP
+> crates; plan's recommendation: delete — upstream remains readable in
+> its own repo for inspiration, so nothing needs to live in this tree).
+> The inspiration clarification removes "adapt the frozen crates" as an
+> option either way.
 > Until D1 is decided, the interim state is named honestly: all 14 crates
 > are workspace members, CI compiles/tests server code
 > (tokio/reqwest/axum surface) on every push, and `vmate-core` still
@@ -276,26 +310,31 @@ frozen pending Kunal). That disagreement is now explicit instead of papered over
 > graph includes backend code. "Frozen but compiled and depended-on" is
 > the worst of both and must not survive Phase 1. Whichever way D1
 > lands, PLAN + RUST-CORE + COORDINATION are updated in the same change.
+> Until then, nobody patches these crates' connections to get CI green.
 > MCP hosting/credential-custody is the separate gate **D3** (§4e),
 > decided before any remote MCP work, not before Phase 1.
 
 | Upstream crate | LOC | Target | Decision |
 |---|---|---|---|
-| `vtop-proto` | 18,481 | — (superseded by standalone `erp-proto`) | Frozen reference until `erp-proto` is wired in; then delete **including captcha model/samples + Sectigo CA pem** (F17). Do not rename to `erp-proto` — name taken |
-| `vtop-analytics` | 19,694 | `erp-analytics` | Adapt after rules sourced (F2): buffers/outlook/diff carry over; marks/GPA rewritten to verified scheme; **75% line becomes config, not a hard-coded VIT rule** (`records.rs:15` today) |
-| `vtop-client` | 6,382 | `erp-client` | Replace content: transport/session shape stays; auth rewritten to captcha-present MasterSoft flow (§5); rename only once content is replaced |
-| `vmate-domain` | 22,659 | `mmate-domain` | Copy, prune: settings/policy/page-state stay; forwarding/gmail/vitian/server policy + **mess-menu JSON** dropped (F17) |
-| `vmate-core` | 57,809 | `mmate-core` | Copy, prune hard: store/sync/session stay; remote/backend/convex/otp/gmail/forwarding dropped. Biggest prune — priced as such in §9, not inside a 4–7 d Phase 1 |
-| `vmate-ffi` | 2,139 | `mmate-ffi` | **Rename is its own phase** (F11): 41 export attributes, **380 `boltffi::data` types**, generated `VmateFfi*.kt` post-processed by `scripts/gen-kmp-ffi.py` with exact-string expectations. Keep `vmate_ffi`/`libvmate_ffi.so` until the shell can absorb regenerated bindings in one push with a bindings-diff check |
-| 3 MCP crates (`vtop-mcp`, `vtop-engine`, `vtop-verifier`) | (in 25,233 below) | `mmate-mcp` / `mmate-engine` (+ verifier only if §4e proof pattern is feasible) | **Freeze + exclude from CI/phone graph at Phase 1; adapt or rewrite in the MCP phase (§4e/§9N–P).** Reference for the upstream pattern, not code that ships as-is |
+| `vtop-proto` | 18,481 | — (superseded by standalone `erp-proto`) | Reference only until `erp-proto` is wired in; then delete **including captcha model/samples + Sectigo CA pem** (F17). Never patched into service; do not rename to `erp-proto` — name taken |
+| `vtop-analytics` | 19,694 | `erp-analytics` | **Write clean** after rules sourced (F2), inspired by upstream buffers/outlook/diff concepts; marks/GPA to the verified MITAOE scheme; **75% line is config, not a hard-coded VIT rule** (`records.rs:15` today) |
+| `vtop-client` | 6,382 | `erp-client` | **Write clean**: transport/session shape inspired by upstream; auth written for the captcha-present MasterSoft flow (§5) from the start |
+| `vmate-domain` | 22,659 | `mmate-domain` | **Write clean, narrow**: only MITAOE settings/policy/page-state; forwarding/gmail/vitian/server policy + **mess-menu JSON** never carried over (F17) |
+| `vmate-core` | 57,809 | `mmate-core` | **Write clean, narrow**: only MITAOE store/sync/session orchestration; remote/backend/convex/otp/gmail/forwarding never carried over. This replaces the old "biggest prune": deleting wholesale is cheaper than pruning 57,809 LOC, and writing the narrow core is priced across §9 B/F–I, not hidden in Phase 1 |
+| `vmate-ffi` | 2,139 | `mmate-ffi` | **Write clean, MITAOE types only** — the copied FFI surface (41 export attributes, **380 `boltffi::data` types**, generated `VmateFfi*.kt` post-processed by `scripts/gen-kmp-ffi.py`) is exactly the dangling-connection churn the clarification forbids patching. The clean FFI exposes only what MITAOE screens need, named `mmate-ffi`/`libmmate_ffi.so` from the start, so the old F11 rename phase disappears; bindings-diff check still applies to our own generated bindings |
+| 3 MCP crates (`vtop-mcp`, `vtop-engine`, `vtop-verifier`) | (in 25,233 below) | `mmate-mcp` / `mmate-engine` (+ verifier only if §4e proof pattern is feasible) | **Freeze + exclude from CI/phone graph at Phase 1; write `mmate-mcp`/`mmate-engine` clean in the MCP phase (§4e/§9N–P).** Reference for the upstream pattern only — never adapted, never shipped |
 | 5 other server crates (convex-client, vmate-shared, vitian-proto, vmate-server, vtop-proof) | 25,233 total for all 8 | — | **D1 gate above** (delete recommended). No backend/proof/server-vault in v1 either way; MCP (§4e) is post-v1 and opt-in |
 
-### 2d. Rename audit + stale-task cleanup (Phase 1, definition of done)
+### 2d. Excision audit + stale-task cleanup (Phase 1, definition of done)
 
 - **Grep-based done**: zero user-visible `vitap`/`vtop`/`VITian` strings, URLs, log
-  tags, deep links, shortcuts, widget labels (mess widget + Outing shortcut in
-  manifest/res removed); remaining hits only in LICENSE/credit/history contexts,
-  listed explicitly. Baseline: 55 `.kt` / ~405 files tree-wide (§0).
+  tags, deep links, shortcuts, widget labels; remaining hits only in
+  LICENSE/credit/history contexts and in the approved design/themes copy,
+  listed explicitly. Baseline: 55 `.kt` / ~405 files tree-wide (§0). Under
+  write-clean this is mostly achieved by **deleting** copied non-design
+  modules wholesale, not by renaming strings inside them — a module that
+  needs extensive rename/string surgery to survive is a module that
+  should have been rewritten.
 - **`mise.toml` stale tasks removed or fixed**: tasks referencing deleted
   `backend/`, `mail/`, `proxy/`, `deploy/`, `extension/`, iOS builds
   (`rust/apple/VmateFfi.xcframework`), Firebase distribution to
@@ -436,7 +475,7 @@ line, never as an ERP rule, until sourced from the rulebook.
 | E22 | Widgets | **Gated** | Post-v1; staleness labelling required |
 | E23 | Background sync + notifications | **Gated** | Post-v1; only if session/lockout measurements make it safe |
 | E24 | Open ERP WebView escape hatch (non-payment only) | **Verified** | Every data screen may link here for verify-in-portal / unparsed non-payment flows, session-shared. **Not a payment surface**: no deep link to Online Payment pages, no pay button routes here (§4d) |
-| E25 | MCP server over the same Rust core (§4e): 12 read tools first, 2 write tools later | **Decided YES, gated post-v1** | Not a v1 feature and not in the 37–61 d total. Starts only after the core data layer's parsers are verified vs the real ERP; local stdio first, hosted remote via gate D3. No payment in app or via MCP (§4d) |
+| E25 | MCP server over the same Rust core (§4e): 12 read tools first, 2 write tools later | **Decided YES, gated post-v1** | Not a v1 feature and not in the 40–67 d total. Starts only after the core data layer's parsers are verified vs the real ERP; local stdio first, hosted remote via gate D3. No payment in app or via MCP (§4d) |
 
 Count: **25 E-rows — 16 verified, 1 verified-empty (E6), 4 partial
 (E1/E8/E17/E20; E8 partial since the no-payment decision removed its
@@ -540,10 +579,10 @@ would export wrong numbers to an AI client with more confidence than
 the app itself shows them. MCP does not block v1, is not in the v1
 total, and reuses `erp-proto`/`erp-client`/`erp-analytics`/`mmate-core`
 — same PageSpec navigation, cache TTLs, freshness stamps, drift guard
-and auth-safety hard rules (§5). The frozen `vtop-mcp`/`vtop-engine`/
-`vtop-verifier` crates become `mmate-mcp`/`mmate-engine` adapted or
-rewritten in that phase (§2c); upstream VTOP-specific tool code is
-reference, not a rename.
+and auth-safety hard rules (§5). The frozen The frozen `vtop-mcp`/`vtop-engine`/`vtop-verifier` crates are
+reference for the pattern only; `mmate-mcp`/`mmate-engine` are
+**written clean** in that phase (§2c) — upstream VTOP-specific tool
+code is never adapted or renamed into place.
 
 **Read-only tools first — 12:**
 
@@ -730,17 +769,20 @@ previously unpriced (F27).
 
 Full audit in [DESIGN-AUDIT.md](DESIGN-AUDIT.md).
 
-- **Copy, don't recreate.** `design/` + `shell/` nav/More + MVP feature screens come
-  over as code: Graphite palette, 62dp cookie badge, connected segmented blocks,
-  floating pill nav (62dp bar, 5dp pad), hero cards with cookie watermark,
-  Expressive default theme. Theme packs/Theme Studio are post-v1 (§2a) — the design
-  language does not depend on them.
-- **Rename, don't redesign** — with the §2d audit as the definition of done.
-  Feature ids stay stable so settings keys/routes carry over; identifier strings
+- **Copy the design, write the screens.** `design/` + themes come over as
+  code (the approved exception): Graphite palette, 62dp cookie badge,
+  connected segmented blocks, floating pill nav (62dp bar, 5dp pad), hero
+  cards with cookie watermark, Expressive default theme. Theme
+  packs/Theme Studio are post-v1 (§2a) — the design language does not
+  depend on them.
+- **Screens/logic written clean in that design language**, inspired by
+  how upstream composed its screens but built for MITAOE data shapes
+  from the first line — not copied screens with their VTOP connections
+  patched. The §2d audit is the definition of done; identifier strings
   wait for the F4 gate.
-- **Adapt at the data seam only**, and only to recon-verified shapes (§3c cap).
-  Where MITAOE has no equivalent, the screen is dropped or degraded per §4 —
-  never faked.
+- **Build only to recon-verified shapes** (§3c cap). Where MITAOE has no
+  equivalent, the screen does not exist or degrades per §4 — never faked,
+  and never a copied upstream screen kept alive with placeholder wiring.
 - **Font swap is Phase 1, and "same design" is not claimed until it lands** (F15,
   §7): system-font fallback (Roboto/OEM fonts, synthetic 800 weight, non-tabular
   digits) breaks metrics in the pill nav, cookie badge, attendance % and fee
@@ -801,9 +843,10 @@ Full audit in [DESIGN-AUDIT.md](DESIGN-AUDIT.md).
   icon variant**; variants return post-v1 as a coupled change + on-device test.
   Outing shortcut + mess widget surfaces removed in Phase 1 (§2d).
 
-- **Strip-or-justify list (Phase 1, F23).** Strip: invite gate, consent/handover/
-  account machinery, Firebase Messaging, Play in-app-update, Gmail/OTP forwarding,
-  `VMATE_SERVER_URL` gating, stale mise tasks (§2d). Justify-or-strip permissions:
+- **Never-carry-over list (Phase 1 absence audit, F23).** Never added:
+  invite gate, consent/handover/account machinery, Firebase Messaging,
+  Play in-app-update, Gmail/OTP forwarding, `VMATE_SERVER_URL` gating,
+  stale mise tasks (§2d). Justify-or-never-declare permissions:
   calendar read/write, DND, foreground service, promoted notifications, boot
   receiver — each kept permission needs a Play declaration + data-safety line.
   Play-policy workstream (listing, Data Safety, privacy-policy URL, credential-
@@ -829,18 +872,28 @@ Current reality (corrected, F9): **two workflows** — `android-build.yml` (dete
 app build + Kotlin tests, APK artifact) and `rust-check.yml` (cargo test/clippy on
 the **14 workspace crates**, server crates included until D1) — building
 **`libvmate_ffi.so`** for arm64-v8a + armeabi-v7a. The 6-crate / `libmmate_ffi.so`
-shape is the target after strip + F11 rename phase, not the present.
+shape is the target after excision/rewrite, not the present. (The old F11
+FFI-rename phase is gone: the clean FFI is named `mmate-ffi` from the start, §2c.)
 
-### Phase 0.5 — green CI on the tree as-is (gate, F9/F13/F14)
+### Phase 0.5 — green CI on the toolchain + design copy + clean skeleton (gate, F9/F13/F14)
 
-**Before any strip/rename**: one green run of both workflows on the current tree,
-recorded in COORDINATION (run links, duration, APK size). RUST-CORE §5 already
-required this; the first draft omitted it and priced Phase 1 as if the base were
-proven. Known first-run risks (CI.md): compileSdk 37.1 platform absent on runner,
+**Redefined by the inspiration clarification.** The gate is no longer
+"green on the copied tree as-is" — that would reward patching dangling
+upstream connections, which Kunal has ruled out. The gate is: one green
+run of both workflows on the **approved design/themes copy plus a
+minimal clean-written skeleton** (app entry, shell nav, one screen, the
+clean FFI boundary), recorded in COORDINATION (run links, duration, APK
+size). That proves the toolchain, which is what Phase 0.5 was always
+for. Copied non-design modules that block green are **deleted**, not
+repaired; their test failures are not Phase 0.5 work. RUST-CORE §5
+required a proven base before building; the first draft omitted it and
+priced Phase 1 as if the base were proven. Known first-run risks (CI.md): compileSdk 37.1 platform absent on runner,
 `signing: enabled` with no keystore, FFI/codegen mismatch, cold-cache timeout
 (90-min job cap), detekt never having run on this tree. Fixing these is Phase 0.5
 work, priced in §9. If the tree cannot go green as-is, that fact reprices
-everything downstream and is reported before Phase 1 starts.
+everything downstream and is reported before Phase 1 starts. If green
+seems to require reviving copied logic, that is the dangling-churn
+signal: excise first, then re-run.
 
 - **detekt**: fix `mise run detekt` (deleted `iosApp/src` input), drop or justify
   `core/src@ios`/`design/src@ios` inputs (iOS dropped; nothing compiles them),
@@ -860,8 +913,10 @@ everything downstream and is reported before Phase 1 starts.
 
 Kotlin Toolchain 0.13.0 (no Gradle), Java 26, Compose 1.13.0-rc01, compileSdk 37.1,
 Rust nightly-2026-11-01 + `-Zbuild-std`, BoltFFI 0.32.1 — every layer
-pre-1.0/RC/nightly. This is inherited because upstream rides it and copy-first is
-cheaper than rewriting; it is still a bet: thin IDE support, few answers online, no
+pre-1.0/RC/nightly. This stack is kept as a conscious choice inspired by
+upstream (design copy + scaffold config ride it), not because copied
+logic forces it — writing clean means the toolchain could be revisited,
+and keeping it is still a bet: thin IDE support, few answers online, no
 Gradle plugin ecosystem, forced upgrade treadmill. **Exit cost**: a Gradle migration
 is estimated at **5–10 focused days** plus re-verification, and is a post-v1
 decision (owner: Kunal) triggered by toolchain abandonment/blocking bugs, not
@@ -878,52 +933,73 @@ as such. Honesty rule unchanged: a green CI run is the first moment anything is
 One developer (Kunal, at VIT-AP — §11), part-time. "Focused day" = a day of actual
 build work, not a calendar day. This table replaces both previous tables, which
 disagreed with each other (19–32 vs 22–38 vs 28–51 d, F27). Every previously
-unpriced item — strip, recon, fixture scrubbing, device testing, Play closed
-testing — now has a line.
+unpriced item — excision/rewrite, recon, fixture scrubbing, device testing,
+Play closed testing — now has a line. **Re-priced 21 Dec 2026 for the
+inspiration clarification (rewrite vs strip):** deleting copied modules
+wholesale is cheaper than pruning/patching them (B/C shrink), but
+writing screens, login/session and the narrow core clean costs more
+than adapting copied ones (F–I grow). Net **+3 to +6 focused days**:
+v1 **40–67** (was 37–61). The estimate holds only for the deliberately
+narrow MITAOE-only core — no replication of upstream breadth.
 
 | # | Work package | Focused days | Blocked on |
 |---|---|---|---|
-| A | **Phase 0.5 green-CI baseline** (§8): fix compileSdk/signing/detekt inputs, measure latency, record run | 2–4 | Nothing — start now |
-| B | **Phase 1 strip + rename audit** (§2): drop account/outing/biometric/wrapped/themes/Theme Studio (coursepage adapted → Subjects) from build, prune `vmate-core` remote/otp/gmail, delete captcha/CA/mess assets, rename-audit to grep-done, `mise.toml` stale-task cleanup, README corrections | 6–9 | A; D1 decision for server crates |
-| C | **Strip list** (F23): invite gate, consent/account machinery, Firebase Messaging, Play in-app-update, developer module from release; permissions audit (below) | 1–2 | B (same pass) |
+| A | **Phase 0.5 green-CI baseline** (§8): toolchain proof on design copy + minimal clean skeleton; fix compileSdk/signing/detekt inputs, measure latency, record run. **Not** green-at-any-cost on copied logic — blockers are deleted, not patched | 2–4 | Nothing — start now |
+| B | **Phase 1 excision + clean skeleton** (§2): delete copied non-design modules/crates wholesale (account/outing/biometric/wrapped, server/remote/otp/gmail, captcha/CA/mess assets) instead of pruning them; write clean app/shell/core skeleton + MITAOE-only FFI surface; excision audit to grep-done (§2d), `mise.toml` rewritten to only real tasks, README corrections. Cheaper than the old strip+prune (6–9) because nothing is repaired — the writing cost lands in F–I | 4–7 | A; D1 decision for server crates |
+| C | **Absence audit** (F23): verify invite gate, consent/account machinery, Firebase Messaging, Play in-app-update and developer module were never carried over / never added; permissions audit (below). Mostly moot under write-clean — an audit, not a strip | 0–1 | B (same pass) |
 | D | **Font swap + branding + licences** (§7): Inter/Roboto Flex + licence + metrics pass, one icon variant, splash/shortcuts/strings, licences screen + `LICENSE.txt` exclusion fix | 2–3 | A (metrics need an APK) |
 | E | **Recon remainder** (§5): menu recon DONE; fixture rebuild/scrub + goldens for E1–E20 specs, session/lockout/identifier measurement, rules + ToS sourcing | 1–2 | Friend's availability (calendar time, §11) |
-| F | **Login + auth safety** (E1): captcha UX, session restore/expiry, backoff/circuit breaker, WebView fallback | 3–5 | E |
-| G | **Core read-all I** (E2 dashboard, E3 attendance+OD popup, E4 code-only timetable, E12 profile tabs, E13 course registered): parsers + screens + drift guard/freshness | 5–8 | E |
-| H | **Core read-all II** (E5 internal marks + component popup, E6 result/marks empty-state, E18 mentor, E17 assignments count) | 3–5 | E; SGPA maths stays hidden until sourced |
-| I | **Read-all III** (E7 fees read-only, E8 hostel fees read-only if source verified, E9 notices, E10 exams/admit, E11 reval/backlog status, E14 OD records, E15 placement, E16 holidays, E19 grievance history, E20 feedback status, E24 WebView non-payment escape hatch) | 6–10 | E |
+| F | **Login + auth safety, written clean** (E1): captcha UX, session machine, restore/expiry, backoff/circuit breaker, WebView fallback. +1 vs adapting copied login, whose OTP/invite/server connections would have been dangling churn | 4–6 | E |
+| G | **Core read-all I, written clean** (E2 dashboard, E3 attendance+OD popup, E4 code-only timetable, E12 profile tabs, E13 course registered): parsers + screens in the copied design language + narrow core store/sync + drift guard/freshness | 7–11 | E |
+| H | **Core read-all II, written clean** (E5 internal marks + component popup, E6 result/marks empty-state, E18 mentor, E17 assignments count) | 4–7 | E; SGPA maths stays hidden until sourced |
+| I | **Read-all III, written clean** (E7 fees read-only, E8 hostel fees read-only if source verified, E9 notices, E10 exams/admit, E11 reval/backlog status, E14 OD records, E15 placement, E16 holidays, E19 grievance history, E20 feedback status, E24 WebView non-payment escape hatch) | 8–13 | E |
 | J | **Device testing**: real-device pass (friend's phone), font scale/OEM fonts, session-expiry + WebView escape-hatch flows, offline/stale states, screenshot-diff vs upstream | 4–6 | F–I; friend's device (§11) |
 | K | **Distribution** (§7/F16/F23): D2 name decision, Play listing, Data Safety + privacy-policy URL, credential-collection rationale, closed-testing setup, sideload fallback + update check | 3–5 focused **+ closed-test calendar duration** (tester count/duration requirements verified at submission time; budget weeks of calendar, not days) | D2; Play account state |
 | L | **Release engineering** (F31): targetSdk set to Play-current requirement, versionCode bump discipline, keystore custody + backup, update channel, ABI decision | 1–2 | K |
 | M | **v1.1 writes** (§4d): OD apply, grievance, feedback, exam/backlog/re-medial/course registration submits — form recon + two-step confirm + read-back, per feature | 4–7 | v1 shipped; form recon per feature |
-| | **v1 read-all total (A–L)** | **37–61 focused days** | |
-| | **v1 + v1.1 writes (A–M)** | **41–68 focused days** | |
-| N | **MCP read-only, local stdio** (§4e/E25): `vtop-mcp`/`vtop-engine` → `mmate-mcp`/`mmate-engine` adapted or rewritten over `erp-proto`/`erp-client`/`erp-analytics`/`mmate-core`, 12 read tools, consent gate, freshness/drift/session-expired semantics, local audit log, client setup docs | 6–10 | G–I done (parsers verified vs real ERP); D1 freeze-and-exclude landed in B |
+| | **v1 read-all total (A–L)** | **40–67 focused days** | |
+| | **v1 + v1.1 writes (A–M)** | **44–74 focused days** | |
+| N | **MCP read-only, local stdio** (§4e/E25): `mmate-mcp`/`mmate-engine` **written clean** (upstream MCP read for pattern only) over `erp-proto`/`erp-client`/`erp-analytics`/`mmate-core`, 12 read tools, consent gate, freshness/drift/session-expired semantics, local audit log, client setup docs | 7–11 | G–I done (parsers verified vs real ERP); D1 freeze-and-exclude landed in B |
 | O | **MCP hosted remote** (§4e, only if D3 chooses it): session-proof (Burn-After-Proving-style) feasibility spike first — no-custody design or no launch — then OAuth 2.1 + scoped access keys, rate limits, server audit log + retention, revoke, hosting/abuse/cessation runbook. Excludes ongoing hosting/support cost | 8–14 | N; **gate D3** (user-hosted vs Kunal-hosted, credential custody) |
 | P | **MCP write tools** (§4e): `apply_od` + `submit_grievance`, off by default, separate consent scope, two-step confirm + read-back, failure-path tests. No payment in app or via MCP (§4d) | 3–5 | M (same writes proven in-app); N (O only if writes are offered remotely) |
-| | **MCP total, local read-only (N)** | **6–10 focused days, separate from v1** | |
-| | **MCP total incl. hosted remote (N+O)** | **14–24 focused days, separate from v1** | |
-| | **MCP total incl. write tools (N+O+P)** | **17–29 focused days, separate from v1** | |
+| | **MCP total, local read-only (N)** | **7–11 focused days, separate from v1** | |
+| | **MCP total incl. hosted remote (N+O)** | **15–25 focused days, separate from v1** | |
+| | **MCP total incl. write tools (N+O+P)** | **18–30 focused days, separate from v1** | |
 | Q | **Public feeds** (§4b P2–P10/P12/P13, SCREENS.md #28–33 + calendar/fees expansions): calendar events, MSE timetable parser, fee calculator + MahaDBT link, contacts hub, alumni jobs, mess menu with stale-menu guard, clubs (22) + Equilibrium, PYQ/notes/cp-reminders deep-links (permission/credit), PMPML transport info, placement stats with year+source. Excludes OPAC embedding (P11), Ranangan/YourDost (no source) | 5–8 | v1 shipped (or parallel only if it cannot delay F–I); per-feed currency/permission check at build time |
 | | **Public feeds total (Q)** | **5–8 focused days, separate from v1** | |
 
-Sum check (loop 2): v1 min 2+6+1+2+1+3+5+3+6+4+3+1 = 37; max 4+9+2+3+2+5+8+5+10+6+5+2 = 61. Writes M adds 4–7 → 41–68. Recon-done saved ~2–3 d in E; read-all scope (E7–E20) added it back in G–I/J — net +2/+1 vs loop 1, for far more shipped data.
+Sum check (loop 2, copy-adapt-strip pricing, superseded): v1 min
+2+6+1+2+1+3+5+3+6+4+3+1 = 37; max 4+9+2+3+2+5+8+5+10+6+5+2 = 61.
+**Sum check (current, rewrite pricing): v1 min
+2+4+0+2+1+4+7+4+8+4+3+1 = 40; max 4+7+1+3+2+6+11+7+13+6+5+2 = 67.**
+Writes M adds 4–7 → 44–74. Delta vs strip pricing, honestly: B −2/−2
+and C −1/−1 (delete wholesale, nothing to prune/patch), F +1/+1,
+G +2/+3, H +1/+2, I +2/+3 (clean screens/core/session written, not
+adapted); A/D/E/J/K/L unchanged (J: fewer dangling-connection bugs,
+more new-code bugs — offsetting). Net +3/+6. What the extra days buy:
+no dead server/OTP/Gmail/VTOP wiring in the shipped tree, no rename
+residue inside kept logic, and a core sized to MITAOE instead of
+upstream. What they do **not** buy: upstream breadth — Wrapped,
+widgets/inbox depth, Theme Studio and server features stay out, and
+re-adding any of them is new writing at new prices.
 **No-payment delta (21 Dec 2026, §4d):** payment was never separately
 priced — it was bundled as the WebView/payment handoff inside I and the
 payment-return flow inside J. Both are removed above; what remains in I
 is the read-only fees/hostel display + non-payment escape hatch, and J
 still covers the full device/session/offline matrix. The saving is
-sub-day at this granularity, so **I stays 6–10, J stays 4–6, and the
-v1 total stays 37–61 focused days (delta: 0 priced days)**.
-Sum check (loop 3, MCP): N 6–10; N+O = 6+8 to 10+14 = 14–24; N+O+P = 17–29. **None of N–P is inside the v1 37–61 or v1+v1.1 41–68 totals** — MCP is priced on top, after the core data layer, and N alone (local stdio, read-only) is a complete, shippable MCP product if D3 never approves hosting.
-**Calendar time**: v1 at ~3 focused days/week is **~12–20 weeks**; at 5/week, ~7–12 weeks (v1.1 writes add ~1–2 weeks) — plus recon scheduling and Play closed-test duration, which are
+sub-day at this granularity, so the no-payment decision itself moved
+no package (delta: 0 priced days at loop-5 time; I/J were later
+re-priced by the rewrite clarification, above).
+Sum check (MCP, current): N 7–11 (clean-written, +1 vs adapting frozen crates); N+O = 7+8 to 11+14 = 15–25; N+O+P = 18–30. **None of N–P is inside the v1 40–67 or v1+v1.1 44–74 totals** — MCP is priced on top, after the core data layer, and N alone (local stdio, read-only) is a complete, shippable MCP product if D3 never approves hosting.
+**Calendar time**: v1 at ~3 focused days/week is **~13–22 weeks**; at 5/week, ~8–13 weeks (v1.1 writes add ~1–2 weeks) — plus recon scheduling and Play closed-test duration, which are
 calendar-bound, not effort-bound. If that total is unacceptable, the honest lever
 is cutting H/I scope or theme/design fidelity, not compressing the estimates.
-Post-v1 allowances (not in total): MCP §9N–P above (6–10 d local
-read-only; 17–29 d with hosted remote + write tools), inbox/widgets/
-background sync +3–5 d (gated §5), public feeds package Q +5–8 d (§4b;
+Post-v1 allowances (not in total): MCP §9N–P above (7–11 d local
+read-only; 18–30 d with hosted remote + write tools), inbox/widgets/
+background sync +3–5 d written clean (gated §5), public feeds package Q +5–8 d (§4b;
 PYQ is deep-link only inside Q, superseding the old +5–8 d hosting allowance), theme
-packs/Theme Studio restore +3–6 d, BoltFFI rename phase +2–4 d, PDF-parsing branch
+packs/Theme Studio restore +3–6 d (design/themes copy, so this one is
+still a restore, not a rewrite), PDF-parsing branch
 if forced +3–5 d, mock-rework allowance if §3c cap is exceeded +20% on F–I.
 **Lifecycle work (LIFECYCLE.md §10.4)** rides inside these packages, not
 as a new total: toggle-label capture + `TermKey`/envelope/parser-version
@@ -933,7 +1009,7 @@ revaluation submits in M, alumni mode + jobs feed with Q. If any of it
 proves larger than the host package, re-price explicitly rather than
 absorbing silently.
 
-**Permissions strip list (F23)** — each justified in writing or removed in package C:
+**Permissions absence list (F23)** — each justified in writing or never declared, audited in package C:
 calendar read/write, DND access, foreground service, promoted notifications, boot
 receiver (all inherited; none needed by the MVP as cut). Firebase Messaging and
 Play in-app-update dependencies removed with them; the sideload update check (K)
@@ -1027,7 +1103,7 @@ unexplained red item does not count as clean.
    JSON with marks/fees) — credentials/session excluded from backup. Logs:
    JSON-lines logs + `logs-pull` must never contain credentials, cookies, or page
    HTML; developer module absent from release (§2a). Demo mode labelled (§3c).
-7. **Prune/toolchain/CI** (§8) — Phase 0.5 gate, measured latency, Gradle exit
+7. **Excision/rewrite/toolchain/CI** (§8) — Phase 0.5 gate, measured latency, Gradle exit
    costed. No local compile remains a real constraint, priced in §9.
 8. **Fixture leak** (§5 protocol + playbook, F25).
 9. **MCP surface (loop 3, §4e).** An MCP client is an AI acting with the
@@ -1073,7 +1149,7 @@ now named instead of assumed away:
   Expected turnaround is days, and the app must degrade (drift guard, staleness,
   open-ERP link) rather than mislead in the meantime. There is no SLA; the listing
   and About screen say so plainly.
-- **Upstream sync policy**: copy-first means no merge path. Policy: **freeze** —
+- **Upstream sync policy**: inspiration-only means no merge path and no cherry-picked logic. Policy: **freeze** — read upstream fixes, implement our own version; only design/themes fixes may be copied over (with credit), since that copy remains approved. (Superseded text follows in the revision log.) —
   upstream fixes are cherry-picked manually only for security/correctness issues
   that affect kept modules; no routine re-copy. Divergence is accepted and
   recorded when a port is skipped.
@@ -1239,3 +1315,33 @@ ERP-MECHANICS.md and COORDINATION.md updated in the same change. Code
 follow-up (not done here, docs-only change): remove/retire any
 `hostel_fees` page spec routed via Online Payment Hostel and any
 gateway field in fee types before those parsers are built on.
+
+### Loop 6 — inspiration, not patched copy (21 Dec 2026, Kunal clarification)
+
+**Clarification: do not copy Vitap Mate code and patch its connections;
+take inspiration from its code/design and write the code ourselves
+properly. Design/themes copy remains approved; logic, data layer and
+screens are written clean for MITAOE, not patched VTOP. Where copied
+code causes dangling churn, rewrite fresh.** This supersedes the
+copy-first framing of loops 1–5 wherever they conflict: §2 module
+decisions are now copy (design/themes only) / write clean / drop;
+§6 is "copy the design, write the screens"; Phase 0.5 is toolchain
+proof on design copy + clean skeleton, not green-at-any-cost on the
+copied tree; Phase 1 is excision + clean skeleton, not strip/prune/
+rename; the F11 FFI-rename phase is deleted (clean FFI named
+`mmate-ffi` from the start, MITAOE types only); D1 loses "adapt the
+frozen crates" as an option (reference or delete); MCP crates are
+written clean with upstream read for pattern only. Effort re-priced
+honestly in §9: B 6–9→4–7 and C 1–2→0–1 (delete wholesale beats
+pruning/patching), F 3–5→4–6, G 5–8→7–11, H 3–5→4–7, I 6–10→8–13
+(clean writing costs more than adapting), N 6–10→7–11; **v1 37–61 →
+40–67 focused days, v1+v1.1 41–68 → 44–74, MCP local 7–11 /
+with remote+writes 18–30**. The price holds only because the clean
+core is deliberately narrower than upstream (MITAOE read-all only);
+replicating upstream breadth clean would invalidate it. Historical
+loop 2–5 figures above are left as recorded and are superseded by
+this loop. ARCHITECTURE.md and COORDINATION.md updated in the same
+change; SCREENS.md / RUST-CORE.md / ERP docs still carry copy-adapt
+wording in places and are stale on this point until their owners
+revise them (flagged in COORDINATION). No code was changed by this
+docs revision.

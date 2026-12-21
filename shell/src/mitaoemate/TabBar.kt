@@ -16,12 +16,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.composables.icons.lucide.CloudOff
 import com.composables.icons.lucide.Lucide
-import mitaoemate.core.VitianStatus
 import mitaoemate.data.Activity
-import mitaoemate.data.AppStore
-import mitaoemate.data.OtpPrompt
 import mitaoemate.data.SemesterChoice
-import mitaoemate.data.demo
 import mitaoemate.data.epochDayOf
 import mitaoemate.data.isRunning
 import mitaoemate.data.problem
@@ -119,14 +115,7 @@ fun AccountButton(feature: Feature?, onClick: () -> Unit) {
     val haptics = rememberHaptics()
     var menu by remember { mutableStateOf(false) }
     val pdf = feature?.pdf
-    val otp by OtpPrompt.challenge.collectAsState()
-    val vitian = AppStore.view.vitian
-    val vitianExpired = AppStore.view.features.vitianBackup && vitian.available && !AppStore.view.account.demo && vitian.enabled && vitian.status is VitianStatus.Expired
-    val dot = when {
-        otp != null -> tones.accentTone.base
-        vitianExpired || Activity.latestFinished?.problem != null -> tones.warning.base
-        else -> null
-    }
+    val dot = if (Activity.latestFinished?.problem != null) tones.warning.base else null
     Box {
         Box(
             Modifier.size(48.dp).clip(CircleShape)

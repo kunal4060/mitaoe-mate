@@ -1,5 +1,5 @@
 //! Notice/News parser (dashboard widget; Announcement and Notifications
-//! widgets reuse the row shape via [`parse_notice_rows`]). Recon-verified:
+//! widgets reuse the row shape via `parse_notice_rows`). Recon-verified:
 //! entries can carry a "View Attachment" affordance. Mock extraction: see
 //! `parsers::mod` docs.
 

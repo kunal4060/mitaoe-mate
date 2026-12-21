@@ -76,7 +76,7 @@ jobs:
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -u -- 'rust/**/*.rs' rust/Cargo.lock rust/erp-proto/Cargo.lock
+          git add -u -- 'rust/**/*.rs' 'rust/**/*.toml' rust/Cargo.lock
           git commit -m "maintenance: cargo fmt + lockfile refresh (manual workflow, verified in-job)"
           git pull --rebase origin main
           git push origin main

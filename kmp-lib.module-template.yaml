@@ -1,5 +1,5 @@
-# Settings every multiplatform library module shares (core, design, themes/*). Android-only ones
-# (features/*, widgets) use android-lib.module-template.yaml.
+# Settings every multiplatform library module shares (core, design, shell, features/*, themes/*).
+# The Android-only one (widgets) uses android-lib.module-template.yaml.
 settings:
   android:
     minSdk: 28

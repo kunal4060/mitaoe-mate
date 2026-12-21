@@ -41,6 +41,10 @@ pub(crate) mod vitian;
 #[cfg(not(feature = "remote-server"))]
 mod stub;
 #[cfg(not(feature = "remote-server"))]
+#[expect(
+    unused_imports,
+    reason = "stub handover/plugins mirror the frozen remote modules; no local-only caller"
+)]
 pub(crate) use stub::{
     access, account_proof, backend, config, consent, edge, forwarding, handover, keys, plugins,
     regno, route, server, vitian,

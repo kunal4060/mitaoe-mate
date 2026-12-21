@@ -62,13 +62,10 @@ internal class Tile(
     val key: Boolean = false,
     val small: Boolean = false,
     val grades: Boolean = false,
-    val hostel: Boolean = false,
 )
 
-internal class CampusFetch(val missing: List<Int>, val running: Boolean, val done: Int, val total: Int, val start: () -> Unit)
-
 @Immutable
-internal data class Privacy(val grades: Boolean = false, val name: Boolean = false, val hostel: Boolean = false)
+internal data class Privacy(val grades: Boolean = false, val name: Boolean = false)
 
 /**
  * The story's moments that wait for the student: the attendance guess ([guess], an index into
@@ -103,7 +100,6 @@ internal class SlideContext(
     val name: String?,
     val share: Boolean,
     val privacy: Privacy,
-    val campus: CampusFetch,
     val state: StoryState,
     val outro: Outro? = null,
     val wallpaper: Boolean = false,
@@ -120,8 +116,8 @@ internal class Pending(val label: String, val waiting: (StoryState) -> Boolean, 
 
 /**
  * One screen of the story: [name] for its test tag and image file, [ink] its tone (null: the
- * summary's plain surface), [grades] shows grades, [hostel] shows hostel times or outings,
- * [shareable] whether its image has a fact left, [tiles] its summary tiles, [pending] a moment
+ * summary's plain surface), [grades] shows grades, [shareable] whether its image has a fact
+ * left, [tiles] its summary tiles, [pending] a moment
  * before its fact (no Share until revealed). [fixed] slides place their parts at the mockups'
  * positions in 360 × 564; the others fill the [Frame] with a flexible layout. [outro] is the
  * last screen: never shared, no Share row.
@@ -134,22 +130,21 @@ internal class Slide(
     val tiles: List<Tile> = emptyList(),
     val shareable: (Privacy) -> Boolean = { true },
     val fixed: Boolean = true,
-    val hostel: Boolean = false,
     val pending: Pending? = null,
     val outro: Boolean = false,
     val foot: Ink? = null,
     val content: @Composable BoxScope.(SlideContext) -> Unit,
 ) {
-    fun withInk(ink: Ink) = Slide(name, ink, grades, semesterLine, tiles, shareable, fixed, hostel, pending, outro, foot, content)
+    fun withInk(ink: Ink) = Slide(name, ink, grades, semesterLine, tiles, shareable, fixed, pending, outro, foot, content)
 
-    fun canShare(privacy: Privacy) = !outro && shareable(privacy) && !(hostel && privacy.hostel)
+    fun canShare(privacy: Privacy) = !outro && shareable(privacy)
 }
 
 internal fun slides(r: WrappedReport): List<Slide> {
     val story = listOfNotNull(
         openingSlide(r), attendanceSlide(r), streakSlide(r), mosaicSlide(r), arcSlide(r), coursesSlide(r), closeCallSlide(r),
         rhythmSlide(r), timeSlide(r), trapsSlide(r), ffcsSlide(r), examsSlide(r), marksSlide(r), roiSlide(r), gradesSlide(r),
-        degreeSlide(r), previousSlide(r), outingsSlide(r), campusSlide(r), hostelSlide(r), movesSlide(r), mixtapeSlide(r),
+        degreeSlide(r), previousSlide(r), mixtapeSlide(r),
         titleSlide(r),
     ).let(::distinctInks)
     return story + summarySlide(story) + outroSlide(r)
@@ -410,6 +405,10 @@ internal fun WrappedTitle.label() = when (this) {
     WrappedTitle.STEADY_CRUISER -> "The Steady Cruiser"
 }
 
-internal fun WrappedReport.shownTraits(privacy: Privacy) = traits.filter { !(privacy.grades && it.grades) && !(privacy.hostel && it.hostel) }
+// Titles earned from outing or biometric-punch data are not MITAOE Mate titles: the ERP
+// has neither module, so they never show even if an older report carries them.
+internal fun WrappedReport.shownTraits(privacy: Privacy) = traits.filter {
+    !(privacy.grades && it.grades) && it.title != WrappedTitle.EXPLORER && it.title != WrappedTitle.STAIRMASTER
+}
 
 internal fun WrappedReport.shownTitle(privacy: Privacy): WrappedTitle = shownTraits(privacy).firstOrNull()?.title ?: WrappedTitle.STEADY_CRUISER

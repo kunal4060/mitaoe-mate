@@ -547,12 +547,14 @@ impl Flight {
 
     /// Test-only: number of active (running or queued) flight handles.
     #[cfg(test)]
+    #[cfg(all(test, feature = "remote-server"))]
     pub(crate) fn active_count(&self) -> usize {
         self.inner.lock().handles.len()
     }
 
     /// Test-only: number of live `watch_running` channels retained.
     #[cfg(test)]
+    #[cfg(all(test, feature = "remote-server"))]
     pub(crate) fn watcher_count(&self) -> usize {
         self.inner.lock().watchers.len()
     }

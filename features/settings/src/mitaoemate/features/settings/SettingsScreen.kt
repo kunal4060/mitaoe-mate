@@ -18,7 +18,6 @@ import com.composables.icons.lucide.FolderDown
 import com.composables.icons.lucide.LogOut
 import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.TriangleAlert
-import com.composables.icons.lucide.Utensils
 import kotlinx.coroutines.launch
 import mitaoemate.core.Core
 import mitaoemate.core.CustomRow
@@ -81,7 +80,6 @@ fun SettingsScreen() {
     val s = Settings.current
     val needs = buildList {
         if (AppStore.view.account.rejected) add(Need("Your account", "ERP rejected the saved password", "account") { nav.push(Route.Screen(ACCOUNT)) })
-        if (caps.backgroundSync) syncPaused(env.syncAvailable())?.let { add(Need("Check for changes", "Paused: $it", "sync") { nav.push(Route.Settings(SettingsPage.NOTIFICATIONS)) }) }
         if (caps.classMode && env.classModeSupported() && s.classMode && !dndAccess) add(Need("Allow Do Not Disturb access", "Allow MITAOE Mate so it can silence your phone during classes", "class_mode") { env.allowClassMode() })
         if (caps.liveUpdates && env.liveUpdatesSupported() && s.liveUpdates && !promotable) add(Need("Allow Live updates", "Allow Live updates in Android settings so they appear on your lock screen and status bar", "live_updates") { openLiveUpdates() })
     }
@@ -119,14 +117,7 @@ private fun SettingsCustomRow(id: CustomRow) {
     val caps = Platform.actions.capabilities
     when (id) {
         CustomRow.SEMESTER -> SemesterSetting()
-        CustomRow.OTP_AUTOFILL -> Unit // OTP auto-fill removed (phone-only build); Rust row renders nothing.
-        CustomRow.VITIAN_BACKUP -> Unit // Server backup removed (local-only build); Rust row renders nothing.
-        CustomRow.BACKGROUND_SYNC -> if (caps.backgroundSync) {
-            BackgroundSyncSetting {}
-            SyncOptions()
-        }
-        CustomRow.CONNECTION -> Unit // Proxy route removed (local-only build); ERP is reached directly.
-        CustomRow.SERVER -> Unit // Server URL setting removed (local-only build); no server can be configured.
+        CustomRow.BACKGROUND_SYNC -> if (caps.backgroundSync) BackgroundSyncSetting()
         CustomRow.ATTENDANCE_GUIDE -> GroupItem(
             "How the numbers work",
             "settings.attendance_guide",
@@ -145,11 +136,6 @@ private fun SettingsCustomRow(id: CustomRow) {
             var open by remember { mutableStateOf(false) }
             GroupItem("Download folder", "settings.download_folder", Lucide.FolderDown, Downloads.label(), onClick = { open = true }, trailing = { Chevron() })
             if (open) DownloadFolderDialog({ open = false })
-        }
-        CustomRow.MESS_TIMINGS -> {
-            var open by remember { mutableStateOf(false) }
-            GroupItem("Mess timings", "settings.mess_timings", Lucide.Utensils, env.messTimingsSummary(), onClick = { open = true }, trailing = { Chevron() })
-            if (open) env.messTimingsSheet { open = false }
         }
         CustomRow.SIGN_OUT -> SignOutButton()
         else -> Unit
@@ -233,7 +219,7 @@ fun rememberSettingsRows(page: SettingsPage): List<SettingRow> {
         dndAccess = dndAccess,
         livePromoted = livePromoted,
         semester = semesters?.items?.firstOrNull { it.id == semesters.selected }?.let(::shortSemesterName),
-        vitianAvailable = false, // Local-only build: no server backup, whatever cached flags say.
+        vitianAvailable = false, // No server backup exists in MITAOE Mate.
         connectedApps = false,
         proxy = false,
     )

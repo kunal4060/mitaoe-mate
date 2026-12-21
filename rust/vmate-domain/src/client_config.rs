@@ -1407,7 +1407,7 @@ mod tests {
                     body: "Body".into(),
                     channels: Some(vec![InstallChannel::Play]),
                     action_label: Some("Open".into()),
-                    action_url: Some("https:///status".into()),
+                    action_url: Some("https://status.example/mitaoe".into()),
                     updated_at: NOW,
                     ..WireClientNotice::default()
                 },
@@ -1452,7 +1452,7 @@ mod tests {
         assert_eq!(play_ids, vec!["play-only", "all-channels"]);
         assert_eq!(
             play_view.notices[0].action_url.as_deref(),
-            Some("https:///status")
+            Some("https://status.example/mitaoe")
         );
 
         let sideload_view = evaluate_client_config(
@@ -1614,7 +1614,7 @@ mod tests {
                     title: "Exam schedule published".into(),
                     short_message: "Fall FAT dates are live.".into(),
                     action_label: Some("View PDF".into()),
-                    action_url: Some("https:///exams".into()),
+                    action_url: Some("https://exams.example/schedule".into()),
                     updated_at: NOW,
                     ..WireClientNotice::default()
                 },

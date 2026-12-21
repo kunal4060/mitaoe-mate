@@ -12,7 +12,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.dp
 import com.composables.icons.lucide.CalendarRange
-import com.composables.icons.lucide.Clock
 import com.composables.icons.lucide.Download
 import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.RefreshCw
@@ -43,7 +42,6 @@ internal fun outroSlide(r: WrappedReport) = Slide("outro", null, fixed = false, 
         }
         if (LocalFrame.current.height >= 600f) Deck(r, Modifier.fillMaxWidth().weight(1f).padding(vertical = 12.dp).heightIn(min = 96.dp))
         else Spacer(Modifier.weight(1f).heightIn(min = 12.dp))
-        val campus = c.campus
         val tiles = listOfNotNull<@Composable (Modifier) -> Unit>(
             { m -> Hub(m.testTag("wrapped.outro.share"), Ink.Accent, Lucide.Share, "Share a card", o.share) { HubLine("Story, wallpaper or receipt") } },
             o.semesters.takeIf { it.isNotEmpty() }?.let { list ->
@@ -65,19 +63,6 @@ internal fun outroSlide(r: WrappedReport) = Slide("outro", null, fixed = false, 
                 }
             },
             { m -> Hub(m.testTag("wrapped.outro.save"), Ink.Lab, Lucide.Download, "Save to Docs", o.save) { HubLine("Keep your summary for later") } },
-            if (campus.missing.isNotEmpty() || campus.running) {
-                { m ->
-                    Hub(m.testTag("wrapped.outro.campus"), Ink.Success, Lucide.Clock, "Campus times", campus.start.takeIf { !campus.running }) {
-                        if (campus.running) {
-                            HubLine("Adding your class days, ${campus.done} of ${campus.total}")
-                            val part = if (campus.total > 0) campus.done.toFloat() / campus.total else 0f
-                            Box(Modifier.padding(top = 6.dp).fillMaxWidth().height(6.dp).background(LocalInks.current.text.copy(alpha = 0.2f), AppTheme.shapes.bar)) {
-                                Box(Modifier.fillMaxWidth(part.coerceIn(0.03f, 1f)).height(6.dp).background(LocalInks.current.shape, AppTheme.shapes.bar))
-                            }
-                        } else HubLine("Gate and hostel times for ${count(campus.missing.size, "class day")}")
-                    }
-                }
-            } else null,
         )
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             tiles.chunked(2).forEach { pair ->

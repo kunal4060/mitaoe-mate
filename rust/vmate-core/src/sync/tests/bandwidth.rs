@@ -123,6 +123,13 @@ struct MockVtopTransport {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    not(feature = "remote-server"),
+    allow(
+        dead_code,
+        reason = "proxy workloads only run with the remote-server proxy route"
+    )
+)]
 enum ProxySimMode {
     /// Direct to VTOP (uncompressed HTML).
     Direct,
@@ -660,31 +667,40 @@ fn bandwidth_7day_measurement() {
         &w2_direct,
     );
 
-    let w1_proxy_br = simulate_week_bg_plus_fg(ProxySimMode::ProxyBrotliOnly, Route::Proxy);
-    print_report(
-        "Workload 3: 7d BG Sync + FG Active [Proxy Brotli Only]",
-        &w1_proxy_br,
-    );
-
-    let w4_proxy_opt = simulate_week_bg_plus_fg(ProxySimMode::ProxyTrimEtagBrotli, Route::Proxy);
-    print_report(
-        "Workload 4: 7d BG Sync + FG Active [Proxy Trim + ETag/304 + Brotli]",
-        &w4_proxy_opt,
-    );
-
-    let w5_fg_proxy_opt = simulate_week_fg_only(ProxySimMode::ProxyTrimEtagBrotli, Route::Proxy);
-    print_report(
-        "Workload 5: 7d FG Only [Proxy Trim + ETag/304 + Brotli]",
-        &w5_fg_proxy_opt,
-    );
-
     assert!(w1_direct.0 > 0);
     assert!(w2_direct.0 > 0);
-    assert!(w1_proxy_br.0 > 0);
-    assert!(w4_proxy_opt.0 > 0);
-    assert!(
-        w4_proxy_opt.1 > 0,
-        "expected 304 Not Modified hits on Proxy"
-    );
-    assert!(w5_fg_proxy_opt.0 > 0);
+
+    // The proxy workloads need the real proxy route (its ETag validator cache sends
+    // `If-None-Match`, so revalidations answer 304). Without `remote-server` that route
+    // is an inert stub and traffic goes direct, so they only run with the feature on.
+    #[cfg(feature = "remote-server")]
+    {
+        let w1_proxy_br = simulate_week_bg_plus_fg(ProxySimMode::ProxyBrotliOnly, Route::Proxy);
+        print_report(
+            "Workload 3: 7d BG Sync + FG Active [Proxy Brotli Only]",
+            &w1_proxy_br,
+        );
+
+        let w4_proxy_opt =
+            simulate_week_bg_plus_fg(ProxySimMode::ProxyTrimEtagBrotli, Route::Proxy);
+        print_report(
+            "Workload 4: 7d BG Sync + FG Active [Proxy Trim + ETag/304 + Brotli]",
+            &w4_proxy_opt,
+        );
+
+        let w5_fg_proxy_opt =
+            simulate_week_fg_only(ProxySimMode::ProxyTrimEtagBrotli, Route::Proxy);
+        print_report(
+            "Workload 5: 7d FG Only [Proxy Trim + ETag/304 + Brotli]",
+            &w5_fg_proxy_opt,
+        );
+
+        assert!(w1_proxy_br.0 > 0);
+        assert!(w4_proxy_opt.0 > 0);
+        assert!(
+            w4_proxy_opt.1 > 0,
+            "expected 304 Not Modified hits on Proxy"
+        );
+        assert!(w5_fg_proxy_opt.0 > 0);
+    }
 }

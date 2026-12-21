@@ -120,7 +120,7 @@ internal fun rememberAllRuns(older: Boolean): List<Run>? {
     return Inspector.allRuns.collectAsState().value ?: recent
 }
 
-/** The run pinned on top: the newest still going, or waiting for the OTP. */
+/** The run pinned on top: the newest still going, or waiting. */
 private fun liveOf(runs: List<Run>): Run? = runs.firstOrNull { it.running || it.waiting }
 
 private const val SHEET_RUNS = 5

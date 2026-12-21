@@ -47,12 +47,18 @@ impl Core {
     pub(crate) fn autofill_state(&self, flow: &str) -> AutofillState {
         let uses = self.forwarding_status(flow.into()).uses();
         let gmail = self.gmail_account(flow.into());
-        AutofillState::from_parts(
-            self.settings().otp_source,
-            uses,
-            gmail.as_ref(),
-            self.feature_flags().mail_forwarding,
-        )
+        let picked = self.settings().otp_source;
+        let forwarding_enabled = self.feature_flags().mail_forwarding;
+        let mut state = AutofillState::from_parts(picked, uses, gmail.as_ref(), forwarding_enabled);
+        // With forwarding off (the local-only default) `from_parts` forces the pick to
+        // Gmail, so a student who never connected Gmail reads as GmailReconnect instead
+        // of NotSetUp. Only an explicit Gmail pick keeps that meaning; with no pick (or a
+        // stale forwarding pick) and no Gmail account, nothing is set up yet. A connected
+        // or needs-reconnect Gmail account still selects Gmail via `selected()`.
+        if !forwarding_enabled && gmail.is_none() && picked != Some(OtpSource::Gmail) {
+            state.picked = None;
+        }
+        state
     }
 
     /// One look in `source` for VTOP's code mailed since `since` (unix seconds), skipping the

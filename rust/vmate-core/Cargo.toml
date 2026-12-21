@@ -25,7 +25,9 @@ vtop-client = { path = "../vtop-client" }
 vmate-shared = { path = "../vmate-shared" }
 # The account proof's prover; it runs on any executor, so no tokio here either.
 vtop-proof = { path = "../vtop-proof", optional = true }
-futures = { version = "0.3", default-features = false, features = ["std"] }
+# `async-await` for the `join!`/`poll!` macros used directly; without it they only
+# resolve when another workspace crate enables the feature (Android lib build broke).
+futures = { version = "0.3", default-features = false, features = ["std", "async-await"] }
 # Minimal runtime sub-crates (runtime.rs): executor, channels, locks and futures helpers
 # without pulling async-io/polling/socket2/blocking thread pools into the Android .so.
 async-channel = "2"
@@ -40,6 +42,8 @@ tracing-subscriber = { version = "0.3", default-features = false, features = ["r
 tracing-log = { version = "0.2", default-features = false, features = ["log-tracer", "std"] }
 
 [dev-dependencies]
+# Demo bundle test: the ERP-shaped fees/notices pages parse as erp-proto types.
+erp-proto = { path = "../erp-proto" }
 # Host tests have no app transport: vtop-client's reqwest one stands in (resolver 2 keeps this
 # feature out of the app build).
 vtop-client = { path = "../vtop-client", features = ["reqwest"] }

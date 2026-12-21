@@ -28,19 +28,13 @@ private fun WrappedMixtapeTone.ink() = when (this) {
 
 internal fun mixtapeSlide(r: WrappedReport): Slide? {
     val tape = r.mixtape?.takeIf { it.tracks.isNotEmpty() } ?: return null
-    fun of(p: Privacy) = when {
-        p.grades && p.hostel -> r.mixtapeWithoutEither
-        p.grades -> r.mixtapeWithoutGrades
-        p.hostel -> r.mixtapeWithoutHostel
-        else -> tape
-    }
+    fun of(p: Privacy) = if (p.grades) r.mixtapeWithoutGrades else tape
     val grades = tape != r.mixtapeWithoutGrades
     val opener = tape.tracks.first()
     val tiles = listOf(
         Tile(
             Ink.Warning, opener.title, "your opening track", span = 3, small = true,
             grades = grades && r.mixtapeWithoutGrades?.tracks?.firstOrNull()?.title != opener.title,
-            hostel = r.mixtapeWithoutHostel?.tracks?.firstOrNull()?.title != opener.title,
         ),
     )
     return Slide("mixtape", Ink.Warning, grades = grades, tiles = tiles, shareable = { of(it) != null }, fixed = false) { c ->

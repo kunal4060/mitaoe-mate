@@ -3,12 +3,8 @@ package mitaoemate.features.settings
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animate
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -39,14 +35,12 @@ import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import androidx.compose.ui.zIndex
 import com.composables.icons.lucide.ArrowLeft
 import com.composables.icons.lucide.ArrowRight
-import com.composables.icons.lucide.CalendarClock
 import com.composables.icons.lucide.CircleMinus
 import com.composables.icons.lucide.GripVertical
 import com.composables.icons.lucide.Info
@@ -54,7 +48,6 @@ import com.composables.icons.lucide.Lock
 import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.Plus
 import com.composables.icons.lucide.RotateCcw
-import com.composables.icons.lucide.Sparkles
 import com.composables.icons.lucide.Trash2
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -206,8 +199,7 @@ fun TabsScreen() {
         }
     }) { padding ->
         val available = env.tabChoices.filter { it.id !in tabs && env.featureAvailable(it) }
-        val smart = available.firstOrNull { it.id == env.messOrExamsId }
-        val tiles = available - setOfNotNull(smart)
+        val tiles = available
         LazyColumn(state = listState, contentPadding = padding) {
             item("preview") {
                 BarStage(inBar, active) { i ->
@@ -287,11 +279,6 @@ fun TabsScreen() {
                 }
             }
             if (full && available.isNotEmpty()) item("add.full") { FullBanner(Modifier.animateItem()) }
-            smart?.let { f ->
-                item("add.smart") {
-                    SmartCard(f, env.featureById("exams")?.icon ?: Lucide.CalendarClock, !full, Modifier.animateItem()) { add(f.id) }
-                }
-            }
             if (tiles.isNotEmpty()) {
                 item("add.tiles") {
                     Column(
@@ -488,85 +475,6 @@ private fun FullBanner(modifier: Modifier = Modifier) {
     ) {
         Icon(Lucide.Info, null, Modifier.size(16.dp), tint = tone.onSubtle)
         Text("The bar is full. Remove a tab to add another.", style = MaterialTheme.typography.bodySmall, color = tone.onSubtle)
-    }
-}
-
-/** Mess or exams, which switches itself, gets a card that shows the switch rather than a supporting line. */
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
-@Composable
-private fun SmartCard(feature: Feature, examsIcon: ImageVector, enabled: Boolean, modifier: Modifier = Modifier, onAdd: () -> Unit) {
-    val tones = AppTheme.tones
-    val tone = tones.accentTone
-    Row(
-        modifier.padding(horizontal = 16.dp, vertical = 4.dp).fillMaxWidth().clip(AppTheme.shapes.extraLarge).background(tone.subtle)
-            .testTag("settings.add.${feature.id}").padding(14.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        SwapGlyph(feature.icon, examsIcon)
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(feature.label, style = MaterialTheme.typography.titleMedium, color = tone.onSubtle, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Row(
-                    Modifier.height(18.dp).background(tone.base, AppTheme.shapes.pill).padding(horizontal = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(3.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(Lucide.Sparkles, null, Modifier.size(10.dp), tint = tone.subtle)
-                    Text("SMART", style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 0.4.sp), color = tone.subtle)
-                }
-            }
-            Text(
-                "Shows Exams from 1 hour before a paper, and your mess menu the rest of the time.",
-                style = MaterialTheme.typography.bodySmall,
-                color = tone.onSubtle.copy(alpha = 0.85f),
-            )
-        }
-        IconAction(
-            Lucide.Plus,
-            if (enabled) onAdd else null,
-            "Add ${feature.label}",
-            Modifier.testTag("settings.add.${feature.id}.add"),
-            kind = IconActionKind.Filled,
-        )
-    }
-}
-
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
-@Composable
-private fun SwapGlyph(mess: ImageVector, exams: ImageVector) {
-    val tone = AppTheme.tones.accentTone
-    val cookie = MaterialShapes.Cookie9Sided.toShape()
-    val mix by rememberInfiniteTransition(label = "tabs.smart").animateFloat(
-        0f,
-        1f,
-        infiniteRepeatable(tween(2000, delayMillis = 1600, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-        label = "tabs.smart.mix",
-    )
-    Box(Modifier.size(44.dp), Alignment.Center) {
-        Box(Modifier.fillMaxSize().graphicsLayer { rotationZ = 40f * mix }.background(tone.base.copy(alpha = 0.18f), cookie))
-        Icon(
-            mess,
-            null,
-            Modifier.size(20.dp).graphicsLayer {
-                alpha = 1f - mix
-                scaleX = 1f - 0.3f * mix
-                scaleY = scaleX
-                rotationZ = -20f * mix
-            },
-            tint = tone.base,
-        )
-        Icon(
-            exams,
-            null,
-            Modifier.size(20.dp).graphicsLayer {
-                alpha = mix
-                scaleX = 0.7f + 0.3f * mix
-                scaleY = scaleX
-                rotationZ = 20f * (1f - mix)
-            },
-            tint = tone.base,
-        )
     }
 }
 

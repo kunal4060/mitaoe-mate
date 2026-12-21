@@ -26,7 +26,6 @@ internal object NothingIcons {
         "p_tt" to "timetable",
         "p_att" to "attendance",
         "p_more" to "more",
-        "mess_or_exams" to "mess",
     )
 
     private val cache = mutableMapOf<String, ImageVector>()
@@ -172,46 +171,6 @@ private val Glyphs: Map<String, GlyphScope.() -> Unit> = mapOf(
         dot(7.5f, 17.75f)
         dot(12f, 17.75f)
         ring(16.5f, 17.75f, 1.9f)
-    },
-    // Door bracket with a dotted exit arrow.
-    "outing" to glyph {
-        line(13f, 3.5f, 6f, 3.5f, 6f, 20.5f, 13f, 20.5f)
-        dot(10f, 12f, 1.2f)
-        dot(13.25f, 12f, 1.2f)
-        line(16.5f, 12f, 20f, 12f)
-        line(16.75f, 8.5f, 20.25f, 12f, 16.75f, 15.5f)
-    },
-    // Scan brackets around a dot face.
-    "biometric" to glyph {
-        line(3.5f, 8.5f, 3.5f, 3.5f, 8.5f, 3.5f)
-        line(15.5f, 3.5f, 20.5f, 3.5f, 20.5f, 8.5f)
-        line(20.5f, 15.5f, 20.5f, 20.5f, 15.5f, 20.5f)
-        line(8.5f, 20.5f, 3.5f, 20.5f, 3.5f, 15.5f)
-        dot(9.25f, 10f)
-        dot(14.75f, 10f)
-        stroke {
-            moveTo(9f, 14.5f)
-            quadTo(12f, 17.25f, 15f, 14.5f)
-        }
-    },
-    // Fork and knife, the knife handle as two dots.
-    "mess" to glyph {
-        line(4.5f, 3f, 4.5f, 7.5f)
-        line(9.5f, 3f, 9.5f, 7.5f)
-        line(7f, 3f, 7f, 6.5f)
-        stroke {
-            moveTo(4.5f, 7.5f)
-            quadTo(4.5f, 10.5f, 7f, 10.5f)
-            quadTo(9.5f, 10.5f, 9.5f, 7.5f)
-        }
-        line(7f, 10.5f, 7f, 21f)
-        line(17f, 3f, 17f, 13.5f, 14.5f, 13.5f)
-        stroke {
-            moveTo(14.5f, 13.5f)
-            quadTo(13.8f, 6.5f, 17f, 3f)
-        }
-        dot(17f, 17f)
-        dot(17f, 20.5f)
     },
     "docs" to glyph {
         line(3f, 5.5f, 9f, 5.5f, 11f, 7.5f, 21f, 7.5f, 21f, 19f, 3f, 19f, 3f, 5.5f)

@@ -30,7 +30,6 @@ import com.composables.icons.lucide.CalendarClock
 import com.composables.icons.lucide.CalendarDays
 import com.composables.icons.lucide.Check
 import com.composables.icons.lucide.ClipboardList
-import com.composables.icons.lucide.DoorOpen
 import com.composables.icons.lucide.EllipsisVertical
 import com.composables.icons.lucide.FileText
 import com.composables.icons.lucide.GraduationCap
@@ -490,9 +489,9 @@ private fun labelOf(kind: ChangeKind): String = when (kind) {
     ChangeKind.TIMETABLE -> "Timetable"
     ChangeKind.EXAMS -> "Exams"
     ChangeKind.GRADES -> "Grades"
-    ChangeKind.OUTING -> "Outing"
     ChangeKind.FILES -> "Files"
     ChangeKind.CALENDAR -> "Calendar"
+    else -> "Update"
 }
 
 private fun pageNameOf(kind: ChangeKind): String = when (kind) {
@@ -508,9 +507,9 @@ private fun shapeOf(kind: ChangeKind): Shape = when (kind) {
     ChangeKind.TIMETABLE -> MaterialShapes.Clover4Leaf.toShape()
     ChangeKind.EXAMS -> MaterialShapes.Cookie7Sided.toShape()
     ChangeKind.GRADES -> MaterialShapes.SoftBurst.toShape()
-    ChangeKind.OUTING -> MaterialShapes.Pentagon.toShape()
     ChangeKind.FILES -> MaterialShapes.Gem.toShape()
     ChangeKind.CALENDAR -> MaterialShapes.Flower.toShape()
+    else -> MaterialShapes.Pentagon.toShape()
 }
 
 private fun iconOf(kind: ChangeKind): ImageVector = when (kind) {
@@ -519,9 +518,9 @@ private fun iconOf(kind: ChangeKind): ImageVector = when (kind) {
     ChangeKind.TIMETABLE -> Lucide.CalendarClock
     ChangeKind.EXAMS -> Lucide.BookOpenCheck
     ChangeKind.GRADES -> Lucide.GraduationCap
-    ChangeKind.OUTING -> Lucide.DoorOpen
     ChangeKind.FILES -> Lucide.FileText
     ChangeKind.CALENDAR -> Lucide.CalendarDays
+    else -> Lucide.Bell
 }
 
 fun pageOf(kind: ChangeKind): String = when (kind) {
@@ -530,7 +529,7 @@ fun pageOf(kind: ChangeKind): String = when (kind) {
     ChangeKind.TIMETABLE -> "timetable"
     ChangeKind.EXAMS -> "exams"
     ChangeKind.GRADES -> "grades"
-    ChangeKind.OUTING -> "outing"
     ChangeKind.FILES -> "coursepage"
     ChangeKind.CALENDAR -> "calendar"
+    else -> "inbox"
 }

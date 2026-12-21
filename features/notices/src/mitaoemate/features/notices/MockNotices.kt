@@ -130,13 +130,13 @@ val mockNotices: List<Notice> = listOf(
     ),
     Notice(
         id = "n9",
-        title = "Hostel mess menu for December",
+        title = "Hostel notice for December",
         source = "Hostel Office",
         date = "1 Dec 2026",
         group = "1 Dec 2026",
         category = "General",
         body = listOf(
-            "The December mess menu is displayed on the hostel notice board. Menu changes for holidays will be announced separately.",
+            "December hostel notices are displayed on the hostel notice board. Changes for holidays will be announced separately.",
         ),
     ),
     Notice(

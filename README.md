@@ -2,11 +2,16 @@
 
 Unofficial student companion app for **MIT Academy of Engineering (MITAOE), Alandi, Pune** — attendance, timetable, marks, fees and more, in one fast offline-first app.
 
-> Not affiliated with MITAOE or MasterSoft. This app only shows a student their own data from the college ERP, using their own login, on their own device.
+> Not affiliated with MITAOE or MasterSoft.
 
 ## Status
 
-🚧 Scaffold landed: design system, 6 theme packs, shell, feature screens and Rust core copied from Vitap Mate (MIT, credit below), package renamed to `mitaoemate`, own name/branding. ERP data layer is the next phase — see [docs/PLAN.md](docs/PLAN.md). CI builds a debug APK on every push to main.
+🚧 **Demo-only build: ERP login is hard-disabled.** The app opens a demo account with
+sample data only; it never asks for a MITAOE ERP username or password, creates no ERP
+session, and shows none of a student's real timetable, attendance or marks. Real ERP
+sign-in lands only with the clean MasterSoft data layer (manual captcha, no silent
+re-login) — see [docs/PLAN.md](docs/PLAN.md) and [docs/RED-TEAM-2.md](docs/RED-TEAM-2.md)
+(P0-1). CI builds a debug APK on every push to main.
 
 ## Planned features
 
@@ -15,7 +20,7 @@ _Planned, not shipped. ERP data shape is unverified until recon; background sync
 - **Attendance** — subject-wise % and counts; calculator/planner only once MITAOE's attendance rule is sourced (see docs/PLAN.md)
 - **Timetable** — today view, live class countdown, weekly grid
 - **Marks & results** — internal marks, results, SGPA/CGPA tracking
-- **Fees** — fee status and receipts overview
+- **Fees** — read-only fee status and receipts overview. **No payment in the app**: no pay button, pay link, payment WebView or gateway, ever
 - **Notices** — college notices and notifications
 - **Exam schedule** — dates, venues, seat details
 - **Offline-first** — everything cached on-device, opens instantly without network
@@ -23,23 +28,24 @@ _Planned, not shipped. ERP data shape is unverified until recon; background sync
 
 ## Approach
 
-Same technique and design language as [Vitap Mate](https://github.com/itsAster0/vitap-mate) (MIT licensed):
+**Inspiration, not a patched copy** of [Vitap Mate](https://github.com/itsAster0/vitap-mate)
+(MIT licensed): the design language and themes are reused with credit, while logic,
+data layer and screens are written clean for MITAOE. Same data technique as inspiration:
 
 - **Rust is the app, Kotlin is the shell** — core logic in Rust, UI in Kotlin + Compose
-- **Authenticated session + page parsing** to bring ERP data into the app, the same way Vitap Mate brings VTOP data in — no official API needed
+- **Authenticated session + page parsing** to bring ERP data into the app, once ERP login is enabled — no official API needed
 - **Cache-first, offline-first** — parsed data stored on-device, app opens instantly without network
-- **Background sync + "what changed" inbox** — attendance/marks/timetable changes surfaced as diffs
-- **Same design** — timetable-first home, cookie-shape attendance badge, connected blocks, floating pill nav, themes (own name and branding)
-- Credentials sealed with the Android Keystore, never leave the student's phone
+- **Phone-only, no server** — no backend stores student credentials or ERP data; there is no server to configure
+- **Same design language** — timetable-first home, cookie-shape attendance badge, connected blocks, floating pill nav, themes (own name and branding)
 
 MITAOE runs a MasterSoft/IITMS ERP (`mitaoe.mastersofterp.in`). The parsers will be built against what that ERP actually returns, verified first — no assumptions.
 
 ## Privacy
 
-- Your ERP password stays on your phone, sealed with the Android Keystore
-- No server stores student credentials
-- The app talks to the college ERP the same way the official portal does, gently and cache-first
+- This build never asks for your ERP username or password — don't enter it anywhere in the app
+- No server stores student credentials or data; the app is phone-only
+- Fees are read-only display; payment happens outside the app and is never linked or navigated to from it
 
 ## Credits
 
-- Architecture and design based on [Vitap Mate](https://github.com/itsAster0/vitap-mate) by itsAster0 and contributors (MIT licensed; copyright notice retained in LICENSE)
+- Design and architecture inspired by [Vitap Mate](https://github.com/itsAster0/vitap-mate) by itsAster0 and contributors (MIT licensed; copyright notice retained in LICENSE)

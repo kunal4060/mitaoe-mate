@@ -18,7 +18,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::common::{
-    academic_year_start, opt_cell, require_cell, source_stamp, split_feed, SourceStamp, Weekday,
+    SourceStamp, Weekday, academic_year_start, opt_cell, require_cell, source_stamp, split_feed,
 };
 use crate::error::{PublicError, PublicResult};
 
@@ -35,10 +35,16 @@ pub enum MenuCurrency {
     /// Menu year == current academic year: safe to show as current.
     Current,
     /// Menu predates the current academic year: label stale or hide.
-    Stale { menu_year: String, current_year: String },
+    Stale {
+        menu_year: String,
+        current_year: String,
+    },
     /// Menu is dated after the current year (next year's menu published
     /// early, or a wrong year label): show its year, never as today's.
-    Future { menu_year: String, current_year: String },
+    Future {
+        menu_year: String,
+        current_year: String,
+    },
     /// Either year label carries no parseable start year.
     Unknown,
 }
@@ -145,7 +151,9 @@ pub fn parse_mess_menu(text: &str, fetched_at_unix: u64) -> PublicResult<MessMen
     if academic_year_start(&academic_year).is_none() {
         return Err(PublicError::validation(
             FEED,
-            format!("academic year {academic_year:?} carries no start year — currency cannot be checked"),
+            format!(
+                "academic year {academic_year:?} carries no start year — currency cannot be checked"
+            ),
         ));
     }
     if rows.is_empty() {

@@ -27,7 +27,6 @@ import mitaoemate.core.SwitchKey
 import mitaoemate.core.VtopRecentPage
 import mitaoemate.data.AppCore
 import mitaoemate.data.Settings
-import mitaoemate.data.askedOtp
 import mitaoemate.data.attempt
 import mitaoemate.data.coreFlow
 import mitaoemate.data.orNull
@@ -94,7 +93,6 @@ internal fun VtopScreen() {
                                 dispatch(VtopWebEvent.PrepareSucceeded(effect.requestId, fresh))
                             }
                         }.onFailure { e ->
-                            askedOtp(e)
                             val problem = problemOf(e, id)
                             Log.warn(SRC, "not opened: ${e::class.simpleName}", id)
                             dispatch(VtopWebEvent.PrepareFailed(effect.requestId, problem))

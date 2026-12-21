@@ -13,16 +13,10 @@ import android.os.Build
 import android.view.HapticFeedbackConstants as H
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
-import androidx.work.WorkInfo
 import java.io.File
 import java.lang.ref.WeakReference
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.map
-import mitaoemate.data.BiometricFetch
-import mitaoemate.data.BiometricFetchWorker
 import mitaoemate.data.PdfExport
 import mitaoemate.data.PdfTable
-import mitaoemate.data.SavedPasswords
 import mitaoemate.data.Settings
 import mitaoemate.observability.Log
 
@@ -36,8 +30,6 @@ object AndroidPlatformServices {
         Platform.install(
             actions = AndroidPlatformActions(app, activityProvider),
             pdf = AndroidPlatformPdf(app, activityProvider),
-            passwords = AndroidPlatformPasswords(activityProvider),
-            biometricFetch = AndroidPlatformBiometricFetch(app),
         )
     }
 
@@ -88,15 +80,6 @@ private class AndroidPlatformActions(
     override fun openUrl(url: String): Boolean =
         startIntent(Intent(Intent.ACTION_VIEW, Uri.parse(url)), "open_url")
 
-    override fun openMailApp(): Boolean {
-        val selector = Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_EMAIL)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        if (startIntent(selector, "open_mail")) return true
-        val fallback = Intent(Intent.ACTION_MAIN)
-            .addCategory(Intent.CATEGORY_APP_EMAIL)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        return startIntent(fallback, "open_mail")
-    }
 
     override fun canNotify(): Boolean =
         Build.VERSION.SDK_INT < 33 || ContextCompat.checkSelfPermission(app, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
@@ -183,36 +166,7 @@ private class AndroidPlatformPdf(
     override fun fileSize(path: String): Long = File(path).length()
 }
 
-private class AndroidPlatformPasswords(
-    private val activityProvider: () -> Activity?,
-) : PlatformPasswords {
-    override fun offerSave(username: String, password: String) {
-        activityProvider()?.let { SavedPasswords.offerSave(it, username, password) }
-    }
 
-    override suspend fun pick(): Pair<String, String>? =
-        activityProvider()?.let { SavedPasswords.pick(it) }
-}
-
-private class AndroidPlatformBiometricFetch(private val app: Context) : PlatformBiometricFetch {
-    override fun start(semester: String, days: List<Int>) {
-        BiometricFetch.start(app, semester, days)
-    }
-
-    override fun state(semester: String): Flow<BiometricFetchState?> =
-        BiometricFetch.state(app, semester).map { info ->
-            info?.let {
-                BiometricFetchState(
-                    running = it.state == WorkInfo.State.RUNNING,
-                    enqueued = it.state == WorkInfo.State.ENQUEUED || it.state == WorkInfo.State.BLOCKED,
-                    succeeded = it.state == WorkInfo.State.SUCCEEDED,
-                    failed = it.state == WorkInfo.State.FAILED,
-                    done = it.progress.getInt(BiometricFetchWorker.DONE, 0),
-                    total = it.progress.getInt(BiometricFetchWorker.TOTAL, 0),
-                )
-            }
-        }
-}
 
 private fun hapticConstant(kind: HapticKind): Int = when (kind) {
     HapticKind.TICK -> if (Build.VERSION.SDK_INT >= 34) H.SEGMENT_TICK else H.CLOCK_TICK

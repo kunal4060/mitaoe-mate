@@ -32,7 +32,7 @@ enum class AppLanguage(val tag: String) {
 
 @Immutable
 data class AppStrings(
-    val language: AppLanguage,
+    val appLanguage: AppLanguage,
     val timetable: String,
     val attendance: String,
     val more: String,
@@ -43,14 +43,10 @@ data class AppStrings(
     val calendar: String,
     val coursePage: String,
     val docs: String,
-    val mess: String,
-    val outing: String,
-    val biometric: String,
     val profile: String,
     val erp: String,
     val wrapped: String,
     val inspector: String,
-    val messOrExams: String,
     val editTabs: String,
     val inTheBar: String,
     val classesGroup: String,
@@ -108,8 +104,6 @@ data class AppStrings(
     val couldntOpenDemo: String,
     val tryAgainMoment: String,
     val loginDisclaimer: String,
-    val otpUnsupportedTitle: String,
-    val otpUnsupportedBody: String,
     val chooseSemester: String,
     val chooseSemesterBody: String,
     val appearance: String,
@@ -126,8 +120,6 @@ data class AppStrings(
     val sinceLastChecked: String,
     val refreshAll: String,
     val refreshAllSubtitle: String,
-    val connectedApps: String,
-    val connectedAppsSubtitle: String,
     val whatsNewCredits: String,
     val versionWhatsNew: String,
     val loginSubtitleDemo: String,
@@ -150,14 +142,10 @@ data class AppStrings(
         "calendar" -> calendar
         "coursepage" -> coursePage
         "docs" -> docs
-        "mess" -> mess
-        "outing" -> outing
-        "biometric" -> biometric
         "profile" -> profile
         "vtop" -> erp
         "wrapped" -> wrapped
         "inspector" -> inspector
-        "mess_or_exams" -> messOrExams
         else -> null
     }
 
@@ -195,7 +183,7 @@ val appStrings: AppStrings
 fun rememberAppLanguage(): AppLanguage = AppLanguage.of(Locale.current.language)
 
 private val EnglishStrings = AppStrings(
-    language = AppLanguage.English,
+    appLanguage = AppLanguage.English,
     timetable = "Timetable",
     attendance = "Attendance",
     more = "More",
@@ -206,14 +194,10 @@ private val EnglishStrings = AppStrings(
     calendar = "Calendar",
     coursePage = "Course page",
     docs = "Docs",
-    mess = "Mess",
-    outing = "Outing",
-    biometric = "Biometric",
     profile = "Profile",
     erp = "ERP",
     wrapped = "Wrapped",
     inspector = "Inspector",
-    messOrExams = "Mess or exams",
     editTabs = "Edit tabs",
     inTheBar = "in the bar",
     classesGroup = "Classes",
@@ -271,8 +255,6 @@ private val EnglishStrings = AppStrings(
     couldntOpenDemo = "Couldn't open demo",
     tryAgainMoment = "Try again in a moment.",
     loginDisclaimer = "Unofficial app: MITAOE Mate is not affiliated with MITAOE or MasterSoft. Sign in with your own MITAOE ERP login.\n\nYour credentials stay on this device, sealed in the Android Keystore. They are never sent to any server of ours — only to the MITAOE ERP itself when you sign in.\n\nThe ERP asks for a captcha at sign-in, so the app shows it for you to solve; it never solves it for you. When your ERP session expires, the app won't silently sign you back in — it will ask you to sign in again.",
-    otpUnsupportedTitle = "OTP sign-in isn't supported",
-    otpUnsupportedBody = "ERP asked for a one-time code. MITAOE Mate signs in with your ERP username and password on this phone — try again, or sign in on the ERP website.",
     chooseSemester = "Choose your semester",
     chooseSemesterBody = "The app shows this semester's timetable, attendance and marks. You can change it later in Settings.",
     appearance = "Appearance",
@@ -289,8 +271,6 @@ private val EnglishStrings = AppStrings(
     sinceLastChecked = "Since you last checked",
     refreshAll = "Refresh all",
     refreshAllSubtitle = "Update all your ERP pages now",
-    connectedApps = "Connected apps",
-    connectedAppsSubtitle = "Browser extension and AI apps",
     whatsNewCredits = "What's new and credits",
     versionWhatsNew = "Version %1$s · What's new and credits",
     loginSubtitleDemo = "Your timetable, attendance and marks from the MITAOE ERP, on your phone. ERP login is coming soon — explore the demo meanwhile.",
@@ -303,7 +283,7 @@ private val EnglishStrings = AppStrings(
 )
 
 private val HindiStrings = AppStrings(
-    language = AppLanguage.Hindi,
+    appLanguage = AppLanguage.Hindi,
     timetable = "समय-सारणी",
     attendance = "उपस्थिति",
     more = "और",
@@ -314,14 +294,10 @@ private val HindiStrings = AppStrings(
     calendar = "कैलेंडर",
     coursePage = "कोर्स पेज",
     docs = "दस्तावेज़",
-    mess = "मेस",
-    outing = "बाहर जाना",
-    biometric = "बायोमेट्रिक",
     profile = "प्रोफ़ाइल",
     erp = "ERP",
     wrapped = "रैप्ड",
     inspector = "इंस्पेक्टर",
-    messOrExams = "मेस या परीक्षाएँ",
     editTabs = "टैब बदलें",
     inTheBar = "बार में है",
     classesGroup = "कक्षाएँ",
@@ -379,8 +355,6 @@ private val HindiStrings = AppStrings(
     couldntOpenDemo = "डेमो नहीं खुल पाया",
     tryAgainMoment = "थोड़ी देर में फिर कोशिश करें।",
     loginDisclaimer = "अनौपचारिक ऐप: MITAOE Mate का MITAOE या MasterSoft से कोई संबंध नहीं है। अपने ही MITAOE ERP लॉगिन से साइन इन करें।\n\nआपकी लॉगिन जानकारी इसी डिवाइस पर रहती है, Android Keystore में सुरक्षित। वह हमारे किसी सर्वर पर कभी नहीं भेजी जाती — केवल साइन इन के समय MITAOE ERP को ही भेजी जाती है।\n\nERP साइन इन पर कैप्चा माँगता है, इसलिए ऐप वह आपको हल करने के लिए दिखाता है; वह आपके लिए कभी हल नहीं करता। जब आपका ERP सत्र समाप्त होगा, ऐप चुपचाप फिर साइन इन नहीं करेगा — वह आपसे फिर साइन इन करने को कहेगा।",
-    otpUnsupportedTitle = "OTP साइन-इन समर्थित नहीं है",
-    otpUnsupportedBody = "ERP ने एक-बार का कोड माँगा। MITAOE Mate इस फ़ोन पर आपके ERP यूज़रनेम और पासवर्ड से साइन इन करता है — फिर कोशिश करें, या ERP वेबसाइट पर साइन इन करें।",
     chooseSemester = "अपना सेमेस्टर चुनें",
     chooseSemesterBody = "ऐप इस सेमेस्टर की समय-सारणी, उपस्थिति और अंक दिखाता है। आप बाद में सेटिंग्स में इसे बदल सकते हैं।",
     appearance = "रूप-रंग",
@@ -397,8 +371,6 @@ private val HindiStrings = AppStrings(
     sinceLastChecked = "जब से आपने पिछली बार देखा",
     refreshAll = "सब रीफ़्रेश करें",
     refreshAllSubtitle = "अपने सभी ERP पेज अभी अपडेट करें",
-    connectedApps = "जुड़े ऐप",
-    connectedAppsSubtitle = "ब्राउज़र एक्सटेंशन और AI ऐप",
     whatsNewCredits = "नया क्या है और श्रेय",
     versionWhatsNew = "संस्करण %1$s · नया क्या है और श्रेय",
     loginSubtitleDemo = "MITAOE ERP से आपकी समय-सारणी, उपस्थिति और अंक, आपके फ़ोन पर। ERP लॉगिन जल्द आ रहा है — तब तक डेमो देखें।",
@@ -411,7 +383,7 @@ private val HindiStrings = AppStrings(
 )
 
 private val MarathiStrings = AppStrings(
-    language = AppLanguage.Marathi,
+    appLanguage = AppLanguage.Marathi,
     timetable = "वेळापत्रक",
     attendance = "हजेरी",
     more = "अधिक",
@@ -422,14 +394,10 @@ private val MarathiStrings = AppStrings(
     calendar = "कॅलेंडर",
     coursePage = "कोर्स पेज",
     docs = "कागदपत्रे",
-    mess = "मेस",
-    outing = "बाहेर जाणे",
-    biometric = "बायोमेट्रिक",
     profile = "प्रोफाइल",
     erp = "ERP",
     wrapped = "रॅप्ड",
     inspector = "इन्स्पेक्टर",
-    messOrExams = "मेस किंवा परीक्षा",
     editTabs = "टॅब बदला",
     inTheBar = "बारमध्ये आहे",
     classesGroup = "वर्ग",
@@ -487,8 +455,6 @@ private val MarathiStrings = AppStrings(
     couldntOpenDemo = "डेमो उघडता आला नाही",
     tryAgainMoment = "थोड्या वेळाने पुन्हा प्रयत्न करा.",
     loginDisclaimer = "अनधिकृत अ‍ॅप: MITAOE Mate चा MITAOE किंवा MasterSoft शी कोणताही संबंध नाही. तुमच्याच MITAOE ERP लॉगिनने साइन इन करा.\n\nतुमची लॉगिन माहिती याच डिव्हाइसवर राहते, Android Keystore मध्ये सुरक्षित. ती आमच्या कोणत्याही सर्व्हरवर कधीही पाठवली जात नाही — फक्त साइन इन करताना MITAOE ERP कडेच पाठवली जाते.\n\nERP साइन इन करताना कॅप्चा मागतो, म्हणून अ‍ॅप तो तुम्हाला सोडवायला दाखवतो; तो तुमच्यासाठी कधीही सोडवत नाही. तुमचे ERP सत्र संपल्यावर अ‍ॅप गुपचूप पुन्हा साइन इन करणार नाही — ते तुम्हाला पुन्हा साइन इन करायला सांगेल.",
-    otpUnsupportedTitle = "OTP साइन-इन समर्थित नाही",
-    otpUnsupportedBody = "ERP ने एकदाच वापरायचा कोड मागितला. MITAOE Mate या फोनवर तुमच्या ERP युजरनेम आणि पासवर्डने साइन इन करतो — पुन्हा प्रयत्न करा, किंवा ERP वेबसाइटवर साइन इन करा.",
     chooseSemester = "तुमचा सेमिस्टर निवडा",
     chooseSemesterBody = "अ‍ॅप या सेमिस्टरचे वेळापत्रक, हजेरी आणि गुण दाखवतो. तुम्ही नंतर सेटिंग्जमध्ये ते बदलू शकता.",
     appearance = "रूप",
@@ -505,8 +471,6 @@ private val MarathiStrings = AppStrings(
     sinceLastChecked = "तुम्ही शेवटचे पाहिल्यापासून",
     refreshAll = "सर्व रिफ्रेश करा",
     refreshAllSubtitle = "तुमची सर्व ERP पाने आता अपडेट करा",
-    connectedApps = "जोडलेली अ‍ॅप्स",
-    connectedAppsSubtitle = "ब्राउझर एक्स्टेंशन आणि AI अ‍ॅप्स",
     whatsNewCredits = "नवीन काय आहे आणि श्रेय",
     versionWhatsNew = "आवृत्ती %1$s · नवीन काय आहे आणि श्रेय",
     loginSubtitleDemo = "MITAOE ERP मधील तुमचे वेळापत्रक, हजेरी आणि गुण, तुमच्या फोनवर. ERP लॉगिन लवकरच येत आहे — तोपर्यंत डेमो पहा.",

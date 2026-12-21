@@ -6,15 +6,19 @@
 use std::sync::{MutexGuard, PoisonError};
 
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "remote-server")]
 use serde_json::{Value, json};
 use tracing::{info, warn};
 use vmate_shared::{device_sig, mail_seal};
 
+use crate::Core;
 use crate::remote::backend::Jwt;
+#[cfg(feature = "remote-server")]
 use crate::remote::backend::Kind;
 use crate::remote::backend::auth::StoredJwt;
 use crate::remote::backend::identity::{Refresh, StoredRefresh};
-use crate::{Core, traced};
+#[cfg(feature = "remote-server")]
+use crate::traced;
 use vmate_domain::foundations::secret::SecretString;
 use vmate_domain::policy::problem::CoreError;
 use vmate_domain::policy::server_code::ServerCode;
@@ -82,11 +86,28 @@ impl From<&Device> for StoredDevice {
 #[derive(Debug)]
 pub(crate) enum EdgeError {
     Offline,
-    Status { code: ServerCode, message: String },
+    #[cfg_attr(
+        not(feature = "remote-server"),
+        expect(
+            dead_code,
+            reason = "only constructed by the frozen remote-server modules"
+        )
+    )]
+    Status {
+        code: ServerCode,
+        message: String,
+    },
 }
 
 impl EdgeError {
     /// The code as the server spelt it ("offline" with no answer), for the logs.
+    #[cfg_attr(
+        not(feature = "remote-server"),
+        expect(
+            dead_code,
+            reason = "only logged by the frozen remote-server modules; the demo bundle is embedded, not downloaded"
+        )
+    )]
     pub(crate) fn code(&self) -> &str {
         match self {
             Self::Offline => "offline",
@@ -95,6 +116,7 @@ impl EdgeError {
     }
 
     /// The server's code; None offline.
+    #[cfg(feature = "remote-server")]
     pub(crate) fn server_code(&self) -> Option<&ServerCode> {
         match self {
             Self::Offline => None,
@@ -103,11 +125,13 @@ impl EdgeError {
     }
 
     /// Whether the server answered with `code`.
+    #[cfg(feature = "remote-server")]
     pub(crate) fn is(&self, code: &ServerCode) -> bool {
         matches!(self, Self::Status { code: got, .. } if got == code)
     }
 
     /// What the server said, for the student.
+    #[cfg(feature = "remote-server")]
     pub(crate) fn message(&self) -> &str {
         match self {
             Self::Offline => {
@@ -133,6 +157,7 @@ impl From<EdgeError> for CoreError {
 
 impl Core {
     /// This install's keys, made on first use.
+    #[cfg(any(test, feature = "remote-server"))]
     pub(crate) fn device(&self) -> Device {
         let mut kept = self.kept_device();
         if let Some(device) = &*kept {
@@ -168,6 +193,7 @@ impl Core {
         kept
     }
 
+    #[cfg(feature = "remote-server")]
     pub(crate) fn keep_jwt(&self, jwt: Option<Jwt>) {
         self.update_device_or_create(false, |d| d.jwt = jwt);
     }
@@ -181,6 +207,7 @@ impl Core {
         });
     }
 
+    #[cfg(any(test, feature = "remote-server"))]
     fn update_device(&self, change: impl FnOnce(&mut Device)) {
         self.update_device_or_create(false, change);
     }
@@ -221,6 +248,7 @@ impl Core {
     }
 
     /// This install's id on the server (derived from its key) and whether it has an FCM token.
+    #[cfg(any(test, feature = "remote-server"))]
     pub(crate) fn registration(&self) -> (String, bool) {
         let device = self.device();
         let key = device_sig::public_key(device.seed.expose()).unwrap_or_default();
@@ -230,23 +258,27 @@ impl Core {
 
     /// Keeps (or, None, drops) the refresh token. Clearing it does not create `device.json` if
     /// none exists yet.
+    #[cfg(feature = "remote-server")]
     pub(crate) fn keep_refresh(&self, refresh: Option<Refresh>) {
         self.update_device_or_create(refresh.is_some(), |d| d.refresh = refresh);
     }
 
     /// Current unix time in seconds adjusted for the server's clock (`unix_now() + clock_offset`).
+    #[cfg(any(test, feature = "remote-server"))]
     pub(crate) fn server_now(&self) -> i64 {
         self.shared
             .unix_now()
             .saturating_add(self.device().clock_offset)
     }
 
+    #[cfg(any(test, feature = "remote-server"))]
     pub(crate) fn set_clock_offset(&self, offset: i64) {
         self.device();
         self.update_device(|d| d.clock_offset = offset);
     }
 
     /// `device` for `auth:token`: what the server keeps about this install.
+    #[cfg(feature = "remote-server")]
     pub(crate) fn device_info(&self) -> Value {
         let device = self.device();
         let mut info = json!({

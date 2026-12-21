@@ -13,6 +13,10 @@
     not(test),
     deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
 )]
+#![expect(
+    clippy::print_stderr,
+    reason = "a stdio MCP binary: stdout is the JSON-RPC channel, so usage and mode lines go to stderr"
+)]
 
 use std::io::{self, BufReader};
 use std::process::ExitCode;

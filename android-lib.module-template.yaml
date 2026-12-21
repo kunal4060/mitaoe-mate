@@ -1,4 +1,4 @@
-# Settings every library module shares (core, design, features/*). Each module
+# Settings every Android-only library module shares (widgets). Each module
 # applies it and keeps only its own namespace and dependencies.
 settings:
   android:

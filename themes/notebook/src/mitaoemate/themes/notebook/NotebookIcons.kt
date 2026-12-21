@@ -150,42 +150,6 @@ private val GradesIcon: ImageVector by lazy {
     )
 }
 
-/** Door swung open on its frame with a brass knob. */
-private val OutingIcon: ImageVector by lazy {
-    penIcon(
-        "Outing",
-        listOf("M14 4h4a1 1 0 0 1 1 1v15", "M3 20h18", "M5 5.2l9-1.7V20H5z"),
-        listOf(circle(11.2f, 12.2f, 0.95f)),
-    )
-}
-
-/** Thumbprint drawn as nested pen loops. */
-private val BiometricIcon: ImageVector by lazy {
-    penIcon(
-        "Biometric",
-        listOf(
-            "M4.6 15A8 8 0 0 1 12 4a8 8 0 0 1 8 8v1.5",
-            "M8 19.2A6 6 0 0 1 6 14.5V12a6 6 0 0 1 12 0v2",
-            "M9 12a3 3 0 0 1 6 0v3.5c0 1.6-0.4 3.1-1.1 4.5",
-            "M12 12v3c0 2.2-0.8 4.2-2.2 5.8",
-        ),
-    )
-}
-
-/** Steaming bowl on the mess table. */
-private val MessIcon: ImageVector by lazy {
-    penIcon(
-        "Mess",
-        listOf(
-            "M3 13h18",
-            "M4 13a8 7.5 0 0 0 16 0",
-            "M8 9.5c0-1.2 1.2-1.6 1.2-2.8S8 5 8 3.8",
-            "M12 9.5c0-1.2 1.2-1.6 1.2-2.8S12 5 12 3.8",
-            "M16 9.5c0-1.2 1.2-1.6 1.2-2.8S16 5 16 3.8",
-        ),
-    )
-}
-
 /** Folded page with written lines and an index tab sticking out of the spine. */
 private val DocsIcon: ImageVector by lazy {
     penIcon(
@@ -253,9 +217,6 @@ internal fun notebookIcon(featureId: String): ImageVector? = when (featureId) {
     "marks" -> MarksIcon
     "grades" -> GradesIcon
     "calendar" -> CalendarIcon
-    "outing" -> OutingIcon
-    "biometric" -> BiometricIcon
-    "mess" -> MessIcon
     "docs" -> DocsIcon
     "profile" -> ProfileIcon
     "coursepage" -> CoursePageIcon

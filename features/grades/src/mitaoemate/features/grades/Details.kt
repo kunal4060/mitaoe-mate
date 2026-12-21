@@ -8,7 +8,6 @@ import kotlinx.coroutines.withContext
 import mitaoemate.core.GradeDetails
 import mitaoemate.data.Activity
 import mitaoemate.data.AppCore
-import mitaoemate.data.askedOtp
 import mitaoemate.data.problemOf
 import mitaoemate.observability.Log
 import mitaoemate.observability.flow
@@ -52,10 +51,9 @@ internal class Details {
                 Log.info("ui.grades", "details fresh", id, mapOf("course" to courseId, "trigger" to trigger, "sections" to "${fresh.sections.size}"))
             }.onFailure { e ->
                 failed[key] = Unit
-                askedOtp(e)
                 val problem = problemOf(e, id).copy(userInitiated = trigger == "button")
                 Log.warn("ui.grades", "details not fetched", id, mapOf("course" to courseId, "trigger" to trigger, "kind" to problem.kind.name))
-                // Only for the button (or with "Show background errors"); never for an OTP request.
+                // Only for the button (or with "Show background errors").
                 showToast(problem)
             }
         } finally {

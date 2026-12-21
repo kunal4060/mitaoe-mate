@@ -14,9 +14,9 @@ use super::{
 use super::{convex_network, proof_network};
 use crate::Core;
 use crate::events::SecretError;
-use crate::remote::account_proof::{ProofFrame, ProofOpened};
 #[cfg(feature = "remote-server")]
 use crate::remote::account_proof::ProofSocketOpened;
+use crate::remote::account_proof::{ProofFrame, ProofOpened};
 use crate::store::account::{Opening, Sealing};
 use crate::transport::{Header, HttpRequest, HttpResponse, NetTransport, TransportError};
 #[cfg(feature = "remote-server")]
@@ -338,7 +338,7 @@ async fn net_cookie_and_system_adapters_forward_to_ports() {
     let net = Arc::new(FakeNetPort::default());
     let cookies = Arc::new(FakeCookiePort::default());
     let system = Arc::new(FakeSystemPort::new());
-    let ws = Arc::new(WsHub::default());
+    let ws = Arc::new(WsHub::new());
 
     let http = NetTransport(net.clone());
     let resp = http
@@ -360,80 +360,80 @@ async fn net_cookie_and_system_adapters_forward_to_ports() {
     let _ = &ws;
     #[cfg(feature = "remote-server")]
     {
-    let convex = convex_network(net.clone(), ws.clone());
-    let listener = Arc::new(RecordingConvexListener::default());
-    let sock = convex.open("wss://example.test".into(), listener.clone());
-    let opened = net.ws_opened.lock().unwrap().clone();
-    assert_eq!(opened, vec![(1, "wss://example.test".to_string())]);
-    assert!(sock.send("hello".into()));
-    ws.on_open(1);
-    ws.on_text(1, "msg".into());
-    // Disconnecting removes the listener immediately so late callbacks never leak or fire.
-    sock.disconnect();
-    ws.on_text(1, "late".into());
-    ws.on_closed(1, "after-disconnect".into());
-    assert_eq!(*net.ws_sent.lock().unwrap(), vec![(1, "hello".to_string())]);
-    assert_eq!(*net.ws_disconnected.lock().unwrap(), vec![1]);
-    assert_eq!(*listener.events.lock().unwrap(), vec!["open", "text:msg"]);
+        let convex = convex_network(net.clone(), ws.clone());
+        let listener = Arc::new(RecordingConvexListener::default());
+        let sock = convex.open("wss://example.test".into(), listener.clone());
+        let opened = net.ws_opened.lock().unwrap().clone();
+        assert_eq!(opened, vec![(1, "wss://example.test".to_string())]);
+        assert!(sock.send("hello".into()));
+        ws.on_open(1);
+        ws.on_text(1, "msg".into());
+        // Disconnecting removes the listener immediately so late callbacks never leak or fire.
+        sock.disconnect();
+        ws.on_text(1, "late".into());
+        ws.on_closed(1, "after-disconnect".into());
+        assert_eq!(*net.ws_sent.lock().unwrap(), vec![(1, "hello".to_string())]);
+        assert_eq!(*net.ws_disconnected.lock().unwrap(), vec![1]);
+        assert_eq!(*listener.events.lock().unwrap(), vec!["open", "text:msg"]);
 
-    // Server-initiated close delivers on_closed and removes the listener entry.
-    let listener2 = Arc::new(RecordingConvexListener::default());
-    let _sock2 = convex.open("wss://example.test/2".into(), listener2.clone());
-    ws.on_open(2);
-    ws.on_closed(2, "done".into());
-    ws.on_text(2, "late".into());
-    assert_eq!(
-        *listener2.events.lock().unwrap(),
-        vec!["open", "closed:done"]
-    );
+        // Server-initiated close delivers on_closed and removes the listener entry.
+        let listener2 = Arc::new(RecordingConvexListener::default());
+        let _sock2 = convex.open("wss://example.test/2".into(), listener2.clone());
+        ws.on_open(2);
+        ws.on_closed(2, "done".into());
+        ws.on_text(2, "late".into());
+        assert_eq!(
+            *listener2.events.lock().unwrap(),
+            vec!["open", "closed:done"]
+        );
 
-    let proof = proof_network(net.clone(), system.clone());
-    assert!(matches!(
-        proof
+        let proof = proof_network(net.clone(), system.clone());
+        assert!(matches!(
+            proof
+                .open("wss://example.test/proof".into(), Vec::new(), 1000)
+                .await
+                .unwrap(),
+            ProofSocketOpened::Refused { status: 403, .. }
+        ));
+        *net.proof_open_ok.lock().unwrap() = true;
+        let ProofSocketOpened::Open { socket: proof_sock } = proof
             .open("wss://example.test/proof".into(), Vec::new(), 1000)
             .await
-            .unwrap(),
-        ProofSocketOpened::Refused { status: 403, .. }
-    ));
-    *net.proof_open_ok.lock().unwrap() = true;
-    let ProofSocketOpened::Open { socket: proof_sock } = proof
-        .open("wss://example.test/proof".into(), Vec::new(), 1000)
-        .await
-        .unwrap()
-    else {
-        panic!("expected open proof socket");
-    };
-    proof_sock
-        .send(ProofFrame::Binary { data: vec![1, 2] })
-        .await
-        .unwrap();
-    proof_sock
-        .send(ProofFrame::Text {
-            text: r#"{"reveal":"ok"}"#.into(),
-        })
-        .await
-        .unwrap();
-    assert_eq!(
-        proof_sock.receive().await.unwrap(),
-        Some(ProofFrame::Text {
-            text: "proved".into()
-        })
-    );
-    proof_sock.shutdown();
-    assert_eq!(
-        *net.proof_sent.lock().unwrap(),
-        vec![
-            (42, ProofFrame::Binary { data: vec![1, 2] }),
-            (
-                42,
-                ProofFrame::Text {
-                    text: r#"{"reveal":"ok"}"#.into()
-                }
-            ),
-        ]
-    );
-    assert_eq!(*net.proof_shutdowns.lock().unwrap(), vec![42]);
-    assert_eq!(proof.trust_roots(), vec![vec![0x30, 0x82]]);
+            .unwrap()
+        else {
+            panic!("expected open proof socket");
+        };
+        proof_sock
+            .send(ProofFrame::Binary { data: vec![1, 2] })
+            .await
+            .unwrap();
+        proof_sock
+            .send(ProofFrame::Text {
+                text: r#"{"reveal":"ok"}"#.into(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            proof_sock.receive().await.unwrap(),
+            Some(ProofFrame::Text {
+                text: "proved".into()
+            })
+        );
+        proof_sock.shutdown();
+        assert_eq!(
+            *net.proof_sent.lock().unwrap(),
+            vec![
+                (42, ProofFrame::Binary { data: vec![1, 2] }),
+                (
+                    42,
+                    ProofFrame::Text {
+                        text: r#"{"reveal":"ok"}"#.into()
+                    }
+                ),
+            ]
+        );
+        assert_eq!(*net.proof_shutdowns.lock().unwrap(), vec![42]);
+        assert_eq!(proof.trust_roots(), vec![vec![0x30, 0x82]]);
     }
 
     cookies.set_cookies("https://vtop.test".into(), vec!["a=1".into()]);
@@ -466,6 +466,8 @@ async fn net_cookie_and_system_adapters_forward_to_ports() {
 
 #[test]
 fn core_new_wires_host_ports_and_ws_callbacks() {
+    // Own cache folder, deleted below: keep the process-wide log on the shared one.
+    crate::tests::prime_shared_log();
     let dir = temp_dir("core-new");
     let files = dir.join("files");
     let cache = dir.join("cache");

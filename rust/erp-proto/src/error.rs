@@ -32,7 +32,7 @@ pub enum ErpError {
     /// The ERP says the password itself has expired / must be changed.
     /// Distinct from [`ErpError::InvalidCredentials`]: replaying the same
     /// password can never succeed, so the only exit is changing it on the
-    /// ERP. Whether MasterSoft prints such a signal is unverified [O];
+    /// ERP. Whether MasterSoft prints such a signal is unverified \[O\];
     /// the variant exists so the signal, once captured, has somewhere
     /// exact to land instead of being folded into "wrong password".
     #[error("Your ERP password has expired. Change it on the ERP portal.")]
@@ -60,7 +60,7 @@ pub enum ErpError {
     /// [`ErpError::InvalidCredentials`] (the password may be fine) and
     /// from [`ErpError::CaptchaRequired`] (a fresh challenge is needed).
     /// Whether a wrong captcha counts toward ERP lockout is unverified
-    /// [O], so the attempt gate treats it as credential-adjacent:
+    /// \[O\], so the attempt gate treats it as credential-adjacent:
     /// explicit user action plus backoff before any new attempt.
     #[error("The captcha answer was incorrect")]
     CaptchaWrong,

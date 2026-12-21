@@ -13,15 +13,12 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
-import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
-import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import java.io.File
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.Dispatchers
 import mitaoemate.data.offMain
@@ -48,37 +45,30 @@ import mitaoemate.observability.flow
 /**
  * Settings → Background sync: a WorkManager job every [Settings.syncHours] (on a network) that
  * fetches ERP's pages (`Core.sync`), so Rust records what changed, then notifies about the
- * changes of the kinds switched on. Not offered in this phone-only build (no OTP auto-fill
- * to sign in unattended), so [available] is false and the setting stays disabled.
+ * changes of the kinds switched on. Periodic checking is not offered: ERP sign-in needs a
+ * captcha only the student can solve, so nothing here signs in unattended — [apply] only
+ * cancels a schedule an older build may have left, and [runNow] is the manual path.
  * Flow `sync.background`, log src `sync`.
  */
 object BackgroundSync {
-    private const val WORK = "vtop_sync"
+    private const val WORK = "erp_sync"
+
+    /** The periodic schedule's name in builds copied from Vitap Mate; cancelled, never run. */
+    private const val LEGACY_WORK = "vtop_sync"
     /** Before channels were per kind; deleted when notifying. */
     private const val OLD_CHANNEL = "changes"
     private val debugRegistered = AtomicBoolean(false)
 
-    // Constant by design in this phone-only build (see class doc).
-    @Suppress("FunctionOnlyReturningConstant")
-    fun available(): Boolean = false
-
     private fun hasWorkDb(context: Context): Boolean =
         File(context.noBackupFilesDir, "androidx.work.workdb").exists()
 
+    /** Cancels any periodic schedule an older build left; MITAOE Mate never checks unattended. */
     fun apply(context: Context) {
-        val settings = AppStore.flow.value.settings
-        if (!settings.backgroundSync) {
-            // Avoid waking WorkManager + Room + SQLite on cold starts when background sync was never enabled.
-            if (hasWorkDb(context)) WorkManager.getInstance(context).cancelUniqueWork(WORK)
-            return
+        // Avoid waking WorkManager + Room + SQLite on cold starts when it was never enabled.
+        if (hasWorkDb(context)) WorkManager.getInstance(context).apply {
+            cancelUniqueWork(WORK)
+            cancelUniqueWork(LEGACY_WORK)
         }
-        val work = WorkManager.getInstance(context)
-        val hours = settings.syncHours.toLong()
-        val request = PeriodicWorkRequestBuilder<SyncWorker>(hours, TimeUnit.HOURS)
-            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
-            .setInitialDelay(hours, TimeUnit.HOURS)
-            .build()
-        work.enqueueUniquePeriodicWork(WORK, ExistingPeriodicWorkPolicy.UPDATE, request)
     }
 
     suspend fun nextRunAt(context: Context): Long? = withContext(Dispatchers.IO) {
@@ -185,9 +175,9 @@ private fun pluralLabelOf(kind: ChangeKind) = when (kind) {
     ChangeKind.TIMETABLE -> "timetable updates"
     ChangeKind.EXAMS -> "exam updates"
     ChangeKind.GRADES -> "grade updates"
-    ChangeKind.OUTING -> "outing updates"
     ChangeKind.FILES -> "new course files"
     ChangeKind.CALENDAR -> "calendar updates"
+    else -> "${kind.name.lowercase()} updates"
 }
 
 class SeenReceiver : android.content.BroadcastReceiver() {
@@ -225,8 +215,7 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
                 Log.info("sync", "skipped: ${reason::class.simpleName}", f)
                 return@flow
             }
-            // Rust fills in the OTP and keeps the health: a code that won't come or a rejected
-            // password pauses it, a run that fetched something clears it.
+            // A rejected password pauses sync health; a run that fetched something clears it.
             val result = flow("sync.background.pages", unattended = true) { p ->
                 AppCore.await().sync(p, SyncKind.BACKGROUND, PAGE_TIMEOUT_MS.toULong())
             }
@@ -235,7 +224,7 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
             // Rust filters by persisted watermark (24 h default) and enabled kinds; advance once posted.
             val batch = withContext(Dispatchers.IO) { AppCore.await().changesToNotify(f) }
             val posted = BackgroundSync.notify(app, batch.changes)
-            LiveUpdates.outings(app, "live.sync")
+            LiveUpdates.refresh(app, "live.sync")
             if (posted || batch.changes.isEmpty()) {
                 withContext(Dispatchers.IO) { AppCore.await().changesAction(f, ChangesAction.MarkNotified(batch.watermarkMs)) }
             }

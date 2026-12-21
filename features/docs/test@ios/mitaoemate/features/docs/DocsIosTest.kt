@@ -8,7 +8,6 @@ import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFails
-import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.readBytes
@@ -25,7 +24,6 @@ import platform.UIKit.UIGraphicsImageRendererFormat
 import platform.UIKit.UIGraphicsPDFRenderer
 import platform.UIKit.UIRectFill
 import mitaoemate.platform.deleteFileIfExists
-import mitaoemate.platform.fileExists
 import mitaoemate.platform.writeFileBytes
 
 class DocsIosTest {
@@ -82,12 +80,4 @@ class DocsIosTest {
         assertFails { decodeImage(ByteArray(10)) { path } }
     }
 
-    @Test fun pickedCopyIsReadAtOnceThenDeleted() = runBlocking {
-        writeFileBytes(path, byteArrayOf(1))
-        val staged = stage(NSURL.fileURLWithPath(path))
-        assertEquals(path.substringAfterLast('/'), staged.name)
-        assertTrue(fileExists(path))
-        staged.delete()
-        assertFalse(fileExists(path))
-    }
 }

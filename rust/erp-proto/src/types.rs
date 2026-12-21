@@ -185,7 +185,7 @@ impl AttendanceStatus {
 }
 
 /// Whether the ERP's printed attendance % counts OD as attended.
-/// Unverified [O] (docs/ERP-MECHANICS.md §3): recon saw the OD column
+/// Unverified \[O\] (docs/ERP-MECHANICS.md §3): recon saw the OD column
 /// and the % column but never measured the rule. Until it is measured,
 /// display uses the ERP-printed % and the planner must not present a
 /// verdict that contradicts it (RED-TEAM-2 P0-6: display 95% vs
@@ -266,9 +266,7 @@ impl AttendanceCourse {
     pub fn effective_present(&self, rule: OdRule) -> Option<u32> {
         match rule {
             OdRule::PresentOnly => Some(self.classes_present),
-            OdRule::OdCountsAsPresent => {
-                Some(self.classes_present.saturating_add(self.classes_od))
-            }
+            OdRule::OdCountsAsPresent => Some(self.classes_present.saturating_add(self.classes_od)),
             OdRule::Unknown => None,
         }
     }
@@ -306,7 +304,7 @@ impl AttendanceCourse {
     }
 
     /// True when present + absent + OD equals total. The columns are
-    /// recon-verified; the identity is inferred [I], so a mismatch is
+    /// recon-verified; the identity is inferred \[I\], so a mismatch is
     /// a consistency warning (OD may be double-counted in another
     /// column), never a parse error.
     pub fn counts_add_up(&self) -> bool {
@@ -394,7 +392,7 @@ pub struct AttendanceData {
 
 impl AttendanceData {
     /// True when the summary boxes equal the sum of the course rows
-    /// (total/present/absent/OD). Inferred identity [I]: a mismatch is
+    /// (total/present/absent/OD). Inferred identity \[I\]: a mismatch is
     /// a consistency warning — partial table, double-counted OD, or
     /// drift — never a reason to blank the screen.
     pub fn summary_matches_courses(&self) -> bool {
@@ -1195,9 +1193,7 @@ mod tests {
             let skip = c
                 .skippable_with_rule(ATTENDANCE_THRESHOLD_PERCENT, rule)
                 .expect("known rule");
-            let after = |extra: u32| {
-                effective as f32 * 100.0 / (c.classes_total + extra) as f32
-            };
+            let after = |extra: u32| effective as f32 * 100.0 / (c.classes_total + extra) as f32;
             assert!(after(skip) >= ATTENDANCE_THRESHOLD_PERCENT);
             assert!(after(skip + 1) < ATTENDANCE_THRESHOLD_PERCENT);
         }

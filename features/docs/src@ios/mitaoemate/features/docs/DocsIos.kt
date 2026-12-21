@@ -32,10 +32,8 @@ import platform.UniformTypeIdentifiers.UTTypeSpreadsheet
 import platform.UniformTypeIdentifiers.UTTypeText
 import platform.darwin.NSObject
 import mitaoemate.core.Doc
-import mitaoemate.core.MessTable
 import mitaoemate.data.Docs
 import mitaoemate.data.attempt
-import mitaoemate.data.messTables
 import mitaoemate.observability.Log
 import mitaoemate.observability.flow
 import mitaoemate.platform.Platform
@@ -59,12 +57,7 @@ internal actual fun rememberDocImportPicker(onImported: (Doc) -> Unit): () -> Un
             attempt {
                 flow("docs.import") { f ->
                     if (url == null) return@flow Log.info(SRC, "import cancelled", f)
-                    val file = stage(url)
-                    val doc = try {
-                        file.saveToDocs(f)
-                    } finally {
-                        file.delete()
-                    }
+                    val doc = savePicked(url, f)
                     Log.info(SRC, "imported", f, mapOf("kind" to doc.kind.name, "bytes" to "${doc.size}", "count" to "${Docs.docs.size}"))
                     currentOnImported(doc)
                 }
@@ -76,13 +69,20 @@ internal actual fun rememberDocImportPicker(onImported: (Doc) -> Unit): () -> Un
     }
 }
 
-@Composable
-internal actual fun rememberMessImportPicker(onPicked: (String) -> Unit): () -> Unit =
-    rememberFilePicker { url -> url?.absoluteString?.let(onPicked) }
-
-@Composable
-internal actual fun rememberStageMessFile(): suspend (String) -> StagedMessFile =
-    remember { { uri -> stage(NSURL.URLWithString(uri) ?: error("not a file")) } }
+/** Copies the picker's file into Docs at once: a shared file may only be readable now. */
+private suspend fun savePicked(url: NSURL, flow: String): Doc = withContext(Dispatchers.IO) {
+    val path = url.path ?: error("not a file")
+    val scoped = url.startAccessingSecurityScopedResource()
+    try {
+        val bytes = readFileBytes(path) ?: error("can't read the file")
+        val name = path.substringAfterLast('/')
+        Docs.save(name, Docs.mimeOf(name), bytes, "import", flow = flow)
+    } finally {
+        if (scoped) url.stopAccessingSecurityScopedResource()
+        // Only the picker's copy, never another app's file.
+        if (path.removePrefix("/private").startsWith(NSTemporaryDirectory().removePrefix("/private"))) deleteFileIfExists(path)
+    }
+}
 
 /** The kinds of file Docs shows. [onPicked] gets the app's own copy of the file, or null when cancelled. */
 @Composable
@@ -104,31 +104,6 @@ private class PickerDelegate(private val onPicked: (NSURL?) -> Unit) : NSObject(
         onPicked(didPickDocumentsAtURLs.firstOrNull() as? NSURL)
 
     override fun documentPickerWasCancelled(controller: UIDocumentPickerViewController) = onPicked(null)
-}
-
-/** Reads the file at once: one shared from another app may only be readable now. */
-internal suspend fun stage(url: NSURL): StagedMessFile = withContext(Dispatchers.IO) {
-    val path = url.path ?: error("not a file")
-    val scoped = url.startAccessingSecurityScopedResource()
-    try {
-        IosStagedMessFile(path, readFileBytes(path) ?: error("can't read the file"))
-    } finally {
-        if (scoped) url.stopAccessingSecurityScopedResource()
-    }
-}
-
-private class IosStagedMessFile(private val path: String, private val bytes: ByteArray) : StagedMessFile {
-    override val name: String = path.substringAfterLast('/')
-
-    // shortcut: like core's messTables, no spreadsheets on iOS yet; read [bytes] once core can.
-    override suspend fun readTables(): List<MessTable>? = null
-
-    override suspend fun saveToDocs(flow: String): Doc = Docs.save(name, Docs.mimeOf(name), bytes, "import", flow = flow)
-
-    /** Only the picker's copy, never another app's file. */
-    override fun delete() {
-        if (path.removePrefix("/private").startsWith(NSTemporaryDirectory().removePrefix("/private"))) deleteFileIfExists(path)
-    }
 }
 
 @Composable
@@ -182,4 +157,5 @@ private fun shrunkPng(image: UIImage): ByteArray {
 
 internal actual fun loadDocText(doc: Doc): String = Docs.readBytes(doc).decodeToString().take(1_000_000)
 
-internal actual fun loadDocSpreadsheet(doc: Doc): Map<String, List<List<String>>> = messTables(doc).associate { it.name to it.rows }
+internal actual fun loadDocSpreadsheet(doc: Doc): Map<String, List<List<String>>> =
+    throw UnsupportedOperationException("spreadsheets can't be read on iOS yet")

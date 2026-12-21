@@ -26,7 +26,6 @@ import com.composables.icons.lucide.FileSpreadsheet
 import com.composables.icons.lucide.FileText
 import com.composables.icons.lucide.Image
 import com.composables.icons.lucide.Lucide
-import com.composables.icons.lucide.Utensils
 import kotlinx.coroutines.delay
 import mitaoemate.core.Doc
 import mitaoemate.core.DocKind
@@ -42,7 +41,6 @@ import mitaoemate.ui.labelMediumSemiBold
 @Composable
 private fun visualOf(doc: Doc): Pair<Tone, ImageVector> {
     val t = AppTheme.tones
-    if (doc.asMessMenu) return t.warning to Lucide.Utensils
     return when (doc.kind) {
         DocKind.PDF -> t.danger to Lucide.FileText
         DocKind.IMAGE -> t.accentTone to Lucide.Image
@@ -52,7 +50,7 @@ private fun visualOf(doc: Doc): Pair<Tone, ImageVector> {
     }
 }
 
-private fun kindLabel(doc: Doc) = if (doc.asMessMenu) "Menu" else when (doc.kind) {
+private fun kindLabel(doc: Doc) = when (doc.kind) {
     DocKind.PDF -> "PDF"
     DocKind.IMAGE -> "Image"
     DocKind.SPREADSHEET -> "Sheet"
@@ -93,7 +91,6 @@ internal fun DocCard(doc: Doc, index: Int, modifier: Modifier, selected: Boolean
     ) {
         Row(Modifier.fillMaxWidth().height(66.dp).background(tone.subtle).padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
             val shape = when {
-                doc.asMessMenu -> MaterialShapes.Cookie9Sided.toShape()
                 doc.kind == DocKind.IMAGE -> MaterialShapes.Cookie7Sided.toShape()
                 else -> CircleShape
             }

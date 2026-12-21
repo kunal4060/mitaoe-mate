@@ -29,12 +29,8 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
 import mitaoemate.core.SettingsPage
-import mitaoemate.data.Foreground
 import mitaoemate.data.LocalPageVisible
 import mitaoemate.features.account.AccountScreen
-import mitaoemate.features.account.ConnectedAppsScreen
-import mitaoemate.features.account.ConnectionScreen
-import mitaoemate.features.account.VitianBackupScreen
 import mitaoemate.features.developer.ActivityScreen
 import mitaoemate.features.developer.DeveloperHost
 import mitaoemate.features.developer.DeveloperScreen
@@ -53,9 +49,6 @@ import mitaoemate.observability.StateRegistry
 import mitaoemate.ui.ACCOUNT
 import mitaoemate.ui.ACTIVITY
 import mitaoemate.ui.ACTIVITY_HISTORY
-import mitaoemate.ui.CONNECTED_APPS
-import mitaoemate.ui.CONNECTION
-import mitaoemate.ui.VITIAN_BACKUP
 import mitaoemate.ui.DEVELOPER
 import mitaoemate.ui.DetailOpener
 import mitaoemate.ui.INBOX
@@ -118,15 +111,6 @@ fun Shell(nav: Nav) {
         barScroll.show()
         Log.info("ui.shell", "route ${nav.top.key}", fields = mapOf("tab" to nav.tab.orEmpty(), "stack" to keys.joinToString(">")))
         StateRegistry.report("route", mapOf("route" to nav.top.key, "tab" to nav.tab, "stack" to keys, "tabs" to tabs))
-    }
-    val messOrExams = MessOrExams.ID in tabs
-    LaunchedEffect(messOrExams, Foreground.resumes) {
-        if (!messOrExams) return@LaunchedEffect
-        MessOrExams.refresh()
-        while (true) {
-            delay(60_000)
-            MessOrExams.refresh()
-        }
     }
     LaunchedEffect(nav.top.key) { pageOpened(nav.top.key) }
     val barTop = remember { mutableIntStateOf(0) }
@@ -412,7 +396,9 @@ private fun Entry(route: Route, tabStates: SaveableStateHolder) {
         is Route.Settings -> SettingsPageScreen(route.page)
         is Route.FlowLog -> FlowScreen(route.flow)
         is Route.Detail -> {
-            val detail = featureById(route.feature)?.detail ?: return Page(route.title, "detail") { ComingSoon(route.feature) }
+            val owner = featureById(route.feature)
+            if (owner == null || !available(owner)) return Page(route.title, "detail") { ComingSoon(route.feature) }
+            val detail = owner.detail ?: return Page(route.title, "detail") { ComingSoon(route.feature) }
             val nav = LocalNav.current
             val openDetail = remember(route.feature, nav) { DetailOpener(route.feature) { feature, item, title -> nav.push(Route.Detail(feature, item, title)) } }
             Page(route.title, "detail.${route.feature}") { padding ->
@@ -455,13 +441,10 @@ private fun Entry(route: Route, tabStates: SaveableStateHolder) {
                 DeveloperScreen(host)
             }
             ACCOUNT -> AccountScreen()
-            CONNECTED_APPS -> ConnectedAppsScreen()
-            CONNECTION -> ConnectionScreen()
-            VITIAN_BACKUP -> VitianBackupScreen()
             UPDATES -> UpdatesScreen()
             INBOX -> InboxScreen()
             else -> {
-                val f = featureById(route.id) ?: return Page(route.id, route.id) { ComingSoon(route.id) }
+                val f = featureById(route.id)?.takeIf { available(it) } ?: return Page(route.id, route.id) { ComingSoon(route.id) }
                 if (f.fullScreen) return Box(Modifier.fillMaxSize().testTag("screen.${f.id}")) { f.content() }
                 val nav = LocalNav.current
                 val openDetail = remember(f.id, nav) { DetailOpener(f.id) { feature, item, title -> nav.push(Route.Detail(feature, item, title)) } }

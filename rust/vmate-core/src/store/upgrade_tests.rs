@@ -11,8 +11,11 @@ use vmate_shared::{device_sig, mail_seal};
 use crate::host::CookiePort;
 use crate::inspector::LogView;
 use crate::pages::changes::FILE as CHANGES_FILE;
+#[cfg(feature = "remote-server")]
 use crate::remote::consent::FILE as CONSENT_FILE;
+#[cfg(feature = "remote-server")]
 use crate::remote::forwarding::FILE as FORWARDING_FILE;
+#[cfg(feature = "remote-server")]
 use crate::remote::regno::FILE as REGNO_FILE;
 use crate::settings::SettingsStore;
 use crate::store::account::{Opening, PasswordCipher, Sealing};
@@ -22,13 +25,19 @@ use vmate_domain::account::AccountStatus;
 use vmate_domain::account::RejectedBy;
 use vmate_domain::account::SemesterState;
 use vmate_domain::account::Standing;
+#[cfg(feature = "remote-server")]
 use vmate_domain::forwarding::ConfirmBy;
+#[cfg(feature = "remote-server")]
 use vmate_domain::forwarding::Forwarding;
+#[cfg(feature = "remote-server")]
 use vmate_domain::forwarding::ForwardingReadiness;
+#[cfg(feature = "remote-server")]
 use vmate_domain::forwarding::SetupStep;
 use vmate_domain::foundations::docs::{DocKind, DocSort};
 use vmate_domain::foundations::session_phase::Setup;
+#[cfg(feature = "remote-server")]
 use vmate_domain::policy::consent::CookieKind;
+#[cfg(feature = "remote-server")]
 use vmate_domain::policy::consent::RegnoSharing;
 use vmate_domain::policy::settings_rows::{
     DownloadFolder, OtpSource, ThemeMode, TimetableViewMode, TunableKey,
@@ -78,6 +87,8 @@ impl UpgradeDir {
     }
 
     fn open(&self, shared: Shared) -> Arc<Core> {
+        // Own cache folder, deleted on drop: keep the process-wide log on the shared one.
+        crate::tests::prime_shared_log();
         Core::open(
             "upgrade-test".into(),
             self.files.to_string_lossy().into_owned(),

@@ -22,7 +22,6 @@ import com.composables.icons.lucide.Split
 import com.composables.icons.lucide.SquareActivity
 import kotlinx.coroutines.launch
 import kotlin.math.log10
-import mitaoemate.core.DataSource
 import mitaoemate.core.FlowFilter
 import mitaoemate.core.FlowList
 import mitaoemate.core.FlowState
@@ -187,8 +186,8 @@ private fun FlowCard(f: FlowSummary, shape: Shape) {
                         f.route?.let {
                             FlowPill(
                                 it,
-                                tone = if (f.source == DataSource.VITIAN) tones.accentTone else null,
-                                icon = routeIcon(f.routeKind, f.source),
+                                tone = null,
+                                icon = routeIcon(f.routeKind),
                             )
                         }
                         if (f.fallback != null) FlowPill("Fallback", tones.warning, Lucide.Split)

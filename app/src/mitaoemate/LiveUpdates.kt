@@ -28,9 +28,6 @@ import mitaoemate.core.LiveClass
 import mitaoemate.core.LiveUpdateKind
 import mitaoemate.core.Now
 import mitaoemate.core.NowPaper
-import mitaoemate.core.OutingRequest
-import mitaoemate.core.OutingStanding
-import mitaoemate.core.OutingUpdate
 import mitaoemate.core.ScheduledPaper
 import mitaoemate.data.AppCore
 import mitaoemate.data.AppStore
@@ -46,13 +43,12 @@ import mitaoemate.ui.clock
 /**
  * Settings → Live updates (Android 16+, off by default): promoted ongoing notifications in
  * `ProgressStyle` on their own channel. The class on now (or next) from the cached timetable, with
- * its room and a bar until it ends, then the next one, gone after the day's last class; and an
- * outing request while ERP has it pending, then approved or rejected once a fetched outing page
- * says so. The class one carries the course's attendance advice, in Android 17's caution or
- * danger colour when it is close to 75%. On an exam day, an exam paper from an hour before its
- * start until its end, in place of the class one. Classes, exams and outings each have their own
- * switch (`Settings.liveUpdatesOff`); Rust leaves a kind that is off out of `Now` and hides its
- * outings, so a redraw cancels it. What shows and when to redraw are Rust's (`now.rs`); an
+ * its room and a bar until it ends, then the next one, gone after the day's last class. The
+ * class one carries the course's attendance advice, in Android 17's caution or danger colour
+ * when it is close to 75%. On an exam day, an exam paper from an hour before its start until
+ * its end, in place of the class one. Classes and exams each have their own switch
+ * (`Settings.liveUpdatesOff`); Rust leaves a kind that is off out of `Now`, so a redraw
+ * cancels it. What shows and when to redraw are Rust's (`now.rs`); an
  * inexact alarm ([LiveUpdateReceiver]) redraws them. Flows `live.*`.
  */
 object LiveUpdates {
@@ -87,18 +83,6 @@ object LiveUpdates {
         Log.info("live", "class", f, mapOf("showing" to if (exam != null) "exam" else live?.let { if (it.onNow) "now" else "next" } ?: "none"))
     } }
 
-    suspend fun outings(context: Context, flowName: String) = flow(flowName) { f -> offMain("live", "outings", f) {
-        val app = context.applicationContext
-        if (!allowed(app)) return@offMain
-        val updates = cached(f, "outings") { c -> c.outingUpdates(f) } ?: return@offMain
-        val manager = app.getSystemService(NotificationManager::class.java)
-        channel(manager)
-        for (u in updates) when (u) {
-            is OutingUpdate.Show -> postOuting(app, manager, u.key, u.request)
-            is OutingUpdate.Hide -> manager.cancel(outingId(u.key))
-        }
-    } }
-
     private suspend fun <T> cached(f: String, what: String, read: (Core) -> T): T? =
         attempt { withContext(Dispatchers.IO) { read(AppCore.await()) } }.onFailure { Log.warn("live", "$what unavailable: ${it::class.simpleName}", f) }.getOrNull()
 
@@ -116,13 +100,12 @@ object LiveUpdates {
         if (LiveUpdateKind.TIMETABLE in kinds) post(app, manager, LiveClass(slot(600, "Data Structures", "AB1", "204", "A1"), true, slot(660, "Operating Systems", "CB", "312", "B1"), at - 25 * min, at + 25 * min, ClassAdvice("Attend 3", true)), at)
         val paper = ScheduledPaper("B1.theory", "B1", "Operating Systems", ClassKind.THEORY, "ETH", "B1", null, 600, 690, 585, "FN", "AB1-204", "R6 · C6", "36")
         if (LiveUpdateKind.EXAMS in kinds) postExam(app, manager, ExamNow(NowPaper("CAT-II", paper, 0, 690, at + 20 * min, at + 110 * min), at - 40 * min), at)
-        if (LiveUpdateKind.OUTINGS in kinds) postOuting(app, manager, "preview", OutingRequest("preview", mitaoemate.core.OutingKind.GENERAL, "Vijayawada", "Shopping", "Approved", OutingStanding.APPROVED, "APPROVED", listOf(mitaoemate.core.OutingWhen("Out", "Sat 14 Nov, 9:00 AM")), "IN 4 DAYS", null, null))
     }
 
     private fun channel(manager: NotificationManager) {
         manager.createNotificationChannel(
             NotificationChannel(CHANNEL, "Live updates", NotificationManager.IMPORTANCE_DEFAULT).apply {
-                description = "Current and upcoming classes, exams and outing updates"
+                description = "Current and upcoming classes and exams"
                 setSound(null, null)
                 enableVibration(false)
             },
@@ -234,58 +217,6 @@ object LiveUpdates {
     }
 
     private fun place(slot: ClassSlot): String? = listOf(slot.block, slot.room).filter { it.isNotBlank() }.joinToString(" ").ifEmpty { null }
-
-    private fun postOuting(context: Context, manager: NotificationManager, key: String, r: OutingRequest) {
-        if (Build.VERSION.SDK_INT < 36) return
-        val pending = r.standing == OutingStanding.PENDING
-        val word = when (r.standing) {
-            OutingStanding.PENDING -> "pending"
-            OutingStanding.APPROVED -> "approved"
-            OutingStanding.REJECTED -> "rejected"
-            OutingStanding.OTHER -> r.status.lowercase()
-        }
-        val semantic = if (Build.VERSION.SDK_INT >= 37) when (r.standing) {
-            OutingStanding.APPROVED -> Notification.SEMANTIC_STYLE_SAFE
-            OutingStanding.REJECTED -> Notification.SEMANTIC_STYLE_DANGER
-            OutingStanding.PENDING -> Notification.SEMANTIC_STYLE_CAUTION
-            OutingStanding.OTHER -> Notification.SEMANTIC_STYLE_UNSPECIFIED
-        } else null
-        val kind = when (r.kind) {
-            mitaoemate.core.OutingKind.WEEKEND -> "Weekend outing"
-            mitaoemate.core.OutingKind.VACATION -> "Vacation"
-            mitaoemate.core.OutingKind.GENERAL -> "Outing"
-        }
-        val title = SpannableString("$kind $word")
-        val decided = Notification.ProgressStyle.Segment(1)
-        if (semantic != null && Build.VERSION.SDK_INT >= 37) {
-            try {
-                title.setSpan(Notification.createSemanticStyleAnnotation(semantic), kind.length + 1, title.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                if (!pending) decided.setSemanticStyle(semantic)
-            } catch (_: LinkageError) {
-                // Keep posting on OEM builds that omit Android 17 semantic notification styling.
-            }
-        }
-        val style = Notification.ProgressStyle()
-            .setProgressSegments(listOf(Notification.ProgressStyle.Segment(1), decided))
-            .setProgress(if (pending) 1 else 2)
-            .setStyledByProgress(true)
-        val b = Notification.Builder(context, CHANNEL)
-            .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle(title)
-            .setContentText(listOfNotNull(r.place.ifEmpty { null }, r.`when`.firstOrNull()?.text).joinToString(" · "))
-            .setSubText(r.status)
-            .setStyle(style)
-            .setShortCriticalText(word.replaceFirstChar { it.uppercase() })
-            .setOngoing(true)
-            .setOnlyAlertOnce(pending)
-            .requestPromoted()
-            .setCategory(Notification.CATEGORY_STATUS)
-            .setContentIntent(open(context, "outing", outingId(key)))
-        if (!pending) b.setAutoCancel(true).setTimeoutAfter(60 * 60_000L)
-        manager.notify(outingId(key), b.build())
-    }
-
-    private fun outingId(key: String) = 400 + (key.hashCode() and 0xffff)
 
     private fun open(context: Context, feature: String, request: Int) = PendingIntent.getActivity(
         context, request,

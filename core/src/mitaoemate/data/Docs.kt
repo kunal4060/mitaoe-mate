@@ -16,8 +16,6 @@ import mitaoemate.core.DocAction
 import mitaoemate.core.DocSort
 import mitaoemate.core.FileLink
 import mitaoemate.core.FolderFile
-import mitaoemate.core.MessTable
-import mitaoemate.core.activeMessMenu
 import mitaoemate.core.docKindOf
 import mitaoemate.observability.Log
 import mitaoemate.observability.flow
@@ -26,8 +24,8 @@ import mitaoemate.platform.isMainThread
 import mitaoemate.platform.nowMs
 
 /**
- * The app's view of the files it saved for the student (ERP downloads, outing passes, imported
- * files): each lives only in the download folder ([Downloads]); Rust owns `files/docs/index.json`
+ * The app's view of the files it saved for the student (ERP downloads, imported files):
+ * each lives only in the download folder ([Downloads]); Rust owns `files/docs/index.json`
  * and every mutation on it, while Kotlin owns file I/O and calls Rust after each write or delete.
  * Log src `docs`: counts, sizes and kinds only, never file names.
  */
@@ -55,8 +53,6 @@ abstract class DocLibrary internal constructor() {
         ready.await()
         return currentDocs
     }
-
-    suspend fun messMenu(): Doc? = activeMessMenu(loaded())
 
     /** A sort picked but not yet written; it wins over the index's when picked before that is read. */
     private val pickedSort = AtomicRef<DocSort?>(null)
@@ -126,7 +122,7 @@ abstract class DocLibrary internal constructor() {
     /**
      * The one save for fetched files: [bytes] as [name] (an extension from [mime] is added when
      * the name has none) into the download folder ([Downloads], which asks for one the first
-     * time) and Docs, with its [source] ("vtop", "coursepage", "outing", ...). An [id] saved
+     * time) and Docs, with its [source] ("erp", "coursepage", "import", ...). An [id] saved
      * before is replaced.
      */
     abstract suspend fun save(name: String, mime: String?, bytes: ByteArray, source: String, id: String? = null, flow: String? = null): Doc
@@ -145,11 +141,6 @@ abstract class DocLibrary internal constructor() {
     abstract suspend fun download(id: String, source: String, flow: String, reuse: Boolean, link: suspend () -> FileLink): Pair<Doc, Boolean>
 
     suspend fun rename(id: String, name: String) = act("docs.rename", DocAction.Rename(id, name))
-
-    suspend fun setMessMenu(id: String, on: Boolean) = act("docs.mess_menu", DocAction.SetMessMenu(id, on))
-
-    suspend fun useAsMessMenu(id: String, tables: List<MessTable>?, sheet: String?) =
-        act("docs.mess_menu", DocAction.UseMessMenu(id, tables, sheet))
 
     // Bookkeeping only: a failure is logged, never shown or thrown into the screen.
     suspend fun opened(id: String) {

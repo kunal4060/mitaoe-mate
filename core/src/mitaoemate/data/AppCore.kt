@@ -89,25 +89,28 @@ abstract class CoreHolder internal constructor() {
 
     /** Publishes the [Core] that [open] makes (or its failure), then does the start's housekeeping. Off the main thread. */
     internal suspend fun boot(cacheDir: String, open: suspend () -> Core) {
-        runCatching { open() }.fold({ created ->
+        runCatching {
+            val created = open()
             // P0-1 (docs/RED-TEAM-2.md): demo-only until the MasterSoft erp-client lands.
             // A real account restored from a previous build would otherwise stay signed in
             // here, and any fetch/sync could silently re-login with its saved password
             // through the legacy VTOP client (captcha auto-solve included). Sign it out —
             // which also wipes the saved password/session — before the core is published
             // or anything prefetches, so no Kotlin path can reach that re-login. The demo
-            // account is the only one allowed to survive a restart in this build.
-            runCatching {
-                flow("login.demo_only") { id ->
-                    withContext(Dispatchers.IO) {
-                        val saved = created.savedAccount(id)?.username ?: created.signedInUser(id)
-                        if (saved != null && !saved.equals(DEMO_USERNAME, ignoreCase = true)) {
-                            Log.info("ui.login", "demo-only build: signing out restored non-demo account", id)
-                            created.signOut(id, false)
-                        }
+            // account is the only one allowed to survive a restart in this build. Fail
+            // closed: if the check or the sign-out throws, boot fails below and the core
+            // is never published, rather than running with that account still restored.
+            flow("login.demo_only") { id ->
+                withContext(Dispatchers.IO) {
+                    val saved = created.savedAccount(id)?.username ?: created.signedInUser(id)
+                    if (saved != null && !saved.equals(DEMO_USERNAME, ignoreCase = true)) {
+                        Log.info("ui.login", "demo-only build: signing out restored non-demo account", id)
+                        created.signOut(id, false)
                     }
                 }
-            }.onFailure { e -> Log.warn("ui.login", "demo-only sign-out failed: ${e::class.simpleName}") }
+            }
+            created
+        }.fold({ created ->
             core.complete(created)
             if (Settings.current.calculatedInsights) TimetablePrefetch.start(created)
         }) { e ->
@@ -120,7 +123,6 @@ abstract class CoreHolder internal constructor() {
             activitySave(cacheDir, Inspector.startedAt)
             flow("store.start") { enforceStoreCap(it) }
         }.onFailure { Log.warn("store", "start housekeeping failed: ${it::class.simpleName}") }
-        leaveOldForwarding()
     }
 
     /** Makes the [Core] in its flow and follows what it pushes. */
@@ -129,26 +131,6 @@ abstract class CoreHolder internal constructor() {
             created.setEvents(AppEventsBridge)
             AppStore.follow(created)
         }
-    }
-
-    /**
-     * P0-1 demo-only (docs/RED-TEAM-2.md): hard-disabled. Background identity proof can
-     * drive a silent re-login with the saved password through the legacy VTOP client, so
-     * it must not run until the MasterSoft erp-client (manual captcha, no silent
-     * re-login) replaces it. Kept as a no-op so callers need no demo-only branches.
-     */
-    fun proveInBackground() {
-        Log.info("account", "background proof disabled in demo-only build")
-    }
-
-    /**
-     * P0-1 demo-only (docs/RED-TEAM-2.md): hard-disabled for the same reason as
-     * [proveInBackground] — leaving old forwarding addresses first takes an identity,
-     * which can drive a silent re-login. Queued leaves simply stay queued in Rust until
-     * real ERP login lands; nothing is sent in this build.
-     */
-    fun leaveOldForwarding() {
-        Log.info("forwarding", "forwarding leave disabled in demo-only build")
     }
 
     suspend fun await(): Core = core.await()

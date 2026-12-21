@@ -1,5 +1,14 @@
 # Rust core — architecture map and MITAOE rename/replace/drop plan
 
+> **Superseded on copy scope (21 Dec 2026 clarification): inspiration, not patched
+> copy.** Design/themes reuse is approved (MIT, credit retained); logic, data layer
+> and screens are written clean for MITAOE. Any "copy / adapt / prune the copied
+> tree" wording below is historical — [PLAN.md](PLAN.md) and
+> [ARCHITECTURE.md](ARCHITECTURE.md) win where they conflict. ERP login is
+> hard-disabled (demo-only) until the clean erp-client lands; fees are read-only
+> with no payment surface; the app is phone-only with no server.
+>
+
 Status: inventory + plan only (21 Dec 2026). No crate or directory was renamed
 in this pass, and nothing was compiled: this VM has no `cargo`/`rustc`, so
 GitHub Actions CI is the first compiler that will see any of this. LOC below
@@ -8,10 +17,9 @@ mechanically from the copied tree.
 
 Context that drives every decision here: MITAOE Mate is phone-only for the
 MVP — the student's own MasterSoft ERP login (`mitaoe.mastersofterp.in`),
-credentials sealed on-device, cache-first, no server storing credentials
-(see README). The ERP login/page recon is still pending, and the
-erp-data-layer workstream is already building `rust/erp-proto/` as a
-**standalone crate outside the workspace** (mock fixtures only). This plan
+cache-first, no server storing credentials (see README). ERP login is
+hard-disabled (demo-only) until the clean erp-client lands, and
+`rust/erp-proto/` is a workspace member (mock fixtures only). This plan
 aligns with that: `vtop-proto` is *not* renamed in place; it stays frozen as
 the reference implementation until `erp-proto` is wired in, then it is
 deleted.

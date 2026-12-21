@@ -45,8 +45,7 @@ import mitaoemate.data.Settings
 import mitaoemate.observability.Log
 
 object IosPlatformServices {
-    /** Passwords stay at the no-op: iOS's AutoFill offers to save and fill them itself. */
-    fun install() = Platform.install(actions = IosPlatformActions, pdf = IosPlatformPdf, biometricFetch = IosBiometricFetch)
+    fun install() = Platform.install(actions = IosPlatformActions, pdf = IosPlatformPdf)
 }
 
 /** The screen on top, to present from. Main thread only. */
@@ -112,14 +111,6 @@ private object IosPlatformActions : PlatformActions {
         return true
     }
 
-    override fun openMailApp(): Boolean {
-        val gmail = NSURL.URLWithString("googlegmail://")
-        val target = gmail?.takeIf { UIApplication.sharedApplication.canOpenURL(it) } ?: NSURL.URLWithString("message://") ?: return false
-        onMain {
-            UIApplication.sharedApplication.openURL(target, emptyMap<Any?, Any>()) { opened -> if (!opened) Log.warn("open_mail", "mail not opened") }
-        }
-        return true
-    }
 
     /** The answer comes on another thread in a few ms, so waiting here is safe on any thread. */
     override fun canNotify(): Boolean {

@@ -487,7 +487,7 @@ fn menu_and_tab_labels_are_the_recon_vocabulary() {
         ]
         .as_slice()
     );
-    for (section, label) in pagespec::EXCLUDED_MENU_LABELS {
+    for &(section, label) in pagespec::EXCLUDED_MENU_LABELS {
         assert!(pagespec::is_excluded_menu_label(section, label));
         let items = MENU_SECTIONS
             .iter()
@@ -495,7 +495,7 @@ fn menu_and_tab_labels_are_the_recon_vocabulary() {
             .map(|(_, items)| *items)
             .expect("excluded label's section is known");
         assert!(
-            !items.iter().any(|item| *item == label),
+            !items.contains(&label),
             "excluded label must not be navigable: {label}"
         );
     }

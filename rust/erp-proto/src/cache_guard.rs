@@ -139,7 +139,12 @@ pub fn decide_for_spec<T>(
     existing: ExistingCache,
     outcome: Result<T, ErpError>,
 ) -> CacheDecision<T> {
-    decide(spec.empty_policy, existing, |data| spec.is_empty(data), outcome)
+    decide(
+        spec.empty_policy,
+        existing,
+        |data| spec.is_empty(data),
+        outcome,
+    )
 }
 
 /// One sync sweep's identity. Pages fetched in the same sweep share a
@@ -197,7 +202,10 @@ mod tests {
 
     #[test]
     fn empty_parse_never_overwrites_non_empty_cache() {
-        for policy in [EmptyPolicy::LegitimatelyEmpty, EmptyPolicy::ExpectedNonEmpty] {
+        for policy in [
+            EmptyPolicy::LegitimatelyEmpty,
+            EmptyPolicy::ExpectedNonEmpty,
+        ] {
             let decision = decide(
                 policy,
                 ExistingCache::NonEmpty,

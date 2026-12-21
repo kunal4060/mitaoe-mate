@@ -488,10 +488,7 @@ internal class VtopIosBrowser(
     }
 
     private fun download(download: WKDownload) {
-        // Save to Docs under "outing" for outing pages, otherwise "vtop".
-        val outing = listOfNotNull(page?.url, download.originalRequest?.URL?.absoluteString, view?.URL?.absoluteString)
-            .any { it.lowercase().let { u -> "studentweekendouting" in u || "studentgeneralouting" in u } }
-        VtopDownload.start(download, if (outing) "outing" else "vtop", flow)
+        VtopDownload.start(download, "erp", flow)
     }
 
     private fun pulling(pan: UIPanGestureRecognizer, web: WKWebView): Boolean {

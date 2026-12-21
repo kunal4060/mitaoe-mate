@@ -58,7 +58,7 @@ object AppStore : ShellListener {
     /** Held so the pushes go on for the life of the process. */
     private var watch: ShellWatch? = null
 
-    /** Completed once Rust's first [ShellView] lands (docs, gmail, forwarding, etc.). */
+    /** Completed once Rust's first [ShellView] lands. */
     private val synced = CompletableDeferred<Unit>()
 
     private val lock = PlatformLock()

@@ -5,8 +5,8 @@ cargo, or Java build proof, so nothing below was verified by a local build.
 This file started as a static cross-check of the workflow files against the
 tree as of 21 Dec 2026 (scaffold copy of Vitap Mate, renamed); it now also
 records the first real runs. Counts in "Static verification" are
-scaffold-time and go stale as the tree grows (32 `module.yaml` files at
-last count, up from 28) — run results below are the proof, counts are not.
+scaffold-time and go stale as the tree grows (30 `module.yaml` files at
+last count; biometric/outing modules removed) — run results below are the proof, counts are not.
 
 ## Current CI state (21 Dec 2026, ~16:45 IST snapshot)
 
@@ -114,17 +114,16 @@ Triggers: push to `main` / PRs touching `rust/**`, the workflow itself, or
 - **check** (60 min cap): `cargo fmt --check`, the six feature-isolation
   `cargo check` invocations from `mise run check-rust`,
   `cargo clippy --workspace --all-targets -- -D warnings`,
-  `cargo test --workspace` — 14 workspace members, 352 `.rs` files in the workspace (358 under `rust/` including erp-proto).
-- **erp-proto** (30 min cap): `rust/erp-proto/` is a standalone crate (own
-  empty `[workspace]` table, deliberately not a workspace member), so the
-  `--workspace` commands above never see it. It gets its own
-  fmt/clippy/test job; when it is wired into the engine and becomes a
-  member, delete this job.
+  `cargo test --workspace` — 17 workspace members (the 14 legacy crates plus
+  erp-proto, public-proto and mmate-mcp).
+- **erp-proto** (30 min cap): own-crate fmt/clippy/test job for
+  `rust/erp-proto/` (also a workspace member, so the workspace job covers it
+  too; this job is the fast, isolated signal).
 - **deny** (30 min cap): `cargo deny check` against `rust/deny.toml`
   (advisories, licence allow-list). Separate job because a newly published
   RUSTSEC advisory can turn it red with zero code change; that must not mask
-  the fmt/clippy/test signal. Coverage is workspace-only: erp-proto's
-  dependencies get **no** deny check (RED-TEAM-2 P0-3).
+  the fmt/clippy/test signal. Coverage is the whole workspace, erp-proto
+  included since it became a member.
 
 ### `.github/workflows/maintenance.yml` — "Maintenance (manual)"
 
@@ -143,8 +142,8 @@ erp-proto clippy + test, cargo deny) → commit only if something changed.
 
 Commit guardrails: the job refuses to commit if `git status` shows anything
 outside `rust/**/*.rs`, `rust/**/*.toml` modifications or `rust/Cargo.lock`;
-it stages with `git add -u` over `rust/**/*.rs`, `rust/Cargo.lock`,
-`rust/erp-proto/Cargo.lock`, commits as `github-actions[bot]`, then
+it stages with `git add -u` over `rust/**/*.rs`, `rust/**/*.toml` and
+`rust/Cargo.lock`, commits as `github-actions[bot]`, then
 `git pull --rebase origin main` and pushes. Third-party actions are
 SHA-pinned and run **before** checkout persists the write token. This is
 the only workflow with `contents: write`; App Build and Rust Check are
@@ -159,15 +158,13 @@ Two consequences to know:
 - **Known holes (RED-TEAM-2 P0-3, not yet fixed):** the persisted write
   token is in `.git/config` while `cargo clippy/test` executes build scripts
   and proc-macros of ~350 crates, including a just-`cargo update`d version —
-  a compromised crate could push to `main`. erp-proto has no committed
-  `Cargo.lock`, so its deps float every run with no deny coverage, and a
-  generated `rust/erp-proto/Cargo.lock` is untracked, which the scoped guard
-  rejects (`git add -u` never adds it) — maintenance can fail on exactly the
-  file it lists in its add paths. The verify-then-`pull --rebase` order is
-  a TOCTOU: what gets pushed is a rebase product that was never verified,
-  and `.toml` changes pass the guard but are never staged. Fix direction:
-  token isolation (verify in a read-only job, commit in a separate job that
-  runs no crate code), commit erp-proto's lockfile + deny coverage.
+  a compromised crate could push to `main`. (erp-proto is now a workspace
+  member under the root `rust/Cargo.lock` + deny coverage, and the add
+  pathspec no longer names a non-existent `rust/erp-proto/Cargo.lock`.)
+  The verify-then-`pull --rebase` order is a TOCTOU: what gets pushed is a
+  rebase product that was never verified. Fix direction: token isolation
+  (verify in a read-only job, commit in a separate job that runs no crate
+  code).
 
 ### `scripts/ci-annotate.sh` — failure output as annotations
 

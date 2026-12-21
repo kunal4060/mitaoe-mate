@@ -1,8 +1,9 @@
 # Branding — MITAOE Mate
 
 Status: placeholder icon in place (21 Dec 2026). Real artwork still needed
-before any public release. This app is copy-first from Vitap Mate (MIT
-licence, credit retained in `LICENSE`/README), but its name, icon and
+before any public release. Inspiration, not a patched copy, of Vitap Mate
+(design/themes reused under MIT licence, credit retained in `LICENSE`/README;
+logic/screens written clean for MITAOE), and its name, icon and
 branding are its own — nothing below reuses the Vitap Mate mascot.
 
 ## Identity

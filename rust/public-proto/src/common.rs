@@ -167,7 +167,11 @@ pub fn parse_flexible_date(raw: &str) -> Option<String> {
     }
     // Numeric: split on '-' or '/'.
     let numeric: Vec<&str> = text.split(['-', '/']).map(str::trim).collect();
-    if numeric.len() == 3 && numeric.iter().all(|p| p.chars().all(|c| c.is_ascii_digit())) {
+    if numeric.len() == 3
+        && numeric
+            .iter()
+            .all(|p| p.chars().all(|c| c.is_ascii_digit()))
+    {
         let a: i32 = numeric.first()?.parse().ok()?;
         let b: u32 = numeric.get(1)?.parse().ok()?;
         let c: i32 = numeric.get(2)?.parse().ok()?;
@@ -179,7 +183,7 @@ pub fn parse_flexible_date(raw: &str) -> Option<String> {
         };
     }
     // Named month: "5 Oct 2026", "05-Oct-2026", "Oct 5, 2026".
-    let cleaned = text.replace(',', " ").replace('-', " ");
+    let cleaned = text.replace([',', '-'], " ");
     let parts: Vec<&str> = cleaned.split_whitespace().collect();
     if parts.len() != 3 {
         return None;
@@ -200,10 +204,7 @@ pub fn parse_flexible_date(raw: &str) -> Option<String> {
 /// Start year of an academic-year label (`2026-27` / `2026-2027` /
 /// `2026–27` → 2026). `None` when the label carries no 4-digit year.
 pub fn academic_year_start(label: &str) -> Option<i32> {
-    let digits: String = label
-        .chars()
-        .take_while(|c| c.is_ascii_digit())
-        .collect();
+    let digits: String = label.chars().take_while(|c| c.is_ascii_digit()).collect();
     if digits.len() != 4 {
         return None;
     }
@@ -283,7 +284,7 @@ pub fn parse_rupees_to_paise(raw: &str) -> Option<i64> {
             break;
         }
     }
-    let text = text.replace(',', "").replace(' ', "");
+    let text = text.replace([',', ' '], "");
     if text.is_empty() || text.starts_with('-') {
         return None;
     }
@@ -369,9 +370,8 @@ impl Headers {
     }
 
     pub fn require(&self, feed: &str, key: &str) -> PublicResult<&str> {
-        self.get(key).ok_or_else(|| {
-            PublicError::missing_stamp(feed, format!("missing `{key}:` header"))
-        })
+        self.get(key)
+            .ok_or_else(|| PublicError::missing_stamp(feed, format!("missing `{key}:` header")))
     }
 }
 
@@ -388,13 +388,13 @@ pub fn split_feed(text: &str) -> (Headers, Vec<Vec<String>>) {
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        if rows.is_empty() {
-            if let Some((key, value)) = split_header(line) {
-                headers
-                    .entries
-                    .push((key.to_ascii_lowercase(), value.to_string()));
-                continue;
-            }
+        if rows.is_empty()
+            && let Some((key, value)) = split_header(line)
+        {
+            headers
+                .entries
+                .push((key.to_ascii_lowercase(), value.to_string()));
+            continue;
         }
         rows.push(line.split('|').map(|c| c.trim().to_string()).collect());
     }
@@ -509,11 +509,26 @@ mod tests {
 
     #[test]
     fn flexible_dates_are_day_first_and_validated() {
-        assert_eq!(parse_flexible_date("2026-10-05").as_deref(), Some("2026-10-05"));
-        assert_eq!(parse_flexible_date("05/10/2026").as_deref(), Some("2026-10-05"));
-        assert_eq!(parse_flexible_date("5 Oct 2026").as_deref(), Some("2026-10-05"));
-        assert_eq!(parse_flexible_date("Oct 5, 2026").as_deref(), Some("2026-10-05"));
-        assert_eq!(parse_flexible_date("29/02/2028").as_deref(), Some("2028-02-29"));
+        assert_eq!(
+            parse_flexible_date("2026-10-05").as_deref(),
+            Some("2026-10-05")
+        );
+        assert_eq!(
+            parse_flexible_date("05/10/2026").as_deref(),
+            Some("2026-10-05")
+        );
+        assert_eq!(
+            parse_flexible_date("5 Oct 2026").as_deref(),
+            Some("2026-10-05")
+        );
+        assert_eq!(
+            parse_flexible_date("Oct 5, 2026").as_deref(),
+            Some("2026-10-05")
+        );
+        assert_eq!(
+            parse_flexible_date("29/02/2028").as_deref(),
+            Some("2028-02-29")
+        );
         assert_eq!(parse_flexible_date("29/02/2026"), None);
         assert_eq!(parse_flexible_date("31/04/2026"), None);
         assert_eq!(parse_flexible_date("someday"), None);

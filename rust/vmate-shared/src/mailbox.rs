@@ -30,12 +30,14 @@ mod tests {
         );
     }
 
-    /// Pinned before the sha2 0.11 bump: stored hashes must keep matching.
+    /// Pinned to the MITAOE domain string above (renamed from the Vitap
+    /// Mate original 21 Dec 2026, before any MITAOE mailbox existed):
+    /// stored hashes must keep matching this, never the legacy domain.
     #[test]
     fn known_answer() {
         assert_eq!(
             owner_hash(&[7u8; 32], "23ABC4567"),
-            "80730afe139ef525333e4662c94a736547475ca21fc3776231d938b004487d19"
+            "a9d31f7c73163ce2ba8b1761713b36ca206ed34ba12ecdd8bf98b3beb973628c"
         );
     }
 }

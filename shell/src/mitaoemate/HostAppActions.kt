@@ -14,8 +14,6 @@ import mitaoemate.data.AppScope
 import mitaoemate.data.attempt
 import mitaoemate.data.coreFlow
 import mitaoemate.features.developer.UpdatePreviewKind
-import mitaoemate.features.docs.MessTimingsSheet
-import mitaoemate.features.docs.messTimingsSummary
 import mitaoemate.features.settings.AppIcon
 import mitaoemate.features.settings.SettingsEnv
 
@@ -37,7 +35,7 @@ sealed interface UpdatePill {
  * `Onboarding`, `MoreScreen`, `UpdatesScreen`, `UpdatePill`, `UpdateRequired`).
  *
  * Every method has a safe no-op default so non-Android targets (such as iOS) and previews can
- * compose the entire shell without Play, Firebase, WorkManager, or Android Activity APIs.
+ * compose the entire shell without Play, WorkManager, or Android Activity APIs.
  */
 interface HostAppActions {
     val appVersionName: String get() = ""
@@ -96,7 +94,6 @@ fun buildSettingsEnv(
     liveUpdatesSupported: () -> Boolean = { false },
     liveUpdatesPromotable: () -> Boolean = { false },
     refreshLiveUpdates: suspend (String) -> Unit = {},
-    syncAvailable: () -> Boolean = { false },
     applySync: () -> Unit = {},
     refreshWidgets: suspend () -> Unit = {},
     onInsightsChanged: suspend () -> Unit = {},
@@ -111,18 +108,14 @@ fun buildSettingsEnv(
     liveUpdatesSupported = liveUpdatesSupported,
     liveUpdatesPromotable = liveUpdatesPromotable,
     refreshLiveUpdates = refreshLiveUpdates,
-    syncAvailable = syncAvailable,
     applySync = applySync,
     refreshWidgets = refreshWidgets,
     onInsightsChanged = onInsightsChanged,
-    messTimingsSummary = { messTimingsSummary() },
-    messTimingsSheet = { onDismiss -> MessTimingsSheet(onDismiss) },
     extraCustomRow = extraCustomRow,
     navTabs = { navTabs },
     tabChoices = tabChoices,
     featureById = ::featureById,
     featureAvailable = ::available,
-    messOrExamsId = MessOrExams.ID,
     launcherForeground = launcherForeground,
     launcherForegroundLight = launcherForegroundLight,
     splashStyle = splashStyle,

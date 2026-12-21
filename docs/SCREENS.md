@@ -1,5 +1,14 @@
 # MITAOE Mate — shell & screens map
 
+> **Superseded on copy scope (21 Dec 2026 clarification): inspiration, not patched
+> copy.** Design/themes reuse is approved (MIT, credit retained); logic, data layer
+> and screens are written clean for MITAOE. Any "copy / adapt / prune the copied
+> tree" wording below is historical — [PLAN.md](PLAN.md) and
+> [ARCHITECTURE.md](ARCHITECTURE.md) win where they conflict. ERP login is
+> hard-disabled (demo-only) until the clean erp-client lands; fees are read-only
+> with no payment surface; the app is phone-only with no server.
+>
+
 Audit of the copied Vitap Mate shell + feature screens, mapped to the
 **recon-verified MasterSoft ERP** (21 Dec 2026; no credentials/login/real
 data in this doc). Real menu — Academic: Online Payment + Online Payment

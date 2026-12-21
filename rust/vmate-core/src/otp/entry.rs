@@ -695,16 +695,17 @@ async fn watch(entry: Weak<OtpEntry>, core: Arc<Core>, src: String) {
         &what,
         vec![("pulls", pulls.to_string()), ("filled", filled.to_string())],
     );
+    if off || refused {
+        // The address is gone or Google refused: settings show it. Before `Ended`, so
+        // whoever hears the round end can already rely on the clean-up having run.
+        core.platform_cleanup(PlatformCleanup::MailSourcesChanged);
+    }
     if let Some(this) = entry.upgrade() {
         this.apply(Event::Unwatched);
         let now = this.view();
         // Nothing will come this round or the next: open, so the student types the code.
         let open = off || (!now.resending && !now.will_auto_resend);
         this.tell_autofill(AutofillStep::Ended { open });
-    }
-    if off || refused {
-        // The address is gone or Google refused: settings show it.
-        core.platform_cleanup(PlatformCleanup::MailSourcesChanged);
     }
     log("info", "flow", &flow, &format!("{name} done"), step("done"));
 }

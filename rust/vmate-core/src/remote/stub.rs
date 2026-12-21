@@ -27,6 +27,10 @@ pub(crate) mod access {
     use crate::Core;
     use vmate_domain::shell::FeatureFlags;
 
+    #[expect(
+        dead_code,
+        reason = "stub mirrors the frozen remote-server API; no local-only caller"
+    )]
     pub(crate) const FILE: &str = "access.json";
 
     #[derive(Default)]
@@ -39,7 +43,7 @@ pub(crate) mod access {
     impl FeatureFlagsCell {
         pub(crate) fn load(&self) -> FeatureFlags {
             // Always off, whatever a caller stored: no server, no server features.
-            let _ = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            drop(self.0.lock().unwrap_or_else(PoisonError::into_inner));
             FeatureFlags::default()
         }
 
@@ -77,10 +81,18 @@ pub(crate) mod access {
 
         pub(crate) fn stop_access_watch(&self) {}
 
+        #[expect(
+            dead_code,
+            reason = "stub mirrors the frozen remote-server API; no local-only caller"
+        )]
         pub(crate) fn on_access_app_shown(&self, _on_screen: bool) {}
 
         pub(crate) fn on_access_regno_updated(&self, _regno: &str) {}
 
+        #[expect(
+            dead_code,
+            reason = "stub mirrors the frozen remote-server API; no local-only caller"
+        )]
         pub(crate) fn on_access_server_changed(&self) {}
 
         /// No invite gate without a server: admit straight away, no proof.
@@ -102,12 +114,20 @@ pub(crate) mod account_proof {
     pub use vmate_domain::host::{ProofFrame, ProofOpened};
     use vmate_domain::policy::problem::CoreError;
 
+    #[expect(
+        dead_code,
+        reason = "stub mirrors the frozen remote-server API; no local-only caller"
+    )]
     pub enum ProofSocketOpened {
         Open { socket: Arc<dyn ProofSocket> },
         Refused { status: u16, body: Vec<u8> },
     }
 
     #[async_trait::async_trait]
+    #[expect(
+        dead_code,
+        reason = "stub mirrors the frozen remote-server API; no local-only caller"
+    )]
     pub trait ProofNetwork: Send + Sync {
         async fn open(
             &self,
@@ -119,6 +139,10 @@ pub(crate) mod account_proof {
     }
 
     #[async_trait::async_trait]
+    #[expect(
+        dead_code,
+        reason = "stub mirrors the frozen remote-server API; no local-only caller"
+    )]
     pub trait ProofSocket: Send + Sync {
         async fn send(&self, frame: ProofFrame) -> Result<(), TransportError>;
         async fn receive(&self) -> Result<Option<ProofFrame>, TransportError>;
@@ -126,6 +150,10 @@ pub(crate) mod account_proof {
     }
 
     impl Core {
+        #[expect(
+            dead_code,
+            reason = "stub mirrors the frozen remote-server API; no local-only caller"
+        )]
         pub(crate) async fn prove_account(
             &self,
             _flow: &str,
@@ -201,6 +229,10 @@ pub(crate) mod backend {
 
         use crate::Core;
 
+        #[expect(
+            dead_code,
+            reason = "stub mirrors the frozen remote-server API; no local-only caller"
+        )]
         pub(crate) const PROOF_BUDGET: Duration = Duration::from_secs(150);
         pub(crate) const KEPT_SIGN_OUT: &str = "server_last_student.json";
 
@@ -241,21 +273,44 @@ pub(crate) mod backend {
         #[derive(Debug, PartialEq, Eq)]
         pub(crate) enum KeptAfter {
             Nothing,
-            Kept { regno: String, offline: bool },
+            #[expect(
+                dead_code,
+                reason = "stub mirrors the frozen remote-server API; no local-only caller"
+            )]
+            Kept {
+                regno: String,
+                offline: bool,
+            },
         }
 
         impl Core {
+            #[expect(
+                dead_code,
+                reason = "stub mirrors the frozen remote-server API; no local-only caller"
+            )]
             pub(crate) async fn signed_in_regno(&self) -> Option<String> {
                 None
             }
 
+            #[expect(
+                dead_code,
+                reason = "stub mirrors the frozen remote-server API; no local-only caller"
+            )]
             pub(crate) fn on_jwt_rejected(&self, _jwt_epoch: Option<u64>) {}
 
+            #[expect(
+                dead_code,
+                reason = "stub mirrors the frozen remote-server API; no local-only caller"
+            )]
             pub(crate) fn on_device_removed(&self, _generation: u64) -> bool {
                 false
             }
 
             /// No server to change to; the local identity artifacts go.
+            #[expect(
+                dead_code,
+                reason = "stub mirrors the frozen remote-server API; no local-only caller"
+            )]
             pub(crate) fn on_server_changed(&self) {
                 self.keep_refresh_and_jwt(None, None);
                 self.remove_file(KEPT_SIGN_OUT);
@@ -265,6 +320,10 @@ pub(crate) mod backend {
                 self.keep_refresh_and_jwt(None, None);
             }
 
+            #[expect(
+                dead_code,
+                reason = "stub mirrors the frozen remote-server API; no local-only caller"
+            )]
             pub(crate) fn set_aside_sign_out(&self, _everywhere: bool) {
                 self.keep_refresh_and_jwt(None, None);
             }
@@ -284,14 +343,33 @@ pub(crate) mod backend {
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub(crate) enum Kind {
+        #[cfg_attr(
+            not(test),
+            expect(
+                dead_code,
+                reason = "stub mirrors the frozen remote-server API; no local-only caller (demo bundle is embedded)"
+            )
+        )]
         Query,
+        #[expect(
+            dead_code,
+            reason = "stub mirrors the frozen remote-server API; no local-only caller"
+        )]
         Mutation,
+        #[expect(
+            dead_code,
+            reason = "stub mirrors the frozen remote-server API; no local-only caller"
+        )]
         Action,
     }
 
     /// The real module's `convex_client::CallError`, mirrored so test fakes
     /// compile without the Convex client in the build.
     #[derive(Debug)]
+    #[expect(
+        dead_code,
+        reason = "stub mirrors the frozen remote-server API; no local-only caller"
+    )]
     pub(crate) enum CallError {
         Closed,
         Convex { message: String, data: Value },
@@ -299,10 +377,21 @@ pub(crate) mod backend {
     }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "stub mirrors the frozen remote-server API; only test fakes construct it"
+        )
+    )]
     pub(crate) enum Served {
         Server,
     }
 
+    #[expect(
+        dead_code,
+        reason = "stub mirrors the frozen remote-server API; no local-only caller"
+    )]
     pub(crate) trait Backend: Send + Sync {
         fn run<'a>(
             &'a self,
@@ -316,6 +405,10 @@ pub(crate) mod backend {
         fn close(&self) {}
     }
 
+    #[expect(
+        dead_code,
+        reason = "stub mirrors the frozen remote-server API; no local-only caller"
+    )]
     pub(crate) type OnUpdate = Box<dyn Fn(Result<Value, CallError>) + Send + Sync>;
 
     pub trait LiveListener: Send + Sync {
@@ -333,11 +426,19 @@ pub(crate) mod backend {
     #[derive(Default)]
     pub(crate) struct State {
         #[cfg(test)]
+        #[expect(
+            dead_code,
+            reason = "stub mirrors the frozen remote-server test API; no local-only caller"
+        )]
         backend: Option<Arc<dyn Backend>>,
     }
 
     #[cfg(test)]
     impl State {
+        #[expect(
+            dead_code,
+            reason = "stub mirrors the frozen remote-server test API; no local-only caller"
+        )]
         pub(crate) fn set_backend_for_sim(&mut self, backend: Arc<dyn Backend>) {
             self.backend = Some(backend);
         }
@@ -369,6 +470,10 @@ pub(crate) mod backend {
             0
         }
 
+        #[expect(
+            dead_code,
+            reason = "stub mirrors the frozen remote-server API; no local-only caller"
+        )]
         pub(crate) fn has_convex_backend(&self) -> bool {
             false
         }
@@ -377,6 +482,10 @@ pub(crate) mod backend {
 
         pub(crate) fn stop_live_watches(&self) {}
 
+        #[expect(
+            dead_code,
+            reason = "stub mirrors the frozen remote-server API; no local-only caller"
+        )]
         pub(crate) async fn prove_in_background_within(
             self: Arc<Self>,
             _flow: String,
@@ -394,10 +503,18 @@ pub(crate) mod backend {
             Ok(false)
         }
 
+        #[expect(
+            dead_code,
+            reason = "stub mirrors the frozen remote-server API; no local-only caller"
+        )]
         pub(crate) fn backend(&self) -> Result<Arc<dyn Backend>, EdgeError> {
             Err(EdgeError::Offline)
         }
 
+        #[expect(
+            dead_code,
+            reason = "stub mirrors the frozen remote-server API; no local-only caller (demo bundle is embedded)"
+        )]
         pub(crate) async fn public_call(
             &self,
             _flow: &str,
@@ -408,6 +525,10 @@ pub(crate) mod backend {
             Err(EdgeError::Offline)
         }
 
+        #[expect(
+            dead_code,
+            reason = "stub mirrors the frozen remote-server API; no local-only caller"
+        )]
         pub(crate) async fn jwt_call(
             &self,
             _flow: &str,
@@ -418,6 +539,10 @@ pub(crate) mod backend {
             Err(EdgeError::Offline)
         }
 
+        #[expect(
+            dead_code,
+            reason = "stub mirrors the frozen remote-server API; no local-only caller"
+        )]
         pub(crate) async fn signed_call(
             &self,
             _flow: &str,
@@ -428,6 +553,10 @@ pub(crate) mod backend {
             Err(EdgeError::Offline)
         }
 
+        #[expect(
+            dead_code,
+            reason = "stub mirrors the frozen remote-server API; no local-only caller"
+        )]
         pub(crate) async fn account_call(
             &self,
             _flow: &str,
@@ -440,6 +569,10 @@ pub(crate) mod backend {
             Err(super::unavailable())
         }
 
+        #[expect(
+            dead_code,
+            reason = "stub mirrors the frozen remote-server API; no local-only caller"
+        )]
         pub(crate) async fn device_call(
             &self,
             _flow: &str,
@@ -456,11 +589,15 @@ pub(crate) mod config {
     use std::sync::Arc;
 
     use crate::Core;
-    use vmate_domain::client_config::{ClientConfigView, ConfigPreviewKind, PausedScope};
     #[cfg(test)]
     use vmate_domain::client_config::WireClientConfig;
+    use vmate_domain::client_config::{ClientConfigView, ConfigPreviewKind, PausedScope};
     use vmate_domain::policy::problem::CoreError;
 
+    #[expect(
+        dead_code,
+        reason = "stub mirrors the frozen remote-server API; no local-only caller"
+    )]
     pub(crate) const FILE: &str = "client_config.json";
 
     #[derive(Default)]
@@ -497,11 +634,23 @@ pub(crate) mod config {
 
         pub fn set_config_preview(&self, _flow: String, _preview: ConfigPreviewKind) {}
 
+        #[expect(
+            dead_code,
+            reason = "stub mirrors the frozen remote-server API; no local-only caller"
+        )]
         pub(crate) fn on_config_app_shown(&self, _on_screen: bool) {}
 
+        #[expect(
+            dead_code,
+            reason = "stub mirrors the frozen remote-server API; no local-only caller"
+        )]
         pub(crate) fn on_config_server_changed(&self) {}
 
         #[cfg(test)]
+        #[expect(
+            dead_code,
+            reason = "stub mirrors the frozen remote-server test API; no local-only caller"
+        )]
         pub(crate) fn set_client_config_for_test(&self, _wire: WireClientConfig) {}
     }
 }
@@ -510,9 +659,7 @@ pub(crate) mod consent {
     use std::sync::{MutexGuard, PoisonError};
 
     pub use vmate_domain::policy::consent::{ConsentAnswer, ConsentAsk};
-    use vmate_domain::policy::consent::{
-        ConsentMachine, CookieKind, CookiePayload, RegnoAnswer,
-    };
+    use vmate_domain::policy::consent::{ConsentMachine, CookieKind, CookiePayload, RegnoAnswer};
     use vmate_domain::policy::handover_board::{HandoverAsk, HandoverStatus};
     use vmate_domain::policy::problem::CoreError;
 
@@ -550,13 +697,25 @@ pub(crate) mod consent {
 
     pub(crate) fn on_app_left(_shared: &Shared) {}
 
+    #[expect(
+        dead_code,
+        reason = "stub mirrors the frozen remote-server API; no local-only caller"
+    )]
     pub(crate) fn answer_shared(_shared: &Shared, _id: u64, _answer: ConsentAnswer) {}
 
+    #[expect(
+        dead_code,
+        reason = "stub mirrors the frozen remote-server API; no local-only caller"
+    )]
     pub(crate) async fn ask_regno(_shared: &Shared, _flow: &str) -> RegnoAnswer {
         RegnoAnswer::Dismissed
     }
 
     /// Nothing is ever sent to a server, so consent is always denied.
+    #[expect(
+        dead_code,
+        reason = "stub mirrors the frozen remote-server API; no local-only caller"
+    )]
     pub(crate) async fn allowed(
         _shared: &Shared,
         _flow: &str,
@@ -569,14 +728,18 @@ pub(crate) mod consent {
         false
     }
 
-    pub(crate) async fn allowed_handover(
-        _shared: &Shared,
-        _flow: &str,
-        _ask: HandoverAsk,
-    ) -> bool {
+    #[expect(
+        dead_code,
+        reason = "stub mirrors the frozen remote-server API; no local-only caller"
+    )]
+    pub(crate) async fn allowed_handover(_shared: &Shared, _flow: &str, _ask: HandoverAsk) -> bool {
         false
     }
 
+    #[expect(
+        dead_code,
+        reason = "stub mirrors the frozen remote-server API; no local-only caller"
+    )]
     pub(crate) fn handover_status(
         _shared: &Shared,
         _flow: &str,
@@ -636,6 +799,10 @@ pub(crate) mod consent {
         }
 
         impl TestGate {
+            #[expect(
+                dead_code,
+                reason = "stub mirrors the frozen remote-server test API; no local-only caller"
+            )]
             pub(crate) fn asks(&self) -> u32 {
                 *self.asks.lock().unwrap()
             }
@@ -678,6 +845,10 @@ pub(crate) mod consent {
             install(core, true, false)
         }
 
+        #[expect(
+            dead_code,
+            reason = "stub mirrors the frozen remote-server test API; no local-only caller"
+        )]
         pub(crate) fn no(core: &Core) -> Arc<TestGate> {
             install(core, true, true)
         }
@@ -692,6 +863,10 @@ pub(crate) mod consent {
             core.install(session);
         }
 
+        #[expect(
+            dead_code,
+            reason = "stub mirrors the frozen remote-server test API; no local-only caller"
+        )]
         pub(crate) fn remember(_core: &Core, _kind: CookieKind) {}
     }
 }
@@ -703,6 +878,10 @@ pub(crate) mod edge {
 
     pub(crate) const SERVER_FILE: &str = "forwarding_server";
 
+    #[expect(
+        dead_code,
+        reason = "stub mirrors the frozen remote-server API; no local-only caller"
+    )]
     pub(crate) fn compiled_server() -> Option<&'static str> {
         None
     }
@@ -723,6 +902,10 @@ pub(crate) mod edge {
         }
 
         /// Session cookies never leave the phone.
+        #[expect(
+            dead_code,
+            reason = "stub mirrors the frozen remote-server API; no local-only caller"
+        )]
         pub(crate) async fn handover_cookies(
             &self,
             _flow: &str,
@@ -811,20 +994,44 @@ pub(crate) mod forwarding {
 
         pub(crate) fn queue_leave(&self) {}
 
+        #[expect(
+            dead_code,
+            reason = "stub mirrors the frozen remote-server API; no local-only caller"
+        )]
         pub(crate) async fn leave_with_identity(&self, _flow: &str) {}
 
+        #[expect(
+            dead_code,
+            reason = "stub mirrors the frozen remote-server API; no local-only caller"
+        )]
         pub(crate) async fn leave_queued(&self, _flow: &str) {}
 
+        #[expect(
+            dead_code,
+            reason = "stub mirrors the frozen remote-server API; no local-only caller"
+        )]
         pub(crate) fn forwarding_rejoining(&self) -> bool {
             false
         }
 
+        #[expect(
+            dead_code,
+            reason = "stub mirrors the frozen remote-server API; no local-only caller"
+        )]
         pub(crate) fn promote_joined(&self, _id: &str) {}
 
+        #[expect(
+            dead_code,
+            reason = "stub mirrors the frozen remote-server API; no local-only caller"
+        )]
         pub(crate) fn saved_mailbox(&self) -> Option<(String, String, String)> {
             None
         }
 
+        #[expect(
+            dead_code,
+            reason = "stub mirrors the frozen remote-server API; no local-only caller"
+        )]
         pub(crate) async fn leave_forwarding(
             &self,
             _flow: &str,
@@ -834,6 +1041,10 @@ pub(crate) mod forwarding {
             Ok(())
         }
 
+        #[expect(
+            dead_code,
+            reason = "stub mirrors the frozen remote-server API; no local-only caller"
+        )]
         pub(crate) fn unjoin_forwarding(&self) {}
 
         pub(crate) fn forget_any_forwarding(&self) {
@@ -843,6 +1054,10 @@ pub(crate) mod forwarding {
             self.push_forwarding();
         }
 
+        #[expect(
+            dead_code,
+            reason = "stub mirrors the frozen remote-server API; no local-only caller"
+        )]
         pub(crate) fn forget_forwarding(&self, _id: &str) {
             self.forget_any_forwarding();
         }
@@ -877,6 +1092,10 @@ pub(crate) mod keys {
     use vmate_domain::policy::problem::CoreError;
     use vmate_domain::server::{ConnectedApps, NewKey, PairApp, SessionRequest};
 
+    #[expect(
+        dead_code,
+        reason = "stub mirrors the frozen remote-server API; no local-only caller"
+    )]
     pub const BROWSER_LABEL: &str = "Browser";
 
     /// Pairing is disabled; no code is ever accepted.
@@ -884,10 +1103,18 @@ pub(crate) mod keys {
         None
     }
 
+    #[expect(
+        dead_code,
+        reason = "stub mirrors the frozen remote-server API; no local-only caller"
+    )]
     pub(crate) fn refused(error: EdgeError) -> CoreError {
         error.into()
     }
 
+    #[expect(
+        dead_code,
+        reason = "stub mirrors the frozen remote-server API; no local-only caller"
+    )]
     pub(crate) enum Delivered {
         Sent,
         Refused,
@@ -966,6 +1193,10 @@ pub(crate) mod keys {
             Err(super::unavailable())
         }
 
+        #[expect(
+            dead_code,
+            reason = "stub mirrors the frozen remote-server API; no local-only caller"
+        )]
         pub(crate) async fn answer_session_request(
             &self,
             _flow: &str,
@@ -974,6 +1205,10 @@ pub(crate) mod keys {
             Err(super::unavailable())
         }
 
+        #[expect(
+            dead_code,
+            reason = "stub mirrors the frozen remote-server API; no local-only caller"
+        )]
         pub(crate) async fn answer_with(
             &self,
             _flow: &str,
@@ -999,14 +1234,26 @@ pub(crate) mod regno {
     }
 
     impl Core {
+        #[expect(
+            dead_code,
+            reason = "stub mirrors the frozen remote-server API; no local-only caller"
+        )]
         pub(crate) async fn identity_shared(&self) -> bool {
             false
         }
 
+        #[expect(
+            dead_code,
+            reason = "stub mirrors the frozen remote-server API; no local-only caller"
+        )]
         pub(crate) async fn regno_sharing_now(&self) -> RegnoSharing {
             RegnoSharing::Declined
         }
 
+        #[expect(
+            dead_code,
+            reason = "stub mirrors the frozen remote-server API; no local-only caller"
+        )]
         pub(crate) async fn ask_regno(
             &self,
             _flow: &str,
@@ -1016,8 +1263,16 @@ pub(crate) mod regno {
             RegnoSharing::Declined
         }
 
+        #[expect(
+            dead_code,
+            reason = "stub mirrors the frozen remote-server API; no local-only caller"
+        )]
         pub(crate) async fn stop_sharing_after_delete(&self, _flow: &str) {}
 
+        #[expect(
+            dead_code,
+            reason = "stub mirrors the frozen remote-server API; no local-only caller"
+        )]
         pub(crate) async fn regno_allowed(
             &self,
             _flow: &str,
@@ -1117,7 +1372,14 @@ pub(crate) mod route {
     }
 
     /// Direct passthrough: hops go to ERP exactly as the inner transport sends them.
-    pub(crate) struct Routed(pub(crate) Arc<dyn Transport>, pub(crate) Arc<Shared>);
+    pub(crate) struct Routed(
+        pub(crate) Arc<dyn Transport>,
+        #[expect(
+            dead_code,
+            reason = "stub mirrors the frozen remote-server API; no local-only caller"
+        )]
+        pub(crate) Arc<Shared>,
+    );
 
     impl std::fmt::Debug for Routed {
         fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -1147,10 +1409,18 @@ pub(crate) mod server {
         MailPhone, ServerAccount, ServerDevice, ServerSignIn, VaultOptions,
     };
 
+    #[expect(
+        dead_code,
+        reason = "stub mirrors the frozen remote-server API; no local-only caller"
+    )]
     pub(crate) fn label(shared: &crate::Shared) -> &str {
         shared.label.as_deref().unwrap_or("mitaoemate")
     }
 
+    #[expect(
+        dead_code,
+        reason = "stub mirrors the frozen remote-server API; no local-only caller"
+    )]
     pub(crate) fn unexpected(_error: serde_json::Error) -> CoreError {
         super::unavailable()
     }
@@ -1160,10 +1430,7 @@ pub(crate) mod server {
             Err(super::unavailable())
         }
 
-        pub async fn server_sign_ins(
-            &self,
-            _flow: String,
-        ) -> Result<Vec<ServerSignIn>, CoreError> {
+        pub async fn server_sign_ins(&self, _flow: String) -> Result<Vec<ServerSignIn>, CoreError> {
             Err(super::unavailable())
         }
 
@@ -1171,10 +1438,7 @@ pub(crate) mod server {
             Err(super::unavailable())
         }
 
-        pub async fn forwarding_phones(
-            &self,
-            _flow: String,
-        ) -> Result<Vec<MailPhone>, CoreError> {
+        pub async fn forwarding_phones(&self, _flow: String) -> Result<Vec<MailPhone>, CoreError> {
             Err(super::unavailable())
         }
 
@@ -1255,10 +1519,7 @@ pub(crate) mod server {
             Err(super::unavailable())
         }
 
-        pub async fn delete_forwarding_everywhere(
-            &self,
-            _flow: String,
-        ) -> Result<(), CoreError> {
+        pub async fn delete_forwarding_everywhere(&self, _flow: String) -> Result<(), CoreError> {
             Err(super::unavailable())
         }
 
@@ -1266,6 +1527,10 @@ pub(crate) mod server {
             Ok(false)
         }
 
+        #[expect(
+            dead_code,
+            reason = "stub mirrors the frozen remote-server API; no local-only caller"
+        )]
         pub(crate) async fn semester_to_server(&self, _flow: &str) {}
     }
 }
@@ -1285,9 +1550,24 @@ pub(crate) mod vitian {
     pub(crate) const FILE: &str = "vitian_session.sealed";
 
     pub(crate) enum SecondaryOutcome<T> {
+        #[expect(
+            dead_code,
+            reason = "stub mirrors the frozen remote-server API; no local-only caller"
+        )]
         Served(T),
         UseVtop,
-        VtopNeedsRelogin { slot: Arc<Slot>, seen_logins: u64 },
+        #[expect(
+            dead_code,
+            reason = "stub mirrors the frozen remote-server API; no local-only caller"
+        )]
+        VtopNeedsRelogin {
+            slot: Arc<Slot>,
+            seen_logins: u64,
+        },
+        #[expect(
+            dead_code,
+            reason = "stub mirrors the frozen remote-server API; no local-only caller"
+        )]
         VtopFailed(CoreError),
     }
 
@@ -1345,6 +1625,10 @@ pub(crate) mod vitian {
 
         pub(crate) fn schedule_vitian_warm(&self) {}
 
+        #[expect(
+            dead_code,
+            reason = "stub mirrors the frozen remote-server API; no local-only caller"
+        )]
         pub(crate) fn warm_vitian(&self) {}
 
         pub(crate) fn clear_vitian_cache(&self) {}

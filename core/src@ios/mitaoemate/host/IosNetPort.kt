@@ -119,7 +119,7 @@ private const val DEFAULT_READ_TIMEOUT_S = 30.0
 /** The whole WebSocket upgrade; NSURLSession stops counting once the socket is open. */
 private const val UPGRADE_TIMEOUT_S = 20.0
 
-/** The largest messages read (NSURLSession's own limit is 1 MB): Convex snapshots, proof frames. */
+/** The largest messages read (NSURLSession's own limit is 1 MB): socket snapshots. */
 private const val MAX_MESSAGE = 64 shl 20
 private const val PROOF_MAX_MESSAGE = 512 shl 10
 
@@ -139,7 +139,7 @@ internal interface WsSink {
 }
 
 /**
- * iOS [NetPort] over NSURLSession: single-hop HTTP, the Convex socket and the account proof's.
+ * iOS [NetPort] over NSURLSession: single-hop HTTP, the WebSocket.
  * Cleartext is up to the app's ATS settings. The system proxy is ignored unless [inspectTraffic]
  * (Developer → Inspect Traffic). Logs nothing: Rust logs each request without secrets.
  */
@@ -148,12 +148,12 @@ class IosNetPort(private val inspectTraffic: Boolean = false) : NetPort {
     private val httpSession = session(http, null)
 
     // Held until [attach], so events that beat Core's constructor wait here, in order.
-    private val convexQueue = NSOperationQueue().apply {
+    private val socketQueue = NSOperationQueue().apply {
         maxConcurrentOperationCount = 1
         suspended = true
     }
-    private val convex = SocketDelegate()
-    private val convexSession = session(convex, convexQueue)
+    private val socket = SocketDelegate()
+    private val socketSession = session(socket, socketQueue)
     private val proof = SocketDelegate()
     private val proofSession = session(proof, null)
 
@@ -163,7 +163,7 @@ class IosNetPort(private val inspectTraffic: Boolean = false) : NetPort {
     private val proofSockets = HashMap<ULong, ProofSocket>()
     private var lastProofId = 0uL
 
-    /** Delivers Convex socket events to [core], the ones from before this call first. */
+    /** Delivers socket events to [core], the ones from before this call first. */
     fun attach(core: Core) = attach(
         object : WsSink {
             override fun onOpen(id: ULong) = core.wsOnOpen(id)
@@ -174,7 +174,7 @@ class IosNetPort(private val inspectTraffic: Boolean = false) : NetPort {
 
     internal fun attach(sink: WsSink) {
         this.sink = sink
-        convexQueue.suspended = false
+        socketQueue.suspended = false
     }
 
     // Runs inside an Objective-C block, where a throw (a closed Core) would end the process.
@@ -224,10 +224,10 @@ class IosNetPort(private val inspectTraffic: Boolean = false) : NetPort {
                 emit { onClosed(id, end.reason) }
             }
         }
-        val task = socketTask(convexSession, url, emptyList(), UPGRADE_TIMEOUT_S, MAX_MESSAGE)
-            ?: return convexQueue.addOperationWithBlock { events.closed(SocketEnd("bad URL")) }
+        val task = socketTask(socketSession, url, emptyList(), UPGRADE_TIMEOUT_S, MAX_MESSAGE)
+            ?: return socketQueue.addOperationWithBlock { events.closed(SocketEnd("bad URL")) }
         lock.withLock { convexSockets[id] = Socket(task) }
-        convex.start(task, events)
+        socket.start(task, events)
     }
 
     override fun wsSend(id: ULong, text: String): Boolean =

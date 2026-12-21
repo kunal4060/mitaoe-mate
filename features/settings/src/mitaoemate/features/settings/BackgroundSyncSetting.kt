@@ -1,129 +1,41 @@
 package mitaoemate.features.settings
 
-import mitaoemate.data.offMain
-import mitaoemate.data.AppStore
-import androidx.compose.foundation.layout.*
-import androidx.compose.material3.*
 import androidx.compose.foundation.background
-import androidx.compose.runtime.*
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.*
 import androidx.compose.ui.unit.dp
-import com.composables.icons.lucide.Check
 import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.RefreshCw
-import kotlinx.coroutines.launch
-import mitaoemate.core.ChangeKind
-import mitaoemate.core.SettingChange
-import mitaoemate.core.SyncHealth
-import mitaoemate.core.syncHourChoices
-import mitaoemate.data.Settings
-import mitaoemate.data.coreFlow
-import mitaoemate.observability.logAction
 import mitaoemate.platform.Platform
-import mitaoemate.ui.AppTheme
-import mitaoemate.ui.ChoiceChip
-import mitaoemate.ui.ConnectedChoice
 import mitaoemate.ui.GroupItem
-import mitaoemate.ui.GroupSegment
 import mitaoemate.ui.ItemSwitch
-import mitaoemate.ui.ListGroup
 
-fun syncPaused(syncAvailable: Boolean): String? = AppStore.view.syncPaused?.takeIf { Settings.current.backgroundSync && syncAvailable }
-
-private fun syncSummary(available: Boolean, on: Boolean, paused: String?): String = when {
-    !available -> "Not available in MITAOE Mate yet"
-    paused != null -> "Paused: $paused"
-    on -> Settings.current.syncHours.let { h -> "Checks ERP every ${if (h == 1) "hour" else "$h hours"} and notifies you of changes" }
-    else -> "Check ERP in the background and notify you of updates"
-}
-
+/**
+ * Background checking, honestly unavailable: signing in to the MITAOE ERP needs the captcha
+ * only the student can solve, so the app cannot fetch new data while it is closed. The row
+ * says that instead of offering a switch that would silently do nothing. Manual refresh
+ * (pull, or More → Fetch all) is the way data updates.
+ */
 @Composable
-fun BackgroundSyncSetting(details: @Composable ColumnScope.(on: Boolean) -> Unit) {
+fun BackgroundSyncSetting() {
     if (!Platform.actions.capabilities.backgroundSync) return
-    val env = LocalSettingsEnv.current
-    val scope = rememberCoroutineScope()
-    val available = env.syncAvailable()
-    val s = Settings.current
-    val on = s.backgroundSync && available
-    val ask = rememberNotificationPermissionRequester(api33Only = true) { granted ->
-        scope.logAction("settings.notifications", "ui.settings", "notification permission", mapOf("granted" to "$granted"))
-    }
-    val set = { value: Boolean ->
-        Settings.set(SettingChange.BackgroundSync(value))
-        if (value) scope.launch { offMain("ui.settings", "sync health") { coreFlow("sync.health") { c, f -> c.setSyncHealth(f, SyncHealth.Active(0u)) } } }
-        scope.launch { offMain("ui.settings", "background sync schedule") { env.applySync() } }
-        if (value) ask()
-        scope.logAction("settings.background_sync", "ui.settings", "background sync ${if (value) "on" else "off"}", mapOf("hours" to "${Settings.current.syncHours}"))
-    }
-    val paused = AppStore.view.syncPaused?.takeIf { on }
-    val tones = AppTheme.tones
     Column(
         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).clip(MaterialTheme.shapes.extraLarge)
-            .background(if (paused != null) tones.warning.subtle else if (on) tones.accentTone.subtle else MaterialTheme.colorScheme.surfaceContainerHigh)
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
             .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 16.dp),
     ) {
         GroupItem(
             "Check for changes",
             "sync.toggle",
             Lucide.RefreshCw,
-            syncSummary(available, on, paused),
-            enabled = available,
-            onClick = { set(!on) },
-            trailing = { ItemSwitch(on, { set(it) }, enabled = available) },
-            on = on,
-            tone = if (paused != null) AppTheme.tones.warning else null,
+            "Not available: ERP sign-in needs a captcha only you can solve, so MITAOE Mate can't fetch in the background. Pull to refresh instead.",
+            enabled = false,
+            trailing = { ItemSwitch(false, {}, enabled = false) },
         )
-        details(on)
-    }
-}
-
-@Composable
-fun SyncOptions() {
-    if (!Platform.actions.capabilities.backgroundSync) return
-    val env = LocalSettingsEnv.current
-    val scope = rememberCoroutineScope()
-    val s = Settings.current
-    val on = s.backgroundSync && env.syncAvailable()
-    val label = @Composable { text: String, top: Boolean ->
-        Text(text, Modifier.padding(top = if (top) 0.dp else 8.dp), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    }
-    ListGroup(null, footer = if (on) null else "Turn on Check for changes to get these") {
-        GroupSegment(Modifier.testTag("settings.sync_options")) {
-            Column(Modifier.alpha(if (on) 1f else 0.5f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                label("How often", true)
-                val choices = remember { syncHourChoices() }
-                ConnectedChoice(
-                    choices.map { it.hours },
-                    s.syncHours,
-                    { h ->
-                        if (!on) return@ConnectedChoice
-                        Settings.set(SettingChange.SyncHours(h))
-                        scope.launch { offMain("ui.settings", "background sync schedule") { env.applySync() } }
-                        scope.logAction("settings.sync_hours", "ui.settings", "sync every $h h", mapOf("hours" to "$h"))
-                    },
-                    tag = "settings.sync_hours",
-                    key = { "$it" },
-                    label = { h -> choices.first { it.hours == h }.label },
-                )
-                label("Tell me about", false)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    for (kind in ChangeKind.entries) {
-                        val active = kind !in s.notifyOff
-                        val name = kind.name.lowercase()
-                        ChoiceChip(
-                            selected = active,
-                            onClick = { Settings.set(SettingChange.Notifies(kind, !active)) },
-                            label = name.replaceFirstChar { it.uppercase() },
-                            modifier = Modifier.testTag("settings.notify.$name"),
-                            icon = if (active) Lucide.Check else null,
-                            enabled = on,
-                        )
-                    }
-                }
-            }
-        }
     }
 }

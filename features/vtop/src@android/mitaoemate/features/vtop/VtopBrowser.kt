@@ -331,7 +331,6 @@ internal class VtopBrowser(
         val name = URLUtil.guessFileName(url, disposition, mime)
         // The web view only on its own thread; DownloadManager's insert off it.
         val referer = view?.url.orEmpty()
-        val outing = listOfNotNull(page?.url, url, view?.url).any { it.lowercase().let { u -> "studentweekendouting" in u || "studentgeneralouting" in u } }
         AppScope.launch { attempt { withContext(Dispatchers.IO) {
             val request = DownloadManager.Request(Uri.parse(url))
                 .addRequestHeader("Cookie", CookieManager.getInstance().getCookie(url).orEmpty())
@@ -344,8 +343,7 @@ internal class VtopBrowser(
                 // storage); Docs.watchDownload moves it to the download folder.
                 .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE)
             val id = context.getSystemService(DownloadManager::class.java).enqueue(request)
-            // Save to Docs under "outing" for outing pages, otherwise "vtop".
-            Docs.watchDownload(context, id, name, if (outing) "outing" else "vtop")
+            Docs.watchDownload(context, id, name, "erp")
         } }.fold(
             {
                 Log.info(SRC, "download started", flow, mapOf("path" to pathOf(url), "mime" to mime.orEmpty()))

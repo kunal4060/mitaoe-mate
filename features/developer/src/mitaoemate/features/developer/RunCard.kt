@@ -23,10 +23,8 @@ import com.composables.icons.lucide.History
 import com.composables.icons.lucide.Leaf
 import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.Mail
-import com.composables.icons.lucide.ShieldCheck
 import com.composables.icons.lucide.X
 import com.composables.icons.lucide.Zap
-import mitaoemate.core.DataSource
 import mitaoemate.core.Route as VtopRoute
 import mitaoemate.core.Run
 import mitaoemate.core.RunStep
@@ -67,7 +65,7 @@ internal fun RunCard(run: Run, container: Color, shape: Shape, modifier: Modifie
                         MiniTrack(run, now)
                         val (text, color) = summaryOf(run, now)
                         Text(text, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall.nums(), color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        RouteGlyph(run.route, run.routeKind, run.source, run.fallback, container)
+                        RouteGlyph(run.route, run.routeKind, run.fallback, container)
                     }
                 }
             }
@@ -130,23 +128,22 @@ private fun MiniTrack(run: Run, now: Long) {
     }
 }
 
-/** Zap for Direct, leaf for Data saver, shield for VITian; a warning dot after a fallback. */
+/** Zap for Direct, leaf for Data saver; a warning dot after a fallback. */
 @Composable
-private fun RouteGlyph(route: String?, routeKind: VtopRoute?, source: DataSource?, fallback: String?, ring: Color) {
+private fun RouteGlyph(route: String?, routeKind: VtopRoute?, fallback: String?, ring: Color) {
     if (route == null && fallback == null) return
     val label = listOfNotNull(route, fallback).joinToString(". ")
-    val tint = if (source == DataSource.VITIAN) AppTheme.tones.accentTone.base else MaterialTheme.colorScheme.onSurfaceVariant
+    val tint = MaterialTheme.colorScheme.onSurfaceVariant
     Box(Modifier.size(20.dp).testTag("route.chip"), Alignment.Center) {
-        Icon(routeIcon(routeKind, source), label, Modifier.size(14.dp), tint = tint)
+        Icon(routeIcon(routeKind), label, Modifier.size(14.dp), tint = tint)
         if (fallback != null) {
             Box(Modifier.align(Alignment.TopEnd).size(8.dp).background(ring, CircleShape).padding(1.dp).background(AppTheme.tones.warning.base, CircleShape))
         }
     }
 }
 
-internal fun routeIcon(route: VtopRoute?, source: DataSource? = null): ImageVector = when {
-    source == DataSource.VITIAN -> Lucide.ShieldCheck
-    route == VtopRoute.PROXY -> Lucide.Leaf
+internal fun routeIcon(route: VtopRoute?): ImageVector = when (route) {
+    VtopRoute.PROXY -> Lucide.Leaf
     else -> Lucide.Zap
 }
 
@@ -160,7 +157,7 @@ private fun summaryOf(run: Run, now: Long): Pair<String, Color> {
     return when {
         last == null -> "" to muted
         run.failed -> (last.reason ?: "Didn't finish") to tones.danger.base
-        run.waiting -> (last.reason ?: "Waiting for the OTP") to muted
+        run.waiting -> (last.reason ?: "Waiting") to muted
         run.steps.all { it.state == StepState.SKIPPED } -> (last.reason?.let { "Skipped · $it" } ?: "Skipped") to muted
         routine && !run.running -> "Loaded from phone" to muted
         last.state == StepState.DONE && last.label.endsWith("notified") -> last.label to tones.success.base
@@ -191,8 +188,9 @@ internal fun stepColor(state: StepState): Color {
         StepState.DONE -> tones.success.base
         StepState.RUNNING -> tones.accent
         StepState.FAILED -> tones.danger.base
-        // Waiting for the OTP is part of signing in: neutral, like a skipped or cached step.
-        StepState.WAITING_OTP, StepState.SKIPPED, StepState.CACHED -> MaterialTheme.colorScheme.outline
+        // Waiting is part of signing in: neutral, like a skipped or cached step.
+        StepState.SKIPPED, StepState.CACHED -> MaterialTheme.colorScheme.outline
+        else -> MaterialTheme.colorScheme.outline
     }
 }
 
@@ -204,10 +202,6 @@ internal fun Modifier.stepFill(state: StepState, shape: Shape): Modifier {
         StepState.RUNNING -> {
             val phase = rememberStripePhase()
             clip(shape).drawBehind { drawRect(stripes(color, phase.value)) }
-        }
-        StepState.WAITING_OTP -> {
-            val alpha = rememberInfiniteTransition(label = "wait").animateFloat(0.6f, 0.25f, infiniteRepeatable(tween(700), RepeatMode.Reverse), label = "wait-alpha")
-            clip(shape).drawBehind { drawRect(color.copy(alpha = alpha.value)) }
         }
         else -> background(color, shape)
     }
@@ -244,9 +238,9 @@ internal fun triggerText(trigger: RunTrigger) = when (trigger) {
     RunTrigger.RETRIED -> "Retried"
     RunTrigger.AUTOMATIC -> "Auto"
     RunTrigger.RETURNED -> "Resumed"
-    RunTrigger.AFTER_OTP -> "After OTP"
     RunTrigger.SIGNED_IN -> "Signed in"
     RunTrigger.TAPPED -> "Tapped"
+    else -> "After sign-in"
 }
 
 @Composable

@@ -152,6 +152,50 @@ pub(crate) fn with_seeded_flow_ids<T>(seed: u64, work: impl FnOnce() -> T) -> T 
     work()
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Per-thread log capture for tests: while set, [`emit`] hands this thread's encoded
+    /// lines here instead of the process-wide `app.jsonl`, so a test asserting on its own
+    /// calls never races parallel tests appending to (and rolling over) the shared file.
+    static TEST_LOG_CAPTURE: std::cell::RefCell<Option<Vec<String>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `work` capturing this thread's log lines (see [`TEST_LOG_CAPTURE`]) and returns
+/// them with its result, restoring any previous capture on exit or panic. `work` must
+/// stay on this thread (a current-thread runtime, as `#[tokio::test]` gives): lines other
+/// threads emit meanwhile still go to the shared file and are not captured.
+#[cfg(test)]
+pub(crate) async fn with_captured_log_lines<T>(work: impl Future<Output = T>) -> (T, Vec<String>) {
+    struct Restore(Option<Vec<String>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            TEST_LOG_CAPTURE.with(|cell| {
+                *cell.borrow_mut() = self.0.take();
+            });
+        }
+    }
+    let prev = TEST_LOG_CAPTURE.with(|cell| cell.borrow_mut().replace(Vec::new()));
+    let _restore = Restore(prev);
+    let result = work.await;
+    let lines = TEST_LOG_CAPTURE.with(|cell| cell.borrow_mut().take().unwrap_or_default());
+    (result, lines)
+}
+
+/// Hands `encoded` (one JSON line, newline included) to this thread's test capture, if
+/// one is running; reports whether it took the line.
+#[cfg(test)]
+fn capture_test_log_line(encoded: &[u8]) -> bool {
+    TEST_LOG_CAPTURE.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        let Some(lines) = slot.as_mut() else {
+            return false;
+        };
+        lines.push(String::from_utf8_lossy(encoded).trim_end().to_owned());
+        true
+    })
+}
+
 struct LogFile {
     path: PathBuf,
     file: File,
@@ -329,6 +373,10 @@ fn emit(sink: &dyn LogSink, level: &str, src: &str, msg: &str, fields: Map<Strin
         return;
     };
     encoded.push(b'\n');
+    #[cfg(test)]
+    if capture_test_log_line(&encoded) {
+        return;
+    }
     let mut guard = locked(&LOG);
     let Some(log) = guard.as_mut() else { return };
     // Logging never breaks the app: a full disk only loses lines.

@@ -17,7 +17,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::common::{opt_cell, require_cell, source_stamp, split_feed, SourceStamp};
+use crate::common::{SourceStamp, opt_cell, require_cell, source_stamp, split_feed};
 use crate::error::{PublicError, PublicResult};
 
 pub const FEED: &str = "contacts";
@@ -41,9 +41,7 @@ impl ContactKind {
             "department" => ContactKind::Department,
             "student-support" | "student support" | "support" => ContactKind::StudentSupport,
             "scholarships" | "scholarship" => ContactKind::Scholarships,
-            "learning-platform" | "learning platform" | "moodle" => {
-                ContactKind::LearningPlatform
-            }
+            "learning-platform" | "learning platform" | "moodle" => ContactKind::LearningPlatform,
             _ => ContactKind::Other(raw.trim().to_string()),
         }
     }
@@ -131,7 +129,10 @@ impl ContactsHub {
     /// Every link-guard warning in the hub (YourDost guess, insecure
     /// http). Empty is the healthy state.
     pub fn warnings(&self) -> Vec<String> {
-        self.contacts.iter().flat_map(|c| c.link_warnings()).collect()
+        self.contacts
+            .iter()
+            .flat_map(|c| c.link_warnings())
+            .collect()
     }
 }
 
@@ -157,16 +158,22 @@ pub fn parse_contacts(text: &str, fetched_at_unix: u64) -> PublicResult<Contacts
         if contact.email.is_none() && contact.phone.is_none() && contact.url.is_none() {
             return Err(PublicError::validation(
                 FEED,
-                format!("contact {:?} publishes no email, phone or URL", contact.name),
+                format!(
+                    "contact {:?} publishes no email, phone or URL",
+                    contact.name
+                ),
             ));
         }
-        if let Some(email) = &contact.email {
-            if !email.contains('@') {
-                return Err(PublicError::layout(
-                    FEED,
-                    format!("contact {:?} email is not an email: {email:?}", contact.name),
-                ));
-            }
+        if let Some(email) = &contact.email
+            && !email.contains('@')
+        {
+            return Err(PublicError::layout(
+                FEED,
+                format!(
+                    "contact {:?} email is not an email: {email:?}",
+                    contact.name
+                ),
+            ));
         }
         contacts.push(contact);
     }

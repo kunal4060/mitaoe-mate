@@ -229,3 +229,34 @@ fn seeded_flow_ids_are_reproducible_and_scoped_per_thread() {
     }
     assert_ne!(first[0], first[1]);
 }
+
+#[tokio::test]
+async fn captured_log_lines_are_this_threads_only() {
+    let ((), lines) = with_captured_log_lines(async {
+        log_event(
+            "info".into(),
+            "ui.test".into(),
+            Some("capture-own".into()),
+            "shown".into(),
+            HashMap::new(),
+        );
+        // A parallel test's line: same pipeline, another thread, not captured.
+        std::thread::spawn(|| {
+            log_event(
+                "info".into(),
+                "ui.test".into(),
+                Some("capture-other".into()),
+                "shown".into(),
+                HashMap::new(),
+            );
+        })
+        .join()
+        .unwrap();
+    })
+    .await;
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains(r#""flow":"capture-own""#), "{}", lines[0]);
+    // The capture is restored afterwards: a later one starts empty.
+    let ((), lines) = with_captured_log_lines(async {}).await;
+    assert!(lines.is_empty(), "{lines:?}");
+}

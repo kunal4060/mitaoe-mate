@@ -1,280 +1,112 @@
 package mitaoemate.features.account
 
-import androidx.compose.animation.AnimatedContent
-import mitaoemate.data.AppStore
-import mitaoemate.data.rejected
-import androidx.compose.foundation.*
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.input.TextFieldLineLimits
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
-import androidx.compose.ui.*
-import androidx.compose.ui.autofill.ContentType
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.*
-import androidx.compose.ui.semantics.*
-import androidx.compose.ui.text.input.*
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
-import com.composables.icons.lucide.Eye
-import com.composables.icons.lucide.KeyRound
+import com.composables.icons.lucide.Info
 import com.composables.icons.lucide.Lock
 import com.composables.icons.lucide.LogOut
 import com.composables.icons.lucide.Lucide
-import com.composables.icons.lucide.User
-import kotlin.coroutines.cancellation.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.IO
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import mitaoemate.core.Core
-import mitaoemate.core.CoreError
-import mitaoemate.core.SignIn
-import mitaoemate.data.AppCore
-import mitaoemate.data.accountVersion
-import mitaoemate.data.coreFlow
-import mitaoemate.data.orNull
-import mitaoemate.data.problemOf
+import mitaoemate.data.AppStore
+import mitaoemate.data.demo
 import mitaoemate.data.signOut
-import mitaoemate.observability.Log
-import mitaoemate.observability.flow
-import mitaoemate.platform.Platform
 import mitaoemate.ui.ACCOUNT
 import mitaoemate.ui.AppDialog
-import mitaoemate.ui.AppTheme
-import mitaoemate.ui.Button
-import mitaoemate.ui.ButtonVariant
 import mitaoemate.ui.GroupItem
 import mitaoemate.ui.ListGroup
 import mitaoemate.ui.LocalUser
 import mitaoemate.ui.Page
-import mitaoemate.ui.PasswordField
-import mitaoemate.ui.StatusChip
-import mitaoemate.ui.heroCookie
-import mitaoemate.ui.rememberHaptics
-import mitaoemate.ui.showToast
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+/**
+ * Account page while ERP login is hard-disabled (docs/RED-TEAM-2.md P0-1): this screen
+ * deliberately has no username/password field, no saved-password reveal and no sign-in
+ * call, so a real MITAOE ERP password cannot be entered or submitted from here. It only
+ * explains the demo-only state and offers sign-out. Restore credential editing only
+ * together with the clean MasterSoft erp-client (manual captcha, no silent re-login).
+ */
 @Composable
 fun AccountScreen() {
-    val scope = rememberCoroutineScope()
-    val focus = LocalFocusManager.current
-    val haptics = rememberHaptics()
-    val saved = LocalUser.current.orEmpty()
-    var username by remember(saved) { mutableStateOf(saved) }
-    var password by remember { mutableStateOf("") }
-    var saving by remember { mutableStateOf(false) }
-    val rejected = AppStore.view.account.rejected
-    val deviceAuth = rememberDeviceAuth()
-    var savedPassword by remember { mutableStateOf<String?>(null) }
-    fun reveal() = deviceAuth.confirm("Show the saved password") {
-        scope.launch {
-            savedPassword = orNull { coreFlow("account.read", Core::savedPassword) }
-            savedPassword?.let { if (password.isEmpty()) password = it }
-        }
-    }
-    val ready = !saving && username.isNotBlank() && password.isNotEmpty()
-
-    fun save() {
-        if (!ready) return
-        focus.clearFocus()
-        val other = !username.trim().equals(saved, ignoreCase = true)
-        val changed = other || password != savedPassword
-        scope.launch {
-            saving = true
-            var flowId = ""
-            try {
-                val result = flow("account.save") { id ->
-                    flowId = id
-                    Log.info("ui.account", "save", id, mapOf("other_account" to "$other"))
-                    withContext(Dispatchers.IO) { AppCore.await().signIn(id, username.trim(), password) }
-                }
-                val done = when (result) {
-                    is SignIn.Done -> true
-                    // OTP entry was removed (phone-only build); the shell cancels any OTP
-                    // challenge Rust raises, so this save does not complete.
-                    is SignIn.NeedsOtp -> false.also {
-                        showToast("OTP sign-in isn't supported", "MITAOE Mate signs in with your ERP username and password on this phone.")
-                    }
-                }
-                Log.info("ui.account", "save result", flowId, mapOf("done" to "$done"))
-                if (done) {
-                    savedPassword = password
-                    // Another student: Rust lets go of the last one's things as it hears the
-                    // switch (`Core.followAccount`), wherever this page is by then.
-                    if (!other) accountVersion++
-                    haptics.confirm()
-                    // Keeps the phone's password manager in step with what ERP just accepted.
-                    if (changed) Platform.passwords.offerSave(username.trim(), password)
-                    showToast("Account saved", "ERP accepted the new details.")
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                haptics.reject()
-                Log.warn("ui.account", "save failed", flowId, mapOf("error" to "${e::class.simpleName}"))
-                if (e is CoreError.InvalidCredentials) {
-                    showToast("Not saved", "ERP didn't accept this username and password.")
-                } else {
-                    problemOf(e, flowId).let { showToast(it.title, it.message) }
-                }
-            } finally {
-                saving = false
-            }
-        }
-    }
-
-    val scheme = MaterialTheme.colorScheme
-    val fieldColors = OutlinedTextFieldDefaults.colors(
-        unfocusedBorderColor = Color.Transparent,
-        disabledBorderColor = Color.Transparent,
-        errorBorderColor = Color.Transparent,
-        disabledContainerColor = Color.Transparent,
-    )
-    val circle = @Composable { icon: ImageVector, error: Boolean ->
-        Box(Modifier.size(42.dp).background(if (error) AppTheme.tones.danger.subtle else scheme.secondaryContainer, CircleShape), Alignment.Center) {
-            Icon(icon, null, Modifier.size(20.dp), tint = if (error) AppTheme.tones.danger.base else scheme.onSecondaryContainer)
-        }
-    }
-    val segment = ListItemDefaults.segmentedShapes(1, 3).shape
-    val passwordError = rejected && password == (savedPassword ?: "")
-
-    var signingOut by remember { mutableStateOf<Boolean?>(null) }
+    val user = LocalUser.current.orEmpty()
+    val demo = AppStore.view.account.demo
+    var signingOut by remember { mutableStateOf(false) }
 
     Page("Account", ACCOUNT) { padding ->
         LazyColumn(contentPadding = padding) {
-            if (saved.isNotBlank()) item { AccountHeader(saved, rejected, null) }
             item {
-                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
-                    Column(Modifier.clip(MaterialTheme.shapes.extraLarge), verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
-                        Box(Modifier.fillMaxWidth().heightIn(min = 68.dp).clip(segment).background(AppTheme.colors.card), Alignment.CenterStart) {
-                            OutlinedTextField(
-                                mitaoemate.ui.rememberSyncedTextFieldState(username) { username = it },
-                                Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp).testTag("account.username").semantics { contentType = ContentType.Username },
-                                enabled = !saving,
-                                label = { Text("Username") },
-                                leadingIcon = { circle(Lucide.User, false) },
-                                keyboardOptions = KeyboardOptions(
-                                    capitalization = KeyboardCapitalization.None,
-                                    autoCorrectEnabled = false,
-                                    keyboardType = KeyboardType.Ascii,
-                                    imeAction = ImeAction.Next,
-                                ),
-                                lineLimits = TextFieldLineLimits.SingleLine,
-                                shape = MaterialTheme.shapes.large,
-                                colors = fieldColors,
-                            )
-                        }
-                        Box(
-                            Modifier.fillMaxWidth().heightIn(min = 68.dp).clip(segment).background(AppTheme.colors.card)
-                                .then(if (passwordError) Modifier.border(2.dp, scheme.error, segment) else Modifier),
-                            Alignment.CenterStart,
-                        ) {
-                            PasswordField(
-                                password,
-                                { password = it },
-                                "Password",
-                                "account.password",
-                                Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
-                                enabled = !saving,
-                                isError = passwordError,
-                                initiallyShown = savedPassword != null,
-                                leadingIcon = { circle(Lucide.Lock, passwordError) },
-                                onKeyboardAction = { save() },
-                                shape = MaterialTheme.shapes.large,
-                                colors = fieldColors,
-                            )
-                        }
-                    }
-                    if (savedPassword == null && password.isEmpty()) {
-                        Button(
-                            if (saving) null else ::reveal,
-                            Modifier.padding(start = 8.dp, top = 4.dp).testTag("account.reveal"),
-                            variant = ButtonVariant.Ghost,
-                            prefix = Lucide.Eye,
-                        ) {
-                            Text("Show the saved password")
-                        }
-                    }
-                    if (rejected) {
+                Column(
+                    Modifier.padding(horizontal = 16.dp, vertical = 12.dp).testTag("account.demo_only"),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        if (demo) "Demo account" else "ERP login isn't available yet",
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                    Text(
+                        "This build is demo-only: it never asks for your MITAOE ERP username " +
+                            "or password, creates no ERP session, and shows sample data only. " +
+                            "Please don't enter your ERP password anywhere in this app; use " +
+                            "the MITAOE ERP website for your real data.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (user.isNotBlank()) {
                         Text(
-                            "ERP rejected the saved password. Enter your current ERP password.",
-                            Modifier.padding(start = 20.dp, top = 8.dp, end = 20.dp),
+                            "Signed in as $user",
                             style = MaterialTheme.typography.bodySmall,
-                            color = scheme.error,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                    }
-                    Button(
-                        if (ready) ::save else null,
-                        Modifier.fillMaxWidth().padding(top = 22.dp).heightIn(min = 62.dp).testTag("account.save"),
-                    ) {
-                        AnimatedContent(saving, contentAlignment = Alignment.Center, label = "account.save") { busy ->
-                            if (busy) {
-                                LoadingIndicator(Modifier.size(26.dp).testTag("account.loading"))
-                            } else {
-                                Text("Save", style = MaterialTheme.typography.titleMedium)
-                            }
-                        }
                     }
                 }
             }
-            // No server account section: local-only build (RED-TEAM-2 P0-2).
             item {
-                ListGroup("Sign out", footer = "Signing out removes your saved login and offline data from this phone.") {
-                    GroupItem("Sign out on this phone", "account.sign_out", Lucide.LogOut, onClick = { signingOut = false })
+                ListGroup("ERP login") {
+                    GroupItem(
+                        "Coming soon",
+                        "account.login_disabled",
+                        Lucide.Lock,
+                        supporting = "Real ERP sign-in is disabled in this build",
+                    )
+                    GroupItem(
+                        "Demo data only",
+                        "account.demo_data",
+                        Lucide.Info,
+                        supporting = "Nothing here is your real timetable, attendance or marks",
+                    )
+                }
+            }
+            item {
+                ListGroup("Sign out", footer = "Signing out removes the demo account and its offline sample data from this phone.") {
+                    GroupItem("Sign out on this phone", "account.sign_out", Lucide.LogOut, onClick = { signingOut = true })
                 }
             }
         }
     }
 
-    signingOut?.let { everywhere ->
+    if (signingOut) {
         AppDialog(
-            { signingOut = null },
-            if (everywhere) "Sign out everywhere?" else "Sign out?",
+            { signingOut = false },
+            "Sign out?",
             "Sign out",
             {
-                signingOut = null
-                signOut(everywhere)
+                signingOut = false
+                signOut(false)
             },
             icon = Lucide.LogOut,
             danger = true,
             confirmTag = "account.sign_out.confirm",
         ) {
-            Text(
-                if (everywhere) "Unlinks all your devices from MITAOE Mate and stops sign-in requests on them. Your login and offline data are also cleared from this phone (your other phones keep their local data)."
-                else "Your saved login and offline data will be removed from this phone.",
-            )
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
-@Composable
-private fun AccountHeader(username: String, rejected: Boolean, server: (@Composable () -> Unit)?) {
-    val scheme = MaterialTheme.colorScheme
-    val tones = AppTheme.tones
-    Row(
-        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).clip(MaterialTheme.shapes.extraLarge)
-            .background(tones.accentTone.subtle).heroCookie().padding(18.dp),
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(Modifier.size(78.dp).background(scheme.primaryContainer, MaterialShapes.Cookie9Sided.toShape()), Alignment.Center) {
-            Icon(Lucide.KeyRound, null, Modifier.size(30.dp), tint = scheme.onPrimaryContainer)
-        }
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(username, style = MaterialTheme.typography.titleLargeEmphasized, color = scheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text("Used to sign in to ERP on this phone", style = MaterialTheme.typography.bodyMedium, color = tones.accentTone.onSubtle)
-            Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (rejected) StatusChip("Needs attention", tones.warning)
-                else StatusChip("Signed in", tones.success)
-                server?.invoke()
-            }
+            Text("The demo account and its offline sample data will be removed from this phone.")
         }
     }
 }

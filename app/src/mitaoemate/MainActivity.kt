@@ -25,15 +25,14 @@ import mitaoemate.data.attempt
 import mitaoemate.data.coreFlow
 import mitaoemate.core.PlatformCleanup
 import mitaoemate.data.offMain
+import mitaoemate.data.Docs
 import mitaoemate.data.Foreground
 import mitaoemate.data.Settings
-import mitaoemate.features.account.RegnoSheet
-import mitaoemate.features.docs.MessImportHost
-import mitaoemate.features.docs.MessImport
-import mitaoemate.features.docs.messFeature
 import mitaoemate.features.settings.currentAppIcon
 import mitaoemate.features.settings.syncAppIconSplash
 import mitaoemate.core.ThemeMode
+import mitaoemate.observability.Log
+import mitaoemate.observability.flow
 import mitaoemate.platform.AndroidPlatformServices
 import mitaoemate.ui.Palette
 import mitaoemate.ui.system.DesignConfig
@@ -120,8 +119,6 @@ class MainActivity : ComponentActivity() {
                     LocalDensity provides density,
                 ) {
                     App()
-                    MessImportHost { openRequest.screen = messFeature.id }
-                    RegnoSheet()
                 }
             }
         }
@@ -157,7 +154,12 @@ class MainActivity : ComponentActivity() {
         } ?: return
         // Only another app's content URI: a file:// path could point into the app's own files.
         if (uri.scheme != "content") return
-        MessImport.shared(uri.toString())
+        // A file shared into MITAOE Mate is kept in Docs, like one picked there.
+        AppScope.launch {
+            attempt { flow("docs.shared") { f -> Docs.import(applicationContext, uri, f) } }
+                .onSuccess { openRequest.screen = "docs" }
+                .onFailure { Log.warn("docs", "shared import failed: ${it::class.simpleName}") }
+        }
     }
 
     private fun opened(intent: Intent?) {
@@ -194,7 +196,7 @@ class MainActivity : ComponentActivity() {
         super.onStop()
         Foreground.stopped()
         AppScope.launch { Widgets.refresh(applicationContext) }
-        AppScope.launch { LiveUpdates.refresh(applicationContext, "live.leave"); LiveUpdates.outings(applicationContext, "live.leave") }
+        AppScope.launch { LiveUpdates.refresh(applicationContext, "live.leave") }
         AppScope.launch { ClassMode.refresh(applicationContext, "classmode.leave") }
     }
 }

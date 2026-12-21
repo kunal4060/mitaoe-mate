@@ -31,15 +31,15 @@ class StringsTest {
             assertNotEquals(pick(en), pick(mr))
             assertTrue(pick(hi).isNotBlank() && pick(mr).isNotBlank())
         }
-        assertTrue(hi.language.complexScript && mr.language.complexScript)
-        assertTrue(!en.language.complexScript)
+        assertTrue(hi.appLanguage.complexScript && mr.appLanguage.complexScript)
+        assertTrue(!en.appLanguage.complexScript)
     }
 
     @Test
     fun featureAndGroupLabels() {
         val hi = appStrings(AppLanguage.Hindi)
         assertEquals(hi.timetable, hi.featureLabel("timetable"))
-        assertEquals(hi.messOrExams, hi.featureLabel("mess_or_exams"))
+        assertNull(hi.featureLabel("mess_or_exams"))
         assertNull(hi.featureLabel("no-such-feature"))
         assertEquals(hi.classesGroup, hi.groupLabel("Classes"))
         assertEquals("Unknown", hi.groupLabel("Unknown"))

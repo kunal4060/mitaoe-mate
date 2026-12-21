@@ -70,13 +70,13 @@ use serde::de::DeserializeOwned;
 use crate::cache_guard::EmptyPolicy;
 use crate::error::{ErpError, ErpResult};
 use crate::http::Request;
-use crate::term::{TermKey, escape_cache_segment};
 use crate::parsers::{
     admit_card, assignments, attendance, attendance_history, course_registered, dashboard,
     disciplinary, exam_registration, exam_schedule, feedback, fees, grievance_history, holidays,
     hostel_fees, internal_marks, internal_marks_detail, marks_details, mentor, notices, od_records,
     placement, profile, results, revaluation_details, student_detail, timetable,
 };
+use crate::term::{TermKey, escape_cache_segment};
 use crate::types::{
     AdmitCardData, AssignmentsData, AttendanceData, AttendanceHistoryData, CourseRegisteredData,
     DashboardData, DisciplinaryData, ExamRegistrationData, ExamScheduleData, FeeStatus,
@@ -374,7 +374,10 @@ impl<T> PageSpec<T> {
         } else {
             // `attendance_history.json` + course arg ->
             // `attendance_history/<course>.json`.
-            let stem = self.cache_file.strip_suffix(".json").unwrap_or(self.cache_file);
+            let stem = self
+                .cache_file
+                .strip_suffix(".json")
+                .unwrap_or(self.cache_file);
             path.push('/');
             path.push_str(stem);
             for arg in self.args {

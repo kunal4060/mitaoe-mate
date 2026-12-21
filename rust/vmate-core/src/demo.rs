@@ -1,12 +1,15 @@
-//! The demo account, for UI tests, demos and store reviews without a VTOP account. Signing in
-//! with [`USERNAME`] and [`PASSWORD`] asks VTOP nothing: it reads the sample pages from the
-//! server (`guides:demo`), and every read page comes from them
-//! ([`Core::demo_page`]). Calls that need a real session (outing writes, downloads, the web view,
-//! forwarding) answer [`unavailable`], and nothing goes to the server.
+//! The demo account, for UI tests, demos and store reviews without an ERP account. Signing in
+//! with [`USERNAME`] and [`PASSWORD`] asks the ERP (and any server) nothing: it opens the
+//! fictional MITAOE sample pages embedded in the app ([`BUNDLE`], `assets/demo.json`), and
+//! every read page comes from them ([`Core::demo_page`]). Calls that need a real session
+//! (outing writes, downloads, the web view, forwarding) answer [`unavailable`].
 //!
-//! The pages are recorded from a real account in a debuggable build: create `demo_record.json`
-//! in the app's data folder and every page fetched is added to it ([`Core::record_demo`]); then
-//! `bun dev/demo.ts` in `backend/` swaps out the personal details.
+//! This build is demo-only and phone-only: there is no backend to download a bundle from
+//! (the old `guides:demo` route and its `backend/guides/demo.json` are not in this repo, and
+//! the local-only stub answers every such call offline), so the bundle ships in the binary.
+//! It is hand-written fictional data in the shape of the pages the app reads — the legacy
+//! read pages plus the ERP-shaped `fees`/`notices` pages — never recorded from a real
+//! account. `demo_record.json` recording ([`Core::record_demo`]) stays for debuggable builds.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::Ordering;
@@ -14,12 +17,10 @@ use std::sync::{Arc, PoisonError};
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use serde_json::value::RawValue;
-use serde_json::{Value, json};
 use tracing::{info, warn};
 
-use crate::device::EdgeError;
-use crate::remote::backend::Kind;
 use crate::{Account, Core, Slot, dev, obs, traced};
 use vmate_domain::account::SignIn;
 use vmate_domain::policy::problem::CoreError;
@@ -28,7 +29,11 @@ use vmate_domain::policy::problem::CoreError;
 pub(crate) const USERNAME: &str = "DEMO2026";
 pub(crate) const PASSWORD: &str = "mitaoemate-demo";
 
-/// The downloaded pages, in the data folder (used by persistent demo sign-in from LoginScreen).
+/// The embedded fictional MITAOE demo bundle: `{schema, pages}` by [`key`]. The only
+/// source demo sign-in and demo preview open; nothing is downloaded.
+pub(crate) const BUNDLE: &str = include_str!("../assets/demo.json");
+
+/// The opened pages, in the data folder (used by persistent demo sign-in from LoginScreen).
 pub(crate) const FILE: &str = "demo.json";
 /// Pure-RAM state for temporary demo preview (zero disk writes).
 pub(crate) struct DemoPreview {
@@ -70,6 +75,24 @@ fn key(name: &str, semester: Option<&str>, args: &[(&str, &str)]) -> String {
         key.push_str(value);
     }
     key
+}
+
+/// The bundle's semester list, which must exist and be non-empty: without it the demo
+/// signs in onto an empty semester picker and no page can be read. An empty or
+/// semesters-less bundle is a broken bundle, refused before any account is installed.
+fn demo_semesters(bundle: &RawBundle) -> Result<vtop_client::types::SemesterData, CoreError> {
+    let list = bundle
+        .pages
+        .get(vtop_client::spec::SEMESTERS.name)
+        .and_then(|raw| serde_json::from_str::<vtop_client::types::SemesterData>(raw.get()).ok())
+        .filter(|list| !list.semesters.is_empty())
+        .ok_or_else(|| {
+            warn!("demo bundle has no semesters page");
+            CoreError::Other {
+                reason: "Couldn't load the demo account data. Try again in a moment.".into(),
+            }
+        })?;
+    Ok(list)
 }
 
 pub(crate) fn is(account: &Account) -> bool {
@@ -153,8 +176,8 @@ impl Core {
     /// the app (or signing out of the preview) restores the student's saved account cleanly.
     pub async fn enter_demo_preview(&self, flow: String) -> Result<(), CoreError> {
         traced("enter_demo_preview", &flow, async {
-            let bytes = self.download_demo_bundle(&flow).await?;
-            self.open_demo_preview(&flow, bytes).await
+            self.open_demo_preview(&flow, BUNDLE.as_bytes().to_vec())
+                .await
         })
         .await
     }
@@ -185,11 +208,9 @@ impl Core {
         // Pre-populate semesters & the initial pick in RAM BEFORE `install(session)` triggers
         // `account_changed()` -> `follow_account`, so `on_account` always sees a picked semester
         // and lands directly in `AppPhase::Ready` instead of racing onto `ChooseSemester`.
+        let list = demo_semesters(&raw_bundle)?;
         let mut files = HashMap::new();
-        if let Some(semesters_raw) = raw_bundle.pages.get(vtop_client::spec::SEMESTERS.name)
-            && let Ok(list) =
-                serde_json::from_str::<vtop_client::types::SemesterData>(semesters_raw.get())
-            && let Some(first) = list.semesters.first()
+        if let Some(first) = list.semesters.first()
             && let (Ok(semesters_bytes), Ok(selected_bytes)) =
                 (serde_json::to_vec(&list), serde_json::to_vec(&first.id))
         {
@@ -253,45 +274,18 @@ impl Core {
         true
     }
 
-    async fn download_demo_bundle(&self, flow: &str) -> Result<Vec<u8>, CoreError> {
-        let bundle = self
-            .public_call(flow, Kind::Query, "guides:demo", json!({}))
-            .await
-            .map_err(|error| {
-                match &error {
-                    EdgeError::Offline => warn!(code = error.code(), "demo not downloaded"),
-                    EdgeError::Status { message, .. } => {
-                        warn!(
-                            code = error.code(),
-                            message = message.as_str(),
-                            "demo not downloaded"
-                        );
-                    }
-                }
-                match error {
-                    EdgeError::Offline => CoreError::Offline,
-                    EdgeError::Status { .. } => CoreError::VtopUnavailable {
-                        reason:
-                            "The demo account isn't available right now. Try again in a moment."
-                                .into(),
-                    },
-                }
-            })?;
-        Ok(bundle.to_string().into_bytes())
-    }
-
-    /// Signs in as the demo account: the sample pages from `server`, then the account saved
-    /// like any other (another student's cached pages go).
+    /// Signs in as the demo account on the embedded bundle, then the account saved
+    /// like any other (another student's cached pages go). No network, no ERP session:
+    /// a fresh install opens the demo offline.
     pub(crate) async fn sign_in_demo(
         &self,
-        flow: &str,
+        _flow: &str,
         account: Account,
     ) -> Result<SignIn, CoreError> {
-        let bytes = self.download_demo_bundle(flow).await?;
-        self.open_demo(account, bytes).await
+        self.open_demo(account, BUNDLE.as_bytes().to_vec()).await
     }
 
-    /// Signs in as the demo account on `bytes`, the downloaded sample pages.
+    /// Signs in as the demo account on `bytes`, the sample pages.
     async fn open_demo(&self, account: Account, bytes: Vec<u8>) -> Result<SignIn, CoreError> {
         let bundle: RawBundle = serde_json::from_slice(&bytes).map_err(|error| {
             warn!(%error, "unreadable demo bundle");
@@ -304,11 +298,20 @@ impl Core {
                 reason: "Update MITAOE Mate to use the demo account.".into(),
             });
         }
+        // Refuse an empty/semesters-less bundle before installing anything: it would
+        // sign in onto an empty picker with no readable page (the old empty bundle).
+        let semesters = demo_semesters(&bundle)?;
         let slot = self.install(crate::Session::new(account, &self.shared)?);
         self.save(&slot, &*slot.read().await);
-        // After the save, which drops the last account's files (this one among them).
+        // After the save, which drops the last account's files (these among them): the
+        // bundle, plus the semester list with the first semester picked, so a fresh
+        // demo lands in Ready like the preview instead of on the semester picker.
         if let Err(error) = self.write_bytes(FILE, &bytes) {
             tracing::warn!(file = FILE, %error, "not saved");
+        }
+        self.write(crate::SEMESTERS, &semesters);
+        if let Some(first) = semesters.semesters.first() {
+            self.write(crate::SELECTED, &first.id);
         }
         obs::set_regno(Some(USERNAME.into()));
         info!(pages = bundle.pages.len(), "demo signed in");

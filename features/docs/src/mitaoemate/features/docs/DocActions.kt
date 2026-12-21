@@ -18,13 +18,10 @@ import com.composables.icons.lucide.ExternalLink
 import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.PencilLine
 import com.composables.icons.lucide.Share2
-import com.composables.icons.lucide.Sheet
 import com.composables.icons.lucide.Trash2
-import com.composables.icons.lucide.Utensils
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import mitaoemate.core.Doc
-import mitaoemate.core.DocKind
 import mitaoemate.data.Docs
 import mitaoemate.data.attempt
 import mitaoemate.observability.Log
@@ -36,8 +33,6 @@ import mitaoemate.ui.LocalContentPadding
 import mitaoemate.ui.Space
 import mitaoemate.ui.rememberAppSheetState
 import mitaoemate.ui.showToast
-
-private val MENU_KINDS = setOf(DocKind.SPREADSHEET, DocKind.PDF, DocKind.IMAGE)
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalComposeUiApi::class)
 @Composable
@@ -77,12 +72,6 @@ internal fun DocActions(doc: Doc, scope: CoroutineScope, onDismiss: () -> Unit) 
                         overflow = TextOverflow.Ellipsis,
                     )
                     Action(Lucide.PencilLine, "Rename", "docs.action.rename") { close { dialog = "rename" } }
-                    if (doc.asMessMenu) {
-                        val label = if (doc.kind == DocKind.SPREADSHEET) "Show as spreadsheet" else "Stop showing as mess menu"
-                        Action(Lucide.Sheet, label, "docs.action.menu") { close { onDismiss(); act("menu") { Docs.setMessMenu(doc.id, false) } } }
-                    } else if (doc.kind in MENU_KINDS) {
-                        Action(Lucide.Utensils, "Show as mess menu", "docs.action.menu") { close { onDismiss(); MessImport.show(doc) } }
-                    }
                     Action(Lucide.Share2, "Share", "docs.action.share") { close { onDismiss(); act("share") { shareSingleDoc(doc) } } }
                     Action(Lucide.ExternalLink, "Open with…", "docs.action.open_with") { close { onDismiss(); act("open_with") { openDocExternally(doc) } } }
                     Action(Lucide.Trash2, "Delete", "docs.action.delete", AppTheme.tones.danger.base, AppTheme.tones.danger.subtle) { close { dialog = "delete" } }

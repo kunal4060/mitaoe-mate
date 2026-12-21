@@ -5,8 +5,6 @@
   <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
   <!-- Downloads/mitaoemate below API 29 (MediaStore takes over from 29). -->
   <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
-  <!-- Device auth before the Account page (platform BiometricPrompt). -->
-  <uses-permission android:name="android.permission.USE_BIOMETRIC" />
   <!-- Background sync's change notifications (asked for when it is turned on, Android 13+). -->
   <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
   <!-- Live updates (LiveUpdates.kt, Android 16+): promoted ongoing notifications; re-armed after a reboot. -->
@@ -17,14 +15,8 @@
   <!-- Settings → Calendar (CalendarSync.kt): classes and exams in the app's own calendar, asked for when it is turned on. -->
   <uses-permission android:name="android.permission.READ_CALENDAR" />
   <uses-permission android:name="android.permission.WRITE_CALENDAR" />
-  <!-- Gmail sign-in keeps the app awake while the student is in the browser (SignInService.kt). -->
-  <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-  <!-- Play Services' QR scanner (QrScanner.kt) visibility on Android 11+. -->
+  <!-- Browser visibility on Android 11+, for opening ERP and update links. -->
   <queries>
-    <intent>
-      <action android:name="com.google.android.gms.mlkit.ACTION_SCAN_BARCODE" />
-    </intent>
-    <!-- Mail forwarding's Gmail links (GmailLinks.kt): the default browser, so they skip the Gmail app. -->
     <intent>
       <action android:name="android.intent.action.VIEW" />
       <category android:name="android.intent.category.BROWSABLE" />
@@ -51,8 +43,7 @@
         <action android:name="android.app.action.AUTOMATIC_ZEN_RULE" />
         <category android:name="android.intent.category.DEFAULT" />
       </intent-filter>
-      <!-- A mess menu shared from, or opened in, any app (MessImport.kt): spreadsheets, PDFs and photos.
-           One that isn't a menu is kept in Docs. -->
+      <!-- A file shared from, or opened in, any app: spreadsheets, PDFs and photos are kept in Docs. -->
       <intent-filter>
         <action android:name="android.intent.action.SEND" />
         <action android:name="android.intent.action.SEND_MULTIPLE" />
@@ -67,7 +58,7 @@
       </intent-filter>
     </activity>
     <!-- The launcher entries, one for each app icon; AppIcon.kt keeps exactly one enabled (yellow at first).
-         Each carries the long-press shortcuts: Timetable, Attendance, Outing. -->
+         Each carries the long-press shortcuts: Timetable, Attendance, Exams. -->
     <activity-alias
         android:name="mitaoemate.IconYellow"
         android:targetActivity="mitaoemate.MainActivity"
@@ -130,8 +121,6 @@
     </activity-alias>
     <!-- A change notification's "Mark as seen" (BackgroundSync.kt). -->
     <receiver android:name="mitaoemate.SeenReceiver" android:exported="false" />
-    <!-- Stop on Wrapped's campus-times notification (BiometricFetch.kt); WorkManager's own cancel intent needs SystemForegroundService, removed below. -->
-    <receiver android:name="mitaoemate.data.BiometricFetchStop" android:exported="false" />
     <!-- Live updates' class alarm and In class's, and re-arming them after a reboot or an update (LiveUpdates.kt). -->
     <receiver android:name="mitaoemate.LiveUpdateReceiver" android:exported="false">
       <intent-filter>
@@ -139,16 +128,8 @@
         <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
       </intent-filter>
     </receiver>
-    <!-- Push from the edge: new FCM tokens and messages (PushService.kt). -->
-    <service android:name="mitaoemate.PushService" android:exported="false">
-      <intent-filter>
-        <action android:name="com.google.firebase.MESSAGING_EVENT" />
-      </intent-filter>
-    </service>
     <!-- WorkManager's foreground service: no worker runs in the foreground, and with its boot receiver Play flags it as a foreground service started at boot (Android 15). -->
     <service android:name="androidx.work.impl.foreground.SystemForegroundService" tools:node="remove" />
-    <!-- Gmail sign-in: awake until Google's redirect and the token exchange, 3 minutes at most. -->
-    <service android:name="mitaoemate.data.SignInService" android:exported="false" android:foregroundServiceType="shortService" />
     <!-- Settings → Assistant: app functions for Android's assistant (AssistantFunctions.kt generates the class and the XML). -->
     <service
         android:name="mitaoemate.MitaoemateFunctions"
@@ -180,13 +161,6 @@
       </intent-filter>
       <meta-data android:name="android.appwidget.provider" android:resource="@xml/exams_widget" />
     </receiver>
-    <!-- Home-screen widget: today's mess menu, the meal on now or next (MessWidget.kt). -->
-    <receiver android:name="mitaoemate.MessWidgetReceiver" android:exported="true" android:label="@string/widget_mess">
-      <intent-filter>
-        <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
-      </intent-filter>
-      <meta-data android:name="android.appwidget.provider" android:resource="@xml/mess_widget" />
-    </receiver>
     <!-- Quick Settings tile that switches In class (ClassTile.kt). -->
     <service
         android:name="mitaoemate.ClassTile"
@@ -210,11 +184,6 @@
           android:value="androidx.startup"
           tools:node="remove" />
     </provider>
-    <!-- Firebase initializes lazily when a server identity exists or an FCM message arrives (Push.ensureFirebase). -->
-    <provider
-        android:name="com.google.firebase.provider.FirebaseInitProvider"
-        android:authorities="${applicationId}.firebaseinitprovider"
-        tools:node="remove" />
     <!-- Shares the log file from the Inspector (share sheet). -->
     <provider
         android:name="androidx.core.content.FileProvider"

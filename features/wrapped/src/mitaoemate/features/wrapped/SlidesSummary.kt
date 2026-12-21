@@ -43,8 +43,8 @@ internal fun reason(t: WrappedTitle, r: WrappedReport): String? = when (t) {
     WrappedTitle.REGULAR -> r.attendance?.let { "${it.percent}% attendance, all semester" }
     WrappedTitle.CLUB_CAPTAIN -> r.onDuty?.let { "${it.classes} classes on OD across ${count(it.days, "day")}" }
     WrappedTitle.LAB_RAT -> r.time?.let { "${(it.labMinutes + 30) / 60} of your ${(it.minutes + 30) / 60} class hours in labs" }
-    WrappedTitle.EXPLORER -> r.outings?.let { "${it.leaves + it.weekends} trips off campus" }
-    WrappedTitle.STAIRMASTER -> r.moves?.let { "${it.floors} floors climbed between classes" }
+    WrappedTitle.EXPLORER -> null // outing-derived; not a MITAOE Mate title
+    WrappedTitle.STAIRMASTER -> null // biometric-punch-derived; not a MITAOE Mate title
     WrappedTitle.NIGHT_OWL -> r.dayHalf?.let { "${it.percent}% of your classes started at 2 PM or later" }
     WrappedTitle.STEADY_CRUISER -> r.attendance?.let { "${it.percent}% across ${count(r.courses, "course")}, no drama" } ?: "You did this semester your own way"
 }
@@ -61,8 +61,8 @@ private fun short(t: WrappedTitle, r: WrappedReport): String = when (t) {
     WrappedTitle.REGULAR -> r.attendance?.let { "${it.percent}% attendance" }
     WrappedTitle.CLUB_CAPTAIN -> r.onDuty?.let { "${it.classes} classes on OD" }
     WrappedTitle.LAB_RAT -> r.time?.let { "${(it.labMinutes + 30) / 60} h of labs" }
-    WrappedTitle.EXPLORER -> r.outings?.let { count(it.leaves + it.weekends, "trip") }
-    WrappedTitle.STAIRMASTER -> r.moves?.let { "${it.floors} floors" }
+    WrappedTitle.EXPLORER -> null
+    WrappedTitle.STAIRMASTER -> null
     WrappedTitle.NIGHT_OWL -> r.dayHalf?.let { "${it.percent}% after 2 PM" }
     WrappedTitle.STEADY_CRUISER -> r.attendance?.let { "${it.percent}% attendance" }
 }.orEmpty()
@@ -228,7 +228,7 @@ private fun Unsealed(r: WrappedReport, c: SlideContext) {
     }
 }
 
-private val SUMMARY_ORDER = listOf("attendance", "mosaic", "streak", "arc", "rhythm", "grades", "degree", "exams", "time", "ffcs", "outings", "roi", "traps", "mixtape")
+private val SUMMARY_ORDER = listOf("attendance", "mosaic", "streak", "arc", "rhythm", "grades", "degree", "exams", "time", "ffcs", "roi", "traps", "mixtape")
 
 private const val SUMMARY_ROWS = 5
 
@@ -245,7 +245,7 @@ internal fun summarySlide(story: List<Slide>) = Slide("summary", null, grades = 
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     val t = r.shownTitle(c.privacy)
     val ranked = story.sortedBy { s -> SUMMARY_ORDER.indexOf(s.name).let { if (it < 0) SUMMARY_ORDER.size else it } }
-    val tiles = rows(ranked.flatMap { it.tiles }.filter { !(c.hide && it.grades) && !(c.privacy.hostel && it.hostel) }).take(SUMMARY_ROWS)
+    val tiles = rows(ranked.flatMap { it.tiles }.filter { !(c.hide && it.grades) }).take(SUMMARY_ROWS)
     // One column, so a title that takes two lines pushes the tiles down; scaled down, centred,
     // only if still taller than the frame.
     Column(Modifier.padding(start = 14.dp, top = 28.dp, end = 14.dp).fillMaxWidth().fitHeight((frame.height - 36f).dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {

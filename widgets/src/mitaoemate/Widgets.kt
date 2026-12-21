@@ -80,7 +80,6 @@ object Widgets {
         TimetableWidget to TimetableWidgetReceiver::class,
         AttendanceWidget to AttendanceWidgetReceiver::class,
         ExamsWidget to ExamsWidgetReceiver::class,
-        MessWidget to MessWidgetReceiver::class,
     )
 
     suspend fun refresh(context: Context) {
@@ -115,7 +114,7 @@ object Widgets {
     /**
      * Redraws [widget] just after its "Now"/"Next" flips ([inMs] from now; null cancels).
      * Widget content is a static snapshot and the 30-minute update period can leave a
-     * finished class or meal labelled "Now"; this boundary alarm is what retires it.
+     * finished class labelled "Now"; this boundary alarm is what retires it.
      * Exact only when the user has granted exact alarms, inexact otherwise.
      */
     suspend fun scheduleBoundary(

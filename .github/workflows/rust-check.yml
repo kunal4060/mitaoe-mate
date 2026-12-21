@@ -59,7 +59,7 @@ jobs:
     # Standalone crate under rust/ (own empty [workspace] table, not a member
     # of the parent workspace), so --workspace above never sees it. Check it
     # separately or it would land with no CI at all.
-    name: erp-proto (standalone crate)
+    name: erp-proto (own-crate check)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     defaults:
@@ -84,8 +84,8 @@ jobs:
       - name: Test
         run: bash ../../scripts/ci-annotate.sh erp-test cargo test
   standalone:
-    # Standalone crates (own [workspace]): public-web data + MCP skeleton.
-    name: ${{ matrix.crate }} (standalone crate)
+    # New MITAOE crates, also checked on their own: public-web data + MCP skeleton.
+    name: ${{ matrix.crate }} (own-crate check)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:

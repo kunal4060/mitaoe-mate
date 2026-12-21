@@ -7,9 +7,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import mitaoemate.core.PageActivity
 import mitaoemate.core.SemesterState
-import mitaoemate.core.ServerAction
 import mitaoemate.core.Semesters
-import mitaoemate.observability.Log
 import mitaoemate.observability.flow
 
 /**
@@ -48,17 +46,9 @@ object SemesterChoice {
     fun pick(id: String) {
         AppScope.launch {
             flow("semesters.select") { f ->
-                if (withContext(Dispatchers.IO) { AppCore.await().semesterPick(f, id) }) sendToServer()
+                withContext(Dispatchers.IO) { AppCore.await().semesterPick(f, id) }
             }
         }
     }
 
-    private fun sendToServer() {
-        AppScope.launch {
-            flow("semesters.server") { f ->
-                attempt { withContext(Dispatchers.IO) { AppCore.await().serverAction(f, ServerAction.SendSemester) } }
-                    .onFailure { Log.info("ui.semesters", "not sent to the server: ${it::class.simpleName}", f) }
-            }
-        }
-    }
 }

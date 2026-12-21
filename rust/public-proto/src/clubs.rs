@@ -15,7 +15,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::common::{opt_cell, require_cell, source_stamp, split_feed, SourceStamp};
+use crate::common::{SourceStamp, opt_cell, require_cell, source_stamp, split_feed};
 use crate::error::{PublicError, PublicResult};
 
 pub const FEED: &str = "clubs";
@@ -30,7 +30,9 @@ pub const EXPECTED_CLUB_CARDS: usize = 22;
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ClubStatus {
     Active,
-    Dormant { since_year: Option<i32> },
+    Dormant {
+        since_year: Option<i32>,
+    },
     /// A fest (Equilibrium, the tech fest), not a club.
     Fest,
     Other(String),

@@ -31,7 +31,6 @@ typealias Problem = mitaoemate.core.Problem
 
 /**
  * SEMESTER_NEEDED: no semester picked yet; the app shows the picker instead of a toast.
- * CONSENT_DENIED: the student cancelled sending their ERP cookie; no toast, only the problem view.
  */
 typealias ProblemKind = mitaoemate.core.ProblemKind
 
@@ -55,8 +54,6 @@ fun interface InspectorOpener {
 
 val LocalInspector = staticCompositionLocalOf { InspectorOpener {} }
 
-fun askedOtp(e: Throwable): Boolean = e is CoreError.OtpRequired
-
 /**
  * [block]'s value or failure, like `runCatching`, but a cancellation still cancels: a
  * cancelled coroutine has to stop, not count as a failed call. Inline, so [block] may suspend
@@ -72,17 +69,9 @@ inline fun <T> attempt(block: () -> T): Result<T> = try {
 
 inline fun <T> orNull(block: () -> T): T? = attempt(block).getOrNull()
 
-/**
- * [cause] of a call to our server in [flow], as the Server and Connected apps screens get it
- * back, so their problem view's Details opens that flow.
- */
-class ServerFailure(val flow: String, override val cause: Throwable) : Exception(cause) {
-    val problem get() = problemOf(cause, flow, server = true)
-}
-
-/** Maps [e] to a [Problem]; [server] prevents server failures from blaming ERP. */
-fun problemOf(e: Throwable, flow: String, server: Boolean = false): Problem =
-    (e as? CoreError)?.let { rustProblemOf(it, flow, server) }
+/** Maps [e] to a [Problem] in words for the student. */
+fun problemOf(e: Throwable, flow: String): Problem =
+    (e as? CoreError)?.let { rustProblemOf(it, flow, false) }
         ?: Problem(ProblemKind.UNEXPECTED, "Something went wrong", UNEXPECTED, flow, retryable = true, userInitiated = true, scope = null)
 
 private const val UNEXPECTED = "Please try again. If this keeps happening, tap Details to report it."

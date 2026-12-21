@@ -295,9 +295,10 @@ mod tests {
         assert!(confirm_json["sentAt"].is_u64());
     }
 
-    /// Known answers pinned before the x25519-dalek 3 / hkdf 0.13 / aes-gcm
-    /// 0.11 bump: RFC 7748 §6.1, RFC 5869 A.1, the vector's shared secret, and
-    /// the edge's box opened as given.
+    /// Known answers: RFC 7748 §6.1, RFC 5869 A.1, the vector's shared
+    /// secret, and the vector box opened as given. The box was re-pinned
+    /// 21 Dec 2026 under the MITAOE `INFO` domain; a box sealed under the
+    /// Vitap Mate domain string must stay rejected.
     #[test]
     fn known_answers() {
         let v = Vector::load();

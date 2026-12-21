@@ -23,7 +23,7 @@ object Foreground {
     /**
      * Activities started and not stopped: a new MainActivity can start before the old one stops.
      * Kept for synchronous reads in `PushService` (before `AppCore.start` on background FCM wake),
-     * `Push.follow`, and `LiveWake`; Rust owns consent cancellation, live-watch pause/resume and
+     * `LiveWake`; Rust owns live-watch pause/resume and
      * the open-app sweep via [mitaoemate.core.Core.appShown].
      */
     private val started = AtomicRef(0)

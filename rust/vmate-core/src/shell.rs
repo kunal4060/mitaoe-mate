@@ -31,7 +31,7 @@ struct Hub {
     /// One per watch, capacity 1: a full one already means "look again".
     wakes: Vec<async_channel::Sender<()>>,
     /// Every view, for tests that check each step.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "remote-server"))]
     history: Vec<Arc<ShellView>>,
 }
 
@@ -46,7 +46,7 @@ impl ShellHub {
         Self(Mutex::new(Hub {
             view: Arc::new(shell_boot(settings)),
             wakes: Vec::new(),
-            #[cfg(test)]
+            #[cfg(all(test, feature = "remote-server"))]
             history: Vec::new(),
         }))
     }
@@ -67,7 +67,7 @@ impl ShellHub {
         }
         next.version = next.version.saturating_add(1);
         hub.view = Arc::new(next);
-        #[cfg(test)]
+        #[cfg(all(test, feature = "remote-server"))]
         {
             let view = hub.view.clone();
             hub.history.push(view);
@@ -124,7 +124,7 @@ impl ShellHub {
     }
 
     /// Every view since the hub began, oldest first.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "remote-server"))]
     pub(crate) fn history(&self) -> Vec<Arc<ShellView>> {
         self.hub().history.clone()
     }

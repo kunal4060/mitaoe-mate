@@ -11,7 +11,6 @@ import mitaoemate.core.DocKind
 import mitaoemate.core.FileLink
 import mitaoemate.data.AppCore
 import mitaoemate.data.Docs
-import mitaoemate.data.askedOtp
 import mitaoemate.data.attempt
 import mitaoemate.data.problemOf
 import mitaoemate.observability.Log
@@ -68,7 +67,6 @@ internal suspend fun openCourseFile(
             }
         }
     }.onFailure { e ->
-        if (askedOtp(e)) return
         showToast("Couldn't get the file", problemOf(e, "").message)
     }
 }

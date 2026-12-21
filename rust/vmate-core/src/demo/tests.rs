@@ -28,7 +28,7 @@ async fn demo_reads_sample_pages_and_never_calls_vtop() {
         "biometric?date=01-Jul-2026":[]
     }}"#;
     fs::write(dir.join(FILE), bundle).unwrap();
-    // Signed in without the sign-in, so the bundle written above stays (see edge_demo_signs_in_and_every_page_reads for Core::new).
+    // Signed in without the sign-in, so the bundle written above stays (see embedded_demo_signs_in_fresh_and_every_page_reads for Core::open).
     let account = Account {
         username: USERNAME.into(),
         password: PASSWORD.into(),
@@ -68,11 +68,8 @@ async fn demo_reads_sample_pages_and_never_calls_vtop() {
         .unwrap();
 }
 
-/// The edge's demo (`/guides/demo.json`), as the app downloads it.
-/// MITAOE Mate scaffold excluded `backend/` (phone-only, no server), so the
-/// upstream bundle is absent; empty bundle until Phase 1 strips demo or a
-/// MITAOE demo bundle replaces it. Tests needing real pages are ignored.
-const EDGE_DEMO: &str = "{\"schema\":1,\"pages\":{}}";
+/// The embedded bundle (`assets/demo.json`), as demo sign-in opens it fresh.
+const EMBEDDED_DEMO: &str = BUNDLE;
 
 /// `key`'s parts: the page's name, its semester and its arguments.
 fn parts(key: &str) -> (&str, Option<&str>, Vec<(&str, &str)>) {
@@ -105,8 +102,7 @@ async fn read<T: DeserializeOwned>(core: &Core, spec: &spec::PageSpec<T>, key: &
 }
 
 #[tokio::test]
-#[ignore = "backend/guides/demo.json excluded from scaffold; Phase 1 strip/demo decision"]
-async fn edge_demo_signs_in_and_every_page_reads() {
+async fn embedded_demo_signs_in_fresh_and_every_page_reads() {
     let dir = std::env::temp_dir().join(format!("vmate-core-edge-demo-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     let data = dir.to_string_lossy().to_string();
@@ -117,7 +113,15 @@ async fn edge_demo_signs_in_and_every_page_reads() {
         password: PASSWORD.into(),
         registration_number: None,
     };
-    let signed = core.open_demo(account, EDGE_DEMO.as_bytes().to_vec()).await;
+    // The exact fresh-install chain LoginScreen drives: sign_in with the demo
+    // constants, no server, no saved bundle on disk beforehand.
+    let signed = core
+        .sign_in(
+            "demo-sign-in".into(),
+            account.username.clone(),
+            PASSWORD.into(),
+        )
+        .await;
     assert_eq!(signed, Ok(SignIn::Done));
     assert_eq!(
         core.account_status(),
@@ -127,13 +131,16 @@ async fn edge_demo_signs_in_and_every_page_reads() {
         }
     );
 
-    let bundle: Bundle = serde_json::from_str(EDGE_DEMO).unwrap();
-    assert!(bundle.schema <= SCHEMA, "the edge's demo needs a newer app");
+    let bundle: Bundle = serde_json::from_str(EMBEDDED_DEMO).unwrap();
+    assert!(
+        bundle.schema <= SCHEMA,
+        "the embedded demo needs a newer app"
+    );
     assert!(!bundle.pages.is_empty());
     for name in spec::names() {
         assert!(
             bundle.pages.keys().any(|key| parts(key).0 == name),
-            "backend/guides/demo.json has no {name} page, so the demo account can't show it"
+            "assets/demo.json has no {name} page, so the demo account can't show it"
         );
     }
     for (key, page) in &bundle.pages {
@@ -142,6 +149,19 @@ async fn edge_demo_signs_in_and_every_page_reads() {
             ($($spec:ident),* $(,)?) => {
                 match parts(key).0 {
                     $(name if name == spec::$spec.name => read(&core, &spec::$spec, key, page).await,)*
+                    // ERP-shaped pages (erp-proto), not legacy read specs yet.
+                    "fees" => {
+                        let fees: erp_proto::types::FeeStatus =
+                            serde_json::from_value(page.clone()).unwrap();
+                        assert!(!fees.rows.is_empty() && fees.balance_paise() > 0);
+                        assert!(core.demo_page::<Value>("fees", None, &[]).await.is_some_and(|p| p.is_ok()));
+                    }
+                    "notices" => {
+                        let notices: erp_proto::types::NoticesData =
+                            serde_json::from_value(page.clone()).unwrap();
+                        assert!(!notices.notices.is_empty());
+                        assert!(core.demo_page::<Value>("notices", None, &[]).await.is_some_and(|p| p.is_ok()));
+                    }
                     name => panic!("{key}: no page {name}"),
                 }
             };
@@ -168,14 +188,30 @@ async fn edge_demo_signs_in_and_every_page_reads() {
             VACATION_OUTING,
         );
     }
-    // The app's own readers, end to end.
+    // The app's own readers, end to end: fresh demo lands with a semester
+    // picked, and the first screens read non-empty data offline.
     let semesters = core.fetch_semesters("demo-semesters".into()).await.unwrap();
     assert!(!semesters.items.is_empty());
+    assert_eq!(
+        semesters.selected.as_deref(),
+        Some(semesters.items[0].id.as_str())
+    );
+    let attendance = core
+        .fetch_attendance("demo-attendance".into())
+        .await
+        .unwrap();
+    assert!(!attendance.courses.is_empty());
+    let timetable = core.fetch_timetable("demo-timetable".into()).await.unwrap();
+    assert!(!timetable.slots.is_empty());
+    let marks = core
+        .fetch_marks("demo-marks".into(), String::new())
+        .await
+        .unwrap();
+    assert!(!marks.courses.is_empty());
     let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
-#[ignore = "backend/guides/demo.json excluded from scaffold; Phase 1 strip/demo decision"]
 fn demo_preview_stays_in_ram_and_preserves_saved_account() {
     let fs = Arc::new(crate::store::fs::InMemoryFs::new());
     let clock = Arc::new(crate::runtime::ManualClock::at(1_750_000_000_000));
@@ -212,7 +248,7 @@ fn demo_preview_stays_in_ram_and_preserves_saved_account() {
     // serves demo pages from RAM, and lands straight in Ready (never races onto PickingSemester).
     core.clone().follow_account("follow".into());
     runtime.step_all();
-    futures_lite::future::block_on(core.open_demo_preview("f", EDGE_DEMO.as_bytes().to_vec()))
+    futures_lite::future::block_on(core.open_demo_preview("f", EMBEDDED_DEMO.as_bytes().to_vec()))
         .unwrap();
     runtime.step_all();
     assert!(core.is_demo_preview());
@@ -346,6 +382,9 @@ fn demo_rejects_malformed_or_missing_required_bundle_fields() {
         "{}",
         r#"{"schema":1}"#,
         r#"{"pages":{}}"#,
+        // The old empty bundle: parses, but signs in onto an empty picker.
+        r#"{"schema":1,"pages":{}}"#,
+        r#"{"schema":1,"pages":{"semesters":{"semesters":[],"update_time":1}}}"#,
         r#"{"error":"bad"}"#,
         "not json",
     ] {

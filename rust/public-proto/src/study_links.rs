@@ -15,7 +15,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::common::{opt_cell, require_cell, source_stamp, split_feed, SourceStamp};
+use crate::common::{SourceStamp, opt_cell, require_cell, source_stamp, split_feed};
 use crate::error::{PublicError, PublicResult};
 
 pub const FEED: &str = "study-links";
@@ -93,12 +93,12 @@ impl StudyLinks {
     /// update the reference, don't display a stale count as current).
     pub fn pyq_count_warning(&self) -> Option<String> {
         for link in self.by_kind(&StudyLinkKind::Pyq) {
-            if let Some(count) = link.item_count {
-                if count != PYQ_PAPER_COUNT_VERIFIED {
-                    return Some(format!(
-                        "PYQ count is {count}, verified reference is {PYQ_PAPER_COUNT_VERIFIED} (21 Dec 2026) — re-verify before displaying"
-                    ));
-                }
+            if let Some(count) = link.item_count
+                && count != PYQ_PAPER_COUNT_VERIFIED
+            {
+                return Some(format!(
+                    "PYQ count is {count}, verified reference is {PYQ_PAPER_COUNT_VERIFIED} (21 Dec 2026) — re-verify before displaying"
+                ));
             }
         }
         None
@@ -125,16 +125,12 @@ pub fn parse_study_links(text: &str, fetched_at_unix: u64) -> PublicResult<Study
             ));
         }
         let item_count = match opt_cell(row, 3) {
-            Some(raw) => Some(
-                raw.replace(',', "")
-                    .parse::<u32>()
-                    .map_err(|_| {
-                        PublicError::layout(
-                            FEED,
-                            format!("study link {title:?} item count is not a count: {raw:?}"),
-                        )
-                    })?,
-            ),
+            Some(raw) => Some(raw.replace(',', "").parse::<u32>().map_err(|_| {
+                PublicError::layout(
+                    FEED,
+                    format!("study link {title:?} item count is not a count: {raw:?}"),
+                )
+            })?),
             None => None,
         };
         let credit_note = opt_cell(row, 4).ok_or_else(|| {

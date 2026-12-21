@@ -15,7 +15,6 @@ import androidx.compose.ui.unit.dp
 import com.composables.icons.lucide.CloudOff
 import com.composables.icons.lucide.Lucide
 import mitaoemate.data.Activity
-import mitaoemate.data.OtpPrompt
 import mitaoemate.data.SemesterChoice
 import mitaoemate.ui.AppTheme
 import mitaoemate.ui.Avatar
@@ -36,12 +35,10 @@ fun ProfileHeader(user: String?, name: String?, vtopPhoto: String?, regno: Strin
     val offline = Activity.offline
     val rejected = AppStore.view.account.rejected
     val number = regno?.takeIf { it.isNotBlank() && !it.equals(user, ignoreCase = true) }
-    val otp by OtpPrompt.challenge.collectAsState()
-    val showOffline = user != null && !rejected && otp == null && offline
+    val showOffline = user != null && !rejected && offline
     val (state, tone) = when {
         user == null -> "Not signed in" to tones.warning
         rejected -> "Needs attention" to tones.warning
-        otp != null -> "OTP waiting" to tones.danger
         showOffline -> "Offline" to tones.warning
         else -> "Signed in" to tones.success
     }

@@ -88,7 +88,7 @@ impl FailureKind {
 
     /// True when the failure counts against the credential attempt
     /// budget and starts a cooldown. Wrong captcha counts: whether the
-    /// ERP counts it toward lockout is unverified [O], so assume it can.
+    /// ERP counts it toward lockout is unverified \[O\], so assume it can.
     pub fn consumes_credential_budget(self) -> bool {
         matches!(
             self,
@@ -393,7 +393,7 @@ impl AttemptGate {
 }
 
 /// Pre-flight check on the typed identifier. The identifier type (PRN vs
-/// roll no. vs email) is unverified [O] and the recon failure was
+/// roll no. vs email) is unverified \[O\] and the recon failure was
 /// exactly a wrong-format identifier, so this warns — it never rejects
 /// on a guessed format and never transforms the value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -472,16 +472,10 @@ mod tests {
                 ErpError::AuthenticationFailed("disabled".into()),
                 FailureKind::InvalidCredentials,
             ),
-            (
-                ErpError::layout("attendance", "drift"),
-                FailureKind::Drift,
-            ),
+            (ErpError::layout("attendance", "drift"), FailureKind::Drift),
             (ErpError::NetworkError, FailureKind::Network),
             (ErpError::ErpServerError("500".into()), FailureKind::Server),
-            (
-                ErpError::InvalidArgument("x".into()),
-                FailureKind::Other,
-            ),
+            (ErpError::InvalidArgument("x".into()), FailureKind::Other),
             (ErpError::ReconPending("fees".into()), FailureKind::Other),
         ];
         for (error, kind) in cases {
@@ -492,7 +486,7 @@ mod tests {
 
     #[test]
     fn no_failure_kind_replays_credentials() {
-        assert!(!AUTOMATIC_CREDENTIAL_REPLAY);
+        const { assert!(!AUTOMATIC_CREDENTIAL_REPLAY) };
         for kind in ALL_KINDS {
             // RetryLater is only ever offered for read failures.
             if matches!(kind.next_step(), NextStep::RetryLater { .. }) {
@@ -515,7 +509,10 @@ mod tests {
             NextStep::ReenterCaptcha
         );
         assert_eq!(FailureKind::LockedOut.next_step(), NextStep::WaitForUnlock);
-        assert_eq!(FailureKind::Drift.next_step(), NextStep::KeepCacheReportDrift);
+        assert_eq!(
+            FailureKind::Drift.next_step(),
+            NextStep::KeepCacheReportDrift
+        );
     }
 
     #[test]
@@ -592,10 +589,7 @@ mod tests {
         let mut gate = AttemptGate::new();
         let permit = gate.begin(true, 1_000).expect("attempt");
         gate.record_failure(permit, FailureKind::LockedOut, Some(900), 1_000);
-        assert_eq!(
-            gate.lock_state(),
-            LockState::Until { until_unix: 1_900 }
-        );
+        assert_eq!(gate.lock_state(), LockState::Until { until_unix: 1_900 });
         assert_eq!(
             gate.begin(true, 1_899).err(),
             Some(GateRefusal::LockedOut {
@@ -634,9 +628,10 @@ mod tests {
     #[test]
     fn restart_recovery_is_conservative_and_state_persists() {
         let mut gate = AttemptGate::new();
-        let permit = gate.begin(true, 1_000).expect("attempt");
         // Process dies with the permit unrecorded; host persists the gate.
-        drop(permit);
+        // The permit is a plain token with no Drop side effect, so it is
+        // simply never recorded — the in-flight state lives in the gate.
+        let _unrecorded_permit = gate.begin(true, 1_000).expect("attempt");
         let json = serde_json::to_string(&gate).expect("serializes");
         let mut restored: AttemptGate = serde_json::from_str(&json).expect("deserializes");
         assert!(restored.attempt_in_flight());

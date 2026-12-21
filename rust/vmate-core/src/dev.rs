@@ -327,10 +327,12 @@ impl Core {
                     .filter(|url| !url.is_empty())
                 {
                     Some(url) => {
-                        let loopback =
-                            url.starts_with("http://127.0.0.1") || url.starts_with("http://localhost");
+                        let loopback = url.starts_with("http://127.0.0.1")
+                            || url.starts_with("http://localhost");
                         let allow_http = debuggable(&self.shared) || loopback;
-                        if !url.starts_with("https://") && !(allow_http && url.starts_with("http://")) {
+                        if !url.starts_with("https://")
+                            && !(allow_http && url.starts_with("http://"))
+                        {
                             return Err(CoreError::Other {
                                 reason: if allow_http {
                                     "Server URL must start with http:// or https://.".to_string()

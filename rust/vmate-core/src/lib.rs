@@ -377,27 +377,83 @@ enum Signed {
 struct Shared {
     route: Mutex<remote::route::State>,
     /// The server's client and its JWT.
+    #[cfg_attr(
+        not(feature = "remote-server"),
+        expect(
+            dead_code,
+            reason = "frozen remote-server state; stub keeps the Shared shape, nothing local reads it"
+        )
+    )]
     backend: Mutex<remote::backend::State>,
     /// Runtime feature flags and live `access:check` subscription ([`remote::access`]).
+    #[cfg_attr(
+        not(feature = "remote-server"),
+        expect(
+            dead_code,
+            reason = "frozen remote-server state; stub keeps the Shared shape, nothing local reads it"
+        )
+    )]
     access: Mutex<remote::access::State>,
     /// Lock-free snapshot of active [`vmate_domain::shell::FeatureFlags`].
     features: remote::access::FeatureFlagsCell,
     /// Evaluated remote client config and its live `config:status` watch ([`remote::config`]).
+    #[cfg_attr(
+        not(feature = "remote-server"),
+        expect(
+            dead_code,
+            reason = "frozen remote-server state; stub keeps the Shared shape, nothing local reads it"
+        )
+    )]
     client_config: Mutex<remote::config::State>,
     /// This build's version code, name and install channel, for the client config.
+    #[cfg_attr(
+        not(feature = "remote-server"),
+        expect(
+            dead_code,
+            reason = "frozen remote-server state; stub keeps the Shared shape, nothing local reads it"
+        )
+    )]
     client_runtime: vmate_domain::client_config::ClientRuntimeInfo,
     /// Pure-RAM temporary demo preview: zero disk writes, leaves real
     /// credentials and cached files untouched.
     demo_preview: Mutex<Option<demo::DemoPreview>>,
     /// One identity fetch at a time ([`remote::backend`]): a refresh token works once.
+    #[cfg_attr(
+        not(feature = "remote-server"),
+        expect(
+            dead_code,
+            reason = "frozen remote-server state; stub keeps the Shared shape, nothing local reads it"
+        )
+    )]
     identity_turn: futures::lock::Mutex<()>,
     /// Serialises `consent.json` disk writes outside [`Shared::consent`] (Level 3 → Level 5).
+    #[cfg_attr(
+        not(feature = "remote-server"),
+        expect(
+            dead_code,
+            reason = "frozen remote-server state; stub keeps the Shared shape, nothing local reads it"
+        )
+    )]
     consent_write: Mutex<()>,
     consent: Mutex<remote::consent::State>,
     /// Connected apps' session requests and how far each got ([`remote::handover`]).
+    #[cfg_attr(
+        not(feature = "remote-server"),
+        expect(
+            dead_code,
+            reason = "frozen remote-server state; stub keeps the Shared shape, nothing local reads it"
+        )
+    )]
     handover: Mutex<vmate_domain::policy::handover_board::Board>,
     /// One registration-number sheet at a time, and the flow that last said "Not now"
     /// ([`remote::regno`]).
+    #[cfg_attr(
+        not(feature = "remote-server"),
+        expect(
+            dead_code,
+            reason = "frozen remote-server state; stub keeps the Shared shape, nothing local reads it"
+        )
+    )]
     regno_ask: futures::lock::Mutex<Option<String>>,
     dev: Option<vmate_domain::dev::DevConfig>,
     /// Without one (host tests), vtop-client's own.
@@ -411,6 +467,13 @@ struct Shared {
     #[cfg(feature = "remote-server")]
     proof: Option<Arc<dyn remote::account_proof::ProofNetwork>>,
     /// This phone's name on the server; `mitaoemate` when none was given.
+    #[cfg_attr(
+        not(feature = "remote-server"),
+        expect(
+            dead_code,
+            reason = "frozen remote-server state; stub keeps the Shared shape, nothing local reads it"
+        )
+    )]
     label: Option<String>,
     /// Without one (host tests), the password is saved as it is.
     cipher: Option<Arc<dyn PasswordCipher>>,
@@ -423,6 +486,13 @@ struct Shared {
     gmail: Mutex<gmail::State>,
     gmail_lock: futures::lock::Mutex<()>,
     /// The VITian-AP backup's session, open sign-in and source plan (`remote/vitian.rs`).
+    #[cfg_attr(
+        not(feature = "remote-server"),
+        expect(
+            dead_code,
+            reason = "frozen remote-server state; stub keeps the Shared shape, nothing local reads it"
+        )
+    )]
     vitian: Mutex<remote::vitian::State>,
     /// Skipped biometric days per `(student, semester)` (`pages/biometric_job.rs`).
     biometric_skipped: Mutex<pages::biometric_job::Skipped>,
@@ -451,7 +521,7 @@ struct Shared {
     /// Current app settings (same `Arc` as `Core::settings`), for consent timeouts and tunables.
     settings: Option<Arc<SettingsStore>>,
     /// The server account proofs are held to, and its roots, in place of VTOP's.
-    #[cfg(all(test, feature = "proof"))]
+    #[cfg(all(test, feature = "proof", feature = "remote-server"))]
     proof_target: Mutex<Option<(String, Vec<vtop_proof::CertificateDer<'static>>)>>,
     /// Answers [`Core::page`] in place of VTOP: spec name and argument values to its JSON.
     #[cfg(test)]
@@ -515,7 +585,7 @@ impl Shared {
             events: Arc::default(),
             runtime,
             settings: None,
-            #[cfg(feature = "proof")]
+            #[cfg(all(feature = "proof", feature = "remote-server"))]
             proof_target: Mutex::default(),
             test_pages: None,
         }
@@ -537,7 +607,7 @@ impl Shared {
             clock_shift_min = dev.clock_shift_min,
             "platform: foreign"
         );
-        let ws = Arc::new(host::WsHub::default());
+        let ws = Arc::new(host::WsHub::new());
         Self {
             client_runtime: vmate_domain::client_config::ClientRuntimeInfo {
                 app_build: config.app_version_code,
@@ -1056,6 +1126,7 @@ impl Core {
     /// Acquires `locks.forwarding` iff `slot` is still the active signed-in session, preserving
     /// strict L2 (`self.slot`) → L3 (`locks.forwarding`) lock order, then releases `self.slot`
     /// immediately so no disk I/O runs while holding `self.slot`.
+    #[cfg(feature = "remote-server")]
     fn lock_forwarding_if_current(
         &self,
         slot: &Arc<Slot>,
@@ -1498,6 +1569,7 @@ fn traced_sync<T>(
 }
 
 /// `value[key] = item`, without the panic `IndexMut` has when `value` is not an object.
+#[cfg(feature = "remote-server")]
 pub(crate) fn json_set(value: &mut serde_json::Value, key: &str, item: serde_json::Value) {
     if value.is_null() {
         *value = serde_json::Value::Object(serde_json::Map::new());

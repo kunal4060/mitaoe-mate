@@ -1,5 +1,5 @@
 # Shared Compose Multiplatform app shell (App, Shell, Nav, NavBar, MoreScreen, Features, Onboarding,
-# UpdatesScreen, Inbox) backed by HostAppActions. Consumed by both app (Android) and iosApp (iOS).
+# UpdatesScreen, Inbox) backed by HostAppActions. Consumed by app (Android).
 product:
   type: kmp/lib
   platforms: [android, iosArm64, iosSimulatorArm64]
@@ -31,9 +31,7 @@ dependencies:
   - //features/grades: exported
   - //features/notices: exported
   - //features/od: exported
-  - //features/outing: exported
   - //features/profile: exported
-  - //features/biometric: exported
   - //features/vtop: exported
   - //features/wrapped: exported
   # Typed back stack and predictive back for the shell (Compose Multiplatform build).

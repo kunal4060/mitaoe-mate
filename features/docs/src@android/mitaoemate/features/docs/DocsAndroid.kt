@@ -17,14 +17,10 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import mitaoemate.core.Doc
-import mitaoemate.core.MessTable
 import mitaoemate.data.Docs
 import mitaoemate.data.attempt
-import mitaoemate.data.messTables
 import mitaoemate.data.readSpreadsheet
 import mitaoemate.observability.Log
 import mitaoemate.observability.flow
@@ -63,46 +59,6 @@ internal actual fun rememberDocImportPicker(onImported: (Doc) -> Unit): () -> Un
         }
     }
     return remember(picker) { { picker.launch(pickable) } }
-}
-
-@Composable
-internal actual fun rememberMessImportPicker(onPicked: (String) -> Unit): () -> Unit {
-    val currentOnPicked by rememberUpdatedState(onPicked)
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
-        uri?.let { currentOnPicked(it.toString()) }
-    }
-    return remember(picker) {
-        {
-            try {
-                picker.launch(pickable)
-            } catch (_: ActivityNotFoundException) {
-                showToast("Can't pick a file", "This phone has no app to choose files with.")
-            }
-        }
-    }
-}
-
-@Composable
-internal actual fun rememberStageMessFile(): suspend (String) -> StagedMessFile {
-    val context = LocalContext.current
-    return remember(context) {
-        { rawUri ->
-            val staged = Docs.stage(context, Uri.parse(rawUri))
-            AndroidStagedMessFile(staged)
-        }
-    }
-}
-
-private class AndroidStagedMessFile(private val staged: Docs.Staged) : StagedMessFile {
-    override val name: String get() = staged.name
-
-    override suspend fun readTables(): List<MessTable>? = withContext(Dispatchers.IO) { messTables(staged.file) }
-
-    override suspend fun saveToDocs(flow: String): Doc = Docs.save(staged.name, staged.mime, staged.file, "import", flow = flow)
-
-    override fun delete() {
-        staged.file.delete()
-    }
 }
 
 @Composable

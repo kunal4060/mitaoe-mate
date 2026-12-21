@@ -6,9 +6,9 @@
 use std::collections::HashMap;
 use std::io;
 use std::path::PathBuf;
+use std::sync::Arc;
 #[cfg(feature = "remote-server")]
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
 #[cfg(feature = "remote-server")]
 use std::sync::{Mutex, PoisonError};
 
@@ -87,6 +87,10 @@ pub(crate) struct WsHub {
 
 #[cfg(feature = "remote-server")]
 impl WsHub {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
     pub(crate) fn register(&self, listener: Arc<dyn ConvexSocketListener>) -> u64 {
         let id = self
             .next_id
@@ -152,6 +156,10 @@ pub(crate) struct WsHub;
 
 #[cfg(not(feature = "remote-server"))]
 impl WsHub {
+    pub(crate) fn new() -> Self {
+        Self
+    }
+
     pub(crate) fn on_open(&self, _id: u64) {}
 
     pub(crate) fn on_text(&self, _id: u64, _text: String) {}

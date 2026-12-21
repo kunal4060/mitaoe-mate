@@ -535,6 +535,7 @@ impl PageWatch {
 
     /// Test-only: number of snapshots currently queued for delivery.
     #[cfg(test)]
+    #[cfg(all(test, feature = "remote-server"))]
     pub(crate) fn pending_len(&self) -> usize {
         self.lock().pending.len()
     }

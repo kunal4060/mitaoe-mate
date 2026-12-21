@@ -686,7 +686,7 @@ private fun DesignLabSection() {
             }
             Spacer(Modifier.height(12.dp))
             SlideToConfirm(
-                label = "Slide to confirm outing",
+                label = "Slide to confirm",
                 confirmedLabel = "Confirmed! Tap to reset",
                 confirmed = confirmed,
                 onConfirm = { confirmed = true },

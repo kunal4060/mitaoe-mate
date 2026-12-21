@@ -5,15 +5,9 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharingStarted
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import mitaoemate.core.Core
-import mitaoemate.core.OtpChallenge
 import mitaoemate.core.PageActivity
 import mitaoemate.core.PageContent
 import mitaoemate.core.PageId
@@ -102,7 +96,7 @@ class PageHandle<T> internal constructor(
 
     /**
      * Fetches fresh data in a flow `<id>.refresh`; [trigger] says why (`pull`, `button`, `retry`,
-     * `otp`, ...); [user] false for automatic ones (their failure is [Problem.userInitiated]
+     * ...); [user] false for automatic ones (their failure is [Problem.userInitiated]
      * false: no toast by default). Never throws (but cancellation): a failure goes into
      * [PageActivity.Stale], or [PageState.Failed] with nothing cached. A refresh while one runs
      * joins it.
@@ -225,12 +219,10 @@ internal fun PageContent.payload(): Any = when (this) {
     is PageContent.Grades -> data
     is PageContent.GradeHistory -> data
     is PageContent.Profile -> data
-    is PageContent.GeneralOuting -> data
-    is PageContent.VacationOuting -> data
-    is PageContent.WeekendOuting -> data
-    is PageContent.Biometric -> data
     is PageContent.CoursePage -> data
     is PageContent.CourseView -> data
+    // Pages MITAOE Mate does not have (the ERP has no outing or biometric-punch module).
+    else -> error("page not part of MITAOE Mate")
 }
 
 private fun problemIn(status: PageStatus): Problem? = when (status) {
@@ -298,32 +290,6 @@ internal fun <T> rememberPageHandle(page: PageId, item: String, extract: (PageCo
         onDispose { handle.close() }
     }
     return handle
-}
-
-/**
- * OTP entry was removed from this phone-only build. Rust can still raise a challenge
- * ([challenge]) when ERP asks for a code; the shell cancels it at once via [cancel] and
- * tells the student OTP sign-in isn't supported, so no call waits on a prompt that
- * will never be shown.
- */
-object OtpPrompt {
-    /** The challenge already cancelled: hidden at once, before Rust hears. */
-    private val dismissed = MutableStateFlow<ULong?>(null)
-
-    val challenge: StateFlow<OtpChallenge?> =
-        combine(AppStore.flow, dismissed) { view, closed -> view.otp?.takeIf { it.id != closed } }
-            .stateIn(AppScope, SharingStarted.Eagerly, AppStore.flow.value.otp)
-
-    val pending: Boolean get() = challenge.value != null
-
-    /** Drops Rust's pending challenge so the waiting call ends instead of hanging. */
-    fun cancel() {
-        dismissed.value = AppStore.flow.value.otp?.id
-        AppScope.launch {
-            // A failure (signed out meanwhile, or nothing pending) is in the log already.
-            attempt { coreFlow("otp.cancel", Core::cancelOtp) }
-        }
-    }
 }
 
 /**
