@@ -286,7 +286,7 @@ changes which term is "current" for badges/widgets/inbox.
      read in v1; submit in v1.1 under §7.1 of ARCHITECTURE (form
      extracted fresh, review, confirm, one POST, read-back). Fee
      linkage (backlog exam fee in `fees` rows) shown as printed;
-     payment stays WebView/HDFC only.
+     no in-app payment (read-only display; payment is out of scope).
   3. **Re-exam** — admit card seat + exam TT row join the regular
      exam surfaces, labelled Backlog/Re-Medial as printed.
   4. **Result update** — the new grade arrives via Result Details

@@ -36,10 +36,15 @@ val featureGroups: List<Pair<String, List<Feature>>> = listOf(
     "Classes" to listOf(timetableFeature, attendanceFeature, coursePageFeature),
     "Exams and results" to listOf(examsFeature, admitCardFeature, marksFeature, gradesFeature, odFeature),
     "Campus" to listOf(calendarFeature, noticesFeature, feesFeature),
-    "Tools" to listOf(docsFeature, profileFeature, vtopFeature),
+    "Tools" to listOf(docsFeature, profileFeature),
 )
 
-val features: List<Feature> = featureGroups.flatMap { it.second } + wrappedFeature
+// vtopFeature (in-app ERP browser) is deliberately in NO group: it must not
+// appear in More or in tabChoices (fullScreen already excludes it there)
+// until real ERP login lands. It stays registered so its route resolves
+// through the available() gate below (hidden for the demo account) instead
+// of falling through to an ungated screen.
+val features: List<Feature> = featureGroups.flatMap { it.second } + wrappedFeature + vtopFeature
 
 val builtIns: List<Feature> = listOf(
     Feature(MORE, "More", Lucide.LayoutGrid) {},

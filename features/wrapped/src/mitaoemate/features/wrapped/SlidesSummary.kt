@@ -311,7 +311,7 @@ private fun Receipt(r: WrappedReport, c: SlideContext) {
         Text(
             listOfNotNull(
                 r.semesterName.uppercase(),
-                listOfNotNull(name, "MITAOE AMARAVATI").joinToString(" · "),
+                listOfNotNull(name, "MITAOE ALANDI, PUNE").joinToString(" · "),
                 "${day(r.firstDay).uppercase()} → ${day(r.lastDay).uppercase()} · ${r.spanDays} DAYS",
             ).joinToString("\n"),
             Modifier.padding(top = 4.dp), style = mono.copy(fontSize = 10.5.sp, textAlign = TextAlign.Center),

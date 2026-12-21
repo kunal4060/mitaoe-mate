@@ -73,7 +73,7 @@ internal fun GradeDetailsPanel(course: GradeCourse, details: GradeDetails?, load
                 }
             }
             section.marks.forEachIndexed { i, mark ->
-                if (i > 0) HorizontalDivider(color = scheme.outlineVariant.copy(alpha = 0.6f))
+                if (i > 0) HorizontalDivider(color = scheme.outlineVariant)
                 MarkRow(mark, insights)
             }
         }

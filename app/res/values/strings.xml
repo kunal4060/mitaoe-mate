@@ -69,12 +69,12 @@
   <string name="hide_password">Hide password</string>
   <string name="sign_in">Sign in</string>
   <string name="signing_in">Signing in…</string>
-  <string name="login_subtitle">Your timetable, attendance and marks from the MITAOE ERP, on your phone. Sign in with your MITAOE ERP account.</string>
+  <string name="login_subtitle">Your timetable, attendance and marks from the MITAOE ERP, on your phone. ERP login is coming soon — explore the demo meanwhile.</string>
   <string name="login_subtitle_paused">Your timetable, attendance and marks from the MITAOE ERP, on your phone.</string>
   <string name="enter_username">Enter your ERP username</string>
   <string name="enter_password">Enter your ERP password</string>
   <string name="credentials_rejected">The MITAOE ERP didn\'t accept this username and password</string>
-  <string name="trouble_signing_in">Trouble signing in? Check that you can sign in on the MITAOE ERP website, then try again here.</string>
+  <string name="trouble_signing_in">Need your real ERP data today? Open the MITAOE ERP website and sign in there.</string>
   <string name="open_erp">Open ERP</string>
   <string name="try_demo">Try demo account</string>
   <string name="opening_demo">Opening demo…</string>
@@ -82,7 +82,7 @@
   <string name="couldnt_check">Couldn\'t check right now</string>
   <string name="couldnt_open_demo">Couldn\'t open demo</string>
   <string name="try_again_moment">Try again in a moment.</string>
-  <string name="login_disclaimer">Unofficial app: MITAOE Mate is not affiliated with MITAOE or MasterSoft. Sign in with your own MITAOE ERP login.\n\nYour credentials stay on this device, sealed in the Android Keystore. They are never sent to any server of ours — only to the MITAOE ERP itself when you sign in.\n\nThe ERP asks for a captcha at sign-in, so the app shows it for you to solve; it never solves it for you. When your ERP session expires, the app won\'t silently sign you back in — it will ask you to sign in again.</string>
+  <string name="login_disclaimer">Unofficial app: MITAOE Mate is not affiliated with MITAOE or MasterSoft.\n\nERP login coming soon — demo only in this build. This build never asks for your MITAOE ERP username or password, and it creates no ERP session. Please don\'t enter your ERP password anywhere in this app.\n\nThe demo opens sample data so you can look around. It is not your ERP account and shows none of your real timetable, attendance or marks.</string>
   <string name="choose_semester">Choose your semester</string>
   <string name="choose_semester_body">The app shows this semester\'s timetable, attendance and marks. You can change it later in Settings.</string>
   <string name="appearance">Appearance</string>

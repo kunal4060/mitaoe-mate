@@ -63,7 +63,7 @@ data class DesignConfig(
         fontId = fontId.ifBlank { FONT_SANS },
         motionId = motionId.ifBlank { MOTION_EXPRESSIVE },
         cornerScale = cornerScale.coerceIn(0f, 1.5f),
-        borderScale = borderScale.coerceIn(0f, 2f),
+        borderScale = borderScale.coerceIn(0.5f, 2f), // floor: borders never vanish (boundary contrast)
         shadowScale = shadowScale.coerceIn(0f, 2f),
         densityScale = densityScale.coerceIn(0.85f, 1.15f),
         atmosphereIntensity = atmosphereIntensity.coerceIn(0f, 1f),

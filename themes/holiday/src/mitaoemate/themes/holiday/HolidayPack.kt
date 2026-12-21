@@ -465,8 +465,8 @@ object HolidayFrostSurfaceRenderer : SurfaceRenderer {
 
         val baseBorder = borderColor ?: when (role) {
             SurfaceRole.TilePrimary -> scheme.primary.copy(alpha = 0.45f)
-            SurfaceRole.Panel -> scheme.outlineVariant.copy(alpha = if (dark) 0.52f else 0.65f)
-            else -> scheme.outlineVariant.copy(alpha = if (dark) 0.62f else 0.78f)
+            SurfaceRole.Panel -> scheme.outlineVariant
+            else -> scheme.outlineVariant
         }
         val goldColor = goldAccentColor(dark)
         val goldFactor = when (role) {
@@ -992,7 +992,7 @@ object HolidayGlowControlRenderer : ControlRenderer {
         } else {
             Brush.linearGradient(
                 colors = listOf(
-                    scheme.outlineVariant.copy(alpha = 0.75f),
+                    scheme.outlineVariant,
                     FrostWhite.copy(alpha = (if (dark) 0.16f else 0.65f) * frost),
                 ),
             )
@@ -1494,7 +1494,7 @@ private fun FestiveSlideToConfirmImpl(
             colors = listOf(
                 FrostWhite.copy(alpha = (if (dark) 0.25f else 0.75f) * frost),
                 goldColor.copy(alpha = 0.58f * (0.35f + 0.65f * gold)),
-                scheme.outlineVariant.copy(alpha = 0.5f),
+                scheme.outlineVariant,
             ),
         )
         val thumbRim = Brush.verticalGradient(

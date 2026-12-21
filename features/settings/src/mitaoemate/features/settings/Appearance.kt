@@ -369,7 +369,7 @@ internal fun StylePresetCard(
                 .width(116.dp)
                 .clip(cardShape)
                 .background(scheme.surfaceContainerHigh)
-                .border(2.dp, if (selected) scheme.primary else scheme.outlineVariant.copy(alpha = 0.45f), cardShape)
+                .border(2.dp, if (selected) scheme.primary else scheme.outlineVariant, cardShape)
                 .selectable(selected, role = Role.RadioButton, onClick = onClick)
                 .testTag("settings.style.${preset.id}")
                 .padding(8.dp),

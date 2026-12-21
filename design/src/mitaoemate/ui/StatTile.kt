@@ -45,7 +45,7 @@ fun StatTile(
                     Icon(it, null, Modifier.size(14.dp), tint = tone?.base ?: scheme.onSurfaceVariant)
                     Spacer(Modifier.width(Space.xs))
                 }
-                Text(label, style = MaterialTheme.typography.labelMedium, color = fg.copy(alpha = 0.75f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(label, style = MaterialTheme.typography.labelMedium, color = fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             Text(value, style = MaterialTheme.typography.titleLargeEmphasized.nums(), color = fg, maxLines = 1)
         }

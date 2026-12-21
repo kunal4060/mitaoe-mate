@@ -319,7 +319,7 @@ object HairlineFlatSurfaceRenderer : SurfaceRenderer {
     ) {
         val scheme = MaterialTheme.colorScheme
         val design = LocalDesign.current
-        val stroke = borderColor ?: scheme.outlineVariant.copy(alpha = if (role == SurfaceRole.Panel) 0.55f else 0.9f)
+        val stroke = borderColor ?: scheme.outlineVariant
         val width = (1f * design.config.borderScale).coerceIn(0.5f, 2.5f).dp
         val flatFill = when (role) {
             SurfaceRole.TilePrimary -> fill
@@ -546,7 +546,7 @@ fun DefaultSlideToConfirm(
             .height(56.dp) // 48dp thumb + 4dp pad each side (was 52dp track / 44dp thumb)
             .clip(shapes.pill)
             .background(trackFill)
-            .border(1.dp, scheme.outlineVariant.copy(alpha = 0.5f), shapes.pill)
+            .border(1.dp, scheme.outlineVariant, shapes.pill)
             .onSizeChanged { trackWidthPx = (it.width - thumbPx - padPx * 2f).coerceAtLeast(1f) },
         contentAlignment = Alignment.Center,
     ) {
@@ -619,7 +619,7 @@ object ExpressiveNavBarRenderer : NavBarRenderer {
         val barShape = LocalDesign.current.shapes.pill
 
         val barBg = scheme.surfaceContainerHigh.copy(alpha = if (dark) 0.96f else 0.97f)
-        val barRim = scheme.outlineVariant.copy(alpha = if (dark) 0.55f else 0.65f)
+        val barRim = scheme.outlineVariant
         val restPillFill = if (dark) scheme.onSurface.copy(alpha = 0.13f) else scheme.primaryContainer.copy(alpha = 0.72f)
         val restPillRim = if (dark) scheme.onSurface.copy(alpha = 0.10f) else scheme.primary.copy(alpha = 0.16f)
         val glassRim = if (dark) scheme.onSurface.copy(alpha = 0.42f) else scheme.primary.copy(alpha = 0.52f)

@@ -164,6 +164,86 @@ coordinator (and the manual maintenance bot for verified fmt/lock commits).
   `4b79a2d3`; Rust deny + fmt green, erp clippy + workspace tests still red,
   so Loop 1 is not complete.
 
+## Current state (synced with README, 21 Dec 2026 review-fix pass)
+
+README.md Status is the public statement; this section is the same state
+with evidence, so the two cannot drift. Where older entries below
+(design-review / red-team-2 summaries, Loop 1 snapshot) disagree with
+this section, this section wins and the older entry is history.
+
+- **Demo-only build; ERP login hard-disabled** (README Status).
+  `features/login/.../LoginScreen.kt` has no username/password field;
+  its only sign-in call passes the demo constants (`DEMO_USERNAME`,
+  LoginScreen.kt:101,267) and it shows `loginSubtitleDemo` /
+  `loginDisclaimerDemo` (LoginScreen.kt:149,214). The non-demo login
+  strings in `design/.../Strings.kt` + `app/res/values{,-hi,-mr}` now
+  carry the same demo-truthful copy, so no string in the tree promises
+  sign-in/sealing/captcha behaviour that is not built.
+- **Phone-only, no server baked in.** `mise.toml:52,76` unset
+  `VMATE_SERVER_URL`; `.github/workflows/android-build.yml:69` builds
+  local-only. Legacy server code compiles only behind the
+  off-by-default `remote-server` feature (`rust/vmate-core/Cargo.toml:15`,
+  `default = []`).
+- **No payment anywhere.** erp-proto: payment menu labels are
+  excluded-only (`EXCLUDED_MENU_LABELS`, `rust/erp-proto/src/pagespec.rs:124-127`),
+  `HOSTEL_FEES` spec disabled/out of registry (pagespec.rs:636-646;
+  asserted in `rust/erp-proto/tests/fixtures.rs:581`), no gateway field
+  (`rust/erp-proto/src/types.rs:615,663`). LIFECYCLE.md no longer
+  describes a payment WebView/HDFC path.
+- **ERP (vtop) feature out of navigation.** Not in any More group and
+  not in `tabChoices` (fullScreen); registered only so its route stays
+  behind the demo `available()` gate (`shell/src/mitaoemate/Features.kt`).
+  Wrapped share card reads "MITAOE ALANDI, PUNE"
+  (`features/wrapped/.../SlidesSummary.kt:314`); remaining "Amaravati"
+  hits are legacy VTOP test fixtures + historical docs, not user-facing.
+- **CI proof is exactly:** App Build green once (#22, `4b79a2d3`);
+  Rust Check last evidenced RED (#15, `b6ad6bcb`); Maintenance green
+  once (#1, pre job-split shape). No newer run is evidenced in-repo;
+  local edits since are unverified until CI runs on them (VM has no
+  cargo/Android SDK). Loop 1 is therefore still incomplete.
+
+## Exact remaining blockers (evidence, 21 Dec 2026)
+
+1. **Rust Check not green on any current head.** Last evidence #15:
+   erp-proto clippy 1 error (`tests/fixtures.rs:494`, E0277) so erp
+   tests never ran; workspace tests 474 passed / 4 failed / 2 ignored.
+   The fixtures.rs:494 line now reads `items.contains(&label)` with
+   `items: &[&str]` (pagespec.rs:94), which is type-correct on
+   inspection — but that is not a CI result. Blocker closes only with
+   a green Rust Check run on the same head as a green App Build.
+2. **The 4 failing vmate-core tests are still in the tree** (purge
+   code, delete/rewrite — do not fix in place):
+   `demo::tests::demo_preview_stays_in_ram_and_preserves_saved_account`
+   (`rust/vmate-core/src/demo/tests.rs:215`), two `remote::backend::auth`
+   tests (`.../remote/backend/auth/tests.rs:63,105`), and
+   `tests::calls_log_ms_and_outcome_without_secrets`
+   (`rust/vmate-core/src/tests.rs:40`).
+3. **P0-2 purge not done:** `mod gmail; mod otp; mod remote;` still in
+   `rust/vmate-core/src/lib.rs:73,80,82` (gated, not deleted). Gate
+   stays open until deletion or Kunal's D1 delete-vs-freeze decision;
+   README's "removal tracked as P0 purge" is the accurate wording.
+4. **Real ERP login blocked on erp-client:** erp-proto is a Rust
+   workspace member (`rust/Cargo.toml:5`) but nothing in
+   `shell/`, `core/` or `app/` module.yaml depends on an ERP data
+   layer, and there is no MasterSoft client with manual captcha /
+   no-silent-re-login yet. Until then demo-only (P0-1 gate) stands;
+   P0-4 (auth failure taxonomy) and P0-5 (TermKey) gate that wiring.
+5. **Maintenance job-split unproven:** verify/commit token isolation
+   (P0-3) is in `.github/workflows/maintenance.yml` and its verify
+   step now mirrors all six rust-check feature-isolation checks, but
+   no dispatch of the split shape is evidenced; first green manual
+   dispatch is the proof. `rust/erp-proto/Cargo.lock` still does not
+   exist as a standalone file (workspace lock covers it as a member;
+   isolated-job `--locked` relies on that).
+6. **P0-6 / planner:** ERP OD/attendance rule unmeasured, so no
+   attendance planner ships; ERP-printed values only. Open questions
+   for Kunal unchanged: WebView manual-navigation to payment pages,
+   v1 OD apply via WebView vs records-only (PLAN §4d).
+
+The P0 checkboxes in the red-team-2 summary below are gates, not a
+status board: P0-1 is mitigated by demo-only, P0-3 implemented-but-
+unproven (blocker 5), P0-2/4/5/6 open as above.
+
 ## Verification loops (numbers, appended per loop)
 
 - Loop 1 / Phase 0.5 (in progress; snapshot 21 Dec 2026 ~16:45 IST).

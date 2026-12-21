@@ -17,6 +17,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.platform.*
 import androidx.compose.ui.unit.Density
 import androidx.core.content.IntentCompat
+import kotlinx.coroutines.launch
 import mitaoemate.core.AppPhase
 import mitaoemate.data.AppCore
 import mitaoemate.data.AppStore

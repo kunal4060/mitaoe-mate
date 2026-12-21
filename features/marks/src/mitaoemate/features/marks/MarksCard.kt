@@ -145,7 +145,7 @@ private fun Assessments(course: MarksCourse, insights: Boolean) {
                 )
             }
             course.assessments.forEachIndexed { i, assessment ->
-                if (i > 0) HorizontalDivider(color = scheme.outlineVariant.copy(alpha = 0.6f))
+                if (i > 0) HorizontalDivider(color = scheme.outlineVariant)
                 AssessmentRow(assessment, latest = insights && i == course.latest, insights = insights, modifier = Modifier.testTag("marks.course.${course.key}.assessment.$i"))
             }
         }

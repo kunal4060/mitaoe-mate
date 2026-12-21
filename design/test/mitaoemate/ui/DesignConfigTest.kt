@@ -64,7 +64,7 @@ class DesignConfigTest {
         assertEquals(EXPRESSIVE_ID, raw.presetId)
         assertEquals(ATMOSPHERE_NONE, raw.atmosphereId)
         assertEquals(1.5f, raw.cornerScale)
-        assertEquals(0f, raw.borderScale)
+        assertEquals(0.5f, raw.borderScale)
         assertEquals(2f, raw.shadowScale)
         assertEquals(0.85f, raw.densityScale)
         assertEquals(1f, raw.atmosphereIntensity)

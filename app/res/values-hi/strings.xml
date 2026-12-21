@@ -69,12 +69,12 @@
   <string name="hide_password">पासवर्ड छिपाएँ</string>
   <string name="sign_in">साइन इन करें</string>
   <string name="signing_in">साइन इन हो रहा है…</string>
-  <string name="login_subtitle">MITAOE ERP से आपकी समय-सारणी, उपस्थिति और अंक, आपके फ़ोन पर। अपने MITAOE ERP खाते से साइन इन करें।</string>
+  <string name="login_subtitle">MITAOE ERP से आपकी समय-सारणी, उपस्थिति और अंक, आपके फ़ोन पर। ERP लॉगिन जल्द आ रहा है — तब तक डेमो देखें।</string>
   <string name="login_subtitle_paused">MITAOE ERP से आपकी समय-सारणी, उपस्थिति और अंक, आपके फ़ोन पर।</string>
   <string name="enter_username">अपना ERP यूज़रनेम डालें</string>
   <string name="enter_password">अपना ERP पासवर्ड डालें</string>
   <string name="credentials_rejected">MITAOE ERP ने यह यूज़रनेम और पासवर्ड स्वीकार नहीं किया</string>
-  <string name="trouble_signing_in">साइन इन में दिक्कत है? पहले MITAOE ERP वेबसाइट पर साइन इन करके देखें, फिर यहाँ फिर कोशिश करें।</string>
+  <string name="trouble_signing_in">आज अपना असली ERP डेटा चाहिए? MITAOE ERP वेबसाइट खोलकर वहाँ साइन इन करें।</string>
   <string name="open_erp">ERP खोलें</string>
   <string name="try_demo">डेमो खाता आज़माएँ</string>
   <string name="opening_demo">डेमो खुल रहा है…</string>
@@ -82,7 +82,7 @@
   <string name="couldnt_check">अभी जाँच नहीं हो पाई</string>
   <string name="couldnt_open_demo">डेमो नहीं खुल पाया</string>
   <string name="try_again_moment">थोड़ी देर में फिर कोशिश करें।</string>
-  <string name="login_disclaimer">अनौपचारिक ऐप: MITAOE Mate का MITAOE या MasterSoft से कोई संबंध नहीं है। अपने ही MITAOE ERP लॉगिन से साइन इन करें।\n\nआपकी लॉगिन जानकारी इसी डिवाइस पर रहती है, Android Keystore में सुरक्षित। वह हमारे किसी सर्वर पर कभी नहीं भेजी जाती — केवल साइन इन के समय MITAOE ERP को ही भेजी जाती है।\n\nERP साइन इन पर कैप्चा माँगता है, इसलिए ऐप वह आपको हल करने के लिए दिखाता है; वह आपके लिए कभी हल नहीं करता। जब आपका ERP सत्र समाप्त होगा, ऐप चुपचाप फिर साइन इन नहीं करेगा — वह आपसे फिर साइन इन करने को कहेगा।</string>
+  <string name="login_disclaimer">अनौपचारिक ऐप: MITAOE Mate का MITAOE या MasterSoft से कोई संबंध नहीं है।\n\nERP लॉगिन जल्द आ रहा है — इस बिल्ड में केवल डेमो है। यह बिल्ड आपका MITAOE ERP यूज़रनेम या पासवर्ड कभी नहीं माँगता, और कोई ERP सत्र नहीं बनाता। कृपया इस ऐप में कहीं भी अपना ERP पासवर्ड न डालें।\n\nडेमो नमूना डेटा खोलता है ताकि आप देख सकें। वह आपका ERP खाता नहीं है और आपकी असली समय-सारणी, उपस्थिति या अंक नहीं दिखाता।</string>
   <string name="choose_semester">अपना सेमेस्टर चुनें</string>
   <string name="choose_semester_body">ऐप इस सेमेस्टर की समय-सारणी, उपस्थिति और अंक दिखाता है। आप बाद में सेटिंग्स में इसे बदल सकते हैं।</string>
   <string name="appearance">रूप-रंग</string>

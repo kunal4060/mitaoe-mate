@@ -73,7 +73,7 @@ fun Tile(
             }
             Spacer(Modifier.weight(1f).heightIn(min = 14.dp))
             Text(title, style = MaterialTheme.typography.titleMediumEmphasized, color = contentColor)
-            Text(text, style = MaterialTheme.typography.bodySmall, color = if (primary) contentColor.copy(alpha = 0.72f) else scheme.onSurfaceVariant)
+            Text(text, style = MaterialTheme.typography.bodySmall, color = if (primary) contentColor else scheme.onSurfaceVariant)
             action()
         }
     }

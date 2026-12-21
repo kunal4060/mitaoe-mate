@@ -69,12 +69,12 @@
   <string name="hide_password">पासवर्ड लपवा</string>
   <string name="sign_in">साइन इन करा</string>
   <string name="signing_in">साइन इन होत आहे…</string>
-  <string name="login_subtitle">MITAOE ERP मधील तुमचे वेळापत्रक, हजेरी आणि गुण, तुमच्या फोनवर. तुमच्या MITAOE ERP खात्याने साइन इन करा.</string>
+  <string name="login_subtitle">MITAOE ERP मधील तुमचे वेळापत्रक, हजेरी आणि गुण, तुमच्या फोनवर. ERP लॉगिन लवकरच येत आहे — तोपर्यंत डेमो पहा.</string>
   <string name="login_subtitle_paused">MITAOE ERP मधील तुमचे वेळापत्रक, हजेरी आणि गुण, तुमच्या फोनवर.</string>
   <string name="enter_username">तुमचे ERP युजरनेम टाका</string>
   <string name="enter_password">तुमचा ERP पासवर्ड टाका</string>
   <string name="credentials_rejected">MITAOE ERP ने हे युजरनेम आणि पासवर्ड स्वीकारले नाही</string>
-  <string name="trouble_signing_in">साइन इनमध्ये अडचण आहे? आधी MITAOE ERP वेबसाइटवर साइन इन करून पहा, मग इथे पुन्हा प्रयत्न करा.</string>
+  <string name="trouble_signing_in">आज तुमचा खरा ERP डेटा हवा आहे? MITAOE ERP वेबसाइट उघडून तिथे साइन इन करा.</string>
   <string name="open_erp">ERP उघडा</string>
   <string name="try_demo">डेमो खाते वापरून पहा</string>
   <string name="opening_demo">डेमो उघडत आहे…</string>
@@ -82,7 +82,7 @@
   <string name="couldnt_check">आत्ता तपासता आले नाही</string>
   <string name="couldnt_open_demo">डेमो उघडता आला नाही</string>
   <string name="try_again_moment">थोड्या वेळाने पुन्हा प्रयत्न करा.</string>
-  <string name="login_disclaimer">अनधिकृत अ‍ॅप: MITAOE Mate चा MITAOE किंवा MasterSoft शी कोणताही संबंध नाही. तुमच्याच MITAOE ERP लॉगिनने साइन इन करा.\n\nतुमची लॉगिन माहिती याच डिव्हाइसवर राहते, Android Keystore मध्ये सुरक्षित. ती आमच्या कोणत्याही सर्व्हरवर कधीही पाठवली जात नाही — फक्त साइन इन करताना MITAOE ERP कडेच पाठवली जाते.\n\nERP साइन इन करताना कॅप्चा मागतो, म्हणून अ‍ॅप तो तुम्हाला सोडवायला दाखवतो; तो तुमच्यासाठी कधीही सोडवत नाही. तुमचे ERP सत्र संपल्यावर अ‍ॅप गुपचूप पुन्हा साइन इन करणार नाही — ते तुम्हाला पुन्हा साइन इन करायला सांगेल.</string>
+  <string name="login_disclaimer">अनधिकृत अ‍ॅप: MITAOE Mate चा MITAOE किंवा MasterSoft शी कोणताही संबंध नाही.\n\nERP लॉगिन लवकरच येत आहे — या बिल्डमध्ये फक्त डेमो आहे. हे बिल्ड तुमचे MITAOE ERP युजरनेम किंवा पासवर्ड कधीही मागत नाही, आणि कोणतेही ERP सत्र बनवत नाही. कृपया या अ‍ॅपमध्ये कुठेही तुमचा ERP पासवर्ड टाकू नका.\n\nडेमो नमुना डेटा उघडतो जेणेकरून तुम्ही पाहू शकता. ते तुमचे ERP खाते नाही आणि तुमचे खरे वेळापत्रक, हजेरी किंवा गुण दाखवत नाही.</string>
   <string name="choose_semester">तुमचा सेमिस्टर निवडा</string>
   <string name="choose_semester_body">अ‍ॅप या सेमिस्टरचे वेळापत्रक, हजेरी आणि गुण दाखवतो. तुम्ही नंतर सेटिंग्जमध्ये ते बदलू शकता.</string>
   <string name="appearance">रूप</string>

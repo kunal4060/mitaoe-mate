@@ -351,7 +351,7 @@ fun ThemeStudioScreen() {
                         ParamSliderRow(
                             label = "Border weight",
                             value = config.borderScale,
-                            range = 0f..2f,
+                            range = 0.5f..2f,
                             valueText = "${(config.borderScale * 100).roundToInt()}%",
                             onChange = { v -> update { it.copy(borderScale = v) } },
                         )
@@ -573,7 +573,7 @@ private fun LiveThemePreviewCard(modifier: Modifier = Modifier) {
             .fillMaxWidth()
             .height(228.dp)
             .clip(design.shapes.extraLarge)
-            .border(1.dp, scheme.outlineVariant.copy(alpha = 0.55f), design.shapes.extraLarge),
+            .border(1.dp, scheme.outlineVariant, design.shapes.extraLarge),
     ) {
         BackdropHost(
             enabled = design.needsBackdrop,
