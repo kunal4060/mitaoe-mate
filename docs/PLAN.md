@@ -1,4 +1,4 @@
-# MITAOE Mate — Plan (revised, red-team loop 1 + ERP recon loop 2 + MCP loop 3)
+# MITAOE Mate — Plan (revised, red-team loop 1 + ERP recon loop 2 + MCP loop 3 + web second pass loop 4)
 
 Unofficial student companion for MIT Academy of Engineering (MITAOE), Alandi, Pune.
 Copy-first from Vitap Mate (MIT licensed, github.com/itsAster0/vitap-mate), same design
@@ -6,30 +6,56 @@ language and same data technique, own name/branding/icon, MITAOE MasterSoft ERP 
 layer built after recon. Companion docs: [DESIGN-AUDIT.md](DESIGN-AUDIT.md) (design
 claims verified against clone code), [PLAN-REVIEW.md](PLAN-REVIEW.md) (critic's 31
 findings F1–F31; §12 maps every finding to the change made here), SCREENS.md,
-RUST-CORE.md, CI.md, ERP-DATA-LAYER.md, BRANDING.md, COORDINATION.md.
+RUST-CORE.md, CI.md, ERP-DATA-LAYER.md, BRANDING.md, COORDINATION.md,
+[LIFECYCLE.md](LIFECYCLE.md) (continuity design: semester/session rollover
++ archiving, backlog/revaluation history, parser drift, app updates,
+cache migration, account switch, graduation/alumni, maintainer succession;
+proposed hooks and open decisions L1–L10 there — it does not decide D2).
 
 > **ERP RECON DONE (21 Dec 2026, loop 2).** Real MasterSoft ERP mapped
 > (`mitaoe.mastersofterp.in`, session-encrypted paths, page-spec navigation):
-> Academic (Online Payment, Online Payment Hostel, Student Complete Detail,
+> Academic (Online Payment + Online Payment Hostel — payment pages,
+> OUT OF SCOPE per the no-payment decision below — Student Complete Detail,
 > Student Information, Course Registration, Feedback, OD Apply), Examination
 > (Revaluation, Backlog Reg, Re-Medial Reg, EXAM REGISTRATION, Admit Card),
-> Administration (Grievance). **No library, mess or transport module exists —
-> dropped permanently.** §4 is now the recon-verified feature map (E1–E24);
+> Administration (Grievance). **No library, mess or transport ERP module
+> exists — dropped permanently as ERP features** (public surfaces: loop 4). §4 is now the recon-verified feature map (E1–E24);
 > rows still marked UNVERIFIED are listed there explicitly. Kunal's scope
 > call: **all ERP data into the app — jitna le sakte hain utna sab** — v1 is
 > read-all; writes (OD apply, grievance, feedback, registrations) are
-> read-first, write-later with two-step confirm; payment only via ERP
-> WebView/HDFC, never handling card data (§4d). No credentials, login or real
+> read-first, write-later with two-step confirm; **no payment in app**
+> (Kunal, 21 Dec 2026, like Vitap Mate) — fees read-only only (§4d). No credentials, login or real
 > student data are recorded in this doc.
 >
 > **MCP SERVER: YES (21 Dec 2026, loop 3).** Kunal asked whether an MCP
 > server like Vitap Mate's will also be made — it will (§4e). Same Rust
-> core, read-only tools first, writes later and off by default, payment
-> never via MCP. It is phased **after** the core app data layer works
+> core, read-only tools first, writes later and off by default, no
+> payment in app or via MCP. It is phased **after** the core app data layer works
 > (parsers verified against the real ERP) and priced separately in §9 —
 > it does not enter the v1 read-all total (37–61 focused days) and does
 > not block v1. The v1 app itself stays phone-only with no backend; MCP
 > is an opt-in surface beside it, local-stdio first (§4e, gate D3).
+
+> **NO PAYMENT IN APP (21 Dec 2026, Kunal).** Do not copy/build the
+> payment part — exactly like Vitap Mate, which does not do payments. No
+> Online Payment / Online Payment Hostel flows, no HDFC gateway, no
+> Pay Now / pay button, no payment WebView — in the app or via MCP.
+> Fees **read-only display stays** (total/paid/balance/due/instalments/
+> fine as printed). The ERP payment pages exist (recon fact) but are
+> **OUT OF SCOPE — not parsed, not navigated to**. This supersedes every
+> earlier WebView/HDFC payment-handoff line in this plan (§4d).
+>
+> **WEB SECOND PASS (21 Dec 2026, loop 4).** Public-web findings are now
+> folded into §3b/§4b/§9 (package Q, post-v1, not in the v1 total):
+> calendar events, MSE timetable parser, fee calculator, contacts hub,
+> alumni jobs, currency-checked mess menu, clubs and PYQ/notes links are
+> ready to build from verified public feeds. This corrects loop 2's
+> shorthand: library/mess/transport have **no ERP module** (still true),
+> but mess/transport have public-web surfaces (§4b) and the library OPAC
+> must **not** be embedded (IP-only HTTP). PYQs are no longer "cut /
+> unsourced": the GitHub org `mitaoe` pyqs repo (5,795 papers) is the
+> source, deep-link only with permission/credit. Exam dates are never
+> hard-coded (calendar-vs-timetable MSE conflict, §3b).
 
 **Revision stance (21 Dec 2026).** The first draft planned around two unknowns as if
 retired: MasterSoft's actual login/data shape, and whether this renamed tree compiles
@@ -57,6 +83,7 @@ as a decision gate with an owner — not silently assumed.
 | `app/` size | 59 files (the §2 table's earlier "61 / 3,186" mixed counts; LOC figures in §2 are upstream HEAD text LOC, file counts are this tree — do not add them together) |
 | ERP recon | **DONE (loop 2).** Menu/dashboard/Complete-Detail tabs mapped (§4); session-encrypted paths + page-spec navigation confirmed. Still UNVERIFIED: captcha/session-lifetime/lockout mechanics, identifier name (PRN vs roll), SGPA/grade scale (Result/Marks pages exist but were empty), IA/MSE/ESE scheme, assignment detail beyond dashboard count. **No credentials held or used from chat; no real data in docs/fixtures** (§5) |
 | Local build | This VM has no Android SDK and no cargo. Nothing compiles locally. GitHub Actions is the compiler (§8) — and **no green CI run of this tree exists yet** (F9) |
+| Public web (second pass, 21 Dec 2026) | Only 2 subdomains found (**verified**): `moodle`, `alumni` (alumni has a public jobs feed with salary bands). No public results/exam-form/fee/placement/transport portals, faculty directory or class timetable (**verified** absence in search) — ERP is the route (**inferred**). Detail + guards in §3b/§4b |
 | README drift | README still claims "today-first home, attendance rings", which the audit corrects (below). Fixing README's corrected claims is a Phase 1 task (F30); this plan does not touch README |
 
 Corrections to the README's shorthand, verified in code (full detail in DESIGN-AUDIT.md):
@@ -161,27 +188,30 @@ actually exists, re-scopes the old "true MVP" cut. **v1 = read-all**:
 login/session + dashboard widgets + timetable (code-only) + attendance
 (subject table, date-wise PRESENT/ABSENT/OD popup, app-side 75% line) +
 internal marks (component popup) + Result/Marks (empty-state until ERP
-posts) + academic fees + hostel fees + notices/news + exam TT/registration
+posts) + academic fees + hostel fees (both read-only display, §4d) + notices/news + exam TT/registration
 status/admit card + revaluation/backlog/re-medial status + Complete Detail
 profile tabs + Course Registered + OD records + placement + holidays +
 assignments count + mentor-mentee + grievance history + feedback status +
 Open-ERP WebView. That is E1–E20 + E24 in §4a, read-only.
 **v1.1 = write-later** (§4d): OD apply, grievance submit, feedback submit,
 exam/backlog/re-medial/course registration submits — each read-first,
-two-step confirm, read-back verification. **Payment is never native**:
-ERP WebView → HDFC only, app never sees/stores/logs card data.
+two-step confirm, read-back verification. **No payment in app**
+(Kunal, 21 Dec 2026, like Vitap Mate): fees are read-only display only;
+the ERP's Online Payment pages are OUT OF SCOPE — not parsed, not
+navigated to (§4d).
 
 | Cut / deferred | Why | Re-entry criterion |
 |---|---|---|
-| Library, mess, transport | **No such ERP module (recon-verified)** | Permanent drop; only a new ERP module revives |
+| Library, mess, transport **as ERP features** | **No such ERP module (recon-verified)** | Permanent drop as ERP features. Public-web surfaces are separate (§4b, loop 4): mess menu (currency-checked), PMPML transport info; library OPAC **not embedded** (IP-only HTTP) |
 | Outing pass, biometric punches | No MITAOE equivalent in ERP menu | Permanent drop (OD Apply is the real flow, E14) |
 | 6 copied theme packs + Theme Studio | Surface through every rename; Expressive carries design | v1 shipped + maintainer budget |
 | Widgets, change inbox, background sync (E21–E23) | Session lifetime still unmeasured | Measured session ≥ ~24 h, lockout policy known |
+| Payment (Online Payment / Online Payment Hostel flows, HDFC gateway, pay button, payment WebView) | **Kunal's decision, 21 Dec 2026: no payment in app, like Vitap Mate (§4d)**; fees read-only display stays | Only an explicit reversal by Kunal |
 | Developer module in release | Data-exfiltration surface (F26) | Debug/internal only, always |
 | Wrapped, coursepage-as-LMS, account/server features | No ERP LMS/server equivalent; Subjects hub replaces coursepage | Recon evidence + own approval |
-| PYQs | No ERP source found in recon; provenance/hosting unverified | Legitimate source + hosting + owner (§4b) |
+| PYQs / notes | No ERP source; public source found loop 4: GitHub org `mitaoe` (pyqs 5,795 papers, cp-reminders active, notes site) (**verified**) | Deep-link only, with permission/credit; no bundling/scraping (§4b P3) |
 | SGPA planner / grade maths | Result/Marks empty in recon; scale UNVERIFIED | ERP posts results + scale sourced |
-| Curriculum/clubs/support directory | Public-web long tail, unverified | Each source verified individually |
+| Curriculum/clubs/contacts + other public feeds | Sources verified loop 4 (§4b): 22 club cards, Equilibrium fest, contacts/alumni/calendar/fee feeds | Package Q post-v1 (§9); stale-source guards in §3b |
 | MCP server (§4e) | Decided YES, but it is only as good as the parsers under it | Core data layer verified vs real ERP (G–I done); local stdio first, hosted remote only via gate D3 |
 
 Kept-module justification: `design`, `shell`, `core`, `app`,
@@ -189,7 +219,8 @@ Kept-module justification: `design`, `shell`, `core`, `app`,
 (docs = notice attachments/admit-card/slip viewer), `features/calendar`
 (holidays + exam TT), plus new feature modules per SCREENS.md (fees,
 hostel-fees, notices, od, placement, holidays, assignments, mentor,
-grievance, feedback).
+grievance, feedback). Public-feed screens (SCREENS.md #28–33) are post-v1
+package Q modules, not v1 kept modules.
 
 ### 2b. Kotlin modules
 
@@ -210,7 +241,7 @@ grievance, feedback).
 | `features/settings` | 17 / 3,048 | Shrink: Appearance + essentials; Theme Studio + Tabs editor post-v1 |
 | `features/login` | 24 / 3,532 | Adapt hard: LoginScreen shape + **captcha entry UX** (§5); drop OTP sheet/Gmail forwarding/**invite gate** (F23) unless recon proves an OTP step |
 | `features/docs` | 19 / 2,666 | PDF viewer/list for notice attachments, admit card, registration slip |
-| `features/calendar` | 10 / 732 | Adapt: Holiday List + Exam TT dates from ERP (E16/E10); no curated calendar needed for holidays |
+| `features/calendar` | 10 / 732 | Adapt: Holiday List + Exam TT dates from ERP (E16/E10), plus public calendar events + MSE timetable parser post-v1 (P4/P5) — **never hard-code exam dates**; show source + date (§3b) |
 | `features/coursepage` | 14 / 954 | Adapt → Subjects / Course Registered hub (credits/flags/slip, E13); no LMS files assumed |
 | `features/account` | 20 / 3,318 | **Drop** (backup/connected apps/handover — server features; consent copy describing dead data flows must not ship, F23) |
 | `features/vtop` | 17 / 3,305 | Shrink to an "Open ERP" WebView escape hatch (also the F24 verify-in-portal path and F6 WebView-login fallback); never ship VTOP branding |
@@ -308,10 +339,45 @@ exists. Prefer the detail page's printed values; dashboard = summary.
 ### 3b. Public web (no login)
 
 College-website PDFs/pages, cache-first with long TTLs, readable offline — **only
-for sources verified first** (URL, stability, terms; F28). Unverified public-web
-features do not enter the feature table as commitments; §4b marks each one's status.
-Stale fee/exam data is a correctness hazard (F24): public-web content carries its
-source URL + fetch date on screen.
+for sources verified first** (URL, stability, terms; F28). §4b marks each feed's
+status; every finding below is from the **second-pass public web check,
+21 Dec 2026**, labelled **verified** (directly observed) or **inferred**
+(conclusion drawn from what was/wasn't found). Stale fee/exam/menu data is a
+correctness hazard (F24): public-web content carries its source + fetch/
+publication date on screen, and ERP-printed values always win over public ones.
+
+- **Surface area is small (verified):** only 2 subdomains — `moodle` and
+  `alumni`; alumni carries a public jobs feed with salary bands. No public
+  results, exam-form, fee, placement or transport portals, and no public
+  faculty directory or class timetable (**verified** absence in search) —
+  so results/forms/fees/placement transactions stay ERP-only (**inferred**),
+  timetable stays ERP-only, and a contacts hub lists only published contacts.
+- **Exam dates are never hard-coded (verified conflict):** the academic
+  calendar said MSE 21–28 Sep, the actual MSE timetable ran 5–9 Oct.
+  Rule (**inferred** policy): parse published timetables (P5), show
+  source + publication date, and let a newer timetable supersede calendar
+  windows; calendar events (P4) are labelled provisional where they are
+  windows, not timetables.
+- **Stale-source guards (verified dates, inferred policy):** the mess-menu
+  PDF exists but is dated **2024-25** — check currency before shipping and
+  never present a non-current menu as today's (P9). Placement numbers
+  conflict by year — always cite **year + source** next to any public
+  placement figure (P12). FY 2026-27 fee is **₹2,12,737** (verified) — the
+  fee calculator's reference figure (P6), never a substitute for the
+  student's ERP-printed balance (E7).
+- **Do-not-embed / do-not-guess (verified):** library OPAC is IP-only HTTP —
+  do **not** embed it until it has proper HTTPS; link-out at most with a
+  warning, or omit (P11). No MITAOE YourDost URL was found — do not link a
+  guessed URL (omit until a published URL exists). Ranangan has no official
+  page — do not build for it; TEDx is dormant since 2023 — label dormant
+  or omit from active fest lists (P2).
+- **Reference facts (verified):** new branch Electronics & Computer, 2026
+  intake 120 (branch lists/pickers must include it; no fee/curriculum
+  assumptions for it until published); hostel 4 blocks / 386 seats;
+  transport is PMPML only, routes 119/200/327/344/360/361/B2; scholarships
+  via MahaDBT 2.0; 22 club cards; Equilibrium is the tech fest; GitHub org
+  `mitaoe` hosts pyqs (5,795 papers), cp-reminders (active) and a notes
+  site — deep-link only with permission/credit (P3).
 
 ### 3c. Mock source — capped (F29)
 
@@ -326,10 +392,13 @@ Play-review/screenshot path, and must never be confusable with real data.
 
 ## 4. Feature map — recon-verified vs unverified (loop 2)
 
-**Scope call (Kunal): all ERP data into the app.** Every menu item, dashboard
-widget and Complete-Detail tab below maps to a feature; nothing readable is
-left behind. Writes follow §4d (read-first, write-later, two-step confirm);
-payment is WebView/HDFC only.
+**Scope call (Kunal): all ERP data into the app — except payment.**
+Every menu item, dashboard widget and Complete-Detail tab below maps to a
+feature; nothing readable is left behind. The one exception is payment
+(21 Dec 2026, like Vitap Mate): the Online Payment / Online Payment
+Hostel pages exist in the ERP but are OUT OF SCOPE — not parsed, not
+navigated to. Writes follow §4d (read-first, write-later, two-step
+confirm); fees are read-only display only (§4d).
 
 **Still UNVERIFIED (do not assert):** IA/MSE/ESE scheme and lab/project
 variants; SGPA/CGPA formula + grade scale (Result/Marks tabs exist but were
@@ -349,15 +418,15 @@ line, never as an ERP rule, until sourced from the rulebook.
 | E4 | Timetable: Today's TT (Slot, CCode), Class TT Mon–Sat | **Verified** | **Code-only: no faculty, no room** — never invent them. Course name joined from E13 by CCode |
 | E5 | Internal Marks: per-subject, component popup (Type, Obtained, Max) | **Verified** | Render components generically from popup; no assumed IA 30/MSE 20/ESE 50 split |
 | E6 | Result + Marks tabs (Complete Detail) | **Verified-empty** | Pages exist, no data in recon. Honest empty state; SGPA/grade/planner hidden until ERP posts + scale sourced |
-| E7 | Academic fees (Online Payment + Fees tab): exact fee fields, instalments, fine, HDFC payment | **Verified** | Read all printed fields; **pay via ERP WebView/HDFC only** (§4d), re-read fees after return |
-| E8 | Hostel fees (Online Payment Hostel) | **Verified** | Separate flow from E7 — separate screen/balance, never merged. Same WebView/HDFC rule. (No mess module exists) |
+| E7 | Academic fees (Fees Details tab, read-only): total/paid/balance/due as printed; instalments/fine shown if the tab prints them (source to confirm, §5 item 9) | **Verified** (tab fields) | Display + due-date reminders only; **no pay button, no payment flow** (§4d). The Academic → Online Payment page exists in the ERP but is **OUT OF SCOPE — not parsed, not navigated to**. Public FY 2026-27 fee ₹2,12,737 (verified, second pass) feeds only the P6 calculator — ERP balance wins |
+| E8 | Hostel fees (read-only display; separate balance from E7, never merged) | **Partial — read source to re-verify** | The only verified hostel route was Academic → Online Payment Hostel, now **OUT OF SCOPE — not parsed, not navigated to** (§4d). Hostel display ships only if a non-payment read page (e.g. the Fees Details tab) prints hostel total/paid/balance/due; until that is verified the screen is an honest empty state, never fed by navigating to the payment page. No pay button. (No mess ERP module; public mess menu is P9.) Hostel reference: 4 blocks / 386 seats (verified, second pass) |
 | E9 | Notice/News + attachment, Announcement, Notifications | **Verified** | Attachment → Docs viewer. Local read state |
-| E10 | Exams: Exam TT (Date, Slot, CCode, Course, Sem, Reg/Backlog), EXAM REGISTRATION (REGISTERED status), Admit Card (seat no.) | **Verified** | Registration submit = write-later (§4d); status read in v1 |
+| E10 | Exams: Exam TT (Date, Slot, CCode, Course, Sem, Reg/Backlog), EXAM REGISTRATION (REGISTERED status), Admit Card (seat no.) | **Verified** | Registration submit = write-later (§4d); status read in v1. Public MSE dates come only from the P5 timetable parser with source+date — **never hard-coded** (calendar said MSE 21–28 Sep, actual 5–9 Oct; verified conflict, second pass) |
 | E11 | Revaluation, Backlog Reg, Re-Medial Reg | **Verified** | Status/history read in v1; submits write-later (§4d) |
 | E12 | Profile: Student Complete Detail (Student Info, Personal, Address, Qualification, Disciplinary) + Student Information | **Verified** | All tabs read; missing fields omitted, never faked. Identifier name UNVERIFIED |
 | E13 | Course Registered (credits/flags/slip) + Course Registration | **Verified** | Credits/flags read, slip → Docs; registration submit write-later. Also the CCode→course-name join for E4/E10 |
 | E14 | OD Apply + OD records | **Verified** | Records/status read in v1 (feeds E3 OD column); apply = write-later, two-step confirm |
-| E15 | Placement Scheduled (Company, Date, Salary, Eligibility, Degree & Branch) | **Verified** | Dashboard widget source; eligibility shown as printed, no inferred eligibility verdict |
+| E15 | Placement Scheduled (Company, Date, Salary, Eligibility, Degree & Branch) | **Verified** | Dashboard widget source; eligibility shown as printed, no inferred eligibility verdict. Any public placement statistic beside it cites year + source — public numbers conflict by year (verified, second pass; P12) |
 | E16 | Holiday List | **Verified** | Dashboard widget; feeds Calendar |
 | E17 | Assignments | **Partial** | Dashboard **count** verified; detail list UNVERIFIED — v1 shows count + Open-ERP; detail screen only if a page is found |
 | E18 | Mentor-Mentee (Complete Detail tab) | **Verified** | Read as printed; no messaging assumed |
@@ -366,32 +435,54 @@ line, never as an ERP rule, until sourced from the rulebook.
 | E21 | Change inbox | **Gated** | Post-v1; re-entry on measured session freshness |
 | E22 | Widgets | **Gated** | Post-v1; staleness labelling required |
 | E23 | Background sync + notifications | **Gated** | Post-v1; only if session/lockout measurements make it safe |
-| E24 | Open ERP WebView escape hatch (incl. payment) | **Verified** | Every data screen links here; payment + any unparsed flow lives here, session-shared |
-| E25 | MCP server over the same Rust core (§4e): 12 read tools first, 2 write tools later | **Decided YES, gated post-v1** | Not a v1 feature and not in the 37–61 d total. Starts only after the core data layer's parsers are verified vs the real ERP; local stdio first, hosted remote via gate D3. Payment never via MCP |
+| E24 | Open ERP WebView escape hatch (non-payment only) | **Verified** | Every data screen may link here for verify-in-portal / unparsed non-payment flows, session-shared. **Not a payment surface**: no deep link to Online Payment pages, no pay button routes here (§4d) |
+| E25 | MCP server over the same Rust core (§4e): 12 read tools first, 2 write tools later | **Decided YES, gated post-v1** | Not a v1 feature and not in the 37–61 d total. Starts only after the core data layer's parsers are verified vs the real ERP; local stdio first, hosted remote via gate D3. No payment in app or via MCP (§4d) |
 
-Count: **25 E-rows — 17 verified, 1 verified-empty (E6), 3 partial
-(E1/E17/E20), 4 gated post-v1 (E21–E23, E25 MCP).** v1 read-all =
+Count: **25 E-rows — 16 verified, 1 verified-empty (E6), 4 partial
+(E1/E8/E17/E20; E8 partial since the no-payment decision removed its
+only verified route), 4 gated post-v1 (E21–E23, E25 MCP).** v1 read-all =
 E1–E20 + E24 (read parts); v1.1 writes = §4d; MCP = §4e, priced
 separately in §9N–P.
 
 ### 4b. Public web / not in ERP
 
+All rows: **second-pass public web check, 21 Dec 2026**; post-v1 package Q
+(§9), none inside the v1 read-all total. "Ready to build" = source verified;
+guards in §3b apply to every row (source + date on screen, ERP wins).
+
 | # | Feature | Status |
 |---|---|---|
-| P1 | Curriculum/credits, academic rulebook | Verify-first; also the sourcing route for 75%/grade rules |
-| P2 | Support directory, clubs/fest | Post-v1, verify-first |
-| P3 | PYQs | **Cut.** No ERP source in recon; "~5,795 papers" figure withdrawn as unsourced. Re-entry: legitimate source + terms + hosting + update owner. No third-party scraping |
-| — | Library, mess, transport | **Dropped permanently — no ERP module (recon-verified).** No tiles, no placeholders |
+| P1 | Curriculum/credits, academic rulebook | Verify-first; also the sourcing route for 75%/grade rules. Branch lists include Electronics & Computer (2026 intake 120, **verified**) |
+| P2 | Clubs & fest | **Ready.** 22 club cards (**verified**); Equilibrium = tech fest (**verified**). Ranangan: no official page (**verified**) — do not build for it (**inferred**). TEDx dormant since 2023 (**verified**) — label dormant/omit, never list as active |
+| P3 | PYQ / notes / cp-reminders links | **Ready, deep-link only.** GitHub org `mitaoe`: pyqs 5,795 papers, cp-reminders active, notes site (**verified**). Permission/credit required; no bundling, mirroring or scraping. Corrects loop 1/2 "cut / unsourced" |
+| P4 | Calendar events (public academic calendar) | **Ready.** Events/windows labelled provisional; superseded by P5 timetables on conflict (§3b MSE example) |
+| P5 | MSE timetable parser (published timetable PDFs/pages) | **Ready.** Parsed, never hard-coded; source + publication date shown; newer timetable wins over P4 |
+| P6 | Fee calculator + scholarships link | **Ready.** FY 2026-27 fee ₹2,12,737 (**verified**) as reference; MahaDBT 2.0 for scholarships (**verified**) link-out. Calculator output labelled estimate; E7 ERP balance is truth; no public fee portal exists (**verified**) |
+| P7 | Contacts hub | **Ready.** Only published contacts; no public faculty directory (**verified**) — no invented directory. Moodle link-out (one of only 2 subdomains, **verified**). YourDost: no MITAOE URL found (**verified**) — **do not link a guessed URL** |
+| P8 | Alumni jobs | **Ready.** `alumni` subdomain public jobs feed with salary bands (**verified**), shown as printed with source + date |
+| P9 | Mess menu | **Ready only currency-checked.** Menu PDF exists but dated 2024-25 (**verified**): check currency before shipping; stale-menu guard — non-current menu is labelled with its year or hidden, never shown as today's (**inferred** policy) |
+| P10 | Transport info | **Ready, static info only.** PMPML only, routes 119/200/327/344/360/361/B2 (**verified**); no college transport portal (**verified**) — no live timings promised |
+| P11 | Library OPAC | **Do not embed.** IP-only HTTP (**verified**): link-out at most with an insecure-connection warning, or omit, until proper HTTPS exists |
+| P12 | Public placement statistics | **Cite or omit.** Numbers conflict by year (**verified**): every figure carries year + source; no merged "placement %" headline. Drives themselves are E15 (ERP) |
+| P13 | Hostel info | **Ready (reference).** 4 blocks / 386 seats (**verified**); hostel fees stay E8 read-only display (source to re-verify, §4d), allotment ERP — no public hostel portal claimed |
+| — | Results / exam forms / placement drives as public features | **Do not build.** No public portals (**verified**); ERP is the route (**inferred**) — E6/E10/E15 + E24. Fee payment is not a feature anywhere: out of scope in app, MCP and public surfaces alike (§4d); E7/E8 are read-only display |
+| — | Library/mess/transport **as ERP features** | **Dropped permanently — no ERP module (recon-verified).** Public surfaces above (P9/P10/P11) are not ERP features and carry their own guards |
 
 ### 4c. Explicitly not in v1
 
-Native payment/card handling (ever — §4d), write submits (v1.1, §4d),
-outing/biometric/library/mess/transport (no ERP equivalent), server/backend
+Payment in any form (ever, unless Kunal explicitly reverses — §4d):
+no Online Payment / Online Payment Hostel flows, no HDFC gateway, no
+Pay Now / pay button, no payment WebView; fees read-only display only.
+Write submits (v1.1, §4d),
+outing/biometric and library/mess/transport as ERP features (no ERP
+equivalent; public-feed versions are post-v1 package Q, §4b), server/backend
 in the v1 app (MCP E25/§4e is post-v1, opt-in, and never a v1 dependency),
 iOS, Wrapped, Theme Studio, widgets/inbox/background sync (E21–E23 gated),
-PYQs, Gmail OTP forwarding, automated captcha solving.
+PYQ bundling/scraping (deep-link only, P3), Gmail OTP forwarding,
+automated captcha solving, embedded library OPAC (P11), guessed
+YourDost/Ranangan surfaces (§3b).
 
-### 4d. Writes + payment policy (read-first, write-later)
+### 4d. Writes policy + no-payment rule (read-first, write-later; fees read-only)
 
 1. **Read first, always.** Every write feature ships its read surface in v1
    (OD records, grievance history, feedback status, registration statuses,
@@ -408,12 +499,22 @@ PYQs, Gmail OTP forwarding, automated captcha solving.
    read-back doesn't confirm, say "submitted — not yet visible in ERP,
    verify in portal", never claim success. One user confirm = one POST;
    no silent retries (auth-safety §5 applies).
-4. **Payment: ERP WebView → HDFC only.** "Pay" opens the ERP payment page
-   (academic E7 / hostel E8 separately) in the session-shared WebView; the
-   HDFC gateway page handles all card/UPI/netbanking input. **The app never
-   collects, stores, logs, autofills or screenshots payment credentials**,
-   and WebView payment pages are excluded from logs/inspector. On return,
-   re-read the fees page and show the ERP-printed balance/receipt state.
+4. **No payment in app (decision: Kunal, 21 Dec 2026 — like Vitap Mate,
+   which does not do payments).** Do not copy/build the payment part: no
+   Online Payment / Online Payment Hostel flows, no HDFC gateway, no
+   Pay Now / pay button, no payment WebView, no card/UPI/netbanking input
+   anywhere — in the app or via MCP (§4e). Fees **read-only display
+   stays**: total/paid/balance/due/instalments/fine as printed on
+   read-only fee pages (E7 Fees Details tab; E8 hostel only once a
+   non-payment read source is verified), plus due-date reminders. The
+   ERP payment pages exist (recon fact) but are **OUT OF SCOPE — not
+   parsed, not navigated to**, and the Open ERP WebView (E24) is not a
+   payment surface: no deep link to them from any screen. No
+   "pay on ERP portal" link is added either — whether even a generic
+   portal link may sit on the fees screen, and whether the generic
+   WebView must actively block manual navigation to the payment pages,
+   are **open questions for Kunal**; until he answers, the default is
+   no pay link and the app itself never navigates there.
 5. **Audit trail on-device:** local log of write attempts (feature, time,
    read-back outcome — no form contents beyond what the records page shows).
 
@@ -451,7 +552,7 @@ reference, not a rename.
 | `get_attendance` | Overall + subject-wise %, date-wise PRESENT/ABSENT/OD rows (E3) | ERP-printed % preferred; analytics-enriched buffer/skip planner **only once the 75% rule is sourced** — until then no skip verdict, exactly as in the app (§4) |
 | `get_timetable` | Today's TT + week class TT, slot + CCode, course name joined from E13 (E4) | Code-only: no faculty/room invented |
 | `get_marks` | Internal marks per subject with component breakdown (E5) | Components rendered generically; no assumed IA/MSE/ESE scheme |
-| `get_fees` | Academic fees + hostel fees, balances/instalments/fine as printed (E7/E8) | Read-only. **Payment is never via MCP** — no pay tool, no payment link handling; the student pays in the ERP WebView (E24) |
+| `get_fees` | Academic fees (+ hostel fees once E8's read-only source is verified), balances/instalments/fine as printed (E7/E8) | Read-only. **No payment in app or via MCP** (§4d) — no pay tool, no payment link handling |
 | `get_notices` | Notice/News + announcements/notifications, attachment metadata (E9/E2) | Attachment download stays in-app/Docs; MCP returns metadata, not other students' data |
 | `get_exams` | Exam TT, EXAM REGISTRATION status, admit-card seat no. (E10) | Registration submit is not an MCP write (below) |
 | `get_placement` | Placement Scheduled as printed (E15) | No inferred eligibility verdict |
@@ -476,8 +577,8 @@ each call is a **two-step confirm** (tool call stages the exact
 submission → student confirms out-of-band/in-app → one POST → read-back
 verification against the records page); no silent retry, unknown
 outcome labelled unknown. Registration/feedback submits are not MCP
-writes unless separately decided. **Payment NEVER via MCP** — no
-exception, no future phase.
+writes unless separately decided. **No payment in app or via MCP**
+(§4d) — no exception, no future phase.
 
 **Hosting + credential custody — gate D3 (owner: Kunal, before any
 remote MCP work).** This reconciles MCP with D1: the v1 app is
@@ -539,7 +640,8 @@ none are to be pasted in chat, and no login is attempted by any agent.**
 Recon was read-only mapping; no real student data is recorded in this repo.
 What recon settled: full menu (Academic/Examination/Administration),
 dashboard widgets, Complete-Detail tabs, attendance + OD popup, code-only
-timetable, internal-marks component popup, fees/hostel-fees + HDFC,
+timetable, internal-marks component popup, fee fields (the Online
+Payment pages exist but are OUT OF SCOPE, §4d),
 exam/admit-card shape, placement/holidays/assignments-count/mentor/
 grievance/feedback existence, and the **absence** of library/mess/transport.
 
@@ -547,7 +649,7 @@ Still to measure/source before the dependent code ships:
 
 1. **Login/session mechanics**: captcha presence/type, cookie lifetime,
    idle vs absolute expiry, concurrent-session behaviour (app login must
-   never kick the student out of the portal during payment/admit-card),
+   never kick the student out of the portal during admit-card/portal use),
    expiry signal. Decides E21–E23 and all freshness promises.
 2. **Lockout policy**: attempts/duration/unlock — from student/college/
    published policy, **never by probing with failed logins**.
@@ -563,6 +665,13 @@ Still to measure/source before the dependent code ships:
 7. **Terms** (F22): MasterSoft/MITAOE automated-access posture (§7).
 8. **Page quirks**: semester selectors/rollover (never show last semester
    as current, F24), pagination, rate limits, TLS chain.
+9. **Fee read sources** (E7/E8): does the Fees Details tab itself print
+   instalments/fine and hostel total/paid/balance/due, or were those
+   only on the Online Payment pages? Verify read-only; both payment
+   pages are OUT OF SCOPE and are not captured, parsed or navigated to
+   (§4d) — fee capture comes from the Fees Details tab only, and if
+   instalments/hostel figures live only on the payment pages the
+   display degrades to the tab's fields rather than fetching them.
 
 ### Captcha + session: base case and hard rules (F6/F7/F8)
 
@@ -658,7 +767,9 @@ Full audit in [DESIGN-AUDIT.md](DESIGN-AUDIT.md).
   Lucide icons (ISC), the swapped font's licence, and every bundled dependency.
   Inventory also covers copied non-code assets: VTOP captcha samples/model, Sectigo
   CA pem, mess-menu JSON — **deleted with their features**, not shipped.
-  College logo/photos/PYQ PDFs: link, don't bundle, unless permission is confirmed.
+  College logo/photos/PYQ PDFs/notes: link, don't bundle, unless permission
+  is confirmed — GitHub org `mitaoe` pyqs/notes/cp-reminders deep-links carry
+  permission + credit (P3, second pass 21 Dec 2026).
 - **Font (F15).** Google Sans Flex is Google's proprietary brand font; its presence
   in an MIT repo does not make it MIT-licensed. TTF already removed. **Swap lands
   in Phase 1**: Inter (SIL OFL 1.1 — `Type.kt`'s tracking curve is already Inter's
@@ -780,8 +891,8 @@ testing — now has a line.
 | F | **Login + auth safety** (E1): captcha UX, session restore/expiry, backoff/circuit breaker, WebView fallback | 3–5 | E |
 | G | **Core read-all I** (E2 dashboard, E3 attendance+OD popup, E4 code-only timetable, E12 profile tabs, E13 course registered): parsers + screens + drift guard/freshness | 5–8 | E |
 | H | **Core read-all II** (E5 internal marks + component popup, E6 result/marks empty-state, E18 mentor, E17 assignments count) | 3–5 | E; SGPA maths stays hidden until sourced |
-| I | **Read-all III** (E7 fees, E8 hostel fees, E9 notices, E10 exams/admit, E11 reval/backlog status, E14 OD records, E15 placement, E16 holidays, E19 grievance history, E20 feedback status, E24 WebView/payment handoff) | 6–10 | E |
-| J | **Device testing**: real-device pass (friend's phone), font scale/OEM fonts, session-expiry + WebView payment-return flows, offline/stale states, screenshot-diff vs upstream | 4–6 | F–I; friend's device (§11) |
+| I | **Read-all III** (E7 fees read-only, E8 hostel fees read-only if source verified, E9 notices, E10 exams/admit, E11 reval/backlog status, E14 OD records, E15 placement, E16 holidays, E19 grievance history, E20 feedback status, E24 WebView non-payment escape hatch) | 6–10 | E |
+| J | **Device testing**: real-device pass (friend's phone), font scale/OEM fonts, session-expiry + WebView escape-hatch flows, offline/stale states, screenshot-diff vs upstream | 4–6 | F–I; friend's device (§11) |
 | K | **Distribution** (§7/F16/F23): D2 name decision, Play listing, Data Safety + privacy-policy URL, credential-collection rationale, closed-testing setup, sideload fallback + update check | 3–5 focused **+ closed-test calendar duration** (tester count/duration requirements verified at submission time; budget weeks of calendar, not days) | D2; Play account state |
 | L | **Release engineering** (F31): targetSdk set to Play-current requirement, versionCode bump discipline, keystore custody + backup, update channel, ABI decision | 1–2 | K |
 | M | **v1.1 writes** (§4d): OD apply, grievance, feedback, exam/backlog/re-medial/course registration submits — form recon + two-step confirm + read-back, per feature | 4–7 | v1 shipped; form recon per feature |
@@ -789,21 +900,38 @@ testing — now has a line.
 | | **v1 + v1.1 writes (A–M)** | **41–68 focused days** | |
 | N | **MCP read-only, local stdio** (§4e/E25): `vtop-mcp`/`vtop-engine` → `mmate-mcp`/`mmate-engine` adapted or rewritten over `erp-proto`/`erp-client`/`erp-analytics`/`mmate-core`, 12 read tools, consent gate, freshness/drift/session-expired semantics, local audit log, client setup docs | 6–10 | G–I done (parsers verified vs real ERP); D1 freeze-and-exclude landed in B |
 | O | **MCP hosted remote** (§4e, only if D3 chooses it): session-proof (Burn-After-Proving-style) feasibility spike first — no-custody design or no launch — then OAuth 2.1 + scoped access keys, rate limits, server audit log + retention, revoke, hosting/abuse/cessation runbook. Excludes ongoing hosting/support cost | 8–14 | N; **gate D3** (user-hosted vs Kunal-hosted, credential custody) |
-| P | **MCP write tools** (§4e): `apply_od` + `submit_grievance`, off by default, separate consent scope, two-step confirm + read-back, failure-path tests. Payment never via MCP | 3–5 | M (same writes proven in-app); N (O only if writes are offered remotely) |
+| P | **MCP write tools** (§4e): `apply_od` + `submit_grievance`, off by default, separate consent scope, two-step confirm + read-back, failure-path tests. No payment in app or via MCP (§4d) | 3–5 | M (same writes proven in-app); N (O only if writes are offered remotely) |
 | | **MCP total, local read-only (N)** | **6–10 focused days, separate from v1** | |
 | | **MCP total incl. hosted remote (N+O)** | **14–24 focused days, separate from v1** | |
 | | **MCP total incl. write tools (N+O+P)** | **17–29 focused days, separate from v1** | |
+| Q | **Public feeds** (§4b P2–P10/P12/P13, SCREENS.md #28–33 + calendar/fees expansions): calendar events, MSE timetable parser, fee calculator + MahaDBT link, contacts hub, alumni jobs, mess menu with stale-menu guard, clubs (22) + Equilibrium, PYQ/notes/cp-reminders deep-links (permission/credit), PMPML transport info, placement stats with year+source. Excludes OPAC embedding (P11), Ranangan/YourDost (no source) | 5–8 | v1 shipped (or parallel only if it cannot delay F–I); per-feed currency/permission check at build time |
+| | **Public feeds total (Q)** | **5–8 focused days, separate from v1** | |
 
 Sum check (loop 2): v1 min 2+6+1+2+1+3+5+3+6+4+3+1 = 37; max 4+9+2+3+2+5+8+5+10+6+5+2 = 61. Writes M adds 4–7 → 41–68. Recon-done saved ~2–3 d in E; read-all scope (E7–E20) added it back in G–I/J — net +2/+1 vs loop 1, for far more shipped data.
+**No-payment delta (21 Dec 2026, §4d):** payment was never separately
+priced — it was bundled as the WebView/payment handoff inside I and the
+payment-return flow inside J. Both are removed above; what remains in I
+is the read-only fees/hostel display + non-payment escape hatch, and J
+still covers the full device/session/offline matrix. The saving is
+sub-day at this granularity, so **I stays 6–10, J stays 4–6, and the
+v1 total stays 37–61 focused days (delta: 0 priced days)**.
 Sum check (loop 3, MCP): N 6–10; N+O = 6+8 to 10+14 = 14–24; N+O+P = 17–29. **None of N–P is inside the v1 37–61 or v1+v1.1 41–68 totals** — MCP is priced on top, after the core data layer, and N alone (local stdio, read-only) is a complete, shippable MCP product if D3 never approves hosting.
 **Calendar time**: v1 at ~3 focused days/week is **~12–20 weeks**; at 5/week, ~7–12 weeks (v1.1 writes add ~1–2 weeks) — plus recon scheduling and Play closed-test duration, which are
 calendar-bound, not effort-bound. If that total is unacceptable, the honest lever
 is cutting H/I scope or theme/design fidelity, not compressing the estimates.
 Post-v1 allowances (not in total): MCP §9N–P above (6–10 d local
 read-only; 17–29 d with hosted remote + write tools), inbox/widgets/
-background sync +3–5 d (gated §5), PYQ +5–8 d (incl. provenance/hosting), theme
+background sync +3–5 d (gated §5), public feeds package Q +5–8 d (§4b;
+PYQ is deep-link only inside Q, superseding the old +5–8 d hosting allowance), theme
 packs/Theme Studio restore +3–6 d, BoltFFI rename phase +2–4 d, PDF-parsing branch
 if forced +3–5 d, mock-rework allowance if §3c cap is exceeded +20% on F–I.
+**Lifecycle work (LIFECYCLE.md §10.4)** rides inside these packages, not
+as a new total: toggle-label capture + `TermKey`/envelope/parser-version
+hooks in E–G, rollover/archive/history + drift ladder in G–I, update
+check + versionCode discipline in K/L (with D2), backlog/re-medial/
+revaluation submits in M, alumni mode + jobs feed with Q. If any of it
+proves larger than the host package, re-price explicitly rather than
+absorbing silently.
 
 **Permissions strip list (F23)** — each justified in writing or removed in package C:
 calendar read/write, DND access, foreground service, promoted notifications, boot
@@ -845,10 +973,26 @@ unexplained red item does not count as clean.
    handling/expiry, no secrets or real student data in repo/history,
    consent gate, network scope (ERP + public sources only, no telemetry
    by default), dependency audit (cargo-deny + Kotlin deps), permissions
-   audit, WebView/payment handoff review.
-5. **Loop 5 — repeat:** loops 1–4 again in full on the fixed tree; repeat
-   until a complete pass is clean. Minimum 5 documented loops total
-   before release; more if any loop finds a blocker/major.
+   audit, WebView escape-hatch review incl. verifying no payment
+   surface, pay button or payment-page deep link exists anywhere (§4d).
+5. **Loop 5 — repeat:** loops 1–4 again in full on the fixed tree.
+
+   **Counting, defined:** 1 loop = one full pass of stages 1–4 (+4.5 below)
+   on one commit. Minimum **5 loops** before release, the **final 2
+   consecutive clean**. Push-triggered CI during development is stage-1
+   evidence, not a loop. Clean = 0 blocker, 0 major; minors fixed or
+   accepted in writing with owner + expiry. Owner: Kunal (sign-off);
+   stage-3 reviewer must not be the code's author where possible.
+   Numeric exit criteria: stage 2 — test counts recorded and >= previous
+   loop baseline, >=26 fixture/golden pairs (one per ERP page spec),
+   drift-guard mutations killed >= 26 (one per spec); stage 3 — module
+   inventory with LOC checked off 100%; stage 4 — secret scan (gitleaks)
+   over full history clean, cargo-deny green, Kotlin dependency audit
+   recorded. Release gate: sign-off line in COORDINATION.md naming exact
+   SHA + both workflow run URLs.
+4.5. **Device pass (part of every loop):** APK installed on emulator +
+   1 physical device: cold start, mock-login flow, offline relaunch with
+   cache, widget render. A crash-on-launch build must not pass.
 
 ## 10. Risks, posture, threat model
 
@@ -889,7 +1033,7 @@ unexplained red item does not count as clean.
 9. **MCP surface (loop 3, §4e).** An MCP client is an AI acting with the
    student's data: mitigated by read-only-first, local-stdio-first,
    consent scopes, redacted profile, writes off by default with two-step
-   confirm, payment never via MCP, cache-first rate limits gentle to
+   confirm, no payment in app or via MCP (§4d), cache-first rate limits gentle to
    the ERP, audit log + revoke. The hosted-remote variant is the real
    risk multiplier (credential custody, abuse, cessation load) — hence
    gate D3 and the no-password-server-side-by-default rule; if the
@@ -897,11 +1041,21 @@ unexplained red item does not count as clean.
    launch. Residual: a student who grants a client read scope has
    shared their academic data with that client — consent copy must say
    exactly that.
-10. **Writes + payment (loop 2, §4d).** A wrong OD/grievance/registration
-   submit is a real-world action on the student's record: mitigated by
-   read-first shipping, two-step confirm, one-POST-no-retry, read-back
-   verification. Payment risk is contained by never touching card data —
-   WebView/HDFC only, payment pages excluded from logs/inspector.
+10. **Stale/conflicting public data (loop 4, §3b/§4b).** Calendar windows
+    contradicted the real MSE timetable (21–28 Sep vs 5–9 Oct), the mess
+    PDF is 2024-25, placement numbers conflict by year, and the OPAC is
+    IP-only HTTP. Mitigated by source+date on every public surface,
+    timetable-parser-over-calendar precedence, stale-menu guard,
+    year+source citation, no OPAC embedding and no guessed URLs
+    (YourDost/Ranangan). Residual: a public source can go stale between
+    checks — §11 termly currency check is the control.
+11. **Writes (loop 2, §4d) + payment scope.** A wrong OD/grievance/
+   registration submit is a real-world action on the student's record:
+   mitigated by read-first shipping, two-step confirm, one-POST-no-retry,
+   read-back verification. Payment risk is removed by scope, not by
+   handling: no payment in app or MCP (Kunal, 21 Dec 2026, like Vitap
+   Mate) — no gateway, pay button or payment WebView; the ERP payment
+   pages are not parsed or navigated to, and fees are read-only display.
 
 ## 11. Ownership and maintenance model (F21)
 
@@ -923,6 +1077,9 @@ now named instead of assumed away:
   upstream fixes are cherry-picked manually only for security/correctness issues
   that affect kept modules; no routine re-copy. Divergence is accepted and
   recorded when a port is skipped.
+- **Public-feed currency (loop 4)**: each term, re-check P4/P5 calendar+
+  timetable, P6 fee figure, P9 mess-menu year and P8 alumni feed; a feed
+  that cannot be re-verified is labelled stale or hidden, not left as-is.
 - **Support load**: channel + owner named before release (Kunal; repo issues or
   a stated contact). Invite-only/closed growth vs public release is D2's call —
   public means public support load, chosen deliberately.
@@ -932,6 +1089,10 @@ now named instead of assumed away:
   within a day if MITAOE/MasterSoft objects (§10) — chosen deliberately
   at D3, never drifted into. User-hosted keeps that load with the
   student running it.
+- **Continuity (LIFECYCLE.md §9)**: bus factor is 1 maintainer + 1 tester
+  today; runbook in repo at first release, successor tester/maintainer
+  recruited before final years, semester-start maintainer checklist each
+  term, honest end-of-life (final release banner + export) if no successor.
 - **Pause/kill criteria**: if the friend graduates/loses interest and no MITAOE
   tester replaces them, or the college/Play requires cessation, or maintenance
   exceeds Kunal's available hours for a full semester — pause distribution, leave
@@ -971,7 +1132,7 @@ All 31 findings addressed: fixed in plan, or gated as a named decision with owne
 | F25 | blocker | §5 fixture protocol: structural rebuild preferred, scripted redaction + second-person grep, other-students' data ban, leak playbook |
 | F26 | major | §10 threat model: rooted/unlocked limits on login screen, backup-rules re-audit, logs/developer-module removal, demo labelling, biometric-gate decision |
 | F27 | major | §9 single bottom-up table, sum shown (35–60 focused days), calendar time stated, recon/scrubbing/device/closed-test priced |
-| F28 | major | §4b: public sources verify-before-commit; PYQ cut from v1; "~5,795 papers" withdrawn as unsourced |
+| F28 | major | §4b: public sources verify-before-commit; PYQ cut from v1; "~5,795 papers" withdrawn as unsourced — **superseded loop 4**: figure verified (GitHub org `mitaoe` pyqs, 5,795), deep-link only with permission/credit (P3) |
 | F29 | major | §3c mock-first capped at shell/design proof; screens after fixtures; rework allowance stated |
 | F30 | minor | §0 mechanically recounted + date-stamped (1,139 files, 2 workflows, 55 `.kt`, 8 registered themes, app 59); README correction scheduled Phase 1 |
 | F31 | minor | §9 release checklist: targetSdk, versionCode discipline, keystore custody/backup, update channel, ABI decision |
@@ -999,8 +1160,9 @@ transport dropped permanently (no ERP module); timetable is code-only (no
 faculty/room); attendance carries the OD status + date-wise popup with an
 app-side 75% line; internal marks render the component popup generically;
 Result/Marks empty → SGPA unverified. MVP re-scoped to read-all v1
-(E1–E20+E24) + write-later v1.1 (§4d two-step confirm; payment WebView/HDFC
-only, never card data). Effort re-priced: v1 37–61 focused days, +4–7 for
+(E1–E20+E24) + write-later v1.1 (§4d two-step confirm; the payment
+handoff recorded here was superseded the same day by loop 5 — no
+payment in app). Effort re-priced: v1 37–61 focused days, +4–7 for
 writes. SCREENS.md revised in the same change.
 
 ### Loop 3 — MCP decision (21 Dec 2026)
@@ -1013,7 +1175,7 @@ Kunal asked whether an MCP server like Vitap Mate's will also be made —
 `get_courses`, `get_profile` redacted, `get_od_records`,
 `get_assignments` count; 75% buffer/skip enrichment only once the rule
 is sourced) + 2 write tools later (`apply_od`, `submit_grievance`, off
-by default, two-step confirm; payment never via MCP), following the
+by default, two-step confirm; no payment in app or via MCP, loop 5), following the
 upstream pattern (29 tools, 24 read/5 write, OAuth 2.1 + access keys,
 session never shared raw, consent gate). Phase placement: after the
 core app data layer works (parsers verified vs real ERP), reusing
@@ -1030,3 +1192,50 @@ limits through the app cache path, audit log, revoke. Effort priced
 separately in §9N–P (N 6–10 d local read-only; N+O 14–24 d with hosted
 remote; N+O+P 17–29 d with write tools) — **not** inside v1's 37–61 d.
 ARCHITECTURE.md §12 + §8/§11 updated in the same change.
+
+### Loop 4 — web second pass (21 Dec 2026)
+
+Second-pass public web check folded into §0/§2a/§3b/§4a (E7/E8/E10/E15)/
+§4b/§4c/§7/§9/§10/§11; SCREENS.md revised in the same change. Verified:
+only 2 subdomains (`moodle`, `alumni` with public jobs feed + salary
+bands); mess-menu PDF dated 2024-25; library OPAC IP-only HTTP; no public
+results/exam-form/fee/placement/transport portals, faculty directory or
+class timetable; FY 2026-27 fee ₹2,12,737; calendar MSE 21–28 Sep vs
+actual timetable 5–9 Oct; Electronics & Computer branch, 2026 intake 120;
+MahaDBT 2.0 scholarships; 22 club cards, Equilibrium tech fest, Ranangan
+no official page, TEDx dormant since 2023; GitHub org `mitaoe` pyqs
+5,795 papers + cp-reminders active + notes site; hostel 4 blocks/386
+seats; PMPML-only transport routes 119/200/327/344/360/361/B2; placement
+numbers conflict by year; no MITAOE YourDost URL found. Inferred policy:
+ERP is the route where no portal exists; never hard-code exam dates
+(parse timetables, source+date); stale-menu guard; do not embed OPAC,
+build for Ranangan, or link a guessed YourDost URL; PYQ/notes deep-link
+only with permission/credit. Conflicts corrected: "library/mess/transport
+dropped permanently, no tiles" now scopes to ERP features only (P9/P10
+public, P11 link-out-at-most); PYQ "cut/unsourced" replaced by P3;
+clubs/fest "unverified long tail" replaced by 22 clubs + Equilibrium
+(Ranangan/TEDx handled above); fee figure added (none was stated);
+public feeds priced as package Q 5–8 d post-v1, outside the v1 37–61 d
+total, superseding the old PYQ +5–8 d hosting allowance.
+
+### Loop 5 — no-payment decision (21 Dec 2026, Kunal)
+
+**Decision: no payment in app (like Vitap Mate); fees read-only only.**
+Do not copy/build the payment part: no Online Payment / Online Payment
+Hostel flows, no HDFC gateway, no Pay Now / pay button, no payment
+WebView — in the app or via MCP (the MCP payment-never rule now extends
+to the whole app). Fees read-only display stays
+(total/paid/balance/due/instalments/fine + due-date reminders). The ERP
+payment pages exist (recon fact) but are OUT OF SCOPE — not parsed, not
+navigated to; E7 reads the Fees Details tab, E8 hostel display is
+partial until a non-payment read source is verified (§5 item 9), and
+E24's WebView is a non-payment escape hatch only. No "pay on ERP
+portal" link added; generic-portal-link-on-fees-screen and WebView
+manual-navigation blocking are open questions for Kunal (§4d). Effort:
+payment was never separately priced (bundled in §9I handoff + §9J
+return-flow test, both removed) — **delta 0 priced days, v1 stays
+37–61**. ARCHITECTURE.md, SCREENS.md, ERP-DATA-LAYER.md,
+ERP-MECHANICS.md and COORDINATION.md updated in the same change. Code
+follow-up (not done here, docs-only change): remove/retire any
+`hostel_fees` page spec routed via Online Payment Hostel and any
+gateway field in fee types before those parsers are built on.

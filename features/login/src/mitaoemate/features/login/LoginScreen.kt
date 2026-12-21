@@ -1,7 +1,5 @@
 package mitaoemate.features.login
 
-import mitaoemate.data.orNull
-import mitaoemate.ui.rememberHaptics
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -38,8 +36,8 @@ import mitaoemate.core.CoreError
 import mitaoemate.core.Core
 import mitaoemate.core.SignIn
 import mitaoemate.data.AppCore
-import mitaoemate.data.AppScope
 import mitaoemate.data.Problem
+import mitaoemate.data.ProblemKind
 import mitaoemate.data.attempt
 import mitaoemate.data.problemOf
 import mitaoemate.observability.Log
@@ -70,8 +68,6 @@ internal sealed interface LoginPhase {
     data class Failed(val problem: Problem) : LoginPhase
 
     data object SigningIn : LoginPhase
-
-    data class Otp(val challenge: OtpChallenge) : LoginPhase
 }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -91,9 +87,8 @@ fun LoginScreen(core: suspend () -> Core = { AppCore.await() }, onSignedIn: () -
     val signingIn = phase == LoginPhase.SigningIn
     val rejected = phase == LoginPhase.Rejected
     val problem = (phase as? LoginPhase.Failed)?.problem
-    val passwordMessage = passwordError ?: "ERP didn't accept this username and password".takeIf { rejected }
+    val passwordMessage = passwordError ?: "The MITAOE ERP didn't accept this username and password".takeIf { rejected }
     val edited = { if (rejected) phase = LoginPhase.Form }
-    val haptics = rememberHaptics()
     val config = AppStore.view.clientConfig
     val loginPaused = config.pausedFor("vtop_login")
     val topNotice = config.notices.firstOrNull()
@@ -106,7 +101,7 @@ fun LoginScreen(core: suspend () -> Core = { AppCore.await() }, onSignedIn: () -
     val openNotice: (ClientNotice) -> Unit = { openNoticeLocal?.invoke(it) ?: run { sheetNotice = it } }
     val openUpdateLocal = LocalOpenUpdateUrl.current
     val openUrl: (String) -> Unit = { url -> openUpdateLocal?.invoke(url) ?: Platform.actions.openUrl(url) }
-    val openVtop = { Platform.actions.openUrl(VTOP_URL); Unit }
+    val openErp = { Platform.actions.openUrl(MITAOE_ERP_URL); Unit }
     var picked by remember { mutableStateOf<Pair<String, String>?>(null) }
     var offered by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(Unit) {
@@ -140,14 +135,14 @@ fun LoginScreen(core: suspend () -> Core = { AppCore.await() }, onSignedIn: () -
                 { result ->
                     when (result) {
                         is SignIn.Done -> LoginPhase.Form.also { signedIn(demo) }
-                        is SignIn.NeedsOtp -> LoginPhase.Otp(OtpChallenge(result.message, result.issuedAt.toLong(), "login", "ui.login"))
+                        // OTP entry was removed (phone-only build); say so instead of prompting.
+                        is SignIn.NeedsOtp -> LoginPhase.Failed(otpUnsupported(flowId))
                     }
                 },
                 { e ->
                     when (e) {
                         is CoreError.InvalidCredentials -> LoginPhase.Rejected
-                        // ERP's OTP error always carries when it mailed the code.
-                        is CoreError.OtpRequired -> e.issuedAt?.let { LoginPhase.Otp(OtpChallenge(e.reason, it.toLong(), "login", "ui.login")) } ?: LoginPhase.Failed(problemOf(e, flowId))
+                        is CoreError.OtpRequired -> LoginPhase.Failed(otpUnsupported(flowId))
                         else -> LoginPhase.Failed(problemOf(e, flowId))
                     }
                 },
@@ -159,17 +154,12 @@ fun LoginScreen(core: suspend () -> Core = { AppCore.await() }, onSignedIn: () -
             } else {
                 next
             }
-            Log.info("ui.login", "sign-in result", flowId, mapOf("demo" to "$demo", "otp" to "${next is LoginPhase.Otp}", "rejected" to "${next == LoginPhase.Rejected}", "problem" to "${(next as? LoginPhase.Failed)?.problem?.kind}"))
+            Log.info("ui.login", "sign-in result", flowId, mapOf("demo" to "$demo", "rejected" to "${next == LoginPhase.Rejected}", "problem" to "${(next as? LoginPhase.Failed)?.problem?.kind}"))
         }
     }
 
-    /** Returns true when the sign-in can start (no request in flight; an OTP prompt is reopened instead). */
-    fun ready(): Boolean = when (val p = phase) {
-        LoginPhase.SigningIn -> false
-        // A collapsed OTP prompt is still this sign-in: open it again instead of starting over.
-        is LoginPhase.Otp -> false.also { p.challenge.presentation = OtpPresentation.Sheet }
-        LoginPhase.Form, LoginPhase.Rejected, is LoginPhase.Failed -> true
-    }
+    /** Returns true when the sign-in can start (no request in flight). */
+    fun ready(): Boolean = phase != LoginPhase.SigningIn
 
     fun submit() {
         if (loginPaused != null || !ready()) return
@@ -227,9 +217,9 @@ fun LoginScreen(core: suspend () -> Core = { AppCore.await() }, onSignedIn: () -
                 Spacer(Modifier.height(Space.sm))
                 Text(
                     if (loginPaused != null) {
-                        "Your timetable, attendance and marks from ERP, on your phone."
+                        "Your timetable, attendance and marks from the MITAOE ERP, on your phone."
                     } else {
-                        "Your timetable, attendance and marks from ERP, on your phone. Sign in with your ERP account."
+                        "Your timetable, attendance and marks from the MITAOE ERP, on your phone. Sign in with your MITAOE ERP account."
                     },
                     style = MaterialTheme.typography.bodyLarge,
                     color = scheme.onSurfaceVariant,
@@ -266,7 +256,7 @@ fun LoginScreen(core: suspend () -> Core = { AppCore.await() }, onSignedIn: () -
                             Text(if (signingIn) "Opening demo…" else "Try demo account")
                         }
                         Text("·", color = scheme.onSurfaceVariant)
-                        TextButton(openVtop, Modifier.testTag("login.paused.vtop")) { Text("Open ERP") }
+                        TextButton(openErp, Modifier.testTag("login.paused.erp")) { Text("Open ERP") }
                     }
                 } else {
                     topNotice?.let { notice ->
@@ -336,6 +326,22 @@ fun LoginScreen(core: suspend () -> Core = { AppCore.await() }, onSignedIn: () -
                     )
                     }
                     }
+                    Spacer(Modifier.height(Space.lg))
+                    // At password entry, before Sign in: unofficial status, where the
+                    // credentials live, and why a captcha / re-login will be asked for.
+                    Box(Modifier.testTag("login.disclaimer")) {
+                        Callout(
+                            Lucide.Lock,
+                            neutralTone,
+                            "Unofficial app: MITAOE Mate is not affiliated with MITAOE or MasterSoft. " +
+                                "Sign in with your own MITAOE ERP login.\n\n" +
+                                "Your credentials stay on this device, sealed in the Android Keystore. " +
+                                "They are never sent to any server of ours — only to the MITAOE ERP itself when you sign in.\n\n" +
+                                "The ERP asks for a captcha at sign-in, so the app shows it for you to solve; " +
+                                "it never solves it for you. When your ERP session expires, the app won't " +
+                                "silently sign you back in — it will ask you to sign in again.",
+                        )
+                    }
                     Spacer(Modifier.height(Space.xl))
                     Button(
                         if (signingIn) null else ({ submit() }),
@@ -349,50 +355,29 @@ fun LoginScreen(core: suspend () -> Core = { AppCore.await() }, onSignedIn: () -
                         }
                     }
                     Spacer(Modifier.height(Space.lg))
-                    Callout(Lucide.Info, neutralTone, "Trouble signing in? Check that you can sign in on the ERP website, then try again here.")
+                    Callout(Lucide.Info, neutralTone, "Trouble signing in? Check that you can sign in on the MITAOE ERP website, then try again here.")
                 }
             }
         }
     }
 
     sheetNotice?.let { n ->
-        ClientNoticeSheet(n, config, onDismiss = { sheetNotice = null }, onUpdate = openUrl, onOpenVtop = openVtop)
-    }
-
-    (phase as? LoginPhase.Otp)?.challenge?.let { challenge ->
-        OtpSheet(
-            challenge,
-            onSubmit = {
-                scope.launch {
-                    attempt { challenge.submit(core()) }.fold(
-                        { done ->
-                            if (done) {
-                                haptics.confirm()
-                                phase = LoginPhase.Form
-                                signedIn(demo = false)
-                            } else if (challenge.error != null) {
-                                haptics.reject()
-                            }
-                        },
-                        // The sign-in can't go on (session gone, ERP changed): start again from the form.
-                        { e -> phase = LoginPhase.Failed(problemOf(e, challenge.lastFlow)) },
-                    )
-                }
-            },
-            onResend = { scope.launch { orNull { core() }?.let { challenge.resend(it) } } },
-            onCancel = {
-                phase = LoginPhase.Form
-                AppScope.launch {
-                    // Signed out meanwhile or nothing pending: logged by flow().
-                    attempt { flow("login.cancel_otp") { id -> withContext(Dispatchers.IO) { core().cancelOtp(id) } } }
-                }
-            },
-            core = core,
-        )
+        // onOpenVtop is the design module's parameter name; it opens the MITAOE ERP.
+        ClientNoticeSheet(n, config, onDismiss = { sheetNotice = null }, onUpdate = openUrl, onOpenVtop = openErp)
     }
 }
 
-private const val VTOP_URL = "https://vtop.vitap.ac.in"
+private fun otpUnsupported(flow: String) = Problem(
+    ProblemKind.OTP_NEEDED,
+    "OTP sign-in isn't supported",
+    "ERP asked for a one-time code. MITAOE Mate signs in with your ERP username and password on this phone — try again, or sign in on the ERP website.",
+    flow,
+    retryable = true,
+    userInitiated = true,
+    scope = null,
+)
+
+private const val MITAOE_ERP_URL = "https://mitaoe.mastersofterp.in"
 
 // The demo account (vmate-core/src/demo.rs): canned data, never ERP.
 private const val DEMO_USERNAME = "DEMO2026"

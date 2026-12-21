@@ -20,7 +20,6 @@ class SettingsEnv(
     val applySync: () -> Unit,
     val refreshWidgets: suspend () -> Unit,
     val onInsightsChanged: suspend () -> Unit,
-    val otpAutofillSheet: @Composable (onDismiss: () -> Unit) -> Unit,
     val messTimingsSummary: @Composable () -> String,
     val messTimingsSheet: @Composable (onDismiss: () -> Unit) -> Unit,
     val extraCustomRow: @Composable (CustomRow) -> Unit,

@@ -11,7 +11,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.ui.platform.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
-import com.composables.icons.lucide.BellOff
 import com.composables.icons.lucide.Copy
 import com.composables.icons.lucide.Globe
 import com.composables.icons.lucide.KeyRound
@@ -30,14 +29,10 @@ import mitaoemate.core.ConnectedApps
 import mitaoemate.core.Core
 import mitaoemate.core.KeyKind
 import mitaoemate.core.LiveTopic
-import mitaoemate.core.ServerPush
 import mitaoemate.core.SettingChange
 import mitaoemate.data.AppStore
-import mitaoemate.data.Foreground
-import mitaoemate.data.ProblemKind
 import mitaoemate.data.Settings
 import mitaoemate.data.rememberLive
-import mitaoemate.observability.Log
 import mitaoemate.platform.Platform
 import mitaoemate.ui.AppDialog
 import mitaoemate.ui.AppTheme
@@ -45,7 +40,6 @@ import mitaoemate.ui.Button
 import mitaoemate.ui.CONNECTED_APPS
 import mitaoemate.ui.Chevron
 import mitaoemate.ui.GroupItem
-import mitaoemate.ui.InviteOnlyView
 import mitaoemate.ui.ListGroup
 import mitaoemate.ui.LiveProblemBanner
 import mitaoemate.ui.Page
@@ -58,7 +52,6 @@ import mitaoemate.ui.Space
 import mitaoemate.ui.Tile
 import mitaoemate.ui.after
 import mitaoemate.ui.ago
-import mitaoemate.ui.ready
 import mitaoemate.ui.rememberHaptics
 import mitaoemate.ui.rememberServer
 import mitaoemate.ui.rememberServerActions
@@ -76,7 +69,6 @@ fun ConnectedAppsScreen() {
     var phase by remember { mutableStateOf<ServerLoad<ConnectedApps>>(ServerLoad.Loading) }
     var pairing by remember { mutableStateOf(false) }
     var newMcp by remember { mutableStateOf(false) }
-    var signIns by remember { mutableStateOf(false) }
     var opened by remember { mutableStateOf<AccessKey?>(null) }
     val deviceAuth = rememberDeviceAuth()
     val haptics = rememberHaptics()
@@ -107,19 +99,17 @@ fun ConnectedAppsScreen() {
         }
     }
 
-    val failedInvite = (phase as? ServerLoad.Failed)?.problem?.takeIf { it.kind == ProblemKind.INVITE_REQUIRED }
-    val inviteRequired = !connectedAppsEnabled || failedInvite != null
-
     Page("Connected apps", CONNECTED_APPS) { padding ->
-        if (inviteRequired) {
+        if (!connectedAppsEnabled) {
+            // No invite gate in this phone-only build: connected apps are simply off.
             Box(
                 Modifier.fillMaxSize().padding(padding).padding(horizontal = Space.xl, vertical = Space.lg),
                 contentAlignment = Alignment.TopCenter,
             ) {
-                InviteOnlyView(
-                    modifier = Modifier.fillMaxSize(),
-                    message = failedInvite?.message,
-                    fillHeight = true,
+                Text(
+                    "Connected apps aren't available in MITAOE Mate. Your ERP sign-in stays on this phone.",
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         } else LazyColumn(contentPadding = padding) {
@@ -148,7 +138,6 @@ fun ConnectedAppsScreen() {
                             onClick = { change("Link this phone", "link", "Phone linked") { c, f -> c.linkPhone(f) } },
                             trailing = { Chevron() },
                         ) else if (current.keys.isEmpty()) GroupItem("No keys yet", "connected_apps.empty", Lucide.KeyRound, "Pair a browser or an AI app above")
-                        if (current.keys.isNotEmpty()) PushWarning(current.push)
                         current.keys.forEach { key ->
                             GroupItem(key.label, "connected_apps.key.${key.id}", key.kind.icon, onClick = { opened = key }, trailing = { Chevron() }, iconShape = key.kind.shape, below = { KeyTags(key) })
                         }
@@ -184,10 +173,6 @@ fun ConnectedAppsScreen() {
                 is ServerLoad.Failed -> item { ProblemView(p.problem, onRetry = { phase = ServerLoad.Loading; load() }, Modifier.fillMaxWidth()) }
                 ServerLoad.Loading -> item { ProofProgress(Modifier.testTag("connected_apps.loading")) }
             }
-            phase.ready?.let { current ->
-                item { SessionHandover(current, actions, ::load) }
-                item { HandoverDetails(current) { signIns = true } }
-            }
         }
     }
 
@@ -215,36 +200,9 @@ fun ConnectedAppsScreen() {
         if (done.name.startsWith("storage")) Settings.set(SettingChange.StorageNoteSeen(true))
         load()
     }
-    if (signIns) SignInsSheet { signIns = false }
     if (pairing) PairSheet(onDone = { pairing = false; load() }, onDismiss = { pairing = false })
     if (newMcp) NewMcpSheet(onDone = { load() }, onDismiss = { newMcp = false })
     opened?.let { key -> KeySheet(key, onChanged = { opened = null; load() }, onDismiss = { opened = null }) }
-}
-
-@Composable
-private fun PushWarning(push: ServerPush) {
-    val resumes = Foreground.resumes
-    val canNotify = remember(resumes) { Platform.actions.canNotify() }
-    val ask = rememberNotificationPermissionRequester { granted ->
-        Log.info("ui.connected_apps", "notifications", fields = mapOf("granted" to "$granted"))
-    }
-    when {
-        !canNotify -> GroupItem(
-            "Allow notifications",
-            "connected_apps.push_warning",
-            Lucide.BellOff,
-            "Turn on notifications so you can approve sign-in requests when MITAOE Mate is closed",
-            onClick = ask,
-            tone = AppTheme.tones.warning,
-        )
-        push == ServerPush.NO_TOKEN -> GroupItem(
-            "Background notifications unavailable",
-            "connected_apps.push_warning",
-            Lucide.BellOff,
-            "This phone can't receive sign-in alerts while the app is closed (Google Play Services may be missing). Keep MITAOE Mate open when connecting.",
-            tone = AppTheme.tones.warning,
-        )
-    }
 }
 
 private fun keys(phone: KeyPhone) = if (phone.keys == 1u) "1 key" else "${phone.keys} keys"

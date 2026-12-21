@@ -166,7 +166,6 @@ fn fees_fixture_parses_exact_columns_in_paise() {
     let data =
         fees::parse_fees(include_str!("../fixtures/fees.html"), NOW).expect("mock fees parse");
     assert_eq!(data.kind, FeeKind::Academic);
-    assert_eq!(data.gateway.as_deref(), Some("HDFC"));
     assert_eq!(data.rows.len(), 2);
     let row = &data.rows[0];
     assert_eq!(row.year, "2026-27");
@@ -198,7 +197,6 @@ fn hostel_fees_are_a_separate_ledger() {
     assert_eq!(data.rows.len(), 1);
     assert_eq!(data.rows[0].category, "Mock Hostel Fee");
     assert!(data.is_cleared());
-    assert_eq!(data.gateway, None); // hostel gateway unverified
 }
 
 #[test]
@@ -411,7 +409,7 @@ fn unrecognised_layout_is_a_typed_error_never_empty() {
 }
 
 #[test]
-fn registry_has_26_unique_pages() {
+fn registry_has_25_unique_pages() {
     let names = pagespec::names();
     assert_eq!(
         names,
@@ -425,7 +423,6 @@ fn registry_has_26_unique_pages() {
             "marks_details",
             "results",
             "fees",
-            "hostel_fees",
             "notices",
             "exam_schedule",
             "exam_registration",
@@ -460,8 +457,6 @@ fn menu_and_tab_labels_are_the_recon_vocabulary() {
     assert_eq!(
         academic,
         [
-            "Online Payment",
-            "Online Payment Hostel",
             "Student Complete Detail",
             "Student Information",
             "Course Registration",
@@ -482,6 +477,32 @@ fn menu_and_tab_labels_are_the_recon_vocabulary() {
         .as_slice()
     );
     assert_eq!(MENU_SECTIONS[2].1, ["Grievance Redressal"].as_slice());
+    // Payment items: known-but-excluded (Kunal: no payment in the app).
+    // Recognised for menu drift detection, never in the navigable menu.
+    assert_eq!(
+        pagespec::EXCLUDED_MENU_LABELS,
+        [
+            ("Academic", "Online Payment"),
+            ("Academic", "Online Payment Hostel"),
+        ]
+        .as_slice()
+    );
+    for (section, label) in pagespec::EXCLUDED_MENU_LABELS {
+        assert!(pagespec::is_excluded_menu_label(section, label));
+        let items = MENU_SECTIONS
+            .iter()
+            .find(|(s, _)| *s == section)
+            .map(|(_, items)| *items)
+            .expect("excluded label's section is known");
+        assert!(
+            !items.contains(&label),
+            "excluded label must not be navigable: {label}"
+        );
+    }
+    assert!(!pagespec::is_excluded_menu_label(
+        "Academic",
+        "Student Complete Detail"
+    ));
     assert_eq!(STUDENT_COMPLETE_DETAIL_TABS.len(), 13);
     assert!(STUDENT_COMPLETE_DETAIL_TABS.contains(&"Attendance Details"));
     assert!(STUDENT_COMPLETE_DETAIL_TABS.contains(&"Mentor-Mentee"));
@@ -511,6 +532,11 @@ fn nav_specs_point_at_real_labels() {
         ) {
             if let Some(label) = spec.nav.menu_label {
                 let section = spec.nav.menu_section.expect("menu label has section");
+                assert!(
+                    !pagespec::is_excluded_menu_label(section, label),
+                    "{}: must never navigate to excluded label {label}",
+                    spec.name
+                );
                 let items = MENU_SECTIONS
                     .iter()
                     .find(|(s, _)| *s == section)
@@ -543,6 +569,18 @@ fn nav_specs_point_at_real_labels() {
         }
     }
     pagespec::each(&mut Check);
+    // Hostel fees: read-only type/parser stay, spec disabled — no route
+    // (its only recon source was an excluded payment page) and not in
+    // the visited registry, so sync never fetches it.
+    let hostel = &pagespec::HOSTEL_FEES;
+    assert_eq!(hostel.nav.menu_section, None);
+    assert_eq!(hostel.nav.menu_label, None);
+    assert_eq!(hostel.nav.tab_label, None);
+    assert_eq!(hostel.nav.dashboard_widget, None);
+    assert_eq!(hostel.nav.popup_of, None);
+    assert!(!pagespec::names().contains(&"hostel_fees"));
+    // Academic fees route via the read-only Fees Details tab only.
+    assert_eq!(pagespec::FEES.nav.tab_label, Some("Fees Details"));
 }
 
 #[test]

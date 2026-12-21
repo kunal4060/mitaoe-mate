@@ -114,7 +114,6 @@ fun Shell(nav: Nav) {
     val reselect = remember { MutableSharedFlow<Unit>(extraBufferCapacity = 1) }
     val keys by remember(nav) { derivedStateOf { nav.stack.map { it.key } } }
     val host = LocalHostAppActions.current
-    LaunchedEffect(host) { host.followPush() }
     LaunchedEffect(keys, tabs) {
         barScroll.show()
         Log.info("ui.shell", "route ${nav.top.key}", fields = mapOf("tab" to nav.tab.orEmpty(), "stack" to keys.joinToString(">")))

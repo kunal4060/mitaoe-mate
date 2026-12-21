@@ -13,7 +13,6 @@ import androidx.compose.ui.focus.*
 import androidx.compose.ui.platform.*
 import androidx.compose.ui.text.input.*
 import com.composables.icons.lucide.Copy
-import com.composables.icons.lucide.History
 import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.Pencil
 import com.composables.icons.lucide.Scan
@@ -23,13 +22,8 @@ import kotlinx.coroutines.launch
 import mitaoemate.core.AccessKey
 import mitaoemate.core.KeyAction
 import mitaoemate.core.KeyKind
-import mitaoemate.core.LiveTopic
 import mitaoemate.core.NewKey
-import mitaoemate.core.PairApp
-import mitaoemate.core.ServerSignIn
-import mitaoemate.core.SignInOutcome
 import mitaoemate.core.pairCode
-import mitaoemate.data.rememberLive
 import mitaoemate.observability.Log
 import mitaoemate.platform.Platform
 import mitaoemate.ui.AppDialog
@@ -40,11 +34,8 @@ import mitaoemate.ui.ButtonVariant
 import mitaoemate.ui.GroupItem
 import mitaoemate.ui.IconAction
 import mitaoemate.ui.ItemSwitch
-import mitaoemate.ui.ProblemView
-import mitaoemate.ui.ServerLoad
 import mitaoemate.ui.Space
 import mitaoemate.ui.TimelineItem
-import mitaoemate.ui.after
 import mitaoemate.ui.ago
 import mitaoemate.ui.nums
 import mitaoemate.ui.proofStage
@@ -390,78 +381,3 @@ internal fun KeySheet(key: AccessKey, onChanged: () -> Unit, onDismiss: () -> Un
         ) { Text("It stops working at once. To use it again, pair the browser or make a new key.") }
     }
 }
-
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
-@Composable
-internal fun SignInsSheet(onDismiss: () -> Unit) {
-    val scope = rememberCoroutineScope()
-    val haptics = rememberHaptics()
-    var phase by remember { mutableStateOf<ServerLoad<List<ServerSignIn>>>(ServerLoad.Loading) }
-    var confirmClear by remember { mutableStateOf(false) }
-    var busy by remember { mutableStateOf(false) }
-    fun load() {
-        scope.launch { phase = phase.after(appsCall("sign_ins") { c, f -> c.serverSignIns(f) }) }
-    }
-    val change by rememberLive(LiveTopic.SIGN_INS, phase is ServerLoad.Ready)
-    LaunchedEffect(change) { if (change > 0) load() }
-
-    Sheet("connected_apps.sign_ins_sheet", onDismiss, full = true) {
-        Text("Recent sign-ins", style = MaterialTheme.typography.titleLarge)
-        Note("Each time a phone or the server signed in to ERP for a connected app.")
-        when (val p = phase) {
-            ServerLoad.Loading -> LoadingIndicator(Modifier.testTag("connected_apps.sign_ins.loading"))
-            is ServerLoad.Failed -> ProblemView(p.problem, onRetry = { phase = ServerLoad.Loading; load() }, Modifier.fillMaxWidth())
-            is ServerLoad.Ready -> if (p.value.isEmpty()) Note("No sign-ins yet.") else {
-                Column(Modifier.clip(MaterialTheme.shapes.largeIncreased).background(MaterialTheme.colorScheme.surfaceContainerHigh).padding(vertical = 4.dp)) {
-                    p.value.forEachIndexed { i, signIn ->
-                        val failed = signIn.outcome as? SignInOutcome.Failed
-                        TimelineItem(
-                            "${if (failed == null) "Signed in" else "Failed"} on ${if (signIn.byServer) "the server" else "a phone"}",
-                            "connected_apps.sign_in.$i",
-                            ago(signIn.at),
-                            failed?.reason,
-                            failed = failed != null,
-                        )
-                    }
-                }
-                Button(
-                    if (busy) null else { { confirmClear = true } },
-                    Modifier.fillMaxWidth().testTag("connected_apps.sign_ins.clear"),
-                    variant = ButtonVariant.Outline,
-                    prefix = Lucide.History,
-                ) {
-                    Text("Clear history")
-                }
-            }
-        }
-    }
-
-    if (confirmClear) {
-        AppDialog(
-            { confirmClear = false },
-            "Clear the sign-in history?",
-            "Clear",
-            {
-                confirmClear = false
-                scope.launch {
-                    busy = true
-                    appsCall("clear_sign_ins") { c, f -> c.clearServerSignIns(f) }.onSuccess { done ->
-                        if (done) {
-                            haptics.confirm()
-                            showToast("Sign-ins", "The history is cleared.")
-                            load()
-                        } else {
-                            showToast("Sign-ins", "This isn't available yet. Try updating the app.")
-                        }
-                    }.onFailure { haptics.reject() }
-                    busy = false
-                }
-            },
-            icon = Lucide.History,
-            danger = true,
-            confirmTag = "connected_apps.sign_ins.clear.confirm",
-        ) { Text("The server forgets these sign-ins. New ones are recorded again.") }
-    }
-}
-
-private class Pairing(val code: String, val app: PairApp?)

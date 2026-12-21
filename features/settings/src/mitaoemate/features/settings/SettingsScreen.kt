@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.*
@@ -94,14 +93,12 @@ fun SettingsScreen() {
     val env = LocalSettingsEnv.current
     val caps = Platform.actions.capabilities
     val openLiveUpdates = rememberOpenLiveUpdatesSettings()
-    var otpSheet by rememberSaveable { mutableStateOf(false) }
     val dndAccess by rememberOnResume(true) { env.classModeGranted() }
     val promotable by rememberOnResume(true) { env.liveUpdatesPromotable() }
     val s = Settings.current
     val needs = buildList {
         if (AppStore.view.account.rejected) add(Need("Your account", "ERP rejected the saved password", "account") { nav.push(Route.Screen(ACCOUNT)) })
         if (caps.backgroundSync) syncPaused(env.syncAvailable())?.let { add(Need("Check for changes", "Paused: $it", "sync") { nav.push(Route.Settings(SettingsPage.NOTIFICATIONS)) }) }
-        if (!AppStore.view.account.demo) otpWarning()?.let { add(Need("OTP auto-fill", it, "otp") { otpSheet = true }) }
         if (AppStore.view.features.vitianBackup && AppStore.view.vitian.available && !AppStore.view.account.demo && AppStore.view.vitian.status is VitianStatus.Expired) {
             add(Need("VITian backup", "Backup session expired — tap to renew", "vitian") { nav.push(Route.Screen(VITIAN_BACKUP)) })
         }
@@ -120,7 +117,6 @@ fun SettingsScreen() {
         }
     }
 
-    if (otpSheet) env.otpAutofillSheet { otpSheet = false }
 }
 
 @Composable
@@ -143,7 +139,7 @@ private fun SettingsCustomRow(id: CustomRow) {
     val caps = Platform.actions.capabilities
     when (id) {
         CustomRow.SEMESTER -> SemesterSetting()
-        CustomRow.OTP_AUTOFILL -> OtpAutofillSetting()
+        CustomRow.OTP_AUTOFILL -> Unit // OTP auto-fill removed (phone-only build); Rust row renders nothing.
         CustomRow.VITIAN_BACKUP -> VitianBackupSetting { nav.push(Route.Screen(VITIAN_BACKUP)) }
         CustomRow.BACKGROUND_SYNC -> if (caps.backgroundSync) {
             BackgroundSyncSetting {}
@@ -277,8 +273,8 @@ fun rememberSettingsRows(page: SettingsPage): List<SettingRow> {
         assistant = caps.assistant && isAssistantSupported(),
         httpEngine = caps.httpEngineToggle,
         debuggable = debuggable,
-        otpReady = env.syncAvailable(),
-        otpWarning = if (AppStore.view.account.demo) null else otpWarning(),
+        otpReady = false,
+        otpWarning = null,
         dndAccess = dndAccess,
         livePromoted = livePromoted,
         semester = semesters?.items?.firstOrNull { it.id == semesters.selected }?.let(::shortSemesterName),

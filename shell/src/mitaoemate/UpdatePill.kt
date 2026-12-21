@@ -38,9 +38,9 @@ fun UpdatePillHost(
     val host = LocalHostAppActions.current
     val activePill = overridePill ?: host.updatePill
     val bar by remember { derivedStateOf { NavBarSpace.px > 0 } }
-    // One thing in the dock at a time: the OTP pill and toasts win, and a screen already showing
+    // One thing in the dock at a time: toasts win, and a screen already showing
     // its own update button keeps the pill away (except offline-forced, the only way back).
-    val canShow = activePill != null && bar && !BottomDockState.otpVisible && !BottomDockState.toastVisible &&
+    val canShow = activePill != null && bar && !BottomDockState.toastVisible &&
         (isForcedOffline || !BottomDockState.screenOffersUpdate)
     val insets = WindowInsets.navigationBars
     val motion = MaterialTheme.motionScheme

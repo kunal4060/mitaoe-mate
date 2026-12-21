@@ -11,6 +11,17 @@ below invents them: every builder in `erp-proto` still returns
 `ErpError::ReconPending`, and all 26 fixtures are invented MOCK values
 encoding verified columns, not real pages.
 
+**No payment in app (decision: Kunal, 21 Dec 2026 — like Vitap Mate;
+PLAN §4d).** The Online Payment / Online Payment Hostel pages exist in
+the ERP [V] but are **OUT OF SCOPE — not parsed, not navigated to, not
+captured**: no HDFC gateway, no pay button, no payment WebView, in app
+or MCP. Fees are read-only display (total/paid/balance/due/
+instalments/fine as printed on read-only fee pages). Where this file
+records payment-page facts, they are recon history only, marked out of
+scope; the `hostel_fees` spec as routed via Online Payment Hostel is
+suspended until a non-payment read source for hostel figures is
+verified.
+
 **Claim labels — every factual claim carries one:**
 
 - **[V] verified** — seen in the 21 Dec 2026 read-only recon, or present in
@@ -46,8 +57,12 @@ encoding verified columns, not real pages.
   URL. [I] Therefore a `PageSpec` names a page by **where it lives**, like
   Vitap Mate: `NavSpec` = menu section+label, or Complete Detail tab, or
   dashboard widget, or row popup on a parent page (keyed by `course_code`).
-  The registry is `pagespec::each()` — **26 pages**, each with name, args,
+  The registry is `pagespec::each()` — **26 pages listed, 1 out of
+  scope as routed** (`hostel_fees` via Online Payment Hostel; payment
+  pages are not parsed or navigated to), each with name, args,
   `NavSpec`, cache file, TTL, builder, parser and `is_empty` drift check.
+  [I] The two Online Payment menu labels are never resolved to an href
+  for navigation, whatever the menu prints.
 - [I] Per session, after login, the session layer reads the menu/dashboard
   and builds a label → href map **for that session only**, resolves each
   spec's label to this session's encrypted href, and passes it as
@@ -88,9 +103,11 @@ Type Theory/Lab, Total, Present, Absent, OD, %; summary boxes
 Total/Present/Absent/OD/%) with a date-wise popup (Date, Slot+type, Status
 **PRESENT/ABSENT/OD**); internal marks course table + component popup
 (Assessment Type, Obtained, Max); fees (Year, Semester, Category, Total,
-Paid, Balance, Concession, Refund, Total Due) plus instalments with due
-date/fine/payable via an **HDFC gateway**, hostel payment a separate
-ledger; Course Registered (Code, Name, Credits, Audit/Honor/Backlog flags,
+Paid, Balance, Concession, Refund, Total Due); instalments with due
+date/fine/payable were seen in the Online Payment area and hostel fees
+are a separate ledger — but the Online Payment pages are **OUT OF
+SCOPE** (no payment in app, PLAN §4d), so whether instalments/fine and
+hostel figures also print on the Fees Details tab is [O] below; Course Registered (Code, Name, Credits, Audit/Honor/Backlog flags,
 Type, Session, Semester + Registration Slip); EXAM REGISTRATION grid with
 `REGISTERED` status; Admit Card table with Seat No (empty at recon); OD
 Apply form + record table with status; feedback form table; grievance
@@ -115,8 +132,8 @@ vs 6 h here, [O] to reconcile before Phase 2):
 | `internal_marks_detail` | popup of `internal_marks`, arg `course_code` | `InternalMarksDetailData` | `internal_marks_detail.json` / 6 h |
 | `marks_details` | tab Marks Details (empty [V]) | `MarksDetailsData` (generic rows) | `marks_details.json` / 24 h |
 | `results` | tab Result Details (empty [V]) | `ResultData` (provisional) | `results.json` / 24 h |
-| `fees` | tab Fees Details | `FeeStatus` (academic, HDFC) | `fees.json` / 24 h |
-| `hostel_fees` | Academic → Online Payment Hostel | `FeeStatus` (hostel) | `hostel_fees.json` / 24 h |
+| `fees` | tab Fees Details | `FeeStatus` (academic, read-only; no gateway field) | `fees.json` / 24 h |
+| `hostel_fees` | ~~Academic → Online Payment Hostel~~ **OUT OF SCOPE — not parsed, not navigated to** | suspended; `FeeStatus` (hostel) only if re-routed to a verified non-payment read page | — until sourced |
 | `notices` | widget Notice/News | `NoticesData` / `Notice` (+ attachment) | `notices.json` / 6 h |
 | `exam_schedule` | widget Exam Time Table | `ExamScheduleData` / `ExamSlot` | `exam_schedule.json` / 24 h |
 | `exam_registration` | Examination → EXAM REGISTRATION | `ExamRegistrationData` | `exam_registration.json` / 24 h |
@@ -146,7 +163,10 @@ vs 6 h here, [O] to reconcile before Phase 2):
   next to computed ones and preferred for display.
 - [O] Whether ERP attendance % counts OD as present; assessment-type
   vocabulary/scheme per course type (no IA 30/MSE 20/ESE 50 assumption);
-  hostel gateway; fee receipt shape; concession/refund semantics in Total
+  whether instalments/fine, hostel figures and fee receipts print on
+  the Fees Details tab or only on the OUT OF SCOPE Online Payment pages
+  (gateway mechanics themselves are out of scope, not an open capture
+  item); concession/refund semantics in Total
   Due; registration-slip and admit-card download shapes; notice attachment
   file types/categories/expiry; slot-label format range across semesters;
   whether dashboard widgets refresh independently or only with the
@@ -155,10 +175,12 @@ vs 6 h here, [O] to reconcile before Phase 2):
 
 Write actions are **not** read pages [V they exist; I the policy]: OD Apply
 submit, Course/Backlog/Re-Medial Registration, Revaluation Form, Feedback
-submit, Grievance filing and HDFC payment change ERP state. None runs in
-background sync; each needs explicit user confirmation on the exact payload
-(two-step confirm + read-back), and payment hands off to the ERP/HDFC
-WebView flow — the app never collects card/UPI input.
+submit and Grievance filing change ERP state. None runs in background
+sync; each needs explicit user confirmation on the exact payload
+(two-step confirm + read-back). **Payment is not a write action here**:
+no payment in app or MCP (Kunal, 21 Dec 2026, like Vitap Mate; PLAN
+§4d) — no gateway hand-off, pay button or payment WebView; the Online
+Payment pages are not parsed, captured or navigated to.
 
 ## 4. Cache and sync implications
 
@@ -180,7 +202,8 @@ WebView flow — the app never collects card/UPI input.
   manual refresh feel alive if sessions prove short.
 - [I] Popup pages sync per registered course code, bounded by the course
   list (e.g. ~6–8 courses ⇒ that many extra fetches per full sync), still
-  serial. A full stale sweep is therefore on the order of 26 pages + 2×N
+  serial. A full stale sweep is therefore on the order of 25 in-scope
+  pages (26 listed minus out-of-scope `hostel_fees` as routed) + 2×N
   popups, not per-screen traffic — the ERP sees a handful of requests per
   sync at human rate.
 - [I] Change inbox: old-vs-new payload diffs ("Attendance 71% → 73%",
@@ -279,7 +302,8 @@ expiry signal; lockout policy; per-page request mechanics (form fields,
 popup endpoints, toggle posts, HTML-vs-JSON); SGPA/grade/credit schema
 (Result/Marks empty [V]); assignments detail; admit-card columns/download
 at first issue; generic-tab columns; whether attendance % counts OD;
-assessment scheme; hostel gateway and receipt shape; 75% threshold and
+assessment scheme; instalment/fine + hostel-figure + receipt source
+(Fees Details tab vs OUT OF SCOPE payment pages); 75% threshold and
 condonation rules as college policy (app-side config until sourced);
 dashboard TTL 1 h vs 6 h; MasterSoft/MITAOE automated-access terms.
 
@@ -292,8 +316,10 @@ live-login dependency. Rules:
    with the friend's own login, entered by him via the secure-card flow —
    credentials never pasted into chat, never recorded in the repo, never
    used by an agent unattended. Scope agreed up front: which pages, reads
-   only, no write submits and no payment during capture.
-2. **Capture.** For each of the 26 pages: response body (HTML or JSON) +
+   only, no write submits and no payment during capture — the Online
+   Payment pages are OUT OF SCOPE and are not opened for capture either.
+2. **Capture.** For each in-scope page (25 of 26 listed; `hostel_fees`
+   as routed is out of scope): response body (HTML or JSON) +
    request shape (method, label→href resolution, form fields, popup
    endpoints, toggle posts) and the full login sequence. Note session
    lifetime by observation over days, captcha-on-relogin, Remember Me

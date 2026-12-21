@@ -39,12 +39,7 @@ fun ProblemView(
     val (icon, tone) = problem.kind.look()
     val inspector = LocalInspector.current
     val signIn = problem.kind == ProblemKind.SIGN_IN_NEEDED && onSignIn != null
-    val inviteRequired = problem.kind == ProblemKind.INVITE_REQUIRED
     ProblemFrame(MaterialShapes.Cookie9Sided.toShape(), icon, tone, problem.title, problem.message, modifier) {
-        if (inviteRequired) {
-            Spacer(Modifier.height(Space.lg))
-            InviteRequiredActions()
-        }
         Spacer(Modifier.height(Space.xl))
         val action = if (signIn) onSignIn else onRetry?.takeIf { problem.retryable }
         if (action != null) {
@@ -168,18 +163,3 @@ private fun PausedView(problem: Problem, onRetry: (() -> Unit)?, modifier: Modif
     }
 }
 
-@Composable
-private fun InviteRequiredActions() {
-    val regno = rememberInviteRegno()
-    val discordUrl = safeDiscordUrl(AppStore.view.discordUrl)
-    Column(
-        Modifier.fillMaxWidth().testTag("problem.invite_required"),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(Space.md),
-    ) {
-        if (regno != null) {
-            InviteRegnoCard(regno)
-        }
-        ContactLinks(discordUrl)
-    }
-}

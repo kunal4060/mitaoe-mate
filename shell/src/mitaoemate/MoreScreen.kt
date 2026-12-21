@@ -144,7 +144,7 @@ fun MoreScreen() {
                     appItems.forEach { f ->
                         GroupItem(f.label, "more.${f.id}", f.icon, onClick = { nav.push(Route.Screen(f.id)) }, trailing = { Chevron() })
                     }
-                    // The demo account reaches no server; uninvited users see the invite-only screen on open.
+                    // The demo account reaches no server.
                     if (!demo && AppStore.view.features.serverConfigured) GroupItem("Connected apps", "more.connected_apps", Lucide.Unplug, "Browser extension and AI apps", onClick = { nav.push(Route.Screen(CONNECTED_APPS)) }, trailing = { Chevron() })
                     GroupItem("About", "more.about", Lucide.Info, version?.let { "Version $it · What's new and credits" } ?: "What's new and credits", onClick = { nav.push(Route.Screen(UPDATES)) }, trailing = { Chevron() })
                 }

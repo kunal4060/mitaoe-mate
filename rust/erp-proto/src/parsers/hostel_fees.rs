@@ -1,6 +1,10 @@
-//! Hostel fees parser (Academic → Online Payment Hostel, a separate menu
-//! item and ledger from academic fees). Same verified columns as
-//! [`super::fees`]; payload is stamped [`FeeKind::Hostel`].
+//! Hostel fees parser: read-only display type/parser retained, stamped
+//! [`FeeKind::Hostel`], same verified columns as [`super::fees`]. Its
+//! only recon-verified source was a payment menu item, which Kunal's
+//! no-payment-in-app decision excludes from navigation, so the
+//! `HOSTEL_FEES` page spec is disabled/out-of-scope (see `pagespec`)
+//! until a read-only source for the hostel ledger is verified. Never
+//! route this through a payment page.
 
 use crate::error::ErpResult;
 use crate::types::{FeeKind, FeeStatus};

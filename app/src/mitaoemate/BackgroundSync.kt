@@ -44,13 +44,12 @@ import mitaoemate.core.activitySave
 import mitaoemate.observability.Inspector
 import mitaoemate.observability.Log
 import mitaoemate.observability.flow
-import mitaoemate.ui.OtpAutofill
 
 /**
  * Settings → Background sync: a WorkManager job every [Settings.syncHours] (on a network) that
  * fetches ERP's pages (`Core.sync`), so Rust records what changed, then notifies about the
- * changes of the kinds switched on. Offered only while OTP auto-fill works; a run whose OTP can't
- * be filled stops quietly and marks sync paused (Rust's sync health) until a run goes through.
+ * changes of the kinds switched on. Not offered in this phone-only build (no OTP auto-fill
+ * to sign in unattended), so [available] is false and the setting stays disabled.
  * Flow `sync.background`, log src `sync`.
  */
 object BackgroundSync {
@@ -59,7 +58,7 @@ object BackgroundSync {
     private const val OLD_CHANNEL = "changes"
     private val debugRegistered = AtomicBoolean(false)
 
-    fun available(): Boolean = OtpAutofill.state.backgroundSyncAvailable()
+    fun available(): Boolean = false
 
     private fun hasWorkDb(context: Context): Boolean =
         File(context.noBackupFilesDir, "androidx.work.workdb").exists()

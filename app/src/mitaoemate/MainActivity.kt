@@ -17,11 +17,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.platform.*
 import androidx.compose.ui.unit.Density
 import androidx.core.content.IntentCompat
-import androidx.lifecycle.lifecycleScope
-import androidx.lifecycle.withStarted
-import kotlinx.coroutines.launch
 import mitaoemate.core.AppPhase
-import mitaoemate.core.HandoverEvent
 import mitaoemate.data.AppCore
 import mitaoemate.data.AppStore
 import mitaoemate.data.AppScope
@@ -31,8 +27,6 @@ import mitaoemate.core.PlatformCleanup
 import mitaoemate.data.offMain
 import mitaoemate.data.Foreground
 import mitaoemate.data.Settings
-import mitaoemate.features.account.CookieConsentDialog
-import mitaoemate.features.account.HandoverSheet
 import mitaoemate.features.account.RegnoSheet
 import mitaoemate.features.docs.MessImportHost
 import mitaoemate.features.docs.MessImport
@@ -80,7 +74,6 @@ class MainActivity : ComponentActivity() {
             }
             if (freshLaunch) {
                 BackgroundSync.registerDebugTrigger(applicationContext)
-                Push.watchHandovers(applicationContext)
                 PlayUpdate.check(this)
                 // An icon picked before the splash followed it.
                 AppScope.launch { syncAppIconSplash(this@MainActivity, splashStyleOf(currentAppIcon(this@MainActivity))) }
@@ -128,9 +121,7 @@ class MainActivity : ComponentActivity() {
                 ) {
                     App()
                     MessImportHost { openRequest.screen = messFeature.id }
-                    CookieConsentDialog()
                     RegnoSheet()
-                    HandoverSheet()
                 }
             }
         }
@@ -171,27 +162,12 @@ class MainActivity : ComponentActivity() {
 
     private fun opened(intent: Intent?) {
         val open = intent?.getStringExtra(OPEN) ?: return
-        if (open == OPEN_SESSION_REQUEST) {
-            val requestId = intent.getStringExtra(ITEM) ?: return
-            val expiresAtMs = intent.getLongExtra(EXPIRES_AT, -1L).takeIf { it > 0L }
-            intent.removeExtra(OPEN)
-            intent.removeExtra(ITEM)
-            intent.removeExtra(EXPIRES_AT)
-            lifecycleScope.launch {
-                lifecycle.withStarted {}
-                Push.handover(applicationContext, HandoverEvent.Tapped(requestId, expiresAtMs))
-            }
-            return
-        }
         openRequest.screen = open
     }
 
     companion object {
         const val OPEN = "open"
         const val OPEN_INBOX = "inbox"
-        const val OPEN_SESSION_REQUEST = "session_request"
-        const val ITEM = "item"
-        const val EXPIRES_AT = "expires_at"
         private const val SPLASH_HOLD_MS = 1000L
     }
 
@@ -199,7 +175,6 @@ class MainActivity : ComponentActivity() {
         // Before super: the screens it starts read whether the app is on screen.
         Foreground.started()
         super.onStart()
-        Push.onForeground(applicationContext)
         AppScope.launch { CalendarSync.sync(applicationContext) }
         AppScope.launch { LiveUpdates.refresh(applicationContext, "live.start") }
     }

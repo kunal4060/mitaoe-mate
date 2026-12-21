@@ -5,12 +5,9 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
-import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -304,13 +301,13 @@ internal fun <T> rememberPageHandle(page: PageId, item: String, extract: (PageCo
 }
 
 /**
- * The OTP prompt Rust opens when a sign-in the student watches wants the emailed code (Rust's
- * `otp.rs`): the calls wait there for its outcome, so nothing here retries. The login feature's
- * sheet shows [challenge] while it is set; a code accepted anywhere (the sheet, auto-fill,
- * another route) closes it from Rust, and [cancel] closes it for the student.
+ * OTP entry was removed from this phone-only build. Rust can still raise a challenge
+ * ([challenge]) when ERP asks for a code; the shell cancels it at once via [cancel] and
+ * tells the student OTP sign-in isn't supported, so no call waits on a prompt that
+ * will never be shown.
  */
 object OtpPrompt {
-    /** The prompt the student closed: hidden at once, before Rust hears. */
+    /** The challenge already cancelled: hidden at once, before Rust hears. */
     private val dismissed = MutableStateFlow<ULong?>(null)
 
     val challenge: StateFlow<OtpChallenge?> =
@@ -319,29 +316,9 @@ object OtpPrompt {
 
     val pending: Boolean get() = challenge.value != null
 
-    private val reopens = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
-
-    /** Asks the minimised prompt to open again (Activity's "Enter code"); the sheet listens. */
-    val reopened: SharedFlow<Unit> = reopens.asSharedFlow()
-
-    fun reopen() {
-        reopens.tryEmit(Unit)
-    }
-
-    /**
-     * Waits for the code of the sign-in that asked for it (the Account page's `NeedsOtp`): opens
-     * the prompt; true once ERP accepted the code, false when the student closed
-     * it or it failed otherwise (in the log).
-     */
-    suspend fun await(flow: String): Boolean = attempt { withContext(Dispatchers.IO) { AppCore.await().awaitOtp(flow) } }.isSuccess
-
-    /**
-     * The student dismissed the prompt: no fetch again (pull or the refresh button retries). Rust
-     * drops the pending challenge, so that retry signs in afresh and ERP mails a new code.
-     */
+    /** Drops Rust's pending challenge so the waiting call ends instead of hanging. */
     fun cancel() {
         dismissed.value = AppStore.flow.value.otp?.id
-        // Outlives the prompt, which closes as soon as it is cancelled.
         AppScope.launch {
             // A failure (signed out meanwhile, or nothing pending) is in the log already.
             attempt { coreFlow("otp.cancel", Core::cancelOtp) }

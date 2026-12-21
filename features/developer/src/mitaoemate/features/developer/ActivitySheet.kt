@@ -26,7 +26,6 @@ import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.SquareActivity
 import mitaoemate.core.Run
 import mitaoemate.core.RunKind
-import mitaoemate.data.OtpPrompt
 import mitaoemate.data.epochDayOf
 import mitaoemate.observability.Inspector
 import mitaoemate.platform.nowMs
@@ -63,8 +62,7 @@ fun ActivitySheet(onDismiss: () -> Unit) {
         LazyColumn(Modifier.heightIn(max = max), contentPadding = PaddingValues(8.dp, 0.dp, 8.dp, 16.dp), verticalArrangement = Arrangement.spacedBy(RUN_GAP)) {
             live?.let { run ->
                 item(key = "live", contentType = "live") {
-                    // The prompt opens over the app, so the sheet steps aside for it.
-                    LiveRunHero(run, { onDismiss(); OtpPrompt.reopen() }, Modifier.then(quickItem()).padding(bottom = 8.dp))
+                    LiveRunHero(run, Modifier.then(quickItem()).padding(bottom = 8.dp))
                 }
             }
             runItems(runs.filter { it !== live }, SHEET_RUNS, card, empty = if (live == null) "Nothing yet" else null)
@@ -87,7 +85,7 @@ fun ActivityScreen(showOlder: Boolean = false) {
             verticalArrangement = Arrangement.spacedBy(RUN_GAP),
         ) {
             live?.let { run ->
-                item(key = "live", contentType = "live") { LiveRunHero(run, OtpPrompt::reopen, Modifier.then(quickItem()).padding(top = 4.dp, bottom = 6.dp)) }
+                item(key = "live", contentType = "live") { LiveRunHero(run, Modifier.then(quickItem()).padding(top = 4.dp, bottom = 6.dp)) }
             }
             if (!rest.isNullOrEmpty()) {
                 item(key = "filters", contentType = "filters") { Filters(rest, filter, { filter = it }, Modifier.then(quickItem())) }

@@ -36,7 +36,6 @@ import mitaoemate.core.Core
 import mitaoemate.core.CoreError
 import mitaoemate.core.SignIn
 import mitaoemate.data.AppCore
-import mitaoemate.data.OtpPrompt
 import mitaoemate.data.accountVersion
 import mitaoemate.data.coreFlow
 import mitaoemate.data.orNull
@@ -97,11 +96,10 @@ fun AccountScreen() {
                 }
                 val done = when (result) {
                     is SignIn.Done -> true
-                    is SignIn.NeedsOtp -> {
-                        // ERP accepted the password before asking for the OTP; Rust already kept
-                        // it for the saved student, not yet for another one (saved with the code).
-                        if (!other) savedPassword = password
-                        OtpPrompt.await(flowId)
+                    // OTP entry was removed (phone-only build); the shell cancels any OTP
+                    // challenge Rust raises, so this save does not complete.
+                    is SignIn.NeedsOtp -> false.also {
+                        showToast("OTP sign-in isn't supported", "MITAOE Mate signs in with your ERP username and password on this phone.")
                     }
                 }
                 Log.info("ui.account", "save result", flowId, mapOf("done" to "$done"))
@@ -258,7 +256,7 @@ fun AccountScreen() {
             confirmTag = "account.sign_out.confirm",
         ) {
             Text(
-                if (everywhere) "Unlinks all your devices from MITAOE Mate and stops sign-in requests and OTP auto-fill on them. Your login and offline data are also cleared from this phone (your other phones keep their local data)."
+                if (everywhere) "Unlinks all your devices from MITAOE Mate and stops sign-in requests on them. Your login and offline data are also cleared from this phone (your other phones keep their local data)."
                 else "Your saved login and offline data will be removed from this phone.",
             )
         }

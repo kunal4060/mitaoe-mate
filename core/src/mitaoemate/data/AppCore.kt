@@ -52,9 +52,8 @@ private object AppEventsBridge : AppEvents {
         postMain { if (problem.toasts) BackgroundProblems.shown.tryEmit(problem) }
     }
 
-    override fun onHandoverStatus(flow: String, requestId: String, status: HandoverStatus) {
-        Consent.onHandoverStatus(requestId, status)
-    }
+    // Handover UI removed (phone-only build); the FFI callback stays as a no-op.
+    override fun onHandoverStatus(flow: String, requestId: String, status: HandoverStatus) = Unit
 
     override fun isFlowUnattended(flow: String): Boolean = flow in Unattended.ids
 }
@@ -109,17 +108,6 @@ abstract class CoreHolder internal constructor() {
         make(id).also { created ->
             created.setEvents(AppEventsBridge)
             AppStore.follow(created)
-        }
-    }
-
-    /**
-     * Rejoins a legacy forwarding address once (no cookie leaves the phone); no-op afterwards.
-     */
-    fun keepForwarding(then: suspend () -> Unit = {}) {
-        AppScope.launch {
-            attempt { flow("forwarding.keep") { f -> withContext(Dispatchers.IO) { await().forwardingAction(f, ForwardingAction.KEEP) } } }
-                .onFailure { Log.warn("forwarding", "keep failed: ${it::class.simpleName}") }
-            then()
         }
     }
 

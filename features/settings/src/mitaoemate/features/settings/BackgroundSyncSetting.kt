@@ -6,8 +6,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.foundation.background
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
@@ -26,8 +24,6 @@ import mitaoemate.data.coreFlow
 import mitaoemate.observability.logAction
 import mitaoemate.platform.Platform
 import mitaoemate.ui.AppTheme
-import mitaoemate.ui.Button
-import mitaoemate.ui.ButtonVariant
 import mitaoemate.ui.ChoiceChip
 import mitaoemate.ui.ConnectedChoice
 import mitaoemate.ui.GroupItem
@@ -38,7 +34,7 @@ import mitaoemate.ui.ListGroup
 fun syncPaused(syncAvailable: Boolean): String? = AppStore.view.syncPaused?.takeIf { Settings.current.backgroundSync && syncAvailable }
 
 private fun syncSummary(available: Boolean, on: Boolean, paused: String?): String = when {
-    !available -> "Set up OTP auto-fill first"
+    !available -> "Not available in MITAOE Mate yet"
     paused != null -> "Paused: $paused"
     on -> Settings.current.syncHours.let { h -> "Checks ERP every ${if (h == 1) "hour" else "$h hours"} and notifies you of changes" }
     else -> "Check ERP in the background and notify you of updates"
@@ -49,7 +45,6 @@ fun BackgroundSyncSetting(details: @Composable ColumnScope.(on: Boolean) -> Unit
     if (!Platform.actions.capabilities.backgroundSync) return
     val env = LocalSettingsEnv.current
     val scope = rememberCoroutineScope()
-    var otpSheet by rememberSaveable { mutableStateOf(false) }
     val available = env.syncAvailable()
     val s = Settings.current
     val on = s.backgroundSync && available
@@ -81,12 +76,8 @@ fun BackgroundSyncSetting(details: @Composable ColumnScope.(on: Boolean) -> Unit
             on = on,
             tone = if (paused != null) AppTheme.tones.warning else null,
         )
-        if (!available) {
-            Button({ otpSheet = true }, Modifier.align(Alignment.End).testTag("sync.set_up_otp"), variant = ButtonVariant.Tonal) { Text("Set up") }
-        }
         details(on)
     }
-    if (otpSheet) env.otpAutofillSheet { otpSheet = false }
 }
 
 @Composable

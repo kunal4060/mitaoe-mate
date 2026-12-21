@@ -16,7 +16,6 @@ import mitaoemate.data.coreFlow
 import mitaoemate.features.developer.UpdatePreviewKind
 import mitaoemate.features.docs.MessTimingsSheet
 import mitaoemate.features.docs.messTimingsSummary
-import mitaoemate.features.login.OtpAutofillSheet
 import mitaoemate.features.settings.AppIcon
 import mitaoemate.features.settings.SettingsEnv
 
@@ -49,7 +48,6 @@ interface HostAppActions {
     val updateBlocked: Boolean get() = false
     val updateStoreName: String get() = "App Store"
 
-    suspend fun followPush() = Unit
     fun syncNow() = Unit
     fun notifyTest() = Unit
     fun previewLiveUpdates() = Unit
@@ -117,7 +115,6 @@ fun buildSettingsEnv(
     applySync = applySync,
     refreshWidgets = refreshWidgets,
     onInsightsChanged = onInsightsChanged,
-    otpAutofillSheet = { onDismiss -> OtpAutofillSheet(onDismiss) },
     messTimingsSummary = { messTimingsSummary() },
     messTimingsSheet = { onDismiss -> MessTimingsSheet(onDismiss) },
     extraCustomRow = extraCustomRow,

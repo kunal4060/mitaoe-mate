@@ -78,15 +78,12 @@ fun ToastHost() {
     LaunchedEffect(host) { toasts.collectLatest { host.showSnackbar(it) } }
     LaunchedEffect(Unit) { BackgroundProblems.shown.collect { showToast(it) } }
     val current = host.currentSnackbarData
-    // The OTP prompt owns the dock: a toast waits behind it, and its clock only runs while shown.
-    val otp = BottomDockState.otpVisible
     DisposableEffect(current) {
         BottomDockState.toastVisible = current != null
         onDispose { BottomDockState.toastVisible = false }
     }
-    LaunchedEffect(current, otp) {
+    LaunchedEffect(current) {
         val data = current ?: return@LaunchedEffect
-        if (otp) return@LaunchedEffect
         delay(data.visuals.lifetime.toLong())
         data.dismiss()
     }
@@ -101,7 +98,7 @@ fun ToastHost() {
             },
     ) {
         AnimatedContent(
-            current.takeIf { !otp },
+            current,
             transitionSpec = {
                 (slideInVertically(motion.defaultSpatialSpec()) { it } + scaleIn(motion.defaultSpatialSpec(), 0.8f) + fadeIn(motion.defaultEffectsSpec())) togetherWith
                     (scaleOut(motion.fastSpatialSpec(), 0.9f) + slideOutVertically(motion.fastSpatialSpec()) { it / 2 } + fadeOut(motion.fastEffectsSpec())) using

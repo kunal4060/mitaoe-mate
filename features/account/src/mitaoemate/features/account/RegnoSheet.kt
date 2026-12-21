@@ -66,7 +66,7 @@ fun RegnoSheet() {
                 textAlign = TextAlign.Center,
             )
             Text(
-                "Needed to set up connected apps, OTP auto-fill and notifications with MITAOE Mate. Nothing else is shared.",
+                "Needed to set up connected apps and notifications with MITAOE Mate. Nothing else is shared.",
                 Modifier.padding(top = 12.dp),
                 style = MaterialTheme.typography.bodyMedium,
                 color = scheme.onSurfaceVariant,
@@ -100,10 +100,9 @@ fun RegnoSharingSetting(sharing: RegnoSharing, onChanged: () -> Unit) {
             val now = orNull { coreFlow("account.regno_set") { c, f -> c.setRegnoSharing(f, answer) } } ?: return@launch
             onChanged()
             if (now == RegnoSharing.SHARED) {
-                AppCore.keepForwarding()
                 AppCore.proveInBackground()
             } else {
-                showToast("Not shared", "Connected apps and OTP auto-fill pause on this phone until you turn this back on.")
+                showToast("Not shared", "Connected apps pause on this phone until you turn this back on.")
             }
         }
         Unit
@@ -113,8 +112,8 @@ fun RegnoSharingSetting(sharing: RegnoSharing, onChanged: () -> Unit) {
         "account.regno",
         Lucide.Contact,
         when (sharing) {
-            RegnoSharing.SHARED -> "Enabled for connected apps and OTP auto-fill"
-            RegnoSharing.DECLINED -> "Off — connected apps and OTP auto-fill are disabled"
+            RegnoSharing.SHARED -> "Enabled for connected apps"
+            RegnoSharing.DECLINED -> "Off — connected apps are disabled"
             RegnoSharing.UNASKED -> "Not shared yet"
         },
         onClick = { set(!on) },

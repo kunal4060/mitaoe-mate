@@ -6,7 +6,16 @@ How MITAOE Mate gets a student's own data out of the MasterSoft ERP
 registry, cache-first offline, background sync + change inbox), own
 branding, MIT licence credit retained. Kunal's order: **all** ERP data
 into the app — every menu item, dashboard widget and tab below has a page
-or an explicit write-action note.
+or an explicit write-action note — **except payment** (below).
+
+**No payment in app (decision: Kunal, 21 Dec 2026 — like Vitap Mate,
+which does not do payments; PLAN §4d).** Do not copy/build the payment
+part: no Online Payment / Online Payment Hostel flows, no HDFC gateway,
+no Pay Now / pay button, no payment WebView, in app or MCP. Fees
+**read-only display stays** (total/paid/balance/due/instalments/fine as
+printed on read-only fee pages). The ERP payment pages exist (recon
+fact) but are **OUT OF SCOPE — not parsed, not navigated to**: no page
+spec resolves, fetches or captures them.
 
 **Status (21 Dec 2026): ERP recon DONE.** Read-only recon with the
 student's own login (performed outside this repo) verified the ERP's
@@ -31,8 +40,8 @@ There is **no library, mess or transport** in this ERP. Exact labels
 
 | Section | Items | Read page(s) / write note |
 |---|---|---|
-| Academic | Online Payment | `fees` (instalments + HDFC gateway hand-off; paying is a write action) |
-| Academic | Online Payment Hostel | `hostel_fees` (separate ledger) |
+| Academic | Online Payment | **OUT OF SCOPE — payment page, not parsed, not navigated to** (no-payment decision above). Academic fees read from the Fees Details tab instead (`fees`) |
+| Academic | Online Payment Hostel | **OUT OF SCOPE — payment page, not parsed, not navigated to**. Hostel-fee display only if a non-payment read page prints hostel figures (source to verify; `hostel_fees` spec suspended as routed — see page table) |
 | Academic | Student Complete Detail | the 13 tabs below |
 | Academic | Student Information | `profile` |
 | Academic | Course Registration | write action (registering); read side is the Course Registered tab |
@@ -77,8 +86,14 @@ column invented. Result Details and Marks Details were empty.
 
 Key facts: **timetable is slot + course code only — no faculty, no room**
 anywhere in the ERP. **No attendance threshold in the ERP** — the app
-applies 75% itself. Online Payment runs through an **HDFC gateway** with
-instalment due dates, fine and payable amount; hostel payment is separate.
+applies 75% itself. Fee figures (total/paid/balance/due, and
+instalments/fine where a read page prints them) are **read-only display
+only**; the Online Payment pages that recon saw are OUT OF SCOPE — not
+parsed, not navigated to (no-payment decision, PLAN §4d). Whether
+instalment due dates/fine and hostel figures are printed on the Fees
+Details tab itself, or only on the payment pages, is an open capture
+question below — if only on the payment pages, the display degrades to
+the tab's fields rather than fetching them.
 
 ## Navigation: menu label → session-encrypted path discovery
 
@@ -90,6 +105,10 @@ by guessed URL:
 1. After login, the session layer reads the ERP menu and builds a
    label → href map **for that session only**, matching the exact labels
    in `pagespec::MENU_SECTIONS` / `STUDENT_COMPLETE_DETAIL_TABS`.
+   **Exception:** the `Online Payment` / `Online Payment Hostel` labels
+   are never resolved to an href for navigation — payment pages are
+   OUT OF SCOPE (not parsed, not navigated to), whatever the menu
+   prints.
 2. Each page's `NavSpec` names its route: menu section+label, or Student
    Complete Detail tab, or dashboard widget, or row popup on a parent page
    (attendance/internal-marks course-code clicks, keyed by `course_code`).
@@ -118,7 +137,8 @@ Rust engine ── pagespec::each() registry ── session machine ── trans
         ▼   discovery per session                or reqwest; no redirects
 erp-proto (sans-I/O)                             followed, cookies surfaced)
   types.rs      typed page data, serde JSON = the cache format
-  pagespec.rs   26 pages: name + args + NavSpec + cache file + TTL + builder + parser + is_empty
+  pagespec.rs   page specs: name + args + NavSpec + cache file + TTL + builder + parser + is_empty
+                (26 listed; `hostel_fees` as routed via Online Payment Hostel is OUT OF SCOPE — see below)
   parsers/      pure body → typed data, typed errors, no logging
   http.rs       Request/Response shapes a transport carries
   error.rs      ErpError (session expired, captcha, layout drift, …)
@@ -129,7 +149,7 @@ erp-proto (sans-I/O)                             followed, cookies surfaced)
 so it builds/tests standalone. Joining the workspace is a separate step
 (instructions in `rust/erp-proto/Cargo.toml` + `README.md`).
 
-### The 26 pages
+### The page specs (26 listed, 1 out of scope as routed)
 
 | Page | Route (NavSpec) | Args | Cache file | TTL | Typed output |
 |---|---|---|---|---|---|
@@ -141,8 +161,8 @@ so it builds/tests standalone. Joining the workspace is a separate step
 | `internal_marks_detail` | popup of `internal_marks` | `course_code` | `internal_marks_detail.json` | 6 h | `InternalMarksDetailData` (Assessment Type, Obtained, Max) |
 | `marks_details` | tab Marks Details | — (semester) | `marks_details.json` | 24 h | `MarksDetailsData` (generic rows; empty at recon, schema unverified) |
 | `results` | tab Result Details | — (semester) | `results.json` | 24 h | `ResultData` (provisional; empty at recon, SGPA unverified) |
-| `fees` | tab Fees Details | — | `fees.json` | 24 h | `FeeStatus` academic (exact fee columns + instalments, HDFC) |
-| `hostel_fees` | Academic → Online Payment Hostel | — | `hostel_fees.json` | 24 h | `FeeStatus` hostel (separate ledger) |
+| `fees` | tab Fees Details | — | `fees.json` | 24 h | `FeeStatus` academic, read-only (exact fee columns; instalments/fine only if this tab prints them — to verify). No gateway field: payment is out of scope |
+| `hostel_fees` | ~~Academic → Online Payment Hostel~~ **OUT OF SCOPE — not parsed, not navigated to** | — | — | — | **Suspended as routed.** Re-route only to a verified non-payment read page that prints hostel total/paid/balance/due (then `FeeStatus` hostel, separate ledger, `hostel_fees.json` / 24 h); until then no fetch, no cache, honest empty state in UI |
 | `notices` | widget Notice/News | — | `notices.json` | 6 h | `NoticesData` / `Notice` (+ View Attachment) |
 | `exam_schedule` | widget Exam Time Table | — (semester) | `exam_schedule.json` | 24 h | `ExamScheduleData` / `ExamSlot` (Date, Slot, CCode, Course, Semester, Regular/Backlog) |
 | `exam_registration` | Examination → EXAM REGISTRATION | — (semester) | `exam_registration.json` | 24 h | `ExamRegistrationData` (`REGISTERED` status rows) |
@@ -188,7 +208,7 @@ on whether OD counts toward the percentage, which is unverified.
 | Timetable | Mon–Sat grid + Today widget, slot+code only, no faculty/room | Slot label format range (time range vs named slot) across semesters |
 | Internal Marks | Course table + component popup (Assessment Type, Obtained, Max) | Assessment-type vocabulary/scheme per course type; popup endpoint |
 | Marks/Result Details | Tabs exist; both empty this session | **SGPA/grade/credit schema entirely** — `ResultData` is provisional until a non-empty result is seen |
-| Fees | Exact columns; HDFC gateway; instalment due date/fine/payable; hostel separate | Hostel gateway; receipt shape; concession/refund semantics in Total Due |
+| Fees | Exact Fees Details columns; hostel ledger separate in ERP | Whether instalment due date/fine/payable and hostel figures print on the Fees Details tab or only on the OUT OF SCOPE payment pages; receipt shape on the read page; concession/refund semantics in Total Due. (Gateway/payment mechanics: out of scope, not captured) |
 | Course Registered | Columns + Audit/Honor/Backlog flags + Registration Slip | Slip document format (host download) |
 | Exam | Exam Time Table columns; EXAM REGISTRATION grid with `REGISTERED`; Admit Card table with Seat No (empty) | Admit-card remaining columns + download shape once issued |
 | OD / Feedback / Grievance | OD form + record table with status; feedback form table; grievance form+history | Exact columns beyond status; all submit mechanics (writes) |
@@ -276,12 +296,15 @@ silently.
 ## Write actions are not sync
 
 OD Apply submit, Course/Backlog/Re-Medial Registration, Revaluation Form,
-Feedback submit, Grievance filing and HDFC payment change state on the
-ERP. None is a read page, none runs in background sync, and each future
-action spec needs explicit user confirmation on the exact payload before
-sending (same rule as mail/PRs). The read sides above exist so the app can
-show status before/after; payment itself hands off to the ERP/HDFC
-gateway flow, never pays from inside the app.
+Feedback submit and Grievance filing change state on the ERP. None is a
+read page, none runs in background sync, and each future action spec
+needs explicit user confirmation on the exact payload before sending
+(same rule as mail/PRs). The read sides above exist so the app can show
+status before/after. **Payment is not a write action here at all**: no
+payment in app or MCP (Kunal, 21 Dec 2026, like Vitap Mate; PLAN §4d) —
+no gateway hand-off, no pay button, no payment WebView; the Online
+Payment pages are not parsed, captured or navigated to, and fees are
+read-only display.
 
 ## How parsers get verified against real pages
 
@@ -289,7 +312,9 @@ Structure recon is done; HTML/request capture is the remaining step, in a
 student-present session with the student's own login (credentials entered
 by the student, never pasted into chat/repo):
 
-1. **Capture:** for each of the 26 pages, save the real response body
+1. **Capture:** for each in-scope page (25 of the 26 listed; `hostel_fees`
+   as routed via Online Payment Hostel is OUT OF SCOPE and is not
+   captured — nor is the academic Online Payment page), save the real response body
    (HTML or JSON) plus request shape (method, label→href resolution, form
    fields, popup endpoints, toggle posts) and the login sequence. Note
    session lifetime, captcha-on-relogin and lockout behaviour. Encrypted
@@ -348,8 +373,8 @@ noted, never fabricate.
 | Screen need | Covered by types | ERP does not supply → degradation |
 |---|---|---|
 | **Home/dashboard**: overall %, assignments, today, notices, placement, holidays | `DashboardData` all widgets in one payload | Assignments detail → count chip only, no list until detail is captured |
-| **Fees**: due headline, year/semester, Due/Overdue/Paid, instalments | `FeeStatus.rows` exact columns, `installments` (due/fine/payable), `next_due_date()`, HDFC `gateway` | Receipts not verified → no receipt rows; pay button hands off to ERP/HDFC, never in-app payment |
-| Hostel fees | `hostel_fees` page, `FeeKind::Hostel` | Hostel gateway unverified → hand-off wording stays generic |
+| **Fees**: due headline, year/semester, Due/Overdue/Paid, instalments, due-date reminders | `FeeStatus.rows` exact columns, `installments` (due/fine/payable) + `next_due_date()` **if the Fees Details tab prints them** | Instalment/fine source to verify (tab vs OUT OF SCOPE payment page); receipts not verified on the read page → no receipt rows. **No pay button, no pay/portal link** (PLAN §4d; generic-link question open there) |
+| Hostel fees | `FeeKind::Hostel` **only if** a non-payment read page prints hostel figures | Read source unverified and the Online Payment Hostel route is OUT OF SCOPE → honest empty state until sourced; no pay button/link either way |
 | **Notices**: title, date, attachment, announcements/notifications | `Notice` + `NoticeAttachment` (View Attachment), dashboard announcement/notification lists | Categories/source/expiry unverified → All/Unread + attachment chip; body may be attachment-only |
 | **Admit card**: seat, download state | `AdmitCardData.rows[].seat_no`, `download_available` | Empty until issued → "not issued yet" state; paper list = join with `exam_schedule` |
 | **Exam**: timetable, registration status | `ExamSlot` verified columns, `ExamRegistrationRow.status`/`is_registered()` | No venue/seat on Exam Time Table → don't render venue; seat comes from Admit Card |
@@ -374,7 +399,10 @@ mechanics + popup endpoints + semester/session toggle posts · SGPA/result
 schema at first non-empty result · assignments detail · admit-card columns
 at first issue · generic-tab columns (mentor/disciplinary/feedback/
 grievance/revaluation/identity) · whether ERP attendance % counts OD ·
-hostel gateway + fee receipt shape.
+whether instalments/fine, hostel figures and fee receipts print on the
+Fees Details tab or only on the OUT OF SCOPE Online Payment pages
+(if the latter, they are not fetched — display degrades to tab fields).
+Payment/gateway mechanics are not a capture question: out of scope.
 
 ## Verification status
 

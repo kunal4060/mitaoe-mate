@@ -111,7 +111,7 @@ internal fun LazyListScope.accountServer(server: AccountServer) {
     val sharing = server.sharing ?: return
     if (!server.shown) return
     item {
-        ListGroup("MITAOE Mate account", footer = "Syncs your connected apps, OTP auto-fill and notifications across devices.") {
+        ListGroup("MITAOE Mate account", footer = "Syncs your connected apps and notifications across devices.") {
             RegnoSharingSetting(sharing) { server.readSharing() }
             if (server.shared) when (val phase = server.phase) {
                 ServerLoad.Loading -> GroupSegment(Modifier.testTag("account.server.loading")) {
@@ -138,14 +138,14 @@ internal fun LazyListScope.accountServer(server: AccountServer) {
                 "Delete synced data",
                 "account.server.delete",
                 Lucide.Trash2,
-                "Removes connected apps, linked devices, saved sign-ins, history and your OTP address",
+                "Removes connected apps, linked devices, saved sign-ins and history",
                 enabled = !server.actions.busy,
                 tone = AppTheme.tones.danger,
                 onClick = {
                     server.actions.ask(
                         ServerConfirm(
                             "Delete your synced account?",
-                            "This permanently deletes your cloud data: connected apps stop working, linked devices are removed, and any saved ERP password, sign-in history and OTP address are erased. " +
+                            "This permanently deletes your cloud data: connected apps stop working, linked devices are removed, and any saved ERP password and sign-in history are erased. " +
                                 "Sharing your registration number will also turn off. Your offline data on this phone stays.",
                             "Delete",
                             "delete",
@@ -167,7 +167,7 @@ private fun ServerLinkRow(account: ServerAccount) {
             "This phone isn't linked",
             "account.server.link",
             Lucide.Unlink,
-            "This phone will link automatically when you use Connected apps or OTP auto-fill",
+            "This phone will link automatically when you use Connected apps",
         )
     }
     account.credentialsRejectedAt?.let {
@@ -200,7 +200,7 @@ private fun PhoneRow(phone: LinkedPhone, actions: ServerActions) {
                             actions.ask(
                                 ServerConfirm(
                                     "Remove ${phone.label ?: "this phone"}?",
-                                    "This device will be unlinked and will stop receiving sign-in requests and OTPs. Connected apps set up on it will need to be moved to another phone.",
+                                    "This device will be unlinked and will stop receiving sign-in requests. Connected apps set up on it will need to be moved to another phone.",
                                     "Remove",
                                     "remove_phone",
                                     "It is no longer linked.",

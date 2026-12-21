@@ -63,10 +63,6 @@ class AndroidHostAppActions(private val activity: Activity) : HostAppActions {
     override val updateStoreName: String
         get() = if (AppStore.view.clientConfig.installChannel == InstallChannel.PLAY) "Google Play" else "GitHub Releases"
 
-    override suspend fun followPush() {
-        Push.follow(appContext)
-    }
-
     override fun syncNow() {
         BackgroundSync.runNow(activity)
     }

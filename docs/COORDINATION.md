@@ -29,11 +29,15 @@ graph is hub-and-spoke with back-and-forth via the hub + these shared files.
   technique (authenticated session, page specs/parsers, sans-I/O proto,
   cache-first offline). Own name/branding/icon: MITAOE Mate, com.mitaoe.mate.
 - Scaffold: 1,099 files copied from clean HEAD, package vitapmate->mitaoemate.
-- MITAOE ERP (MasterSoft, mitaoe.mastersofterp.in) login recon pending:
-  NO credentials anywhere, NO login attempts by workers; mock fixtures only.
+- MITAOE ERP (MasterSoft, mitaoe.mastersofterp.in) login recon DONE
+  21 Dec 2026 (read-only, secure-card login by Kunal; see
+  docs/ERP-MECHANICS.md). Workers: NO credentials anywhere, NO login
+  attempts; mock fixtures only.
 - VM: no Android SDK/cargo. GitHub Actions CI is the compiler. Be honest
   about verified vs not.
-- Pushes to kunal4060/mitaoe-mate main are authorised (coordinator only).
+- Pushes to kunal4060/mitaoe-mate main are authorised (coordinator, plus
+  the manual maintenance workflow bot for verified fmt/lock commits).
+  scripts/ci-annotate.sh is CI-load-bearing (failure tails as annotations).
   No PRs/comments/issues anywhere else. Never touch upstream vitap-mate.
 
 ## Requests (workers append here if blocked on another workstream)
@@ -58,6 +62,23 @@ graph is hub-and-spoke with back-and-forth via the hub + these shared files.
   (no backend; convex/shared fate deferred, server crates frozen until
   Phase 1 deletion decision with Kunal). Crate naming: mmate-* for core
   crates, erp-* for data layer, pending Kunal confirm before Phase 2 rename.
+- 21 Dec 2026 Kunal: no payment in app (like Vitap Mate); fees
+  read-only only. Do not copy/build the payment part: no Online
+  Payment / Online Payment Hostel flows, no HDFC gateway, no Pay Now /
+  pay button, no payment WebView — in app or MCP (MCP payment-never
+  extends to the whole app). Fees read-only display stays
+  (total/paid/balance/due/instalments/fine + due-date reminders). ERP
+  payment pages exist but are OUT OF SCOPE — not parsed, not navigated
+  to; E7 reads the Fees Details tab, E8 hostel display partial until a
+  non-payment read source is verified. No "pay on ERP portal" link;
+  generic-portal-link + WebView manual-navigation blocking are open
+  questions for Kunal (PLAN §4d). Effort delta: 0 priced days (payment
+  was bundled in PLAN §9I/§9J, both cleaned; v1 stays 37–61). Docs
+  updated: PLAN, ARCHITECTURE, SCREENS, ERP-DATA-LAYER, ERP-MECHANICS.
+  Code follow-up owed (not done in the docs change): retire/re-route
+  the `hostel_fees` spec routed via Online Payment Hostel, drop the
+  fee `gateway` field, and never resolve the Online Payment menu
+  labels to hrefs.
 - 21 Dec 2026 (Kunal's standing testing order): after build, 5-loop
   verification before release (PLAN §9 "Testing phase"): 1 compile/CI all
   workflows green, 2 unit+parser fixture tests, 3 line-by-line code review
@@ -74,3 +95,17 @@ graph is hub-and-spoke with back-and-forth via the hub + these shared files.
   Build APK job still running at last check. Job logs unreadable from VM
   (API wrapper truncates non-JSON at 2000 chars) — workflows now re-emit
   failure tails as annotations via scripts/ci-annotate.sh.
+
+- design-review (21 Dec, 3-loop critic) -> build team: see
+  docs/DESIGN-REVIEW.md. P0 before any student sees app: strip
+  server-consent/handover + OTP/Gmail/invite code; neutralise erp-proto
+  payment remnants in code (gateway field, HOSTEL_FEES routing, menu-label
+  href exclusion); fix login Open ERP -> vtop.vitap.ac.in
+  (LoginScreen.kt:395); login disclaimer + sealing explanation + captcha
+  UX. P1: remove Debarred copy, timetable blank-room, marks obtained/max
+  rework, build fees/notices/admit/OD screens, contrast floors (custom
+  seed/glass), 48dp targets + density-fit, font decision (Inter/Roboto
+  Flex), widget age + stale banner, system reduced-motion, badge/nav at
+  fontScale>=1.3, Liquid Glass low-end gate, string-table extraction for
+  Hindi/Marathi. Open for Kunal: WebView manual-navigation to payment
+  pages; v1 OD apply via WebView vs records-only.

@@ -10,13 +10,20 @@ conflicts with the pre-recon assumptions in PLAN.md / ERP-DATA-LAYER.md /
 SCREENS.md / RUST-CORE.md, **this document wins** and the older doc is stale
 on that point. PLAN.md still owns scope cuts, effort, decision gates D1/D2,
 and the red-team findings (F1–F31) this architecture must satisfy.
+[LIFECYCLE.md](LIFECYCLE.md) owns continuity over time — semester/session
+rollover and archiving, backlog/revaluation history, parser-drift
+escalation, app updates, cache/archive migration, account switch,
+graduation/alumni mode and maintainer succession — with its proposed
+hooks into §2/§4/§6 named there (§10); it does not override this document
+and does not decide gate D2.
 
 No credentials were used to write this document and none are recorded in it.
 
 **MCP server: YES (21 Dec 2026).** Kunal asked whether an MCP server
 like Vitap Mate's will also be made — it will (§12): `mmate-mcp`/
 `mmate-engine` over this same Rust core, 12 read-only tools first, 2
-write tools later and off by default, payment never via MCP, phased
+write tools later and off by default, no payment in app or via MCP
+(Kunal, 21 Dec 2026, like Vitap Mate; §7.2), phased
 after the core data layer's parsers are verified against the real ERP.
 The v1 app stays phone-only; MCP is an opt-in surface beside it, local
 stdio first. PLAN.md §4e/§9N–P owns scope, gate D3 and effort.
@@ -36,7 +43,7 @@ recon (student-present, secure-card login; see PLAN §5 fixture protocol):
 | Attendance | **Date-wise rows with PRESENT / ABSENT / OD status** | Per-lecture grain exists (retires PLAN F3's totals-only branch): history calendar, skip planner and OD-aware maths are real, not mock |
 | OD | OD application flow + OD records exist | A genuine MITAOE write action (§7); upstream outing code is still dropped — this is built fresh from the real form |
 | Marks | Internal marks with a **component popup** (per-component breakdown behind a popup/detail view) | Parser must follow the popup/detail request for the component split; render components generically, never hard-code names/counts |
-| Fees | Fee status + **HDFC payment** + **hostel payment** flows | Fees read-only in-app; payment is WebView-only, never native (§7) |
+| Fees | Fee status fields printed (total/paid/balance/due/instalments/fine); Online Payment + Online Payment Hostel pages exist in the ERP | Fees **read-only display only**; payment pages are **OUT OF SCOPE — not parsed, not navigated to**; no gateway/pay button/payment WebView anywhere (§7.2) |
 | Courses | Course-registered list exists | Subjects hub joins registered courses × attendance × marks × timetable |
 | Exams | Exam registration + admit card with **seat** information | Exams screen + admit-card detail are recon-verified, not speculative |
 | Other modules | Feedback, grievance, mentor-mentee, disciplinary pages exist | Feedback/grievance are write actions (§7); mentor-mentee and disciplinary are read surfaces, post-MVP |
@@ -111,12 +118,13 @@ Principles (PLAN §1, unchanged by recon except where noted):
    async and wall-clock reads; parsers are fixture-tested (§9).
 7. **Writes are explicit, confirmed, and rare** (§7). Reads are the product;
    OD/grievance/feedback submission is a deliberate two-step act, and
-   payment never happens natively.
+   payment does not happen at all — no payment in app (Kunal, 21 Dec
+   2026, like Vitap Mate; §7.2).
 8. **MCP reuses the core; it never bypasses it** (§12). Same parsers,
    PageSpec navigation, cache/freshness/drift rules and auth-safety
    hard rules as the phone. The raw ERP session is never handed to an
    MCP client, no ERP password is stored server-side by default, and
-   payment is never via MCP.
+   there is no payment in app or via MCP (§7.2).
 
 ## 2. Rust core
 
@@ -320,6 +328,10 @@ Discovery and fetch protocol, per session:
 6. **Semester/term selectors**, where a page has them, are form arguments
    extracted from the served page; cache is keyed by semester so last
    semester's attendance can never render as current (PLAN F24 rollover).
+   Term identity, rollover detection and the proposed session+semester
+   `TermKey` cache keying are designed in LIFECYCLE.md §1/§10 — the
+   toggle's exact labels are still uncaptured, so no label format is
+   assumed here.
 
 Source preference per page (PLAN F5): rendered HTML the student's browser
 fetches > print views > undocumented XHR/JSON > PDF parsing. HTML is the
@@ -368,8 +380,10 @@ product is designed for that, not despite it:
   freshness-dependent feature stays gated (§6) and no listing/doc promises
   background behaviour.
 - **WebView fallback**: the "Open ERP" WebView (shrunk `features/vtop`) is
-  the escape hatch — verify-in-portal path, payment host (§7), and the
-  fallback if a login step ever becomes unmodelable. It shares the session
+  the escape hatch — verify-in-portal path for non-payment flows (§7.2)
+  and the fallback if a login step ever becomes unmodelable. It is not a
+  payment surface: the app never navigates it to the Online Payment
+  pages. It shares the session
   where the platform allows; it is not the primary login path, and typing
   ERP credentials into a WebView is never presented as the normal flow.
 - **Biometric gate** for credential use: Phase 2 decision, owner Kunal,
@@ -379,7 +393,11 @@ product is designed for that, not despite it:
 
 - **Render path**: screen opens → read `pages/<semester>/<cache_file>.json`
   → render immediately with freshness stamp. No network on the render
-  path; fully usable offline with last-synced data.
+  path; fully usable offline with last-synced data. (LIFECYCLE.md
+  §1.3/§6/§10 proposes the evolved keying — term-scoped vs global specs,
+  per-course popup paths, and a versioned cache envelope with
+  migrate-or-refetch; archived past terms are read-only user data, not
+  disposable cache.)
 - **Refresh path**: cache older than TTL, or user pull-to-refresh →
   ensure session (captcha if needed, §5) → discover nav (§4) → fetch stale
   pages serially → parse → replace cache atomically (temp + rename) only
@@ -399,7 +417,7 @@ product is designed for that, not despite it:
   | `internal_marks` | Academic menu + component popup | `marks.json`, 6 h | components via `InPageLink` popup; printed maxima |
   | `course_registered` | Academic menu | `courses.json`, 7 d | Subjects hub spine |
   | `complete_detail` | profile page, 13 tabs | `profile.json` + per-tab files, 7 d | tabs parsed lazily; only tabs screens need |
-  | `fees` | Administration menu | `fees.json`, 24 h | read-only; HDFC/hostel payment WebView-only (§7) |
+  | `fees` | Complete Detail → Fees Details tab | `fees.json`, 24 h | read-only display (total/paid/balance/due/instalments/fine); Online Payment pages OUT OF SCOPE — not parsed, not navigated to (§7.2). Hostel figures join only if a non-payment read page prints them (PLAN E8) |
   | `notices` | dashboard + notices page | `notices.json`, 6 h | attachments are host downloads; read state local-only |
   | `assignments` | dashboard count + page | `assignments.json`, 6 h | count from widget; detail as served |
   | `announcements` | dashboard | in `dashboard.json` | announcements/notifications widget |
@@ -426,7 +444,7 @@ product is designed for that, not despite it:
   captcha = cached viewer with manual refresh, freshness stamps carrying
   the honesty. That ships; pretending otherwise locks students out.
 
-## 7. Write actions, payments, public-web sources
+## 7. Write actions, no-payment rule, public-web sources
 
 ### 7.1 Writes: OD apply, grievance, feedback — two-step confirm
 
@@ -463,17 +481,31 @@ read-only.
    wiped on sign-out. No write payload ever leaves the phone except to the
    ERP form it belongs to.
 
-### 7.2 Payments: WebView-only, always
+### 7.2 No payment in app — fees read-only only
 
-Fees and hostel fees are **read-only in-app** (due/paid/heads/receipts as
-printed). Paying opens the ERP fees page in the "Open ERP" WebView, where
-the HDFC/hostel payment flow runs exactly as the portal serves it. The app
-never collects card/UPI/netbanking input, never embeds a payment SDK,
-never intercepts payment redirects beyond letting the WebView complete,
-and refreshes the fees cache after the student returns. This is a hard
-architectural boundary, not a v1 scope cut. **Payment is likewise
-never via MCP** (§12): there is no pay tool in any phase, and
-`get_fees` is read-only.
+**Decision (Kunal, 21 Dec 2026): no payment in app (like Vitap Mate,
+which does not do payments); fees read-only only.** Do not copy/build
+the payment part. There is no Online Payment / Online Payment Hostel
+flow, no HDFC gateway, no Pay Now / pay button, no payment WebView, no
+payment SDK and no card/UPI/netbanking input anywhere in the app or
+MCP. Fees and hostel fees are **read-only display**
+(total/paid/balance/due/instalments/fine as printed on read-only fee
+pages, plus due-date reminders). The ERP payment pages exist (recon
+fact, §0) but are **OUT OF SCOPE — not parsed, not navigated to**: no
+page spec resolves or fetches them, and the "Open ERP" WebView is a
+non-payment escape hatch with no deep link to them. Academic fees read
+from the Fees Details tab (instalments/fine shown only if that tab
+prints them — source to confirm); hostel figures are shown only if a
+non-payment read page prints them — that source is still to verify
+(PLAN E8/§5 item 9), and until then the hostel screen is an honest
+empty state rather than a route into the payment page. No
+"pay on ERP portal" link is added; whether a generic portal link may
+sit on the fees screen and whether the WebView must actively block
+manual navigation to the payment pages are open questions for Kunal
+(PLAN §4d) — default until answered: no pay link, app never navigates
+there. This is a hard architectural boundary, not a v1 scope cut, and
+it extends the MCP rule to the whole app: **no payment in app or via
+MCP** (§12), no pay tool in any phase, `get_fees` read-only.
 
 ### 7.3 Public-web sources (no login)
 
@@ -546,7 +578,7 @@ if §12's proof pattern is feasible) that the phone never depends on.
 | `features/calendar` | Adapt — public academic calendar + dashboard holidays (§7.3) |
 | `features/login` | Adapt hard — captcha entry UX (§5); drop OTP sheet/Gmail forwarding/invite gate |
 | `features/settings` | Shrink — appearance + essentials; Theme Studio/Tabs editor post-v1 |
-| `features/vtop` → ERP | Shrink to "Open ERP" WebView escape hatch + payment host (§5, §7.2); never ship VTOP branding |
+| `features/vtop` → ERP | Shrink to "Open ERP" WebView escape hatch, non-payment only (§5, §7.2); never ship VTOP branding |
 | `features/account` | Drop (backup/connected-apps/handover — server features); saved-login editing moves to settings |
 | `features/outing`, `features/biometric` | Drop — no MITAOE equivalent (OD is a new screen built from the real form, §7.1, not a resurrection of outing) |
 | `features/wrapped`, `features/coursepage` extras | Post-v1 / defer |
@@ -652,7 +684,8 @@ live end-to-end comparison on the student's phone (§10).
   fallback (signed APK via repo releases + verified in-app update check)
   are decided before release work. Own icon, no college crest.
 - **MCP** (§12): consent-scoped clients, redacted `get_profile`,
-  writes off by default with two-step confirm, payment never via MCP,
+  writes off by default with two-step confirm, no payment in app or
+  via MCP (§7.2),
   raw session never shared, no ERP password server-side by default,
   scoped/revocable access keys + OAuth 2.1 (remote), ERP-gentle rate
   limits through the app cache path, audit log, one-action revoke.
@@ -696,7 +729,9 @@ exits on green CI (§9) plus its named gate.
    notices/announcements/assignments, minimal settings, About/licences —
    Expressive theme, freshness stamps, drift guard, open-ERP escape hatch
    on every data screen. **This is the recon-verified MVP core.**
-5. **Phase 4 — fees + exams**: fees read-only + WebView payment (§7.2),
+5. **Phase 4 — fees + exams**: fees read-only display only, no payment
+   surface (§7.2; hostel figures only once a non-payment read source
+   is verified, PLAN E8),
    exam timetable/registration/admit card with seat, public exam PDFs +
    academic calendar (§7.3), Docs viewer for downloads.
 6. **Phase 5 — write actions**: OD apply/records, grievance, feedback
@@ -723,7 +758,7 @@ exits on green CI (§9) plus its named gate.
    user-hosted or Kunal-hosted **and** the no-custody session-proof
    spike succeeds; `apply_od`/`submit_grievance` only after Phase 5
    proves the same writes in-app, off by default, two-step confirm.
-   Payment never via MCP, in any phase.
+   No payment in app or via MCP, in any phase (§7.2).
 10. **Distribution** (parallel from Phase 4, gate D2): name decision, Play
    listing/Data Safety/privacy policy/credential-collection rationale,
    closed testing (calendar-bound), sideload fallback, release checklist
@@ -740,7 +775,9 @@ meantime. Upstream policy: freeze; cherry-pick only security/correctness
 fixes for kept modules. Pause/kill if no MITAOE tester remains, the
 college/Play requires cessation, or maintenance exceeds available hours
 for a full semester — an unmaintained app showing stale fees is worse
-than no app.
+than no app. Continuity mechanics — drift escalation ladder, update
+channel, migration policy, succession and the semester-start maintainer
+checklist — are in LIFECYCLE.md §4–§9.
 
 ## 12. MCP server — same core, read-only first, local first
 
@@ -751,7 +788,7 @@ write), OAuth 2.1 + access keys, writes off by default with a two-step
 confirm, the ERP session never shared raw with a client, and a consent
 gate before any client reads a student's data. MITAOE Mate keeps that
 shape, narrowed: 12 read tools first, 2 write tools later, local
-transport first, and no payment tool ever.
+transport first, and no payment in app or via MCP, ever (§7.2).
 
 ### 12.1 Placement and reuse
 
@@ -788,7 +825,7 @@ rather than replaying anything:
 | `get_attendance` | E3 | Overall + subject-wise %, date-wise PRESENT/ABSENT/OD; buffer/skip-planner enrichment from `erp-analytics` **only once the 75% rule is sourced** (§0) — no skip verdict before then |
 | `get_timetable` | E4 | Today + week, slot + CCode, course name joined from E13; no faculty/room invented |
 | `get_marks` | E5 | Internal marks + component popup breakdown, generically rendered |
-| `get_fees` | E7/E8 | Academic + hostel fees as printed, read-only; **no pay tool — payment never via MCP** (§7.2) |
+| `get_fees` | E7/E8 | Academic fees as printed (+ hostel once E8's read-only source is verified), read-only; **no pay tool — no payment in app or via MCP** (§7.2) |
 | `get_notices` | E9/E2 | Notices/announcements metadata; attachments stay in-app/Docs |
 | `get_exams` | E10 | Exam TT, registration status, admit-card seat no. |
 | `get_placement` | E15 | As printed; no inferred eligibility verdict |

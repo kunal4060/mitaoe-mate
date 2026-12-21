@@ -1,15 +1,9 @@
 package mitaoemate
 
 import androidx.compose.foundation.*
-import mitaoemate.data.AppStore
-import mitaoemate.data.demo
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.platform.testTag
@@ -19,14 +13,10 @@ import com.composables.icons.lucide.Sparkles
 import mitaoemate.core.CustomRow
 import mitaoemate.data.SemesterChoice
 import mitaoemate.data.Settings
-import mitaoemate.features.account.VitianBackupSheet
 import mitaoemate.features.settings.BackgroundSyncSetting
 import mitaoemate.features.settings.InsightsSetting
 import mitaoemate.features.settings.LiveUpdatesSetting
-import mitaoemate.features.settings.OtpAutofillSetting
 import mitaoemate.features.settings.SyncOptions
-import mitaoemate.features.settings.VitianBackupSetting
-import mitaoemate.ui.ListGroup
 import mitaoemate.ui.Space
 import mitaoemate.ui.shortSemesterName
 
@@ -36,7 +26,6 @@ fun Onboarding(onDone: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     val host = LocalHostAppActions.current
     val semester = SemesterChoice.semesters?.let { list -> list.items.firstOrNull { it.id == list.selected } }
-    var vitianSheet by rememberSaveable { mutableStateOf(false) }
     Box(Modifier.fillMaxSize().background(scheme.background).systemBarsPadding().testTag("onboarding.screen"), Alignment.TopCenter) {
         Column(Modifier.widthIn(max = 480.dp).fillMaxSize()) {
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
@@ -60,15 +49,6 @@ fun Onboarding(onDone: () -> Unit) {
                 InsightsSetting()
                 host.HostSettingRow(CustomRow.CLASS_MODE)
                 LiveUpdatesSetting()
-                // Check for changes signs in while the app is closed, so OTP auto-fill comes first.
-                if (!AppStore.view.account.demo) {
-                    ListGroup("OTP auto-fill", footer = "Fills in ERP's login OTP for you, so the app can check for changes while it's closed.") { OtpAutofillSetting() }
-                }
-                if (AppStore.view.features.vitianBackup && AppStore.view.vitian.available && !AppStore.view.account.demo) {
-                    ListGroup("Backup session", footer = "Stays signed in longer so attendance, timetable, marks, and exams keep refreshing without ERP OTP prompts.") {
-                        VitianBackupSetting { vitianSheet = true }
-                    }
-                }
                 BackgroundSyncSetting {}
                 if (Settings.current.backgroundSync) SyncOptions()
                 host.HostSettingRow(CustomRow.CALENDAR)
@@ -84,5 +64,4 @@ fun Onboarding(onDone: () -> Unit) {
             }
         }
     }
-    if (vitianSheet) VitianBackupSheet { vitianSheet = false }
 }

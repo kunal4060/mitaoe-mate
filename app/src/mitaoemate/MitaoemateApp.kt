@@ -9,7 +9,6 @@ import mitaoemate.data.Docs
 import mitaoemate.data.Foreground
 import mitaoemate.data.accountVersion
 import mitaoemate.ui.AvatarPhoto
-import mitaoemate.ui.MailForwarding
 
 /**
  * Custom [Application] enabling on-demand WorkManager initialization (so SQLite/Room and
@@ -25,7 +24,6 @@ class MitaoemateApp : Application(), Configuration.Provider {
         Docs.isLoaded
         Foreground.resumes
         PlayUpdate.blocked
-        MailForwarding.busy
         accountVersion
     }
 

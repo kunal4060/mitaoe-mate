@@ -1,12 +1,13 @@
-//! Fees parser (Fees Details tab + Online Payment instalments; the hostel
-//! ledger reuses it via `hostel_fees`). Recon-verified row columns: Year,
-//! Semester, Category, Total, Paid, Balance, Concession, Refund, Total
-//! Due. Instalments carry due date, fine and payable. Amounts are integer
-//! paise. Paying (HDFC gateway) is a write action, never parsed or done
-//! here. Mock extraction: see `parsers::mod` docs.
+//! Fees parser (Fees Details tab, read-only; the hostel ledger reuses it
+//! via `hostel_fees`). Recon-verified row columns: Year, Semester,
+//! Category, Total, Paid, Balance, Concession, Refund, Total Due.
+//! Instalments carry read-only due date, fine and amount due. Amounts are
+//! integer paise. Kunal's decision: no payment in the app (like Vitap
+//! Mate) — payment pages are never navigated or parsed, and no gateway
+//! or pay action exists here. Mock extraction: see `parsers::mod` docs.
 
 use crate::error::ErpResult;
-use crate::parsers::mock_html::{mock_page_attr, mock_rows};
+use crate::parsers::mock_html::mock_rows;
 use crate::types::{FeeInstallment, FeeKind, FeeRow, FeeStatus};
 
 pub const PAGE: &str = "fees";
@@ -50,7 +51,6 @@ pub(crate) fn parse_fee_status(
         kind,
         rows,
         installments,
-        gateway: mock_page_attr(html, "gateway"),
         fetched_at_unix,
     })
 }

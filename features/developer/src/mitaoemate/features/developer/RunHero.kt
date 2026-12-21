@@ -20,30 +20,23 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import com.composables.icons.lucide.KeyRound
 import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.Mail
 import mitaoemate.core.Run
 import mitaoemate.core.StepState
-import mitaoemate.data.OtpPrompt
-import mitaoemate.observability.logAction
 import mitaoemate.ui.AppTheme
-import mitaoemate.ui.Button
-import mitaoemate.ui.ButtonSize
 import mitaoemate.ui.nums
 import mitaoemate.ui.rememberNow
 
 /** The run going on now, or waiting for the OTP, pinned above the list; opens like a card. */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-internal fun LiveRunHero(run: Run, onEnterCode: () -> Unit, modifier: Modifier = Modifier) {
+internal fun LiveRunHero(run: Run, modifier: Modifier = Modifier) {
     var open by rememberSaveable(run.id) { mutableStateOf(false) }
     val now by rememberNow(1_000)
-    val scope = rememberCoroutineScope()
     val tones = AppTheme.tones
     val scheme = MaterialTheme.colorScheme
     val waiting = run.waiting
-    val prompt by OtpPrompt.challenge.collectAsState()
     val steps = run.realSteps()
     val sub = if (waiting) {
         steps.lastOrNull()?.reason ?: "Check your mail for the code"
@@ -78,19 +71,6 @@ internal fun LiveRunHero(run: Run, onEnterCode: () -> Unit, modifier: Modifier =
             }
             if (sub.isNotEmpty()) Text(sub, Modifier.padding(top = 6.dp).alpha(0.85f), style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
             HeroTrack(run, now, Modifier.padding(top = 12.dp))
-            if (waiting && prompt != null) {
-                Button(
-                    {
-                        scope.logAction("activity.enter_code", "ui.activity", "otp reopened")
-                        onEnterCode()
-                    },
-                    Modifier.padding(top = 12.dp).height(40.dp).testTag("activity.otp"),
-                    size = ButtonSize.Sm,
-                    prefix = Lucide.KeyRound,
-                ) {
-                    Text("Enter code", style = MaterialTheme.typography.labelLarge)
-                }
-            }
             AnimatedVisibility(
                 open,
                 enter = expandVertically(MaterialTheme.motionScheme.fastSpatialSpec()) + fadeIn(MaterialTheme.motionScheme.fastEffectsSpec()),

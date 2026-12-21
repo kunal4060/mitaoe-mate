@@ -39,10 +39,15 @@
 //! `discovered_href`; the signature does not change.
 //!
 //! Write actions (OD Apply submit, Course/Backlog/Re-Medial Registration,
-//! Revaluation Form, Feedback submit, Grievance filing, HDFC payment) are
-//! deliberately **not** read pages here. Their read sides (records, grids,
-//! history, balances) are; submitting anything is a separate, explicitly
-//! user-confirmed action spec, never a background sync step.
+//! Revaluation Form, Feedback submit, Grievance filing) are deliberately
+//! **not** read pages here. Their read sides (records, grids, history,
+//! balances) are; submitting anything is a separate, explicitly
+//! user-confirmed action spec, never a background sync step. Payment is
+//! excluded entirely, not deferred: by Kunal's decision there is no
+//! payment in the app (like Vitap Mate) — fees are read-only display,
+//! the ERP's payment menu items are known-but-excluded
+//! ([`EXCLUDED_MENU_LABELS`]) and never navigated, and there is no
+//! gateway hand-off.
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -63,15 +68,16 @@ use crate::types::{
     RevaluationData, StudentDetailData, StudentProfile, TimetableData,
 };
 
-/// The ERP menu exactly as recon saw it: section → item labels, verbatim.
-/// This is the discovery vocabulary for label → encrypted-href mapping.
-/// There is no library, mess or transport section in this ERP.
+/// The ERP menu items the app may navigate to: section → item labels,
+/// verbatim, as recon saw them. This is the discovery vocabulary for
+/// label → encrypted-href mapping. Payment items are deliberately absent
+/// (Kunal's decision: no payment in the app, like Vitap Mate); they live
+/// in [`EXCLUDED_MENU_LABELS`] for drift detection only. There is no
+/// library, mess or transport section in this ERP.
 pub const MENU_SECTIONS: &[(&str, &[&str])] = &[
     (
         "Academic",
         &[
-            "Online Payment",
-            "Online Payment Hostel",
             "Student Complete Detail",
             "Student Information",
             "Course Registration",
@@ -91,6 +97,26 @@ pub const MENU_SECTIONS: &[(&str, &[&str])] = &[
     ),
     ("Administration", &["Grievance Redressal"]),
 ];
+
+/// Menu items recon saw that the app must **never** navigate to:
+/// `(section, label)`, verbatim. Kept known so menu drift detection can
+/// recognise them as expected-and-excluded rather than new/unknown, and
+/// so the session layer can refuse them explicitly. Kunal's decision:
+/// no payment in the app (like Vitap Mate); fees are read-only display
+/// only, with no gateway or hand-off.
+pub const EXCLUDED_MENU_LABELS: &[(&str, &str)] = &[
+    ("Academic", "Online Payment"),
+    ("Academic", "Online Payment Hostel"),
+];
+
+/// True when `(section, label)` is a known-but-excluded menu item (see
+/// [`EXCLUDED_MENU_LABELS`]): recognised for drift detection, never
+/// resolved to an href or navigated.
+pub fn is_excluded_menu_label(section: &str, label: &str) -> bool {
+    EXCLUDED_MENU_LABELS
+        .iter()
+        .any(|(s, l)| *s == section && *l == label)
+}
 
 /// Student Complete Detail tabs exactly as recon saw them, verbatim.
 pub const STUDENT_COMPLETE_DETAIL_TABS: &[&str] = &[
@@ -155,6 +181,18 @@ impl NavSpec {
             menu_label: None,
             tab_label: None,
             dashboard_widget: Some(widget),
+            popup_of: None,
+        }
+    }
+
+    /// No route: the spec is disabled/out-of-scope and must never be
+    /// navigated (e.g. its only source is an excluded payment page).
+    const fn disabled() -> Self {
+        Self {
+            menu_section: None,
+            menu_label: None,
+            tab_label: None,
+            dashboard_widget: None,
             popup_of: None,
         }
     }
@@ -251,6 +289,13 @@ pub struct PageSpec<T> {
     pub is_empty: fn(&T) -> bool,
 }
 
+impl<T> PageSpec<T> {
+    /// Method form of the `is_empty` field, for call-site ergonomics.
+    pub fn is_empty(&self, data: &T) -> bool {
+        (self.is_empty)(data)
+    }
+}
+
 /// Each [`PageSpec`] in turn, for a list of every page (sync scheduler,
 /// cache warmer, diagnostics). Pages are read back too (the phone's cache,
 /// older apps), hence `DeserializeOwned`.
@@ -271,7 +316,8 @@ pub fn each(visit: &mut impl Visit) {
     visit.page(&MARKS_DETAILS);
     visit.page(&RESULTS);
     visit.page(&FEES);
-    visit.page(&HOSTEL_FEES);
+    // HOSTEL_FEES is disabled/out-of-scope (see its spec): not visited,
+    // so sync/cache-warming never fetch it.
     visit.page(&NOTICES);
     visit.page(&EXAM_SCHEDULE);
     visit.page(&EXAM_REGISTRATION);
@@ -416,8 +462,10 @@ pub const RESULTS: PageSpec<ResultData> = PageSpec {
 pub const FEES: PageSpec<FeeStatus> = PageSpec {
     name: fees::PAGE,
     args: &[],
-    // Fees Details tab carries the ledger; Online Payment (same section)
-    // carries instalments + the HDFC gateway hand-off.
+    // Fees Details tab carries the read-only ledger. Instalments are
+    // read-only due-date/balance info only when a read-only source shows
+    // them; payment pages are excluded and never navigated (Kunal's
+    // decision: no payment in the app, like Vitap Mate).
     nav: NavSpec::tab("Fees Details"),
     cache_file: "fees.json",
     freshness_ttl_secs: DAY,
@@ -426,10 +474,19 @@ pub const FEES: PageSpec<FeeStatus> = PageSpec {
     is_empty: |d| d.rows.is_empty(),
 };
 
+/// Disabled / out-of-scope. The hostel ledger's only recon-verified
+/// source was the excluded payment menu item, and Kunal's decision is
+/// no payment in the app (like Vitap Mate): hostel fees stay a read-only
+/// display type/parser, but this spec must not route through a payment
+/// page. It is not repointed at the Fees Details tab either — that tab
+/// is the academic ledger (`FEES`) and there is no evidence it carries
+/// hostel rows, so repointing would mislabel academic data as hostel.
+/// Not listed in [`each`]; re-enable only if a read-only hostel source
+/// is verified. Name/cache file kept for cache stability.
 pub const HOSTEL_FEES: PageSpec<FeeStatus> = PageSpec {
     name: hostel_fees::PAGE,
     args: &[],
-    nav: NavSpec::menu("Academic", "Online Payment Hostel"),
+    nav: NavSpec::disabled(),
     cache_file: "hostel_fees.json",
     freshness_ttl_secs: DAY,
     build_request: |_| recon_pending(hostel_fees::PAGE),

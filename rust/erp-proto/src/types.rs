@@ -426,11 +426,14 @@ pub struct ResultData {
 }
 
 // ---------------------------------------------------------------------------
-// Fees (Fees Details tab + Academic → Online Payment; hostel payment is a
-// separate menu item, Academic → Online Payment Hostel). Recon-verified
-// row columns: Year, Semester, Category, Total, Paid, Balance, Concession,
-// Refund, Total Due. Online Payment goes through an HDFC gateway and shows
-// instalments with due dates, fine and payable amount.
+// Fees, read-only display only (Fees Details tab). Kunal's decision: no
+// payment in the app, like Vitap Mate — the ERP's payment menu items are
+// known-but-excluded and never navigated (see
+// `pagespec::EXCLUDED_MENU_LABELS`), so there is no gateway, hand-off or
+// pay action anywhere in these types. Recon-verified row columns: Year,
+// Semester, Category, Total, Paid, Balance, Concession, Refund, Total
+// Due. Instalments are read-only schedule info (due date, fine, amount
+// due), populated only when a read-only source page shows them.
 // ---------------------------------------------------------------------------
 
 /// Which fee ledger a [`FeeStatus`] came from.
@@ -458,7 +461,8 @@ pub struct FeeRow {
     pub total_due_paise: i64,
 }
 
-/// One instalment line on the Online Payment page.
+/// One instalment line: read-only schedule info (due date / balance),
+/// never a pay action.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FeeInstallment {
     /// Instalment label verbatim, when the ERP names it.
@@ -467,21 +471,18 @@ pub struct FeeInstallment {
     pub due_date: Option<String>,
     /// Fine/late fee as printed, when shown.
     pub fine_paise: Option<i64>,
-    /// Payable amount as printed (may include the fine).
+    /// Amount due for this instalment as printed (may include the fine).
     pub payable_paise: Option<i64>,
 }
 
-/// Fee status for one ledger (academic or hostel). Amounts integer paise.
-/// Paying is a write action through the HDFC gateway and is **not** part of
-/// this read type; the app hands off to the ERP/gateway, never pays itself.
+/// Fee status for one ledger (academic or hostel), read-only display.
+/// Amounts integer paise. By Kunal's decision there is no payment in the
+/// app (like Vitap Mate): no gateway field, no hand-off, no pay action.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FeeStatus {
     pub kind: FeeKind,
     pub rows: Vec<FeeRow>,
     pub installments: Vec<FeeInstallment>,
-    /// Payment gateway as the ERP names it (`HDFC` for Online Payment,
-    /// recon-verified); `None` when the source page does not show one.
-    pub gateway: Option<String>,
     pub fetched_at_unix: u64,
 }
 
