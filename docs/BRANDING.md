@@ -1,0 +1,155 @@
+# Branding — MITAOE Mate
+
+Status: placeholder icon in place (21 Dec 2026). Real artwork still needed
+before any public release. This app is copy-first from Vitap Mate (MIT
+licence, credit retained in `LICENSE`/README), but its name, icon and
+branding are its own — nothing below reuses the Vitap Mate mascot.
+
+## Identity
+
+- **Name:** MITAOE Mate (launcher label via `@string/app_name` in
+  `app/res/values/strings.xml`, referenced from `AndroidManifest.xml`).
+- **applicationId:** `com.mitaoe.mate`, version 0.1.0.
+- **Palette:** Graphite `#3F3F46`, indigo accent `#4F46E5` (plus white for
+  legibility on coloured backgrounds).
+- **Mark (placeholder):** a scalloped "cookie" badge (9 lobes,
+  `r = R(1 + 0.045·cos 9θ)/1.045`, matching the design language's cookie
+  badge) with a geometric filled **M** and a small accent chip dot on the
+  rim, tilted −5° (kept so `SplashExit.kt`'s tilt maths still lines up).
+
+## Audit (43 files under `app/res/`, plus the manifest)
+
+What still carried Vitap Mate branding before this change:
+
+| Asset | Was | Now |
+|---|---|---|
+| `drawable/ic_launcher_foreground.xml` | mascot head (dark, winking) | graphite badge, white M, indigo chip |
+| `drawable/ic_launcher_foreground_light.xml` | mascot head (white) | white badge, indigo M, graphite chip |
+| `drawable/ic_launcher_monochrome.xml` | mascot, face cut out | badge, M cut out (`evenOdd`) |
+| `drawable/ic_notification.xml` | mascot head cut out | badge, M cut out, 24dp |
+| `drawable/splash_mascot{,_light}.xml` | mascot, blinking eye | renamed `splash_badge{,_light}.xml`, same badge artwork, chip pulses |
+| `drawable/splash_icon{,_light}.xml` | animated mascot (`eye` target) | animated badge (`chip` target, same `splash_blink` animator) |
+| `mipmap-anydpi/launcher_icon{,_orange,_green,_blue,_white}.xml` | mascot foreground/monochrome | same wiring, new badge drawables; comments updated |
+| `values/icon_colors.xml` | 5 background colours | **values unchanged** (see below), comment warns why |
+| `values-v31/themes.xml`, `values-night-v31/themes.xml` | splash = mascot | splash = badge (same styles/colours), comments updated |
+| `values/strings.xml` | no Vitap/VTOP wording (shortcut/widget labels only) | added `app_name`; nothing else changed |
+| `xml/shortcuts.xml` + `drawable/shortcut_*.xml` | generic Lucide icons, Timetable/Attendance/Outing labels, `com.mitaoe.mate` target | unchanged — no branding to replace (whether "Outing" exists in the MITAOE ERP is a screens/data question, not branding) |
+| `drawable/widget_*.xml`, `tile_class.xml` | generic Lucide/cookie/row shapes, tinted in code | unchanged — no mascot, no Vitap wording |
+| `AndroidManifest.xml` | label `MITAOE Mate` hard-coded, 5 `Icon*` aliases with shortcuts | label now `@string/app_name`; aliases/shortcuts unchanged |
+
+Resource **names** `ic_launcher_foreground{,_light}`, `ic_launcher_monochrome`
+and `ic_notification` were deliberately kept: Kotlin references them
+(`AndroidHostAppActions.kt`, `SplashExit.kt`, notification builders,
+`getIdentifier("ic_notification", …)`), and renaming them is outside the
+branding workstream's file scope. Only the artwork inside changed.
+`splash_mascot*` had no Kotlin references, so it was renamed outright.
+
+### Leftovers found, not fixed here (other workstreams)
+
+- `app/res/xml/data_extraction_rules.xml` — comment still says "the VTOP
+  session". Comment-only, but the rules themselves should be re-checked
+  against what the MITAOE data layer actually stores.
+- `app/res/xml/network_security_config.xml` — comment still describes
+  VTOP's missing intermediate and `rust/vtop-client/assets/sectigo_dv_r36.pem`.
+  The config itself only trusts system CAs; whether the MITAOE ERP chain
+  needs a bundled intermediate is an ERP/data-layer decision.
+- `SplashExit.kt` (Kotlin, outside this scope) still models the old head:
+  `HEAD = RectF(29, 33.5, 79, 74.5)`, `HEAD_RADIUS = 14.5`, `TILT = -5`.
+  The badge occupies roughly x/y 31–77 in the 108 viewport, so the exit
+  window opens through the badge's middle and the badge fades/scales —
+  acceptable for a placeholder, but for a clean exit the shell workstream
+  should retarget those constants to the badge (circle, centre 54,54,
+  r ≈ 23) or simplify the exit. **Request to hub: route to shell+screens.**
+- In-app mascot/branding outside `app/res/` (Compose screens, settings
+  copy, `AppIcon.kt`'s "mascot" comment and `lightHead` naming) was not
+  audited here — design/screens workstreams own it.
+
+## The 5 colour variants — kept, with a warning
+
+Yellow (default) / orange / green / blue / white adaptive icons, the
+`Icon*` activity-aliases, splash styles (`Splash.Orange` etc.) and
+`icon_colors.xml` values are all unchanged. That is deliberate:
+`features/settings/.../AppIcon.kt` hard-codes the same five background
+colours, and `SplashExit.kt` identifies the chosen icon by matching the
+splash disc colour against them. Recolouring `icon_colors.xml` alone
+would silently break splash-exit icon detection and the settings picker
+preview. If the variants are ever recoloured to a graphite/indigo family,
+change `icon_colors.xml`, `AppIcon.kt` and the splash styles together,
+in one commit, and re-test icon switching + splash on device.
+
+Foreground choice per variant is unchanged too: dark badge on
+yellow/white, light badge on orange/green/blue (`lightHead` in
+`AppIcon.kt` now effectively means "light badge").
+
+## Still needs real artwork
+
+1. **Final app icon** — the cookie-badge M is a placeholder drawn as
+   vector paths. A designer pass should produce the real mark (and check
+   it at 48dp, in themed/monochrome mode, and under circle/squircle/
+   rounded-square masks; current badge + chip stay inside the adaptive
+   safe zone).
+2. **Store/listing assets** if ever published: 512×512 icon, feature
+   graphic, screenshots — none exist yet.
+3. **Splash** — badge is fine, but confirm the chip pulse + `SplashExit`
+   window look right on a real API 31+ device (not verifiable on this VM:
+   no Android SDK; CI is the compiler).
+4. Any in-app illustration/mascot the screens workstream finds — replace
+   with own artwork, do not reuse Vitap Mate's.
+
+## Font
+
+Google Sans Flex was removed (its licence does not permit this use);
+the app currently falls back to the **system font**. That is the safe
+default and needs no action.
+
+To adopt a freely-licensed variable font later (e.g. **Inter**, SIL Open
+Font License 1.1 — verify the licence file in the exact release used):
+
+1. Download the official variable font (`InterVariable.ttf`) and its
+   `LICENSE.txt` from the upstream release; keep the licence in the repo
+   (e.g. `docs/licenses/` or beside the font) and credit it in-app
+   (About/licenses screen) as the OFL requires the copyright/licence
+   notice to travel with the font.
+2. Put the font where the design module loads fonts from (check how the
+   removed Google Sans Flex was wired — font resource / Compose
+   `FontFamily` in the design/theme code; that wiring is outside
+   `app/res/` branding scope, route via the design workstream). Do not
+   subset/rename in ways the OFL forbids (reserved font name rules apply
+   to modified versions).
+3. Re-check text metrics: a new font changes line heights and the
+   floating pill nav / cookie badge labels first. Screenshot the main
+   screens at large font scale before shipping.
+
+Do not re-add Google Sans Flex, and do not bundle any font whose licence
+has not been read in the copy actually downloaded.
+
+## Name and trademark cautions
+
+- **MITAOE Mate is an unofficial, student-made app. It is not affiliated
+  with, endorsed by, or sponsored by MIT Academy of Engineering (MITAOE)
+  or MasterSoft** (the ERP vendor). Say so plainly in the README, the
+  app's About screen, and any store listing — the name uses "MITAOE"
+  descriptively to say which college's students it is for, which makes
+  the disclaimer more important, not less.
+- Do not use MITAOE's or MasterSoft's logos, crests, wordmarks or brand
+  colours-as-identity in the icon or UI. The current badge (graphite/
+  indigo cookie + M) deliberately does not imitate either.
+- If the college or MasterSoft ever objects to the name, be ready to
+  rename (the label is a single string, `app_name`; the applicationId
+  `com.mitaoe.mate` would be the painful part once users have it
+  installed — another reason to settle the name before any wide release).
+- Vitap Mate credit: the code is MIT-licensed and the credit/licence
+  must stay (README + `LICENSE`), but do not use Vitap Mate's name, icon
+  or mascot in a way that suggests this is their app or endorsed by them.
+- Screenshots/marketing must not show real student data or imply official
+  status; mock fixtures only until the ERP work is authorised and real.
+
+## Verification done
+
+- All 43 XML files under `app/res/` plus `AndroidManifest.xml` parse with
+  Python's XML parser (see commit/PR notes for the run).
+- `grep -ri 'mascot|vitap|vtop' app/res app/src/AndroidManifest.xml`
+  returns only the two comment leftovers listed above.
+- Not verified: on-device rendering, adaptive-icon masking, splash
+  animation/exit, themed icon — no Android SDK on this VM; needs CI build
+  + a device/emulator check.
