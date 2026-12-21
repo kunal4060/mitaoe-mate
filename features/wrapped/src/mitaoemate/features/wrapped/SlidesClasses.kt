@@ -102,7 +102,7 @@ internal fun rhythmSlide(r: WrappedReport): Slide? {
                     Column(Modifier.weight(1f).fillMaxHeight().background(ink.panel, AppTheme.shapes.panel).padding(horizontal = 14.dp, vertical = 11.dp)) {
                         Text(WEEKDAYS[day], color = pick, style = type(21f, 800, -0.04f, 1.15f), maxLines = 1, autoSize = TextAutoSize.StepBased(minFontSize = 14.sp, maxFontSize = 21.sp))
                         Text(line, color = ink.text, style = type(12f, 600, -0.01f, 1.3f), maxLines = 2)
-                        val values = weekdayBars(if (isWorst) h.missesByWeekday else h.classesPerDayTenths, day)
+                        val values = weekdayBars((if (isWorst) h.missesByWeekday else h.classesPerDayTenths).toList(), day)
                         val top = values.maxOrNull()?.coerceAtLeast(1) ?: 1
                         Row(Modifier.padding(top = 8.dp).height(22.dp), horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.Bottom) {
                             values.forEachIndexed { i, v ->

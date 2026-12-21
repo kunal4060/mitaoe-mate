@@ -55,7 +55,7 @@ class StringsTest {
         assertEquals("Version 1.2 · What's new and credits", en.format(en.versionWhatsNew, "1.2"))
         assertEquals("100%", en.format("100%%"))
         // Out-of-range and Int-overflowing indices stay literal, not a bare "%".
-        assertEquals("%2$s", en.format("%2$s", "only"))
-        assertEquals("%9999999999$s", en.format("%9999999999$s", "only"))
+        assertEquals("%2\$s", en.format("%2\$s", "only"))
+        assertEquals("%9999999999\$s", en.format("%9999999999\$s", "only"))
     }
 }

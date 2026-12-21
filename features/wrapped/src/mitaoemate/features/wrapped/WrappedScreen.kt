@@ -352,8 +352,8 @@ private fun Story(report: WrappedReport, semester: String, name: String?) {
         // Rings unconditionally: focusRing holds remember state, and the
         // enabled branches below toggling at the story ends must not change
         // the slot table.
-        val backRing = focusRing(RectangleShape)
-        val nextRing = focusRing(RectangleShape)
+        val backRing = Modifier.focusRing(RectangleShape)
+        val nextRing = Modifier.focusRing(RectangleShape)
         Row(Modifier.fillMaxSize()) {
             // Absent at the ends, not merely disabled: a disabled clickable
             // still took a TalkBack/keyboard stop and announced a dead
