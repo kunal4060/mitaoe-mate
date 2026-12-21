@@ -439,7 +439,8 @@ private fun MarkDays(days: List<PlanDay>, going: List<Int>, picked: List<Int>, g
         return
     }
     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        items(days.filter { it.day.toLong() < first.toLong() + 7 }, key = { it.day }) // Long: first + 7 wraps at Int.MAX_VALUE { d -> chip(d.day, formatDay(d.day, "EEE d")) }
+        // Long: first + 7 wraps at Int.MAX_VALUE.
+        items(days.filter { it.day.toLong() < first.toLong() + 7 }, key = { it.day }) { d -> chip(d.day, formatDay(d.day, "EEE d")) }
     }
     val later = (going + picked).distinct().filter { it.toLong() >= first.toLong() + 7 }.sorted()
     if (later.isNotEmpty()) {

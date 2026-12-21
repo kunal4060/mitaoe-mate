@@ -221,7 +221,7 @@ internal fun Modifier.pixelBadgeFrame(
     } else {
         pixelBevelPath(size.width, size.height, clipStepPx)
     }
-    clipPath(contentPath) { drawContent() }
+    clipPath(contentPath) { this@drawWithContent.drawContent() }
     if (octagon) {
         drawPixelOctagonBorder(
             width = size.width,

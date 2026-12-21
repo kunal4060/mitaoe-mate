@@ -58,10 +58,10 @@ internal fun ClassCalendar(classes: List<AttendedClass>, showTally: Boolean = tr
             val outer = AppTheme.shapes.cornerRadius(20.dp)
             val inner = AppTheme.shapes.cornerRadius(8.dp)
             Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                FilledTonalIconButton({ shownMonth = months[i - 1] }, Modifier.size(48.dp).testTag("attendance.detail.calendar.prev"), enabled = i > 0, shapes = IconButtonDefaults.shapes(shape = connected(0, 2, outer, inner), pressedShape = connected(0, 2, outer, inner))) {
+                FilledTonalIconButton({ shownMonth = months[i - 1] }, modifier = Modifier.size(48.dp).testTag("attendance.detail.calendar.prev"), enabled = i > 0, shapes = IconButtonDefaults.shapes(shape = connected(0, 2, outer, inner), pressedShape = connected(0, 2, outer, inner))) {
                     Icon(Lucide.ChevronLeft.autoMirrored(), "Previous month", Modifier.size(20.dp))
                 }
-                FilledTonalIconButton({ shownMonth = months[i + 1] }, Modifier.size(48.dp).testTag("attendance.detail.calendar.next"), enabled = i < months.lastIndex, shapes = IconButtonDefaults.shapes(shape = connected(1, 2, outer, inner), pressedShape = connected(1, 2, outer, inner))) {
+                FilledTonalIconButton({ shownMonth = months[i + 1] }, modifier = Modifier.size(48.dp).testTag("attendance.detail.calendar.next"), enabled = i < months.lastIndex, shapes = IconButtonDefaults.shapes(shape = connected(1, 2, outer, inner), pressedShape = connected(1, 2, outer, inner))) {
                     Icon(Lucide.ChevronRight.autoMirrored(), "Next month", Modifier.size(20.dp))
                 }
             }
