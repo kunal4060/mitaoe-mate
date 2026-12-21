@@ -1,0 +1,17 @@
+package mitaoemate.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+
+@Composable
+fun Pips(filled: Int, total: Int, modifier: Modifier = Modifier) {
+    val empty = MaterialTheme.colorScheme.surfaceContainerHighest
+    Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+        repeat(total) { Box(Modifier.weight(1f).height(6.dp).background(if (it < filled) AppTheme.tones.accent else empty, CircleShape)) }
+    }
+}

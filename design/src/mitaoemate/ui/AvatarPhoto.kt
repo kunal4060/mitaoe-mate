@@ -1,0 +1,71 @@
+package mitaoemate.ui
+
+import androidx.compose.runtime.*
+import androidx.compose.ui.graphics.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.IO
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import mitaoemate.core.SettingChange
+import mitaoemate.data.AppScope
+import mitaoemate.data.Settings
+import mitaoemate.data.offMain
+import mitaoemate.platform.PlatformLock
+import mitaoemate.platform.deleteFileIfExists
+import mitaoemate.platform.withPlatformLock
+
+object AvatarPhoto {
+    internal const val SIZE = 256
+    private val cacheLock = PlatformLock()
+    private var cachedPath: String? = null
+    private var cachedBitmap: ImageBitmap? = null
+
+    internal fun peek(path: String): ImageBitmap? = withPlatformLock(cacheLock) {
+        if (cachedPath == path) cachedBitmap else null
+    }
+
+    internal suspend fun load(path: String): ImageBitmap? {
+        peek(path)?.let { return it }
+        val decoded = withContext(Dispatchers.IO) { decodeImageFile(path) }
+        withPlatformLock(cacheLock) {
+            cachedPath = path
+            cachedBitmap = decoded
+        }
+        return decoded
+    }
+
+    fun clearCache() = withPlatformLock(cacheLock) {
+        cachedPath = null
+        cachedBitmap = null
+    }
+
+    fun remove() {
+        clearCache()
+        Settings.current.avatarPath?.let { AppScope.launch { offMain("ui", "avatar delete") { deleteFileIfExists(it) } } }
+        Settings.set(SettingChange.AvatarPath(null))
+    }
+
+    internal suspend fun commitPath(path: String) {
+        clearCache()
+        Settings.current.avatarPath?.takeIf { it != path }?.let { offMain("ui", "avatar delete") { deleteFileIfExists(it) } }
+        Settings.set(SettingChange.AvatarPath(path))
+    }
+}
+
+@Composable
+fun rememberAvatarBitmap(): State<ImageBitmap?> {
+    val path = Settings.current.avatarPath
+    return produceState<ImageBitmap?>(path?.let(AvatarPhoto::peek), path) {
+        value = path?.let { AvatarPhoto.load(it) }
+    }
+}
+
+internal expect fun decodeImageFile(path: String): ImageBitmap?
+
+/** Opens the system's photo picker; [onPick] gets what saves the photo, or null when none was picked. */
+@Composable
+internal expect fun rememberAvatarPicker(onPick: (saveAvatar: (suspend () -> Unit)?) -> Unit): () -> Unit
+
+/** Saves ERP's photo (base64) as the avatar. */
+@Composable
+internal expect fun rememberSaveVtopAvatar(): suspend (String) -> Unit

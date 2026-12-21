@@ -1,0 +1,61 @@
+package mitaoemate.ui
+
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.autofill.ContentType
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.input.*
+import com.composables.icons.lucide.Eye
+import com.composables.icons.lucide.EyeOff
+import com.composables.icons.lucide.Lucide
+import androidx.compose.material3.IconButton
+
+@Composable
+fun PasswordField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    label: String,
+    tag: String,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    isError: Boolean = false,
+    leadingIcon: @Composable (() -> Unit)? = null,
+    supportingText: @Composable (() -> Unit)? = null,
+    imeAction: ImeAction = ImeAction.Done,
+    onKeyboardAction: KeyboardActionHandler? = null,
+    shape: Shape = OutlinedTextFieldDefaults.shape,
+    initiallyShown: Boolean = false,
+    colors: TextFieldColors = OutlinedTextFieldDefaults.colors(),
+) {
+    var shown by remember(initiallyShown) { mutableStateOf(initiallyShown) }
+    OutlinedSecureTextField(
+        rememberSyncedTextFieldState(value, onValueChange),
+        modifier.testTag(tag).semantics {
+            contentType = ContentType.Password
+            // The field's own node gives accessibility services the typed text; masked as a platform
+            // password EditText does. Autofill reads the field's input text, not this.
+            if (!shown) editableText = AnnotatedString("\u2022".repeat(value.length))
+        },
+        enabled = enabled,
+        label = { androidx.compose.material3.Text(label) },
+        leadingIcon = leadingIcon,
+        trailingIcon = {
+            IconButton({ shown = !shown }, Modifier.testTag("$tag.toggle")) {
+                Icon(if (shown) Lucide.EyeOff else Lucide.Eye, if (shown) "Hide password" else "Show password")
+            }
+        },
+        supportingText = supportingText,
+        isError = isError,
+        textObfuscationMode = if (shown) TextObfuscationMode.Visible else TextObfuscationMode.Hidden,
+        keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Password, imeAction = imeAction),
+        onKeyboardAction = onKeyboardAction,
+        shape = shape,
+        colors = colors,
+    )
+}
