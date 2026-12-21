@@ -1,4 +1,4 @@
-# MITAOE Mate — Plan (revised, red-team loop 1)
+# MITAOE Mate — Plan (revised, red-team loop 1 + ERP recon loop 2 + MCP loop 3)
 
 Unofficial student companion for MIT Academy of Engineering (MITAOE), Alandi, Pune.
 Copy-first from Vitap Mate (MIT licensed, github.com/itsAster0/vitap-mate), same design
@@ -7,6 +7,29 @@ layer built after recon. Companion docs: [DESIGN-AUDIT.md](DESIGN-AUDIT.md) (des
 claims verified against clone code), [PLAN-REVIEW.md](PLAN-REVIEW.md) (critic's 31
 findings F1–F31; §12 maps every finding to the change made here), SCREENS.md,
 RUST-CORE.md, CI.md, ERP-DATA-LAYER.md, BRANDING.md, COORDINATION.md.
+
+> **ERP RECON DONE (21 Dec 2026, loop 2).** Real MasterSoft ERP mapped
+> (`mitaoe.mastersofterp.in`, session-encrypted paths, page-spec navigation):
+> Academic (Online Payment, Online Payment Hostel, Student Complete Detail,
+> Student Information, Course Registration, Feedback, OD Apply), Examination
+> (Revaluation, Backlog Reg, Re-Medial Reg, EXAM REGISTRATION, Admit Card),
+> Administration (Grievance). **No library, mess or transport module exists —
+> dropped permanently.** §4 is now the recon-verified feature map (E1–E24);
+> rows still marked UNVERIFIED are listed there explicitly. Kunal's scope
+> call: **all ERP data into the app — jitna le sakte hain utna sab** — v1 is
+> read-all; writes (OD apply, grievance, feedback, registrations) are
+> read-first, write-later with two-step confirm; payment only via ERP
+> WebView/HDFC, never handling card data (§4d). No credentials, login or real
+> student data are recorded in this doc.
+>
+> **MCP SERVER: YES (21 Dec 2026, loop 3).** Kunal asked whether an MCP
+> server like Vitap Mate's will also be made — it will (§4e). Same Rust
+> core, read-only tools first, writes later and off by default, payment
+> never via MCP. It is phased **after** the core app data layer works
+> (parsers verified against the real ERP) and priced separately in §9 —
+> it does not enter the v1 read-all total (37–61 focused days) and does
+> not block v1. The v1 app itself stays phone-only with no backend; MCP
+> is an opt-in surface beside it, local-stdio first (§4e, gate D3).
 
 **Revision stance (21 Dec 2026).** The first draft planned around two unknowns as if
 retired: MasterSoft's actual login/data shape, and whether this renamed tree compiles
@@ -32,7 +55,7 @@ as a decision gate with an owner — not silently assumed.
 | Credit links | The rename had corrupted attribution (`itsAster0/mitaoe-mate`, a non-existent repo) in README, `design/.../ContactLinks.kt`, `shell/.../UpdatesScreen.kt`. **Coordinator has already fixed these** — verified at revision: README now credits [Vitap Mate](https://github.com/itsAster0/vitap-mate). Done; §7 keeps the verification step for the built APK (F12/F17) |
 | Themes | **8 registered theme packs** = Expressive (default) + 6 copied packs (cyberpunk, holiday, liquidglass, notebook, nothing, retropixel) + BuiltInExtras. "6 themes" / "7 presets" elsewhere mean subsets of this; this plan says "8 registered" when it means all of them (F30) |
 | `app/` size | 59 files (the §2 table's earlier "61 / 3,186" mixed counts; LOC figures in §2 are upstream HEAD text LOC, file counts are this tree — do not add them together) |
-| ERP recon | **Pending. No MITAOE credentials are held or to be used from chat.** Login is via secure-card only, by the student, on their own account. A **MasterSoft text captcha has been seen on the MITAOE ERP login page** (hub brief) — captcha-present is the base case (§5). Until recon lands, scope itself is provisional (§4) |
+| ERP recon | **DONE (loop 2).** Menu/dashboard/Complete-Detail tabs mapped (§4); session-encrypted paths + page-spec navigation confirmed. Still UNVERIFIED: captcha/session-lifetime/lockout mechanics, identifier name (PRN vs roll), SGPA/grade scale (Result/Marks pages exist but were empty), IA/MSE/ESE scheme, assignment detail beyond dashboard count. **No credentials held or used from chat; no real data in docs/fixtures** (§5) |
 | Local build | This VM has no Android SDK and no cargo. Nothing compiles locally. GitHub Actions is the compiler (§8) — and **no green CI run of this tree exists yet** (F9) |
 | README drift | README still claims "today-first home, attendance rings", which the audit corrects (below). Fixing README's corrected claims is a Phase 1 task (F30); this plan does not touch README |
 
@@ -112,7 +135,14 @@ Principles:
 6. **Pure core, testable without a phone.** Domain/analytics/proto crates ban I/O,
    async and wall-clock reads; parsers are tested against saved HTML fixtures with
    expected-JSON goldens — captured and scrubbed under the §5 fixture protocol (F25).
-7. **"What changed" inbox is post-v1, not a v1 promise.** The diff machinery
+7. **MCP is a second consumer of the same core, not a second data layer.**
+   `mmate-mcp`/`mmate-engine` (§4e) reuse `erp-proto`/`erp-client`/
+   `erp-analytics`/`mmate-core` exactly as the phone does — same parsers,
+   same cache/freshness/drift rules, same auth-safety hard rules. No
+   MCP-only scraping path, no raw session ever handed to a client, and
+   no ERP password server-side by default. Local stdio on the student's
+   own machine ships first; any hosted remote is opt-in and gated (D3).
+8. **"What changed" inbox is post-v1, not a v1 promise.** The diff machinery
    (upstream `changes_diff.rs`, `shell/.../Inbox.kt`) is good code, but its value
    depends on sync freshness, which depends on unmeasured session lifetime. It
    re-enters only when §5's session measurements justify it (§4 MVP cut, F19).
@@ -124,30 +154,42 @@ Upstream sizes are text LOC at HEAD `935395e`. Tree today: ~225,345 LOC of
 including modules this plan drops. **Every kept module needs a named MITAOE-student
 reason, not "upstream has it" (F19).**
 
-### 2a. True MVP (v1) vs post-v1
+### 2a. MVP re-scoped on real data (loop 2): read-all v1, write-later v1.1
 
-**MVP v1 = login (captcha) + timetable + attendance (totals) + marks/results (only
-if recon-verified) + fees read-only (only if the ERP exposes them) + profile +
-minimal settings + About/licences, on Expressive theme only.** That is the core
-student value: "attendance %, timetable, fees — offline, with a freshness stamp."
+Kunal's call — all ERP data into the app — plus recon showing the data
+actually exists, re-scopes the old "true MVP" cut. **v1 = read-all**:
+login/session + dashboard widgets + timetable (code-only) + attendance
+(subject table, date-wise PRESENT/ABSENT/OD popup, app-side 75% line) +
+internal marks (component popup) + Result/Marks (empty-state until ERP
+posts) + academic fees + hostel fees + notices/news + exam TT/registration
+status/admit card + revaluation/backlog/re-medial status + Complete Detail
+profile tabs + Course Registered + OD records + placement + holidays +
+assignments count + mentor-mentee + grievance history + feedback status +
+Open-ERP WebView. That is E1–E20 + E24 in §4a, read-only.
+**v1.1 = write-later** (§4d): OD apply, grievance submit, feedback submit,
+exam/backlog/re-medial/course registration submits — each read-first,
+two-step confirm, read-back verification. **Payment is never native**:
+ERP WebView → HDFC only, app never sees/stores/logs card data.
 
-| Cut from v1 | Why | Re-entry criterion |
+| Cut / deferred | Why | Re-entry criterion |
 |---|---|---|
-| 6 copied theme packs + Theme Studio (738 LOC) | ~15k LOC of surface through every rename/detekt/divergence decision; Expressive alone carries the design language | MVP shipped + a maintainer hour budget; restore packs one at a time, each screenshot-checked |
-| Widgets (Glance, 930 LOC) | Freshness depends on unmeasured session lifetime; stale widgets mislead | Session lifetime measured (§5) and widget shows staleness honestly |
-| Change inbox + background sync + notifications | Same freshness dependency; background sync gated in §5 | Measured session ≥ ~24 h without captcha re-login, lockout policy known |
-| Developer module (2,282 LOC) in release builds | Inspector/logs are a data-exfiltration surface on a shared phone (F26) | Debug/internal builds only, always; removal from release is a Phase 1 task with a date, not "later" |
-| Wrapped, coursepage, outing, biometric, account, vtop-as-feature | No MITAOE equivalent proven; server features with no server | Recon evidence the ERP offers the flow + own approval |
-| PYQs | Source/licence/hosting unverified (F28) | Provenance + hosting + update owner decided (§4b) |
-| Curriculum/clubs/support directory (public-web long tail) | Unverified sources, stale-data hazard | Each source verified (URL, stability, terms) individually |
+| Library, mess, transport | **No such ERP module (recon-verified)** | Permanent drop; only a new ERP module revives |
+| Outing pass, biometric punches | No MITAOE equivalent in ERP menu | Permanent drop (OD Apply is the real flow, E14) |
+| 6 copied theme packs + Theme Studio | Surface through every rename; Expressive carries design | v1 shipped + maintainer budget |
+| Widgets, change inbox, background sync (E21–E23) | Session lifetime still unmeasured | Measured session ≥ ~24 h, lockout policy known |
+| Developer module in release | Data-exfiltration surface (F26) | Debug/internal only, always |
+| Wrapped, coursepage-as-LMS, account/server features | No ERP LMS/server equivalent; Subjects hub replaces coursepage | Recon evidence + own approval |
+| PYQs | No ERP source found in recon; provenance/hosting unverified | Legitimate source + hosting + owner (§4b) |
+| SGPA planner / grade maths | Result/Marks empty in recon; scale UNVERIFIED | ERP posts results + scale sourced |
+| Curriculum/clubs/support directory | Public-web long tail, unverified | Each source verified individually |
+| MCP server (§4e) | Decided YES, but it is only as good as the parsers under it | Core data layer verified vs real ERP (G–I done); local stdio first, hosted remote only via gate D3 |
 
-Kept-module justification, briefly: `design` (the design language itself),
-`shell` (nav/More/onboarding), `core` (store/host ports), `app` (host),
-`features/timetable|attendance|marks|grades|fees|profile|login|settings`
-(the MVP screens; settings shrunk to appearance + essentials, no Theme Studio),
-`features/docs` only as PDF viewer for admit card/exam PDFs if those exist,
-`features/calendar` only if a verified academic-calendar source lands,
-`features/exams` only if ERP/public exam schedule is verified.
+Kept-module justification: `design`, `shell`, `core`, `app`,
+`features/timetable|attendance|marks|grades|exams|profile|login|settings|docs`
+(docs = notice attachments/admit-card/slip viewer), `features/calendar`
+(holidays + exam TT), plus new feature modules per SCREENS.md (fees,
+hostel-fees, notices, od, placement, holidays, assignments, mentor,
+grievance, feedback).
 
 ### 2b. Kotlin modules
 
@@ -159,21 +201,21 @@ Kept-module justification, briefly: `design` (the design language itself),
 | `core` | 71 / 9,058 | Copy, adapt: drop Gmail/OTP-forwarding/mess-menu/consent/handover paths (F23), rename VTOP cookie handling to ERP |
 | `app` | 59 files | Copy, adapt: own icon (one variant for v1, §7/F18)/splash/shortcuts/strings; **strip Firebase push + Play in-app-update** (F23) |
 | `widgets` | 7 / 930 | **Post-v1** (above); mess widget receiver removed from manifest in Phase 1 regardless (F12/F18) |
-| `features/timetable` | 26 / 2,548 | Adapt — **if** ERP exposes per-student timetable; else division-level/PDF branch (§4) |
-| `features/attendance` | 19 / 2,399 | Adapt totals-only MVP; calendar/history/skip-planner only if per-lecture data exists (F3) |
-| `features/marks` | 8 / 619 | Adapt only after IA/MSE/ESE scheme is sourced (F2); weight bars render actual maxima, never assumed 30/20/50 |
-| `features/grades` | 24 / 1,655 | Adapt only after grade scale/formula sourced (F2); planner hidden until then |
-| `features/exams` | 8 / 587 | Only if exam schedule/admit card verified in ERP or public PDFs |
-| `features/profile` | 8 / 584 | Adapt (ERP profile fields; identifier per F4 gate) |
+| `features/timetable` | 26 / 2,548 | Adapt to recon shape: Today's TT (Slot, CCode) + Class TT Mon–Sat, **code-only, no faculty/room**; course name joined from Course Registered (E13) |
+| `features/attendance` | 19 / 2,399 | Adapt: subject table + overall % + date-wise popup (PRESENT/ABSENT/**OD**); calculator on app-side 75% config (no ERP threshold) |
+| `features/marks` | 8 / 619 | Adapt to Internal Marks: component popup (Type, Obtained, Max) rendered generically; IA/MSE/ESE scheme still UNVERIFIED, never assumed 30/20/50 |
+| `features/grades` | 24 / 1,655 | Adapt to Result/Marks tabs — **empty in recon**; honest empty state, SGPA/planner hidden until ERP posts + scale sourced |
+| `features/exams` | 8 / 587 | Adapt: Exam TT (Date, Slot, CCode, Course, Sem, Reg/Backlog), EXAM REGISTRATION status, Admit Card seat no., revaluation/backlog/re-medial status |
+| `features/profile` | 8 / 584 | Adapt: Student Complete Detail tabs (Student Info, Personal, Address, Qualification, Disciplinary) + Student Information; identifier name still UNVERIFIED |
 | `features/settings` | 17 / 3,048 | Shrink: Appearance + essentials; Theme Studio + Tabs editor post-v1 |
 | `features/login` | 24 / 3,532 | Adapt hard: LoginScreen shape + **captcha entry UX** (§5); drop OTP sheet/Gmail forwarding/**invite gate** (F23) unless recon proves an OTP step |
-| `features/docs` | 19 / 2,666 | PDF viewer/list only, for verified documents; PYQ browser post-v1 |
-| `features/calendar` | 10 / 732 | Only with verified calendar source |
-| `features/coursepage` | 14 / 954 | Defer (post-v1) |
+| `features/docs` | 19 / 2,666 | PDF viewer/list for notice attachments, admit card, registration slip |
+| `features/calendar` | 10 / 732 | Adapt: Holiday List + Exam TT dates from ERP (E16/E10); no curated calendar needed for holidays |
+| `features/coursepage` | 14 / 954 | Adapt → Subjects / Course Registered hub (credits/flags/slip, E13); no LMS files assumed |
 | `features/account` | 20 / 3,318 | **Drop** (backup/connected apps/handover — server features; consent copy describing dead data flows must not ship, F23) |
 | `features/vtop` | 17 / 3,305 | Shrink to an "Open ERP" WebView escape hatch (also the F24 verify-in-portal path and F6 WebView-login fallback); never ship VTOP branding |
-| `features/outing` | 24 / 1,620 | **Drop** (shortcut + surfaces removed Phase 1, F18) unless recon proves an equivalent flow |
-| `features/biometric` | 4 / 323 | **Drop** unless ERP exposes biometric attendance |
+| `features/outing` | 24 / 1,620 | **Drop permanently** — real flow is OD Apply (E14), built fresh, not resurrected outing code |
+| `features/biometric` | 4 / 323 | **Drop permanently** — no punch feed in ERP menu |
 | `features/wrapped` | 20 / 3,749 | Post-v1 |
 | `features/developer` | 16 / 2,282 | Debug builds only; **removed from release** (F26) |
 | `iosApp` | — | **Dropped already.** Android-only v1 |
@@ -183,15 +225,28 @@ Kept-module justification, briefly: `design` (the design language itself),
 PLAN, RUST-CORE and COORDINATION previously disagreed (drop 8 / keep 2 deferred /
 frozen pending Kunal). That disagreement is now explicit instead of papered over:
 
-> **Decision gate D1 — owner: Kunal — before Phase 1 strip begins.** Phone-only
-> forever (delete the 8 server/backend crates leaf-inward per RUST-CORE Phase 1;
-> plan's recommendation) **or** backend-later (freeze + exclude from CI). Until D1
-> is decided, the interim state is named honestly: all 14 crates are workspace
-> members, CI compiles/tests server code (tokio/reqwest/axum surface) on every
-> push, and `vmate-core` still depends on convex-client/vitian-proto/vtop-proof —
-> so the phone build graph includes backend code. "Frozen but compiled and
-> depended-on" is the worst of both and must not survive Phase 1. Whichever way
-> D1 lands, PLAN + RUST-CORE + COORDINATION are updated in the same change.
+> **Decision gate D1 — owner: Kunal — before Phase 1 strip begins;
+> narrowed by the MCP decision (loop 3, §4e).** "Phone-only forever" is
+> superseded: an MCP server **will** be made, so `vtop-mcp`/`vtop-engine`/
+> `vtop-verifier` are frozen as the adaptation base for `mmate-mcp`/
+> `mmate-engine` (and a verifier only if the session-proof pattern proves
+> feasible, §4e) — frozen meaning **excluded from CI and from the phone
+> build graph**, not compiled on every push. The v1 app remains
+> phone-only with no backend either way; MCP is a post-v1 opt-in beside
+> it, never a v1 dependency. What D1 still decides: delete vs
+> freeze-and-exclude for the other 5 server crates (convex-client,
+> vmate-shared, vitian-proto, vmate-server, vtop-proof; plan's
+> recommendation: delete leaf-inward per RUST-CORE Phase 1), and
+> confirmation of the freeze-and-exclude treatment for the 3 MCP crates.
+> Until D1 is decided, the interim state is named honestly: all 14 crates
+> are workspace members, CI compiles/tests server code
+> (tokio/reqwest/axum surface) on every push, and `vmate-core` still
+> depends on convex-client/vitian-proto/vtop-proof — so the phone build
+> graph includes backend code. "Frozen but compiled and depended-on" is
+> the worst of both and must not survive Phase 1. Whichever way D1
+> lands, PLAN + RUST-CORE + COORDINATION are updated in the same change.
+> MCP hosting/credential-custody is the separate gate **D3** (§4e),
+> decided before any remote MCP work, not before Phase 1.
 
 | Upstream crate | LOC | Target | Decision |
 |---|---|---|---|
@@ -201,7 +256,8 @@ frozen pending Kunal). That disagreement is now explicit instead of papered over
 | `vmate-domain` | 22,659 | `mmate-domain` | Copy, prune: settings/policy/page-state stay; forwarding/gmail/vitian/server policy + **mess-menu JSON** dropped (F17) |
 | `vmate-core` | 57,809 | `mmate-core` | Copy, prune hard: store/sync/session stay; remote/backend/convex/otp/gmail/forwarding dropped. Biggest prune — priced as such in §9, not inside a 4–7 d Phase 1 |
 | `vmate-ffi` | 2,139 | `mmate-ffi` | **Rename is its own phase** (F11): 41 export attributes, **380 `boltffi::data` types**, generated `VmateFfi*.kt` post-processed by `scripts/gen-kmp-ffi.py` with exact-string expectations. Keep `vmate_ffi`/`libvmate_ffi.so` until the shell can absorb regenerated bindings in one push with a bindings-diff check |
-| 8 server crates (convex-client, vmate-shared, vitian-proto, vmate-server, vtop-engine, vtop-mcp, vtop-proof, vtop-verifier) | 25,233 | — | **D1 gate above.** No backend/MCP/proof/server-vault in v1 either way |
+| 3 MCP crates (`vtop-mcp`, `vtop-engine`, `vtop-verifier`) | (in 25,233 below) | `mmate-mcp` / `mmate-engine` (+ verifier only if §4e proof pattern is feasible) | **Freeze + exclude from CI/phone graph at Phase 1; adapt or rewrite in the MCP phase (§4e/§9N–P).** Reference for the upstream pattern, not code that ships as-is |
+| 5 other server crates (convex-client, vmate-shared, vitian-proto, vmate-server, vtop-proof) | 25,233 total for all 8 | — | **D1 gate above** (delete recommended). No backend/proof/server-vault in v1 either way; MCP (§4e) is post-v1 and opt-in |
 
 ### 2d. Rename audit + stale-task cleanup (Phase 1, definition of done)
 
@@ -220,24 +276,34 @@ frozen pending Kunal). That disagreement is now explicit instead of papered over
 
 ## 3. Data layer — two sources, one cache, provisional types
 
-### 3a. Authenticated ERP (`mitaoe.mastersofterp.in`, MasterSoft/IITMS)
+### 3a. Authenticated ERP (`mitaoe.mastersofterp.in`, MasterSoft) — recon-verified shape
 
-Per-student, login-required, **captcha-gated in the base case**. One `PageSpec` per
-page in `erp-proto`; `erp-client` owns login + session restore + fetch; core caches,
-diffs (post-v1 inbox), and pushes snapshots to Kotlin. Exact URLs, form fields,
-session lifetime, and page existence are **recon outputs, not assumptions** (§5).
-`rust/erp-proto`'s current typed structs/cache files/TTLs are **provisional
-scaffolding**: they encode a guessed shape and must not lock screens, effort, or
-types until their fixture lands (F1/F29).
+Per-student, login-required. **Session-encrypted paths + page-spec
+navigation (recon-confirmed):** URLs are not stable/guessable — each page is
+reached by resolving its menu/page spec inside the live session, and
+encrypted path tokens are per-session secrets: never persisted, logged,
+shared or put in fixtures. One `PageSpec` per page in `erp-proto` (menu
+path: Academic/Examination/Administration → item → tab/popup); `erp-client`
+owns login + session restore + spec resolution + fetch; core caches and
+pushes snapshots to Kotlin. Popups are first-class specs (attendance
+date-wise, internal-marks components). `rust/erp-proto` guessed types are
+superseded by §4's verified shapes; a type locks only when its scrubbed
+fixture lands (§5).
 
-**Source preference order (F5)**, with rationale: rendered HTML pages the student's
-browser fetches **>** print views **>** undocumented XHR/JSON **>** PDF parsing.
-HTML is the most ToS-defensible ("the pages a browser fetches"), the most stable,
-and needs no new dependency. XHR/JSON endpoints often need per-request tokens, change
-without notice, and are a different automated-access posture (§7/F22) — use only if
-HTML genuinely lacks the data, and record the decision. PDF parsing is **not in the
-Rust core today**: if a needed page is PDF-only, that is a budgeted dependency +
-parser decision (allowance in §9), not a detail.
+**Source preference order (F5):** rendered HTML pages the student's browser
+fetches **>** print views **>** undocumented XHR/JSON **>** PDF parsing.
+Notice attachments, admit card and course-registration slip may be
+documents: session-authenticated download into the Docs viewer, not parsed,
+unless a field (e.g. admit-card seat no.) is printed in HTML. PDF parsing
+stays a budgeted decision, not an assumption.
+
+**Dashboard is a data source, not just a menu:** Institute Details,
+attendance overall %, assignments count, Announcement, Notifications,
+Today's TT, Class TT, attendance/subject, Exam TT, Placement Scheduled,
+Holiday List, Notice/News + attachment all render as widgets — several
+features (E2/E15/E16/E17) parse from dashboard specs, with their detail
+pages (Complete Detail tabs / menu items) as the deeper source where one
+exists. Prefer the detail page's printed values; dashboard = summary.
 
 ### 3b. Public web (no login)
 
@@ -258,101 +324,245 @@ allowance applies and is stated, not hidden. A demo mode may ship only clearly
 labelled "Demo data — not your ERP data" on every screen (F26); it doubles as the
 Play-review/screenshot path, and must never be confusable with real data.
 
-## 4. Feature list — every row gated on recon, with its failure branch
+## 4. Feature map — recon-verified vs unverified (loop 2)
 
-**UNVERIFIED academic rules (F2).** IA 30 + MSE 20 + ESE 50, the 75% detention line,
-condonation rules, grade scale/points, SGPA/CGPA formula, backlog/ATKT display, and
-lab/project schemes are **asserted nowhere in this plan as facts**. No source has
-been cited for any of them; SCREENS.md lists them as open recon questions. Until
-each is sourced from the MITAOE academic rulebook/curriculum document or the ERP's
-own printed values: the number lives in **config, not code**; screens render actual
-maxima/printed values generically; and any calculator/planner depending on an
-unsourced rule is **hidden or labelled unverified** — a wrong 75% calculator is
-worse than no calculator (F24). Decision owner for accepting any rule as sourced:
-Kunal, on evidence from the friend/rulebook, recorded in COORDINATION.
+**Scope call (Kunal): all ERP data into the app.** Every menu item, dashboard
+widget and Complete-Detail tab below maps to a feature; nothing readable is
+left behind. Writes follow §4d (read-first, write-later, two-step confirm);
+payment is WebView/HDFC only.
 
-**Identifier gate (F4).** PRN vs roll number vs email is unresolved and threaded
-through login, profile, admit card, cache keying and support. **Do not rename
-reg-no → PRN in code/strings until recon answers which identifier(s) the ERP uses**;
-the login screen then gets format help/validation for the real identifier.
+**Still UNVERIFIED (do not assert):** IA/MSE/ESE scheme and lab/project
+variants; SGPA/CGPA formula + grade scale (Result/Marks tabs exist but were
+**empty** in recon); identifier name (PRN vs roll no. — F4 gate stays);
+captcha/session-lifetime/lockout mechanics; assignment detail beyond the
+dashboard count; feedback form fields; condonation rules. **75% is an
+app-side config line** — the ERP prints no threshold — labelled as the app's
+line, never as an ERP rule, until sourced from the rulebook.
 
-### 4a. From the ERP (authenticated, per-student)
+### 4a. From the ERP (authenticated, per-student) — E1–E24, plus E25 (MCP)
 
-Effort is in §9's bottom-up table (single source; per-row efforts here previously
-summed to a different total than §9 — F27 — so rows no longer carry their own).
+| # | Feature (ERP source) | Status | Notes / failure branch |
+|---|---|---|---|
+| E1 | Login + session restore, page-spec resolution over session-encrypted paths, expiry nudge, auth-safety (§5) | **Partial** | Host + encrypted-path/page-spec navigation verified; captcha/session/lockout UNVERIFIED — measure before promising sync. WebView-login fallback kept. No automated captcha solving, ever |
+| E2 | Dashboard: Institute Details, Announcement, Notifications + widget summaries | **Verified** | Summary surface; detail pages win on conflict. Announcements/notifications also feed E9 |
+| E3 | Attendance: overall %, subject table, date-wise popup PRESENT/ABSENT/OD, 75% calculator (can-skip/must-attend) | **Verified** | OD is a real status. No ERP threshold → 75% config, labelled app-side. ERP-printed % preferred |
+| E4 | Timetable: Today's TT (Slot, CCode), Class TT Mon–Sat | **Verified** | **Code-only: no faculty, no room** — never invent them. Course name joined from E13 by CCode |
+| E5 | Internal Marks: per-subject, component popup (Type, Obtained, Max) | **Verified** | Render components generically from popup; no assumed IA 30/MSE 20/ESE 50 split |
+| E6 | Result + Marks tabs (Complete Detail) | **Verified-empty** | Pages exist, no data in recon. Honest empty state; SGPA/grade/planner hidden until ERP posts + scale sourced |
+| E7 | Academic fees (Online Payment + Fees tab): exact fee fields, instalments, fine, HDFC payment | **Verified** | Read all printed fields; **pay via ERP WebView/HDFC only** (§4d), re-read fees after return |
+| E8 | Hostel fees (Online Payment Hostel) | **Verified** | Separate flow from E7 — separate screen/balance, never merged. Same WebView/HDFC rule. (No mess module exists) |
+| E9 | Notice/News + attachment, Announcement, Notifications | **Verified** | Attachment → Docs viewer. Local read state |
+| E10 | Exams: Exam TT (Date, Slot, CCode, Course, Sem, Reg/Backlog), EXAM REGISTRATION (REGISTERED status), Admit Card (seat no.) | **Verified** | Registration submit = write-later (§4d); status read in v1 |
+| E11 | Revaluation, Backlog Reg, Re-Medial Reg | **Verified** | Status/history read in v1; submits write-later (§4d) |
+| E12 | Profile: Student Complete Detail (Student Info, Personal, Address, Qualification, Disciplinary) + Student Information | **Verified** | All tabs read; missing fields omitted, never faked. Identifier name UNVERIFIED |
+| E13 | Course Registered (credits/flags/slip) + Course Registration | **Verified** | Credits/flags read, slip → Docs; registration submit write-later. Also the CCode→course-name join for E4/E10 |
+| E14 | OD Apply + OD records | **Verified** | Records/status read in v1 (feeds E3 OD column); apply = write-later, two-step confirm |
+| E15 | Placement Scheduled (Company, Date, Salary, Eligibility, Degree & Branch) | **Verified** | Dashboard widget source; eligibility shown as printed, no inferred eligibility verdict |
+| E16 | Holiday List | **Verified** | Dashboard widget; feeds Calendar |
+| E17 | Assignments | **Partial** | Dashboard **count** verified; detail list UNVERIFIED — v1 shows count + Open-ERP; detail screen only if a page is found |
+| E18 | Mentor-Mentee (Complete Detail tab) | **Verified** | Read as printed; no messaging assumed |
+| E19 | Grievance + history (Administration) | **Verified** | History read in v1; submit write-later, two-step confirm |
+| E20 | Feedback (Academic) | **Partial** | Menu item verified; form fields UNVERIFIED. Status read if shown; submit write-later after form recon |
+| E21 | Change inbox | **Gated** | Post-v1; re-entry on measured session freshness |
+| E22 | Widgets | **Gated** | Post-v1; staleness labelling required |
+| E23 | Background sync + notifications | **Gated** | Post-v1; only if session/lockout measurements make it safe |
+| E24 | Open ERP WebView escape hatch (incl. payment) | **Verified** | Every data screen links here; payment + any unparsed flow lives here, session-shared |
+| E25 | MCP server over the same Rust core (§4e): 12 read tools first, 2 write tools later | **Decided YES, gated post-v1** | Not a v1 feature and not in the 37–61 d total. Starts only after the core data layer's parsers are verified vs the real ERP; local stdio first, hosted remote via gate D3. Payment never via MCP |
 
-| # | Feature | If the page doesn't exist / is PDF-only / division-level |
+Count: **25 E-rows — 17 verified, 1 verified-empty (E6), 3 partial
+(E1/E17/E20), 4 gated post-v1 (E21–E23, E25 MCP).** v1 read-all =
+E1–E20 + E24 (read parts); v1.1 writes = §4d; MCP = §4e, priced
+separately in §9N–P.
+
+### 4b. Public web / not in ERP
+
+| # | Feature | Status |
 |---|---|---|
-| E1 | Login + session restore, **captcha entry UX**, expiry nudge, auth-safety rules (§5) | WebView-login fallback (student logs in in ERP webview, app adopts session cookies) if captcha is interactive/unmodelable. No automated solving, ever (§5) |
-| E2 | Attendance subject-wise %, present/absent, calculator (can-skip / must-attend) | **Totals-only is the MVP** (F3): calculator on totals, ERP-printed % preferred. Per-lecture history/calendar/skip-day planner only if recon proves per-lecture rows — post-MVP upgrade, separately priced. If attendance is PDF-only: PDF branch (§3a) or cut to "open ERP" link. Calculator hidden until threshold sourced (F2) |
-| E3 | Timetable: today agenda, live/next class, week strip, grid | MasterSoft portals often have **no per-student timetable** (division/batch PDF or notice). Division-level → division timetable with manual division pick, labelled as such. PDF-only → Docs viewer + manual entry is out of scope; cut to link. No fake personal timetable |
-| E4 | Marks per subject, weight bars, what-if needed-in-ESE | Only after scheme sourced (F2). IA sub-split rendered generically (empty → total only); lab/project schemes via printed maxima. If marks appear only in results: merge into E5, cut E4 |
-| E5 | Results: semester result, SGPA/CGPA, grade history, planner | Only after grade scale/formula sourced; planner hidden until then. Backlog/ATKT shown as printed until its shape is known |
-| E6 | Fees: due/paid, instalments, receipts overview (read-only; **no payment in-app**) | If fees are challan/payment-redirect only: show what's printed + "pay in portal" link, or cut. Never embed a payment flow |
-| E7 | Notices (ERP-side, if any) | Notices may live on the college website, not the ERP → becomes a §4b public-web row or is cut. No empty notices screen |
-| E8 | Exam schedule + admit card | PDF-only admit card → session-authenticated download into Docs viewer (host download, not parsed). No schedule in ERP → public exam-timetable PDFs (P1) |
-| E9 | Profile: name, identifier (F4), branch, division, photo if served | Whatever fields exist; missing fields omitted, never placeholder-faked |
-| E10 | Change inbox | **Post-v1** (§2a); re-entry on measured session freshness |
-| E11 | Widgets | **Post-v1**; stale-data labelling required |
-| E12 | Background sync + notifications | **Post-v1 and gated** (§5): only if measured session lifetime + lockout policy make it safe. Until then sync is user-initiated/foreground, and no doc or listing promises otherwise |
-
-### 4b. From the public web (no login) — verify before committing (F28)
-
-| # | Feature | Status / gate |
-|---|---|---|
-| P1 | Exam timetable PDFs | Source URL/stability/terms unverified → verify in recon window; link-don't-mirror default |
-| P2 | Academic calendar | Same gate |
-| P3 | Curriculum/credits | Post-v1; also the likely source for grade-scale/credit rules (F2) — fetch for sourcing even if the screen waits |
-| P4 | Published fee tables | Post-v1; stale-fee hazard (F24) — source + date on screen |
-| P5 | Support directory | Post-v1; verify contacts against college site |
-| P6 | Clubs/fest | Post-v1 |
-| P7 | PYQs | **Cut from v1.** The "~5,795 papers" figure in the first draft was **unsourced — withdrawn, do not use it** in README, listing, or pitches. ERP likely does not host PYQs (ERP-DATA-LAYER); no PYQ type exists. Re-entry needs: legitimate source + terms, index hosting decision (hosted where, updated by whom each semester, link-rot handling), and an update owner. Do not scrape third-party sites |
+| P1 | Curriculum/credits, academic rulebook | Verify-first; also the sourcing route for 75%/grade rules |
+| P2 | Support directory, clubs/fest | Post-v1, verify-first |
+| P3 | PYQs | **Cut.** No ERP source in recon; "~5,795 papers" figure withdrawn as unsourced. Re-entry: legitimate source + terms + hosting + update owner. No third-party scraping |
+| — | Library, mess, transport | **Dropped permanently — no ERP module (recon-verified).** No tiles, no placeholders |
 
 ### 4c. Explicitly not in v1
 
-Payments, outing/leave application, biometric, course-file uploads, any write-back
-to the ERP, any server/backend, iOS, Wrapped, Theme Studio, widgets, inbox,
-background sync, PYQs, connected apps/MCP, Gmail OTP forwarding, automated captcha
-solving. Each needs its own approval + recon evidence the ERP even offers it.
+Native payment/card handling (ever — §4d), write submits (v1.1, §4d),
+outing/biometric/library/mess/transport (no ERP equivalent), server/backend
+in the v1 app (MCP E25/§4e is post-v1, opt-in, and never a v1 dependency),
+iOS, Wrapped, Theme Studio, widgets/inbox/background sync (E21–E23 gated),
+PYQs, Gmail OTP forwarding, automated captcha solving.
 
-## 5. ERP recon — the critical path for scope, and the auth-safety rules
+### 4d. Writes + payment policy (read-first, write-later)
 
-**Status: pending. No credentials are held, none are to be pasted in chat, and no
-login is attempted by any agent.** Recon happens with the student (the MITAOE friend,
-§11) signing in themselves via the secure-card flow, or handing over saved page
-HTML handled under the fixture protocol below. **Recon gates scope, types and rules
-— not just parsers (F1).** Mock work beyond §3c's cap waits for it.
+1. **Read first, always.** Every write feature ships its read surface in v1
+   (OD records, grievance history, feedback status, registration statuses,
+   fee balances). A submit button appears only in v1.1, per feature, after
+   its form is recon-verified (fields, validations, deadlines, edit/cancel
+   semantics).
+2. **Two-step confirm.** Step 1: form filled in-app, validated locally.
+   Step 2: explicit review sheet — exactly what will be submitted, to which
+   ERP page, irreversible-or-not as the ERP states — with a deliberate
+   confirm action. No submit on a single tap, no auto-submit on sync, no
+   queued/background submits.
+3. **Read-back verification.** After submit, re-fetch the records page and
+   show the ERP's own status (e.g. OD record present, REGISTERED). If
+   read-back doesn't confirm, say "submitted — not yet visible in ERP,
+   verify in portal", never claim success. One user confirm = one POST;
+   no silent retries (auth-safety §5 applies).
+4. **Payment: ERP WebView → HDFC only.** "Pay" opens the ERP payment page
+   (academic E7 / hostel E8 separately) in the session-shared WebView; the
+   HDFC gateway page handles all card/UPI/netbanking input. **The app never
+   collects, stores, logs, autofills or screenshots payment credentials**,
+   and WebView payment pages are excluded from logs/inspector. On return,
+   re-read the fees page and show the ERP-printed balance/receipt state.
+5. **Audit trail on-device:** local log of write attempts (feature, time,
+   read-back outcome — no form contents beyond what the records page shows).
 
-Recon must answer, in order:
+### 4e. MCP server — YES, read-only first, after the core data layer (E25)
 
-1. **Login shape**: URL, form fields, identifier (F4), hidden tokens/CSRF, captcha
-   type (text captcha already seen — confirm), OTP presence. Default: captcha
-   present, no OTP machinery.
-2. **Session behaviour, measured** (F7): cookie names/lifetime, idle vs absolute
-   expiry, IP/device binding, **concurrent-session behaviour** (does the student's
-   browser login kill the app session or vice-versa? Single-session portals are
-   common in this ERP family — the app must never log the student out of the portal
-   during fee payment/admit-card download), expiry signal shape. This measurement
-   decides E10/E11/E12 and all freshness promises.
-3. **Lockout policy** (F8): attempts/duration/admin-unlock — established by asking
-   the student/college or reading published policy, **never by probing with failed
-   logins**.
-4. **Page existence + grain** per §4a row: exists? per-student or division-level?
-   HTML/print/PDF? Attendance totals-only or per-lecture (F3)? Marks granularity,
-   IA sub-split, MSE/ESE posting order? Fees heads/instalments/receipts or
-   challan-only? Notices location? Exam/admit-card shape?
-5. **Academic rules, sourced** (F2): threshold + condonation, IA/MSE/ESE scheme
-   incl. lab/project variants, grade scale/points per regulation year, SGPA/CGPA
-   formula, backlog/ATKT display — from rulebook/curriculum/ERP-printed values,
-   cited in COORDINATION.
-6. **Terms** (F22): MasterSoft/MITAOE terms on automated access, credential use in
-   third-party software, scraping. Read them; record the posture (§7).
-7. **Page quirks**: pagination, semester/term selectors (**semester-rollover
-   behaviour**: never show last semester's attendance as current — F24),
-   division/batch parameters, rate limits, downtime windows, TLS chain (check
-   MasterSoft's chain before assuming the system store suffices; upstream needed a
-   bundled intermediate CA for VTOP — that pem is deleted, not reused, F17).
-8. **Public-web sources** for P1/P2 (+ P3 for rule sourcing): URL, stability, terms.
+**Decision (Kunal, 21 Dec 2026): an MCP server like Vitap Mate's will
+also be made.** It is a second consumer of the same Rust core, not a
+second data layer and not a v1 feature.
+
+**Upstream pattern being followed** (Vitap Mate, in the copied tree as
+`vtop-mcp`/`vtop-engine`/`vtop-verifier`): 29 tools upstream — 24 read,
+5 write — behind OAuth 2.1 + access keys, writes off by default with a
+two-step confirm, the ERP session never shared raw with a client, and a
+consent gate before a client can read a student's data. MITAOE Mate
+keeps that shape and narrows it: fewer tools, read-only first, local
+first (below).
+
+**Phase placement — after the core app data layer works.** MCP work
+starts only once the `erp-proto` parsers are verified against the real
+ERP and proven by the app's read-all screens (§9 G–I done; fixture
+goldens + live comparison). Building tools over unverified parsers
+would export wrong numbers to an AI client with more confidence than
+the app itself shows them. MCP does not block v1, is not in the v1
+total, and reuses `erp-proto`/`erp-client`/`erp-analytics`/`mmate-core`
+— same PageSpec navigation, cache TTLs, freshness stamps, drift guard
+and auth-safety hard rules (§5). The frozen `vtop-mcp`/`vtop-engine`/
+`vtop-verifier` crates become `mmate-mcp`/`mmate-engine` adapted or
+rewritten in that phase (§2c); upstream VTOP-specific tool code is
+reference, not a rename.
+
+**Read-only tools first — 12:**
+
+| Tool | Returns (source) | Notes |
+|---|---|---|
+| `get_attendance` | Overall + subject-wise %, date-wise PRESENT/ABSENT/OD rows (E3) | ERP-printed % preferred; analytics-enriched buffer/skip planner **only once the 75% rule is sourced** — until then no skip verdict, exactly as in the app (§4) |
+| `get_timetable` | Today's TT + week class TT, slot + CCode, course name joined from E13 (E4) | Code-only: no faculty/room invented |
+| `get_marks` | Internal marks per subject with component breakdown (E5) | Components rendered generically; no assumed IA/MSE/ESE scheme |
+| `get_fees` | Academic fees + hostel fees, balances/instalments/fine as printed (E7/E8) | Read-only. **Payment is never via MCP** — no pay tool, no payment link handling; the student pays in the ERP WebView (E24) |
+| `get_notices` | Notice/News + announcements/notifications, attachment metadata (E9/E2) | Attachment download stays in-app/Docs; MCP returns metadata, not other students' data |
+| `get_exams` | Exam TT, EXAM REGISTRATION status, admit-card seat no. (E10) | Registration submit is not an MCP write (below) |
+| `get_placement` | Placement Scheduled as printed (E15) | No inferred eligibility verdict |
+| `get_holidays` | Holiday List (E16) | As printed |
+| `get_courses` | Course Registered: credits/flags (E13) | The CCode→course-name join source |
+| `get_profile` | Student profile summary (E12) | **Redacted by default**: name/branch/semester-level fields only; address, qualification, disciplinary and other Complete-Detail tabs are not exposed via MCP unless a later, explicit scope decision says so |
+| `get_od_records` | OD records/status (E14) | Read side of the later `apply_od` |
+| `get_assignments` | Assignments count (E17) | Count only until a detail page is verified — same limit as the app |
+
+Every tool response carries the same honesty as the app: freshness
+stamp (cache age / last ERP fetch), ERP-printed values preferred over
+recomputed ones, drift/stale state surfaced instead of an empty or
+zeroed answer, and a session-expired result that asks the student to
+re-login (captcha solved by the student) instead of replaying anything.
+
+**Write tools later — 2, off by default:** `apply_od` and
+`submit_grievance`, only after the same writes are proven in the app
+(v1.1, §4d) and their forms are recon-verified. Same rules as §4d,
+tightened for an AI client: writes are **disabled by default** per
+student and per client; enabling them is a separate consent scope;
+each call is a **two-step confirm** (tool call stages the exact
+submission → student confirms out-of-band/in-app → one POST → read-back
+verification against the records page); no silent retry, unknown
+outcome labelled unknown. Registration/feedback submits are not MCP
+writes unless separately decided. **Payment NEVER via MCP** — no
+exception, no future phase.
+
+**Hosting + credential custody — gate D3 (owner: Kunal, before any
+remote MCP work).** This reconciles MCP with D1: the v1 app is
+phone-only, and MCP must not quietly become a credential server.
+
+1. **Local stdio first (default, ships first).** `mmate-mcp` runs on
+   the student's own machine as a local stdio MCP server; credentials,
+   cookie jar and cache stay on that machine, the student solves the
+   captcha, and no server — Kunal's or anyone's — ever sees the ERP
+   password or session. This is the only MCP mode that needs no D3
+   hosting decision.
+2. **Hosted remote is opt-in, and only via D3:** user-hosted (student
+   runs `mmate-engine` themselves) **or** Kunal-hosted (Kunal operates
+   it, with the support/abuse/cessation load that implies, §11). Either
+   way: **the student's ERP password is never stored server-side by
+   default**, and the raw session is never shared with MCP clients.
+   Preferred pattern, if feasible against MasterSoft's session model:
+   a session-proof flow like upstream's Burn-After-Proving (prove
+   control of a live session once, burn the proof, server keeps no
+   reusable credential) — feasibility is a named spike in §9O, not an
+   assumption. If neither that nor an equivalent no-custody design
+   proves feasible, hosted remote does not launch and local stdio
+   remains the MCP product. A design that needs students to hand their
+   ERP password to a server is rejected by default; reopening it needs
+   Kunal's explicit decision with the threat model in hand.
+3. **Consent gate:** no client reads anything until the student grants
+   that client a scope (read tools; write tools separately). Consent
+   is per-student, per-client, revocable, and shown in plain language
+   (what the client can see, including that `get_profile` is redacted).
+
+**Security (all modes; remote adds the server-side items):**
+
+- **Access keys + OAuth 2.1** (remote): per-client access keys, hashed
+  at rest, scoped (read vs write), expiring, individually revocable;
+  OAuth 2.1 for clients that support it. Local stdio relies on OS
+  account boundaries + the consent gate, with an optional local key.
+- **Rate limits gentle to the ERP:** MCP reads go through the same
+  cache/TTL path as the app (a tool call is not a fresh ERP fetch by
+  default), fetches serialised per student, global concurrency capped
+  on a hosted engine, and §5's auth-safety rules apply unchanged — no
+  retry on invalid credentials/captcha failure, backoff + circuit
+  breaker. An AI client looping tools must not become a load or
+  lockout hazard for the student or MasterSoft.
+- **Audit log:** every tool call logged (student, client, tool, time,
+  outcome — never payloads, credentials, cookies or encrypted URLs),
+  visible to the student; hosted mode keeps it server-side with a
+  stated retention, local mode on the student's machine.
+- **Revoke:** one action revokes a client's key/OAuth grant + consent
+  scope; revoking all access also drops any server-held session state.
+  Sign-out/consent withdrawal in the app is honoured by MCP.
+- **Redaction + minimisation:** `get_profile` redacted (above); no
+  other student's data in any tool result; logs/developer surfaces
+  follow §10's rules.
+
+## 5. ERP recon — DONE (loop 2); remaining measurements + auth safety
+
+**Status: menu/dashboard/tab recon complete (§4). No credentials are held,
+none are to be pasted in chat, and no login is attempted by any agent.**
+Recon was read-only mapping; no real student data is recorded in this repo.
+What recon settled: full menu (Academic/Examination/Administration),
+dashboard widgets, Complete-Detail tabs, attendance + OD popup, code-only
+timetable, internal-marks component popup, fees/hostel-fees + HDFC,
+exam/admit-card shape, placement/holidays/assignments-count/mentor/
+grievance/feedback existence, and the **absence** of library/mess/transport.
+
+Still to measure/source before the dependent code ships:
+
+1. **Login/session mechanics**: captcha presence/type, cookie lifetime,
+   idle vs absolute expiry, concurrent-session behaviour (app login must
+   never kick the student out of the portal during payment/admit-card),
+   expiry signal. Decides E21–E23 and all freshness promises.
+2. **Lockout policy**: attempts/duration/unlock — from student/college/
+   published policy, **never by probing with failed logins**.
+3. **Identifier** (F4): PRN vs roll no. vs email, as printed in Student
+   Info — no rename in code/strings until answered.
+4. **Academic rules**: 75% threshold + condonation, IA/MSE/ESE scheme,
+   grade scale/SGPA formula — rulebook or ERP-printed values; until then
+   config + generic rendering (§4).
+5. **Form recon for writes** (§4d): OD/grievance/feedback/registration
+   fields, validations, deadlines, edit/cancel — per feature, before v1.1.
+6. **Assignments detail** beyond dashboard count; **Result/Marks** shape
+   once ERP posts data (re-recon at results time).
+7. **Terms** (F22): MasterSoft/MITAOE automated-access posture (§7).
+8. **Page quirks**: semester selectors/rollover (never show last semester
+   as current, F24), pagination, rate limits, TLS chain.
 
 ### Captcha + session: base case and hard rules (F6/F7/F8)
 
@@ -563,25 +773,34 @@ testing — now has a line.
 | # | Work package | Focused days | Blocked on |
 |---|---|---|---|
 | A | **Phase 0.5 green-CI baseline** (§8): fix compileSdk/signing/detekt inputs, measure latency, record run | 2–4 | Nothing — start now |
-| B | **Phase 1 strip + rename audit** (§2): drop account/outing/biometric/wrapped/coursepage/themes/Theme Studio from build, prune `vmate-core` remote/otp/gmail, delete captcha/CA/mess assets, rename-audit to grep-done, `mise.toml` stale-task cleanup, README corrections | 6–9 | A; D1 decision for server crates |
+| B | **Phase 1 strip + rename audit** (§2): drop account/outing/biometric/wrapped/themes/Theme Studio (coursepage adapted → Subjects) from build, prune `vmate-core` remote/otp/gmail, delete captcha/CA/mess assets, rename-audit to grep-done, `mise.toml` stale-task cleanup, README corrections | 6–9 | A; D1 decision for server crates |
 | C | **Strip list** (F23): invite gate, consent/account machinery, Firebase Messaging, Play in-app-update, developer module from release; permissions audit (below) | 1–2 | B (same pass) |
 | D | **Font swap + branding + licences** (§7): Inter/Roboto Flex + licence + metrics pass, one icon variant, splash/shortcuts/strings, licences screen + `LICENSE.txt` exclusion fix | 2–3 | A (metrics need an APK) |
-| E | **Recon** (§5): scheduling, secure-card session, page capture, fixture rebuild/scrub + goldens, rules sourcing, ToS reading, session/lockout measurement, public-source verification | 3–5 | Friend's availability (calendar time, §11) |
+| E | **Recon remainder** (§5): menu recon DONE; fixture rebuild/scrub + goldens for E1–E20 specs, session/lockout/identifier measurement, rules + ToS sourcing | 1–2 | Friend's availability (calendar time, §11) |
 | F | **Login + auth safety** (E1): captcha UX, session restore/expiry, backoff/circuit breaker, WebView fallback | 3–5 | E |
-| G | **Timetable + attendance (totals) + profile** (E3/E2/E9): parsers from fixtures + screen adaptation + drift guard/freshness | 4–7 | E (per-page branches §4a may cut scope) |
-| H | **Marks + results** (E4/E5), only if scheme/scale sourced | 4–7 | E; cut/hidden if unsourced |
-| I | **Fees + notices/exams** (E6/E7/E8) as recon allows + P1/P2 public PDFs/calendar if verified | 3–6 | E |
-| J | **Device testing**: real-device pass (friend's phone), font scale/OEM fonts, captcha + session-expiry flows, offline/stale states, screenshot-diff vs upstream | 3–5 | F–I; friend's device (§11) |
+| G | **Core read-all I** (E2 dashboard, E3 attendance+OD popup, E4 code-only timetable, E12 profile tabs, E13 course registered): parsers + screens + drift guard/freshness | 5–8 | E |
+| H | **Core read-all II** (E5 internal marks + component popup, E6 result/marks empty-state, E18 mentor, E17 assignments count) | 3–5 | E; SGPA maths stays hidden until sourced |
+| I | **Read-all III** (E7 fees, E8 hostel fees, E9 notices, E10 exams/admit, E11 reval/backlog status, E14 OD records, E15 placement, E16 holidays, E19 grievance history, E20 feedback status, E24 WebView/payment handoff) | 6–10 | E |
+| J | **Device testing**: real-device pass (friend's phone), font scale/OEM fonts, session-expiry + WebView payment-return flows, offline/stale states, screenshot-diff vs upstream | 4–6 | F–I; friend's device (§11) |
 | K | **Distribution** (§7/F16/F23): D2 name decision, Play listing, Data Safety + privacy-policy URL, credential-collection rationale, closed-testing setup, sideload fallback + update check | 3–5 focused **+ closed-test calendar duration** (tester count/duration requirements verified at submission time; budget weeks of calendar, not days) | D2; Play account state |
 | L | **Release engineering** (F31): targetSdk set to Play-current requirement, versionCode bump discipline, keystore custody + backup, update channel, ABI decision | 1–2 | K |
-| | **MVP total (A–L)** | **35–60 focused days** | |
+| M | **v1.1 writes** (§4d): OD apply, grievance, feedback, exam/backlog/re-medial/course registration submits — form recon + two-step confirm + read-back, per feature | 4–7 | v1 shipped; form recon per feature |
+| | **v1 read-all total (A–L)** | **37–61 focused days** | |
+| | **v1 + v1.1 writes (A–M)** | **41–68 focused days** | |
+| N | **MCP read-only, local stdio** (§4e/E25): `vtop-mcp`/`vtop-engine` → `mmate-mcp`/`mmate-engine` adapted or rewritten over `erp-proto`/`erp-client`/`erp-analytics`/`mmate-core`, 12 read tools, consent gate, freshness/drift/session-expired semantics, local audit log, client setup docs | 6–10 | G–I done (parsers verified vs real ERP); D1 freeze-and-exclude landed in B |
+| O | **MCP hosted remote** (§4e, only if D3 chooses it): session-proof (Burn-After-Proving-style) feasibility spike first — no-custody design or no launch — then OAuth 2.1 + scoped access keys, rate limits, server audit log + retention, revoke, hosting/abuse/cessation runbook. Excludes ongoing hosting/support cost | 8–14 | N; **gate D3** (user-hosted vs Kunal-hosted, credential custody) |
+| P | **MCP write tools** (§4e): `apply_od` + `submit_grievance`, off by default, separate consent scope, two-step confirm + read-back, failure-path tests. Payment never via MCP | 3–5 | M (same writes proven in-app); N (O only if writes are offered remotely) |
+| | **MCP total, local read-only (N)** | **6–10 focused days, separate from v1** | |
+| | **MCP total incl. hosted remote (N+O)** | **14–24 focused days, separate from v1** | |
+| | **MCP total incl. write tools (N+O+P)** | **17–29 focused days, separate from v1** | |
 
-Sum check: min 2+6+1+2+3+3+4+4+3+3+3+1 = 35; max 4+9+2+3+5+5+7+7+6+5+5+2 = 60.
-**Calendar time**: at ~3 focused days/week that is **~12–20 weeks**; at 5/week,
-~7–12 weeks — plus recon scheduling and Play closed-test duration, which are
+Sum check (loop 2): v1 min 2+6+1+2+1+3+5+3+6+4+3+1 = 37; max 4+9+2+3+2+5+8+5+10+6+5+2 = 61. Writes M adds 4–7 → 41–68. Recon-done saved ~2–3 d in E; read-all scope (E7–E20) added it back in G–I/J — net +2/+1 vs loop 1, for far more shipped data.
+Sum check (loop 3, MCP): N 6–10; N+O = 6+8 to 10+14 = 14–24; N+O+P = 17–29. **None of N–P is inside the v1 37–61 or v1+v1.1 41–68 totals** — MCP is priced on top, after the core data layer, and N alone (local stdio, read-only) is a complete, shippable MCP product if D3 never approves hosting.
+**Calendar time**: v1 at ~3 focused days/week is **~12–20 weeks**; at 5/week, ~7–12 weeks (v1.1 writes add ~1–2 weeks) — plus recon scheduling and Play closed-test duration, which are
 calendar-bound, not effort-bound. If that total is unacceptable, the honest lever
 is cutting H/I scope or theme/design fidelity, not compressing the estimates.
-Post-v1 allowances (not in total): per-lecture attendance +2–3 d, inbox/widgets/
+Post-v1 allowances (not in total): MCP §9N–P above (6–10 d local
+read-only; 17–29 d with hosted remote + write tools), inbox/widgets/
 background sync +3–5 d (gated §5), PYQ +5–8 d (incl. provenance/hosting), theme
 packs/Theme Studio restore +3–6 d, BoltFFI rename phase +2–4 d, PDF-parsing branch
 if forced +3–5 d, mock-rework allowance if §3c cap is exceeded +20% on F–I.
@@ -637,6 +856,22 @@ build cost — keep for release only if the MITAOE user base plausibly includes
 7. **Prune/toolchain/CI** (§8) — Phase 0.5 gate, measured latency, Gradle exit
    costed. No local compile remains a real constraint, priced in §9.
 8. **Fixture leak** (§5 protocol + playbook, F25).
+9. **MCP surface (loop 3, §4e).** An MCP client is an AI acting with the
+   student's data: mitigated by read-only-first, local-stdio-first,
+   consent scopes, redacted profile, writes off by default with two-step
+   confirm, payment never via MCP, cache-first rate limits gentle to
+   the ERP, audit log + revoke. The hosted-remote variant is the real
+   risk multiplier (credential custody, abuse, cessation load) — hence
+   gate D3 and the no-password-server-side-by-default rule; if the
+   session-proof pattern is infeasible, hosted remote simply does not
+   launch. Residual: a student who grants a client read scope has
+   shared their academic data with that client — consent copy must say
+   exactly that.
+10. **Writes + payment (loop 2, §4d).** A wrong OD/grievance/registration
+   submit is a real-world action on the student's record: mitigated by
+   read-first shipping, two-step confirm, one-POST-no-retry, read-back
+   verification. Payment risk is contained by never touching card data —
+   WebView/HDFC only, payment pages excluded from logs/inspector.
 
 ## 11. Ownership and maintenance model (F21)
 
@@ -644,7 +879,7 @@ The maintainer is a student at **another college** (Kunal, VIT-AP); the MITAOE
 user/tester is **one friend** with the live login and device. That dependency is
 now named instead of assumed away:
 
-- **Roles**: Kunal — maintainer, release/distribution owner, D1/D2 decision owner,
+- **Roles**: Kunal — maintainer, release/distribution owner, D1/D2/D3 decision owner,
   support triage. Friend — recon participant, fixture capture (secure-card, own
   account), device testing, first reporter when the ERP changes. No one else holds
   credentials; no credential is ever shared with Kunal or any agent.
@@ -661,6 +896,12 @@ now named instead of assumed away:
 - **Support load**: channel + owner named before release (Kunal; repo issues or
   a stated contact). Invite-only/closed growth vs public release is D2's call —
   public means public support load, chosen deliberately.
+- **MCP ownership**: local stdio (N) adds docs/support load only. A
+  Kunal-hosted remote (O, gate D3) makes Kunal an operator — uptime,
+  abuse, key revocation, audit-log retention, and pausing the service
+  within a day if MITAOE/MasterSoft objects (§10) — chosen deliberately
+  at D3, never drifted into. User-hosted keeps that load with the
+  student running it.
 - **Pause/kill criteria**: if the friend graduates/loses interest and no MITAOE
   tester replaces them, or the college/Play requires cessation, or maintenance
   exceeds Kunal's available hours for a full semester — pause distribution, leave
@@ -717,3 +958,45 @@ compile (owner Kunal, repriced §9); upstream freeze/divergence (§11); degraded
 manual-refresh product if sessions prove short (§5); Play rejection possible
 despite preparation, sideload fallback (§7). No finding was dismissed without a
 gate, a price, or a named owner.
+
+### Loop 2 — ERP recon revision (21 Dec 2026)
+
+Menu/dashboard/Complete-Detail recon landed; §0/§2a/§3a/§4/§5/§9 revised to
+the real ERP. Feature map is now E1–E24 (17 verified, 1 verified-empty,
+3 partial, 3 gated); OD, placement, holidays, assignments, mentor,
+grievance, feedback, hostel fees and Course Registered added; library/mess/
+transport dropped permanently (no ERP module); timetable is code-only (no
+faculty/room); attendance carries the OD status + date-wise popup with an
+app-side 75% line; internal marks render the component popup generically;
+Result/Marks empty → SGPA unverified. MVP re-scoped to read-all v1
+(E1–E20+E24) + write-later v1.1 (§4d two-step confirm; payment WebView/HDFC
+only, never card data). Effort re-priced: v1 37–61 focused days, +4–7 for
+writes. SCREENS.md revised in the same change.
+
+### Loop 3 — MCP decision (21 Dec 2026)
+
+Kunal asked whether an MCP server like Vitap Mate's will also be made —
+**answer: yes** (§4e, E25). Added: MCP scope + 12 read-only tools first
+(`get_attendance` subject+date-wise, `get_timetable` today/week,
+`get_marks` internal components, `get_fees` incl. hostel, `get_notices`,
+`get_exams` incl. admit-card seat, `get_placement`, `get_holidays`,
+`get_courses`, `get_profile` redacted, `get_od_records`,
+`get_assignments` count; 75% buffer/skip enrichment only once the rule
+is sourced) + 2 write tools later (`apply_od`, `submit_grievance`, off
+by default, two-step confirm; payment never via MCP), following the
+upstream pattern (29 tools, 24 read/5 write, OAuth 2.1 + access keys,
+session never shared raw, consent gate). Phase placement: after the
+core app data layer works (parsers verified vs real ERP), reusing
+`erp-proto`/`erp-client`/`erp-analytics`/`mmate-core`;
+`vtop-mcp`/`vtop-engine`/`vtop-verifier` frozen-and-excluded at Phase 1
+become `mmate-mcp`/`mmate-engine` adapted or rewritten. D1 narrowed
+accordingly (§2c: "phone-only forever" superseded for MCP, v1 app still
+phone-only); hosting/credential custody is new gate D3 — local stdio on
+the student's machine first, hosted remote (user- or Kunal-hosted) only
+with no ERP password server-side by default and a feasible
+session-proof (Burn-After-Proving-style) design, else no remote launch.
+Security: scoped/revocable access keys + OAuth 2.1, ERP-gentle rate
+limits through the app cache path, audit log, revoke. Effort priced
+separately in §9N–P (N 6–10 d local read-only; N+O 14–24 d with hosted
+remote; N+O+P 17–29 d with write tools) — **not** inside v1's 37–61 d.
+ARCHITECTURE.md §12 + §8/§11 updated in the same change.
