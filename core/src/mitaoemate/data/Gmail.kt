@@ -1,0 +1,115 @@
+package mitaoemate.data
+
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.IO
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import mitaoemate.core.GmailAccount
+import mitaoemate.core.GmailClient
+import mitaoemate.core.GmailError as CoreGmailException
+import mitaoemate.core.gmailParseClient
+import mitaoemate.observability.Log
+import mitaoemate.observability.flow
+
+/**
+ * Thin Kotlin wrapper over Rust's Gmail BYOK OTP implementation (`gmail.rs`): keeps the Compose
+ * mirror of [account] and runs [connect] in [duringSignIn], so Android keeps the loopback
+ * redirect alive while the student signs in in the browser.
+ */
+object Gmail {
+    private const val CLIENT_SUFFIX = ".apps.googleusercontent.com"
+
+    /** A Desktop-app OAuth client from Google Cloud's JSON. Redacted `toString`: it holds the secret. */
+    data class Client(internal val raw: GmailClient) {
+        val id: String get() = raw.id
+        val secret: String? get() = raw.secret
+        val project: String get() = raw.project
+
+        val shortId: String
+            get() = id.removeSuffix(CLIENT_SUFFIX).let { if (it.length <= 10) it else "${it.take(6)}…${it.takeLast(4)}" } + CLIENT_SUFFIX
+
+        override fun toString(): String = "Client($shortId)"
+    }
+
+    /** The connected account. Redacted `toString`: it holds the tokens. */
+    data class Account(private val raw: GmailAccount) {
+        val email: String get() = raw.email
+        val client: Client = Client(raw.client)
+        val refreshToken: String get() = raw.refreshToken
+        val deleteAfterReading: Boolean get() = raw.deleteAfterReading
+        val grantEndsAtMs: Long get() = raw.grantEndsAtMs
+        val ended: Boolean get() = raw.ended
+
+        val needsReconnect: Boolean get() = raw.needsReconnect
+
+        val daysLeft: Long? get() = raw.daysLeft
+
+        override fun toString(): String = "Account($email)"
+    }
+
+    class GmailException(val id: String, message: String, cause: Throwable? = null) : Exception(message, cause)
+
+    val account: Account? get() = AppStore.view.gmail?.let(::Account)
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    fun parseClient(bytes: ByteArray): Client = mapErrors { Client(gmailParseClient(bytes)) }
+
+    /**
+     * Signs in with [client] in the browser (Rust opens the URL through `SystemPort` and runs the
+     * loopback listener + PKCE exchange).
+     */
+    suspend fun connect(client: Client, regno: String, flow: String): Account = withContext(Dispatchers.IO) {
+        duringSignIn { Account(mapErrors { AppCore.await().gmailConnect(flow, client.raw, regno) }) }
+    }
+
+    suspend fun disconnect(flow: String) = withContext(Dispatchers.IO) {
+        AppCore.await().gmailDisconnect(flow)
+    }
+
+    fun setDeleteAfterReading(on: Boolean) {
+        scope.launch {
+            runCatching {
+                flow("gmail.delete_after") { f ->
+                    AppCore.await().gmailSetDeleteAfterReading(f, on)
+                }
+            }.onFailure { Log.warn("core.gmail", "save failed: ${it::class.simpleName}") }
+        }
+    }
+
+    private inline fun <T> mapErrors(block: () -> T): T = try {
+        block()
+    } catch (e: CoreGmailException) {
+        val (id, reason) = e.idAndReason()
+        throw GmailException(id, reason, e)
+    }
+
+    private fun CoreGmailException.idAndReason(): Pair<String, String> = when (this) {
+        is CoreGmailException.Unreachable -> "unreachable" to reason
+        is CoreGmailException.Offline -> "offline" to reason
+        is CoreGmailException.BadFile -> "bad_file" to reason
+        is CoreGmailException.BadJson -> "bad_json" to reason
+        is CoreGmailException.WrongClientType -> "wrong_client_type" to reason
+        is CoreGmailException.BadClientId -> "bad_client_id" to reason
+        is CoreGmailException.NoTokens -> "no_tokens" to reason
+        is CoreGmailException.NoScope -> "no_scope" to reason
+        is CoreGmailException.NoEmail -> "no_email" to reason
+        is CoreGmailException.WrongAccount -> "wrong_account" to reason
+        is CoreGmailException.GmailOff -> "gmail_off" to reason
+        is CoreGmailException.NotConnected -> "not_connected" to reason
+        is CoreGmailException.SignInRefused -> code to reason
+        is CoreGmailException.BadState -> "bad_state" to reason
+        is CoreGmailException.Timeout -> "timeout" to reason
+        is CoreGmailException.Unauthorized -> "unauthorized" to reason
+        is CoreGmailException.Forbidden -> "forbidden" to reason
+        is CoreGmailException.InvalidGrant -> "invalid_grant" to reason
+        is CoreGmailException.InvalidClient -> "invalid_client" to reason
+        is CoreGmailException.Http -> "http_$status" to reason
+        is CoreGmailException.Ended -> "ended" to reason
+    }
+}
+
+/** Runs [block] while the student signs in to Google in the browser, keeping the app running if the platform needs telling. */
+internal expect suspend fun <T> duringSignIn(block: suspend () -> T): T
