@@ -263,6 +263,13 @@ impl Core {
                 .vitian_regno()
                 .ok_or_else(|| other("VITian backup isn't available for this account."))?;
             let saved = self.read_account().ok_or(CoreError::NotSignedIn)?;
+            // The saved account must be the signed-in student's: a leftover
+            // account file would otherwise try another student's password
+            // (counting towards their lockout) and mail them the OTP.
+            match self.student() {
+                Some(student) if saved.username.eq_ignore_ascii_case(&student) => {}
+                _ => return Err(CoreError::NotSignedIn),
+            }
             if saved.rejected {
                 // Each wrong password counts towards locking the account.
                 return Err(CoreError::InvalidCredentials);
@@ -340,9 +347,20 @@ impl Core {
                 }
                 Err(error) => return Err(Failed::from(error).into()),
             };
-            // The code is spent, whether or not the link can be saved.
+            // The code is spent, whether or not the link can be saved. But
+            // a cancel while the code was in flight (`vitian_cancel_otp`
+            // takes no turn) ends the sign-in: linking anyway would turn
+            // the backup on after the student called it off.
             {
                 let mut state = self.shared.vitian();
+                let still_open = state.pending.as_ref().is_some_and(|current| {
+                    current.reg_no == pending.reg_no && current.issued_at == pending.issued_at
+                });
+                if !still_open {
+                    drop(state);
+                    self.push_vitian();
+                    return Err(other("That sign-in ended. Connect VITian again."));
+                }
                 state.pending = None;
                 state.epoch = state.epoch.wrapping_add(1);
             }
@@ -496,7 +514,14 @@ impl Core {
         let backup = VitianBackup {
             available: true,
             enabled: link.is_some_and(|link| link.enabled),
-            status: match (&state.pending, link) {
+            status: match (
+                // A pending sign-in left by another student is not this one's.
+                state
+                    .pending
+                    .as_ref()
+                    .filter(|pending| pending.reg_no.eq_ignore_ascii_case(&regno)),
+                link,
+            ) {
                 (Some(pending), _) => VitianStatus::AwaitingOtp {
                     issued_at: pending.issued_at,
                     message: pending.message.clone(),
@@ -948,6 +973,16 @@ impl Core {
             return None;
         }
         let link = self.shared.vitian().link.clone()?;
+        // The link must be the signed-in student's, re-checked here: the
+        // `is_active` gate ran before the slot was taken, and a student
+        // switch in between would otherwise serve the previous student's
+        // VITian pages to the new one.
+        if !self
+            .vitian_regno()
+            .is_some_and(|regno| link.reg_no.eq_ignore_ascii_case(&regno))
+        {
+            return None;
+        }
         let page = match self.vitian_read(slot, &link, spec.name, query, save).await {
             Ok(Some(page)) => page,
             Ok(None) => {

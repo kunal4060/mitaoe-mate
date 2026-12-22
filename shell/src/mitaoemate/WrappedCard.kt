@@ -74,7 +74,7 @@ fun WrappedCard() {
     // Identity first, standing only when nobody is named: DEMO2026 named before its
     // standing flips must still be labelled fictional, and a real username must never
     // be labelled demo on a stale standing.
-    val demo = user?.equals("DEMO2026", ignoreCase = true) ?: AppStore.view.account.demo
+    val demo = wrappedCardDemo(user, AppStore.view.account.demo)
     val demoSuffix = if (demo) ", demo data, fictional" else ""
     val semesterName = wrappedSemesterName(r.semesterName)
     val open = { nav.push(Route.Screen(wrappedFeature.id)) }
@@ -123,7 +123,9 @@ private fun WrappedDemoLabel(modifier: Modifier = Modifier) {
         modifier.background(tone.subtle, MaterialTheme.shapes.large)
             .padding(horizontal = 10.dp, vertical = 5.dp)
             .testTag("more.wrapped_demo_label")
-            .semantics { contentDescription = "Demo data, fictional, not your ERP data" },
+            // Merged, like the Wrapped screen's badge: TalkBack otherwise reads the
+            // badge text and this description as two stops.
+            .semantics(mergeDescendants = true) { contentDescription = "Demo data, fictional, not your ERP data" },
         horizontalArrangement = Arrangement.spacedBy(5.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -133,13 +135,38 @@ private fun WrappedDemoLabel(modifier: Modifier = Modifier) {
 }
 
 /**
+ * The card's demo gate, matching the Wrapped screen's badge exactly: identity first,
+ * standing only when nobody is named. A blank username is nobody named, not a real
+ * account — judging it as one suppressed the fictional label on the card while the
+ * Wrapped screen (which trims) still showed it — and a padded DEMO2026 is still the
+ * demo account. A real username is never labelled demo on a stale standing.
+ */
+internal fun wrappedCardDemo(user: String?, standingDemo: Boolean): Boolean {
+    val named = user?.trim()?.takeIf { it.isNotEmpty() }
+    return named?.equals("DEMO2026", ignoreCase = true) ?: standingDemo
+}
+
+/**
  * Untrusted display text (an ERP semester name, the manifest version name) with its
  * invisible marks removed and whitespace collapsed to single spaces. Stripping only
  * the bidi overrides/isolates left the other direction marks (LRM/RLM, ALM) and the
  * zero-width family (ZWSP/ZWNJ/ZWJ, word joiner, soft hyphen, BOM, Mongolian vowel
  * separator) in place: a name of only ZWSPs is not blank to `isEmpty`/`trim`, so it
  * rendered as an invisible name, and "unspecified" plus a ZWSP slipped past the
- * version placeholder check. The Unicode spaces `\s` misses (NBSP and friends — a
+ * version placeholder check. The remaining invisible format family goes too: the
+ * invisible operators (U+2061–U+2064), the deprecated format controls
+ * (U+206A–U+206F), combining grapheme joiner, Hangul/Khmer fillers, braille blank,
+ * variation selectors, the specials block, and — behind surrogate pairs — the tag
+ * characters, supplementary variation selectors and musical format controls, any of
+ * which alone rendered as an invisible name or smuggled a placeholder past its check.
+ * The same held for the marks that list still missed: the Arabic prepended
+ * concatenation marks (U+0600–U+0605), the Mongolian free variation selectors
+ * (U+180B–U+180D, U+180F; only U+180E was stripped), the unassigned default-ignorable
+ * U+2065, and behind surrogate pairs the Egyptian hieroglyph format controls
+ * (U+13430–U+13438), the shorthand format controls (U+1BCA0–U+1BCA3) and the rest
+ * of the tags/variation-selector plane (U+E0000–U+E0FFF, of which only the assigned
+ * tag and selector ranges were stripped — U+E0000 alone was an invisible name).
+ * The Unicode spaces `\s` misses (NBSP and friends — a
  * name of only NBSPs rendered as "Your \u00A0, wrapped") count as whitespace here,
  * as do control characters, and unpaired surrogates are dropped (a real pair stays).
  * Shared by [wrappedSemesterName] and More's version label so the two cannot drift.
@@ -152,15 +179,25 @@ internal fun collapseDisplayText(raw: String): String {
         when {
             ch.isHighSurrogate() -> {
                 if (i + 1 < raw.length && raw[i + 1].isLowSurrogate()) {
-                    out.append(ch).append(raw[i + 1])
+                    val codePoint = 0x10000 + ((ch - '\uD800') shl 10) + (raw[i + 1] - '\uDC00')
+                    val invisible = codePoint in 0xE0000..0xE0FFF ||
+                        codePoint in 0x13430..0x13438 || codePoint in 0x1BCA0..0x1BCA3 ||
+                        codePoint in 0x1D173..0x1D182
+                    if (!invisible) out.append(ch).append(raw[i + 1])
                     i += 2
                 } else {
                     i++
                 }
             }
             ch.isLowSurrogate() || ch in '\u202A'..'\u202E' || ch in '\u2066'..'\u2069' ||
-                ch in '\u200B'..'\u200F' || ch == '\u061C' || ch == '\u00AD' ||
-                ch == '\u180E' || ch == '\u2060' || ch == '\uFEFF' -> i++
+                ch in '\u200B'..'\u200F' || ch in '\u0600'..'\u0605' || ch == '\u061C' ||
+                ch == '\u00AD' || ch in '\u180B'..'\u180F' || ch == '\u2060' ||
+                ch == '\u2065' || ch == '\uFEFF' ||
+                ch in '\u2061'..'\u2064' || ch in '\u206A'..'\u206F' ||
+                ch in '\uFE00'..'\uFE0F' || ch in '\uFFF0'..'\uFFFB' ||
+                ch == '\u034F' || ch == '\u115F' || ch == '\u1160' ||
+                ch == '\u17B4' || ch == '\u17B5' || ch == '\u2800' ||
+                ch == '\u3164' || ch == '\uFFA0' -> i++
             ch.isWhitespace() || ch.isISOControl() || ch == '\u00A0' || ch == '\u1680' ||
                 ch in '\u2000'..'\u200A' || ch == '\u2028' || ch == '\u2029' ||
                 ch == '\u202F' || ch == '\u205F' || ch == '\u3000' -> {
@@ -187,5 +224,7 @@ internal fun wrappedSemesterName(raw: String): String {
     val cleaned = collapseDisplayText(raw)
     if (cleaned.isEmpty()) return "Semester"
     if (cleaned.length <= 48) return cleaned
-    return cleaned.take(47).trimEnd().trimEnd { it.isHighSurrogate() } + "\u2026"
+    // One combined trim: trimming spaces first, then a cut surrogate pair's high half,
+    // left the space before that pair in place ("Winter \u2026").
+    return cleaned.take(47).trimEnd { it == ' ' || it.isHighSurrogate() } + "\u2026"
 }

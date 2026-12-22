@@ -143,5 +143,12 @@ class SettingsListTest {
         val forged = listOf(SettingRow.Link(item("a:account"), "x"))
         val plain = listOf(SettingRow.Link(item("a"), "account:x"))
         assertNotEquals(forged.groupKey(), plain.groupKey())
+        // rowKey is also used directly to key rows inside a group, where
+        // groupKey's length-prefixing cannot mask a forgery in rowKey itself.
+        assertNotEquals(forged.single().rowKey(), plain.single().rowKey())
+        assertNotEquals(
+            SettingRow.Section(null, null, null).rowKey(),
+            SettingRow.Section("", null, null).rowKey(),
+        )
     }
 }

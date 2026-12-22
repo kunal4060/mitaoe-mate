@@ -130,7 +130,14 @@ impl Entry {
             .collect::<Vec<_>>()
             .join(" ");
         let note = entry.note.trim();
-        let note_lower = note.to_lowercase();
+        // Collapse whitespace runs as in the kind above: "LAB  FAT"
+        // is the Lab FAT and "Working  Day" a plain working day, not
+        // a named special event. The title keeps VTOP's spelling.
+        let note_lower = note
+            .to_lowercase()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
         let plain_note =
             note.is_empty() || note_lower == "workingday" || note_lower == "working day";
         let (kind, mark, title) = if kind == "instructional day" {
@@ -196,7 +203,7 @@ impl Entry {
                 title.to_string(),
             )
         };
-        let label = if note.is_empty() || note.eq_ignore_ascii_case(raw) {
+        let label = if note.is_empty() || collapse_lower(note) == collapse_lower(raw) {
             raw.to_string()
         } else {
             format!("{raw} ({note})")
@@ -216,8 +223,10 @@ impl Entry {
     /// A day off with its own name, not the weekly "Holiday" Sunday or a
     /// plain "No instructional day".
     fn named(&self) -> bool {
+        // Whitespace runs collapsed, as in `Entry::of`: a generic
+        // "Working  Day" title is not a named event.
         !matches!(
-            self.title.trim().to_lowercase().as_str(),
+            collapse_lower(&self.title).as_str(),
             "holiday" | "no instructional day" | "no instructional" | "working day"
         )
     }
@@ -232,6 +241,15 @@ impl Entry {
             (false, false) => 3,
         }
     }
+}
+
+/// Lower-cased with whitespace runs collapsed to one space, so
+/// spelling jitter ("Working  Day", a tab) compares equal.
+fn collapse_lower(text: &str) -> String {
+    text.to_lowercase()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// The weekday (0 = Monday) a note names, e.g. "Monday Day Order",
@@ -329,7 +347,15 @@ impl SemesterCalendar {
             .entries
             .iter()
             .filter(|entry| {
-                let group = entry.group.trim().to_lowercase();
+                // Collapse whitespace runs: "General\t(Semester)" is
+                // still the general group, not a reason to fall back
+                // to every class group's entries.
+                let group = entry
+                    .group
+                    .to_lowercase()
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ");
                 group == "general" || group.starts_with("general ") || group.starts_with("general(")
             })
             .collect();
@@ -390,12 +416,18 @@ impl SemesterCalendar {
     }
 
     /// The day's most notable entry (exam over Lab FAT over holiday over
-    /// class day).
+    /// class day). Within one mark a named entry beats a generic one
+    /// ("Deepavali" over a duplicate plain "Holiday", whichever order
+    /// VTOP listed them in), and any remaining tie keeps VTOP's first
+    /// entry: `min_by_key` alone returns the *last* minimum, so the
+    /// day's title and named flag flipped with listing order.
     fn entry_on(&self, day: i32) -> Option<&Entry> {
         self.entries
             .get(&day)?
             .iter()
-            .min_by_key(|entry| entry.mark as u8)
+            .enumerate()
+            .min_by_key(|(index, entry)| (entry.mark as u8, !entry.named(), *index))
+            .map(|(_, entry)| entry)
     }
 
     /// Whether any entry of `day` calls classes off. Not just the most
@@ -447,7 +479,7 @@ impl SemesterCalendar {
     /// the calendar screen keeps VTOP's.
     pub fn mark_on(&self, day: i32) -> Option<(CalendarMark, String)> {
         self.entry_on(day).map(|entry| {
-            let title = if entry.title.eq_ignore_ascii_case("First Instructional Day") {
+            let title = if collapse_lower(&entry.title) == "first instructional day" {
                 "First day".to_string()
             } else {
                 entry.title.clone()
@@ -477,13 +509,16 @@ impl SemesterCalendar {
     }
 
     /// Whether classes of this kind are held on `day`: on class days, and
-    /// for labs only before the first Lab FAT day.
+    /// for labs only before the first Lab FAT day that actually holds
+    /// the lab exam (a Lab FAT day also listed as a holiday holds no
+    /// exam, so regular labs keep meeting until the real one).
     pub fn holds_classes(&self, day: i32, lab: bool) -> bool {
         // VTOP can list a day as both instructional and a holiday or
         // exam; the day-off entry decides (see `blocked`).
+        let first_lab_fat = self.lab_fat_days.iter().find(|&&fat| !self.blocked(fat));
         self.instructional.contains(&day)
             && !self.blocked(day)
-            && (!lab || self.lab_fat_days.first().is_none_or(|&start| day < start))
+            && (!lab || first_lab_fat.is_none_or(|&start| day < start))
     }
 
     /// How a class of this kind goes on `day`. On Lab FAT days a course's
@@ -579,7 +614,14 @@ impl SemesterCalendar {
                 let mut start = month_start(first);
                 while start <= last {
                     starts.push(start);
-                    start = month_start(start + 31);
+                    // Saturating: a month starting within 31 days of
+                    // i32::MAX has no representable next month, and
+                    // `month_start` then returns this same start.
+                    let next = month_start(start.saturating_add(31));
+                    if next <= start {
+                        break;
+                    }
+                    start = next;
                 }
                 starts
             } else {
@@ -591,16 +633,25 @@ impl SemesterCalendar {
                     .collect()
             };
             for start in starts {
-                let next = month_start(start + 31);
+                let next = month_start(start.saturating_add(31));
+                // The last representable month ends at i32::MAX, not
+                // at a next-month start that cannot be represented.
+                let end = if next > start {
+                    i64::from(next)
+                } else {
+                    i64::from(i32::MAX) + 1
+                };
                 months.push(CalendarMonth {
                     month: {
                         let (year, month, _) = dates::civil_date(i64::from(start));
                         format!("{year:04}-{month:02}")
                     },
-                    days: (start..next).map(|day| self.day(day)).collect(),
+                    days: (i64::from(start)..end)
+                        .map(|day| self.day(day as i32))
+                        .collect(),
                     events: events
                         .iter()
-                        .filter(|event| event.last >= start && event.first < next)
+                        .filter(|event| event.last >= start && i64::from(event.first) < end)
                         .cloned()
                         .collect(),
                 });
@@ -608,7 +659,9 @@ impl SemesterCalendar {
         }
         AcademicCalendar {
             semester_id: data.semester_id.clone(),
-            updated_at: i64::try_from(data.update_time).unwrap_or(i64::MAX),
+            // Corrupt stamp past i64::MAX reads as epoch (stale), never
+            // the far future: MAX would look freshly fetched forever.
+            updated_at: i64::try_from(data.update_time).unwrap_or(0),
             today,
             months,
             days_left: self
@@ -620,7 +673,7 @@ impl SemesterCalendar {
                 .holidays
                 .iter()
                 .find(|&&day| day >= today)
-                .map(|&day| self.day(day)),
+                .map(|&day| self.holiday_day(day)),
         }
     }
 
@@ -635,13 +688,40 @@ impl SemesterCalendar {
             title: top.map_or_default(|entry| entry.title.clone()),
             named: top.is_some_and(Entry::named),
             label: entries.map_or_else(String::new, |entries| {
-                entries
-                    .iter()
-                    .map(|entry| entry.label.as_str())
-                    .collect::<Vec<_>>()
-                    .join(" · ")
+                // A duplicated VTOP entry repeats its label verbatim;
+                // say each distinct label once, in VTOP's order.
+                let mut labels: Vec<&str> = Vec::new();
+                for entry in entries {
+                    if !labels.contains(&entry.label.as_str()) {
+                        labels.push(&entry.label);
+                    }
+                }
+                labels.join(" · ")
             }),
         }
+    }
+
+    /// `day` as the holiday it is listed as. A day also listed as an
+    /// exam has the exam as its most notable entry (`day`), but the
+    /// next-holiday row must name the holiday, not the exam.
+    fn holiday_day(&self, day: i32) -> CalendarDay {
+        let mut result = self.day(day);
+        if let Some(entry) = self.entries.get(&day).and_then(|entries| {
+            entries
+                .iter()
+                .enumerate()
+                .filter(|(_, entry)| entry.kind == CalendarKind::Holiday)
+                // Index tiebreak: `min_by_key` alone returns the last
+                // minimum, so two named holidays swapped with order.
+                .min_by_key(|(index, entry)| (entry.day_off_rank(), *index))
+                .map(|(_, entry)| entry)
+        }) {
+            result.kind = Some(entry.kind.clone());
+            result.mark = Some(entry.mark);
+            result.title = entry.title.clone();
+            result.named = entry.named();
+        }
+        result
     }
 
     /// Whether a class day lies strictly between `a` and `b`, so two exam
@@ -653,11 +733,13 @@ impl SemesterCalendar {
         let Some(next) = a.checked_add(1).filter(|&next| next < b) else {
             return false;
         };
-        self.entries.range(next..b).any(|(_, entries)| {
-            entries
-                .iter()
-                .min_by_key(|entry| entry.mark as u8)
-                .is_some_and(|entry| {
+        // A class-like entry on a day also listed as a holiday/exam
+        // holds no classes (`blocked`), so it does not split the row:
+        // LabFat outranks Holiday in mark order, and keying off the
+        // most notable entry alone counted such a day as a class day.
+        self.entries.range(next..b).any(|(&day, entries)| {
+            !self.blocked(day)
+                && entries.iter().any(|entry| {
                     matches!(
                         entry.mark,
                         CalendarMark::Classes | CalendarMark::Special | CalendarMark::LabFat
@@ -682,11 +764,21 @@ impl SemesterCalendar {
                 if entry.mark == CalendarMark::Classes {
                     continue;
                 }
+                // A Lab FAT / special class day also listed as a
+                // holiday or exam holds nothing that day (`blocked`):
+                // no row claiming the lab exam or event happens.
+                if matches!(entry.mark, CalendarMark::Special | CalendarMark::LabFat)
+                    && self.blocked(day)
+                {
+                    continue;
+                }
                 if entry.day_off() {
                     // Back-to-back days off are one row, named by its most
                     // telling day.
                     match rows.iter_mut().rev().find(|row| row.entry.day_off()) {
-                        Some(row) if day - row.last <= 1 => {
+                        // i64: corrupt entries at both i32 extremes
+                        // must not overflow (or wrap into adjacency).
+                        Some(row) if i64::from(day) - i64::from(row.last) <= 1 => {
                             row.last = day;
                             match row.parts.last_mut() {
                                 // Two entries for the same day (a holiday
@@ -743,7 +835,7 @@ impl SemesterCalendar {
         rows.into_iter()
             .filter(|row| !row.entry.day_off() || row.parts.iter().any(|part| part.2.named()))
             .map(|row| {
-                let days = row.last - row.first + 1;
+                let days = i64::from(row.last) - i64::from(row.first) + 1;
                 // A run of days off with any holiday in it reads as a holiday.
                 let holiday = row.entry.day_off()
                     && row
@@ -784,10 +876,16 @@ impl SemesterCalendar {
     }
 }
 
-/// The 1st of `day`'s month.
+/// The 1st of `day`'s month, clamped to the representable range: the
+/// 1st of `i32::MIN`'s month is before `i32::MIN`, and truncating it
+/// wrapped to a day near `i32::MAX` (a month millennia away).
 fn month_start(day: i32) -> i32 {
     let (year, month, _) = dates::civil_date(i64::from(day));
-    dates::day_number(1, month, year) as i32
+    i32::try_from(dates::day_number(1, month, year)).unwrap_or(if day < 0 {
+        i32::MIN
+    } else {
+        i32::MAX
+    })
 }
 
 #[cfg(test)]
@@ -1125,6 +1223,7 @@ pub(crate) mod tests {
             entries: vec![
                 entry("2026-11-14", "Instructional Day", "LAB FAT"),
                 entry("2026-11-14", "Holiday", "Deepavali"),
+                entry("2026-11-16", "Instructional Day", "WorkingDay"),
                 entry("2026-11-21", "Instructional Day", "LAB FAT"),
             ],
             semester_id: "S".into(),
@@ -1135,6 +1234,38 @@ pub(crate) mod tests {
             calendar.class_day(day("2026-11-21"), true, &[5]),
             ClassDay::LabFat
         );
+        // Regular labs keep meeting between the blocked Lab FAT day
+        // and the real one; the blocked day gets no Lab FAT row.
+        assert!(calendar.holds_classes(day("2026-11-16"), true));
+        assert_eq!(
+            calendar.class_day(day("2026-11-16"), true, &[0]),
+            ClassDay::Held
+        );
+        assert!(
+            calendar
+                .events()
+                .iter()
+                .all(|event| event.first != day("2026-11-14") || event.title != "Lab FAT")
+        );
+        // A blocked Lab FAT day between FAT days does not split the
+        // exam row (no classes are held that day).
+        let data = AcademicCalendarData {
+            entries: vec![
+                entry("2026-11-16", "Final Assessment Test", "Exam Days"),
+                entry("2026-11-17", "Instructional Day", "LAB FAT"),
+                entry("2026-11-17", "Holiday", "Deepavali"),
+                entry("2026-11-18", "Final Assessment Test", "Exam Days"),
+            ],
+            semester_id: "S".into(),
+            update_time: 1,
+        };
+        let events = SemesterCalendar::of(&data).events();
+        let fat = events.iter().find(|event| event.title == "FAT").unwrap();
+        assert_eq!(
+            (fat.first, fat.last),
+            (day("2026-11-16"), day("2026-11-18"))
+        );
+        assert!(events.iter().all(|event| event.title != "Lab FAT"));
     }
 
     #[test]
@@ -1168,6 +1299,147 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn whitespace_jitter_in_notes_and_groups_still_classifies() {
+        // Double-space / tab jitter, as already tolerated in the kind:
+        // a "LAB  FAT" note is the lab exam, a "Working  Day" note is
+        // plain, and a tabbed general group is still general (so the
+        // other group's holiday on the same day stays excluded).
+        let of = |kind, note| {
+            let raw = entry("2026-11-05", kind, note);
+            Entry::of(&raw, day("2026-11-05")).kind
+        };
+        assert_eq!(of("Instructional Day", "LAB  FAT"), CalendarKind::LabFat);
+        assert_eq!(
+            of("Instructional Day", "Working\tDay"),
+            CalendarKind::Instructional
+        );
+        let data = AcademicCalendarData {
+            entries: vec![
+                CalendarEntry {
+                    group: "General\t(Semester)".into(),
+                    ..entry("2026-11-05", "Instructional Day", "WorkingDay")
+                },
+                CalendarEntry {
+                    group: "Freshers".into(),
+                    ..entry("2026-11-05", "Holiday", "Freshers Day")
+                },
+            ],
+            semester_id: "S".into(),
+            update_time: 1,
+        };
+        let calendar = SemesterCalendar::of(&data);
+        assert_eq!(calendar.class_days(), [day("2026-11-05")]);
+        assert!(calendar.events().is_empty());
+    }
+
+    #[test]
+    fn next_holiday_names_the_holiday_not_a_same_day_exam() {
+        let data = AcademicCalendarData {
+            entries: vec![
+                entry("2026-11-16", "Final Assessment Test", "Exam Days"),
+                entry("2026-11-16", "Holiday", "Deepavali"),
+            ],
+            semester_id: "S".into(),
+            update_time: 1,
+        };
+        let view = SemesterCalendar::of(&data).view(&data, day("2026-11-15"));
+        let holiday = view.next_holiday.unwrap();
+        assert_eq!(holiday.kind, Some(CalendarKind::Holiday));
+        assert_eq!(holiday.title, "Deepavali");
+    }
+
+    #[test]
+    fn entries_at_the_i32_extremes_do_not_overflow_or_loop() {
+        // The first and last representable days. Month building and
+        // day-off merging must neither overflow nor spin, and the two
+        // named holidays millennia apart are two rows, not one run.
+        let data = AcademicCalendarData {
+            entries: vec![
+                entry("-5877641-06-23", "Holiday", "First"),
+                entry("5881580-07-11", "Holiday", "Last"),
+            ],
+            semester_id: "S".into(),
+            update_time: 1,
+        };
+        let calendar = SemesterCalendar::of(&data);
+        let events = calendar.events();
+        assert_eq!(events.len(), 2);
+        let view = calendar.view(&data, day("2026-11-05"));
+        assert_eq!(view.months.len(), 2);
+        assert_eq!(view.months[0].days.first().unwrap().day, i32::MIN);
+        assert_eq!(view.months[1].days.last().unwrap().day, i32::MAX);
+        // A lone last-day entry takes the contiguous-month path.
+        let data = AcademicCalendarData {
+            entries: vec![entry("5881580-07-11", "Holiday", "Last")],
+            semester_id: "S".into(),
+            update_time: 1,
+        };
+        let view = SemesterCalendar::of(&data).view(&data, day("2026-11-05"));
+        assert_eq!(view.months.len(), 1);
+        assert_eq!(view.months[0].days.last().unwrap().day, i32::MAX);
+    }
+
+    #[test]
+    fn duplicate_entries_keep_the_named_first_title() {
+        // A named holiday beside a duplicate plain one, in either
+        // listing order, is the day's title and counts as named; the
+        // duplicated label is said once. Two named holidays keep
+        // VTOP's first, and whitespace jitter does not make a generic
+        // title named or hide the first-day short name.
+        for entries in [
+            vec![
+                entry("2026-11-07", "Holiday", "Deepavali"),
+                entry("2026-11-07", "Holiday", "Holiday"),
+                entry("2026-11-07", "Holiday", "Deepavali"),
+            ],
+            vec![
+                entry("2026-11-07", "Holiday", "Holiday"),
+                entry("2026-11-07", "Holiday", "Deepavali"),
+            ],
+        ] {
+            let data = AcademicCalendarData {
+                entries,
+                semester_id: "S".into(),
+                update_time: 1,
+            };
+            let calendar = SemesterCalendar::of(&data);
+            let view = calendar.view(&data, day("2026-11-01"));
+            let holiday = view.next_holiday.unwrap();
+            assert_eq!(holiday.title, "Deepavali");
+            assert!(holiday.named);
+            assert_eq!(calendar.kind_on(day("2026-11-07")), Some((CalendarKind::Holiday, true)));
+            let november = &view.months[0];
+            // Each distinct label once, in VTOP's listing order.
+            assert!(matches!(
+                november.days[6].label.as_str(),
+                "Holiday (Deepavali) · Holiday" | "Holiday · Holiday (Deepavali)"
+            ));
+        }
+        let data = AcademicCalendarData {
+            entries: vec![
+                entry("2026-11-07", "Holiday", "Deepavali"),
+                entry("2026-11-07", "Holiday", "Pongal"),
+                entry(
+                    "2026-12-02",
+                    "Instructional Day",
+                    "First  Instructional\tDay",
+                ),
+            ],
+            semester_id: "S".into(),
+            update_time: 1,
+        };
+        let calendar = SemesterCalendar::of(&data);
+        assert_eq!(
+            calendar.view(&data, day("2026-11-01")).next_holiday.unwrap().title,
+            "Deepavali"
+        );
+        assert_eq!(
+            calendar.mark_on(day("2026-12-02")),
+            Some((CalendarMark::Special, "First day".into()))
+        );
+    }
+
+    #[test]
     fn a_corrupt_far_entry_does_not_build_every_month_between() {
         let data = AcademicCalendarData {
             entries: vec![
@@ -1179,6 +1451,17 @@ pub(crate) mod tests {
         };
         let view = SemesterCalendar::of(&data).view(&data, day("2026-11-05"));
         assert_eq!(view.months.len(), 2);
+        // A corrupt stamp past i64::MAX reads as epoch, not far future.
+        let data = AcademicCalendarData {
+            update_time: u64::MAX,
+            ..data
+        };
+        assert_eq!(
+            SemesterCalendar::of(&data)
+                .view(&data, day("2026-11-05"))
+                .updated_at,
+            0
+        );
         assert_eq!(view.months[0].month, "2026-11");
     }
 }

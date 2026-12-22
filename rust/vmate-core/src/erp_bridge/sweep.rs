@@ -88,11 +88,12 @@
 //!   everything is "new" then, which is not a change. Kept/rejected
 //!   pages produce no changes: drift must not manufacture inbox noise.
 //!
-//! Cache access goes through `cache_io` exactly as it stands
-//! (`ErpCache::read` / `ingest_and_store`, namespace passed per call);
-//! this module owns no files and duplicates no envelope logic.
+//! Cache access goes through `cache_io` (`ErpCache::read` /
+//! `ingest_and_store` and the generation-counter methods, namespace
+//! passed per call); this module owns no files and duplicates no
+//! envelope logic.
 //!
-//! # Generation counter persistence: the exact seam (blocked on `cache_io`)
+//! # Generation counter persistence (landed in `cache_io`)
 //!
 //! Deriving the next generation from snapshot stamps alone is not
 //! monotonic: the snapshot only sees the requested term's pages and
@@ -102,76 +103,22 @@
 //! corrupt/deleted newest envelope lowers the maximum, and two
 //! concurrent sweeps snapshot the same maximum and share a
 //! generation (equal generations overwrite, so their stores
-//! interleave). The fix is a persisted per-namespace counter,
-//! reserved before fetching. Everything sweep-side is wired: the
-//! planner takes the counter as a floor
-//! (`SweepInputs::generation_floor`), the executor
-//! reads/reserves/observes through
-//! [`SweepStore`] and fails closed on error. What is missing is the
-//! storage itself, and `cache_io` as it stands cannot provide it:
-//! `ErpCache` exposes only page-envelope `read` / `store` /
-//! `ingest_and_store` / `teardown` / `path_for`, its `fs` and
-//! `data_dir` are private, and there is no meta/key-value file API.
-//! Writing the counter from here through `Core`'s filesystem port
-//! would duplicate `cache_io`'s root/namespace layout (a layout
-//! change there would silently orphan the counter or break its
-//! teardown reset) and break this module's owns-no-files rule, so it
-//! is deliberately not done. The `SweepStore` defaults therefore
-//! reproduce today's snapshot derivation and persist nothing — they
-//! are a placeholder, not persistence.
+//! interleave). The persisted per-namespace counter in `cache_io`
+//! (`erp-pages/<namespace>/sweep-generation.json`, inside the
+//! namespace root so teardown deletes it with the cache it
+//! describes) closes all four: the planner takes it as a floor
+//! (`SweepInputs::generation_floor`), the executor reserves/observes
+//! through [`SweepStore`] before fetching and fails closed on error,
+//! and both store implementations delegate to `ErpCache` —
+//! `CoreSweepStore` under the same identity gate + per-operation
+//! `erp_cache` lock as its `op`, so a reservation can neither
+//! interleave with sign-out teardown nor resurrect a torn-down
+//! namespace's counter. The three [`SweepStore`] counter methods are
+//! required, not defaulted: a store that silently persisted nothing
+//! would reintroduce generation reuse without any sign at the call
+//! site.
 //!
-//! The seam `cache_io` must grow (one file, owned there):
-//!
-//! ```text
-//! <data_dir>/erp-pages/<namespace>/sweep-generation.json
-//! {"version":1,"generation":<u64>}
-//! ```
-//!
-//! Inside the namespace root, so `teardown`/`teardown_all` delete
-//! the counter with the cache it describes (sign-out reset is then
-//! correct: no envelopes survive for a reset counter to collide
-//! with), demo/real stay structurally separate, and crash-orphan
-//! `.tmp` sweeping already covers it. The name is reserved: no page
-//! spec's `cache_file` may ever use it (global pages share that
-//! directory). Methods, mirroring the existing per-call namespace:
-//!
-//! ```ignore
-//! impl ErpCache<'_> {
-//!     /// Last reserved/observed generation; `None` when no counter
-//!     /// file exists yet. Corrupt/oversize/non-UTF-8/wrong-version
-//!     /// reads as `None` (the snapshot floor still protects stored
-//!     /// pages, and the next reserve rewrites the file); a genuine
-//!     /// I/O failure is `Err`, never `None`.
-//!     pub(crate) fn generation_floor(
-//!         &self, namespace: CacheNamespace,
-//!     ) -> Result<Option<SyncGeneration>, CacheIoError>;
-//!     /// Atomically (caller holds the `erp_cache` lock across the
-//!     /// read-modify-write, as for every cache op) persists and
-//!     /// returns `max(counter, floor) + 1`, saturating. Written with
-//!     /// the same `write_atomic` port as envelopes, before the
-//!     /// caller fetches anything: a crash after reserving wastes a
-//!     /// number, which is harmless — gaps are fine, reuse is not.
-//!     pub(crate) fn reserve_generation(
-//!         &self, namespace: CacheNamespace, floor: SyncGeneration,
-//!     ) -> Result<SyncGeneration, CacheIoError>;
-//!     /// Persists `max(counter, generation)` for a caller-supplied
-//!     /// generation; never lowers the counter.
-//!     pub(crate) fn observe_generation(
-//!         &self, namespace: CacheNamespace, generation: SyncGeneration,
-//!     ) -> Result<(), CacheIoError>;
-//! }
-//! ```
-//!
-//! Landing it is then mechanical and confined to this file:
-//! `CoreSweepStore` overrides the three [`SweepStore`] methods with
-//! the same identity gate + per-operation `erp_cache` lock its `op`
-//! already takes, delegating to the `ErpCache` methods above;
-//! `NamespacedCache` delegates directly (tests). No planner,
-//! executor or report change is needed — the tests here already
-//! prove the floor/reserve/observe behaviour against a fake
-//! persistent store.
-//!
-//! # Scheduling wiring: the exact seam (blocked outside this file)
+////! # Scheduling wiring: the exact seam (blocked outside this file)
 //!
 //! Nothing calls [`Core::erp_sweep`] yet: there is no transport
 //! (Phase F) and no scheduler hook, and both live outside this file.
@@ -290,11 +237,21 @@ impl RegistryPage {
         {
             return true;
         }
-        match (nav.menu_section, nav.menu_label) {
-            (Some(section), Some(label)) => is_excluded_menu_label(section, label),
-            (_, Some(label)) => is_excluded_menu_label("", label),
-            _ => false,
-        }
+        // Every label that can route the fetch is checked, not just
+        // the menu label: a spec repointed at a payment tab
+        // (`NavSpec::tab("Pay Now")` keeps a benign menu label) or a
+        // payment dashboard widget must fail closed exactly like a
+        // payment menu item. Section/subsection are headings, never
+        // resolved, so they are not routes and stay unchecked.
+        [
+            nav.menu_label,
+            nav.tab_label,
+            nav.dashboard_widget,
+            nav.popup_of,
+        ]
+        .into_iter()
+        .flatten()
+        .any(|label| is_excluded_menu_label("", label))
     }
 }
 
@@ -368,12 +325,11 @@ pub(crate) struct SweepInputs {
     /// expands from the freshly fetched parent.
     pub(crate) popup_courses: HashMap<&'static str, Vec<String>>,
     /// The persisted generation counter's last reserved/observed
-    /// value, when the store has one (see the module docs' seam).
-    /// The snapshot stamps alone cannot see generations stored under
-    /// another term, burned by a sweep that stored nothing, or lost
-    /// with a corrupt envelope; the floor covers all three. `None`
-    /// (no counter yet, or the placeholder store) derives from the
-    /// stamps alone, as before.
+    /// value, when the store has one. The snapshot stamps alone
+    /// cannot see generations stored under another term, burned by
+    /// a sweep that stored nothing, or lost with a corrupt envelope;
+    /// the floor covers all three. `None` (no counter file yet)
+    /// derives from the stamps alone.
     pub(crate) generation_floor: Option<SyncGeneration>,
 }
 
@@ -576,13 +532,17 @@ pub(crate) fn plan(request: &SweepRequest, inputs: &SweepInputs) -> SweepPlan {
             );
         }
     }
-    // A popup whose parent is not in the registry (cannot happen
-    // today) is deferred, never silently dropped or fetched blind.
+    // A popup whose parent is not a plain registry page (absent, or
+    // itself a popup — neither can happen today) is deferred, never
+    // silently dropped or fetched blind: `plan_popup` only runs
+    // behind a non-popup parent's slot above, so a popup-of-a-popup
+    // would otherwise vanish from steps, skips and deferred alike.
     for popup in pages.iter().filter(|page| page.is_popup()) {
-        let parent_known = popup
-            .nav
-            .popup_of
-            .is_some_and(|parent| pages.iter().any(|page| page.name == parent));
+        let parent_known = popup.nav.popup_of.is_some_and(|parent| {
+            pages
+                .iter()
+                .any(|page| page.name == parent && !page.is_popup())
+        });
         if !parent_known {
             deferred_popups.push(popup.name);
         }
@@ -604,6 +564,23 @@ fn plan_popup(
     skipped: &mut Vec<SkippedPage>,
     deferred_popups: &mut Vec<&'static str>,
 ) {
+    // Excluded / no-term popups are skipped outright, never
+    // deferred: the executor's expansion applies the same verdict,
+    // so deferring them would report a popup as merely postponed
+    // when this sweep could never fetch it (and, with no cached
+    // parent, the skip would vanish from the report entirely).
+    if popup.is_excluded() || (popup.term_scoped && request.term.is_none()) {
+        let reason = if popup.is_excluded() {
+            SkipReason::Excluded
+        } else {
+            SkipReason::NoTerm
+        };
+        skipped.push(SkippedPage {
+            key: PageKey::plain(popup.name),
+            reason,
+        });
+        return;
+    }
     if popup.args != ["course_code"] {
         // A popup keyed by anything else cannot be expanded from
         // course codes; defer rather than guess its arguments.
@@ -622,14 +599,20 @@ fn plan_popup(
         return;
     };
     let mut seen: HashSet<String> = HashSet::new();
+    let mut seen_invalid: HashSet<String> = HashSet::new();
     for raw in courses {
         let Some(code) = valid_course_code(raw) else {
-            skipped.push(SkippedPage {
-                key: PageKey::popup(popup.name, raw.trim()),
-                reason: SkipReason::InvalidCourseCode {
-                    course_code: raw.trim().to_string(),
-                },
-            });
+            // One skip record per distinct bad code, like valid
+            // codes dedupe: a parent listing the same malformed
+            // code ten times is one refusal, not ten.
+            if seen_invalid.insert(raw.trim().to_string()) {
+                skipped.push(SkippedPage {
+                    key: PageKey::popup(popup.name, raw.trim()),
+                    reason: SkipReason::InvalidCourseCode {
+                        course_code: raw.trim().to_string(),
+                    },
+                });
+            }
             continue;
         };
         if !seen.insert(code.clone()) {
@@ -696,7 +679,11 @@ fn json_text(value: Option<&Value>) -> Option<String> {
 
 /// Course codes a parent payload lists, in payload order (the popup
 /// expansion source). Blank codes are kept here and refused by the
-/// planner/executor validation, so the refusal is recorded.
+/// planner/executor validation, so the refusal is recorded — which
+/// is why this reads the raw string instead of `json_text` (that
+/// filters blanks out, and the refusal this doc promises would
+/// never happen). A missing/non-string code is not a code at all
+/// and is dropped.
 fn course_codes(payload: &Value) -> Vec<String> {
     payload
         .get("courses")
@@ -704,7 +691,12 @@ fn course_codes(payload: &Value) -> Vec<String> {
         .map(|courses| {
             courses
                 .iter()
-                .filter_map(|course| json_text(course.get("course_code")))
+                .filter_map(|course| {
+                    course
+                        .get("course_code")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                })
                 .collect()
         })
         .unwrap_or_default()
@@ -735,24 +727,31 @@ fn diff_attendance(previous: &Value, new: &Value) -> Vec<InboxChange> {
             new_percent: new_summary,
         });
     }
-    let old_courses: HashMap<String, Option<f32>> = previous
-        .get("courses")
-        .and_then(Value::as_array)
-        .map(|courses| {
-            courses
-                .iter()
-                .filter_map(|course| {
-                    json_text(course.get("course_code"))
-                        .map(|code| (code, json_percent(course.get("erp_percent"))))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    // First row wins for a duplicated course, matching the new
+    // side's first-emitted rule below: collecting into the map
+    // directly let the last duplicate silently replace the percent
+    // the change is measured from.
+    let mut old_courses: HashMap<String, Option<f32>> = HashMap::new();
+    if let Some(courses) = previous.get("courses").and_then(Value::as_array) {
+        for course in courses {
+            if let Some(code) = json_text(course.get("course_code")) {
+                old_courses
+                    .entry(code)
+                    .or_insert_with(|| json_percent(course.get("erp_percent")));
+            }
+        }
+    }
     if let Some(courses) = new.get("courses").and_then(Value::as_array) {
+        // A payload listing one course twice (drifted parent) is one
+        // percent move, not two inbox entries for it.
+        let mut emitted: HashSet<String> = HashSet::new();
         for course in courses {
             let Some(code) = json_text(course.get("course_code")) else {
                 continue;
             };
+            if !emitted.insert(code.clone()) {
+                continue;
+            }
             // A course that was not in the previous copy is new
             // enrolment data, not a percent move; only courses
             // present on both sides can change percent.
@@ -805,10 +804,14 @@ fn diff_notices(previous: &Value, new: &Value) -> Vec<InboxChange> {
             let Some(identity) = notice_identity(notice) else {
                 continue;
             };
-            if known.contains(&identity) || !emitted.insert(identity) {
+            if known.contains(&identity) || emitted.contains(&identity) {
                 continue;
             }
+            // Only a notice that actually emits consumes its
+            // identity: a title-less row carrying an id must not
+            // suppress the titled row with the same id behind it.
             if let Some(title) = json_text(notice.get("title")) {
+                emitted.insert(identity);
                 changes.push(InboxChange::NewNotice {
                     id: json_text(notice.get("id")),
                     title,
@@ -886,6 +889,12 @@ pub(crate) struct SweepReport {
     pub(crate) changes: Vec<InboxChange>,
     /// The auth-class failure kind that aborted the sweep, if any.
     pub(crate) aborted: Option<FailureKind>,
+    /// Popup pages this sweep never expanded (no cached parent and
+    /// the parent was not fetched/stored, or a popup keyed by
+    /// non-course args): carried from the plan so they are reported,
+    /// not silently dropped between planner and report. A popup the
+    /// executor did expand is removed, whatever its steps' outcome.
+    pub(crate) deferred_popups: Vec<&'static str>,
 }
 
 impl SweepReport {
@@ -915,6 +924,7 @@ impl SweepReport {
             skipped: plan.skipped,
             changes: Vec::new(),
             aborted: None,
+            deferred_popups: plan.deferred_popups,
         }
     }
 
@@ -951,6 +961,20 @@ impl SweepReport {
 /// captcha: later fetches fail identically and must not replay);
 /// page-class failures (drift, network, server, recon-pending) are
 /// per-step and the sweep continues.
+/// The auth-class kind a kept-existing verdict aborts the sweep
+/// with, if any. The guard folds every auth failure over a good
+/// cache into `KeepExisting` — `SessionExpired` by name, the rest
+/// (locked out, captcha, credentials, password expired) as
+/// `Failed(kind)` — so both shapes must abort; checking only
+/// `SessionExpired` would keep fetching into a dead/locked session.
+fn keep_reason_abort(reason: KeepReason) -> Option<FailureKind> {
+    match reason {
+        KeepReason::SessionExpired => Some(FailureKind::SessionExpired),
+        KeepReason::Failed(kind) if aborts_sweep(kind) => Some(kind),
+        _ => None,
+    }
+}
+
 fn aborts_sweep(kind: FailureKind) -> bool {
     matches!(
         kind,
@@ -1102,13 +1126,7 @@ pub(crate) trait SweepStore {
     /// is `Err` and fails the sweep closed before any fetch; it must
     /// never be flattened to `None`, which would re-derive a
     /// possibly already-used generation from stamps alone.
-    ///
-    /// Default: no counter — today's snapshot derivation. This is
-    /// the placeholder until `cache_io` grows the counter file (see
-    /// the module docs' seam); it persists nothing.
-    fn generation_floor(&self) -> Result<Option<SyncGeneration>, CacheIoError> {
-        Ok(None)
-    }
+    fn generation_floor(&self) -> Result<Option<SyncGeneration>, CacheIoError>;
 
     /// Atomically persists and returns the next generation above
     /// both the persisted counter and `floor` (the executor's
@@ -1119,27 +1137,18 @@ pub(crate) trait SweepStore {
     /// provisional one, stamps the sweep. Burning a number on a
     /// sweep that stores nothing is intended: gaps are harmless,
     /// reuse is not.
-    ///
-    /// Default: `floor + 1`, persisted nowhere (placeholder, above).
-    fn reserve_generation(&self, floor: SyncGeneration) -> Result<SyncGeneration, CacheIoError> {
-        Ok(SyncGeneration(floor.0.saturating_add(1).max(1)))
-    }
+    fn reserve_generation(&self, floor: SyncGeneration) -> Result<SyncGeneration, CacheIoError>;
 
     /// Records a caller-supplied generation in the persisted counter
     /// (`max(counter, generation)`, never lowering it) before the
     /// sweep fetches, so later derived generations stay ahead of it.
-    ///
-    /// Default: records nothing (placeholder, above).
-    fn observe_generation(&self, _generation: SyncGeneration) -> Result<(), CacheIoError> {
-        Ok(())
-    }
+    fn observe_generation(&self, generation: SyncGeneration) -> Result<(), CacheIoError>;
 }
 
 /// Direct `cache_io` access under one namespace (tests, and any
-/// caller already holding the identity/lock contract). Generation
-/// counter methods are the trait defaults until `cache_io` grows
-/// the counter file (module docs' seam), when this delegates to it
-/// directly, like `op`.
+/// caller already holding the identity/lock contract). The counter
+/// methods delegate to `ErpCache` directly, like `op`; serialising
+/// their read-modify-write is that same caller-held lock contract.
 pub(crate) struct NamespacedCache<'a> {
     pub(crate) cache: ErpCache<'a>,
     pub(crate) namespace: CacheNamespace,
@@ -1164,19 +1173,54 @@ impl SweepStore for NamespacedCache<'_> {
             op,
         )
     }
+
+    fn generation_floor(&self) -> Result<Option<SyncGeneration>, CacheIoError> {
+        self.cache.generation_floor(self.namespace)
+    }
+
+    fn reserve_generation(&self, floor: SyncGeneration) -> Result<SyncGeneration, CacheIoError> {
+        self.cache.reserve_generation(self.namespace, floor)
+    }
+
+    fn observe_generation(&self, generation: SyncGeneration) -> Result<(), CacheIoError> {
+        self.cache.observe_generation(self.namespace, generation)
+    }
 }
 
 /// `Core`-backed store: identity gate re-checked and the `erp_cache`
 /// file lock taken per operation, so sign-out teardown can neither
-/// interleave with a write nor be undone by one. Generation counter
-/// methods are the trait defaults until `cache_io` grows the
-/// counter file (module docs' seam); the overrides then take the
-/// same gate + lock as `op` and delegate to `ErpCache`, so a
-/// reservation can neither interleave with teardown nor resurrect a
-/// torn-down namespace's counter.
+/// interleave with a write nor be undone by one. The whole sweep is
+/// bound to the account epoch captured when it started: every
+/// operation re-verifies that epoch under the lock, so a student
+/// switch or demo-preview entry mid-sweep fails the remaining
+/// operations instead of letting them read/write the previous
+/// student's cache under the new identity (the namespace class
+/// alone cannot tell two real students apart). The generation
+/// counter methods take the same gate + lock as `op` and delegate
+/// to `ErpCache`, so a reservation can neither interleave with
+/// teardown nor resurrect a torn-down namespace's counter.
 struct CoreSweepStore<'a> {
     core: &'a Core,
     namespace: CacheNamespace,
+    epoch: u64,
+}
+
+impl CoreSweepStore<'_> {
+    /// Gate, then the `erp_cache` lock, then the epoch re-check
+    /// under it — in that order, so no slot/preview lock is ever
+    /// taken while the file lock is held.
+    fn lock_checked(&self) -> Result<std::sync::MutexGuard<'_, ()>, CacheIoError> {
+        self.core.erp_namespace_allowed(self.namespace)?;
+        let lock = self
+            .core
+            .shared
+            .locks
+            .erp_cache
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        self.core.erp_epoch_still(self.namespace, self.epoch)?;
+        Ok(lock)
+    }
 }
 
 impl SweepStore for CoreSweepStore<'_> {
@@ -1188,20 +1232,16 @@ impl SweepStore for CoreSweepStore<'_> {
         now_unix: u64,
         op: CacheOp<'_>,
     ) -> CacheOpResult {
-        if let Err(error) = self.core.erp_namespace_allowed(self.namespace) {
-            return match op {
-                CacheOp::Stamp => CacheOpResult::Stamp(Err(error)),
-                CacheOp::Payload => CacheOpResult::Payload(Err(error)),
-                CacheOp::Ingest { .. } => CacheOpResult::Ingest(Err(error)),
-            };
-        }
-        let _lock = self
-            .core
-            .shared
-            .locks
-            .erp_cache
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let _lock = match self.lock_checked() {
+            Ok(lock) => lock,
+            Err(error) => {
+                return match op {
+                    CacheOp::Stamp => CacheOpResult::Stamp(Err(error)),
+                    CacheOp::Payload => CacheOpResult::Payload(Err(error)),
+                    CacheOp::Ingest { .. } => CacheOpResult::Ingest(Err(error)),
+                };
+            }
+        };
         dispatch_cache_op(
             &self.core.erp_cache(),
             self.namespace,
@@ -1211,6 +1251,25 @@ impl SweepStore for CoreSweepStore<'_> {
             now_unix,
             op,
         )
+    }
+
+    fn generation_floor(&self) -> Result<Option<SyncGeneration>, CacheIoError> {
+        let _lock = self.lock_checked()?;
+        self.core.erp_cache().generation_floor(self.namespace)
+    }
+
+    fn reserve_generation(&self, floor: SyncGeneration) -> Result<SyncGeneration, CacheIoError> {
+        let _lock = self.lock_checked()?;
+        self.core
+            .erp_cache()
+            .reserve_generation(self.namespace, floor)
+    }
+
+    fn observe_generation(&self, generation: SyncGeneration) -> Result<(), CacheIoError> {
+        let _lock = self.lock_checked()?;
+        self.core
+            .erp_cache()
+            .observe_generation(self.namespace, generation)
     }
 }
 
@@ -1230,11 +1289,12 @@ impl Core {
         transport: &mut dyn ErpTransport,
         request: &SweepRequest,
     ) -> Result<SweepReport, CacheIoError> {
-        self.erp_namespace_allowed(namespace)?;
+        let epoch = self.erp_gate_epoch(namespace)?;
         Ok(run_sweep(
             &CoreSweepStore {
                 core: self,
                 namespace,
+                epoch,
             },
             transport,
             request,
@@ -1353,6 +1413,7 @@ pub(crate) fn run_sweep(
     };
     let mut steps = plan.steps;
     let mut skipped = plan.skipped;
+    let mut deferred_popups = plan.deferred_popups;
     let mut outcomes: Vec<StepOutcome> = Vec::new();
     let mut changes: Vec<InboxChange> = Vec::new();
     let mut aborted: Option<FailureKind> = None;
@@ -1472,8 +1533,8 @@ pub(crate) fn run_sweep(
                 StepStatus::Stored { suspect_empty }
             }
             CacheOpResult::Ingest(Ok(IngestOutcome::KeepExisting { reason })) => {
-                if reason == KeepReason::SessionExpired {
-                    aborted = Some(FailureKind::SessionExpired);
+                if let Some(kind) = keep_reason_abort(reason) {
+                    aborted = Some(kind);
                 }
                 StepStatus::KeptExisting { reason }
             }
@@ -1489,17 +1550,41 @@ pub(crate) fn run_sweep(
             },
             _ => StepStatus::RefusedExcluded,
         };
+        // Popup expansion source: a stored parent's fresh payload,
+        // or — when the guard kept the existing cache (drift/empty
+        // over good) and the sweep is not aborting — the previous
+        // payload it kept. The planner normally already expanded
+        // from that same cached parent, and expansion dedupes
+        // against attempted/queued/skipped keys; the kept path
+        // covers a snapshot that could not read the parent payload
+        // (deferred popups) while this step's read could.
+        let expansion_payload = stored_payload.or_else(|| {
+            if matches!(status, StepStatus::KeptExisting { .. }) && aborted.is_none() {
+                previous
+            } else {
+                None
+            }
+        });
+        // A suspect-empty parent lists no courses because the parse
+        // may have missed them, not because there are none: its
+        // popups stay deferred below instead of being reported as
+        // expanded-and-judged.
+        let suspect_empty_parent = matches!(
+            status,
+            StepStatus::Stored {
+                suspect_empty: true
+            }
+        );
         outcomes.push(StepOutcome {
             key: step.key.clone(),
             due: step.due,
             status,
         });
 
-        // Popup expansion: a stored parent may list course codes the
-        // planner never saw (first fetch, new enrolment). Their popup
-        // steps go immediately behind the parent — parent first,
-        // always — under the same TTL verdict as planned popups.
-        if let Some(payload) = stored_payload {
+        // Popup steps go immediately behind the parent — parent
+        // first, always — under the same TTL verdict as planned
+        // popups.
+        if let Some(payload) = expansion_payload {
             let expanded = expand_popups(
                 &pages,
                 store,
@@ -1514,6 +1599,20 @@ pub(crate) fn run_sweep(
             for (offset, expanded_step) in expanded.into_iter().enumerate() {
                 steps.insert(cursor + offset, expanded_step);
             }
+            // This parent's course-keyed popups were expanded (or
+            // judged fresh/invalid into `skipped`): no longer
+            // deferred, whatever their steps go on to do — unless
+            // the parent stored suspect-empty, when no course list
+            // was actually judged.
+            if !suspect_empty_parent {
+                deferred_popups.retain(|name| {
+                    !pages.iter().any(|popup| {
+                        popup.name == *name
+                            && popup.nav.popup_of == Some(page.name)
+                            && popup.args == ["course_code"]
+                    })
+                });
+            }
         }
     }
 
@@ -1523,6 +1622,7 @@ pub(crate) fn run_sweep(
         skipped,
         changes,
         aborted,
+        deferred_popups,
     }
 }
 
@@ -1552,12 +1652,18 @@ fn expand_popups(
         let mut seen: HashSet<String> = HashSet::new();
         for raw in course_codes(payload) {
             let Some(code) = valid_course_code(&raw) else {
-                skipped.push(SkippedPage {
-                    key: PageKey::popup(popup.name, raw.trim()),
-                    reason: SkipReason::InvalidCourseCode {
-                        course_code: raw.trim().to_string(),
-                    },
-                });
+                // One refusal per distinct bad code: the planner may
+                // already have recorded this exact code from the
+                // cached parent, and this payload may list it twice.
+                let key = PageKey::popup(popup.name, raw.trim());
+                if !skipped.iter().any(|skip| skip.key == key) {
+                    skipped.push(SkippedPage {
+                        key,
+                        reason: SkipReason::InvalidCourseCode {
+                            course_code: raw.trim().to_string(),
+                        },
+                    });
+                }
                 continue;
             };
             if !seen.insert(code.clone()) {

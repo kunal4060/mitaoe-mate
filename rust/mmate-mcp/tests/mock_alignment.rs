@@ -357,7 +357,11 @@ fn mock_shapes_mirror_erp_proto_field_names() {
     // printed text, never a link, and the row is not cancelled.
     assert_eq!(row["receipt_date"], "2026-01-05");
     assert_eq!(row["receipt_no"], "DEMO-RCPT-1");
-    assert_eq!(row["cancelled"], "NO");
+    // Every mock row, not just the first: a cancelled row is void
+    // and must never ride in the demo payload as a countable row.
+    for row in fees["academic"]["rows"].as_array().expect("rows") {
+        assert_eq!(row["cancelled"], "NO", "{row}");
+    }
     assert_eq!(fees["hostel"], Value::Null);
 
     // Notice / NoticeAttachment; session href dropped to url: null.
@@ -504,6 +508,30 @@ fn mock_shapes_mirror_erp_proto_field_names() {
             "{name} duplicates fetched_at_unix inside data"
         );
     }
+}
+
+#[test]
+fn fees_tool_description_states_cancelled_void_and_no_payment() {
+    // The description is the instruction an AI client totals fees
+    // by: if the cancelled-void / no-payment wording regresses,
+    // a cancelled row gets counted and a payment gets implied.
+    let (mut server, _init) = demo_server();
+    let listed = rpc(
+        &mut server,
+        json!({"jsonrpc": "2.0", "id": 3, "method": "tools/list"}),
+    );
+    let fees = listed["result"]["tools"]
+        .as_array()
+        .expect("tools")
+        .iter()
+        .find(|tool| tool["name"] == "fees_readonly")
+        .expect("fees_readonly tool");
+    let description = fees["description"].as_str().expect("description");
+    assert!(
+        description.contains("cancelled YES is void"),
+        "{description}"
+    );
+    assert!(description.contains("no payment"), "{description}");
 }
 
 #[test]

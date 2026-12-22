@@ -201,10 +201,16 @@ fun rememberNow(periodMs: Long = 60_000, refreshKey: Any? = null): State<Long> =
     produceState(nowMs(), periodMs.coerceAtLeast(1L), Foreground.resumes, refreshKey) {
         value = nowMs()
         while (true) {
-            val target = nextTickMs(nowMs(), periodMs.coerceAtLeast(1L))
+            val period = periodMs.coerceAtLeast(1L)
+            val target = nextTickMs(nowMs(), period)
             while (true) {
                 val remaining = target - nowMs()
                 if (remaining <= 0L) break
+                // remaining starts <= period (next boundary), so a larger
+                // value means the wall clock jumped backwards during the
+                // monotonic delay: waiting it out left the shown time stale
+                // for the whole jump. Break to re-read and re-target.
+                if (remaining > period) break
                 delay(remaining)
             }
             value = nowMs()

@@ -4,9 +4,17 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import mitaoemate.ui.Button
@@ -86,10 +94,13 @@ internal fun registrationUnavailableReason(
     writeEnabled: Boolean = REGISTRATION_WRITE_ENABLED,
 ): String? = when {
     demoAccount -> "Registration is not available on the demo account."
-    !writeEnabled -> "Registration from the app is not switched on yet. Use the ERP portal."
+    // Served state before the feature flag: telling an already-registered (or
+    // closed-form) student "not switched on yet, use the ERP portal" implies
+    // they still need to register there, when the ERP has already answered.
     state == RegistrationFormStateUi.AlreadyRegistered ->
         "Already registered in the ERP — nothing to submit."
     state == RegistrationFormStateUi.Closed -> "Registration is not open in the ERP right now."
+    !writeEnabled -> "Registration from the app is not switched on yet. Use the ERP portal."
     else -> null
 }
 
@@ -108,8 +119,23 @@ fun RegistrationConfirmationScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    // One tap, one confirmation: latch on the first press so a double-tap (or a
+    // tap while the parent is still submitting) cannot invoke onConfirm twice
+    // and race the Rust one-POST permit from two coroutines. Saveable, and
+    // bound to the fingerprint it confirmed: plain remember lost the latch on
+    // rotation/process recreation mid-submit and re-offered the button, while
+    // a restored latch for a *different* summary must not block (or claim) a
+    // confirmation the student has not given for it. Stored as text: a Long?
+    // is not saveable on every platform this common code runs on.
+    var confirmedFor by rememberSaveable { mutableStateOf<String?>(null) }
+    val confirmed = confirmedFor == summary.fingerprint.toString()
+    // Keyed by fingerprint: a new summary in place must start at its top, not at
+    // the previous summary's scroll offset with its first lines already passed.
+    val scroll = remember(summary.fingerprint) { ScrollState(0) }
     Column(
-        modifier.fillMaxWidth().padding(Space.md).testTag("registration.confirm"),
+        // Scrollable: a long mandatory summary must never push the confirm/back
+        // buttons off-screen where they cannot be reached at all.
+        modifier.fillMaxWidth().verticalScroll(scroll).padding(Space.md).testTag("registration.confirm"),
         verticalArrangement = Arrangement.spacedBy(Space.sm),
     ) {
         Text(
@@ -121,7 +147,16 @@ fun RegistrationConfirmationScreen(
                 "There is no undo in the app.",
             style = MaterialTheme.typography.bodyMedium,
         )
-        RegistrationSummarySection("You are registering", summary.selected)
+        if (summary.selected.isEmpty()) {
+            // No submit is offered for an empty selection; say so instead of an
+            // empty "You are registering" heading with only a Back button.
+            Text(
+                "Nothing is selected, so there is nothing to submit. Go back and choose first.",
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        } else {
+            RegistrationSummarySection("You are registering", summary.selected)
+        }
         if (summary.alreadyRegistered.isNotEmpty()) {
             RegistrationSummarySection(
                 "Already registered — this submit cannot change these",
@@ -139,14 +174,31 @@ fun RegistrationConfirmationScreen(
             Text(reason, style = MaterialTheme.typography.bodyMedium)
         }
         if (registrationSubmitOffer(state, summary.selected.size, demoAccount)) {
+            val submit: (() -> Unit)? = if (confirmed) null else {
+                {
+                    // Re-check inside the lambda, not only at composition: a
+                    // second tap dispatched before recomposition disables the
+                    // button still holds this lambda, and without the guard it
+                    // invoked onConfirm a second time. The snapshot read here
+                    // already sees the first tap's latch.
+                    if (confirmedFor != summary.fingerprint.toString()) {
+                        confirmedFor = summary.fingerprint.toString()
+                        onConfirm(summary.fingerprint)
+                    }
+                }
+            }
             Button(
-                onPress = { onConfirm(summary.fingerprint) },
+                onPress = submit,
                 modifier = Modifier.fillMaxWidth().testTag("registration.confirm.submit"),
                 variant = ButtonVariant.Danger,
-            ) { Text("Submit registration once") }
+            ) { Text(if (confirmed) "Submitting…" else "Submit registration once") }
         }
         Button(
-            onPress = onBack,
+            // Disabled once confirmed, as on the OD seam: leaving mid-submit
+            // and re-entering composed a fresh latch and offered a second
+            // confirmation while the first POST was still in flight. The
+            // parent owns the transition out (unknown/success), not Back.
+            onPress = if (confirmed) null else onBack,
             modifier = Modifier.fillMaxWidth().testTag("registration.confirm.back"),
             variant = ButtonVariant.Outline,
         ) { Text("Back — do not submit") }
@@ -174,7 +226,9 @@ fun RegistrationUnknownOutcomeWarning(
     modifier: Modifier = Modifier,
 ) {
     Column(
-        modifier.fillMaxWidth().padding(Space.md).testTag("registration.unknown"),
+        // Scrollable, as on the confirmation screen: at large font scales the
+        // warning must not push the only way forward off-screen.
+        modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(Space.md).testTag("registration.unknown"),
         verticalArrangement = Arrangement.spacedBy(Space.sm),
     ) {
         Text("Registration outcome unknown", style = MaterialTheme.typography.titleLarge)

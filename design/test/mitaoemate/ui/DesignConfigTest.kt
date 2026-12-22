@@ -518,9 +518,13 @@ class DesignConfigTest {
         val pastCap = assertNotNull(ThemeParam("k", "K", 2500f, min = 2000f, max = 3000f).sanitizedOrNull())
         assertEquals(0f, pastCap.min)
         assertEquals(1f, pastCap.max)
+        // The default clamps into the fallback range too, not just the bounds:
+        // an unclamped 2500 default would sit outside its own 0..1 slider.
+        assertEquals(1f, pastCap.default)
         val belowCap = assertNotNull(ThemeParam("k", "K", -2500f, min = -3000f, max = -2000f).sanitizedOrNull())
         assertEquals(0f, belowCap.min)
         assertEquals(1f, belowCap.max)
+        assertEquals(0f, belowCap.default)
         // The renderer-side read resolves the same declaration the same way:
         // param() used to collapse these to a constant bound (5, 2, 2000),
         // so the studio slider moved a value the renderer never saw.

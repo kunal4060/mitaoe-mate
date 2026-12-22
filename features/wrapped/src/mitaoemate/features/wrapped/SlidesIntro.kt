@@ -50,7 +50,8 @@ internal fun openingSlide(r: WrappedReport) = Slide("opening", Ink.Accent, fixed
             Text(facts, color = ink.text, style = type(13f, 600, -0.01f, 1.2f), maxLines = 2)
         }
         Hero(badge(r), animate = animate, Modifier.fillMaxWidth().weight(1f).padding(top = 10.dp, bottom = 6.dp).heightIn(min = 96.dp))
-        if (r.courseCodes.isNotEmpty()) Ticker(r.courseCodes, animate = animate)
+        val codes = r.courseCodes.filter { it.isNotBlank() }
+        if (codes.isNotEmpty()) Ticker(codes, animate = animate)
         val tall = LocalFrame.current.height >= TALL_FRAME
         H("${shortName(r.semesterName)},\nwrapped", if (tall) 58f else fits(48f, 40f), Modifier.padding(top = if (tall) 18.dp else 14.dp))
         P(c.shownName?.let { "$it, let's check the receipts." } ?: "Let's check the receipts.", 15f, top = 8)
@@ -124,17 +125,19 @@ private fun WrappedGuess.label() = to?.let { "$from–$it%" } ?: "$from%+"
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 internal fun attendanceSlide(r: WrappedReport): Slide? {
-    val a = r.attendance?.takeIf { it.counted > 0 } ?: return null
+    val a = r.attendance?.takeIf { it.counted > 0 && it.percent in 0..100 && it.attended in 0..it.counted } ?: return null
     val od = a.onDuty.takeIf { it > 0 }
     val o = r.onDuty
-    val pending = Pending("Skip", { !it.guessed }) {
+    // No guess ranges, no guessing moment: the slide opens revealed
+    // instead of asking for a tap on pills that do not exist.
+    val pending = if (a.guesses.isEmpty()) null else Pending("Skip", { !it.guessed }) {
         it.guess = null
         it.guessed = true
     }
     return Slide("attendance", Ink.Success, tiles = listOf(Tile(Ink.Success, "${a.percent}%", "attendance" + (od?.let { ", $it on OD" } ?: ""))), fixed = false, pending = pending) { c ->
         val ink = LocalInks.current
         val haptics = rememberHaptics()
-        val revealed = c.guessed
+        val revealed = c.guessed || a.guesses.isEmpty()
         val picked = c.state.guess?.let { a.guesses.getOrNull(it) }
         Flow {
             when {
@@ -191,7 +194,11 @@ internal fun attendanceSlide(r: WrappedReport): Slide? {
             if (revealed && od != null) {
                 val top = o?.top?.firstOrNull()
                 Chip(
-                    if (o != null) listOfNotNull("${o.classes} on OD", count(o.days, "day"), top?.let { "most in ${titled(it.name)}" }).joinToString(" · ") else "$od on OD",
+                    if (o != null) listOfNotNull(
+                        o.classes.takeIf { it > 0 }?.let { "$it on OD" },
+                        o.days.takeIf { it > 0 }?.let { count(it, "day") },
+                        top?.name?.takeIf { it.isNotBlank() }?.let { "most in ${titled(it)}" },
+                    ).joinToString(" · ").ifEmpty { "$od on OD" } else "$od on OD",
                     Modifier.padding(top = 10.dp).align(Alignment.CenterHorizontally),
                 )
             }
@@ -276,6 +283,9 @@ private fun Pills(guesses: List<WrappedGuess>, picked: Int?, revealed: Boolean, 
                         }
                     }
                 }
+                // An odd last pill kept half width, as MiniRow's rows do,
+                // instead of stretching across the whole row.
+                if (pair.size == 1) Spacer(Modifier.weight(1f))
             }
         }
     }

@@ -9,15 +9,21 @@ use super::html::{
     Attrs, Tag, Tags, decode_entities, find_element_end, find_first, for_each_element,
     for_each_row_cells,
 };
-use super::word_text;
+use super::{is_hidden_element, without_templates, word_text};
 use crate::types::{ProfileField, ProfileGroup, ProfileSection, StudentProfile};
 
 pub fn parse_profile(html: &str, now_unix: u64) -> StudentProfile {
+    // A profile section, photo or name parked in a `<template>` is
+    // inert markup, not the student's record.
+    let html = without_templates(html);
+    let html = &*html;
     let header = header_fields(html);
     let header_value = |key: &str| {
         header
             .iter()
-            .find(|(label, _)| label.eq_ignore_ascii_case(key))
+            // An empty first value (a label pair VTOP left blank) must
+            // not mask a filled repeat of the same label.
+            .find(|(label, value)| label.eq_ignore_ascii_case(key) && !value.trim().is_empty())
             .map_or_default(|(_, value)| value.clone())
     };
     let mut sections = Vec::new();
@@ -81,6 +87,14 @@ fn looks_like_student_name(text: &str) -> bool {
     if text.contains(':') || text.contains('!') || text.contains('?') {
         return false;
     }
+    // A year, a regno or an email in a short `<p>` is not a name, and
+    // taking it would mask the STUDENT NAME field below.
+    if text.contains('@')
+        || text.bytes().any(|byte| byte.is_ascii_digit())
+        || !text.chars().any(char::is_alphabetic)
+    {
+        return false;
+    }
     if text.split_whitespace().count() > 10 {
         return false;
     }
@@ -94,25 +108,50 @@ fn looks_like_student_name(text: &str) -> bool {
 /// accordion bodies so banners never mask the student's name.
 fn header_name(html: &str) -> String {
     let mut tags = Tags::new(html);
+    // Open elements and whether each is hidden: a name the page keeps
+    // in a `display:none` block (or under one) is not the header name.
+    let mut open: Vec<(&str, bool)> = Vec::new();
     while let Some(tok) = tags.next() {
-        let Tag::Start {
-            name, attrs, after, ..
-        } = tok
-        else {
-            continue;
-        };
-        if is_alert_or_notice(attrs) || attrs.has_class("accordion-item") {
-            let (_, elem_end) = find_element_end(html, name, after);
-            tags.set_pos(elem_end);
-            continue;
-        }
-        if name.eq_ignore_ascii_case("p") {
-            let (inner_end, elem_end) = find_element_end(html, name, after);
-            let inner = html.get(after..inner_end).unwrap_or("");
-            tags.set_pos(elem_end);
-            let text = word_text(inner);
-            if looks_like_student_name(&text) {
-                return text;
+        match tok {
+            Tag::Start {
+                name, attrs, after, ..
+            } => {
+                if is_alert_or_notice(attrs) || attrs.has_class("accordion-item") {
+                    let (_, elem_end) = find_element_end(html, name, after);
+                    tags.set_pos(elem_end);
+                    continue;
+                }
+                if name.eq_ignore_ascii_case("p") {
+                    let hidden =
+                        is_hidden_element(attrs) || open.iter().any(|(_, hidden)| *hidden);
+                    let (inner_end, elem_end) = find_element_end(html, name, after);
+                    let inner = html.get(after..inner_end).unwrap_or("");
+                    tags.set_pos(elem_end);
+                    if !hidden {
+                        let text = word_text(inner);
+                        if looks_like_student_name(&text) {
+                            return text;
+                        }
+                    }
+                    continue;
+                }
+                if ![
+                    "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta",
+                    "param", "source", "track", "wbr",
+                ]
+                .iter()
+                .any(|void| name.eq_ignore_ascii_case(void))
+                {
+                    open.push((name, is_hidden_element(attrs)));
+                }
+            }
+            Tag::End { name, .. } => {
+                if let Some(at) = open
+                    .iter()
+                    .rposition(|(open_name, _)| open_name.eq_ignore_ascii_case(name))
+                {
+                    open.truncate(at);
+                }
             }
         }
     }
@@ -175,13 +214,25 @@ pub(crate) fn groups(html: &str) -> Vec<ProfileGroup> {
     groups
 }
 
-/// The first value labelled `label` (any case) in any section.
+/// The first value labelled `label` (any case) in any section. Table
+/// labels carry the header card's trailing colon on some pages
+/// (`STUDENT NAME:`), so it is not part of the label being matched.
 fn field(sections: &[ProfileSection], label: &str) -> String {
     sections
         .iter()
         .flat_map(|section| &section.groups)
         .flat_map(|group| &group.fields)
-        .find(|field| field.label.eq_ignore_ascii_case(label))
+        // An empty first value must not mask a filled repeat of the
+        // same label, as in the header card lookup above.
+        .find(|field| {
+            !field.value.trim().is_empty()
+                && field
+                    .label
+                    .trim()
+                    .trim_end_matches(':')
+                    .trim()
+                    .eq_ignore_ascii_case(label)
+        })
         .map_or_default(|field| field.value.clone())
 }
 
@@ -190,6 +241,28 @@ fn field(sections: &[ProfileSection], label: &str) -> String {
 /// spelling counts alongside `data:image/...;base64,...`; the scheme,
 /// media type and `base64` marker are case-insensitive.
 fn photo(html: &str) -> String {
+    // VTOP's own spelling is `data:null`, so it wins over a generic
+    // inline `data:image/...` earlier in the page (a logo or icon is
+    // not the student's photo); the generic form is the fallback.
+    // Data that is not base64 at all is skipped, so a broken inline
+    // image does not mask a later real photo.
+    fn is_base64(data: &str) -> bool {
+        let bytes = data.as_bytes();
+        if bytes.is_empty() || bytes.len() % 4 == 1 {
+            return false;
+        }
+        let padding = bytes.iter().rev().take_while(|byte| **byte == b'=').count();
+        padding <= 2
+            && bytes
+                .get(..bytes.len() - padding)
+                .unwrap_or_default()
+                .iter()
+                .all(|byte| {
+                    byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/' | b'-' | b'_')
+                })
+    }
+
+    let mut fallback = String::new();
     for tok in Tags::new(html) {
         if let Tag::Start { name, attrs, .. } = tok
             && name.eq_ignore_ascii_case("img")
@@ -198,19 +271,26 @@ fn photo(html: &str) -> String {
         {
             let mut parts = header.split(';');
             let media_type = parts.next().unwrap_or_default().trim();
-            let is_photo_type = media_type
+            let is_vtop_photo = media_type.eq_ignore_ascii_case("data:null");
+            let is_image = media_type
                 .get(..11)
-                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("data:image/"))
-                || media_type.eq_ignore_ascii_case("data:null");
-            if is_photo_type && parts.any(|part| part.trim().eq_ignore_ascii_case("base64")) {
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("data:image/"));
+            if (is_vtop_photo || is_image)
+                && parts.any(|part| part.trim().eq_ignore_ascii_case("base64"))
+            {
                 let data: String = data.chars().filter(|c| !c.is_whitespace()).collect();
-                if !data.is_empty() {
-                    return data;
+                if is_base64(&data) {
+                    if is_vtop_photo {
+                        return data;
+                    }
+                    if fallback.is_empty() {
+                        fallback = data;
+                    }
                 }
             }
         }
     }
-    String::new()
+    fallback
 }
 
 #[cfg(test)]
@@ -219,7 +299,7 @@ mod tests {
 
     #[test]
     fn reads_the_header_groups_and_photo() {
-        let html = r#"<div><img src="data:null;base64,/9j/AB CD=" /><p> JANE DOE </p>
+        let html = r#"<div><img src="data:null;base64,/9j/AB C=" /><p> JANE DOE </p>
             <label>REGISTER NUMBER:</label> <label>24ABC0001</label>
             <label>PROGRAM &amp; BRANCH:</label> <label>BTECH - CSE</label></div>
             <div class="accordion-item"><h2 class="accordion-header"><button><strong>PERSONAL
@@ -232,7 +312,7 @@ mod tests {
         assert_eq!(profile.name, "JANE DOE");
         assert_eq!(profile.registration_number, "24ABC0001");
         assert_eq!(profile.program, "BTECH - CSE");
-        assert_eq!(profile.photo, "/9j/ABCD=");
+        assert_eq!(profile.photo, "/9j/ABC=");
         assert_eq!(profile.sections.len(), 1);
         let section = &profile.sections[0];
         assert_eq!(section.title, "PERSONAL INFORMATION");
@@ -290,5 +370,55 @@ mod tests {
         assert_eq!(profile.vit_email, "jane@vitapstudent.ac.in");
         assert_eq!(profile.program, "BTECH - CSE");
         assert_eq!(profile.school, "SCOPE");
+    }
+
+    #[test]
+    fn empty_header_value_and_non_name_paragraphs_do_not_mask_real_fields() {
+        let html = r#"
+            <p>2026-27</p><p>jane.24abc0001@vitapstudent.ac.in</p>
+            <label>REGISTER NUMBER:</label><label></label>
+            <label>REGISTER NUMBER:</label><label>24ABC0001</label>
+            <div class="accordion-item">
+                <h2 class="accordion-header">PERSONAL INFORMATION</h2>
+                <table><tr><td>STUDENT NAME:</td><td>JANE DOE</td></tr></table>
+            </div>
+        "#;
+        let profile = parse_profile(html, 0);
+        assert_eq!(profile.name, "JANE DOE");
+        assert_eq!(profile.registration_number, "24ABC0001");
+    }
+
+    #[test]
+    fn vtop_photo_beats_an_earlier_inline_logo_and_broken_data_is_skipped() {
+        let html = r#"<img src="data:image/png;base64,iVBORw0KGgo=" />
+            <img src="data:null;base64,not!base64" />
+            <img src="data:null;base64,/9j/XYZ=" />"#;
+        assert_eq!(parse_profile(html, 0).photo, "/9j/XYZ=");
+        // The generic inline image is still the fallback on its own.
+        let html = r#"<img src="data:image/png;base64,iVBORw0KGgo=" />"#;
+        assert_eq!(parse_profile(html, 0).photo, "iVBORw0KGgo=");
+    }
+
+    #[test]
+    fn template_and_hidden_names_do_not_mask_the_student() {
+        let html = r#"
+            <template><p>STALE NAME</p>
+              <div class="accordion-item"><h2 class="accordion-header">OLD</h2>
+              <table><tr><td>STUDENT NAME</td><td>STALE NAME</td></tr></table></div>
+            </template>
+            <div style="display:none"><p>HIDDEN NAME</p></div>
+            <p class="d-none">ALSO HIDDEN</p>
+            <div class="accordion-item">
+                <h2 class="accordion-header">PERSONAL INFORMATION</h2>
+                <table>
+                  <tr><td>STUDENT NAME</td><td></td></tr>
+                  <tr><td>STUDENT NAME</td><td>JANE DOE</td></tr>
+                </table>
+            </div>
+        "#;
+        let profile = parse_profile(html, 0);
+        assert_eq!(profile.name, "JANE DOE");
+        assert_eq!(profile.sections.len(), 1);
+        assert_eq!(profile.sections[0].title, "PERSONAL INFORMATION");
     }
 }

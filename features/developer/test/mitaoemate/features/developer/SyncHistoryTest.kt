@@ -85,4 +85,14 @@ class SyncHistoryTest {
             assertTrue(':' in text, text)
         }
     }
+
+    @Test
+    fun atTextCarriesTheYearOutsideThisYear() {
+        // now is mid-November 2023 (IST): 400 days back is 2022 and must
+        // say so; 30 days back is this year and must not gain a year.
+        val now = 1_700_000_000_000L
+        val dayMs = 86_400_000L
+        assertTrue(atText(now - 400 * dayMs, h24 = true, now = now).contains(" 2022 "), atText(now - 400 * dayMs, h24 = true, now = now))
+        assertFalse(atText(now - 30 * dayMs, h24 = true, now = now).contains("2023"), atText(now - 30 * dayMs, h24 = true, now = now))
+    }
 }

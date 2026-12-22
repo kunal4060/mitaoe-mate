@@ -18,6 +18,7 @@ import com.composables.icons.lucide.Info
 import com.composables.icons.lucide.Lucide
 import mitaoemate.data.AppStore
 import mitaoemate.data.demo
+import mitaoemate.data.username
 import mitaoemate.ui.AppTheme
 import mitaoemate.ui.Space
 
@@ -29,7 +30,11 @@ import mitaoemate.ui.Space
  */
 @Composable
 internal fun DemoDataLabel(modifier: Modifier = Modifier) {
-    if (!AppStore.view.account.demo) return
+    // By identity too, not standing alone: DEMO2026 can be named before its
+    // standing flips to Demo (sign-in transition), and that window must not
+    // present the fictional bundle unlabelled as if it were ERP data.
+    val account = AppStore.view.account
+    if (!account.demo && !account.username?.trim().equals("DEMO2026", ignoreCase = true)) return
     val tone = AppTheme.tones.warning
     Row(
         modifier.fillMaxWidth().background(tone.subtle, MaterialTheme.shapes.medium)
@@ -39,7 +44,7 @@ internal fun DemoDataLabel(modifier: Modifier = Modifier) {
     ) {
         Icon(Lucide.Info, null, Modifier.size(18.dp), tint = tone.onSubtle)
         Text(
-            "Demo data — not your ERP data. ERP sync isn't wired yet, so this profile is fictional.",
+            "Demo data — not your ERP data. This profile is fictional sample data.",
             style = MaterialTheme.typography.bodySmall,
             color = tone.onSubtle,
         )

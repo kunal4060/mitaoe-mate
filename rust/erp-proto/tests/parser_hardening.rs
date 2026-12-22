@@ -1,8 +1,10 @@
-//! Phase G data-layer hardening contracts for the recon-verified
-//! parsers: attendance (overall/per-subject/date-wise), timetable
-//! (Mon–Sat, course-code only), internal marks
-//! (Assessment/Obtained/Max), fees (read-only display columns only —
-//! payment is permanently out), notices, exam timetable and holidays.
+//! Phase G data-layer hardening contracts. Captured shapes (22 Dec
+//! 2026) and uncaptured assumptions are mixed here and must not be
+//! conflated: attendance/timetable/exam-timetable headers were
+//! captured, while the internal-marks component popup
+//! (Assessment/Obtained/Max — real internal-marks pages print
+//! obtained only, no max) was not. Fees are read-only display
+//! columns only — payment is permanently out.
 //!
 //! Fixtures are MOCK (invented values encoding the verified columns).
 //! These tests pin what malformed, empty and drifted bodies do:

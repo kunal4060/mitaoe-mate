@@ -336,11 +336,18 @@ impl<C: CoreData> Server<C> {
                 "initialize requires a protocolVersion string".to_string(),
             ));
         };
-        if params
+        // Required, not optional-when-present: a missing
+        // capabilities object used to bind identity anyway, so the
+        // one initialize slot was consumed by a request the spec
+        // says is malformed.
+        if !params
             .get("capabilities")
-            .is_some_and(|capabilities| !capabilities.is_object())
+            .is_some_and(|capabilities| capabilities.is_object())
         {
-            return Err((-32602, "capabilities must be an object".to_string()));
+            return Err((
+                -32602,
+                "initialize requires a capabilities object".to_string(),
+            ));
         }
         let client_id = params
             .get("clientInfo")
@@ -354,9 +361,17 @@ impl<C: CoreData> Server<C> {
                 "initialize requires clientInfo.name (non-empty, display-safe)".to_string(),
             ));
         };
+        // Ask the core before mutating session state, panic-guarded
+        // like a tool call: a core that panics in `is_mock` used to
+        // unwind through initialize (killing the session) after the
+        // identity was already bound.
+        let is_mock = catch_unwind(AssertUnwindSafe(|| self.core.is_mock()))
+            .map_err(|_| (-32603, "core failed during initialize".to_string()))?;
         // Bounded and display-safe via canonical_client_id: the id is
         // cloned into every audit entry (cap 1,000), so a 1 MiB client
-        // name would otherwise pin ~1 GiB of audit memory.
+        // name would otherwise pin ~1 GiB of audit memory. An
+        // over-long name canonicalises to empty and was refused
+        // above, never truncated into another client's prefix.
         self.client_id = client_id;
         self.initialized = true;
         let version = if SUPPORTED_PROTOCOL_VERSIONS.contains(&requested) {
@@ -368,7 +383,7 @@ impl<C: CoreData> Server<C> {
         // call: per-response demo flags alone let a client that
         // only reads instructions (or a transcript of them) treat
         // this as a real ERP server until data arrives.
-        let instructions = if self.core.is_mock() {
+        let instructions = if is_mock {
             "DEMO MODE: this server's core serves invented mock data, not \
              ERP data; every result is demo-labelled and must never be \
              presented as a real student's data. Read-only tools only: \

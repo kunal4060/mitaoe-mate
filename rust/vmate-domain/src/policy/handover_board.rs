@@ -272,9 +272,12 @@ impl Board {
                 }
             }
             Some(Request::Notified { .. }) | None if expiry <= now => {
-                if self.requests.contains_key(id) {
-                    self.expire(id, expiry, now);
-                }
+                // Tombstone even a first-sight expired request: without it a
+                // later copy carrying no expiry (a tap, a push with no
+                // `expiresAt`/`at`) reads as brand new and is answered with
+                // a fresh TTL, resurrecting a request the server already
+                // let expire.
+                self.expire(id, expiry, now);
                 push(&mut effects, cancel);
             }
             Some(Request::Notified { .. }) | None if answer => {
@@ -287,6 +290,16 @@ impl Board {
                 if expiry < notified {
                     self.requests
                         .insert(id.into(), Request::Notified { expires_at: expiry });
+                    // Re-post with the sooner deadline: the standing
+                    // notification's timeout was set from the old expiry and
+                    // would otherwise stay up (and tappable) past the new one.
+                    effects.push(HandoverEffect::Notify {
+                        request_id: id.into(),
+                        notification_id: notification_id(id),
+                        expires_at: expiry,
+                        timeout_ms: expiry.saturating_sub(now).clamp(1_000, NOTIFY_TIMEOUT_MS),
+                        asker: None,
+                    });
                 }
             }
             None => {
@@ -462,7 +475,9 @@ fn push(effects: &mut Vec<HandoverEffect>, effect: HandoverEffect) {
 /// The request's Android notification id (and its tap's PendingIntent code): stable per request,
 /// from Java's `String.hashCode`, so a notification an older app posted is still cancelled.
 pub fn notification_id(id: &str) -> i32 {
-    let hash = id.encode_utf16().fold(0i32, |hash, unit| {
+    // The board's canonical spelling is the trimmed id, so a padded spelling
+    // computed outside the board still cancels the same notification.
+    let hash = id.trim().encode_utf16().fold(0i32, |hash, unit| {
         hash.wrapping_mul(31).wrapping_add(i32::from(unit))
     });
     NOTIFICATION_BASE + (hash & NOTIFICATION_MASK)
@@ -502,8 +517,23 @@ pub fn push_asker(data: &HashMap<String, String>) -> Option<HandoverAsker> {
             !c.is_control()
                 && !matches!(
                     c,
-                    '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+                    '\u{00ad}'
+                        | '\u{034f}'
+                        | '\u{061c}'
+                        | '\u{115f}'..='\u{1160}'
+                        | '\u{17b4}'..='\u{17b5}'
+                        | '\u{180e}'
+                        | '\u{200b}'..='\u{200f}'
+                        | '\u{2028}'..='\u{202e}'
+                        | '\u{2060}'..='\u{206f}'
+                        | '\u{2800}'
+                        | '\u{fe00}'..='\u{fe0f}'
                         | '\u{feff}'
+                        | '\u{fff9}'..='\u{fffb}'
+                        | '\u{fffc}'
+                        | '\u{e0001}'
+                        | '\u{e0020}'..='\u{e007f}'
+                        | '\u{e0100}'..='\u{e01ef}'
                 )
         })
         .take(128)
@@ -540,3 +570,43 @@ pub fn push_asker(data: &HashMap<String, String>) -> Option<HandoverAsker> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod tombstone_tests {
+    use super::*;
+
+    #[test]
+    fn first_sight_expired_request_is_tombstoned_against_no_expiry_copies() {
+        let mut board = Board::default();
+        let _ = board.arrived("req-past", Some(9_999), Wake::Away, 10_000);
+        assert_eq!(
+            board.get("req-past"),
+            Some(Request::Done { expires_at: 9_999 })
+        );
+        // A later copy with no expiry is a duplicate, not a fresh request
+        // with a new TTL to answer.
+        let dup = board.arrived("req-past", None, Wake::Shown, 10_500);
+        assert!(
+            !dup.iter()
+                .any(|e| matches!(e, HandoverEffect::Answer { .. })),
+            "{dup:?}"
+        );
+    }
+
+    #[test]
+    fn a_shortened_expiry_reposts_the_notification_with_the_sooner_timeout() {
+        let mut board = Board::default();
+        let _ = board.arrived("req", Some(121_000), Wake::Away, 1_000);
+        let effects = board.arrived("req", Some(5_000), Wake::Away, 1_000);
+        assert_eq!(
+            effects,
+            [HandoverEffect::Notify {
+                request_id: "req".into(),
+                notification_id: notification_id("req"),
+                expires_at: 5_000,
+                timeout_ms: 4_000,
+                asker: None,
+            }]
+        );
+    }
+}

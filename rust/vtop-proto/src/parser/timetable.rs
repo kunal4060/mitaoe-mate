@@ -3,7 +3,7 @@
 
 use std::borrow::Cow;
 
-use super::compact_text;
+use super::{compact_text, is_hidden_element, without_templates};
 use super::html::{
     Tag, Tags, compact_text_cow, find_first, find_header, first_text_node, for_each_element,
     is_table, is_table_section_tag, is_td, is_th, is_tr, last_word, normalize_header,
@@ -82,7 +82,11 @@ impl Registration {
 
     #[inline]
     fn lookup(&self, code: &str, kind: crate::CourseTypeKind) -> (&str, &str, &str) {
-        if let Some(entry) = self.by_code.iter().find(|e| e.code == code) {
+        if let Some(entry) = self
+            .by_code
+            .iter()
+            .find(|e| e.code.eq_ignore_ascii_case(code))
+        {
             let (faculty, credits) = match kind {
                 crate::CourseTypeKind::Lab => (
                     entry.lab_faculty.as_deref().unwrap_or(""),
@@ -160,7 +164,14 @@ impl Registration {
         let course_kind = crate::classify_course_type(type_str);
         let credits = last_word(credits);
 
-        if let Some(entry) = self.by_code.iter_mut().find(|e| e.code == code_str) {
+        if let Some(entry) = self
+            .by_code
+            .iter_mut()
+            .find(|e| e.code.eq_ignore_ascii_case(code_str))
+        {
+            if entry.name.is_empty() && !name_str.is_empty() {
+                entry.name = name_str.to_owned();
+            }
             let (slot_credits, slot_faculty) = match course_kind {
                 crate::CourseTypeKind::Lab => (&mut entry.lab_credits, &mut entry.lab_faculty),
                 crate::CourseTypeKind::Project => {
@@ -206,11 +217,20 @@ impl Registration {
             self.by_code.push(entry);
         }
 
-        if !self
-            .courses
-            .iter()
-            .any(|known| known.course_code == code_str && known.course_type == type_str)
-        {
+        // A repeated row for the same course component updates what the
+        // first row left blank (or stale), the way `by_code` above does;
+        // keeping the first row's empty credits would show none.
+        if let Some(known) = self.courses.iter_mut().find(|known| {
+            known.course_code.eq_ignore_ascii_case(code_str)
+                && known.course_type.eq_ignore_ascii_case(type_str)
+        }) {
+            if known.name.is_empty() && !name_str.is_empty() {
+                known.name = name_str.to_owned();
+            }
+            if !credits.is_empty() {
+                known.credits = credits;
+            }
+        } else {
             self.courses.push(TimetableCourse {
                 course_code: code_str.to_owned(),
                 name: name_str.to_owned(),
@@ -273,24 +293,18 @@ fn grid_slot(
     let p3 = parts.next();
     let p4 = parts.next();
     let p5 = parts.next();
-    let mut non_empty = usize::from(p0.is_some_and(|s| !s.is_empty()))
+    // Collected, not consumed by the count below: these pieces are
+    // part of the block.
+    let rest: Vec<&str> = parts.collect();
+    let non_empty = usize::from(p0.is_some_and(|s| !s.is_empty()))
         + usize::from(p1.is_some_and(|s| !s.is_empty()))
         + usize::from(p2.is_some_and(|s| !s.is_empty()))
         + usize::from(p3.is_some_and(|s| !s.is_empty()))
         + usize::from(p4.is_some_and(|s| !s.is_empty()))
-        + usize::from(p5.is_some_and(|s| !s.is_empty()));
+        + usize::from(p5.is_some_and(|s| !s.is_empty()))
+        + rest.iter().filter(|s| !s.is_empty()).count();
     if non_empty <= 2 {
-        for p in parts {
-            if !p.is_empty() {
-                non_empty += 1;
-                if non_empty > 2 {
-                    break;
-                }
-            }
-        }
-        if non_empty <= 2 {
-            return None;
-        }
+        return None;
     }
     let slot = p0.unwrap_or("").trim().to_owned();
     let course_code_raw = p1.unwrap_or("").trim();
@@ -299,17 +313,17 @@ fn grid_slot(
     }
     let course_type = p2.unwrap_or("").trim().to_owned();
     let room_no = p3.unwrap_or("").trim().to_owned();
-    let block = match (p4, p5) {
-        (Some(a), Some(b)) => {
-            let mut s = String::with_capacity(a.len() + 1 + b.len());
-            s.push_str(a);
-            s.push(' ');
-            s.push_str(b);
-            s
-        }
-        (Some(a), None) => a.to_owned(),
-        _ => String::new(),
-    };
+    // Everything after the room is the block (`CB-ALL`, sometimes
+    // more): keep all of it, trimmed, instead of dropping past the
+    // second piece.
+    let block = [p4, p5]
+        .into_iter()
+        .flatten()
+        .chain(rest)
+        .map(str::trim)
+        .filter(|piece| !piece.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
     let (start_time, end_time) = times.for_kind(kind).get(column).map_or_else(
         || (String::new(), String::new()),
         |(s, e)| (s.as_ref().to_owned(), e.as_ref().to_owned()),
@@ -443,7 +457,7 @@ impl<'a> GridBuilder<'a> {
         (kind, leads_pair)
     }
 
-    fn add_row(&mut self, all: &[&'a str], registration: &Registration) {
+    fn add_row(&mut self, all: &[&'a str], registration: &Registration, hidden: bool) {
         if all.len() <= 6 {
             return;
         }
@@ -484,6 +498,14 @@ impl<'a> GridBuilder<'a> {
                 if has_lead {
                     self.day = lead;
                 }
+                // A hidden class row still moves the day for the visible
+                // row after it, but its classes are not shown to the
+                // student and must not invent slots. Header time rows
+                // above are still read: they name the columns either way.
+                if hidden {
+                    self.row_index += 1;
+                    return;
+                }
                 for (column, cell) in cells.iter().enumerate().skip(1) {
                     if cell.len() <= 5 {
                         continue;
@@ -511,6 +533,10 @@ enum TableKind {
 struct RowBuf<'a> {
     in_row: bool,
     cell_start: Option<usize>,
+    /// The `<tr>` itself is not rendered.
+    hidden: bool,
+    /// The cell being read is not rendered: it keeps its column, empty.
+    cell_hidden: bool,
     has_th: bool,
     has_td: bool,
     cells: [&'a str; 16],
@@ -522,6 +548,8 @@ impl<'a> RowBuf<'a> {
     fn reset(&mut self, in_row: bool) {
         self.in_row = in_row;
         self.cell_start = None;
+        self.hidden = false;
+        self.cell_hidden = false;
         self.has_th = false;
         self.has_td = false;
         self.len = 0;
@@ -532,7 +560,12 @@ impl<'a> RowBuf<'a> {
         let Some(start) = self.cell_start.take() else {
             return;
         };
-        let slice = html.get(start..end).unwrap_or("");
+        let slice = if self.cell_hidden {
+            ""
+        } else {
+            html.get(start..end).unwrap_or("")
+        };
+        self.cell_hidden = false;
         if !self.overflow.is_empty() {
             self.overflow.push(slice);
         } else if let Some(slot) = self.cells.get_mut(self.len) {
@@ -566,13 +599,15 @@ impl<'a> RowBuf<'a> {
             TableKind::Registration => {
                 if self.has_th && !self.has_td {
                     registration.set_headers(slice);
-                } else if self.has_td {
+                } else if self.has_td && !self.hidden {
+                    // A hidden registration row (a dropped course the
+                    // page keeps in the DOM) is not a registration.
                     registration.add_row(slice);
                 }
             }
             TableKind::Grid => {
                 if self.has_td || self.has_th {
-                    grid.add_row(slice, registration);
+                    grid.add_row(slice, registration, self.hidden);
                 }
             }
         }
@@ -583,6 +618,9 @@ impl<'a> RowBuf<'a> {
 /// Streaming parse of the registration and weekly grid `<table>`
 /// elements, independent of whether `<thead>`/`<tbody>` wrappers are present.
 pub fn parse_timetable(html: &str, sem: &str, now_unix: u64) -> TimetableData {
+    // A registration or grid table parked in a `<template>` is inert.
+    let html = without_templates(html);
+    let html = &*html;
     let mut registration = Registration::default();
     let mut grid = GridBuilder::default();
 
@@ -626,7 +664,12 @@ pub fn parse_timetable(html: &str, sem: &str, now_unix: u64) -> TimetableData {
                 if is_table(name) {
                     if table_depth == 0 {
                         table_index += 1;
-                        current_kind = if attrs.eq_attr("id", "timeTableStyle") {
+                        current_kind = if is_hidden_element(attrs) {
+                            // A hidden duplicate (a stale grid or a
+                            // dropped-course list) must not mask the
+                            // visible table after it.
+                            None
+                        } else if attrs.eq_attr("id", "timeTableStyle") {
                             // A second grid table would only duplicate slots.
                             (!grid_done).then_some(TableKind::Grid)
                         } else if has_grid_id {
@@ -654,14 +697,17 @@ pub fn parse_timetable(html: &str, sem: &str, now_unix: u64) -> TimetableData {
                 if is_tr(name) {
                     row.flush(html, start, kind, &mut registration, &mut grid);
                     row.reset(true);
+                    row.hidden = is_hidden_element(attrs);
                 } else if row.in_row {
                     if is_td(name) {
                         row.close_cell(html, start);
                         row.cell_start = Some(after);
+                        row.cell_hidden = is_hidden_element(attrs);
                         row.has_td = true;
                     } else if is_th(name) {
                         row.close_cell(html, start);
                         row.cell_start = Some(after);
+                        row.cell_hidden = is_hidden_element(attrs);
                         row.has_th = true;
                     } else if is_table_section_tag(name) {
                         row.flush(html, start, kind, &mut registration, &mut grid);
@@ -737,6 +783,8 @@ pub fn parse_timetable(html: &str, sem: &str, now_unix: u64) -> TimetableData {
 /// The semester picker on the timetable page, without its "choose"
 /// placeholder, which has no value.
 pub fn parse_semid_timetable(html: &str, now_unix: u64) -> SemesterData {
+    let html = without_templates(html);
+    let html = &*html;
     let mut semesters = Vec::new();
     if let Some(select) = find_first(html, |tag, attrs| {
         tag.len() == 6
@@ -752,9 +800,15 @@ pub fn parse_semid_timetable(html: &str, now_unix: u64) -> SemesterData {
                 if id.is_empty() {
                     return;
                 }
-                let Some(name) = first_text_node(option.inner) else {
+                // An option with a value but no label is still a
+                // semester the picker offers; dropping it would make
+                // that semester unreachable.
+                let name = first_text_node(option.inner).unwrap_or("");
+                // A repeated option for the same semester is one
+                // semester, not two picker entries.
+                if semesters.iter().any(|known: &SemesterInfo| known.id == id) {
                     return;
-                };
+                }
                 semesters.push(SemesterInfo {
                     id: id.to_string(),
                     name: name.trim().replace("- AMR", ""),
@@ -1149,5 +1203,110 @@ mod tests {
         let timetable = parse_timetable(&html, "AP2026", 0);
         assert_eq!(timetable.courses.len(), 1);
         assert_eq!(timetable.slots.len(), GRID_CLASSES.len());
+    }
+
+    #[test]
+    fn duplicate_registration_row_fills_credits_and_grid_code_case_is_ignored() {
+        let row = |credits: &str| {
+            format!(
+                "<tr><td>1</td><td>General</td><td>CSE1001 - Programming (Embedded Theory)</td>\
+                 <td>{credits}</td><td>-</td><td>Regular</td><td>1</td><td>A1</td>\
+                 <td>Dr. P - SCOPE</td></tr>"
+            )
+        };
+        let grid = GRID.concat().replace("A1-CSE1001", "A1-cse1001");
+        let html = format!(
+            "<table>{}{}</table><table id=\"timeTableStyle\">{grid}</table>",
+            row(""),
+            row("3 0 0 0 3.0")
+        );
+        let timetable = parse_timetable(&html, "AP2026", 0);
+        assert_eq!(timetable.courses.len(), 1);
+        assert_eq!(timetable.courses[0].credits, "3.0");
+        let slot = timetable
+            .slots
+            .iter()
+            .find(|slot| slot.slot == "A1")
+            .expect("A1 slot");
+        assert_eq!(slot.name, "Programming");
+        assert_eq!(slot.faculty, "Dr. P - SCOPE");
+        assert_eq!(slot.credits, "3.0");
+    }
+
+    #[test]
+    fn block_keeps_every_piece_after_the_room() {
+        let rows = [
+            THEORY_START,
+            THEORY_END,
+            LAB_START,
+            LAB_END,
+            "<tr><td rowspan=2>MON</td><td>THEORY</td><td>A1-CSE1001-ETH-101-CB-ALL-NORTH</td><td></td><td></td><td></td><td></td></tr>",
+            MON_LAB,
+            TUE_THEORY,
+            TUE_LAB,
+        ];
+        let html = format!("<table id=\"timeTableStyle\">{}</table>", rows.concat());
+        let timetable = parse_timetable(&html, "AP2026", 0);
+        assert_eq!(timetable.slots[0].block, "CB ALL NORTH");
+    }
+
+    #[test]
+    fn duplicate_semester_options_are_one_semester() {
+        let html = "<select name=\"semesterSubId\">\
+            <option value=\"AP2026271\">Fall 2026-27</option>\
+            <option value=\"AP2026271\">Fall 2026-27</option>\
+            <option value=\"AP2025264\">Winter 2025-26</option></select>";
+        let data = parse_semid_timetable(html, 0);
+        assert_eq!(data.semesters.len(), 2);
+        // A value with no label is still offered; a template picker is not.
+        let html = "<template><select name=\"semesterSubId\">\
+            <option value=\"STALE\">Stale</option></select></template>\
+            <select name=\"semesterSubId\"><option value=\"AP2026271\"></option></select>";
+        let data = parse_semid_timetable(html, 0);
+        assert_eq!(data.semesters.len(), 1);
+        assert_eq!(data.semesters[0].id, "AP2026271");
+    }
+
+    #[test]
+    fn hidden_and_template_rows_do_not_invent_courses_or_slots() {
+        let registration = concat!(
+            "<table><tbody>",
+            "<tr style=\"display:none\"><td>1</td><td>General</td>",
+            "<td>CSE9999 - Dropped (Embedded Theory)</td><td>3.0</td><td>-</td>",
+            "<td>Regular</td><td>1</td><td>A1</td><td>Dr. Gone - SCOPE</td></tr>",
+            "<tr><td>2</td><td>General</td>",
+            "<td>CSE1001 - Programming (embedded theory)</td><td></td><td>-</td>",
+            "<td>Regular</td><td>1</td><td>A1</td><td>Dr. P - SCOPE</td></tr>",
+            "<tr><td>2</td><td>General</td>",
+            "<td>CSE1001 - Programming (Embedded Theory)</td><td>3.0</td><td>-</td>",
+            "<td>Regular</td><td>1</td><td>A1</td><td>Dr. P - SCOPE</td></tr>",
+            "</tbody></table>",
+        );
+        let hidden_grid = format!(
+            "<table id=\"timeTableStyle\" class=\"d-none\">{}</table>",
+            GRID.concat()
+        );
+        let html = format!(
+            "<template>{registration}</template>{registration}{hidden_grid}\
+             <table id=\"timeTableStyle\">{}{}{}{}\
+             <tr class=\"d-none\"><td rowspan=2>MON</td><td>THEORY</td>\
+             <td>A1-CSE1001-ETH-101-CB-ALL</td><td></td><td></td><td></td><td></td></tr>\
+             {}{}{}</table>",
+            THEORY_START, THEORY_END, LAB_START, LAB_END, MON_LAB, TUE_THEORY, TUE_LAB
+        );
+        let timetable = parse_timetable(&html, "AP2026", 0);
+        // The dropped course and the case-variant duplicate are not
+        // separate registrations, and the duplicate fills the credits.
+        assert_eq!(timetable.courses.len(), 1);
+        assert_eq!(timetable.courses[0].course_code, "CSE1001");
+        assert_eq!(timetable.courses[0].credits, "3.0");
+        // The hidden grid and hidden MON theory row invent no slots;
+        // the visible rows after them still read on the right day.
+        let slots: Vec<String> = timetable
+            .slots
+            .iter()
+            .map(|s| format!("{} {:?} {}", s.day, s.kind, s.slot))
+            .collect();
+        assert_eq!(slots, ["MON Lab L2", "TUE Theory B1", "TUE Lab L7"]);
     }
 }

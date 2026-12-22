@@ -744,7 +744,10 @@ fn decrypt_app_records(
                     dir,
                 )?);
                 if pt.as_slice() != [0x01, 0x00] {
-                    return Err(rec_err(format!("{dir} sent unexpected TLS alert {pt:?}")));
+                    // Never echo the decrypted alert bytes: a peer can put
+                    // up to a whole record of arbitrary bytes (newlines
+                    // included) in an alert, and this error is logged.
+                    return Err(rec_err(format!("{dir} sent unexpected TLS alert")));
                 }
                 closed = true;
             }

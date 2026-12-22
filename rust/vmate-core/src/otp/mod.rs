@@ -135,11 +135,19 @@ impl Board {
 
     /// `session` began a new challenge: an open prompt for it shows the new one.
     pub(crate) fn challenged(&self, session: u64, message: &str, issued_at: u64) {
-        if self.is_shown(session) {
-            self.prompt(session, message, issued_at);
-        } else {
-            self.touch();
-        }
+        // One locked update, not check-then-prompt: a close (cancel, signed
+        // in, password rejected) landing between the check and the prompt
+        // would be undone by the prompt reopening for a session whose
+        // challenge is over. The version bump wakes waiting calls either
+        // way, as `touch` did when no prompt was open.
+        self.update(|state| {
+            if let Some(shown) = &mut state.shown
+                && shown.session == session
+            {
+                shown.challenge.message = message.to_owned();
+                shown.challenge.issued_at = issued_at;
+            }
+        });
     }
 
     /// `session`'s prompt closes (signed in, password rejected, cancelled).

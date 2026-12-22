@@ -31,8 +31,14 @@ class AvatarInitialTest {
         assertEquals("क्", avatarInitial("क्."))
         assertEquals("क्", avatarInitial("क् student"))
         assertEquals("क्", avatarInitial("क्‍."))
+        // An emoji ZWJ sequence stops at the first emoji (the whole family
+        // would overflow the badge); only a linker+ZWJ joins a consonant.
+        assertEquals("👨", avatarInitial("👨‍👩‍👧student"))
         // A leading bidi override / zero-width space is not an initial.
         assertEquals("K", avatarInitial("\u202EKunal"))
         assertEquals("K", avatarInitial("\u200BKunal"))
+        // A leading combining mark has no base letter to sit on; it is not an
+        // initial either (it rendered as a dotted-circle glyph in the badge).
+        assertEquals("K", avatarInitial("\u0301Kunal"))
     }
 }

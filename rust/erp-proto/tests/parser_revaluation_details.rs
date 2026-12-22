@@ -1,17 +1,24 @@
-//! Revaluation Details tab parser contracts.
+//! Revaluation Details parser contracts (disabled page).
 //!
-//! Recon (21 Dec 2026, `docs/ERP-DATA-LAYER.md`) verified the tab
-//! exists under Student Complete Detail; the Examination →
-//! Revaluation Form menu item is the write side and is never parsed,
-//! applied or submitted here. Columns are unverified, so rows are
+//! The real check (22 Dec 2026,
+//! `docs/REAL-STRUCTURE-ANALYSIS-22DEC.md`) found **no Revaluation
+//! Details tab and no revaluation menu item** in the ERP, so
+//! `pagespec::REVALUATION_DETAILS` is disabled
+//! (`NavSpec::disabled()`, build_request refuses; pinned in
+//! `fixtures.rs`) and must stay disabled until a real source page
+//! is captured; applying/paying is never parsed or submitted here.
+//! These tests pin only the dormant parser's behaviour if it is
+//! ever re-enabled against a captured page. Columns are
+//! unverified, so rows are
 //! generic label/value pairs with `Status` lifted only when present
 //! and unambiguous, and an empty list (nothing applied for) is
 //! legitimate. These tests pin the distinction that matters for the
 //! cache guard: a recognised layout with no rows is `Ok(empty)`,
 //! while an unrecognised or drifted body is a typed
 //! [`ErpError::UnrecognisedLayout`] naming the page — never a panic,
-//! never silent empty, never invented data, and never a payment or
-//! apply field. The first half pins the mock-fixture fallback; the
+//! never silent empty, never invented data, and never an apply/pay
+//! affordance (a printed fee amount or payment status is read-only
+//! data carried verbatim; paying is never parsed or offered). The first half pins the mock-fixture fallback; the
 //! second half pins the real-shape HTML table extraction (generic
 //! header anchor, no mock marker). All values below are invented
 //! MOCK values; no real student data.
@@ -328,9 +335,11 @@ fn unicode_values_survive_verbatim_without_panic() {
         Some("MOCK201 Mock गणित 📌 café")
     );
 
-    // Hostile bytes in a value must never panic the parser.
+    // Hostile bytes in a value are drift (as in the real table),
+    // never stored and never a panic: dropping the result would
+    // also pass if the ESC/NUL were silently cached.
     let html = body(&row("Course=Mock\u{0}note\u{1b}[31m;Status=In Process"));
-    drop(parse_revaluation_details(&html, NOW));
+    assert_layout(parse_revaluation_details(&html, NOW));
 }
 
 #[test]
@@ -378,7 +387,7 @@ fn parsed_payload_round_trips_and_status_is_recomputed() {
 // GridView tab (thead/th, tbody rows, action links, hidden
 // viewstate) with invented values. The parser must anchor on header
 // text alone, carry fields verbatim, drop write-side columns and
-// form controls, and never invent an apply/payment field.
+// form controls, and never invent an apply/pay affordance.
 
 fn real_table(headers: &[&str], rows: &str) -> String {
     let head: String = headers.iter().map(|h| format!("<th>{h}</th>")).collect();

@@ -64,12 +64,13 @@ fn clean_downloads(files: Vec<StoredSavedFile>) -> Vec<StoredSavedFile> {
 }
 
 /// Pending downloads as they may be resumed: first entry per DownloadManager id only.
-/// Resuming a duplicated id watched one download twice, saving its file twice.
+/// Resuming a duplicated id watched one download twice, saving its file twice. A
+/// negative id is DownloadManager's failure sentinel, never a download to resume.
 fn clean_pending(pending: Vec<PendingDownload>) -> Vec<PendingDownload> {
     let mut seen = std::collections::HashSet::new();
     pending
         .into_iter()
-        .filter(|download| seen.insert(download.id))
+        .filter(|download| download.id >= 0 && seen.insert(download.id))
         .collect()
 }
 
@@ -360,6 +361,14 @@ impl Core {
     /// previous entry's file and drop (or retry) the new one, never delete the old file.
     pub fn doc_add(&self, flow: String, doc: Doc) -> Result<Vec<Doc>, CoreError> {
         traced_sync("doc_add", &flow, || {
+            // A blank id matches (and replaces) every other blank-id
+            // entry, and no rename/remove can address it alone: refuse
+            // it instead of silently dropping the previous document.
+            if doc.id.trim().is_empty() {
+                return Err(CoreError::Other {
+                    reason: "document has no id".into(),
+                });
+            }
             let (docs, ()) = self.mutate_index(true, |index| {
                 index.add(doc);
                 (true, ())
@@ -482,6 +491,9 @@ impl Core {
     /// DownloadManager download `id` started; [`Self::docs_downloads_pending`] lists it until
     /// [`Self::docs_download_finished`].
     pub fn docs_download_started(&self, flow: String, id: i64, source: String, name: String) {
+        if id < 0 {
+            return;
+        }
         self.update_pending(&flow, |pending| {
             pending.retain(|p| p.id != id);
             pending.push(PendingDownload { id, source, name });
@@ -502,7 +514,7 @@ impl Core {
         }
         traced_sync("docs_pending", &flow, || {
             let _write = self.shared.docs_write();
-            let stored = self.read_pending();
+            let stored = self.read_pending().unwrap_or_default();
             let pending = clean_pending(stored.clone());
             if pending != stored {
                 // Persist the dedupe so the duplicate id is not resumed again
@@ -521,23 +533,25 @@ impl Core {
     }
 
     /// The stored pending downloads, capped (see [`MAX_PENDING_BYTES`]);
-    /// empty when absent, unreadable or over the cap.
-    fn read_pending(&self) -> Vec<PendingDownload> {
+    /// empty when absent, `None` when unreadable or over the cap, so a
+    /// mutation never overwrites a list it could not read (a transient
+    /// read failure or a corrupt file is the only copy of what to resume).
+    fn read_pending(&self) -> Option<Vec<PendingDownload>> {
         let (bytes, _stamp) = match self
             .shared
             .fs
             .read_capped_with_stamp(&self.at(PENDING_FILE), MAX_PENDING_BYTES)
         {
             Ok(read) => read,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Some(Vec::new()),
             Err(error) => {
                 warn!(file = PENDING_FILE, %error, "pending downloads unreadable");
-                return Vec::new();
+                return None;
             }
         };
         serde_json::from_slice(&bytes)
             .inspect_err(|error| warn!(file = PENDING_FILE, %error, "pending downloads unreadable"))
-            .unwrap_or_default()
+            .ok()
     }
 
     /// Records a file this app saved into the download folder. `Err` means nothing was
@@ -554,6 +568,13 @@ impl Core {
             // Trimmed, as `clean_downloads` loads them: a padded uri stored
             // verbatim would never match a later move or forget.
             let uri = uri.trim().to_owned();
+            if name.trim().is_empty() {
+                // A folder move recreates the file by this name; a blank
+                // one tracks a file no move can ever place.
+                return Err(CoreError::Other {
+                    reason: "saved file has no name".into(),
+                });
+            }
             if uri.is_empty() {
                 // Nothing trackable was saved; say so instead of recording a blank uri
                 // no move or forget could ever match.
@@ -649,10 +670,16 @@ impl Core {
         )]
         let _ = traced_sync("docs_pending", flow, || {
             let _write = self.shared.docs_write();
-            let before = clean_pending(self.read_pending());
+            let Some(stored) = self.read_pending() else {
+                return Ok(());
+            };
+            let before = clean_pending(stored.clone());
             let mut pending = before.clone();
             change(&mut pending);
-            if pending != before {
+            // Persist also when only the cleaning changed the list
+            // (duplicated/negative ids): a no-op finish otherwise left
+            // the stale file to be re-cleaned every launch.
+            if pending != before || before != stored {
                 if let Err(error) = self.shared.fs.create_dir_all(&self.at("docs")) {
                     warn!(file = PENDING_FILE, %error, "pending downloads not saved");
                 } else if let Err(error) = self.try_write_plain(PENDING_FILE, &pending) {

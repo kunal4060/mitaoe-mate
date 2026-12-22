@@ -22,6 +22,7 @@ import platform.Foundation.NSRunLoop
 import platform.Foundation.NSUUID
 import platform.Foundation.dateWithTimeIntervalSinceNow
 import platform.Foundation.runUntilDate
+import platform.Foundation.timeIntervalSince1970
 import mitaoemate.core.DocSort
 import mitaoemate.platform.deleteFileIfExists
 import mitaoemate.platform.filesDir
@@ -34,7 +35,17 @@ class AppCoreIosTest {
     @OptIn(ExperimentalCoroutinesApi::class)
     private fun test(block: suspend () -> Unit) {
         val run = CoroutineScope(Dispatchers.IO).async { withTimeout(30_000) { block() } }
-        while (!run.isCompleted) NSRunLoop.currentRunLoop.runUntilDate(NSDate.dateWithTimeIntervalSinceNow(0.01))
+        // withTimeout only cancels at suspension points: a block hung in
+        // non-cancellable code (sync IO, a Rust call) never completes the
+        // async, so bound the spin itself or the suite hangs with no failure.
+        val deadline = NSDate().timeIntervalSince1970 + 35.0
+        while (!run.isCompleted) {
+            if (NSDate().timeIntervalSince1970 >= deadline) {
+                run.cancel()
+                error("test block did not finish within 35s")
+            }
+            NSRunLoop.currentRunLoop.runUntilDate(NSDate.dateWithTimeIntervalSinceNow(0.01))
+        }
         run.getCompleted()
     }
 

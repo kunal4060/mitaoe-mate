@@ -102,6 +102,7 @@ struct Cell {
     text: String,
     header: bool,
     colspan: usize,
+    rowspan: usize,
     /// Text exceeded the per-cell cap and was truncated; a truncated
     /// value must never be stored as if it were the printed one.
     oversized: bool,
@@ -155,7 +156,13 @@ fn column_for(normalised: &str) -> Option<Column> {
 /// drift, not a guess at which copy is real.
 fn header_map(page: &str, cells: &[Cell]) -> Option<ErpResult<ColumnMap>> {
     let mut found: [Vec<usize>; 5] = Default::default();
-    for (index, cell) in expand(cells).iter().enumerate() {
+    for (index, (cell, first)) in expand(cells).iter().enumerate() {
+        // A spanned header cell names its first column only; counting
+        // its repeat positions would read one `colspan=2` header as a
+        // duplicated column and refuse the whole table.
+        if !first {
+            continue;
+        }
         if let Some(column) = column_for(&normalise_header(&cell.text)) {
             let slot = match column {
                 Column::Company => 0,
@@ -197,16 +204,17 @@ fn header_map(page: &str, cells: &[Cell]) -> Option<ErpResult<ColumnMap>> {
 }
 
 /// Cells expanded to column positions by `colspan` (a spanned cell
-/// occupies each column it covers), bounded so a hostile span cannot
-/// multiply retained text without limit.
-fn expand(cells: &[Cell]) -> Vec<&Cell> {
+/// occupies each column it covers; only its first position carries
+/// the value), bounded so a hostile span cannot multiply retained
+/// text without limit.
+fn expand(cells: &[Cell]) -> Vec<(&Cell, bool)> {
     let mut expanded = Vec::new();
     for cell in cells {
-        for _ in 0..cell.colspan.clamp(1, MAX_COLSPAN) {
+        for span in 0..cell.colspan.clamp(1, MAX_COLSPAN) {
             if expanded.len() >= MAX_CELLS_PER_ROW * 2 {
                 return expanded;
             }
-            expanded.push(cell);
+            expanded.push((cell, span == 0));
         }
     }
     expanded
@@ -221,32 +229,101 @@ struct PlacementTable<'a> {
     map: Option<ColumnMap>,
     found_header: bool,
     drives: Vec<PlacementDrive>,
+    /// `<table>` nesting depth, and the depth the anchored header
+    /// sat at: a nested table inside a placement cell must not end
+    /// the placement table and silently drop the rows after it.
+    depth: usize,
+    header_depth: usize,
 }
 
 impl PlacementTable<'_> {
+    fn on_table_start(&mut self) {
+        self.depth += 1;
+    }
+
     fn on_table_end(&mut self) {
-        self.map = None;
+        self.depth = self.depth.saturating_sub(1);
+        if self.depth < self.header_depth || self.header_depth == 0 {
+            self.map = None;
+        }
     }
 
     fn on_row(&mut self, cells: &[Cell]) -> ErpResult<()> {
         if cells.iter().all(|cell| cell.text.is_empty()) {
             return Ok(());
         }
-        // The empty-grid row ("No records to display" spanning the
-        // table) is an empty schedule, not a drive by that company.
-        if self.map.is_some()
-            && cells.len() == 1
-            && cells.first().is_some_and(|cell| is_no_records(&cell.text))
-        {
+        // Rows of a table nested inside the placement table are not
+        // drives, and must not end it either (see `on_table_end`).
+        if self.map.is_some() && self.depth != self.header_depth {
             return Ok(());
         }
-        match header_map(self.page, cells) {
-            Some(map) => {
-                self.map = Some(map?);
-                self.found_header = true;
+        // The empty-grid row ("No records to display" spanning the
+        // table) is an empty schedule, not a drive by that company.
+        // A pager row is navigation. Any other single-cell row is a
+        // message ("session expired…") spanning the grid: reading it
+        // as a drive would invent a company (and, via its colspan,
+        // repeat the message into every optional field).
+        // Only a spanning single cell is a message row: a lone
+        // company cell with the optional cells simply not printed
+        // is a drive whose optionals stay `None`.
+        if self.map.is_some()
+            && cells.len() == 1
+            && cells.first().is_some_and(|cell| cell.colspan > 1)
+        {
+            if cells
+                .first()
+                .is_some_and(|cell| is_no_records(&cell.text) || is_pager(&cell.text))
+            {
                 return Ok(());
             }
-            None if self.map.is_none() => return Ok(()),
+            return Err(ErpError::layout(
+                self.page,
+                "placement table has a single-cell message row that is not an empty state",
+            ));
+        }
+        match header_map(self.page, cells) {
+            Some(map) if cells.iter().any(|cell| cell.oversized) => {
+                // A header cell whose text was cut at the cap may be
+                // naming a different column than it appears to.
+                let _ = map;
+                return Err(ErpError::layout(
+                    self.page,
+                    "placement table header cell exceeds parser size cap",
+                ));
+            }
+            Some(map) => {
+                if cells.iter().any(|cell| cell.rowspan > 1) {
+                    // A rowspanned header shifts every following
+                    // row's columns; this parser does not carry
+                    // cells across rows, so fail loud instead of
+                    // misaligning drives.
+                    return Err(ErpError::layout(
+                        self.page,
+                        "placement table header uses rowspan — refusing to guess column alignment",
+                    ));
+                }
+                self.map = Some(map?);
+                self.found_header = true;
+                self.header_depth = self.depth;
+                return Ok(());
+            }
+            None if self.map.is_none() => {
+                // An oversized cell can truncate a placement header
+                // past recognition; with several exact headers
+                // still visible this is that table, not a body to
+                // fall back to mock/empty on.
+                let matched = cells
+                    .iter()
+                    .filter(|cell| column_for(&normalise_header(&cell.text)).is_some())
+                    .count();
+                if matched >= 3 && cells.iter().any(|cell| cell.oversized) {
+                    return Err(ErpError::layout(
+                        self.page,
+                        "placement table header cell exceeds parser size cap",
+                    ));
+                }
+                return Ok(());
+            }
             None if cells.iter().all(|cell| cell.header) => {
                 // Another widget's header inside the same table
                 // markup: the placement table is over.
@@ -258,6 +335,12 @@ impl PlacementTable<'_> {
         let Some(map) = &self.map else {
             return Ok(());
         };
+        if cells.iter().any(|cell| cell.rowspan > 1) {
+            return Err(ErpError::layout(
+                self.page,
+                "placement table row uses rowspan — refusing to guess column alignment",
+            ));
+        }
         if self.drives.len() >= MAX_ROWS {
             return Err(ErpError::layout(
                 self.page,
@@ -272,6 +355,8 @@ impl PlacementTable<'_> {
         let company = match expanded
             .get(map.company)
             .copied()
+            .filter(|(_, first)| *first)
+            .map(|(cell, _)| cell)
             .filter(|cell| !cell.text.is_empty())
         {
             Some(cell) if cell.oversized => {
@@ -295,10 +380,21 @@ impl PlacementTable<'_> {
             }
         };
         let optional = |index: Option<usize>, column: &str| -> ErpResult<Option<String>> {
-            match index.and_then(|index| expanded.get(index).copied()) {
-                Some(cell) if cell.oversized && !cell.text.is_empty() => Err(ErpError::layout(
+            match index
+                .and_then(|index| expanded.get(index).copied())
+                .filter(|(_, first)| *first)
+                .map(|(cell, _)| cell)
+            {
+                // Oversized even when the retained text is empty (the
+                // first chunk alone blew the cap): blank-looking is
+                // not blank, and must not read as "not printed".
+                Some(cell) if cell.oversized => Err(ErpError::layout(
                     self.page,
                     format!("placement table {column} cell exceeds parser size cap"),
+                )),
+                Some(cell) if cell.text.chars().any(char::is_control) => Err(ErpError::layout(
+                    self.page,
+                    format!("placement table {column} cell contains control characters"),
                 )),
                 // Verbatim printed text (salary above all): blank or
                 // absent stays `None`, never invented or coerced.
@@ -322,6 +418,21 @@ fn is_no_records(text: &str) -> bool {
     normalise_header(text) == "norecordstodisplay"
 }
 
+/// A pager footer ("1 2 3", "Page 1 of 4") spanning the grid.
+fn is_pager(text: &str) -> bool {
+    let normalised = normalise_header(text);
+    (!normalised.is_empty() && normalised.chars().all(|c| c.is_ascii_digit()))
+        || (normalised.starts_with("page")
+            && normalised.get(4..).is_some_and(|rest| {
+                let digits =
+                    |text: &str| !text.is_empty() && text.chars().all(|c| c.is_ascii_digit());
+                digits(rest)
+                    || rest
+                        .split_once("of")
+                        .is_some_and(|(page, total)| digits(page) && digits(total))
+            }))
+}
+
 /// Walk the body's table rows in document order, feeding each to
 /// [`PlacementTable`]. `Ok(None)` when no placement header exists
 /// anywhere — the caller then tries the mock format. Comments and
@@ -335,6 +446,8 @@ fn parse_real_table(page: &str, html: &str) -> ErpResult<Option<Vec<PlacementDri
         map: None,
         found_header: false,
         drives: Vec::new(),
+        depth: 0,
+        header_depth: 0,
     };
     let mut row: Option<Vec<Cell>> = None;
     let mut cell: Option<CellBuilder> = None;
@@ -367,12 +480,16 @@ fn parse_real_table(page: &str, html: &str) -> ErpResult<Option<Vec<PlacementDri
         };
         let inner = html.get(index + 1..tag_end).unwrap_or_default();
         let (closing, name) = tag_name(inner);
-        if !closing && matches!(name.as_str(), "script" | "style" | "textarea" | "title") {
+        if !closing
+            && matches!(
+                name.as_str(),
+                "script" | "style" | "textarea" | "title" | "template" | "noscript"
+            )
+        {
             // Raw-text content is text until its closing tag; resume
             // at that tag so the loop consumes it as a plain close.
-            let needle = format!("</{name}");
-            match lower.get(tag_end..).and_then(|tail| tail.find(&needle)) {
-                Some(offset) => index = tag_end + offset,
+            match find_raw_close(&lower, tag_end, &name) {
+                Some(close) => index = close,
                 None => break,
             }
             continue;
@@ -395,11 +512,13 @@ fn parse_real_table(page: &str, html: &str) -> ErpResult<Option<Vec<PlacementDri
                 cell = Some(CellBuilder {
                     text: String::new(),
                     header: name == "th",
-                    colspan: parse_colspan(inner),
+                    colspan: parse_span(inner, "colspan"),
+                    rowspan: parse_span(inner, "rowspan"),
                     oversized: false,
                 });
             }
             (true, "td" | "th") => finish_cell(&mut row, &mut cell),
+            (false, "table") => table.on_table_start(),
             (true, "table") => {
                 finish_cell(&mut row, &mut cell);
                 finish_row(&mut table, &mut row)?;
@@ -423,6 +542,7 @@ struct CellBuilder {
     text: String,
     header: bool,
     colspan: usize,
+    rowspan: usize,
     oversized: bool,
 }
 
@@ -445,6 +565,7 @@ impl CellBuilder {
             text: self.text.split_whitespace().collect::<Vec<_>>().join(" "),
             header: self.header,
             colspan: self.colspan,
+            rowspan: self.rowspan,
             oversized: self.oversized,
         }
     }
@@ -464,6 +585,25 @@ fn finish_row(table: &mut PlacementTable<'_>, row: &mut Option<Vec<Cell>>) -> Er
         table.on_row(&cells)?;
     }
     Ok(())
+}
+
+/// Offset of `</name` at a tag delimiter at/after `from` in the
+/// ASCII-lowercased body (`</scriptx>` is script text, not a close).
+fn find_raw_close(lower: &str, from: usize, name: &str) -> Option<usize> {
+    let needle = format!("</{name}");
+    let mut search = from;
+    while let Some(offset) = lower.get(search..).and_then(|tail| tail.find(&needle)) {
+        let at = search + offset;
+        if lower
+            .as_bytes()
+            .get(at + needle.len())
+            .is_none_or(|byte| byte.is_ascii_whitespace() || matches!(byte, b'/' | b'>'))
+        {
+            return Some(at);
+        }
+        search = at + needle.len();
+    }
+    None
 }
 
 /// Offset of the `>` closing the tag starting at `start`, skipping
@@ -500,23 +640,50 @@ fn tag_name(inner: &str) -> (bool, String) {
 
 /// `colspan` value from a cell tag's attributes, clamped by the
 /// caller-side expansion; absent/malformed reads as 1.
-fn parse_colspan(inner: &str) -> usize {
-    let lower = inner.to_ascii_lowercase();
-    let Some(pos) = lower.find("colspan") else {
-        return 1;
-    };
-    let rest = lower.get(pos + "colspan".len()..).unwrap_or_default();
-    let rest = rest.trim_start();
-    let Some(rest) = rest.strip_prefix('=') else {
-        return 1;
-    };
-    let digits: String = rest
-        .trim_start()
-        .trim_start_matches(['"', '\''])
-        .chars()
-        .take_while(char::is_ascii_digit)
-        .collect();
-    digits.parse().unwrap_or(1)
+fn parse_span(inner: &str, attr: &str) -> usize {
+    let bytes = inner.as_bytes();
+    let mut quote: Option<u8> = None;
+    let mut index = 0;
+    while index < bytes.len() {
+        match quote {
+            Some(open) if bytes.get(index) == Some(&open) => quote = None,
+            Some(_) => {}
+            None if matches!(bytes.get(index), Some(b'"' | b'\'')) => {
+                quote = bytes.get(index).copied();
+            }
+            None => {
+                let at_name = inner
+                    .get(index..index + attr.len())
+                    .is_some_and(|word| word.eq_ignore_ascii_case(attr));
+                let before_ok = index == 0
+                    || bytes
+                        .get(index - 1)
+                        .is_some_and(|b| b.is_ascii_whitespace() || *b == b'/');
+                // The name must end here: `colspanfoo` is another
+                // attribute, and must not shadow a real `colspan`
+                // later in the tag by returning 1 early.
+                let after_ok = bytes
+                    .get(index + attr.len())
+                    .is_none_or(|b| b.is_ascii_whitespace() || matches!(b, b'=' | b'/' | b'>'));
+                if at_name && before_ok && after_ok {
+                    let rest = inner.get(index + attr.len()..).unwrap_or_default();
+                    let Some(rest) = rest.trim_start().strip_prefix('=') else {
+                        return 1;
+                    };
+                    let digits: String = rest
+                        .trim_start()
+                        .trim_start_matches(['"', '\''])
+                        .trim_start()
+                        .chars()
+                        .take_while(char::is_ascii_digit)
+                        .collect();
+                    return digits.parse().unwrap_or(1);
+                }
+            }
+        }
+        index += 1;
+    }
+    1
 }
 
 /// Decode the entities a rendered cell can carry, exactly once
@@ -572,4 +739,62 @@ fn decode_entities(text: &str) -> String {
     }
     out.push_str(rest);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HEADER: &str = "<tr><th>Company Name</th><th>Scheduled Date</th>        <th>Salary / Stipend</th><th>Eligibility</th><th>Degree &amp; Branch</th></tr>";
+
+    #[test]
+    fn spanning_message_row_is_not_a_drive() {
+        let html = format!(
+            "<table>{HEADER}<tr><td colspan=\"5\">Session expired, login again</td></tr></table>"
+        );
+        assert!(parse_placement(&html, 0).is_err());
+        // A pager row is navigation; a lone company cell is a drive.
+        let html = format!(
+            "<table>{HEADER}<tr><td>Mock Co</td></tr>             <tr><td colspan=\"5\">Page 1 of 2</td></tr></table>"
+        );
+        let data = parse_placement(&html, 0).expect("parses");
+        assert_eq!(data.drives.len(), 1);
+        assert_eq!(data.drives[0].company, "Mock Co");
+        assert_eq!(data.drives[0].salary, None);
+    }
+
+    #[test]
+    fn nested_table_does_not_drop_following_drives_and_salary_is_verbatim() {
+        let html = format!(
+            "<table>{HEADER}<tr><td>Mock Co</td><td>2027-01-01</td>\
+             <td>6,5 LPA</td><td>All</td><td>B.Tech CSE</td></tr>\
+             <tr><td colspan=\"5\"><table><tr><td>inner</td></tr></table></td></tr>\
+             <tr><td>Second Co</td><td>2027-01-02</td><td>6.5-8.5 LPA</td>\
+             <td>All</td><td>B.Tech CSE</td></tr></table>"
+        );
+        // The colspan message row carrying the nested table is not a
+        // drive; use a plain nested table between drives instead.
+        let html = html.replace(
+            "<tr><td colspan=\"5\"><table><tr><td>inner</td></tr></table></td></tr>",
+            "<table><tr><td>inner</td></tr></table>",
+        );
+        let data = parse_placement(&html, 0).expect("parses");
+        assert_eq!(data.drives.len(), 2);
+        assert_eq!(data.drives[0].salary.as_deref(), Some("6,5 LPA"));
+        assert_eq!(data.drives[1].company, "Second Co");
+        // Rowspan would shift the next row's columns: loud, not guessed.
+        let html = format!(
+            "<table>{HEADER}<tr><td rowspan=\"2\">Mock Co</td><td>2027-01-01</td>\
+             <td>6 LPA</td><td>All</td><td>B.Tech CSE</td></tr></table>"
+        );
+        assert!(parse_placement(&html, 0).is_err());
+    }
+
+    #[test]
+    fn spanned_header_cell_is_not_a_duplicate_column() {
+        let html = "<table><tr><th colspan=\"2\">Company Name</th>            <th>Scheduled Date</th><th>Salary / Stipend</th>            <th>Eligibility</th><th>Degree &amp; Branch</th></tr>            <tr><td colspan=\"2\">Mock Co</td><td>2027-01-01</td>            <td>6 LPA</td><td>All</td><td>B.Tech CSE</td></tr></table>";
+        let data = parse_placement(html, 0).expect("parses");
+        assert_eq!(data.drives[0].company, "Mock Co");
+        assert_eq!(data.drives[0].date.as_deref(), Some("2027-01-01"));
+    }
 }

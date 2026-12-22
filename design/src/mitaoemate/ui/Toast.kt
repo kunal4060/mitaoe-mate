@@ -63,10 +63,18 @@ fun showToast(
     tone: ToastTone = ToastTone.Neutral,
     icon: ImageVector? = null,
 ) {
+    // A blank action label renders a nameless 48dp button (and buys the
+    // long lifetime); a toast with no words and no usable action is just a
+    // mystery icon for 4s. Drop both, as the card already guards blank
+    // description/spoken text.
+    val usableAction = action?.takeIf { it.first.isNotBlank() }
+    if (title.isBlank() && description.isBlank() && usableAction == null) return
     // Never the title itself: callers interpolate user text into it (a saved
     // preset's name, a downloaded file's name) and the log is shareable.
-    Log.info("ui.toast", "toast shown", fields = mapOf("tone" to tone.name))
-    toasts.tryEmit(ToastVisuals(title, description, action, tone, icon))
+    // "queued", not "shown": with no ToastHost collecting yet, or a full buffer
+    // dropping the oldest, this toast may never reach the screen.
+    Log.info("ui.toast", "toast queued", fields = mapOf("tone" to tone.name))
+    toasts.tryEmit(ToastVisuals(title, description, usableAction, tone, icon))
 }
 
 fun showToast(problem: Problem, action: Pair<String, () -> Unit>? = null) {
@@ -259,8 +267,10 @@ private fun ToastCard(data: SnackbarData, lifetimeMs: Int, active: Boolean) {
                 ) { Icon(icon, null, Modifier.size(20.dp), tint = scheme.surfaceContainerHighest) }
             }
             Column(Modifier.weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                toast?.let {
-                    Text(it.title, Modifier.testTag("toast.title"), style = MaterialTheme.typography.titleMediumEmphasized, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                // Guarded like the description below: a blank title otherwise
+                // still occupied a titleMedium line above the description.
+                toast?.title?.takeIf { it.isNotBlank() }?.let {
+                    Text(it, Modifier.testTag("toast.title"), style = MaterialTheme.typography.titleMediumEmphasized, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 if (data.visuals.message.isNotBlank()) {
                     Text(

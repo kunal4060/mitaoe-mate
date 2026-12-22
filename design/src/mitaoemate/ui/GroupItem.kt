@@ -9,6 +9,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.*
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -57,10 +58,13 @@ fun GroupItem(
     // consume the down in the Initial pass, before a child's tap detector (a
     // consumed down starts no tap, long-press or drag in the child), and clear
     // their semantics — the row itself already announces disabled, so a bare
-    // disabled node here was an extra empty TalkBack stop. Moves and the up
+    // disabled node here was an extra empty TalkBack stop. Focus goes too:
+    // pointer/semantics inertness left the slot keyboard/D-pad focusable, so
+    // Enter/Space could still toggle a switch in a disabled row. Moves and the up
     // stay unconsumed: consuming them made the slot a scroll dead zone, a
     // swipe starting on a disabled switch never scrolled the list.
     val inert = if (enabled) Modifier else Modifier
+        .focusProperties { canFocus = false }
         .clearAndSetSemantics { }
         .pointerInput(Unit) {
             awaitPointerEventScope {
@@ -75,7 +79,9 @@ fun GroupItem(
     val headline = @Composable {
         // Highlight wins the container/leading/support colours, so it wins the
         // headline too — tone text on the accent fill was an untested pairing.
-        Text(title, Modifier.alpha(dim), style = MaterialTheme.typography.bodyLarge, color = if (highlight) tones.accentTone.onSubtle else tone?.onSubtle ?: scheme.onSurface, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        // A blank title is no headline: its empty line still took bodyLarge
+        // height above the supporting text (as EmptyView's blank title did).
+        if (title.isNotBlank()) Text(title, Modifier.alpha(dim), style = MaterialTheme.typography.bodyLarge, color = if (highlight) tones.accentTone.onSubtle else tone?.onSubtle ?: scheme.onSurface, maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
     val support: (@Composable () -> Unit)? = if (supportingText == null && below == null) null else {
         {
@@ -181,7 +187,7 @@ fun ItemSwitch(checked: Boolean, onCheckedChange: ((Boolean) -> Unit)?, enabled:
         // Disabled means no toggle at all, not just a dimmed one a semantics
         // click can still flip; null keeps the state announced, actionless.
         onCheckedChange = if (enabled) onCheckedChange else null,
-        modifier = if (label != null) Modifier.semantics { contentDescription = label } else Modifier,
+        modifier = label?.takeIf { it.isNotBlank() }?.let { Modifier.semantics { contentDescription = it } } ?: Modifier,
         enabled = enabled,
     )
 

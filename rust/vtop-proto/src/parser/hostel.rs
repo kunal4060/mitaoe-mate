@@ -242,7 +242,12 @@ impl RequestRow {
     fn serial(&self) -> String {
         self.cells
             .iter()
-            .find(|(name, _)| name == "s.no" || name == "sl.no")
+            .find(|(name, _)| {
+                matches!(
+                    name.as_str(),
+                    "s.no" | "sl.no" | "sr.no" | "sr. no" | "sr no"
+                )
+            })
             .map_or_default(|(_, value)| value.clone())
     }
 }
@@ -299,6 +304,9 @@ fn request_rows(table: Element<'_>) -> Vec<RequestRow> {
                             header.as_str(),
                             "s.no"
                                 | "sl.no"
+                                | "sr.no"
+                                | "sr. no"
+                                | "sr no"
                                 | "status"
                                 | "place of visit"
                                 | "purpose of visit"
@@ -346,6 +354,7 @@ fn request_rows(table: Element<'_>) -> Vec<RequestRow> {
                         && let Some(url) = attrs
                             .get("data-url")
                             .or_else(|| attrs.get("data-leave-url"))
+                            .or_else(|| attrs.get("href"))
                         && let Some(id) = pass_id_from_url(&url)
                     {
                         pass_id = id.to_string();
@@ -432,9 +441,20 @@ fn notice(html: &str, booking_range: Option<(usize, usize)>) -> String {
                 .filter(|c| !c.is_whitespace())
                 .collect::<String>()
                 .to_ascii_lowercase();
-            if style.starts_with("color:red") || style.contains(";color:red") {
+            // `color:reddish` is not red; the value must end there
+            // (`;`, `!important` or the end of the style).
+            let is_red = ["color:red", ";color:red"].iter().any(|needle| {
+                style.match_indices(needle).any(|(at, _)| {
+                    !style[at + needle.len()..]
+                        .chars()
+                        .next()
+                        .is_some_and(|next| next.is_ascii_alphanumeric() || next == '-')
+                })
+            });
+            if is_red {
                 let text = word_text(span.inner);
-                if !text.is_empty() {
+                // A red required-field marker ("*") is not a notice.
+                if text.chars().any(|c| c.is_alphanumeric()) {
                     found = text;
                 }
             }
@@ -526,7 +546,7 @@ fn options(html: &str, id: &str) -> Vec<OutingOption> {
     let mut out = Vec::new();
     for_each_select_option(html, id, |raw| {
         let value = raw.trim().to_string();
-        if value.is_empty() {
+        if value.is_empty() || out.iter().any(|seen: &OutingOption| seen.value == value) {
             return;
         }
         out.push(OutingOption {
@@ -544,6 +564,7 @@ fn hours(html: &str, id: &str, default: std::ops::RangeInclusive<u8>) -> Vec<u8>
     for_each_select_option(html, id, |raw| {
         if let Ok(hour) = raw.trim().parse::<u8>()
             && hour < 24
+            && !hours.contains(&hour)
         {
             hours.push(hour);
         }
@@ -564,29 +585,90 @@ fn date_part(value: &str) -> String {
         .to_string()
 }
 
+/// Whether byte offset `at` sits inside a JS `/* ... */` or `// ...`
+/// comment. VTOP leaves old datepicker configs commented out, on either
+/// side of the live one; a commented limit or weekday rule must not win.
+fn inside_js_comment(text: &str, at: usize) -> bool {
+    let before = text.get(..at).unwrap_or_default();
+    let last_open = before.rfind("/*");
+    let last_close = before.rfind("*/");
+    if last_open.is_some() && last_open > last_close {
+        return true;
+    }
+    let line_start = before.rfind('\n').map_or(0, |nl| nl + 1);
+    let line = before.get(line_start..).unwrap_or_default();
+    let mut search_from = 0;
+    while let Some(rel) = line.get(search_from..).and_then(|rest| rest.find("//")) {
+        let slash = search_from + rel;
+        let prefix = line.get(..slash).unwrap_or_default();
+        // `https://` is a URL, and a `//` inside a quoted string on the
+        // line is text, not a comment.
+        let in_string =
+            prefix.matches('\'').count() % 2 == 1 || prefix.matches('"').count() % 2 == 1;
+        if !prefix.ends_with(':') && !in_string {
+            return true;
+        }
+        search_from = slash + 2;
+    }
+    false
+}
+
+/// The first occurrence of `needle` that is not commented out.
+fn find_outside_js_comment(text: &str, needle: &str) -> Option<usize> {
+    let mut search_from = 0;
+    while let Some(rel) = text.get(search_from..)?.find(needle) {
+        let at = search_from + rel;
+        if !inside_js_comment(text, at) {
+            return Some(at);
+        }
+        search_from = at + 1;
+    }
+    None
+}
+
 /// A number set for `key` in the `$("#id").datepicker({...})` or `$('#id').datepicker({...})`
-/// call, e.g. `maxDate : '6'`. The first call wins; later ones are commented out.
+/// call, e.g. `maxDate : '6'`. The first live call wins; commented-out
+/// ones, before or after it, do not count.
 fn datepicker_number(html: &str, id: &str, key: &str) -> Option<u32> {
-    let start = html
-        .find(&format!("#{id}\").datepicker("))
-        .or_else(|| html.find(&format!("#{id}').datepicker(")))?;
+    let start = [
+        find_outside_js_comment(html, &format!("#{id}\").datepicker(")),
+        find_outside_js_comment(html, &format!("#{id}').datepicker(")),
+    ]
+    .into_iter()
+    .flatten()
+    .min()?;
     let call = html.get(start..)?.split("})").next()?;
     number_after(call, key)
 }
 
 /// The first unsigned number after `marker`, skipping `:`, quotes, `+` and spaces.
 /// A mention of the marker with no number after it (a variable read inside
-/// `beforeShowDay`, say) does not hide the assignment that follows.
+/// `beforeShowDay`, say), a longer identifier starting with it
+/// (`maxDateLimit`), or a commented-out assignment does not hide the
+/// assignment that follows.
 fn number_after(text: &str, marker: &str) -> Option<u32> {
-    let mut rest = text;
-    while let Some((_, after)) = rest.split_once(marker) {
-        let after = after
-            .trim_start_matches(|c: char| c.is_whitespace() || matches!(c, ':' | '\'' | '"' | '+'));
-        let digits: String = after.chars().take_while(char::is_ascii_digit).collect();
-        if let Ok(number) = digits.parse() {
-            return Some(number);
+    let mut search_from = 0;
+    while let Some(rel) = text.get(search_from..)?.find(marker) {
+        let at = search_from + rel;
+        let after = text.get(at + marker.len()..).unwrap_or_default();
+        let longer_ident = marker
+            .chars()
+            .last()
+            .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+            && after
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+        if !longer_ident && !inside_js_comment(text, at) {
+            let after = after.trim_start_matches(|c: char| {
+                c.is_whitespace() || matches!(c, ':' | '\'' | '"' | '+')
+            });
+            let digits: String = after.chars().take_while(char::is_ascii_digit).collect();
+            if let Ok(number) = digits.parse() {
+                return Some(number);
+            }
         }
-        rest = after;
+        search_from = at + marker.len();
     }
     None
 }
@@ -594,9 +676,10 @@ fn number_after(text: &str, marker: &str) -> Option<u32> {
 /// Weekdays left open by `beforeShowDay`, which blocks days with
 /// `day != 2 && day != 3 ...` (0 = Sunday).
 fn allowed_weekdays(html: &str) -> Vec<u8> {
-    let Some((_, body)) = html.split_once("beforeShowDay") else {
+    let Some(at) = find_outside_js_comment(html, "beforeShowDay") else {
         return DEFAULT_WEEKEND_DAYS.to_vec();
     };
+    let body = html.get(at + "beforeShowDay".len()..).unwrap_or_default();
     // The blocked days sit in the `return [...]` array; an array used
     // earlier in the function must not cut the rule short.
     let body = body.split_once("return").map_or(body, |(_, rest)| rest);
@@ -875,6 +958,26 @@ mod tests {
     }
 
     #[test]
+    fn commented_out_limits_and_rules_do_not_win() {
+        let page = r##"<span style="color: red;">*</span>
+            <script>
+              /* $("#outDate").datepicker({ maxDate: 99 }); */
+              // $("#outingDate").datepicker({ maxDate: 99 });
+              $("#outDate").datepicker({ maxDateLimit: 3, maxDate: 14 });
+              $("#outingDate").datepicker({ maxDate: 6,
+                beforeShowDay: function(d) { var day = d.getDay();
+                  return [ day != 2 && day != 3 ]; } });
+              /* beforeShowDay: function(d) { return [day != 0 && day != 1]; } */
+            </script>"##;
+        let general = parse_general_outing(page, 0);
+        assert_eq!(general.max_days_ahead, 14);
+        assert_eq!(general.notice, "");
+        let weekend = parse_weekend_outing(page, 0);
+        assert_eq!(weekend.max_days_ahead, 6);
+        assert_eq!(weekend.weekdays, vec![0, 1, 4, 5, 6]);
+    }
+
+    #[test]
     fn apply_counts_a_new_request_as_applied() {
         let before = general_page(
             true,
@@ -977,7 +1080,7 @@ mod tests {
 
     #[test]
     fn request_headers_accept_aliases_case_and_punctuation() {
-        for serial in ["S.No", "S.No.", "Sl.No", "SL.NO.:"] {
+        for serial in ["S.No", "S.No.", "Sl.No", "SL.NO.:", "Sr.No.", "Sr. No."] {
             let general = cancellable_page(true)
                 .replace("<th>S.No</th>", &format!("<th>{serial}</th>"))
                 .replace("<th>Status</th>", "<th> STATUS : </th>");
@@ -1003,6 +1106,8 @@ mod tests {
         }
         let green = r##"<span style="COLOR: GREEN">Saved</span>"##;
         assert_eq!(parse_general_outing(green, 0).notice, "");
+        let reddish = r##"<span style="color: reddish">Saved</span>"##;
+        assert_eq!(parse_general_outing(reddish, 0).notice, "");
     }
 
     #[test]
@@ -1048,14 +1153,15 @@ mod tests {
             <input id="placeOfVisit" maxlength="35" />
             <table id="BookingRequests"><tr><th>S.No</th><th>Action</th><th>Download</th></tr>
             <tr><td>1</td>
-            <td><a data-url="/vtop/hostel/leaveList/L1">List</a></td>
+            <td><a href="/vtop/hostel/downloadLeavePass/H1">Pass</a></td>
             <td><a data-url="/vtop/hostel/downloadLeavePass/P9">PDF</a></td></tr>
             <tr><td>2</td>
             <td><a data-url="/vtop/hostel/profile/ABC123">Profile</a></td>
             <td></td></tr></table>"##;
         let data = parse_general_outing(html, 0);
         assert_eq!(data.place_max_length, 35);
-        assert_eq!(data.records[0].pass_id, "P9");
+        // A plain `href` download link counts too, and the first one wins.
+        assert_eq!(data.records[0].pass_id, "H1");
         assert_eq!(data.records[1].pass_id, "");
     }
 

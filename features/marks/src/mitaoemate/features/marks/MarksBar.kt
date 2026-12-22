@@ -20,9 +20,10 @@ import mitaoemate.ui.tone
  * A re-evaluation folds into the component it re-marks (better attempt), so
  * it never gets a second segment or widens the bar. Unposted (or absent)
  * components stay unfilled; they are not zeroes. If any component has no
- * usable Max its segment cannot be sized, so the bar stays an empty track
- * rather than silently renormalising over the remaining components and
- * implying a course percentage the totals themselves refuse to print.
+ * usable Max its segment cannot be sized, so no bar is drawn at all —
+ * an empty track would read as 0% for the ERP's obtained-only marks
+ * (Internal Marks prints no Max), and renormalising over the remaining
+ * components would imply a course percentage the totals refuse to print.
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -47,6 +48,13 @@ internal fun MarksBar(course: MarksCourse, modifier: Modifier = Modifier, thickn
     val grow = animateFloatAsState(if (shown) 1f else 0f, MaterialTheme.motionScheme.slowSpatialSpec())
     val rest = MaterialTheme.colorScheme.surfaceContainerHighest
     val r = AppTheme.shapes.cornerRadius(1.dp)
+    // After every remember/effect above, so the slot table is stable when
+    // a refresh moves a course between sized and unsized: keep only the
+    // caller's padding, draw no track.
+    if (parts.isEmpty()) {
+        Box(modifier.fillMaxWidth())
+        return
+    }
     Canvas(modifier.fillMaxWidth().height(thickness).clip(AppTheme.shapes.pill)) {
         val factor = grow.value
         val total = parts.sumOf { it.first.toDouble() }.toFloat()

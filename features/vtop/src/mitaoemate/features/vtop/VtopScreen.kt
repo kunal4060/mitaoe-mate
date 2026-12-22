@@ -22,6 +22,7 @@ import kotlin.coroutines.resume
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -173,7 +174,18 @@ internal fun VtopScreen() {
         pullJob.job = null
         // Stored like a snap, so a new pull cancels the hide instead of
         // fighting it for the indicator.
-        if (d >= pullPx) reload("pull") else pullJob.job = scope.launch { pull.animateToHidden() }
+        if (d >= pullPx) {
+            reload("pull")
+            // A reload that cannot run yet (iOS cookie sync) never toggles
+            // reloading, so nothing would hide the indicator; check shortly
+            // after, and a new pull cancels this like any other snap.
+            pullJob.job = scope.launch {
+                delay(300)
+                if (!controller.reloading) pull.animateToHidden()
+            }
+        } else {
+            pullJob.job = scope.launch { pull.animateToHidden() }
+        }
     }
     var wasReloading by remember { mutableStateOf(false) }
     LaunchedEffect(controller.reloading) {
@@ -269,8 +281,15 @@ internal fun VtopScreen() {
                             // it and drop the shown size until the next open.
                             savedSlot.sequence++
                             saved = null
-                            showToast("Reloading ERP", "ERP's site files will reload fresh.")
-                            reload("clear_saved")
+                            // The clear may land after a sign-out bounce: reloading
+                            // then would reload the login/relogin page, and the
+                            // toast would claim a reload that must not happen.
+                            if (webState.phase is VtopWebPhase.Active) {
+                                showToast("Reloading ERP", "ERP's site files will reload fresh.")
+                                reload("clear_saved")
+                            } else {
+                                showToast("Saved files cleared", "ERP's site files will reload fresh next time.")
+                            }
                         }
                     }
                 },
@@ -300,7 +319,7 @@ internal fun VtopScreen() {
                         controller.dark = dark
                         controller.applyPreferences()
                     },
-                    VtopToggle("compact", "Compact view", compact) {
+                    VtopToggle("compact", "Compact view", pendingCompact ?: compact) {
                         // The settings write publishes asynchronously, so the target is
                         // read from the controller's live field: a fast double-tap
                         // toggles twice instead of setting the same value twice, and
@@ -311,7 +330,7 @@ internal fun VtopScreen() {
                         controller.compact = target
                         controller.applyPreferences()
                     },
-                    VtopToggle("desktop", "Desktop mode", desktop) {
+                    VtopToggle("desktop", "Desktop mode", pendingDesktop ?: desktop) {
                         val target = !controller.desktop
                         pendingDesktop = target
                         Settings.set(SettingChange.Switch(SwitchKey.VTOP_DESKTOP, target))

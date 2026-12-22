@@ -211,14 +211,18 @@ impl PageFetcher for FakeFetcher {
         item: &str,
         _flow: String,
     ) -> BoxFuture<'static, Result<PageData, CoreError>> {
-        *self
-            .page_fetches
-            .lock()
-            .unwrap()
-            .entry(page.clone())
-            .or_default() += 1;
         let item = item.to_owned();
         async move {
+            // Counted when the fetch actually runs, not when its future is
+            // built: a sweep step that joins another caller's run builds
+            // this future and drops it unpolled, and must not count as a
+            // second request for the page.
+            *self
+                .page_fetches
+                .lock()
+                .unwrap()
+                .entry(page.clone())
+                .or_default() += 1;
             match page {
                 PageId::Calendar => {
                     self.calendar_calls.fetch_add(1, Ordering::SeqCst);
@@ -282,7 +286,8 @@ fn lab() -> Lab {
 
 /// Advances the clock through every `QUIET_MS` sleep until `done` completes.
 fn drain_sweep(clock: &ManualClock, mut done: oneshot::Receiver<Step>) -> Step {
-    loop {
+    // Capped: a sweep that never finishes must fail the test, not hang it.
+    for _ in 0..10_000 {
         if let Some(end) = block_on(poll_once(&mut done)) {
             return end.unwrap();
         }
@@ -291,6 +296,7 @@ fn drain_sweep(clock: &ManualClock, mut done: oneshot::Receiver<Step>) -> Step {
         }
         std::thread::yield_now();
     }
+    panic!("sweep did not finish");
 }
 
 #[test]
@@ -324,6 +330,29 @@ fn sweep_waits_for_quiet_and_idle_activity() {
         vec!["attendance", "timetable", "marks", "exams", "semesters"]
     );
     assert_eq!(lab.fake.calendar_calls(), 1);
+}
+
+#[test]
+fn sweep_stops_when_app_leaves_while_activity_never_idles() {
+    let lab = lab();
+    let active = lab
+        .fake
+        .schedule
+        .activity
+        .start("f.user", "Refreshing attendance");
+    assert!(lab.fake.schedule.sweep.after_fetch(&lab.fetcher, 100));
+    let done = lab.fake.schedule.sweep.wait_done();
+    lab.clock.wait_for_sleepers(1);
+    // The activity never ends, but the app leaving must still stop the
+    // sweep instead of leaving it (and every later sweep) blocked on idle.
+    lab.fake.set_shown(false);
+    lab.clock.advance(QUIET_MS);
+    assert_eq!(
+        block_on(done).unwrap(),
+        Step::Stop("app left or auto refresh off".into())
+    );
+    assert!(lab.fake.fetched_ids().is_empty());
+    lab.fake.schedule.activity.end(active, TrackEnd::Done);
 }
 
 #[test]
@@ -635,6 +664,7 @@ fn sweep_page_joins_page_watch_fetch() {
             lab.fake.fetched_ids(),
             vec!["timetable", "marks", "exams", "semesters"]
         );
+        assert_eq!(lab.fake.page_fetches(PageId::Attendance), 0);
     }
 
     // 2) Sweep starts attendance first -> a PageWatch opening attendance joins the sweep's

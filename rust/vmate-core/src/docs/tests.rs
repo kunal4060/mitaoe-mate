@@ -380,7 +380,7 @@ fn duplicated_pending_ids_resume_once_and_stay_deduped() {
     fs::create_dir_all(&docs_dir).unwrap();
     fs::write(
         docs_dir.join("pending.json"),
-        r#"[{"id":7,"source":"vtop","name":"a.pdf"},{"id":7,"source":"vtop","name":"a.pdf"},{"id":8,"source":"outing","name":"b.pdf"}]"#,
+        r#"[{"id":7,"source":"vtop","name":"a.pdf"},{"id":7,"source":"vtop","name":"a.pdf"},{"id":-1,"source":"vtop","name":"failed.pdf"},{"id":8,"source":"outing","name":"b.pdf"}]"#,
     )
     .unwrap();
     let core = Core::for_test(&dir);
@@ -613,5 +613,70 @@ fn demo_preview_mutates_no_docs_or_recent_files() {
     .map(|path| fs::read(path).unwrap())
     .collect();
     assert_eq!(before, after);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn unreadable_pending_file_is_never_overwritten_by_a_mutation() {
+    // The pending file is the only copy of what to resume: starting or
+    // finishing a download must not replace an unreadable list with
+    // just the new entry (or an empty one).
+    let dir = scratch("pending-corrupt");
+    let docs_dir = dir.join("docs");
+    fs::create_dir_all(&docs_dir).unwrap();
+    fs::write(docs_dir.join("pending.json"), "{not json").unwrap();
+    let core = Core::for_test(&dir);
+    core.docs_download_started("f".into(), 9, "vtop".into(), "new.pdf".into());
+    core.docs_download_finished("f".into(), 7);
+    assert_eq!(
+        fs::read_to_string(docs_dir.join("pending.json")).unwrap(),
+        "{not json"
+    );
+    // A negative DownloadManager id is its failure sentinel, not a download.
+    let dir = scratch("pending-negative");
+    let core = Core::for_test(&dir);
+    core.docs_download_started("f".into(), -1, "vtop".into(), "failed.pdf".into());
+    assert!(core.docs_downloads_pending("f".into()).is_empty());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn blank_doc_id_and_blank_download_name_are_refused() {
+    let dir = scratch("blank-id-name");
+    let core = Core::for_test(&dir);
+    core.doc_add("f".into(), doc("a", "Original", 1, None, DocKind::Pdf, 10))
+        .unwrap();
+    // A blank id would match/replace other blank-id entries and could
+    // never be addressed alone by rename/remove.
+    assert!(
+        core.doc_add("f".into(), doc("  ", "Blank", 2, None, DocKind::Pdf, 10))
+            .is_err()
+    );
+    assert_eq!(ids(core.docs("f".into())), ["a"]);
+    // A blank download name tracks a file no folder move can place.
+    assert!(
+        core.downloads_saved("f".into(), "  ".into(), "content://tree/1".into(), "application/pdf".into())
+            .is_err()
+    );
+    assert!(core.downloads_saved_list("f".into()).is_empty());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_noop_pending_finish_still_persists_the_dedupe() {
+    let dir = scratch("pending-noop-dedupe");
+    let docs_dir = dir.join("docs");
+    fs::create_dir_all(&docs_dir).unwrap();
+    fs::write(
+        docs_dir.join("pending.json"),
+        r#"[{"id":7,"source":"vtop","name":"a.pdf"},{"id":7,"source":"vtop","name":"a.pdf"}]"#,
+    )
+    .unwrap();
+    let core = Core::for_test(&dir);
+    // Finishing an absent id changes nothing, but the duplicated stored
+    // list must still be rewritten cleaned.
+    core.docs_download_finished("f".into(), 99);
+    let raw = fs::read_to_string(docs_dir.join("pending.json")).unwrap();
+    assert_eq!(raw.matches("\"id\"").count(), 1, "{raw}");
     let _ = fs::remove_dir_all(&dir);
 }

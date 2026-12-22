@@ -19,7 +19,8 @@ import mitaoemate.platform.deleteFileIfExists
 import mitaoemate.ui.ToastTone
 import mitaoemate.ui.showToast
 
-// WebKit holds a download's delegate weakly. Main thread only.
+// WebKit holds a download's delegate weakly. Delegate callbacks are main
+// thread, but the save cleanup below runs on IO: guard every access.
 private val running = mutableSetOf<VtopDownload>()
 
 /**
@@ -142,12 +143,12 @@ internal class VtopDownload private constructor(private val source: String, priv
 
     private fun cleanup() {
         deleteFileIfExists(path)
-        running -= this
+        synchronized(running) { running -= this }
     }
 
     companion object {
         fun start(download: WKDownload, source: String, flow: String?) {
-            download.delegate = VtopDownload(source, flow).also { running += it }
+            download.delegate = VtopDownload(source, flow).also { synchronized(running) { running += it } }
         }
     }
 }

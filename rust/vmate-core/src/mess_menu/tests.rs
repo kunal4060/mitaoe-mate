@@ -207,3 +207,37 @@ fn one_menu_in_use_and_where_its_month_stands() {
     // Best effort: the next run clears it first.
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_non_menu_spreadsheet_is_not_marked_as_the_menu() {
+    use crate::Core;
+    let dir = std::env::temp_dir().join(format!("vmate-core-mess-junk-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let core = Core::for_test(&dir);
+    let f = || "f".to_owned();
+    core.doc_add(f(), saved_doc("junk", "Fees.xlsx", DocKind::Spreadsheet))
+        .unwrap();
+    let junk = vec![table("S", vec![vec!["a".into(), "b".into()]])];
+    assert!(
+        core.mess_menu_use(f(), "junk".into(), Some(junk), Some("S".into()))
+            .is_err()
+    );
+    // Nothing was marked, and the bogus sheet was not saved as the choice.
+    assert_eq!(
+        core.mess_today(f(), ist_ms(2026, 11, 10, 720)),
+        MessToday::NoMenu
+    );
+    assert_eq!(core.settings().mess_sheet, None);
+    // A document the index does not hold refuses instead of reporting
+    // success over a ghost table.
+    assert!(
+        core.mess_menu_use(f(), "ghost".into(), Some(nov_tables()), None)
+            .is_err()
+    );
+    assert_eq!(
+        core.mess_today(f(), ist_ms(2026, 11, 10, 720)),
+        MessToday::NoMenu
+    );
+    let _ = fs::remove_dir_all(&dir);
+}

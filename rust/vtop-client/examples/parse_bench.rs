@@ -4,7 +4,11 @@
 //! cargo run --release -p vtop-client --example parse_bench [dir-with-html]
 //! ```
 
-#![expect(clippy::print_stdout, reason = "the timings are the output")]
+#![expect(
+    clippy::print_stdout,
+    clippy::print_stderr,
+    reason = "the timings are the output; an unreadable fixture is reported on stderr"
+)]
 
 use std::path::PathBuf;
 use std::time::Instant;
@@ -20,7 +24,6 @@ fn main() {
         || PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../vtop-proto/tests/fixtures"),
         PathBuf::from,
     );
-    let read = |name: &str| std::fs::read_to_string(dir.join(format!("{name}.html"))).ok();
 
     type Parse = fn(&str);
     const NOW: u64 = 1_700_000_000;
@@ -59,9 +62,19 @@ fn main() {
 
     println!("{:<16} {:>8} {:>12}", "page", "bytes", "us/parse");
     for (name, parse) in parsers {
-        let Some(html) = read(name) else {
-            println!("{name:<16} {:>8} {:>12}", "-", "missing");
-            continue;
+        let html = match std::fs::read_to_string(dir.join(format!("{name}.html"))) {
+            Ok(html) => html,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                println!("{name:<16} {:>8} {:>12}", "-", "missing");
+                continue;
+            }
+            // An unreadable or non-UTF-8 fixture is not a missing one:
+            // calling it missing hides a broken fixture set.
+            Err(error) => {
+                println!("{name:<16} {:>8} {:>12}", "-", "unreadable");
+                eprintln!("{name}: {error}");
+                continue;
+            }
         };
         for _ in 0..10 {
             parse(&html);

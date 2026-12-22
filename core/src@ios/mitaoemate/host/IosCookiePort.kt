@@ -8,12 +8,14 @@ import platform.Foundation.NSData
 import platform.Foundation.NSDate
 import platform.Foundation.NSFileManager
 import platform.Foundation.NSFileModificationDate
+import platform.Foundation.NSFileSize
 import platform.Foundation.NSHTTPCookie
 import platform.Foundation.NSHTTPCookieDomain
 import platform.Foundation.NSHTTPCookieExpires
 import platform.Foundation.NSHTTPCookieMaximumAge
 import platform.Foundation.NSHTTPCookieStorage
 import platform.Foundation.NSLock
+import platform.Foundation.NSNumber
 import platform.Foundation.NSPropertyListBinaryFormat_v1_0
 import platform.Foundation.NSPropertyListSerialization
 import platform.Foundation.NSSearchPathForDirectoriesInDomains
@@ -57,6 +59,16 @@ private const val MAX_COOKIE_AGE_SECONDS = 400.0 * 24 * 60 * 60
  * always land, new names past the cap do not, so an ERP response (or a compromised
  * one) cannot grow memory, the sealed file, or every later Cookie header without limit. */
 private const val MAX_ENTRIES = 256
+
+/** Per-cookie size caps, as on Android: the entry cap alone does not bound
+ * memory, the sealed file, or the Cookie header if each value is unbounded. */
+private const val MAX_NAME_CHARS = 256
+private const val MAX_NAME_VALUE_CHARS = 8192
+private const val MAX_PATH_CHARS = 1024
+
+/** Largest jar file [IosCookiePort] reads back (8 MiB, as on Android): a bigger
+ * file is not one this jar wrote, and reading it whole would OOM the restore. */
+private const val MAX_JAR_FILE_BYTES = 8L * 1024 * 1024
 
 /**
  * ERP's cookies in [NSHTTPCookieStorage.sharedHTTPCookieStorage], which matches, replaces and
@@ -113,6 +125,14 @@ object IosCookiePort : CookiePort {
      * re-set through [setCookies] clears the entry. Guarded by [lock].
      */
     private val expiredSession = mutableMapOf<String, String>()
+
+    /** Records an expired-session tombstone, evicting the eldest past
+     * [MAX_ENTRIES]: unbounded, rotated cookie names would retain expired
+     * session values in memory for the life of the process. Lock held. */
+    private fun tombstone(key: String, value: String) {
+        expiredSession[key] = value
+        while (expiredSession.size > MAX_ENTRIES) expiredSession.remove(expiredSession.keys.first())
+    }
 
     /** Bumped by [clear], so a store, mirror, or web view read that was under way
      * can't bring the cookies back. Guarded by [lock]. */
@@ -176,6 +196,28 @@ object IosCookiePort : CookiePort {
      * the rebuild exists to remove.
      */
     private fun normalized(cookie: NSHTTPCookie): NSHTTPCookie? {
+        // Shape and prefix guards on every way in (server Set-Cookie, web view
+        // read-back, persisted jar), as on Android: a token name, a value with
+        // no controls or ';', a bounded path, and RFC 6265bis prefixes —
+        // `__Secure-` only with Secure, `__Host-` only with Secure, Path=/ and
+        // no Domain attribute (the leading dot). Without the prefix rule a
+        // `__Secure-` cookie set without Secure over HTTPS would then be
+        // served over plain HTTP, the very thing the prefix exists to prevent.
+        // Prefix matching is case-insensitive, as in browsers.
+        val lowerName = cookie.name.lowercase()
+        val validShape = cookie.name.length in 1..MAX_NAME_CHARS &&
+            cookie.name.all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it in "!#$%&'*+-.^_`|~" } &&
+            cookie.name.length + cookie.value.length <= MAX_NAME_VALUE_CHARS &&
+            cookie.value.none { it.code < 0x20 || it.code == 0x7f || it == ';' } &&
+            cookie.path.length in 1..MAX_PATH_CHARS && cookie.path.startsWith("/") &&
+            cookie.path.none { it.code <= 0x20 || it.code == 0x7f || it == ';' } &&
+            when {
+                lowerName.startsWith("__host-") ->
+                    cookie.secure && cookie.path == "/" && !cookie.domain.startsWith(".")
+                lowerName.startsWith("__secure-") -> cookie.secure
+                else -> true
+            }
+        if (!validShape) return null
         val domain = normalizedDomain(cookie.domain)
         val expires = cookie.expiresDate?.timeIntervalSince1970
         val cap = nowSeconds() + MAX_COOKIE_AGE_SECONDS
@@ -349,8 +391,14 @@ object IosCookiePort : CookiePort {
                     // past the cap are not merged either, and are scrubbed below
                     // without reseeding, so they cannot ride in the web view
                     // until a later sync finds room for them.
+                    // Shape-invalid cookies are scrubbed below and never
+                    // merged, so they must not consume cap slots here: 256
+                    // junk names in the web view would otherwise push a
+                    // valid new cookie over the cap and get it scrubbed
+                    // (deleted) instead of merged.
                     val (accepted, overCap) = capped(
-                        incoming.filter(::isPinned).filterNot(::isExpiredSession),
+                        incoming.filter(::isPinned).filterNot(::isExpiredSession)
+                            .filter { normalized(it) != null },
                     )
                     accepted.mapNotNull(::normalized).forEach { cookie ->
                         storage.setCookie(cookie)
@@ -483,7 +531,7 @@ object IosCookiePort : CookiePort {
                 storage.deleteCookie(cookie)
                 deadlines.remove(key(cookie))
                 // The web view's copy must not renew it on the next read-back.
-                expiredSession[key(cookie)] = cookie.value
+                tombstone(key(cookie), cookie.value)
                 dropped = true
             } else {
                 live += key(cookie)
@@ -537,6 +585,12 @@ object IosCookiePort : CookiePort {
     /** False only when the sealed jar could not be opened yet and the restore should be retried. */
     private fun restore(): Boolean {
         val path = supportFile(FILE_NAME)
+        val fileSize = (NSFileManager.defaultManager.attributesOfItemAtPath(path, null)?.get(NSFileSize) as? NSNumber)?.longLongValue
+        if (fileSize != null && fileSize > MAX_JAR_FILE_BYTES) {
+            Log.warn("cookies", "jar file too large; dropping it")
+            NSFileManager.defaultManager.removeItemAtPath(path, null)
+            return true
+        }
         val bytes = NSData.dataWithContentsOfFile(path)?.toByteArray()
         if (bytes == null) {
             // Missing is a fresh jar; present but unreadable (file protection
@@ -579,6 +633,9 @@ object IosCookiePort : CookiePort {
         // (possibly previous account's) value and its deadline, as Android's load
         // likewise lets in-memory cookies win over the file.
         val inStorage = all().map(::key).toSet()
+        // The entry cap binds the file too: a jar holding more than the cap
+        // (written before it, or tampered) must not restore past it.
+        var held = all().count(::isPinned)
         saved.forEach { entry ->
             val fields = entry as? Map<*, *>
             val deadline = (fields?.get("deadline") as? String)?.toDoubleOrNull()
@@ -590,16 +647,21 @@ object IosCookiePort : CookiePort {
                 deadline != null && deadline.isFinite() && now >= deadline
             ) {
                 // Expired in the file: the web view's copy must not renew it.
-                expiredSession[key(cookie)] = cookie.value
+                tombstone(key(cookie), cookie.value)
             }
             if (cookie == null || !cookie.sessionOnly || !isPinned(cookie) || deadline == null || !deadline.isFinite() || now >= deadline ||
-                key(cookie) in inStorage
+                key(cookie) in inStorage || held >= MAX_ENTRIES
             ) {
                 dropped = true
                 return@forEach
             }
             storage.setCookie(cookie)
+            held++
             // A deadline further out than the bound (clock moved, tampered file) is clamped to it.
+            // The clamp must reach the file (dropped triggers the rewrite below):
+            // left only in memory, every relaunch re-clamped from the file's
+            // far deadline and pushed the bound out another TTL.
+            if (deadline > now + SESSION_TTL_SECONDS) dropped = true
             deadlines[key(cookie)] = minOf(deadline, now + SESSION_TTL_SECONDS)
         }
         // Scrub what was dropped from the file too, not just from memory: save()
@@ -623,7 +685,7 @@ object IosCookiePort : CookiePort {
             // Unreadable or already past its bound: dropped, not retained. An
             // expired cookie is tombstoned so the web view's copy cannot
             // renew it on the next read-back.
-            if (now >= deadline) cookies.forEach { expiredSession[key(it)] = it.value }
+            if (now >= deadline) cookies.forEach { tombstone(key(it), it.value) }
             Log.warn("cookies", "legacy jar dropped")
             NSFileManager.defaultManager.removeItemAtPath(path, null)
             return true
@@ -635,7 +697,8 @@ object IosCookiePort : CookiePort {
         // As in restore(): a cookie already in storage is newer than the file
         // and wins over it, value and deadline alike.
         val inStorage = all().map(::key).toSet()
-        cookies.filter { key(it) !in inStorage }.forEach { cookie ->
+        val room = (MAX_ENTRIES - all().count(::isPinned)).coerceAtLeast(0)
+        cookies.filter { key(it) !in inStorage }.take(room).forEach { cookie ->
             storage.setCookie(cookie)
             deadlines[key(cookie)] = deadline
         }

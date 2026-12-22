@@ -35,56 +35,69 @@ import mitaoemate.ui.AppTheme
 
 internal fun reason(t: WrappedTitle, r: WrappedReport): String? = when (t) {
     WrappedTitle.TOPPER -> r.grades?.let { g ->
-        if (GPA_SEMANTICS_SOURCED) "A ${gpa(g.gpa)} GPA this semester"
+        // A non-finite GPA formats as a dash: no reason rather than
+        // "A — GPA" as the fact that earned the title.
+        if (GPA_SEMANTICS_SOURCED) g.gpa.takeIf { it.isFinite() }?.let { "A ${gpa(it)} GPA this semester" }
         else g.sCount.takeIf { it > 0 }?.let { "${count(it, "top grade")} this semester" }
     }
-    WrappedTitle.GHOST_GENIUS -> r.grades?.let { g -> r.attendance?.let { a ->
+    WrappedTitle.GHOST_GENIUS -> r.grades?.let { g -> r.attendance?.takeIf { it.percent in 0..100 }?.let { a ->
         when {
-            GPA_SEMANTICS_SOURCED -> "${a.percent}% attendance, and still a ${gpa(g.gpa)} GPA"
-            g.sCount > 0 -> "${a.percent}% attendance, and still ${count(g.sCount, "top grade")}"
+            GPA_SEMANTICS_SOURCED && g.gpa.isFinite() -> "${a.percent}% attendance, and still a ${gpa(g.gpa)} GPA"
+            !GPA_SEMANTICS_SOURCED && g.sCount > 0 -> "${a.percent}% attendance, and still ${count(g.sCount, "top grade")}"
             else -> "${a.percent}% attendance"
         }
     } }
-    WrappedTitle.EXAM_CLUTCH -> r.marks?.catChange?.let { "Up $it points between assessments, on average" }
-    WrappedTitle.PERFECTIONIST -> r.fullMarks?.let { "${count(it.count, "full mark")} out of ${count(it.of, "assessment")}" }
-    WrappedTitle.COMEBACK -> r.comeback?.let { "From ${it.lowPercent}% in ${month(it.lowDay)} to ${it.finalPercent}% at the end" }
-    WrappedTitle.EDGE_WALKER -> r.closeCall?.let { c -> "${titled(c.course)} got down to ${count(c.spare ?: 0, "class", "classes")} to spare" }
-    WrappedTitle.IRON_STREAK -> r.streak?.let { s -> "${s.length} classes in a row without a miss" + (s.total.takeIf { it > 0 && it >= s.length }?.let { ", ${(s.length * 100f / it).roundToInt()}% of all $it" } ?: "") }
-    WrappedTitle.EARLY_REGULAR -> r.habits?.earlyPercent?.let { "$it% of your classes starting before 9 AM, attended" }
-    WrappedTitle.REGULAR -> r.attendance?.let { "${it.percent}% attendance, all semester" }
-    WrappedTitle.CLUB_CAPTAIN -> r.onDuty?.let { "${it.classes} classes on OD across ${count(it.days, "day")}" }
-    WrappedTitle.LAB_RAT -> r.time?.let { "${hoursRounded(it.labMinutes)} of your ${hoursRounded(it.minutes)} class hours in labs" }
+    // Each reason asserts the fact that earned the title; a drifted report
+    // whose fact no longer holds gets no reason rather than a false one
+    // ("Up -12 points", a spare of 0 invented from a missing spare).
+    WrappedTitle.EXAM_CLUTCH -> r.marks?.catChange?.takeIf { it in 1..100 }?.let { "Up $it points between assessments, on average" }
+    WrappedTitle.PERFECTIONIST -> r.fullMarks?.takeIf { it.count > 0 && it.of >= it.count }?.let { "${count(it.count, "full mark")} out of ${count(it.of, "assessment")}" }
+    WrappedTitle.COMEBACK -> r.comeback?.takeIf { it.lowPercent in 0..100 && it.finalPercent in 0..100 && it.finalPercent > it.lowPercent }?.let { "From ${it.lowPercent}% in ${month(it.lowDay)} to ${it.finalPercent}% at the end" }
+    WrappedTitle.EDGE_WALKER -> r.closeCall?.takeIf { it.course.isNotBlank() }?.let { c -> c.spare?.takeIf { it >= 0 }?.let { spare -> "${titled(c.course)} got down to ${count(spare, "class", "classes")} to spare" } }
+    WrappedTitle.IRON_STREAK -> r.streak?.takeIf { it.length > 0 }?.let { s -> "${s.length} classes in a row without a miss" + (s.total.takeIf { it > 0 && it >= s.length }?.let { ", ${((s.length.toLong() * 200L + it) / (2L * it)).toInt()}% of all $it" } ?: "") }
+    WrappedTitle.EARLY_REGULAR -> r.habits?.earlyPercent?.takeIf { it in 0..100 }?.let { "$it% of your classes starting before 9 AM, attended" }
+    WrappedTitle.REGULAR -> r.attendance?.takeIf { it.percent in 0..100 }?.let { "${it.percent}% attendance, all semester" }
+    WrappedTitle.CLUB_CAPTAIN -> r.onDuty?.takeIf { it.classes > 0 && it.days > 0 }?.let { "${it.classes} classes on OD across ${count(it.days, "day")}" }
+    WrappedTitle.LAB_RAT -> r.time?.takeIf { it.minutes > 0 && it.labMinutes in 1..it.minutes }?.let {
+        // Rounded hours can both read 0 for a short semester; minutes stay exact.
+        if (hoursRounded(it.labMinutes) > 0 && hoursRounded(it.minutes) > 0) "${hoursRounded(it.labMinutes)} of your ${hoursRounded(it.minutes)} class hours in labs"
+        else "${it.labMinutes} of your ${it.minutes} class minutes in labs"
+    }
     WrappedTitle.EXPLORER -> null // outing-derived; not a MITAOE Mate title
     WrappedTitle.STAIRMASTER -> null // biometric-punch-derived; not a MITAOE Mate title
-    WrappedTitle.NIGHT_OWL -> r.dayHalf?.let { "${it.percent}% of your classes started at 2 PM or later" }
-    WrappedTitle.STEADY_CRUISER -> r.attendance?.let { "${it.percent}% across ${count(r.courses, "course")}, no drama" } ?: "You did this semester your own way"
+    WrappedTitle.NIGHT_OWL -> r.dayHalf?.takeIf { it.percent in 0..100 }?.let { "${it.percent}% of your classes started at 2 PM or later" }
+    WrappedTitle.STEADY_CRUISER -> r.attendance?.takeIf { it.percent in 0..100 && r.courses > 0 }?.let { "${it.percent}% across ${count(r.courses, "course")}, no drama" } ?: "You did this semester your own way"
 }
 
 private fun short(t: WrappedTitle, r: WrappedReport): String = when (t) {
     WrappedTitle.TOPPER -> r.grades?.let { g ->
-        if (GPA_SEMANTICS_SOURCED) "GPA ${gpa(g.gpa)}"
+        if (GPA_SEMANTICS_SOURCED) g.gpa.takeIf { it.isFinite() }?.let { "GPA ${gpa(it)}" }
         else g.sCount.takeIf { it > 0 }?.let { count(it, "top grade") }
     }
-    WrappedTitle.GHOST_GENIUS -> r.grades?.let { g -> r.attendance?.let { a ->
+    WrappedTitle.GHOST_GENIUS -> r.grades?.let { g -> r.attendance?.takeIf { it.percent in 0..100 }?.let { a ->
         when {
-            GPA_SEMANTICS_SOURCED -> "${a.percent}%, GPA ${gpa(g.gpa)}"
-            g.sCount > 0 -> "${a.percent}%, ${count(g.sCount, "top grade")}"
+            GPA_SEMANTICS_SOURCED && g.gpa.isFinite() -> "${a.percent}%, GPA ${gpa(g.gpa)}"
+            !GPA_SEMANTICS_SOURCED && g.sCount > 0 -> "${a.percent}%, ${count(g.sCount, "top grade")}"
             else -> "${a.percent}% attendance"
         }
     } }
-    WrappedTitle.EXAM_CLUTCH -> r.marks?.catChange?.let { "Assessments +$it" }
-    WrappedTitle.PERFECTIONIST -> r.fullMarks?.let { count(it.count, "full mark") }
-    WrappedTitle.COMEBACK -> r.comeback?.let { "${it.lowPercent}% to ${it.finalPercent}%" }
-    WrappedTitle.EDGE_WALKER -> r.closeCall?.let { "${count(it.spare ?: 0, "class", "classes")} to spare" }
-    WrappedTitle.IRON_STREAK -> r.streak?.let { "${it.length} in a row" }
-    WrappedTitle.EARLY_REGULAR -> r.habits?.earlyPercent?.let { "before 9: $it%" }
-    WrappedTitle.REGULAR -> r.attendance?.let { "${it.percent}% attendance" }
-    WrappedTitle.CLUB_CAPTAIN -> r.onDuty?.let { "${it.classes} classes on OD" }
-    WrappedTitle.LAB_RAT -> r.time?.let { "${hoursRounded(it.labMinutes)} h of labs" }
+    WrappedTitle.EXAM_CLUTCH -> r.marks?.catChange?.takeIf { it in 1..100 }?.let { "Assessments +$it" }
+    // Same guards as reason(): the summary/receipt short line must not
+    // print a fact the title slide already judged drift.
+    WrappedTitle.PERFECTIONIST -> r.fullMarks?.takeIf { it.count > 0 && it.of >= it.count }?.let { count(it.count, "full mark") }
+    WrappedTitle.COMEBACK -> r.comeback?.takeIf { it.lowPercent in 0..100 && it.finalPercent in 0..100 && it.finalPercent > it.lowPercent }?.let { "${it.lowPercent}% to ${it.finalPercent}%" }
+    WrappedTitle.EDGE_WALKER -> r.closeCall?.spare?.takeIf { it >= 0 }?.let { "${count(it, "class", "classes")} to spare" }
+    WrappedTitle.IRON_STREAK -> r.streak?.takeIf { it.length > 0 }?.let { "${it.length} in a row" }
+    WrappedTitle.EARLY_REGULAR -> r.habits?.earlyPercent?.takeIf { it in 0..100 }?.let { "before 9: $it%" }
+    WrappedTitle.REGULAR -> r.attendance?.takeIf { it.percent in 0..100 }?.let { "${it.percent}% attendance" }
+    WrappedTitle.CLUB_CAPTAIN -> r.onDuty?.takeIf { it.classes > 0 && it.days > 0 }?.let { "${it.classes} classes on OD" }
+    WrappedTitle.LAB_RAT -> r.time?.takeIf { it.minutes > 0 && it.labMinutes in 1..it.minutes }?.let {
+        if (hoursRounded(it.labMinutes) > 0) "${hoursRounded(it.labMinutes)} h of labs" else "${it.labMinutes} min of labs"
+    }
     WrappedTitle.EXPLORER -> null
     WrappedTitle.STAIRMASTER -> null
-    WrappedTitle.NIGHT_OWL -> r.dayHalf?.let { "${it.percent}% after 2 PM" }
-    WrappedTitle.STEADY_CRUISER -> r.attendance?.let { "${it.percent}% attendance" }
+    WrappedTitle.NIGHT_OWL -> r.dayHalf?.takeIf { it.percent in 0..100 }?.let { "${it.percent}% after 2 PM" }
+    WrappedTitle.STEADY_CRUISER -> r.attendance?.takeIf { it.percent in 0..100 }?.let { "${it.percent}% attendance" }
 }.orEmpty()
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -116,6 +129,9 @@ private fun Sealed(state: StoryState) {
     val haptics = rememberHaptics()
     val scope = rememberCoroutineScope()
     val held = remember(state) { Animatable(0f) }
+    // A press interrupted by leaving the slide cancels the snap-back with
+    // this composition, leaving the ring part-filled on return.
+    LaunchedEffect(state) { if (!state.unsealed) held.snapTo(0f) }
     val unseal = {
         if (!state.unsealed) {
             haptics.confirm()
@@ -220,7 +236,9 @@ private fun Unsealed(r: WrappedReport, c: SlideContext) {
             val widest = measurer.measure(word, type(base), softWrap = false).size.width.toFloat()
             val beside = room - with(LocalDensity.current) { (burst + 8f).dp.toPx() }
             val side = widest * 0.8f <= beside
-            val size = base * minOf(1f, (if (side) beside else room) / widest)
+            // A frame narrower than the padding made room negative and the
+            // font size with it, which type() cannot take.
+            val size = (base * minOf(1f, (if (side) beside else room) / widest)).coerceAtLeast(12f)
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
                 H(label.replaceFirst(" ", "\n"), size, Modifier.weight(1f))
                 if (side) Box(Modifier.padding(start = 8.dp, top = 4.dp).size(burst.dp).rotate(10f).background(ink.shape, MaterialShapes.SoftBurst.toShape()))
@@ -342,12 +360,16 @@ private fun Receipt(r: WrappedReport, c: SlideContext) {
             listOfNotNull(
                 r.semesterName.uppercase(),
                 listOfNotNull(name, "MITAOE ALANDI, PUNE").joinToString(" · "),
-                "${day(r.firstDay).uppercase()} → ${day(r.lastDay).uppercase()} · ${r.spanDays} DAYS",
+                "${day(r.firstDay).uppercase()} → ${day(r.lastDay).uppercase()}" + if (r.spanDays > 0) " · ${r.spanDays} DAYS" else "",
             ).joinToString("\n"),
             Modifier.padding(top = 4.dp), style = mono.copy(fontSize = 10.5.sp, textAlign = TextAlign.Center),
         )
         Rule()
-        if (a != null && a.lines.isNotEmpty()) {
+        // A drifted line (negative attended, percent past 100) or total is
+        // not a receipt fact: drop the block rather than print it.
+        // Bounded lines: a drift-scale course list composed that many rows
+        // before fitHeight could scale the receipt down.
+        if (a != null && a.attended >= 0 && a.lines.size in 1..40 && a.lines.all { it.attended >= 0 && it.percent in 0..100 }) {
             Row(Modifier.fillMaxWidth()) {
                 Text("QTY", Modifier.width(34.dp), style = bold)
                 Text("COURSE", Modifier.weight(1f), style = bold)
@@ -363,13 +385,14 @@ private fun Receipt(r: WrappedReport, c: SlideContext) {
             Rule()
             Line("CLASSES ATTENDED", "${a.attended}")
         }
-        r.time?.takeIf { it.minutes > 0 }?.let { Line("HOURS IN CLASS", "${hoursRounded(it.minutes)} H") }
-        r.habits?.takeIf { it.earlyClasses > 0 }?.let { Line("EARLY TAX", count(it.earlyAttended, "CLASS", "CLASSES")) }
-        r.time?.takeIf { it.minutes > 0 && it.labMinutes > 0 }?.let { Line("LAB SURCHARGE", "${(it.labMinutes * 100f / it.minutes).roundToInt()}%") }
+        // Under half an hour rounds to "0 H": no line rather than a zero fact.
+        r.time?.takeIf { hoursRounded(it.minutes) > 0 }?.let { Line("HOURS IN CLASS", "${hoursRounded(it.minutes)} H") }
+        r.habits?.takeIf { it.earlyClasses > 0 && it.earlyAttended in 0..it.earlyClasses }?.let { Line("EARLY TAX", count(it.earlyAttended, "CLASS", "CLASSES")) }
+        r.time?.takeIf { it.minutes > 0 && it.labMinutes in 1..it.minutes }?.let { Line("LAB SURCHARGE", "${((it.labMinutes.toLong() * 200L + it.minutes) / (2L * it.minutes)).toInt()}%") }
         // OD as its own count, as the ERP prints it — not a discount off attendance:
         // whether it counts toward the percentage is unverified.
         a?.onDuty?.takeIf { it > 0 }?.let { Line("ON OD", "$it CLS") }
-        r.streak?.let { Line("LONGEST STREAK", "${it.length}") }
+        r.streak?.takeIf { it.length > 0 }?.let { Line("LONGEST STREAK", "${it.length}") }
         if (!c.hide) r.grades?.let { g ->
             if (GPA_SEMANTICS_SOURCED) Line("GPA", gpa(g.gpa))
             if (g.sCount > 0) Line("TOP GRADES", "${g.sCount}")
@@ -422,8 +445,10 @@ private fun Barcode(seed: String, color: Color) {
 
 private fun Modifier.fitHeight(max: Dp) = layout { measurable, constraints ->
     val p = measurable.measure(constraints.copy(maxHeight = Constraints.Infinity))
-    val limit = max.roundToPx()
-    val s = if (p.height > limit) limit.toFloat() / p.height else 1f
+    // A frame shorter than the padding made the limit negative, and a
+    // negative layout height throws.
+    val limit = max.roundToPx().coerceAtLeast(0)
+    val s = if (p.height > limit && p.height > 0) limit.toFloat() / p.height else 1f
     layout(p.width, minOf(p.height, limit)) {
         p.placeWithLayer(((p.width - p.width * s) / 2).roundToInt(), 0) {
             scaleX = s

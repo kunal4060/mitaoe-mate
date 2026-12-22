@@ -188,8 +188,14 @@ object IosSecretPort : SecretPort {
         }
         if (!create) return null
         val key = checked { error -> SecKeyCreateRandomKey(dictionary(p256()), error.ptr) }
-        val written = checked { error -> SecKeyCopyExternalRepresentation(key, error.ptr) }.toBytes().toNSData().writeToFile(path, atomically = true)
-        if (!written) throw KeyError("simulator key not written")
+        try {
+            val written = checked { error -> SecKeyCopyExternalRepresentation(key, error.ptr) }.toBytes().toNSData().writeToFile(path, atomically = true)
+            if (!written) throw KeyError("simulator key not written")
+        } catch (e: Throwable) {
+            // The caller releases only a returned key; a failed write must not leak it.
+            CFRelease(key)
+            throw e
+        }
         return key
     }
 
@@ -201,19 +207,26 @@ object IosSecretPort : SecretPort {
     /** [work]'s result, or its CFError as a [KeyError] with the domain and code only. */
     private fun <T : Any> checked(work: MemScope.(CFErrorRefVar) -> T?): T = memScoped {
         val error = alloc<CFErrorRefVar>()
-        work(error) ?: run {
+        val result = work(error)
+        if (result == null) {
             val cause = CFBridgingRelease(error.value) as? NSError
             throw KeyError("${cause?.domain} ${cause?.code}")
         }
+        // An error set alongside a result is still ours to release.
+        error.value?.let { CFRelease(it) }
+        result
     }
 
     private fun CFDataRef.toBytes(): ByteArray = (CFBridgingRelease(this) as NSData).toByteArray()
 
     /** [value] as a CF object, released when the scope ends. */
-    private fun MemScope.cf(value: Any): CFTypeRef? = CFBridgingRetain(value).also { defer { CFRelease(it) } }
+    private fun MemScope.cf(value: Any): CFTypeRef? =
+        // CFRelease(null) crashes: a failed retain defers nothing.
+        CFBridgingRetain(value).also { retained -> retained?.let { defer { CFRelease(it) } } }
 
     private fun MemScope.dictionary(entries: List<Pair<CFStringRef?, CFTypeRef?>>): CFDictionaryRef? {
         val dictionary = CFDictionaryCreateMutable(null, 0, kCFTypeDictionaryKeyCallBacks.ptr, kCFTypeDictionaryValueCallBacks.ptr)
+            ?: return null
         defer { CFRelease(dictionary) }
         entries.forEach { (key, value) -> CFDictionarySetValue(dictionary, key, value) }
         return dictionary

@@ -56,10 +56,14 @@ fun Avatar(
  * skin-tone modifier belongs to its base. Blank input yields "".
  */
 fun avatarInitial(name: String?): String {
-    // Format controls go too (bidi overrides, zero-width space, BOM): a name
-    // starting with one rendered an invisible or reordered initial.
+    // Format controls go too (bidi overrides, zero-width space, BOM), and
+    // C0/C1 controls trim() leaves behind: a name starting with one rendered
+    // an invisible or reordered initial.
+    // Whitespace joins the strip set: a control/combining mark before a
+    // space ("\u202E Kunal") otherwise left the space as the "initial".
     val trimmed = name?.trim()?.trimStart {
-        it.category in COMBINING_CATEGORIES || it.category == CharCategory.FORMAT
+        it.isWhitespace() || it.category in COMBINING_CATEGORIES ||
+            it.category == CharCategory.FORMAT || it.category == CharCategory.CONTROL
     }.orEmpty()
     if (trimmed.isEmpty()) return ""
     fun codePointAt(i: Int): Int =

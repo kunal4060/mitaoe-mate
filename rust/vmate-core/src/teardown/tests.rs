@@ -354,3 +354,21 @@ fn orphan_student_fields_without_a_recorded_student_are_forgotten_on_sign_in() {
     );
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn orphan_developer_and_traffic_flags_without_a_student_are_forgotten() {
+    // Same failed-`Student`-persist remnant as the orphan photo, but only
+    // the flags `ForgetStudent` clears: the next student must not inherit
+    // Developer mode or traffic inspection they never turned on.
+    let (core, _told, dir) = core("orphan-flags");
+    core.settings
+        .set(SettingChange::DeveloperEnabled { value: true });
+    core.settings
+        .set(SettingChange::InspectTraffic { value: true });
+    assert_eq!(core.settings().student, None);
+    assert!(core.is_another_student("22BCE0002"));
+    futures_lite::future::block_on(core.clone().on_account(Some(user("22BCE0002")), false));
+    let s = core.settings();
+    assert!(!s.developer_enabled && !s.inspect_traffic);
+    let _ = fs::remove_dir_all(&dir);
+}

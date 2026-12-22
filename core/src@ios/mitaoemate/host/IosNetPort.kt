@@ -396,7 +396,9 @@ private fun urlRequest(url: NSURL, headers: List<Header>, timeoutS: Double) = NS
     // the pooled connection, so both are dropped and Foundation frames the request.
     val valid = headers.filter {
         isToken(it.name) && it.name.lowercase() !in FRAMING_HEADERS &&
-            it.value.none { c -> (c < ' ' && c != '\t') || c == '\u007f' }
+            // ASCII field values only, as Android's transport requires: a
+            // non-ASCII character is not a header value Foundation can send.
+            it.value.none { c -> (c < ' ' && c != '\t') || c.code > 0x7e }
     }
     valid.forEach { addValue(it.value, forHTTPHeaderField = it.name) }
     // Judged on the headers actually sent: a dropped malformed User-Agent
@@ -487,9 +489,11 @@ private class HttpDelegate : NSObject(), NSURLSessionDataDelegateProtocol {
         val file = exchange.file
         exchange.failure = when {
             file != null -> {
-                exchange.saved += didReceiveData.length
-                TransportError.Other("download not written")
-                    .takeIf { fwrite(didReceiveData.bytes, 1u, didReceiveData.length, file) != didReceiveData.length }
+                // Count what landed, not what arrived: a short write counted
+                // whole would report a saved size the file never had.
+                val written = fwrite(didReceiveData.bytes, 1u, didReceiveData.length, file)
+                exchange.saved += written
+                TransportError.Other("download not written").takeIf { written != didReceiveData.length }
             }
             exchange.body.length + didReceiveData.length > MAX_IN_MEMORY_BODY_BYTES.toULong() ->
                 TransportError.Other("response body exceeds $MAX_IN_MEMORY_BODY_BYTES bytes")
@@ -523,7 +527,14 @@ private val NEXT_COOKIE = Regex(",\\s*(?=[^;,=\\s]+=)")
  */
 internal fun responseHeaders(fields: Map<Any?, *>): List<Header> {
     val headers = fields.map { (name, value) -> Header("$name", "$value") }
-    val inflated = headers.any { it.name.equals("content-encoding", ignoreCase = true) }
+    // Only an encoding Foundation actually inflates (as Android's
+    // isDecodedEncoding): an unknown one (zstd from a server that ignored
+    // Accept-Encoding) arrives still encoded, and stripping its header
+    // would hand Rust compressed bytes labelled as plain.
+    val encodings = headers.filter { it.name.equals("content-encoding", ignoreCase = true) }
+    val inflated = encodings.isNotEmpty() && encodings.all { encoding ->
+        encoding.value.split(',').all { it.trim().lowercase() in setOf("gzip", "br", "deflate", "identity") }
+    }
     return headers.flatMap { header ->
         when (header.name.lowercase()) {
             "set-cookie" -> header.value.split(NEXT_COOKIE).map { Header(header.name, it) }

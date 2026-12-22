@@ -20,13 +20,18 @@ import mitaoemate.ui.system.BadgeRole
  */
 @Composable
 fun Modifier.heroCookie(): Modifier {
-    val color = AppTheme.tones.accent.copy(alpha = 0.1f)
+    // Scale the accent's own alpha; replacing it made a translucent accent's watermark more opaque than the accent itself.
+    val accent = AppTheme.tones.accent
+    val color = accent.copy(alpha = accent.alpha * 0.1f)
     val shape = AppTheme.design.surface.badgeShape(BadgeRole.Watermark)
     return drawWithCache {
         val side = 220.dp.toPx()
         val outline = shape.createOutline(Size(side, side), layoutDirection, this)
         val left = if (layoutDirection == LayoutDirection.Ltr) size.width - side + 70.dp.toPx() else -70.dp.toPx()
-        onDrawBehind { translate(left, -80.dp.toPx()) { drawOutline(outline, color) } }
+        // The cookie is offset outside the element's bounds by design, so a
+        // collapsed (0-size) header would still paint a 220dp watermark over
+        // its neighbours.
+        onDrawBehind { if (size.width > 0f && size.height > 0f) translate(left, -80.dp.toPx()) { drawOutline(outline, color) } }
     }
 }
 

@@ -338,6 +338,15 @@ impl SecretBoxAdapter {
     /// `remove` a `.sealed` file outside the data dir — and mint a
     /// Keystore key under that alias. Refuse, never rewrite.
     fn path(&self, name: &str) -> Result<PathBuf, SecretError> {
+        // No data dir: `<name>.sealed` relative to the process cwd is not
+        // the app's secret store. And the password's alias is reserved:
+        // sealing a SecretBox secret under it would reuse the account
+        // password's Keystore key for a different secret.
+        if self.data_dir.as_os_str().is_empty() || name == ACCOUNT_PASSWORD_ALIAS {
+            return Err(SecretError::Unavailable {
+                reason: "bad secret name".into(),
+            });
+        }
         let usable = (1..=64).contains(&name.len())
             && !name.starts_with('.')
             && !name.ends_with('.')
@@ -373,6 +382,14 @@ impl SecretBox for SecretBoxAdapter {
             });
         }
         let sealed = self.secrets.seal(name.clone(), bytes)?;
+        // Round-trip honesty: a sealed blob past the open cap would be
+        // written whole and then refused on every read — the secret just
+        // saved could never be opened again. Refuse it before writing.
+        if sealed.len() > MAX_SEALED_FILE_BYTES {
+            return Err(SecretError::Unavailable {
+                reason: "sealed secret too large".into(),
+            });
+        }
         if let Some(parent) = path.parent() {
             self.fs
                 .create_dir_all(parent)

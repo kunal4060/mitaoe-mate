@@ -63,4 +63,12 @@ class NoticeReadStateTest {
         assertFalse(NoticeReadState.isUnread("never-unread-scope", notice("r1", unread = false)))
         assertFalse(NoticeReadState.isUnread(null, notice("r1", unread = false)))
     }
+
+    @Test
+    fun markAllReadDoesNotSeedAlreadyReadIds() {
+        // Seeding read state for an already-read notice's id would
+        // suppress a later, genuinely unread notice reusing that id.
+        NoticeReadState.markAllRead("seed-scope", listOf(notice("seed1", unread = false)))
+        assertTrue(NoticeReadState.isUnread("seed-scope", notice("seed1", unread = true)))
+    }
 }

@@ -58,9 +58,32 @@ fun readSpreadsheet(file: File): Map<String, List<List<String>>> = ZipFile(file)
     val strings = xml("xl/sharedStrings.xml")?.all("si").orEmpty().map { si ->
         si.all("t").filter { (it.parentNode as? Element)?.tagName != "rPh" }.joinToString("") { it.textContent }
     }
-    val targets = xml("xl/_rels/workbook.xml.rels")?.all("Relationship").orEmpty()
-        .associate { it.getAttribute("Id") to it.getAttribute("Target").removePrefix("/xl/").removePrefix("/") }
-    val sheets = xml("xl/workbook.xml")?.all("sheet").orEmpty().mapNotNull { s -> targets[s.getAttribute("r:id")]?.let { s.getAttribute("name") to "xl/$it" } }
+    val targetEls = xml("xl/_rels/workbook.xml.rels")?.all("Relationship").orEmpty()
+    // Duplicate relationship ids are corrupt: associate{} would silently
+    // keep the last and point a sheet at the wrong part.
+    check(targetEls.distinctBy { it.getAttribute("Id") }.size == targetEls.size) { "Duplicate relationship ids in spreadsheet" }
+    val targets = targetEls.associate { rel ->
+        // Targets are relative to xl/ ("worksheets/sheet1.xml"), package-
+        // absolute ("/xl/worksheets/sheet1.xml"), or occasionally already
+        // xl-prefixed; normalize all three to the zip entry name instead
+        // of building "xl/xl/..." and reporting a valid sheet missing.
+        // A ".." segment is never a sheet part.
+        val raw = rel.getAttribute("Target").trim().removePrefix("/")
+        val path = when {
+            raw.isEmpty() || raw.split('/').any { it == ".." } -> ""
+            raw.startsWith("xl/") -> raw
+            else -> "xl/$raw"
+        }
+        rel.getAttribute("Id") to path
+    }
+    val sheetEls = xml("xl/workbook.xml")?.all("sheet").orEmpty()
+    // A listed sheet with no relationship target is a corrupt workbook, not a
+    // sheet to silently omit from the result.
+    val sheets = sheetEls.map { s ->
+        val target = targets[s.getAttribute("r:id")]?.takeIf { it.isNotEmpty() }
+            ?: error("Spreadsheet sheet has no target part.")
+        s.getAttribute("name") to target
+    }
     if (sheets.isEmpty()) error("Not an .xlsx spreadsheet.")
     // Each listed sheet is parsed whole: an unbounded list is the same
     // decompression work multiplied, and duplicate names would silently
@@ -69,16 +92,18 @@ fun readSpreadsheet(file: File): Map<String, List<List<String>>> = ZipFile(file)
     check(sheets.distinctBy { it.first }.size == sheets.size) { "Duplicate sheet names in spreadsheet" }
     sheets.associate { (name, path) ->
         val cells = sortedMapOf<Int, MutableMap<Int, String>>()
-        xml(path)?.all("row").orEmpty().forEachIndexed { i, row ->
+        (xml(path) ?: error("Spreadsheet sheet part is missing.")).all("row").forEachIndexed { i, row ->
             val r = row.getAttribute("r").toIntOrNull()?.minus(1) ?: i
             if (r !in 0 until MAX_ROWS) return@forEachIndexed
             row.all("c").forEachIndexed { j, c ->
                 val col = c.getAttribute("r").takeIf { it.isNotEmpty() }?.let(::columnOf) ?: j
                 if (col !in 0 until MAX_COLS) return@forEachIndexed
-                val raw = c.all("v").firstOrNull()?.textContent ?: c.all("t").joinToString("") { it.textContent }
+                val raw = c.all("v").firstOrNull()?.textContent
+                    ?: c.all("t").filter { (it.parentNode as? Element)?.tagName != "rPh" }.joinToString("") { it.textContent }
                 val text = when (c.getAttribute("t")) {
                     "s" -> raw.toIntOrNull()?.let(strings::getOrNull).orEmpty()
-                    "b" -> if (raw == "1") "TRUE" else "FALSE"
+                    // An empty boolean cell is empty, not FALSE.
+                    "b" -> when (raw) { "1", "true" -> "TRUE"; "0", "false" -> "FALSE"; else -> "" }
                     "inlineStr", "str", "e" -> raw
                     else -> raw.removeSuffix(".0")
                 }

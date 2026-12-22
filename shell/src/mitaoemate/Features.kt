@@ -69,8 +69,6 @@ val builtIns: List<Feature> = listOf(
  */
 val developerFeatureIds: Set<String> = developerBuiltIns.mapTo(mutableSetOf()) { it.id } + DEVELOPER
 
-val tabChoices: List<Feature> = features.filterNot { it.fullScreen } + builtIns.filter { it.id !in developerFeatureIds }
-
 /** Needs a real ERP session: hidden for the demo account. */
 val notInDemo = setOf(vtopFeature.id)
 
@@ -80,8 +78,17 @@ val notInDemo = setOf(vtopFeature.id)
  * slice momentarily says. Judging by standing alone let it open during sign-in/out
  * transitions — account already signed out, or naming DEMO2026 before its standing flips
  * to Demo — when `demo` reads false. Revisit with [externallyOpenable] when ERP login lands.
+ *
+ * Declared above [tabChoices], which filters by it: top-level initialisers run in file
+ * order, so calling this from an earlier initialiser would read [notInDemo] before it
+ * exists.
  */
 fun available(f: Feature): Boolean = f.id !in notInDemo
+
+// Unavailable features are not tab choices either: today the only one (the ERP browser)
+// is also full-screen, but a future notInDemo screen must not become pinnable by being
+// registered alone.
+val tabChoices: List<Feature> = features.filter { !it.fullScreen && available(it) } + builtIns.filter { it.id !in developerFeatureIds }
 
 fun featureById(id: String): Feature? = (features + builtIns).firstOrNull { it.id == id }
 

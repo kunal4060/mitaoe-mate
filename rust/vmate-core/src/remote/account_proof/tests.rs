@@ -1095,3 +1095,85 @@ async fn direct_burn_clears_session_client_when_logout_succeeds_but_confirm_fail
         assert!(cookies.is_none());
     }
 }
+
+#[test]
+fn proof_url_needs_an_http_server_in_any_scheme_case() {
+    assert_eq!(
+        proof_url("https://example.invalid/", "ticket-1").as_deref(),
+        Some("wss://example.invalid/proof/v2?ticket=ticket-1")
+    );
+    assert_eq!(
+        proof_url("HTTPS://example.invalid", "ticket-1").as_deref(),
+        Some("wss://example.invalid/proof/v2?ticket=ticket-1")
+    );
+    assert_eq!(
+        proof_url("http://127.0.0.1:3210", "ticket-1").as_deref(),
+        Some("ws://127.0.0.1:3210/proof/v2?ticket=ticket-1")
+    );
+    assert_eq!(proof_url("", "ticket-1"), None);
+    assert_eq!(proof_url("ftp://example.invalid", "ticket-1"), None);
+    assert_eq!(proof_url("https://", "ticket-1"), None);
+    // A query/fragment would swallow the appended proof path (and ticket).
+    assert_eq!(proof_url("https://example.invalid?x=1", "ticket-1"), None);
+    assert_eq!(proof_url("https://example.invalid#frag", "ticket-1"), None);
+    assert_eq!(proof_url("https://exa mple.invalid", "ticket-1"), None);
+    // Userinfo reads as one host and names another: the ticket must not
+    // go to the host after the `@`.
+    assert_eq!(
+        proof_url("https://example.invalid@evil.invalid", "ticket-1"),
+        None
+    );
+}
+
+struct OneFrame(Mutex<Option<ProofFrame>>);
+
+#[async_trait::async_trait]
+impl ProofSocket for OneFrame {
+    async fn send(&self, _frame: ProofFrame) -> Result<(), TransportError> {
+        Ok(())
+    }
+
+    async fn receive(&self) -> Result<Option<ProofFrame>, TransportError> {
+        Ok(self.0.lock().unwrap().take())
+    }
+
+    fn shutdown(&self) {}
+}
+
+#[tokio::test]
+async fn an_oversized_verdict_is_a_refusal_not_a_lost_answer() {
+    let socket: Arc<dyn ProofSocket> = Arc::new(OneFrame(Mutex::new(Some(ProofFrame::Text {
+        text: "x".repeat(200_000),
+    }))));
+    let counters = RelayCounters::default();
+    let verdict = recv_verdict(&socket, &counters).await;
+    // Some(..), so the caller reports a refusal instead of trading the
+    // ticket in as if the proof had been accepted.
+    assert_eq!(verdict.map(|text| text.len()), Some(64 * 1024));
+}
+
+struct BinaryFlood;
+
+#[async_trait::async_trait]
+impl ProofSocket for BinaryFlood {
+    async fn send(&self, _frame: ProofFrame) -> Result<(), TransportError> {
+        Ok(())
+    }
+
+    async fn receive(&self) -> Result<Option<ProofFrame>, TransportError> {
+        Ok(Some(ProofFrame::Binary {
+            data: vec![0; 4096],
+        }))
+    }
+
+    fn shutdown(&self) {}
+}
+
+#[tokio::test]
+async fn a_binary_flood_is_a_refusal_not_a_lost_answer() {
+    let socket: Arc<dyn ProofSocket> = Arc::new(BinaryFlood);
+    let counters = RelayCounters::default();
+    // Some(..) like the oversized verdict: None would trade the ticket in
+    // as if the proof had been accepted.
+    assert_eq!(recv_verdict(&socket, &counters).await, Some(String::new()));
+}

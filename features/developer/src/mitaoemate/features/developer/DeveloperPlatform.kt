@@ -51,9 +51,15 @@ internal fun DeveloperGate(
     if (isDebugBuild()) {
         content()
     } else {
-        LaunchedEffect(Unit) {
+        // Read in composition, not inside the effect: a restored stack can land
+        // here while settings are still the boot defaults (developerEnabled
+        // false), and an effect keyed on Unit never re-ran once the persisted
+        // unlock loaded — the flag survived the release visit it was meant to
+        // be cleared by. Keying on the value clears it whenever it lands true.
+        val developerEnabled = Settings.current.developerEnabled
+        LaunchedEffect(developerEnabled) {
             Settings.set(SettingChange.Switch(SwitchKey.INSPECT_TRAFFIC, false))
-            if (Settings.current.developerEnabled) Settings.set(SettingChange.DeveloperEnabled(false))
+            if (developerEnabled) Settings.set(SettingChange.DeveloperEnabled(false))
         }
         Page(title, id) {
             Box(Modifier.fillMaxSize(), Alignment.Center) {

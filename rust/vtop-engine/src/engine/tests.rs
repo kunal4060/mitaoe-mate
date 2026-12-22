@@ -126,6 +126,41 @@ async fn fresh_cookies_name_their_owner_and_come_back_sealed() {
 }
 
 #[tokio::test]
+async fn fresh_cookies_are_checked_against_a_named_account() {
+    let (app, _) = engine_app(FakeLogin::default());
+    // The named account is the expected owner: another student's fresh
+    // cookies are not vouched for under it.
+    let (_, body) = post(
+        &app,
+        vmate_shared::engine::SESSION,
+        RELAY,
+        json!({"cookies": format!("REG={REG}"), "account": "24MIC0000"}),
+    )
+    .await;
+    assert_eq!(body["status"], "expired");
+    assert!(body.get("cookies").is_none());
+    let (_, body) = post(
+        &app,
+        vmate_shared::engine::SESSION,
+        RELAY,
+        json!({"cookies": format!("REG={REG}"), "account": REG.to_lowercase()}),
+    )
+    .await;
+    assert_eq!(body["status"], "valid");
+    // Naming the account does not make fresh cookies a cached session:
+    // unchecked, they are still not handed back.
+    let (_, body) = post(
+        &app,
+        vmate_shared::engine::SESSION,
+        RELAY,
+        json!({"cookies": format!("REG={REG}; down"), "account": REG}),
+    )
+    .await;
+    assert_eq!(body["status"], "unknown");
+    assert!(body.get("cookies").is_none());
+}
+
+#[tokio::test]
 async fn session_check_omits_sealed_session_when_seal_is_false() {
     let (app, state) = engine_app(FakeLogin::default());
     let (status, body) = post(
@@ -469,6 +504,13 @@ async fn resume_rejects_unusable_otps_and_expired_or_exhausted_sign_ins_end() {
         .accounts_sealer()
         .seal_json(&logins_aad(REG), &pending);
     let body = json!({"account": REG, "sealedState": sealed, "otp": "123456"});
+    assert!(matches!(
+        done(step(&app, body).await),
+        LoginOutcome::Failed { code: Some(code), .. } if code == "login_expired"
+    ));
+    // At the cap even an already-tried code ends it, instead of
+    // `otp_needed` for a sign-in that can never resume.
+    let body = json!({"account": REG, "sealedState": sealed, "otp": "000000"});
     assert!(matches!(
         done(step(&app, body).await),
         LoginOutcome::Failed { code: Some(code), .. } if code == "login_expired"
@@ -1231,17 +1273,28 @@ async fn unusable_accounts_and_credentials_are_refused_not_sealed() {
     assert_eq!(login.calls(), 0);
     // A legacy vault holding such credentials is unusable, not a
     // retryable failure, and VTOP is never asked.
-    let legacy = Vault {
-        username: "student123".into(),
-        password: "   ".into(),
-        gmail: None,
-        otp: None,
-    };
-    let sealed = state
-        .accounts_sealer()
-        .seal_json(&accounts_aad(REG), &legacy);
-    let body = json!({"account": REG, "sealedVault": sealed, "forwarding": true});
-    assert!(done(step(&app, body).await) == LoginOutcome::VaultUnusable);
+    for legacy in [
+        Vault {
+            username: "student123".into(),
+            password: "   ".into(),
+            gmail: None,
+            otp: None,
+        },
+        // A trailing control trims away in a naive check but the
+        // client's username parse refuses it on the raw value.
+        Vault {
+            username: "student123\n".into(),
+            password: "pw".into(),
+            gmail: None,
+            otp: None,
+        },
+    ] {
+        let sealed = state
+            .accounts_sealer()
+            .seal_json(&accounts_aad(REG), &legacy);
+        let body = json!({"account": REG, "sealedVault": sealed, "forwarding": true});
+        assert!(done(step(&app, body).await) == LoginOutcome::VaultUnusable);
+    }
     assert_eq!(login.calls(), 0);
 }
 

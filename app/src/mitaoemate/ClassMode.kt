@@ -428,28 +428,41 @@ fun ClassModeSetting() {
     val granted by rememberOnResume(true) { ClassMode.granted(context) }
     LaunchedEffect(Foreground.resumes) { ClassMode.refresh(context, "classmode.settings") }
     val allow = { ClassMode.allow(context) }
-    val onNow = Settings.current.classMode
+    // Pending tap shown at once (CalendarSync's pattern): without it a quick
+    // second tap read the pre-toggle saved value, queued the same target on
+    // toggleLock, and flipped once instead of back. Cleared when the saved
+    // value catches up, or at once on a failed / already-satisfied write
+    // (saved then never changes to clear it).
+    var pending by remember { mutableStateOf<Boolean?>(null) }
+    val saved = Settings.current.classMode
+    LaunchedEffect(saved) { if (pending == saved) pending = null }
+    val onNow = pending ?: saved
     val set = { on: Boolean ->
         haptics.toggle(on)
+        pending = on
         // Await the write before refreshing (or opening DND access, whose resume refreshes):
         // Settings.set is fire-and-forget on a queued writer, so refresh could read the
         // pre-toggle value and nothing would re-run — toggling off left DND stuck on, and
         // toggling on never silenced. On AppScope, not the screen scope, so leaving Settings
         // can't cancel a queued write the old fire-and-forget set would have landed.
-        // Serialized on toggleLock (shared with the tile): a second tap queued behind
-        // the first re-reads the setting instead of writing the same stale target
-        // again and opening DND access twice.
+        // Serialized on toggleLock (shared with the tile), so queued taps apply
+        // in tap order and DND access is not opened twice for one toggle.
         AppScope.launch {
             ClassMode.toggleLock.withLock {
                 // Flow value, not Settings.current: on the main thread that reads the
                 // Compose view, which can lag the write that just landed.
-                if (AppStore.flow.value.settings.classMode == on) return@withLock
+                if (AppStore.flow.value.settings.classMode == on) {
+                    if (pending == on) pending = null
+                    return@withLock
+                }
                 if (!Settings.apply(SettingChange.ClassMode(on))) {
                     // The setting still holds the old value and the switch shows it: don't
                     // refresh or open DND access as if the toggle landed.
+                    if (pending == on) pending = null
                     Log.warn("classmode", "toggle write failed: setting unchanged")
                     return@withLock
                 }
+                if (pending == on && Settings.current.classMode == on) pending = null
                 AppScope.logAction("settings.class_mode", "ui.settings", "class mode ${if (on) "on" else "off"}")
                 // Re-check the grant now, off the main thread, instead of the value
                 // captured at composition: rememberOnResume starts at true, so a tap

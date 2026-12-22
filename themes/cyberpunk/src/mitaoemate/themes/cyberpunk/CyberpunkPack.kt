@@ -125,9 +125,14 @@ internal data class CyberTuning(
     val border: Float,
 ) {
     /** Corner cut for a frame whose default-bevel cut is roughly [base] dp. */
-    fun cut(base: Float): Dp = (base * bevel * 1.5f).coerceIn(0f, base * 1.5f).dp
+    fun cut(base: Float): Dp =
+        // coerceIn passes NaN (and throws on a reversed bound for base < 0).
+        if (!base.isFinite() || !bevel.isFinite() || base <= 0f) 0.dp
+        else (base * bevel * 1.5f).coerceIn(0f, base * 1.5f).dp
 
-    fun rim(base: Float = 1f): Dp = (base * border).coerceIn(0f, 3f).dp
+    fun rim(base: Float = 1f): Dp =
+        if (!base.isFinite() || !border.isFinite()) 0.dp
+        else (base * border).coerceIn(0f, 3f).dp
 }
 
 internal fun ResolvedDesign.cyberTuning(): CyberTuning = CyberTuning(
@@ -154,13 +159,18 @@ internal data class CyberInk(
     val line: Color,
 ) {
     /** Neon halos read as mud on light backgrounds, so daylight mode keeps them at half strength. */
-    fun glow(t: CyberTuning): Float = t.glow * if (dark) 1f else 0.5f
+    fun glow(t: CyberTuning): Float =
+        if (t.glow.isFinite()) t.glow * if (dark) 1f else 0.5f else 0f
 
-    fun cyanTick(t: CyberTuning): Color = cyan.copy(alpha = (0.55f + 0.45f * t.glow).coerceIn(0f, 1f))
+    // coerceIn passes NaN into Color.copy(alpha = NaN).
+    fun cyanTick(t: CyberTuning): Color =
+        cyan.copy(alpha = if (t.glow.isFinite()) (0.55f + 0.45f * t.glow).coerceIn(0f, 1f) else 0f)
 
-    fun magentaTick(t: CyberTuning): Color = magenta.copy(alpha = (t.chroma * if (dark) 0.95f else 0.85f).coerceIn(0f, 1f))
+    fun magentaTick(t: CyberTuning): Color =
+        magenta.copy(alpha = if (t.chroma.isFinite()) (t.chroma * if (dark) 0.95f else 0.85f).coerceIn(0f, 1f) else 0f)
 
-    fun sheen(t: CyberTuning): Color = cyan.copy(alpha = (if (dark) 0.07f else 0.04f) * (0.4f + 0.6f * t.glow))
+    fun sheen(t: CyberTuning): Color =
+        cyan.copy(alpha = if (t.glow.isFinite()) ((if (dark) 0.07f else 0.04f) * (0.4f + 0.6f * t.glow)).coerceIn(0f, 1f) else 0f)
 
     /** Brighter (dark) or deeper (light) rim for a solid neon fill. */
     fun edge(c: Color): Color = lerp(c, if (dark) Color.White else Color.Black, if (dark) 0.45f else 0.25f)

@@ -301,7 +301,10 @@ pub const PROFILE: PageSpec<StudentProfile> = PageSpec {
             |page, _, now| profile::parse_profile(page, now),
         ))
     },
-    is_empty: |d| d.name.is_empty() && d.sections.is_empty(),
+    // A real profile always has both a name and its accordion
+    // sections; either missing on a large page is the layout-change
+    // warning this exists for, not a partial profile to accept quietly.
+    is_empty: |d| d.name.is_empty() || d.sections.is_empty(),
 };
 
 /// The mentor's details, then their messages.
@@ -444,6 +447,10 @@ struct Pages<T> {
     found: Vec<String>,
     parse: Option<Box<dyn FnOnce(Vec<String>) -> T + Send>>,
     started: bool,
+    /// A `Done` (or a misuse error) is terminal: the machine must not
+    /// come back to life on a later `start`/`feed` and send a request
+    /// the caller was already told had failed.
+    finished: bool,
 }
 
 impl<T: 'static> Pages<T> {
@@ -456,6 +463,7 @@ impl<T: 'static> Pages<T> {
             found: Vec::new(),
             parse: Some(Box::new(parse)),
             started: false,
+            finished: false,
         })
     }
 }
@@ -468,10 +476,16 @@ impl<T> Pages<T> {
                 self.parse = parse;
                 Step::Send(request)
             }
-            (None, Some(parse)) => Step::Done(Ok(parse(std::mem::take(&mut self.found)))),
-            (None, None) => Step::Done(Err(crate::VtopError::ConfigurationError(
-                "machine already finished".into(),
-            ))),
+            (None, Some(parse)) => {
+                self.finished = true;
+                Step::Done(Ok(parse(std::mem::take(&mut self.found))))
+            }
+            (None, None) => {
+                self.finished = true;
+                Step::Done(Err(crate::VtopError::ConfigurationError(
+                    "machine already finished".into(),
+                )))
+            }
         }
     }
 }
@@ -480,9 +494,15 @@ impl<T> Machine for Pages<T> {
     type Output = T;
 
     fn start(&mut self) -> Step<T> {
+        if self.finished {
+            return Step::Done(Err(crate::VtopError::ConfigurationError(
+                "machine already finished".into(),
+            )));
+        }
         // A second start must not silently drop the first request and
         // send the next one in its place.
         if self.started {
+            self.finished = true;
             return Step::Done(Err(crate::VtopError::ConfigurationError(
                 "machine started twice".into(),
             )));
@@ -492,7 +512,13 @@ impl<T> Machine for Pages<T> {
     }
 
     fn feed(&mut self, response: Response) -> Step<T> {
+        if self.finished {
+            return Step::Done(Err(crate::VtopError::ConfigurationError(
+                "machine already finished".into(),
+            )));
+        }
         if !self.started {
+            self.finished = true;
             return Step::Done(Err(crate::VtopError::ConfigurationError(
                 "machine fed before start".into(),
             )));
@@ -502,7 +528,10 @@ impl<T> Machine for Pages<T> {
                 self.found.push(page);
                 self.advance()
             }
-            Err(error) => Step::Done(Err(error)),
+            Err(error) => {
+                self.finished = true;
+                Step::Done(Err(error))
+            }
         }
     }
 }
@@ -613,9 +642,15 @@ mod tests {
         // than a silently skipped or shifted request.
         let mut machine = (MENTOR.build)(&Query::NONE).unwrap()(signed(), 0);
         assert!(matches!(machine.feed(page("")), Step::Done(Err(_))));
+        // The error is terminal: it does not start sending afterwards.
+        assert!(matches!(machine.start(), Step::Done(Err(_))));
         let mut machine = (MENTOR.build)(&Query::NONE).unwrap()(signed(), 0);
         assert!(matches!(machine.start(), Step::Send(_)));
         assert!(matches!(machine.start(), Step::Done(Err(_))));
+        assert!(matches!(
+            machine.feed(page("<table></table>")),
+            Step::Done(Err(_))
+        ));
     }
 
     #[test]

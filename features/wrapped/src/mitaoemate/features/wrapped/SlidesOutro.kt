@@ -37,7 +37,10 @@ internal fun semesterChip(name: String): String {
             "summer" -> "Sum"
             else -> it.groupValues[1].lowercase().replaceFirstChar { c -> c.uppercase() }
         }
-        return "$short ${it.groupValues[2].drop(2)}"
+        // Both years shorten: "Winter 2026-2027" is "Win 26-27", not
+        // "Win 26-2027" (only the first year was being dropped).
+        val years = it.groupValues[2].split("-").joinToString("-") { y -> if (y.length == 4) y.drop(2) else y }
+        return "$short $years"
     }
     return trimmed
 }
@@ -47,16 +50,17 @@ internal fun outroSlide(r: WrappedReport) = Slide("outro", null, fixed = false, 
     val o = c.outro ?: return@Slide
     val ink = LocalInks.current
     Flow {
-        H(c.name?.let { "That's a wrap,\n$it" } ?: "That's a wrap", fits(42f, 36f))
+        H(c.name?.takeIf { it.isNotBlank() }?.let { "That's a wrap,\n$it" } ?: "That's a wrap", fits(42f, 36f))
         FlowRow(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Chip(r.shownTitle(Privacy()).label())
-            r.attendance?.let { Chip("${it.percent}% attendance") }
+            r.attendance?.takeIf { it.percent in 0..100 }?.let { Chip("${it.percent}% attendance") }
         }
         if (LocalFrame.current.height >= 600f) Deck(r, Modifier.fillMaxWidth().weight(1f).padding(vertical = 12.dp).heightIn(min = 96.dp))
         else Spacer(Modifier.weight(1f).heightIn(min = 12.dp))
         val tiles = listOfNotNull<@Composable (Modifier) -> Unit>(
             { m -> Hub(m.testTag("wrapped.outro.share"), Ink.Accent, Lucide.Share, "Share a card", o.share) { HubLine("Story, wallpaper or receipt") } },
-            o.semesters.takeIf { it.isNotEmpty() }?.let { list ->
+            // Blank id/name entries would render an empty chip that picks "".
+            o.semesters.filter { it.first.isNotBlank() && it.second.isNotBlank() }.distinctBy { it.first }.takeIf { it.isNotEmpty() }?.let { list ->
                 { m ->
                     Hub(m, Ink.Warning, Lucide.CalendarRange, "Switch semester", null) {
                         FlowRow(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -129,9 +133,12 @@ private fun HubLine(text: String) {
 @Composable
 private fun Deck(r: WrappedReport, modifier: Modifier) {
     val cards = listOfNotNull(
-        r.attendance?.let { Triple(Ink.Lab, -12f, "${it.percent}%") },
-        r.streak?.let { Triple(Ink.Warning, 9f, "${it.length}") },
-        r.time?.takeIf { it.minutes > 0 }?.let { Triple(Ink.Accent, 0f, "${hoursRounded(it.minutes)}h") },
+        r.attendance?.takeIf { it.percent in 0..100 }?.let { Triple(Ink.Lab, -12f, "${it.percent}%") },
+        // Past three digits the value clips inside the cookie: no card
+        // rather than a truncated fact.
+        r.streak?.takeIf { it.length in 1..999 }?.let { Triple(Ink.Warning, 9f, "${it.length}") },
+        // Under half an hour rounds to "0h": no card rather than a zero fact.
+        r.time?.takeIf { hoursRounded(it.minutes) in 1..9999 }?.let { Triple(Ink.Accent, 0f, "${hoursRounded(it.minutes)}h") },
     )
     if (cards.isEmpty()) {
         Spacer(modifier)

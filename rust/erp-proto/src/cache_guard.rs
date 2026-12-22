@@ -72,7 +72,7 @@ pub enum KeepReason {
 }
 
 /// The guard's verdict for one fetch outcome.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum CacheDecision<T> {
     /// Replace the cache with this payload.
     Store(T),
@@ -85,6 +85,22 @@ pub enum CacheDecision<T> {
     /// No cache exists and the fetch failed: surface the error itself.
     /// Nothing is stored, so a later retry starts clean.
     Reject(ErpError),
+}
+
+impl<T> core::fmt::Debug for CacheDecision<T> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        // Variant (and keep-reason) only: the payload is the student's
+        // ERP data (profile/fees/marks) and the rejected error can
+        // carry ERP wording — a derived Debug would log both.
+        match self {
+            CacheDecision::Store(_) => f.write_str("Store(..)"),
+            CacheDecision::StoreSuspectEmpty(_) => f.write_str("StoreSuspectEmpty(..)"),
+            CacheDecision::KeepExisting(reason) => {
+                f.debug_tuple("KeepExisting").field(reason).finish()
+            }
+            CacheDecision::Reject(_) => f.write_str("Reject(..)"),
+        }
+    }
 }
 
 impl<T> CacheDecision<T> {
@@ -308,6 +324,17 @@ mod tests {
             Ok(vec![]),
         );
         assert_eq!(decision, CacheDecision::Store(vec![]));
+    }
+
+    #[test]
+    fn decision_debug_never_prints_the_payload() {
+        let decision = CacheDecision::Store("student-personal-data".to_string());
+        let shown = format!("{decision:?}");
+        assert_eq!(shown, "Store(..)");
+        assert!(!shown.contains("student-personal-data"));
+        let rejected: CacheDecision<String> =
+            CacheDecision::Reject(ErpError::AuthenticationFailed("erp wording".into()));
+        assert_eq!(format!("{rejected:?}"), "Reject(..)");
     }
 
     #[test]

@@ -55,7 +55,7 @@ fn fixture_parses_mon_sat_slot_and_code_only() {
     assert_eq!(data.slots[0].course_code, "MOCK301");
     assert_eq!(data.slots[2].start_min, Some(780)); // 13:00
     assert_eq!(data.slots[2].end_min, Some(900)); // 15:00
-    // Named slot: verbatim label, no invented minutes.
+                                                  // Named slot: verbatim label, no invented minutes.
     assert_eq!(data.slots[3].slot_label, "Slot 1");
     assert_eq!(data.slots[3].start_min, None);
     assert_eq!(data.slots[3].end_min, None);
@@ -421,9 +421,7 @@ fn real_grid_seven_rows_parse_one_slot_per_filled_cell() {
         .collect();
     assert_eq!(
         first_row_codes,
-        [
-            "MOCK101", "MOCK102", "MOCK103", "MOCK104", "MOCK105", "MOCK106"
-        ]
+        ["MOCK101", "MOCK102", "MOCK103", "MOCK104", "MOCK105", "MOCK106"]
     );
     // Time label verbatim as printed; minutes derived from it.
     assert_eq!(data.slots[0].slot_label, "09:00 - 10:00");
@@ -556,18 +554,25 @@ fn real_sunday_column_is_drift_never_a_stored_slot() {
     // The real grid has no Sunday column: one printing beside
     // Mon–Sat is drift whether or not a Sunday cell carries a code,
     // and so is Sunday replacing Saturday.
-    for header in [
-        "<tr><th>Time</th><th>Day</th><th>Monday</th><th>Tuesday</th>\
-         <th>Wednesday</th><th>Thursday</th><th>Friday</th><th>Saturday</th>\
-         <th>Sunday</th></tr>",
-        "<tr><th>Time</th><th>Monday</th><th>Tuesday</th><th>Wednesday</th>\
-         <th>Thursday</th><th>Friday</th><th>Sunday</th></tr>",
-    ] {
-        for rows in [
-            "",
+    // Each data row matches its header's width, so the Sunday
+    // column is the only possible cause of drift (a width mismatch
+    // would fail even if Sunday were silently accepted).
+    for (header, data_row) in [
+        (
+            "<tr><th>Time</th><th>Day</th><th>Monday</th><th>Tuesday</th>\
+             <th>Wednesday</th><th>Thursday</th><th>Friday</th><th>Saturday</th>\
+             <th>Sunday</th></tr>",
             "<tr><td>09:00-10:00</td><td></td><td>MOCK101</td><td></td>\
              <td></td><td></td><td></td><td></td><td>MOCK107</td></tr>",
-        ] {
+        ),
+        (
+            "<tr><th>Time</th><th>Monday</th><th>Tuesday</th><th>Wednesday</th>\
+             <th>Thursday</th><th>Friday</th><th>Sunday</th></tr>",
+            "<tr><td>09:00-10:00</td><td>MOCK101</td><td></td><td></td>\
+             <td></td><td></td><td>MOCK107</td></tr>",
+        ),
+    ] {
+        for rows in ["", data_row] {
             let html = format!(
                 "<html><body><h3>Class Time Table</h3><table>{header}{rows}\
                  </table></body></html>"
@@ -696,4 +701,61 @@ fn real_page_without_class_widget_anchor_is_drift() {
             "{html}: {err:?}"
         );
     }
+}
+
+#[test]
+fn real_grid_colspan_cells_keep_weekday_alignment() {
+    // A merged cell occupies every column it spans: the code in a
+    // Monday–Tuesday merged cell is both days' class, and the
+    // Wednesday cell after it must still land on Wednesday — a
+    // scanner counting raw cells would shift it to Tuesday.
+    let rows = "<tr><td>09:00-10:00</td><td></td>\
+                <td colspan=\"2\">MOCK101</td><td>MOCK103</td>\
+                <td></td><td></td><td></td></tr>\
+                <tr><td>10:00-11:00</td><td></td>\
+                <td colspan=\"2\"></td><td>MOCK203</td>\
+                <td></td><td colspan=\"2\">MOCK206</td></tr>";
+    let data = parse_timetable(&grid_page(rows), NOW).expect("colspan grid parses");
+    let placed: Vec<(Weekday, &str, &str)> = data
+        .slots
+        .iter()
+        .map(|s| (s.weekday, s.slot_label.as_str(), s.course_code.as_str()))
+        .collect();
+    assert_eq!(
+        placed,
+        [
+            (Weekday::Mon, "09:00-10:00", "MOCK101"),
+            (Weekday::Tue, "09:00-10:00", "MOCK101"),
+            (Weekday::Wed, "09:00-10:00", "MOCK103"),
+            // Blank merged Monday–Tuesday: free, Wednesday unshifted;
+            // merged Friday–Saturday code lands on both days.
+            (Weekday::Wed, "10:00-11:00", "MOCK203"),
+            (Weekday::Fri, "10:00-11:00", "MOCK206"),
+            (Weekday::Sat, "10:00-11:00", "MOCK206"),
+        ]
+    );
+
+    // A spanned header cell shifts the weekday columns with it:
+    // data cells are read at the expanded positions.
+    let html = "<html><body><h3>Class Time Table</h3><table>\
+        <tr><th colspan=\"2\">Time</th><th>Monday</th><th>Tuesday</th>\
+        <th>Wednesday</th><th>Thursday</th><th>Friday</th><th>Saturday</th></tr>\
+        <tr><td>09:00-10:00</td><td></td><td></td><td>MOCK102</td>\
+        <td></td><td></td><td></td><td>MOCK106</td></tr>\
+        </table></body></html>";
+    let data = parse_timetable(html, NOW).expect("colspan header grid parses");
+    let days: Vec<Weekday> = data.slots.iter().map(|s| s.weekday).collect();
+    assert_eq!(days, [Weekday::Tue, Weekday::Sat]);
+    assert_eq!(data.slots[0].slot_label, "09:00-10:00");
+    assert_eq!(data.slots[1].course_code, "MOCK106");
+
+    // A merged footer/message row spanning the whole grid is
+    // navigation, never six classes named by the footer text.
+    let rows = format!(
+        "{}<tr><td colspan=\"8\">Page 1 of 2</td></tr>",
+        grid_row("09:00-10:00", ["MOCK101", "", "", "", "", ""])
+    );
+    let data = parse_timetable(&grid_page(&rows), NOW).expect("footer row parses");
+    assert_eq!(data.slots.len(), 1);
+    assert_eq!(data.slots[0].course_code, "MOCK101");
 }

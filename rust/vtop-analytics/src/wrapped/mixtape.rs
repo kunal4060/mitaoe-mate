@@ -254,7 +254,7 @@ pub(super) const RULES: &[Rule] = &[
         key: K::CloseCall,
         track: |r| {
             let c = r.close_call.as_ref()?;
-            let spare = c.spare.filter(|&s| s <= 2)?;
+            let spare = c.spare.filter(|&s| (0..=2).contains(&s))?;
             some(
                 &format!("Living on {}%", c.percent),
                 format!("{} · {spare} to spare", short_course(&c.course)),
@@ -287,10 +287,11 @@ pub(super) const RULES: &[Rule] = &[
         grades: false,
         key: K::Streak,
         track: |r| {
-            let s = r
-                .streak
-                .as_ref()
-                .filter(|s| s.length >= 25 && s.total > 0 && s.length * 100 >= s.total * 15)?;
+            let s = r.streak.as_ref().filter(|s| {
+                s.length >= 25
+                    && s.total > 0
+                    && i64::from(s.length) * 100 >= i64::from(s.total) * 15
+            })?;
             some(
                 &format!("No-Skip Run ({} Straight)", s.length),
                 format!("{} classes in a row", s.length),
@@ -515,7 +516,7 @@ pub(super) const RULES: &[Rule] = &[
             some(
                 &format!("{} Floors Up", m.floors),
                 format!(
-                    "{} floors climbed · {}",
+                    "{} floors up · {}",
                     m.floors,
                     plural(m.rooms, "room", "rooms")
                 ),
@@ -531,12 +532,11 @@ pub(super) const RULES: &[Rule] = &[
         key: K::MovesHops,
         track: |r| {
             let m = r.moves.as_ref().filter(|m| m.most_hops >= 4)?;
-            let title = match m.blocks.as_slice() {
-                [a, b, ..] => format!("{}-to-{} Sprint", a.block, b.block),
-                _ => "Block-Hopping Tempo".to_string(),
-            };
+            // No block pair in the title: `blocks` is ranked by rooms,
+            // not by hops, so its first two may never have been
+            // hopped between.
             some(
-                &title,
+                "Block-Hopping Tempo",
                 format!(
                     "{} block hops on {}",
                     m.most_hops,
@@ -570,7 +570,7 @@ pub(super) const RULES: &[Rule] = &[
         key: K::OutingsTrips,
         track: |r| {
             let o = r.outings.as_ref()?;
-            let trips = o.leaves + o.weekends;
+            let trips = o.leaves.saturating_add(o.weekends);
             let place = titled(
                 o.top_place
                     .as_deref()
@@ -707,7 +707,7 @@ pub(super) const RULES: &[Rule] = &[
             some(
                 "Open-Book Plot Twist",
                 format!("CAT-1 → CAT-2: {c} pts (lore)"),
-                dur_pair(2, -c),
+                dur_pair(2, c.saturating_neg()),
             )
         },
     },
@@ -718,7 +718,10 @@ pub(super) const RULES: &[Rule] = &[
         grades: false,
         key: K::ExamsCount,
         track: |r| {
-            let e = r.exams.as_ref().filter(|e| e.cats + e.fats >= 6)?;
+            let e = r
+                .exams
+                .as_ref()
+                .filter(|e| e.cats.saturating_add(e.fats) >= 6)?;
             let venue = e
                 .top_venue
                 .as_deref()
@@ -996,7 +999,7 @@ pub(super) const RULES: &[Rule] = &[
         grades: false,
         key: K::SemOutro,
         track: |r| {
-            let days = r.last_day - r.first_day + 1;
+            let days = r.last_day.saturating_sub(r.first_day).saturating_add(1);
             (days > 0).then_some(())?;
             some(
                 &format!("{} Credits Roll", stamp(r)),
@@ -1196,7 +1199,7 @@ fn genre(r: &WrappedReport, grades: bool, hostel: bool) -> &'static str {
             hostel
                 && r.outings
                     .as_ref()
-                    .is_some_and(|o| o.leaves + o.weekends >= 6),
+                    .is_some_and(|o| o.leaves.saturating_add(o.weekends) >= 6),
             "Warden-Approved Indie",
         ),
         (

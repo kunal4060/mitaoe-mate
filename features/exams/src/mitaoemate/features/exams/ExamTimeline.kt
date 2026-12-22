@@ -55,7 +55,13 @@ private fun lines(papers: List<ScheduledPaper>, today: Int, done: Set<ScheduledP
     days.forEachIndexed { i, day ->
         if (day >= today) {
             val prev = days.getOrNull(i - 1)
-            if (showGaps && prev != null && prev >= today && day - prev > 1) out += Line.Gap(day, day - prev - 1)
+            // Long diff, capped for GapRow's Int: Int subtraction wraps for
+            // corrupt extreme days (prev near MIN, day near MAX), which
+            // dropped the gap row instead of showing it.
+            val gap = if (prev != null) day.toLong() - prev.toLong() - 1 else 0L
+            if (showGaps && prev != null && prev >= today && gap >= 1) {
+                out += Line.Gap(day, gap.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
+            }
             out += Line.Header(day, dated.count { it.day == day })
         }
         dated.filter { it.day == day }.forEach {

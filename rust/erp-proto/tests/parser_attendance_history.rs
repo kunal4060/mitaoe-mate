@@ -1,6 +1,9 @@
-//! Contract tests for the `attendance_history` popup parser alone:
-//! recon-verified columns Date, Slot+type, Status PRESENT/ABSENT/OD,
-//! keyed by the popup's course-code identity.
+//! Contract tests for the `attendance_history` popup parser alone.
+//! UNVERIFIED shape: the 22 Dec 2026 real check
+//! (docs/REAL-STRUCTURE-ANALYSIS-22DEC.md) never opened the course-code
+//! popup, so Date / Slot+type / Status PRESENT/ABSENT/OD and every
+//! header/identity variant below are assumed, not captured. Treat a
+//! pass here as "parser does what we guessed", never as ERP truth.
 //!
 //! Two extraction paths: a real HTML table anchored by its Date /
 //! Slot / Status header row (real-shape fixtures below, invented

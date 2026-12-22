@@ -87,11 +87,57 @@ pub struct LiveWatch {
     /// identity state instead of reporting to a signed-out listener.
     pub(super) stopped: Arc<AtomicBool>,
     pub(super) active: Mutex<Option<ActiveWatch>>,
+    /// One subscribe at a time: `live_watch` and an app-shown resume can
+    /// race, and two subscriptions would both report (the loser only
+    /// unsubscribed after its callback could already have fired).
+    pub(super) subscribing: AtomicBool,
+    /// A resume arrived while a subscribe was in flight and must be
+    /// retried once it finishes (it may not have installed: the app went
+    /// off screen and back during it).
+    pub(super) resume_pending: AtomicBool,
 }
 
 impl LiveWatch {
     pub(super) fn subscribe(&self, core: &Arc<Core>) {
-        if self.stopped.load(Ordering::Acquire) {
+        // Clears the claim even if subscribing panics, so the watch is not
+        // left permanently unable to subscribe.
+        struct Claim<'a>(&'a AtomicBool);
+        impl Drop for Claim<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::Release);
+            }
+        }
+        loop {
+            if self.stopped.load(Ordering::Acquire) {
+                return;
+            }
+            if self
+                .active
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .is_some()
+            {
+                return;
+            }
+            if self.subscribing.swap(true, Ordering::AcqRel) {
+                // Another subscribe is in flight; ask it to retry once it
+                // finishes, in case it does not install (the app went off
+                // screen and back while it ran).
+                self.resume_pending.store(true, Ordering::Release);
+                return;
+            }
+            self.resume_pending.store(false, Ordering::Release);
+            let claim = Claim(&self.subscribing);
+            self.subscribe_once(core);
+            drop(claim);
+            if !self.resume_pending.swap(false, Ordering::AcqRel) {
+                return;
+            }
+        }
+    }
+
+    fn subscribe_once(&self, core: &Arc<Core>) {
+        if self.stopped.load(Ordering::Acquire) || !core.events.on_screen() {
             return;
         }
         if self
@@ -253,7 +299,13 @@ impl Core {
 /// How often the live-watch renewal coordinator checks again while waiting.
 const KEEP_CHECK: Duration = Duration::from_secs(30);
 const KEEP_CHECK_MS: i64 = 30_000;
-const POST_OK_COOLDOWN_MS: i64 = 1_000;
+/// After a successful renewal, wait this long before the next due check.
+/// A full check interval, not a second: a server issuing JWTs shorter than
+/// the renew-ahead window leaves every fresh JWT already due, and a 1 s
+/// cooldown turned that into an `auth:token` call every second for as long
+/// as a watch was held. An `unauthenticated` watch still renews at once
+/// (`request_now` clears the backoff).
+const POST_OK_COOLDOWN_MS: i64 = KEEP_CHECK_MS;
 
 /// Phase of the single live-watch JWT renewal coordinator.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -377,6 +429,9 @@ impl Renewal {
     pub(super) fn cancel(&mut self) -> Option<async_executor::Task<()>> {
         self.renew_now = false;
         self.retry_after_ms = None;
+        // The next watch names its own flow; a kept one would trace its
+        // renewals under this run's flow id.
+        self.flow.clear();
         self.pending.clear();
         self.phase = RenewPhase::Idle;
         self.running = false;
@@ -390,6 +445,7 @@ impl Renewal {
         if self.watched.is_empty() && !self.renew_now {
             self.phase = RenewPhase::Idle;
             self.retry_after_ms = None;
+            self.flow.clear();
             self.pending.clear();
             self.running = false;
             return RenewDecision::Stop;
@@ -450,6 +506,7 @@ impl Renewal {
             ) => {
                 self.renew_now = false;
                 self.retry_after_ms = None;
+                self.flow.clear();
                 self.phase = RenewPhase::Idle;
                 self.running = false;
                 (true, pending)
@@ -457,6 +514,10 @@ impl Renewal {
             Err(_) => {
                 self.retry_after_ms = Some(clock_ms.saturating_add(KEEP_CHECK_MS));
                 self.phase = RenewPhase::Scheduled;
+                // The listeners are still waiting on the retry: dropping
+                // them here would leave a later no-identity verdict with
+                // nobody to tell.
+                self.pending = pending;
                 (false, Vec::new())
             }
         }
@@ -503,13 +564,22 @@ pub(super) fn run_renewal_coordinator(core: Weak<Core>, shared: &Arc<Shared>, ru
             };
             let now_ms = strong.server_now_ms();
             let clock_ms = clock.now_ms();
-            let (decision, wake_rx) = {
+            let decided = {
                 let mut state = task_shared.backend_state();
-                let due = state.auth.renew_due_ms();
-                (
-                    state.renewal.decide(due, now_ms, clock_ms),
-                    state.renewal.wake_rx.clone(),
-                )
+                // Cancelled, or superseded by a newer coordinator: this
+                // task must not decide (or later finish) over the new one.
+                if state.renewal.run_id != run_id || !state.renewal.running {
+                    None
+                } else {
+                    let due = state.auth.renew_due_ms();
+                    Some((
+                        state.renewal.decide(due, now_ms, clock_ms),
+                        state.renewal.wake_rx.clone(),
+                    ))
+                }
+            };
+            let Some((decision, wake_rx)) = decided else {
+                return;
             };
             match decision {
                 RenewDecision::Stop => return,
@@ -547,10 +617,17 @@ pub(super) fn run_renewal_coordinator(core: Weak<Core>, shared: &Arc<Shared>, ru
                         }
                         Err(error) => warn!(%error, "live watches: no new jwt"),
                     }
-                    let (stop, notify) = task_shared
-                        .backend_state()
-                        .renewal
-                        .finish(&renewed, clock.now_ms());
+                    let finished = {
+                        let mut state = task_shared.backend_state();
+                        if state.renewal.run_id != run_id || !state.renewal.running {
+                            None
+                        } else {
+                            Some(state.renewal.finish(&renewed, clock.now_ms()))
+                        }
+                    };
+                    let Some((stop, notify)) = finished else {
+                        return;
+                    };
                     drop(strong);
                     drop(task_shared);
                     for listener in notify {

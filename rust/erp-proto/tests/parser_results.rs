@@ -386,8 +386,9 @@ fn fetched_at_is_stamped_verbatim() {
 // (docs/REAL-STRUCTURE-ANALYSIS-22DEC.md): Semester/Year radios
 // [I | II] first (request builder's job), then a table with the
 // exact headers below, one row per semester, first Show cell empty.
-// Session/section/date labels are invented; the Sem I/II figures
-// are the verified shape's values.
+// Session/section/date labels and every Sem I/II figure are
+// invented; only the header shape is the verified one. (The real
+// capture's grades must never be copied into this public repo.)
 // ---------------------------------------------------------------------------
 
 const REAL_HEADER: &str = "<tr><th>Show</th><th>Session</th><th>Section</th>\
@@ -435,8 +436,8 @@ fn real_semester_i_row_exact_headers_verbatim() {
         "0",
         "22",
         "22",
-        "8.14",
-        "8.14",
+        "7.42",
+        "7.42",
         "01-Jan-2026",
     ));
     let data = results::parse_results(&html, NOW).expect("Sem I row parses");
@@ -448,13 +449,13 @@ fn real_semester_i_row_exact_headers_verbatim() {
     assert_eq!(summary.failed_courses, Some(0), "printed 0 failed is data");
     assert_eq!(summary.registered_credits, Some(22.0));
     assert_eq!(summary.earned_credits, Some(22.0));
-    assert_eq!(summary.sgpa, Some(8.14), "printed SGPA verbatim");
-    assert_eq!(summary.cgpa, Some(8.14));
+    assert_eq!(summary.sgpa, Some(7.42), "printed SGPA verbatim");
+    assert_eq!(summary.cgpa, Some(7.42));
     assert_eq!(summary.result_date.as_deref(), Some("01-Jan-2026"));
     // Legacy mirrors; the table prints no semester and no courses.
     assert_eq!(data.session.as_deref(), Some("SESSION-A"));
-    assert_eq!(data.sgpa, Some(8.14));
-    assert_eq!(data.cgpa, Some(8.14));
+    assert_eq!(data.sgpa, Some(7.42));
+    assert_eq!(data.cgpa, Some(7.42));
     assert_eq!(data.semester, None, "never invented from the radio");
     assert!(data.courses.is_empty());
     assert_eq!(data.fetched_at_unix, NOW);
@@ -475,8 +476,8 @@ fn real_semester_i_row_exact_headers_verbatim() {
 
 #[test]
 fn real_semester_ii_row_and_both_rows_keep_printed_order() {
-    // Sem II on its own page (radio II selected): SGPA 8.19 with
-    // CGPA 8.17 — the CGPA is the printed figure, never recomputed
+    // Sem II on its own page (radio II selected): SGPA 7.58 with
+    // CGPA 7.51 — the CGPA is the printed figure, never recomputed
     // from the two SGPAs or the credits.
     let html = real_page(&summary_row(
         "SESSION-B",
@@ -485,16 +486,16 @@ fn real_semester_ii_row_and_both_rows_keep_printed_order() {
         "0",
         "22",
         "22",
-        "8.19",
-        "8.17",
+        "7.58",
+        "7.51",
         "01-Jun-2026",
     ));
     let data = results::parse_results(&html, NOW).expect("Sem II row parses");
     assert_eq!(data.summaries.len(), 1);
-    assert_eq!(data.summaries[0].sgpa, Some(8.19));
-    assert_eq!(data.summaries[0].cgpa, Some(8.17));
-    assert_eq!(data.sgpa, Some(8.19));
-    assert_eq!(data.cgpa, Some(8.17));
+    assert_eq!(data.summaries[0].sgpa, Some(7.58));
+    assert_eq!(data.summaries[0].cgpa, Some(7.51));
+    assert_eq!(data.sgpa, Some(7.58));
+    assert_eq!(data.cgpa, Some(7.51));
 
     // Both semesters in one table: both rows kept in printed
     // order, registered/earned credits and counts stay separate,
@@ -508,8 +509,8 @@ fn real_semester_ii_row_and_both_rows_keep_printed_order() {
             "0",
             "22",
             "22",
-            "8.14",
-            "8.14",
+            "7.42",
+            "7.42",
             "01-Jan-2026"
         ),
         summary_row(
@@ -519,8 +520,8 @@ fn real_semester_ii_row_and_both_rows_keep_printed_order() {
             "1",
             "22",
             "20",
-            "8.19",
-            "8.17",
+            "7.58",
+            "7.51",
             "01-Jun-2026"
         ),
     ));
@@ -533,8 +534,8 @@ fn real_semester_ii_row_and_both_rows_keep_printed_order() {
     assert_eq!(data.summaries[1].registered_credits, Some(22.0));
     assert_eq!(data.summaries[1].earned_credits, Some(20.0));
     assert_eq!(data.session.as_deref(), Some("SESSION-B"));
-    assert_eq!(data.sgpa, Some(8.19));
-    assert_eq!(data.cgpa, Some(8.17));
+    assert_eq!(data.sgpa, Some(7.58));
+    assert_eq!(data.cgpa, Some(7.51));
 }
 
 #[test]
@@ -661,8 +662,8 @@ fn real_table_boundaries_and_fake_tables() {
                 "0",
                 "22",
                 "22",
-                "8.14",
-                "8.14",
+                "7.42",
+                "7.42",
                 "01-Jan-2026"
             )
         ))
@@ -670,7 +671,7 @@ fn real_table_boundaries_and_fake_tables() {
     let data = results::parse_results(&html, NOW).expect("real table parses");
     assert_eq!(data.summaries.len(), 1);
     assert_eq!(data.summaries[0].session.as_deref(), Some("SESSION-A"));
-    assert_eq!(data.summaries[0].sgpa, Some(8.14));
+    assert_eq!(data.summaries[0].sgpa, Some(7.42));
 }
 
 #[test]
@@ -730,7 +731,7 @@ fn real_drifted_row_fails_whole_page_loudly() {
         results::parse_results(
             &real_page(
                 "<tr><td></td><td>SESSION-A</td><td>SEC-1</td><td>12</td><td>0</td>\
-                 <td>22</td><td>22</td><td>8.14</td><td>8.14</td></tr>",
+                 <td>22</td><td>22</td><td>7.42</td><td>7.42</td></tr>",
             ),
             NOW,
         ),
@@ -747,8 +748,8 @@ fn real_drifted_row_fails_whole_page_loudly() {
                 "0",
                 "22",
                 "22",
-                "8.14",
-                "8.14",
+                "7.42",
+                "7.42",
                 "01-Jan-2026",
             ),
             "registered courses cell is not a plain count",
@@ -761,8 +762,8 @@ fn real_drifted_row_fails_whole_page_loudly() {
                 "-1",
                 "22",
                 "22",
-                "8.14",
-                "8.14",
+                "7.42",
+                "7.42",
                 "01-Jan-2026",
             ),
             "failed courses cell is not a plain count",
@@ -775,8 +776,8 @@ fn real_drifted_row_fails_whole_page_loudly() {
                 "0",
                 "22,0",
                 "22",
-                "8.14",
-                "8.14",
+                "7.42",
+                "7.42",
                 "01-Jan-2026",
             ),
             "registered credits cell is not a plain number",
@@ -789,8 +790,8 @@ fn real_drifted_row_fails_whole_page_loudly() {
                 "0",
                 "22",
                 "22%",
-                "8.14",
-                "8.14",
+                "7.42",
+                "7.42",
                 "01-Jan-2026",
             ),
             "earned credits cell is not a plain number",
@@ -804,7 +805,7 @@ fn real_drifted_row_fails_whole_page_loudly() {
                 "22",
                 "22",
                 "8,14",
-                "8.14",
+                "7.42",
                 "01-Jan-2026",
             ),
             "sgpa cell is not a plain number",
@@ -817,8 +818,8 @@ fn real_drifted_row_fails_whole_page_loudly() {
                 "0",
                 "22",
                 "22",
-                "8.14",
-                "8.14/10",
+                "7.42",
+                "7.42/10",
                 "01-Jan-2026",
             ),
             "cgpa cell is not a plain number",
@@ -836,8 +837,8 @@ fn real_drifted_row_fails_whole_page_loudly() {
             "0",
             "22",
             "22",
-            "8.14",
-            "8.14",
+            "7.42",
+            "7.42",
             "01-Jan-2026"
         ),
         summary_row(
@@ -848,7 +849,7 @@ fn real_drifted_row_fails_whole_page_loudly() {
             "22",
             "22",
             "eight",
-            "8.17",
+            "7.51",
             "01-Jun-2026"
         ),
     ));

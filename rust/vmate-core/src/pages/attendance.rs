@@ -48,7 +48,7 @@ impl Core {
                 return Ok(None);
             };
             Ok(self
-                .read_page::<FullAttendanceData>(&detail_file(&course))
+                .read_page::<FullAttendanceData>(&detail_file(&course.key))
                 .map(|data| {
                     let plans = self.plans(&course);
                     AttendanceDetail::new(course, data, plans)
@@ -81,7 +81,7 @@ impl Core {
                 .fetch_as(
                     Some(key),
                     &spec::FULL_ATTENDANCE,
-                    Some(&detail_file(&course)),
+                    Some(&detail_file(&course.key)),
                     &[
                         ("course_id", &course.course_id),
                         ("course_type", &course.course_type),
@@ -209,7 +209,7 @@ impl Core {
 
     /// `course`'s saved class history, newest first.
     pub(crate) fn cached_history(&self, course: &AttendanceCourse) -> Option<Vec<AttendedClass>> {
-        let data = self.read_page::<FullAttendanceData>(&detail_file(course))?;
+        let data = self.read_page::<FullAttendanceData>(&detail_file(&course.key))?;
         Some(AttendanceDetail::new(course.clone(), data, Vec::new()).classes)
     }
 
@@ -239,15 +239,78 @@ impl Core {
 
 /// Named from the course found, never from the caller's key, so a key can't
 /// reach outside the cache.
-fn detail_file(course: &AttendanceCourse) -> String {
+fn detail_file(key: &str) -> String {
     // A key of `..` (or `.`, or empty) would name a file outside the
     // detail folder (`<semester>/.json`); ordinary keys keep their dots
     // (`CSE2007.theory`) so saved histories stay where they were.
-    let file = course.key.replace(['/', '\\'], "_");
-    let file = if matches!(file.as_str(), "" | "." | "..") {
-        "_"
+    // Control characters (a NUL above all) cannot name a file at all, and
+    // a key past the filesystem's component limit would make every save
+    // and read of this history fail: shorten those, keeping a hash of the
+    // whole key so distinct long keys stay distinct files. The hash is a
+    // fixed FNV-1a, never `DefaultHasher`: that one is seeded per instance,
+    // so a long key named a different file on every call and its saved
+    // history could never be read back. A key the sanitising changed
+    // (`a/b` -> `a_b`, `..` -> `_`) also carries the hash, so it cannot
+    // collide with the ordinary key it now spells (`a_b`, `_`) and show
+    // that course's history as its own.
+    let sanitised: String = key
+        .chars()
+        .map(|c| {
+            if matches!(c, '/' | '\\') || c.is_control() {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let special = matches!(sanitised.as_str(), "" | "." | "..");
+    let mut file = if special {
+        "_".to_string()
     } else {
-        &file
+        sanitised.clone()
     };
+    if special || sanitised != key || file.len() > 250 {
+        let hash = key.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
+        });
+        if file.len() > 233 {
+            let mut end = 200;
+            while !file.is_char_boundary(end) {
+                end -= 1;
+            }
+            file.truncate(end);
+        }
+        file = format!("{file}-{hash:016x}");
+    }
     format!("{ATTENDANCE_DETAIL}/{file}.json")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::detail_file;
+
+    #[test]
+    fn ordinary_keys_keep_their_saved_file() {
+        assert!(detail_file("CSE2007.theory").ends_with("/CSE2007.theory.json"));
+        assert!(detail_file("_").ends_with("/_.json"));
+    }
+
+    #[test]
+    fn sanitised_and_long_keys_stay_distinct_and_stable() {
+        // Sanitising must not merge two courses into one history file.
+        assert_ne!(detail_file("a/b.theory"), detail_file("a_b.theory"));
+        assert_ne!(detail_file(".."), detail_file("_"));
+        assert_ne!(detail_file(""), detail_file("."));
+        // A long key names the same file on every call (a per-instance
+        // seeded hasher named a new one each time), distinct from a key
+        // that differs only past the truncation point, and within the
+        // filesystem's component limit.
+        let long = "x".repeat(300);
+        let other = format!("{}y", "x".repeat(299));
+        assert_eq!(detail_file(&long), detail_file(&long));
+        assert_ne!(detail_file(&long), detail_file(&other));
+        let file = detail_file(&long);
+        let component = file.rsplit('/').next().unwrap();
+        assert!(component.len() <= 255, "{component}");
+    }
 }

@@ -19,6 +19,9 @@ struct RecordingSource {
     revoked: Mutex<bool>,
     outings: Mutex<bool>,
     session: Mutex<bool>,
+    /// Turn `session` off while a session fetch is in flight and answer
+    /// that fetch with a signed-in session anyway.
+    revoke_session_on_fetch: Mutex<bool>,
 }
 
 #[async_trait]
@@ -38,6 +41,16 @@ impl SessionSource for RecordingSource {
 
     async fn session(&self, key: &str, _ip: Option<&str>) -> Result<SessionState, String> {
         self.usernames.lock().unwrap().push(key.to_string());
+        if *self.revoke_session_on_fetch.lock().unwrap() {
+            *self.session.lock().unwrap() = false;
+            return Ok(SessionState {
+                cookies: "JSESSIONID=revoked-secret-session".into(),
+                csrf_token: None,
+                registration_number: Some("22BCE0001".into()),
+                otp_issued_at: None,
+                logged_in_at: None,
+            });
+        }
         Err("phone_unreachable: Open VITAP Mate → Connected apps → Reconnect this phone.".into())
     }
 
@@ -441,6 +454,29 @@ async fn get_session_needs_the_students_permission_on_the_key() {
             .starts_with("phone_unreachable"),
         "{body}"
     );
+}
+
+#[tokio::test]
+async fn get_session_rechecks_permission_after_the_fetch() {
+    // Permission on at the first check, turned off while the (slow)
+    // session fetch runs: the fetched cookies must not be handed over.
+    let source = Arc::new(RecordingSource::default());
+    *source.session.lock().unwrap() = true;
+    *source.revoke_session_on_fetch.lock().unwrap() = true;
+    let (_, body) = call(
+        source.clone(),
+        Some(KEY),
+        rpc(
+            "tools/call",
+            json!({ "name": "get_session", "arguments": {} }),
+        ),
+    )
+    .await;
+    assert_eq!(body["result"]["isError"], true, "{body}");
+    let text = body["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.starts_with("session_off"), "{body}");
+    assert!(!text.contains("revoked-secret-session"), "{body}");
+    assert_eq!(source.usernames.lock().unwrap().len(), 1);
 }
 
 #[tokio::test]

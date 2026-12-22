@@ -40,10 +40,14 @@ pub fn calendar_diff(rows: Vec<CalendarRow>, wanted: Vec<SyncEvent>, from: i64) 
     // By key, the last of a key wins, in the order keys first came.
     let mut order: Vec<String> = Vec::new();
     let mut want: HashMap<String, SyncEvent> = HashMap::new();
-    for event in wanted {
+    for mut event in wanted {
         // An empty (or whitespace-only) key identifies nothing; it
-        // must not match rows.
-        if event.key.trim().is_empty() {
+        // must not match rows. Padding is not part of a key either:
+        // " a " and "a" are one event, not two inserts (and a padded
+        // wanted key must match its unpadded row, not delete and
+        // re-insert it every sync).
+        event.key = event.key.trim().to_string();
+        if event.key.is_empty() {
             continue;
         }
         // The last of a key wins even when it is the past copy: a
@@ -63,14 +67,15 @@ pub fn calendar_diff(rows: Vec<CalendarRow>, wanted: Vec<SyncEvent>, from: i64) 
     let mut diff = CalendarDiff::default();
     for CalendarRow { id, event: row } in rows {
         // A row with an empty key is a row without a key: it goes.
+        // Rows match on the trimmed key, as wanted keys are stored.
         match row
             .filter(|row| !row.key.trim().is_empty())
-            .map(|row| (want.get(&row.key), row))
+            .map(|row| (want.get(row.key.trim()), row))
         {
             // A past row stays, but only the first of its key: a second
             // row with the same key goes, past or not (as documented).
-            Some((None, row)) if row.end < from && seen.insert(row.key.clone()) => {}
-            Some((Some(wanted), row)) if seen.insert(row.key.clone()) => {
+            Some((None, row)) if row.end < from && seen.insert(row.key.trim().to_string()) => {}
+            Some((Some(wanted), row)) if seen.insert(row.key.trim().to_string()) => {
                 if *wanted != row {
                     diff.update.push(CalendarRow {
                         id,

@@ -63,7 +63,10 @@ fun TimetableScreen() {
                     EmptyView(
                         Lucide.CalendarX,
                         "No timetable yet",
-                        message = "ERP has no classes for this semester yet. Once your courses are registered they show up here. Pull down to check again.",
+                        // Empty slots do not prove the student is unregistered or ERP
+                        // has no classes (ERP's Today's table can be empty while its
+                        // Class table is filled), so say only what came back.
+                        message = "No classes came back from ERP for this semester yet. Pull down to check again.",
                     )
                 }
             }
@@ -119,14 +122,19 @@ private fun TimetableContent(tt: Timetable) {
     val firstSemester = remember { tt.semesterId }
     // Keyed on the semester so a switch shows the skeleton, not the old semester's days,
     // until the new load lands; the prefetched extra only ever seeds the first semester.
-    var extra by remember(tt.semesterId) { mutableStateOf(if (tt.semesterId == firstSemester) initialExtra else null) }
-    var skipFirstExtraLoad by remember(tt.semesterId) { mutableStateOf(tt.semesterId == firstSemester && initialExtra != null) }
+    // The seed is one-shot: remember(tt.semesterId) re-runs its initializer when the student
+    // switches away and back to the first semester, and re-seeding (plus re-skipping the load)
+    // would resurrect the mount-time days and never refresh them.
+    var initialExtraConsumed by remember { mutableStateOf(false) }
+    var extra by remember(tt.semesterId) { mutableStateOf(if (tt.semesterId == firstSemester && !initialExtraConsumed) initialExtra else null) }
+    var skipFirstExtraLoad by remember(tt.semesterId) { mutableStateOf(tt.semesterId == firstSemester && initialExtra != null && !initialExtraConsumed) }
     LaunchedEffect(Unit) {
         Log.info("ui.timetable", "mount", fields = mapOf("skeleton_bypassed" to "${initialExtra != null}"))
     }
     LaunchedEffect(tt.semesterId, tt.slots, today, semester, calendars, histories, insights) {
         if (skipFirstExtraLoad) {
             skipFirstExtraLoad = false
+            initialExtraConsumed = true
             TimetablePrefetch.clear()
             return@LaunchedEffect
         }
@@ -143,7 +151,9 @@ private fun TimetableContent(tt: Timetable) {
     var selectedDate by rememberSaveable { mutableIntStateOf(today) }
     var daySemester by rememberSaveable { mutableStateOf(semester) }
     LaunchedEffect(semester) {
-        if (semester != daySemester) {
+        // A null pick is "semesters not loaded yet", not a switch: treating it as one reset a
+        // restored selection to today before the real pick even arrived.
+        if (semester != null && semester != daySemester) {
             if (daySemester != null) selectedDate = today
             daySemester = semester
         }
@@ -153,15 +163,26 @@ private fun TimetableContent(tt: Timetable) {
         if (selectedDate < mondayOf(today)) selectedDate = today
     }
     val shownDate = if (selectedDate < mondayOf(today)) today else selectedDate
-    val selectedWeek = (shownDate - mondayOf(today)) / 7
-    val selectedDay = isoWeekday(shownDate)
     // Keyed on the semester: an open sheet must not keep showing the old semester's class
     // (with the new semester's attendance matched onto it) after a switch.
     var sheet by remember(tt.semesterId) { mutableStateOf<DayClass?>(null) }
     val scope = rememberCoroutineScope()
     val ext = extra ?: return TimetableSkeleton()
+    // Clamp the selection into the loaded window: a date restored after
+    // process death (or held over a clock move) can sit past the window,
+    // and AgendaView coercing only the week left the weekday pointing at
+    // a different date than the week actually shown.
+    val windowDays = ((ext.days.size / 7) * 7).coerceAtLeast(1)
+    val clampedDate = shownDate.coerceIn(
+        mondayOf(today),
+        (mondayOf(today).toLong() + windowDays - 1).coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
+    )
+    val selectedWeek = (clampedDate - mondayOf(today)) / 7
+    val selectedDay = isoWeekday(clampedDate)
 
-    LaunchedEffect(mode, selectedDay, selectedWeek, ext) {
+    // sheet/semester/slots are read below, so they are keys too: opening a class
+    // otherwise left the registry reporting no sheet until the day or view changed.
+    LaunchedEffect(mode, selectedDay, selectedWeek, ext, sheet, tt.semesterId, tt.slots.size) {
         StateRegistry.report(
             "timetable",
             mapOf(
@@ -179,7 +200,8 @@ private fun TimetableContent(tt: Timetable) {
     DisposableEffect(Unit) { onDispose { StateRegistry.remove("timetable") } }
 
     fun select(week: Int, day: Int, how: String) {
-        selectedDate = mondayOf(today) + week * 7 + day - 1
+        selectedDate = (mondayOf(today).toLong() + week * 7L + day - 1)
+            .coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong()).toInt()
         scope.logAction("timetable.day", "ui.timetable", "week $week day $day", mapOf("week" to "$week", "day" to "$day", "how" to how))
     }
     fun open(c: DayClass, from: String) {
@@ -248,22 +270,47 @@ private fun TimetableContent(tt: Timetable) {
  * are in the set too). A mismatch only costs the prefetch — the caller loads fresh.
  */
 private fun TimetableExtraData.matches(tt: Timetable, today: Int): Boolean {
-    if (days.isEmpty() || days.first().day != mondayOf(today)) return false
+    if (!days.isWindow(mondayOf(today))) return false
+    // All-empty days match any timetable vacuously, which would seed the
+    // screen with another semester's attendance and skip the fresh load;
+    // rejecting them only costs the prefetch.
+    if (days.none { it.classes.isNotEmpty() }) return false
     val slots = tt.slots.toSet()
     return days.all { day -> day.classes.all { it.slot in slots } }
 }
+
+/**
+ * Whether [this] is the window the agenda contracts for: at least
+ * [TimetablePrefetch.MIN_DAYS] consecutive days starting at [from].
+ * AgendaView indexes days by offset from the first day while the screen
+ * converts selections from this week's Monday, so a shifted or gapped
+ * window silently pointed taps and swipes at the wrong dates.
+ */
+private fun List<TimetableDay>.isWindow(from: Int): Boolean =
+    size >= TimetablePrefetch.MIN_DAYS &&
+        withIndex().all { (i, day) -> day.day.toLong() == from.toLong() + i }
 
 private suspend fun loadExtra(flow: String, tt: Timetable, today: Int, insights: Boolean): TimetableExtraData {
     val from = mondayOf(today)
     fun bareDays() = (0 until TimetablePrefetch.WINDOW).map { i ->
         val d = from + i
-        TimetableDay(d, tt.slots.filter { it.day + 1 == isoWeekday(d) }.map { DayClass(it, ClassDay.HELD, false, null) }, null, null, false, false, true, false, emptyList(), 0, null)
+        TimetableDay(d, tt.slots.filter { it.day + 1 == isoWeekday(d) }.sortedWith(compareBy({ it.start }, { it.end })).map { DayClass(it, ClassDay.HELD, false, null) }, null, null, false, false, true, false, emptyList(), 0, null)
     }
     if (!insights) return TimetableExtraData(bareDays(), emptyList())
     val core = orNull { AppCore.await() } ?: return TimetableExtraData(bareDays(), emptyList())
-    val days = attempt {
-        core.timetableDays(flow, from, TimetablePrefetch.WINDOW).takeIf { it.size >= TimetablePrefetch.MIN_DAYS } ?: error("only some days")
-    }.getOrElse { e ->
+    val days = try {
+        attempt {
+            core.timetableDays(flow, from, TimetablePrefetch.WINDOW).takeIf { it.isWindow(from) } ?: error("only some days")
+        }.getOrElse { e ->
+            Log.warn("ui.timetable", "agenda days unavailable, timetable only: ${e::class.simpleName}", flow)
+            bareDays()
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        // attempt() catches only Exception: a native Error from the core
+        // escaped and killed the screen instead of falling back to the
+        // bare timetable, as the prefetch's outer catch already allows.
         Log.warn("ui.timetable", "agenda days unavailable, timetable only: ${e::class.simpleName}", flow)
         bareDays()
     }
@@ -271,7 +318,9 @@ private suspend fun loadExtra(flow: String, tt: Timetable, today: Int, insights:
         core.cachedAttendance(flow)?.courses.orEmpty()
     } catch (e: CancellationException) {
         throw e
-    } catch (e: Exception) {
+    } catch (e: Throwable) {
+        // Throwable, not Exception: a native Error reading the optional
+        // attendance must not discard the days already loaded.
         Log.warn("ui.timetable", "attendance cache unreadable: ${e::class.simpleName}", flow)
         emptyList()
     }

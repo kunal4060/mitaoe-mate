@@ -20,26 +20,30 @@ fun DayBar(slots: List<ClassSlot>, minuteNow: Int?, modifier: Modifier = Modifie
     if (slots.isEmpty() && span == null) return
     val start = span?.first ?: slots.minOf { it.start }
     val end = span?.second ?: slots.maxOf { it.end }
-    val length = (end - start).coerceIn(1, 24 * 60)
+    val length = (end.toLong() - start).coerceIn(1, 24 * 60).toInt()
     Canvas(modifier.fillMaxWidth().height(12.dp)) {
         // Timeline starts at the start edge: right in RTL (Canvas x is physical).
         val rtl = layoutDirection == LayoutDirection.Rtl
-        fun x(minute: Int) = ((minute - start) / length.toFloat()).coerceIn(0f, 1f) * size.width
+        fun x(minute: Int) = ((minute.toLong() - start) / length.toFloat()).coerceIn(0f, 1f) * size.width
         fun mx(minute: Int) = if (rtl) size.width - x(minute) else x(minute)
         val h = 6.dp.toPx()
         val top = (size.height - h) / 2
         val r = CornerRadius(h / 2)
         drawRoundRect(scheme.surfaceContainerHighest, Offset(0f, top + h / 2 - 1.dp.toPx()), Size(size.width, 2.dp.toPx()), CornerRadius(1.dp.toPx()))
         for (slot in slots) {
+            // Reversed/zero drift paints no segment, and a slot wholly
+            // outside the span must not leave a minimum-width segment
+            // clamped onto the bar's edge as if it met there.
+            if (slot.end <= slot.start || slot.end <= start || slot.start >= end) continue
             val tone = if (slot.kind == ClassKind.LAB) tones.lab else tones.accentTone
-            val width = maxOf(h, x(slot.end) - x(slot.start) - 2.dp.toPx())
+            val width = maxOf(h, x(slot.end) - x(slot.start) - 2.dp.toPx()).coerceAtMost(size.width)
             // A minimum-width segment at the day's edge must stay inside the bar, not paint past it.
             val left = (if (rtl) size.width - x(slot.end) + 1.dp.toPx() else x(slot.start) + 1.dp.toPx())
                 .coerceIn(0f, maxOf(0f, size.width - width))
             drawRoundRect(if (minuteNow == null) tone.base else tone.subtle, Offset(left, top), Size(width, h), r)
             if (minuteNow != null && minuteNow > slot.start) {
                 val done = if (slot.end > slot.start) {
-                    ((minuteNow - slot.start) / (slot.end - slot.start).toFloat()).coerceIn(0f, 1f)
+                    ((minuteNow.toLong() - slot.start) / (slot.end.toLong() - slot.start)).toFloat().coerceIn(0f, 1f)
                 } else {
                     1f
                 }
@@ -51,7 +55,7 @@ fun DayBar(slots: List<ClassSlot>, minuteNow: Int?, modifier: Modifier = Modifie
             }
         }
         if (minuteNow != null && minuteNow in start..end) {
-            drawRoundRect(scheme.onSurface, Offset(mx(minuteNow) - 1.5.dp.toPx(), 0f), Size(3.dp.toPx(), size.height), CornerRadius(1.5.dp.toPx()))
+            drawRoundRect(scheme.onSurface, Offset((mx(minuteNow) - 1.5.dp.toPx()).coerceIn(0f, maxOf(0f, size.width - 3.dp.toPx())), 0f), Size(3.dp.toPx(), size.height), CornerRadius(1.5.dp.toPx()))
         }
     }
 }

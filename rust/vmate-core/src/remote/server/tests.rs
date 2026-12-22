@@ -552,6 +552,39 @@ async fn unsupported_account_ops_fail_instead_of_reporting_success() {
 }
 
 #[tokio::test]
+async fn the_password_never_goes_signed_out_under_a_kept_identity() {
+    // No session in this core, but an identity kept from whoever signed in
+    // before and an account file on disk: the password must not be sealed
+    // under that identity.
+    let core = core("password-signed-out");
+    let edge = Arc::new(Mutex::new(Edge::default()));
+    let server = serve(edge.clone()).await;
+    fs::write(core.at(crate::remote::edge::SERVER_FILE), &server).unwrap();
+    keep_token(&core, &server);
+    fs::write(
+        core.at(crate::ACCOUNT),
+        r#"{"username":"22BCE0001","password":"pw"}"#,
+    )
+    .unwrap();
+    can(
+        &edge,
+        "account:saveCredentials",
+        200,
+        json!({ "savedCredentials": true, "forwarding": false }),
+    );
+    let sent = core.save_password_with("f", "save", true, false, None).await;
+    assert_eq!(sent, Err(CoreError::NotSignedIn));
+    assert!(
+        !edge
+            .lock()
+            .unwrap()
+            .requests
+            .iter()
+            .any(|r| r.path == "account:saveCredentials")
+    );
+}
+
+#[tokio::test]
 async fn another_servers_mailbox_is_never_asked_about_or_forgotten() {
     let (core, edge, _server) = linked("other-server-mailbox").await;
     mailbox(&core, "https://other.invalid");

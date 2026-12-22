@@ -651,13 +651,16 @@ actual object Downloads {
         val ext = name.substringAfterLast('.', "").lowercase()
             .takeIf { '.' in name && it.isNotEmpty() && it.length <= 5 && it.all(Char::isLetterOrDigit) }
         var base = (if (ext != null) name.substringBeforeLast('.') else name)
-            .replace(Regex("""[\\/:*?"<>|\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]"""), "_")
+            .replace(Regex("""[\\/:*?"<>|\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff]"""), "_")
             .trim('.', ' ')
             .take(120)
-            .dropLastWhile { it.isHighSurrogate() }
+            // Trim before the surrogate drop: trimming ". " off
+            // "...<high surrogate>. " after it would leave the lone
+            // surrogate as the name's last char.
             .trimEnd('.', ' ')
+            .dropLastWhile { it.isHighSurrogate() }
         while (base.encodeToByteArray().size > 180) {
-            base = base.dropLast(1).dropLastWhile { it.isHighSurrogate() }.trimEnd('.', ' ')
+            base = base.dropLast(1).trimEnd('.', ' ').dropLastWhile { it.isHighSurrogate() }
         }
         if (base.isEmpty()) base = "document"
         return base + (ext?.let { ".$it" } ?: "")
@@ -665,7 +668,7 @@ actual object Downloads {
 
     /** A plain type/subtype for the sink: parameters, wildcards and controls never reach a provider. */
     private fun cleanMime(raw: String): String = raw.substringBefore(';').trim().lowercase()
-        .takeIf { it.matches(Regex("""[a-z0-9!#$&^_.+\-]+/[a-z0-9!#$&^_.+\-]+""")) }
+        .takeIf { it.matches(Regex("""[a-z0-9][a-z0-9!#$&^_.+\-]*/[a-z0-9][a-z0-9!#$&^_.+\-]*""")) }
         ?: "application/octet-stream"
 
     /**

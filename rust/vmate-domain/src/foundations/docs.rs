@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// A VTOP download DownloadManager is still fetching, to save as `name` from `source` once done.
+/// An ERP download DownloadManager is still fetching, to save as `name` from `source` once done.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ffi", boltffi::data)]
 pub struct PendingDownload {
@@ -59,9 +59,14 @@ pub fn doc_kind_of(file_name: String) -> DocKind {
 
 /// [`doc_kind_of`] on a borrowed name.
 pub fn kind_of(file_name: &str) -> DocKind {
-    let Some((_, ext)) = file_name.rsplit_once('.') else {
+    let Some((before, ext)) = file_name.rsplit_once('.') else {
         return DocKind::File;
     };
+    if before.is_empty() {
+        // A hidden name like `.pdf` has no stem (see `stem_of`): the dot
+        // does not start an extension.
+        return DocKind::File;
+    }
     match ext.to_ascii_lowercase().as_str() {
         "pdf" => DocKind::Pdf,
         "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" => DocKind::Image,
@@ -223,7 +228,9 @@ fn deserialize_zoom<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f64, D::Er
 }
 
 fn blank_is_none<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
-    Ok(Option::<String>::deserialize(d)?.filter(|uri| !uri.is_empty()))
+    Ok(Option::<String>::deserialize(d)?
+        .map(|uri| uri.trim().to_owned())
+        .filter(|uri| !uri.is_empty()))
 }
 
 fn readable_docs<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<StoredDoc>, D::Error> {
@@ -255,7 +262,7 @@ impl From<StoredDoc> for Doc {
             file: stored.file,
             uri: clean_uri(stored.uri),
             kind,
-            size: stored.size,
+            size: stored.size.max(0),
             source: stored.source,
             added_at: stored.added_at,
             last_opened_at: stored.last_opened_at,
@@ -274,7 +281,7 @@ impl From<&Doc> for StoredDoc {
             file: doc.file.clone(),
             uri: clean_uri(doc.uri.clone()),
             kind: doc.kind.as_stored().to_owned(),
-            size: doc.size,
+            size: doc.size.max(0),
             source: doc.source.clone(),
             added_at: doc.added_at,
             last_opened_at: doc.last_opened_at,
@@ -310,9 +317,18 @@ pub fn decode_doc_index(raw: &str) -> Option<StoredDocIndex> {
     serde_json::from_str(raw).ok()
 }
 
-/// Encodes a [`StoredDocIndex`] to JSON.
+/// Encodes a [`StoredDocIndex`] to JSON. Fields are sanitized first, so a
+/// directly constructed index (non-finite zoom, negative size/page, blank
+/// URI) never writes `null` zoom or other values the reader must repair.
 pub fn encode_doc_index(index: &StoredDocIndex) -> String {
-    serde_json::to_string(index).unwrap_or_default()
+    let mut index = index.clone();
+    for doc in &mut index.docs {
+        doc.zoom = sanitize_zoom(doc.zoom);
+        doc.size = doc.size.max(0);
+        doc.page = doc.page.max(0);
+        doc.uri = clean_uri(doc.uri.take());
+    }
+    serde_json::to_string(&index).unwrap_or_default()
 }
 
 /// Filters `docs` by case-insensitive substring `query` and optional `kind`, sorted by `sort`
@@ -492,6 +508,7 @@ impl DocIndex {
 
 /// Adds or replaces `doc` (matching by `id` or non-empty `uri`).
 pub fn add_doc(docs: &mut Vec<Doc>, mut doc: Doc) {
+    doc.size = doc.size.max(0);
     doc.zoom = sanitize_zoom(doc.zoom);
     doc.page = doc.page.max(0);
     doc.uri = clean_uri(doc.uri);
@@ -602,15 +619,17 @@ pub fn remap_docs(docs: &mut [Doc], moves: &HashMap<String, String>) -> bool {
         if let Some(uri) = doc.uri.as_deref()
             && let Some(new_uri) = moves
                 .get(uri)
-                .map(String::as_str)
+                .map(|new| new.trim())
+                .filter(|new_uri| !new_uri.is_empty())
                 .or_else(|| {
+                    // A blank exact target is no move at all; it must not
+                    // shadow a padded spelling naming a real target.
                     padded
                         .iter()
-                        .find(|(old, _)| *old == uri)
-                        .map(|(_, new)| *new)
+                        .filter(|(old, _)| *old == uri)
+                        .map(|(_, new)| new.trim())
+                        .find(|new_uri| !new_uri.is_empty())
                 })
-                .map(str::trim)
-                .filter(|new_uri| !new_uri.is_empty())
             && new_uri != uri
         {
             doc.uri = Some(new_uri.to_owned());
@@ -715,9 +734,10 @@ pub fn reconcile_docs(
             }
             // The file may have been replaced in place under the same URI
             // and name: sync the size, or Largest sorting and later rename
-            // matching keep using the stale one forever. A negative listing
-            // size is "unknown", never an overwrite.
-            if file.size >= 0 {
+            // matching keep using the stale one forever. A non-positive
+            // listing size is "unknown" (zero included, as above), never
+            // an overwrite of a known size.
+            if file.size > 0 {
                 updated.size = file.size;
             }
             kept.push(updated);

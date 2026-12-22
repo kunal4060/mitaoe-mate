@@ -8,8 +8,10 @@
 //! the Download cell. There is no Seat No column — the old recon
 //! assumption is removed, and `seat_no`/`course_code` stay `None`
 //! on the real path, never invented. These tests pin: the heading
-//! + exact-header anchor (no synonyms, no reordering, no extra data
-//!   column), verbatim Session/Registration Type/Semester/Course/
+//! + exact-header anchor (the six headers in order, no synonyms,
+//!   no reordering, no extra data column; extra payment/personal
+//!   columns beside them are stripped, never stored), verbatim
+//!   Session/Registration Type/Semester/Course/
 //!   Exam Type, download availability without ever storing the href,
 //!   headers-only as the only empty state (empty-state wording was
 //!   not captured, so no guessed wording anchors), and no
@@ -46,7 +48,7 @@ fn row(attrs: &str) -> String {
 }
 
 #[test]
-fn fixture_is_the_recon_empty_state() {
+fn fixture_is_the_mock_empty_state() {
     let data = parse_admit_card(include_str!("../fixtures/admit_card.html"), NOW)
         .expect("empty admit card parses");
     assert!(data.rows.is_empty());
@@ -162,8 +164,8 @@ fn values_are_trimmed_with_inner_text_and_entities_preserved() {
 
 #[test]
 fn empty_table_is_empty_but_unrecognised_body_is_failure() {
-    // Recognised layout, no rows yet: legitimately empty (recon
-    // state), and the page spec agrees — the cache guard, not the
+    // Recognised mock layout, no rows yet: legitimately empty, and
+    // the page spec agrees — the cache guard, not the
     // parser, decides whether empty may replace good data.
     let data = parse_admit_card(MARKER, NOW).expect("empty table parses");
     assert!(data.rows.is_empty());

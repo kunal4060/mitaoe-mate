@@ -242,10 +242,16 @@ pub struct NewKey {
 
 impl fmt::Debug for NewKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // The URL is never shown: a server could put a credential in any
+        // part of it — query, fragment, userinfo, or a path segment, this
+        // key percent-encoded or a second token entirely — and Debug
+        // (logs, state dumps) would print it. Checking only for the key
+        // verbatim and `?`/`#`/`@` left the path wide open.
+        let mcp_url: &str = REDACTED;
         f.debug_struct("NewKey")
             .field("id", &self.id)
             .field("key", &REDACTED)
-            .field("mcp_url", &self.mcp_url)
+            .field("mcp_url", &mcp_url)
             .finish()
     }
 }
@@ -262,6 +268,32 @@ mod tests {
             mcp_url: "https:///mcp".into(),
         };
         assert!(!format!("{new_key:?}").contains("vmate_secret_key_abc"));
+        // A URL with the key embedded in it is redacted whole.
+        let embedded = NewKey {
+            mcp_url: "https://example.invalid/mcp?key=vmate_secret_key_abc".into(),
+            ..new_key
+        };
+        assert!(!format!("{embedded:?}").contains("vmate_secret_key_abc"));
+        // A different credential in the query/userinfo is redacted too,
+        // even though it is not this key verbatim — and so is one in a
+        // path segment, or this key percent-encoded there.
+        for url in [
+            "https://example.invalid/mcp?token=other_secret",
+            "https://user:other_secret@example.invalid/mcp",
+            "https://example.invalid/mcp#other_secret",
+            "https://example.invalid/mcp/other_secret",
+            "https://example.invalid/mcp/vmate%5Fsecret%5Fkey%5Fabc",
+        ] {
+            let other = NewKey {
+                id: "k1".into(),
+                key: "vmate_secret_key_abc".into(),
+                mcp_url: url.into(),
+            };
+            let shown = format!("{other:?}");
+            assert!(!shown.contains("other_secret"), "{url}");
+            assert!(!shown.contains("%5Fsecret"), "{url}");
+            assert!(shown.contains("mcp_url: \"[REDACTED]\""), "{url}");
+        }
     }
 
     #[test]

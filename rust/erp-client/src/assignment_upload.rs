@@ -257,6 +257,12 @@ struct RawControl {
     value: String,
     checked: bool,
     disabled: bool,
+    readonly: bool,
+    formaction: Option<String>,
+    /// formmethod/formenctype/formtarget/form present.
+    submit_override: bool,
+    /// An option was marked selected (even disabled/blank).
+    selected_any: bool,
     required: bool,
     accept: String,
     placeholder: String,
@@ -286,6 +292,9 @@ pub fn discover_assignment_upload_form(
     page_url: &str,
     origin: &Origin,
 ) -> Result<AssignmentUploadForm, AssignmentUploadError> {
+    if html.len() > MAX_RESPONSE_BODY_BYTES {
+        return Err(drift("page exceeds the response size cap"));
+    }
     let events = scan(html);
     let forms = collect_forms(&events);
     let with_file: Vec<&RawForm> = forms
@@ -307,7 +316,7 @@ pub fn discover_assignment_upload_form(
         return Err(drift("upload form does not submit by POST"));
     }
     let enctype = form.enctype.as_deref().unwrap_or_default();
-    if !enctype.to_ascii_lowercase().contains("multipart/form-data") {
+    if !enctype.trim().eq_ignore_ascii_case("multipart/form-data") {
         return Err(drift(
             "upload form is not multipart/form-data; file mechanics uncaptured",
         ));
@@ -319,6 +328,13 @@ pub fn discover_assignment_upload_form(
         origin.resolve(page_url, action_raw)
     }
     .ok_or_else(|| drift("upload form action leaves the ERP origin; refused"))?;
+    // Payment never: the action itself must not be a payment
+    // endpoint, whatever the fields look like.
+    if is_payment_shaped(&action.to_ascii_lowercase()) {
+        return Err(drift(
+            "upload form action looks like a payment endpoint; payment is never submitted from the app",
+        ));
+    }
 
     let file_controls: Vec<&RawControl> = form
         .controls
@@ -338,18 +354,55 @@ pub fn discover_assignment_upload_form(
         .filter(|name| valid_field_name(name))
         .ok_or_else(|| drift("the file field has no usable name"))?;
 
+    if form.controls.len() > 1_024 {
+        return Err(drift("upload form carries implausibly many controls"));
+    }
+    // Several enabled submit controls (Save Draft vs Submit):
+    // which one uploads is a guess, so it is drift.
+    let enabled_submits = form
+        .controls
+        .iter()
+        .filter(|c| {
+            !c.disabled
+                && ((c.tag == "input" && c.input_type == "submit")
+                    || (c.tag == "button"
+                        && !matches!(c.input_type.as_str(), "button" | "reset" | "menu")))
+        })
+        .count();
+    if enabled_submits > 1 {
+        return Err(drift(
+            "upload form prints several submit controls; refusing to guess which one uploads",
+        ));
+    }
     let mut fields: Vec<UploadField> = Vec::new();
     let mut hidden_fields: Vec<(String, String)> = Vec::new();
     let mut submit_field: Option<(String, String)> = None;
     for control in &form.controls {
+        if !control.disabled && (control.formaction.is_some() || control.submit_override) {
+            return Err(drift(
+                "a control overrides the form action/method/enctype/target                  (formaction/formmethod/formenctype/formtarget/form); its mechanics are uncaptured",
+            ));
+        }
         if control.tag == "input" && control.input_type == "file" {
             continue;
         }
+        if control.disabled {
+            // Browsers never submit disabled controls; sending a
+            // disabled hidden/select value would submit a form
+            // shape the ERP never offered this student.
+            continue;
+        }
         let hint = format!(
-            "{} {} {}",
+            "{} {} {} {} {}",
             control.name.as_deref().unwrap_or_default(),
             control.id,
-            control.placeholder
+            control.placeholder,
+            control.aria_label,
+            if matches!(control.input_type.as_str(), "submit") || control.tag == "button" {
+                control.value.as_str()
+            } else {
+                ""
+            }
         )
         .to_ascii_lowercase();
         if is_payment_shaped(&hint) {
@@ -369,14 +422,28 @@ pub fn discover_assignment_upload_form(
             ("input", "password") => {
                 return Err(drift("form carries a password field; not an upload form"));
             }
-            ("input", "submit") | ("button", "submit") | ("button", "") => {
+            ("input", "image") => {
+                return Err(drift(
+                    "form submits via an image button; its mechanics are uncaptured",
+                ));
+            }
+            ("input", "submit") | ("button", _) => {
+                // A <button> whose type is not button/reset/menu
+                // submits in a browser (invalid types default to
+                // submit); the ambiguity check above already
+                // refused several enabled submits.
+                if control.tag == "button"
+                    && matches!(control.input_type.as_str(), "button" | "reset" | "menu")
+                {
+                    continue;
+                }
                 if submit_field.is_none()
                     && let Some(name) = control.name.clone().filter(|n| valid_field_name(n))
                 {
                     submit_field = Some((name, control.value.clone()));
                 }
             }
-            ("input", "button" | "reset" | "image") => {}
+            ("input", "button" | "reset") => {}
             ("input", "radio") => {
                 let name = require_name(control)?;
                 let option = FieldOption {
@@ -439,22 +506,49 @@ pub fn discover_assignment_upload_form(
                         control_label(form, control)
                     )));
                 }
-                let has_placeholder = control.options.iter().any(|o| o.value.trim().is_empty());
+                // Placeholder = a blank FIRST option (what a
+                // browser shows/submits untouched), not a blank
+                // option anywhere in the list.
+                let has_placeholder = control
+                    .options
+                    .first()
+                    .is_some_and(|o| o.value.trim().is_empty());
                 let initial = control
                     .options
                     .iter()
-                    .find(|o| !o.value.trim().is_empty() && o.value == control.value)
-                    .map(|o| o.value.clone());
+                    .find(|o| !o.disabled && !o.value.trim().is_empty() && o.value == control.value)
+                    .map(|o| o.value.clone())
+                    .or_else(|| {
+                        if has_placeholder || control.selected_any {
+                            // A marked-selected option (even a
+                            // disabled/blank one) is the served
+                            // choice; do not replace it with the
+                            // first enabled option.
+                            None
+                        } else {
+                            control
+                                .options
+                                .iter()
+                                .find(|o| !o.disabled && !o.value.trim().is_empty())
+                                .map(|o| o.value.clone())
+                        }
+                    });
                 fields.push(UploadField {
                     label: control_label(form, control),
                     name,
                     kind: UploadFieldKind::Select,
-                    required: control.required || has_placeholder,
+                    // Required is what the page prints, not
+                    // inferred from a blank placeholder option.
+                    required: control.required,
                     options: control.options.clone(),
                     max_length: None,
                     initial,
                     checkbox_value: None,
                 });
+            }
+            ("textarea", _) if control.readonly => {
+                let name = require_name(control)?;
+                hidden_fields.push((name, control.text.clone()));
             }
             ("textarea", _) => {
                 let name = require_name(control)?;
@@ -469,6 +563,12 @@ pub fn discover_assignment_upload_form(
                         .then(|| control.text.trim().to_string()),
                     checkbox_value: None,
                 });
+            }
+            ("input", _) if control.readonly => {
+                // Readonly is the ERP's printed fact: it travels
+                // exactly as served, never as an editable field.
+                let name = require_name(control)?;
+                hidden_fields.push((name, control.value.clone()));
             }
             ("input", _) => {
                 // text/search/number/date/email/tel/url and the
@@ -489,6 +589,33 @@ pub fn discover_assignment_upload_form(
             }
             _ => {}
         }
+    }
+    // A user field sharing the file field's, a hidden field's or
+    // the submit button's name would put two parts with one name
+    // in the body; which one the ERP reads is a guess.
+    for field in &fields {
+        if field.name == file_field
+            || hidden_fields.iter().any(|(name, _)| name == &field.name)
+            || submit_field
+                .as_ref()
+                .is_some_and(|(name, _)| name == &field.name)
+        {
+            return Err(drift(
+                "upload form repeats a field name across hidden/file/submit controls",
+            ));
+        }
+    }
+    if hidden_fields.iter().any(|(name, _)| name == &file_field)
+        || submit_field
+            .as_ref()
+            .is_some_and(|(name, _)| name == &file_field)
+        || submit_field.as_ref().is_some_and(|(submit_name, _)| {
+            hidden_fields.iter().any(|(name, _)| name == submit_name)
+        })
+    {
+        return Err(drift(
+            "upload form repeats a field name across hidden/file/submit controls",
+        ));
     }
     if fields.len() > MAX_FIELDS || hidden_fields.len() > MAX_HIDDEN_FIELDS {
         return Err(drift("upload form carries implausibly many fields"));
@@ -543,27 +670,33 @@ fn require_name(control: &RawControl) -> Result<String, AssignmentUploadError> {
 fn valid_field_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 128
-        && name
-            .chars()
-            .all(|c| !c.is_control() && !c.is_whitespace() && c != '"' && c != '\'')
+        && name.chars().all(|c| {
+            !c.is_control() && !c.is_whitespace() && !matches!(c, '"' | '\'' | '\\' | ';' | '=')
+        })
 }
 
 fn is_payment_shaped(hint: &str) -> bool {
-    [
+    // Substring markers for compound names; short markers only as
+    // whole tokens so "grouping" does not trip "upi".
+    const SUBSTRINGS: &[&str] = &[
         "cardnumber",
         "card_number",
         "card-number",
         "creditcard",
         "debitcard",
-        "cvv",
-        "upi",
         "payment",
         "paynow",
         "pay_now",
+        "pay-now",
+        "checkout",
+        "hdfc",
         "amount",
-    ]
-    .iter()
-    .any(|marker| hint.contains(marker))
+    ];
+    if SUBSTRINGS.iter().any(|marker| hint.contains(marker)) {
+        return true;
+    }
+    hint.split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|token| matches!(token, "cvv" | "upi" | "pay"))
 }
 
 /// Printed label for one control: label[for], wrapping label,
@@ -632,18 +765,25 @@ fn collect_forms(events: &[Event]) -> Vec<RawForm> {
     let mut forms: Vec<RawForm> = Vec::new();
     let mut current: Option<RawForm> = None;
     let mut open_select: Option<RawControl> = None;
-    let mut open_option: Option<(String, bool, bool, String)> = None; // value, disabled, selected, text
+    let mut open_option: Option<(Option<String>, bool, bool, String)> = None; // value, disabled, selected, text
     let mut open_textarea: Option<RawControl> = None;
     let mut open_label: Option<(Option<String>, String, Vec<String>)> = None; // for, text, control names inside
+    let mut fieldset_disabled: Vec<bool> = Vec::new();
+    let mut optgroup_disabled = 0usize;
 
     let finish_option =
-        |select: &mut Option<RawControl>, option: &mut Option<(String, bool, bool, String)>| {
+        |select: &mut Option<RawControl>,
+         option: &mut Option<(Option<String>, bool, bool, String)>| {
             if let (Some(sel), Some((value, disabled, selected, text))) =
                 (select.as_mut(), option.take())
             {
                 let label = clean_label(&text);
+                // No `value` attribute: the option text is the
+                // submitted value (HTML semantics), not "".
+                let value = value.unwrap_or_else(|| label.clone());
                 if selected {
                     sel.value = value.clone();
+                    sel.selected_any = true;
                 }
                 sel.options.push(FieldOption {
                     label: if label.is_empty() {
@@ -679,6 +819,20 @@ fn collect_forms(events: &[Event]) -> Vec<RawForm> {
                     forms.push(form);
                 }
             }
+            Event::StartTag { name, .. } if name == "fieldset" => {
+                fieldset_disabled.push(event.attr("disabled").is_some());
+            }
+            Event::EndTag { name } if name == "fieldset" => {
+                fieldset_disabled.pop();
+            }
+            Event::StartTag { name, .. } if name == "optgroup" => {
+                if event.attr("disabled").is_some() {
+                    optgroup_disabled += 1;
+                }
+            }
+            Event::EndTag { name } if name == "optgroup" => {
+                optgroup_disabled = optgroup_disabled.saturating_sub(1);
+            }
             Event::StartTag { name, .. } if name == "label" && current.is_some() => {
                 open_label = Some((
                     event.attr("for").map(str::to_string),
@@ -707,11 +861,10 @@ fn collect_forms(events: &[Event]) -> Vec<RawForm> {
             {
                 let control = RawControl {
                     tag: name.clone(),
-                    input_type: event
-                        .attr("type")
-                        .unwrap_or_default()
-                        .trim()
-                        .to_ascii_lowercase(),
+                    // No trim: `type=" file"` is an invalid type
+                    // in a browser (a text field), and reading it
+                    // as the file field would invent mechanics.
+                    input_type: event.attr("type").unwrap_or_default().to_ascii_lowercase(),
                     name: event
                         .attr("name")
                         .map(str::trim)
@@ -720,7 +873,14 @@ fn collect_forms(events: &[Event]) -> Vec<RawForm> {
                     id: event.attr("id").unwrap_or_default().trim().to_string(),
                     value: event.attr("value").unwrap_or_default().to_string(),
                     checked: event.attr("checked").is_some(),
-                    disabled: event.attr("disabled").is_some(),
+                    disabled: event.attr("disabled").is_some()
+                        || fieldset_disabled.iter().any(|d| *d),
+                    readonly: event.attr("readonly").is_some(),
+                    formaction: event.attr("formaction").map(str::to_string),
+                    submit_override: ["formmethod", "formenctype", "formtarget", "form"]
+                        .iter()
+                        .any(|attr| event.attr(attr).is_some()),
+                    selected_any: false,
                     required: event.attr("required").is_some()
                         || event
                             .attr("aria-required")
@@ -753,8 +913,8 @@ fn collect_forms(events: &[Event]) -> Vec<RawForm> {
             Event::StartTag { name, .. } if name == "option" && open_select.is_some() => {
                 finish_option(&mut open_select, &mut open_option);
                 open_option = Some((
-                    event.attr("value").unwrap_or_default().to_string(),
-                    event.attr("disabled").is_some(),
+                    event.attr("value").map(str::to_string),
+                    event.attr("disabled").is_some() || optgroup_disabled > 0,
                     event.attr("selected").is_some(),
                     String::new(),
                 ));
@@ -775,17 +935,30 @@ fn collect_forms(events: &[Event]) -> Vec<RawForm> {
             }
             Event::Text(text) => {
                 if let Some((_, _, _, option_text)) = open_option.as_mut() {
-                    option_text.push_str(text);
+                    if option_text.len() < 2_048 {
+                        option_text.push_str(text);
+                    }
                 } else if let Some(area) = open_textarea.as_mut() {
-                    area.text.push_str(text);
+                    if area.text.len() < HARD_MAX_TEXT_CHARS + 1 {
+                        area.text.push_str(text);
+                    }
                 }
-                if let Some((_, label_text, _)) = open_label.as_mut() {
+                if let Some((_, label_text, _)) = open_label.as_mut()
+                    && label_text.len() < 2_048
+                {
                     label_text.push_str(text);
                     label_text.push(' ');
                 }
             }
             _ => {}
         }
+    }
+    finish_option(&mut open_select, &mut open_option);
+    if let (Some(form), Some(sel)) = (current.as_mut(), open_select.take()) {
+        form.controls.push(sel);
+    }
+    if let (Some(form), Some(area)) = (current.as_mut(), open_textarea.take()) {
+        form.controls.push(area);
     }
     if let Some(form) = current.take() {
         forms.push(form);
@@ -815,8 +988,28 @@ fn parse_printed_constraints(page_text: &str) -> PrintedConstraints {
     for sentence in split_sentences(page_text) {
         let lower = sentence.to_ascii_lowercase();
         let mut used = false;
-        if has_size_context(&lower) {
-            for bytes in sizes_in(&lower) {
+        // A printed minimum ("at least 1 MB") is not a maximum:
+        // reading it as one would refuse every valid upload.
+        let minimum_wording = ["at least", "minimum", "min size", "not less than"]
+            .iter()
+            .any(|marker| lower.contains(marker))
+            && !["max", "exceed", "not more than", "up to"]
+                .iter()
+                .any(|marker| lower.contains(marker));
+        if has_size_context(&lower) && !minimum_wording {
+            let mut found = sizes_in(&lower);
+            // A range ("between 1 MB and 5 MB", "at least 1 MB,
+            // max 5 MB") prints both ends; the maximum is the
+            // largest, and taking the smallest would refuse
+            // every valid upload over the minimum.
+            let range_wording = lower.contains("between")
+                || ["at least", "minimum", "not less than"]
+                    .iter()
+                    .any(|marker| lower.contains(marker));
+            if range_wording && found.len() > 1 {
+                found = vec![*found.iter().max().unwrap_or(&0)];
+            }
+            for bytes in found {
                 constraints.max_bytes = Some(match constraints.max_bytes {
                     Some(existing) => existing.min(bytes),
                     None => bytes,
@@ -914,11 +1107,11 @@ fn has_type_context(lower_sentence: &str) -> bool {
     .any(|marker| lower_sentence.contains(marker))
 }
 
-/// Every `number + unit` size in the sentence, in bytes. Units
-/// KB/MB/GB are read as binary multiples (the stricter reading
-/// for KB/MB portal wording is ambiguous; the app hard cap and
-/// the server's own check remain the backstop, and the printed
-/// sentence is shown verbatim on the confirmation screen).
+/// Every `number + unit` size in the sentence, in bytes. KB/MB/GB
+/// are read as binary multiples (the portal convention the tests
+/// pin); that is *looser* than a decimal reading, so the printed
+/// sentence is shown verbatim on the confirmation screen and the
+/// server's own check remains the backstop.
 fn sizes_in(lower_sentence: &str) -> Vec<usize> {
     let bytes = lower_sentence.as_bytes();
     let mut sizes = Vec::new();
@@ -993,9 +1186,24 @@ fn extensions_in(lower_sentence: &str) -> Vec<String> {
 /// The student's choices: field name → chosen value. Select/radio
 /// values must be printed options; a checkbox present in the list
 /// means checked (value must be the served checkbox value).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct AssignmentSelection {
     pub values: Vec<(String, String)>,
+}
+
+impl fmt::Debug for AssignmentSelection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AssignmentSelection")
+            .field(
+                "field_names",
+                &self
+                    .values
+                    .iter()
+                    .map(|(name, _)| name.as_str())
+                    .collect::<Vec<_>>(),
+            )
+            .finish()
+    }
 }
 
 /// One file from the platform file picker (the picker seam: the
@@ -1018,7 +1226,7 @@ impl fmt::Debug for PickedAssignmentFile {
 /// What the confirmation screen shows: the chosen printed labels,
 /// the file, and the printed rules — everything the student
 /// confirms, nothing session-scoped.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct AssignmentUploadSummary {
     /// (field label, chosen printed label/value) in served order.
     pub choices: Vec<(String, String)>,
@@ -1029,6 +1237,17 @@ pub struct AssignmentUploadSummary {
     pub printed_notes: Vec<String>,
     pub printed_constraints_found: bool,
     pub effective_max_bytes: usize,
+}
+
+impl fmt::Debug for AssignmentUploadSummary {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Choices and the filename are the student's; counts only.
+        f.debug_struct("AssignmentUploadSummary")
+            .field("choices", &self.choices.len())
+            .field("file_bytes", &self.file_bytes)
+            .field("printed_constraints_found", &self.printed_constraints_found)
+            .finish_non_exhaustive()
+    }
 }
 
 /// A validated upload, ready for the one confirmation. Consumed
@@ -1085,9 +1304,18 @@ pub fn prepare_assignment_upload(
             .map(|(_, value)| value.clone());
         match field.kind {
             UploadFieldKind::Select | UploadFieldKind::Radio => {
+                // Absent = untouched: the served default travels,
+                // as a browser would send it.
+                let chosen = chosen.or_else(|| field.initial.clone());
                 let Some(value) = chosen.filter(|v| !v.trim().is_empty()) else {
                     if field.required {
                         return Err(invalid(format!("choose {}", field.label)));
+                    }
+                    // An untouched optional select still travels
+                    // (blank) as a browser sends it; a radio group
+                    // with nothing chosen sends nothing.
+                    if field.kind == UploadFieldKind::Select {
+                        values.push((field.name.clone(), String::new()));
                     }
                     continue;
                 };
@@ -1105,7 +1333,7 @@ pub fn prepare_assignment_upload(
                 values.push((field.name.clone(), value));
             }
             UploadFieldKind::Text | UploadFieldKind::TextArea => {
-                let value = chosen.unwrap_or_default();
+                let value = chosen.or_else(|| field.initial.clone()).unwrap_or_default();
                 if field.required && value.trim().is_empty() {
                     return Err(invalid(format!("fill in {}", field.label)));
                 }
@@ -1117,8 +1345,10 @@ pub fn prepare_assignment_upload(
                 }
                 if !value.is_empty() {
                     choices.push((field.label.clone(), value.clone()));
-                    values.push((field.name.clone(), value));
                 }
+                // A browser sends the field even when empty; an
+                // omitted part is a different submission shape.
+                values.push((field.name.clone(), value));
             }
             UploadFieldKind::Checkbox => {
                 if let Some(value) = chosen {
@@ -1200,6 +1430,20 @@ fn validate_file(
             ));
         }
     }
+    // Executable magic under any extension: a renamed native
+    // binary must not ride in as a "PDF" past the extension
+    // rules above. (Full per-format sniffing is not done: code
+    // archives and documents in many shapes are legitimate
+    // assignment material when the form allows them.)
+    if file.bytes.starts_with(b"MZ")
+        || file.bytes.starts_with(&[0x7F, b'E', b'L', b'F'])
+        || file.bytes.starts_with(&[0xFE, 0xED, 0xFA, 0xCE])
+        || file.bytes.starts_with(&[0xCF, 0xFA, 0xED, 0xFE])
+    {
+        return Err(invalid(
+            "the app never uploads executable or installer files",
+        ));
+    }
     let content_type = content_type_for(extension.as_deref());
     if !form.accept.is_empty() && !accept_matches(&form.accept, extension.as_deref(), &content_type)
     {
@@ -1242,6 +1486,8 @@ fn accept_matches(accept: &[String], extension: Option<&str>, content_type: &str
     accept.iter().any(|token| {
         if let Some(ext) = token.strip_prefix('.') {
             extension.is_some_and(|e| e == ext)
+        } else if token == "*/*" {
+            true
         } else if let Some(prefix) = token.strip_suffix("/*") {
             content_type
                 .split('/')
@@ -1266,13 +1512,22 @@ fn content_type_for(extension: Option<&str>) -> String {
         Some("xlsx") => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         Some("ppt") => "application/vnd.ms-powerpoint",
         Some("pptx") => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-        Some("txt" | "md" | "csv" | "c" | "cpp" | "h" | "java" | "py" | "js" | "ts" | "sql") => {
+        Some("csv") => "text/csv",
+        Some("svg") => "image/svg+xml",
+        Some("mp3") => "audio/mpeg",
+        Some("mp4") => "video/mp4",
+        Some("txt" | "md" | "c" | "cpp" | "h" | "java" | "py" | "js" | "ts" | "sql") => {
             "text/plain"
         }
         Some("jpg" | "jpeg") => "image/jpeg",
         Some("png") => "image/png",
         Some("gif") => "image/gif",
         Some("webp") => "image/webp",
+        Some("html" | "htm") => "text/html",
+        Some("css") => "text/css",
+        Some("json") => "application/json",
+        Some("xml") => "application/xml",
+        Some("bmp") => "image/bmp",
         Some("zip") => "application/zip",
         Some("rar") => "application/vnd.rar",
         Some("7z") => "application/x-7z-compressed",
@@ -1411,12 +1666,12 @@ impl AssignmentUploadSession {
                 });
             }
         };
-        jar.store_from_response(origin.host(), &path, &response.set_cookies, now_unix);
         if !response.within_caps(MAX_RESPONSE_BODY_BYTES) {
             return Ok(AssignmentUploadOutcome::Unconfirmed {
                 reason: "the ERP answer was unusable; check Assignment Marks",
             });
         }
+        jar.store_from_response(origin.host(), &path, &response.set_cookies, now_unix);
         Ok(classify_outcome(response.status, &response.body))
     }
 }
@@ -1452,17 +1707,38 @@ fn classify_outcome(status: u16, body: &[u8]) -> AssignmentUploadOutcome {
         };
     }
     let text = normalise_label(&visible_text(&scan(&html)));
-    if [
-        "already submitted",
-        "already uploaded",
-        "submission already exists",
+    let negated = [
+        "not already submitted",
+        "not already uploaded",
+        "n't already submitted",
+        "n't already uploaded",
     ]
     .iter()
-    .any(|marker| text.contains(marker))
+    .any(|marker| text.contains(marker));
+    if !negated
+        && [
+            "already submitted",
+            "already uploaded",
+            "submission already exists",
+        ]
+        .iter()
+        .any(|marker| text.contains(marker))
     {
         return AssignmentUploadOutcome::AlreadySubmitted;
     }
-    if [
+    let success = [
+        "uploaded successfully",
+        "submitted successfully",
+        "submission successful",
+        "upload successful",
+        "file uploaded",
+        "assignment submitted",
+        "successfully uploaded",
+        "successfully submitted",
+    ]
+    .iter()
+    .any(|marker| text.contains(marker));
+    let failure = [
         "upload failed",
         "submission failed",
         "invalid file",
@@ -1475,23 +1751,18 @@ fn classify_outcome(status: u16, body: &[u8]) -> AssignmentUploadOutcome {
         "unsupported file",
     ]
     .iter()
-    .any(|marker| text.contains(marker))
-    {
+    .any(|marker| text.contains(marker));
+    // Success wording beside failure/instruction wording (a
+    // success banner over a re-printed form) proves neither.
+    if failure && success {
+        return AssignmentUploadOutcome::Unconfirmed {
+            reason: "the ERP answer could not be confirmed; check Assignment Marks",
+        };
+    }
+    if failure {
         return AssignmentUploadOutcome::RejectedByErp;
     }
-    if [
-        "uploaded successfully",
-        "submitted successfully",
-        "submission successful",
-        "upload successful",
-        "file uploaded",
-        "assignment submitted",
-        "successfully uploaded",
-        "successfully submitted",
-    ]
-    .iter()
-    .any(|marker| text.contains(marker))
-    {
+    if success {
         return AssignmentUploadOutcome::Confirmed;
     }
     AssignmentUploadOutcome::Unconfirmed {
@@ -1515,11 +1786,31 @@ fn build_multipart(prepared: &PreparedAssignmentUpload) -> (String, Vec<u8>) {
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
     let mut boundary = format!("----mitaoemate{hash:016x}");
-    while prepared
-        .file_bytes
-        .windows(boundary.len())
-        .any(|window| window == boundary.as_bytes())
-    {
+    // The boundary must not occur inside any part — a text value
+    // or filename carrying it would forge extra parts.
+    let collides = |boundary: &str| {
+        prepared.file_name.contains(boundary)
+            || prepared
+                .values
+                .iter()
+                .any(|(name, value)| name.contains(boundary) || value.contains(boundary))
+            || prepared
+                .form
+                .hidden_fields
+                .iter()
+                .any(|(name, value)| name.contains(boundary) || value.contains(boundary))
+            || prepared.form.file_field.contains(boundary)
+            || prepared
+                .form
+                .submit_field
+                .as_ref()
+                .is_some_and(|(name, value)| name.contains(boundary) || value.contains(boundary))
+            || prepared
+                .file_bytes
+                .windows(boundary.len())
+                .any(|window| window == boundary.as_bytes())
+    };
+    while collides(&boundary) {
         boundary.push('x');
     }
 

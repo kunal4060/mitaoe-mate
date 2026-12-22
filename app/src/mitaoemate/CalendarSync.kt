@@ -29,6 +29,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import mitaoemate.core.CalendarRow
 import mitaoemate.core.SettingChange
 import mitaoemate.core.SyncEvent
@@ -123,7 +124,12 @@ object CalendarSync {
                     // A null cursor is a failed query, not "no calendar": treating it as empty
                     // would create a duplicate calendar and re-insert every event.
                     val found = calendars(cr) ?: return@withLock Log.warn("calendar", "calendars query failed", f)
-                    val c = contained { AppCore.await() }
+                    // Bounded, as in ClassMode.refresh: AppCore.await() has no timeout of
+                    // its own, and a boot that hangs (rather than fails) held this lock
+                    // forever — every later sync queued behind it and remove() could
+                    // never delete a departed student's calendar. A timeout skips this
+                    // sync; the next open/insights sync retries.
+                    val c = contained { withTimeoutOrNull(15_000) { AppCore.await() } ?: error("core boot timed out") }
                         .onFailure { Log.warn("calendar", "cache unavailable: ${it::class.simpleName}", f) }.getOrNull() ?: return@withLock
                     // The await above can take seconds (core init): a toggle-off or a
                     // permission revoke landing during it must still win, or this sync
@@ -317,6 +323,10 @@ object CalendarSync {
                     Log.warn("calendar", "toggle write failed: setting unchanged")
                     return@launch
                 }
+                // If saved already held the target (flipped elsewhere first),
+                // it never changes to clear pending via the effect above, and
+                // the stale pending would override the next external flip.
+                if (pending == on && Settings.current.calendarSync == on) pending = null
                 AppScope.logAction("settings.calendar_sync", "ui.settings", "calendar sync ${if (on) "on" else "off"}")
                 if (on) sync(context.applicationContext) else remove(context.applicationContext)
             }

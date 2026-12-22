@@ -105,7 +105,12 @@ private fun Bitmap.oriented(orientation: Int): Bitmap {
         ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
         else -> return this
     }
-    val turned = Bitmap.createBitmap(this, 0, 0, width, height, matrix, true)
+    val turned = try {
+        Bitmap.createBitmap(this, 0, 0, width, height, matrix, true)
+    } catch (e: Exception) {
+        recycle() // a failed turn must not leak the decoded source bitmap
+        throw e
+    }
     if (turned !== this) recycle()
     return turned
 }
@@ -160,9 +165,19 @@ private suspend fun saveAvatar(context: Context, token: Long, decode: () -> Bitm
     val name = withContext(NonCancellable + Dispatchers.IO) {
         val source = decode() ?: error("not an image")
         val side = min(source.width, source.height)
-        val square = Bitmap.createBitmap(source, (source.width - side) / 2, (source.height - side) / 2, side, side)
+        val square = try {
+            Bitmap.createBitmap(source, (source.width - side) / 2, (source.height - side) / 2, side, side)
+        } catch (e: Exception) {
+            source.recycle()
+            throw e
+        }
         if (square !== source) source.recycle()
-        val scaled = Bitmap.createScaledBitmap(square, AvatarPhoto.SIZE, AvatarPhoto.SIZE, true)
+        val scaled = try {
+            Bitmap.createScaledBitmap(square, AvatarPhoto.SIZE, AvatarPhoto.SIZE, true)
+        } catch (e: Exception) {
+            square.recycle() // also when square === source: nothing else owns it now
+            throw e
+        }
         if (scaled !== square) square.recycle()
         // Claim a free name atomically: two saves in the same millisecond
         // otherwise share one file, and the stale one's commit-delete then

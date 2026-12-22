@@ -1123,3 +1123,235 @@ fn server_without_consent_denies_cache_reads() {
         "denied call leaks no payload"
     );
 }
+
+// --- Shard 58 regressions -------------------------------------------------
+
+#[test]
+fn duplicate_or_unnamed_history_popups_are_refused_not_double_counted() {
+    // Two files claiming the same course used to aggregate both,
+    // double-counting that course's history.
+    let dir = data_dir("history-duplicate");
+    seed_history_popup(
+        &dir,
+        "2310218T",
+        json!([{"date": "2026-01-05", "slot": "09:00-10:00",
+                "session_type": "Theory", "status": "Present",
+                "label": "PRESENT"}]),
+    );
+    seed_real(
+        &dir,
+        &format!("{TERM_DIR}/attendance_history/COPY.json"),
+        "attendance_history",
+        1,
+        true,
+        json!({
+            "course_code": "2310218T",
+            "course_name": null,
+            "entries": [{"date": "2026-01-05", "slot": "09:00-10:00",
+                         "session_type": "Theory", "status": "Present",
+                         "label": "PRESENT"}],
+            "fetched_at_unix": FETCHED,
+        }),
+    );
+    assert_eq!(
+        core(&dir)
+            .attendance_history(&AttendanceHistoryArgs::default())
+            .expect_err("duplicate popup")
+            .kind(),
+        "cache_unavailable"
+    );
+}
+
+#[test]
+fn history_orders_by_slot_time_and_raw_dates_keep_erp_order_last() {
+    // Lexicographic slot order put 9:00 ahead of 10:00 as "newest",
+    // and a raw/impossible date sorted as a fake year.
+    let dir = data_dir("history-order");
+    seed_history_popup(
+        &dir,
+        "2310218T",
+        json!([
+            {"date": "06/01/2026", "slot": "12:00-13:00",
+             "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+            {"date": "2026-01-06", "slot": "9:00-10:00",
+             "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+            {"date": "2026-99-99", "slot": "12:00-13:00",
+             "session_type": "Theory", "status": "Absent", "label": "ABSENT"},
+            {"date": "2026-01-06", "slot": "10:00-11:00",
+             "session_type": "Theory", "status": "Od", "label": "OD"}
+        ]),
+    );
+    let snapshot = core(&dir)
+        .attendance_history(&AttendanceHistoryArgs::default())
+        .expect("history");
+    let entries = snapshot.data["entries"].as_array().expect("entries");
+    let order: Vec<(&str, &str)> = entries
+        .iter()
+        .map(|entry| {
+            (
+                entry["date"].as_str().expect("date"),
+                entry["slot"].as_str().expect("slot"),
+            )
+        })
+        .collect();
+    assert_eq!(
+        order,
+        [
+            ("2026-01-06", "10:00-11:00"),
+            ("2026-01-06", "9:00-10:00"),
+            ("06/01/2026", "12:00-13:00"),
+            ("2026-99-99", "12:00-13:00"),
+        ]
+    );
+}
+
+#[test]
+fn joined_course_name_stamp_folds_into_timetable_freshness() {
+    // The timetable envelope is fresh, but the joined course names
+    // come from a Course Registered envelope two days old (past its
+    // one-day TTL): the merged answer must stamp the oldest input
+    // and flag stale, not ride under the timetable's fresh stamp.
+    let dir = data_dir("timetable-join-stale");
+    seed_timetable_and_courses(&dir);
+    seed(
+        &dir,
+        "real",
+        &format!("{TERM_DIR}/course_registered.json"),
+        "course_registered",
+        1,
+        true,
+        NOW - 2 * 86_400,
+        json!({
+            "session": "2026-27",
+            "semester": "Sem 5",
+            "courses": [
+                {"course_code": "2310218T",
+                 "course_name": "Data Structures", "credits": 4.0,
+                 "is_audit": false, "is_honor": false,
+                 "is_backlog": false, "course_type": "Theory",
+                 "session": "2026-27", "semester": "Sem 5"}
+            ],
+            "registration_slip_available": true,
+            "fetched_at_unix": NOW - 2 * 86_400,
+        }),
+    );
+    let snapshot = core(&dir).timetable().expect("timetable");
+    assert_eq!(snapshot.data["slots"][0]["course_name"], "Data Structures");
+    assert!(snapshot.freshness.stale, "joined name is past its TTL");
+    assert_eq!(
+        snapshot.freshness.fetched_at_unix,
+        Some((NOW - 2 * 86_400) as i64),
+        "oldest merged input stamps the answer"
+    );
+    assert_eq!(snapshot.freshness.age_seconds, Some(2 * 86_400));
+}
+
+#[test]
+fn timetable_orders_by_label_time_when_start_min_is_absent() {
+    // With start_min null, lexicographic label order put the 9:00
+    // slot after 10:00 on the same weekday.
+    let dir = data_dir("timetable-null-start");
+    seed_real(
+        &dir,
+        &format!("{TERM_DIR}/timetable.json"),
+        "timetable",
+        1,
+        true,
+        json!({
+            "semester": "Sem 5",
+            "session": "2026-27",
+            "slots": [
+                {"weekday": "Thu", "slot_label": "10:00-11:00",
+                 "start_min": null, "end_min": null,
+                 "course_code": "2310218L", "course_name": null,
+                 "faculty": null, "room": null},
+                {"weekday": "Thu", "slot_label": "9:00-10:00",
+                 "start_min": null, "end_min": null,
+                 "course_code": "2310218T", "course_name": null,
+                 "faculty": null, "room": null}
+            ],
+            "fetched_at_unix": FETCHED,
+        }),
+    );
+    let snapshot = core(&dir).timetable().expect("timetable");
+    let slots = snapshot.data["slots"].as_array().expect("slots");
+    assert_eq!(slots[0]["slot_label"], "9:00-10:00");
+    assert_eq!(slots[1]["slot_label"], "10:00-11:00");
+    // The derived today view (Thursday at NOW) orders the same way.
+    let today = core(&dir).today_classes().expect("today");
+    let classes = today.data["classes"].as_array().expect("classes");
+    assert_eq!(classes[0]["slot_label"], "9:00-10:00");
+}
+
+// --- Shard 58 round-3 regressions ------------------------------------------
+
+#[cfg(unix)]
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "tests seed cache fixtures on disk; the crate itself is read-only"
+)]
+fn symlinked_envelope_is_refused_not_served_as_real() {
+    // `erp-pages/real/.../attendance.json` linked at the demo
+    // tree's envelope served demo data as real (and a FIFO at
+    // that path would hang the read forever): only a regular
+    // file under real directories is read.
+    let dir = data_dir("symlink-envelope");
+    seed(
+        &dir,
+        "demo",
+        &format!("{TERM_DIR}/attendance.json"),
+        "attendance",
+        1,
+        true,
+        FETCHED,
+        attendance_payload(),
+    );
+    let real_file = dir
+        .join("erp-pages/real")
+        .join(TERM_DIR)
+        .join("attendance.json");
+    if let Some(parent) = real_file.parent() {
+        std::fs::create_dir_all(parent).expect("create real term dir");
+    }
+    let demo_file = dir
+        .join("erp-pages/demo")
+        .join(TERM_DIR)
+        .join("attendance.json");
+    std::os::unix::fs::symlink(&demo_file, &real_file).expect("symlink envelope");
+    assert_eq!(
+        core(&dir).attendance().expect_err("symlinked envelope").kind(),
+        "cache_unavailable"
+    );
+
+    // A symlinked intermediate directory is refused the same way.
+    let dir = data_dir("symlink-dir");
+    seed(
+        &dir,
+        "demo",
+        &format!("{TERM_DIR}/attendance.json"),
+        "attendance",
+        1,
+        true,
+        FETCHED,
+        attendance_payload(),
+    );
+    std::fs::create_dir_all(dir.join("erp-pages")).expect("create cache root");
+    std::os::unix::fs::symlink(dir.join("erp-pages/demo"), dir.join("erp-pages/real"))
+        .expect("symlink namespace dir");
+    assert_eq!(
+        core(&dir).attendance().expect_err("symlinked namespace").kind(),
+        "cache_unavailable"
+    );
+}
+
+#[test]
+fn cache_core_debug_never_carries_the_data_dir() {
+    let dir = data_dir("debug-redacted");
+    let debug = format!("{:?}", core(&dir));
+    assert!(
+        !debug.contains(&dir.to_string_lossy().into_owned()),
+        "{debug}"
+    );
+    assert!(debug.contains("<redacted>"), "{debug}");
+}

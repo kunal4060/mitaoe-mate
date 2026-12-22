@@ -63,7 +63,12 @@ data class DesignConfig(
             lo = 0f
             hi = 1f
         }
-        val value = params[key]?.takeUnless { it.isNaN() }
+        // Look up the sanitized key too: ThemeParam.sanitizedOrNull trims a
+        // declared key (" blur " -> "blur") for the slider that stores it, and
+        // normalized() stores imported keys sanitized, so a renderer reading
+        // its declared key verbatim otherwise never saw the stored value and
+        // the slider moved a value nothing rendered.
+        val value = (params[key] ?: params[sanitizeId(key, "")])?.takeUnless { it.isNaN() }
             ?: default.takeUnless { it.isNaN() }
             ?: lo
         return value.coerceIn(lo, hi)
@@ -349,6 +354,9 @@ private fun decodeMap(map: Map<*, *>, includeSaved: Boolean): DesignConfig {
             val id = obj["id"] as? String ?: return@mapNotNull null
             val name = obj["name"] as? String ?: return@mapNotNull null
             val cfgMap = obj["cfg"] as? Map<*, *> ?: return@mapNotNull null
+            // Same version gate as the root: a nested cfg stamped with a future
+            // schema must not be silently misread field-by-field either.
+            if (!hasSupportedVersion(cfgMap)) return@mapNotNull null
             SavedPreset(id, name, decodeMap(cfgMap, includeSaved = false))
         }.orEmpty()
     }
@@ -550,22 +558,25 @@ private class JsonParser(private val src: String) {
         if (i < src.length && src[i] == '-') i++
         when {
             i < src.length && src[i] == '0' -> i++
-            i < src.length && src[i] in '1'..'9' -> while (i < src.length && src[i].isDigit()) i++
+            i < src.length && src[i] in '1'..'9' -> while (i < src.length && src[i] in '0'..'9') i++
             else -> error("bad number")
         }
+        // ASCII digits only, as in the \u escape check above: Char.isDigit() also
+        // accepts e.g. Arabic-Indic digits, which the scan consumed and the token
+        // conversion then threw on, discarding the whole config for one field.
         var isFloat = false
         if (i < src.length && src[i] == '.') {
             isFloat = true
             i++
-            if (i >= src.length || !src[i].isDigit()) error("bad number")
-            while (i < src.length && src[i].isDigit()) i++
+            if (i >= src.length || src[i] !in '0'..'9') error("bad number")
+            while (i < src.length && src[i] in '0'..'9') i++
         }
         if (i < src.length && (src[i] == 'e' || src[i] == 'E')) {
             isFloat = true
             i++
             if (i < src.length && (src[i] == '+' || src[i] == '-')) i++
-            if (i >= src.length || !src[i].isDigit()) error("bad number")
-            while (i < src.length && src[i].isDigit()) i++
+            if (i >= src.length || src[i] !in '0'..'9') error("bad number")
+            while (i < src.length && src[i] in '0'..'9') i++
         }
         val token = src.substring(start, i)
         if (isFloat) return token.toDouble()

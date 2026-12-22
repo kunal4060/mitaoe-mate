@@ -52,9 +52,47 @@ impl SourceStamp {
     /// One-line on-screen stamp, e.g.
     /// `Source: MITAOE academic calendar · Published 2026-07-01`.
     pub fn display_line(&self) -> String {
-        match &self.published_on {
-            Some(date) => format!("Source: {} · Published {date}", self.source_label),
-            None => format!("Source: {}", self.source_label),
+        // A deserialised/hand-built stamp never passed the parser's
+        // label guard: sanitise and bound the label here too, or a
+        // corrupt copy could print a bidi/newline-spoofed provenance
+        // line (the one field whose job is provenance). A published
+        // date that is not an exact ISO date is omitted rather than
+        // printed as a stamp the parser would have refused.
+        let mut label: String = self
+            .source_label
+            .chars()
+            .take(256)
+            .map(|c| {
+                if c.is_control()
+                    || matches!(
+                        c,
+                        '\u{061c}'
+                            | '\u{180e}'
+                            | '\u{200b}'..='\u{200f}'
+                            | '\u{2028}'
+                            | '\u{2029}'
+                            | '\u{202a}'..='\u{202e}'
+                            | '\u{2060}'..='\u{2064}'
+                            | '\u{2066}'..='\u{2069}'
+                            | '\u{feff}'
+                    )
+                {
+                    '\u{fffd}'
+                } else {
+                    c
+                }
+            })
+            .collect();
+        if self.source_label.chars().nth(256).is_some() {
+            label.push('…');
+        }
+        match self
+            .published_on
+            .as_deref()
+            .filter(|date| is_iso_date(date) && date.trim() == *date)
+        {
+            Some(date) => format!("Source: {label} · Published {date}"),
+            None => format!("Source: {label}"),
         }
     }
 }
@@ -145,7 +183,10 @@ pub fn is_iso_date(raw: &str) -> bool {
 }
 
 fn month_from_name(raw: &str) -> Option<u32> {
+    // `5 Oct. 2026` / `Oct. 5, 2026`: one abbreviation period is
+    // print punctuation, not part of the month name.
     let text = raw.trim();
+    let text = text.strip_suffix('.').unwrap_or(text);
     [
         (&["jan", "january"][..], 1),
         (&["feb", "february"][..], 2),
@@ -244,12 +285,13 @@ pub fn academic_year_start(label: &str) -> Option<i32> {
     if label.trim().len() > 16 {
         return None;
     }
-    // Exact shapes only: `2026`, `2026-27`, `2026-2027` (en-dash allowed),
-    // with the second year the start year + 1. `2026abc` or `2026-99`
-    // must not pass a currency guard.
-    let text = label.trim().replace('\u{2013}', "-");
+    // Exact shapes only: `2026`, `2026-27`, `2026-2027` (en/em-dash
+    // allowed, as are the spaces PDF extraction prints around the
+    // dash: `2026 - 27`), with the second year the start year + 1.
+    // `2026abc` or `2026-99` must not pass a currency guard.
+    let text = label.trim().replace(['\u{2013}', '\u{2014}'], "-");
     let (start_raw, end_raw) = match text.split_once('-') {
-        Some((start, end)) => (start, Some(end)),
+        Some((start, end)) => (start.trim(), Some(end.trim())),
         None => (text.as_str(), None),
     };
     if start_raw.len() != 4 || !start_raw.chars().all(|c| c.is_ascii_digit()) {
@@ -522,6 +564,17 @@ pub fn is_safe_https_url(url: &str) -> bool {
     if host_lower == "localhost" || host_lower.ends_with(".localhost") {
         return false;
     }
+    // Loopback wildcard names resolve to 127.0.0.1 by design
+    // (`lvh.me`, `localtest.me`, `traefik.me` and any subdomain):
+    // the erp-proto attachment guard already refuses them, and a
+    // public feed's stored link has no business pointing at the
+    // student's own device under a public-looking name.
+    if ["lvh.me", "localtest.me", "traefik.me"]
+        .iter()
+        .any(|domain| host_lower == *domain || host_lower.ends_with(&format!(".{domain}")))
+    {
+        return false;
+    }
     if labels.iter().all(|label| numeric_or_hex(label)) {
         let octets: Option<Vec<u32>> = (labels.len() == 4)
             .then(|| {
@@ -676,13 +729,64 @@ pub fn parse_time_range(label: &str) -> (Option<u16>, Option<u16>) {
     // Both ends or neither, per the contract above: a half-parsed
     // range (`10:00-banana` → `(Some(600), None)`) reads as a real
     // start time with a merely missing end.
-    match (
+    let (Some(mut start), Some(mut end)) = (
         parts.first().and_then(|p| parse_time_of_day(p)),
         parts.get(1).and_then(|p| parse_time_of_day(p)),
-    ) {
-        (Some(start), Some(end)) => (Some(start), Some(end)),
-        _ => (None, None),
+    ) else {
+        return (None, None);
+    };
+    // Shared-meridiem print (`1:00-3:00 PM`, `11:00 AM-1:00`): the
+    // unmarked end inherits the marked end's meridiem, flipping half
+    // a day when that would put it on the wrong side of the marked
+    // end (the noon crossing). Reading the unmarked end as plain
+    // 24-hour turned `1:00-3:00 PM` into 01:00-15:00. A 24-hour end
+    // (`13:00`) never inherits. Same rule `parse_exam_time_range`
+    // applies; it lived only there, so every other caller of this
+    // shared parser got the wrong minutes.
+    let meridiem = |raw: &str| {
+        let text = raw.trim().to_ascii_uppercase();
+        if text.ends_with("PM") {
+            Some(true)
+        } else if text.ends_with("AM") {
+            Some(false)
+        } else {
+            None
+        }
+    };
+    let unmarked_12h = |raw: &str| {
+        raw.trim()
+            .split(':')
+            .next()
+            .and_then(|hour| hour.trim().parse::<u16>().ok())
+            .is_some_and(|hour| (1..=12).contains(&hour))
+    };
+    let with_meridiem = |minutes: u16, is_pm: bool| minutes % 720 + if is_pm { 720 } else { 0 };
+    let flip = |minutes: u16| {
+        if minutes >= 720 {
+            minutes - 720
+        } else {
+            minutes + 720
+        }
+    };
+    match (parts.first(), parts.get(1)) {
+        (Some(start_raw), Some(end_raw)) => match (meridiem(start_raw), meridiem(end_raw)) {
+            (None, Some(is_pm)) if unmarked_12h(start_raw) => {
+                start = with_meridiem(start, is_pm);
+                if start >= end {
+                    start = flip(start);
+                }
+            }
+            (Some(is_pm), None) if unmarked_12h(end_raw) => {
+                end = with_meridiem(end, is_pm);
+                if end <= start {
+                    end = flip(end);
+                }
+            }
+            _ => {}
+        },
+        _ => return (None, None),
     }
+    (Some(start), Some(end))
 }
 
 // ---------------------------------------------------------------------------
@@ -699,9 +803,19 @@ pub fn parse_rupees_to_paise(raw: &str) -> Option<i64> {
         return None;
     }
     let mut text = raw.trim().to_string();
-    for prefix in ["₹", "Rs.", "Rs", "INR", "inr", "rs.", "rs"] {
-        if let Some(stripped) = text.strip_prefix(prefix) {
-            text = stripped.trim().to_string();
+    // Currency prefixes match in any case: a fee structure printing
+    // `RS. 2,12,737` or `Inr 500` is the same amount, and refusing
+    // it refused the whole feed. Longest first (`rs.` before `rs`).
+    for prefix in ["₹", "rs.", "rs", "inr"] {
+        if text
+            .get(..prefix.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+        {
+            text = text
+                .get(prefix.len()..)
+                .unwrap_or_default()
+                .trim()
+                .to_string();
             break;
         }
     }
@@ -913,13 +1027,23 @@ pub fn split_feed(feed: &str, text: &str) -> PublicResult<(Headers, Vec<Vec<Stri
         // applied to every field that reaches the screen. Tab
         // stays (extraction whitespace), as do the joiners
         // Devanagari/emoji text needs (`\u{200c}`/`\u{200d}`).
+        // Zero-width space, the bidi marks and the word joiner /
+        // invisible operators are refused too: the source-label and
+        // URL guards already refuse them, and left in a cell they
+        // hide or reorder rendered text the same way.
         if line.chars().any(|c| {
             (c.is_control() && c != '\t')
                 || matches!(
                     c,
                     '\u{061c}'
                         | '\u{180e}'
+                        | '\u{200b}'
+                        | '\u{200e}'
+                        | '\u{200f}'
+                        | '\u{2028}'
+                        | '\u{2029}'
                         | '\u{202a}'..='\u{202e}'
+                        | '\u{2060}'..='\u{2064}'
                         | '\u{2066}'..='\u{2069}'
                         | '\u{feff}'
                 )
@@ -1020,7 +1144,10 @@ pub fn source_stamp(
         Some(raw) => Some(parse_flexible_date(raw).ok_or_else(|| {
             PublicError::missing_stamp(
                 feed,
-                format!("`Published:` is not a recognisable date: {raw:?}"),
+                format!(
+                    "`Published:` is not a recognisable date: {:?}",
+                    bounded_name(raw)
+                ),
             )
         })?),
         None if published_required => {
@@ -1042,6 +1169,8 @@ pub fn source_stamp(
                     '\u{061c}'
                         | '\u{180e}'
                         | '\u{200b}'..='\u{200f}'
+                        | '\u{2028}'
+                        | '\u{2029}'
                         | '\u{202a}'..='\u{202e}'
                         | '\u{2060}'..='\u{2064}'
                         | '\u{2066}'..='\u{2069}'
@@ -1073,6 +1202,43 @@ pub fn source_stamp(
         published_on,
         fetched_at_unix,
     })
+}
+
+/// A feed/caller-controlled value shortened for an error message:
+/// at most 64 chars plus an ellipsis, control/bidi-format
+/// characters replaced. Errors are displayed/logged, so a value
+/// must not pour its full (up to 8 KiB cell / uncapped corrupt
+/// copy) length, newlines or bidi overrides into one message.
+/// Same rule the fee/alumni parsers' local copies apply.
+pub(crate) fn bounded_name(name: &str) -> String {
+    let mut short: String = name
+        .chars()
+        .take(64)
+        .map(|c| {
+            if c.is_control()
+                || matches!(
+                    c,
+                    '\u{061c}'
+                        | '\u{180e}'
+                        | '\u{200b}'..='\u{200f}'
+                        | '\u{2028}'
+                        | '\u{2029}'
+                        | '\u{202a}'..='\u{202e}'
+                        | '\u{2060}'..='\u{2064}'
+                        | '\u{2066}'..='\u{2069}'
+                        | '\u{feff}'
+                )
+            {
+                '\u{fffd}'
+            } else {
+                c
+            }
+        })
+        .collect();
+    if name.chars().nth(64).is_some() {
+        short.push('…');
+    }
+    short
 }
 
 pub fn check_feed_size(feed: &str, text: &str) -> PublicResult<()> {
@@ -1183,9 +1349,56 @@ pub fn bool_cell(feed: &str, row: &[String], index: usize, column: &str) -> Publ
         }
         Some(raw) => Err(PublicError::layout(
             feed,
-            format!("{column} is not a boolean: {raw:?}"),
+            format!("{column} is not a boolean: {:?}", bounded_name(raw)),
         )),
     }
+}
+
+/// Identity key for a duplicate-row URL: scheme and authority are
+/// case-insensitive and a default port names the same origin, so
+/// `https://EXAMPLE.invalid:443/job` and
+/// `https://example.invalid/job` are one listing printed twice.
+/// The path/query keep their exact case (they are case-sensitive).
+/// Only call on URLs the safe-URL guard already accepted (no
+/// embedded credentials to lower-case).
+pub(crate) fn duplicate_url_key(url: &str) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return url.to_string();
+    };
+    let scheme = scheme.to_ascii_lowercase();
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = rest.get(..authority_end).unwrap_or_default();
+    let tail = rest.get(authority_end..).unwrap_or_default();
+    let mut authority = authority.to_ascii_lowercase();
+    let default_port = match scheme.as_str() {
+        "https" => Some(443),
+        "http" => Some(80),
+        _ => None,
+    };
+    if let Some(default_port) = default_port
+        && authority.matches(':').count() == 1
+        && let Some((host, port)) = authority.rsplit_once(':')
+        && port.parse::<u32>() == Ok(default_port)
+    {
+        authority = host.to_string();
+    }
+    format!("{scheme}://{authority}{tail}")
+}
+
+/// Identity key for duplicate-row guards: Unicode-lower-cased with
+/// whitespace runs collapsed. PDF extraction prints the same name
+/// with a double space or a tab on the repeated row, and an
+/// exact-text key let that copy through to render (and count)
+/// twice — the same print-shape noise the exam-label and salary
+/// parsers already collapse.
+pub(crate) fn duplicate_key(text: &str) -> String {
+    // Unicode lower-casing, not ASCII: `CAFÉ` / `café` (and any
+    // non-ASCII name a feed prints in two cases) are one row, and
+    // an ASCII-only key let both copies through.
+    text.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
 }
 
 #[cfg(test)]
@@ -1202,6 +1415,32 @@ mod tests {
         assert_eq!(parse_rupees_to_paise("Rs. 212737.5"), Some(21_273_750));
         assert_eq!(parse_rupees_to_paise("not money"), None);
         assert_eq!(parse_rupees_to_paise("-500"), None);
+        // Currency prefixes in any case are the same amount; the
+        // old case list missed `RS.`/`RS`/`Inr` and refused the
+        // whole fee feed over an ordinary uppercase print.
+        for printed in ["RS. 500", "RS 500", "Inr 500", "iNR500", "rS.500"] {
+            assert_eq!(parse_rupees_to_paise(printed), Some(50_000), "{printed}");
+        }
+    }
+
+    #[test]
+    fn academic_year_and_duplicate_key_tolerate_print_shape_noise() {
+        // Spaces around the dash and an em dash are ordinary prints
+        // of the same year; refusing them refused the whole feed.
+        for label in [
+            "2026-27",
+            "2026 - 27",
+            "2026 \u{2014} 2027",
+            "2026\u{2013}27",
+        ] {
+            assert_eq!(academic_year_start(label), Some(2026), "{label:?}");
+        }
+        for label in ["2026 - 99", "20 26-27", "2026-2 7", "2026 - "] {
+            assert_eq!(academic_year_start(label), None, "{label:?}");
+        }
+        assert_eq!(duplicate_key("Coding  Club"), duplicate_key("coding\tclub"));
+        assert_ne!(duplicate_key("Coding Club"), duplicate_key("Coding Clubs"));
+        assert_eq!(duplicate_key("CAFÉ Club"), duplicate_key("café club"));
     }
 
     #[test]
@@ -1254,6 +1493,61 @@ mod tests {
             split_feed("test", "Source: MOCK\nA | B\nC | D\n").expect("small feed");
         assert_eq!(headers.get("source"), Some("MOCK"));
         assert_eq!(rows.len(), 2);
+        // Zero-width / bidi-mark / word-joiner characters in a cell
+        // are refused like the overrides; the joiners stay allowed.
+        for bad in ["A\u{200b}B | C\n", "A\u{200e}B | C\n", "A\u{2060}B | C\n"] {
+            assert!(split_feed("test", bad).is_err(), "{bad:?}");
+        }
+        assert!(split_feed("test", "A\u{200d}B | C\n").is_ok());
+    }
+
+    #[test]
+    fn loopback_wildcard_domains_and_line_separators_are_refused() {
+        // `lvh.me`/`localtest.me`/`traefik.me` resolve to loopback
+        // by design; the erp-proto guard refuses them, this mirror
+        // let them persist as "safe" stored links.
+        for bad in [
+            "https://lvh.me/",
+            "https://foo.lvh.me/",
+            "https://localtest.me/",
+            "https://foo.localtest.me/",
+            "https://traefik.me/",
+            "https://foo.traefik.me/",
+        ] {
+            assert!(!is_safe_https_url(bad), "{bad}");
+        }
+        assert!(is_safe_https_url("https://example.invalid/path"));
+        // U+2028/U+2029 are not `is_control`, but in a rendered
+        // cell they break the line exactly like a newline.
+        for bad in ["A\u{2028}B | C\n", "A\u{2029}B | C\n"] {
+            assert!(split_feed("test", bad).is_err(), "{bad:?}");
+        }
+        assert!(!bounded_name("Mock\u{2028}evil").contains('\u{2028}'));
+    }
+
+    #[test]
+    fn corrupt_stamp_display_is_sanitised_and_month_period_parses() {
+        let stamp = SourceStamp {
+            source_label: "Mock\u{202e}evil\nlabel".to_string(),
+            source_url: None,
+            published_on: Some("not-a-date".to_string()),
+            fetched_at_unix: 0,
+        };
+        let line = stamp.display_line();
+        assert!(!line.contains('\u{202e}') && !line.contains('\n'), "{line:?}");
+        assert!(!line.contains("not-a-date"), "{line}");
+        assert_eq!(
+            parse_flexible_date("5 Oct. 2026").as_deref(),
+            Some("2026-10-05")
+        );
+        assert_eq!(
+            parse_flexible_date("Oct. 5, 2026").as_deref(),
+            Some("2026-10-05")
+        );
+        // i32 extremes are refused, never overflowed.
+        assert_eq!(iso_date(i32::MAX, 1, 1), None);
+        assert_eq!(iso_date(i32::MIN, 1, 1), None);
+        assert_eq!(academic_year_start("2147483647-48"), None);
     }
 
     #[test]
@@ -1264,5 +1558,10 @@ mod tests {
             (Some(600), Some(720))
         );
         assert_eq!(parse_time_range("Slot 1"), (None, None));
+        // Shared meridiem: the unmarked end inherits, flipping at
+        // noon; plain 24-hour reading gave 01:00-15:00 / 11:00-01:00.
+        assert_eq!(parse_time_range("1:00-3:00 PM"), (Some(780), Some(900)));
+        assert_eq!(parse_time_range("11:00 AM-1:00"), (Some(660), Some(780)));
+        assert_eq!(parse_time_range("11:00-1:00 PM"), (Some(660), Some(780)));
     }
 }

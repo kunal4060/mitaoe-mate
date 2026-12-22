@@ -37,6 +37,9 @@ class DocsCookieTest {
             "https://mitaoe.mastersofterp.in/vtop/con tent",
             "https://mitaoe.mastersofterp.in\t@evil.example/vtop/content",
             " https://mitaoe.mastersofterp.in/vtop/content",
+            // A percent-encoded authority is judged by some parsers as the
+            // decoded host; the gate fails closed instead of guessing.
+            "https://%6ditaoe.mastersofterp.in/vtop/content",
             "not a url",
             "",
         )
@@ -44,6 +47,10 @@ class DocsCookieTest {
         assertNull(erpCookieFor("https://mitaoe.mastersofterp.in/vtop/content", ""))
         // A cookie value carrying a control character could split the header.
         assertNull(erpCookieFor("https://mitaoe.mastersofterp.in/vtop/content", "JSESSIONID=x\r\nInjected: y"))
+        assertNull(erpCookieFor("https://mitaoe.mastersofterp.in/vtop/content", "JSESSIONID=x\u007f"))
+        // C1 controls are header controls too, in the cookie and in the URL.
+        assertNull(erpCookieFor("https://mitaoe.mastersofterp.in/vtop/content", "JSESSIONID=x\u0085"))
+        assertNull(erpCookieFor("https://mitaoe.mastersofterp.in/vtop/con\u0085tent", cookie))
     }
 
     @Test
@@ -65,6 +72,8 @@ class DocsCookieTest {
         // The gate strips the query/fragment itself: ERP tokens live there, and
         // a caller that forgot to strip must not send them as a header.
         assertEquals(referer, erpRefererFor("$erp/download", "$erp/file.pdf", "$referer?token=1#frag"))
+        // Userinfo in the referer is not ERP's spelling either.
+        assertNull(erpRefererFor("$erp/download", "$erp/file.pdf", "https://user@mitaoe.mastersofterp.in/vtop/content"))
     }
 
     @Test
@@ -172,7 +181,9 @@ class DocsCookieTest {
             "https://example.com/%2570ayment",
         )) {
             var sent = 0
-            assertFailsWith<IllegalStateException> {
+            // The blocked type here too, not just on a redirect: the caller
+            // distinguishes "payment blocked" from "download failed" on it.
+            assertFailsWith<DocDownloadBlockedException> {
                 runBlocking { fetchDoc(start, cookie) { _, _ -> sent++; DocHop(200, null) } }
             }
             assertEquals(0, sent, start)
@@ -225,6 +236,53 @@ class DocsCookieTest {
             mapOf("$erp/download" to DocHop(302, "/\\evil.example/file.pdf")),
         )
         assertEquals(listOf("$erp/download" to cookie, "https://evil.example/file.pdf" to null), sent)
+    }
+
+    @Test
+    fun `a non-web hop is refused unfetched, starting link or redirect`() {
+        // Only http/https hops are ever sent: a redirect onto file:/intent:
+        // (or such a starting link) must not reach the transport at all.
+        val erp = "https://mitaoe.mastersofterp.in"
+        for (target in listOf("file:///etc/passwd", "intent://scan/#Intent;scheme=zxing;end", "content://docs/1")) {
+            var sent = 0
+            assertFailsWith<DocDownloadBlockedException>(target) {
+                runBlocking {
+                    fetchDoc("$erp/download", cookie) { url, _ ->
+                        sent++
+                        if (url == "$erp/download") DocHop(302, target) else DocHop(200, null)
+                    }
+                }
+            }
+            assertEquals(1, sent, target)
+        }
+        var sent = 0
+        assertFailsWith<DocDownloadBlockedException> {
+            runBlocking { fetchDoc("file:///etc/passwd", cookie) { _, _ -> sent++; DocHop(200, null) } }
+        }
+        assertEquals(0, sent)
+    }
+
+    @Test
+    fun `only redirect statuses are followed`() {
+        val erp = "https://mitaoe.mastersofterp.in"
+        val (followed, followedSent) = fetch(
+            "$erp/a",
+            mapOf("$erp/a" to DocHop(303, "/b"), "$erp/b" to DocHop(307, "/c")),
+        )
+        assertEquals(200, followed)
+        assertEquals(listOf("$erp/a", "$erp/b", "$erp/c"), followedSent.map { it.first })
+        // 308 is a redirect too (the permanent 307).
+        val (permanent, permanentSent) = fetch("$erp/a", mapOf("$erp/a" to DocHop(308, "/b")))
+        assertEquals(200, permanent)
+        assertEquals(listOf("$erp/a", "$erp/b"), permanentSent.map { it.first })
+        // A blank Location is no location: the 302 stands as the final answer.
+        val (blank, blankSent) = fetch("$erp/a", mapOf("$erp/a" to DocHop(302, "  ")))
+        assertEquals(302, blank)
+        assertEquals(1, blankSent.size)
+        // A 304 carrying a Location is a final answer, not a hop to chase.
+        val (final, finalSent) = fetch("$erp/a", mapOf("$erp/a" to DocHop(304, "/b")))
+        assertEquals(304, final)
+        assertEquals(1, finalSent.size)
     }
 
     @Test

@@ -31,6 +31,8 @@ fun ToneBadge(
 ) {
     val fg = if (solid) AppTheme.colors.background else tone.onSubtle
     val design = AppTheme.design
+    // No label and no icon is an empty padded pill, not a badge.
+    if (label.isBlank() && icon == null) return
     design.surface.Container(
         role = SurfaceRole.Chip,
         modifier = modifier,
@@ -45,11 +47,13 @@ fun ToneBadge(
                 Icon(it, null, Modifier.size(11.dp), tint = fg)
                 Spacer(Modifier.width(4.dp))
             }
-            // Letter-spacing breaks the Devanagari shirorekha join (see Type.kt's
-            // complexScript rule); this badge bypasses the typography scale, so
-            // it must drop the tracking itself when the label is Devanagari,
-            // whatever the app language is.
-            val tracking = if (label.any { it in '\u0900'..'\u097F' }) 0.sp else 0.4.sp
+            // Letter-spacing breaks joined/complex scripts — the Devanagari
+            // shirorekha (see Type.kt's complexScript rule), Arabic joining, Indic
+            // conjuncts, Thai marks; this badge bypasses the typography scale, so
+            // it must drop the tracking itself for such labels, whatever the app
+            // language is. U+0590..U+18AF spans Hebrew through Mongolian, i.e.
+            // every joining/combining script block; Latin/Greek/Cyrillic keep it.
+            val tracking = if (label.any { it in '\u0590'..'\u18AF' }) 0.sp else 0.4.sp
             Text(label, style = numStyle(10.5.sp, FontWeight.W700, fg, 1.3.em, tracking), maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }

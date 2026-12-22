@@ -4,14 +4,21 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextAlign
+import mitaoemate.platform.PlatformLock
+import mitaoemate.platform.withPlatformLock
 import mitaoemate.ui.Space
 
 /**
@@ -63,12 +70,17 @@ data class ConfirmationSummaryModel(
     /**
      * A summary with no title, no lines or no submit label is not a
      * confirmation of anything — the gate refuses to show it rather
-     * than asking the student to confirm a blank.
+     * than asking the student to confirm a blank. A payment summary
+     * is refused too: payment is unrepresentable in the app, so this
+     * shared pattern must never become its confirmation step, whatever
+     * a caller hands it ([isExcludedPaymentLabel] is the guard).
      */
     val isShowable: Boolean
         get() = actionTitle.isNotBlank() && lines.isNotEmpty() &&
             lines.all { it.label.isNotBlank() } && submitLabel.isNotBlank() &&
-            hiddenFieldCount >= 0
+            hiddenFieldCount >= 0 &&
+            !isExcludedPaymentLabel(actionTitle) &&
+            !isExcludedPaymentLabel(submitLabel)
 }
 
 enum class ConfirmationPhase {
@@ -87,37 +99,87 @@ enum class ConfirmationPhase {
  * a shown summary is never mutated into a different payload.
  */
 class ConfirmationGate {
-    var phase: ConfirmationPhase = ConfirmationPhase.Idle
+    // Snapshot state, not plain vars: the dialog reads canConfirm in
+    // composition, so arming/confirming/cancelling must recompose it
+    // instead of leaving a stale enabled button until some unrelated
+    // state change happens to redraw the screen.
+    var phase: ConfirmationPhase by mutableStateOf(ConfirmationPhase.Idle)
         private set
-    var summary: ConfirmationSummaryModel? = null
+    var summary: ConfirmationSummaryModel? by mutableStateOf(null)
         private set
+
+    // Transitions are check-then-set; without the lock two replayed
+    // confirm events on different threads could both observe Showing
+    // and both return true, breaking the exactly-once promise.
+    private val lock = PlatformLock()
 
     val canConfirm: Boolean get() = phase == ConfirmationPhase.Showing
 
+    /**
+     * True only while [candidate] is the very summary this gate
+     * armed. The dialog displays a summary passed by its caller; if
+     * that is not the armed one, confirming would submit a payload
+     * the student never saw, so it must fail closed.
+     */
+    fun canConfirmFor(candidate: ConfirmationSummaryModel): Boolean =
+        canConfirm && summary == candidate
+
     /** Arm a prepared summary for confirmation. Refuses unshowable ones. */
-    fun show(summary: ConfirmationSummaryModel): Boolean {
-        if (phase != ConfirmationPhase.Idle || !summary.isShowable) return false
-        this.summary = summary
-        phase = ConfirmationPhase.Showing
-        return true
+    fun show(summary: ConfirmationSummaryModel): Boolean = withPlatformLock(lock) {
+        if (phase != ConfirmationPhase.Idle || !summary.isShowable) {
+            false
+        } else {
+            this.summary = summary
+            phase = ConfirmationPhase.Showing
+            true
+        }
     }
 
     /**
      * The one confirmation. True exactly once per shown summary;
      * every later call — double-tap, replay, confirm after cancel —
-     * returns false and the caller sends nothing.
+     * returns false and the caller sends nothing. Prefer
+     * [confirmFor]: this form trusts the caller to have checked that
+     * the displayed summary is the armed one.
      */
-    fun confirm(): Boolean {
-        if (!canConfirm) return false
-        phase = ConfirmationPhase.Confirmed
-        return true
+    fun confirm(): Boolean = withPlatformLock(lock) {
+        if (!canConfirm) {
+            false
+        } else {
+            phase = ConfirmationPhase.Confirmed
+            true
+        }
     }
 
-    /** Abandon before confirming. After confirming there is no cancel. */
+    /**
+     * The one confirmation, bound to the displayed summary: identity
+     * and phase are checked and the transition taken under one lock,
+     * so no interleaving can confirm a payload other than the one
+     * shown. A wrong candidate returns false and does not consume
+     * the one confirmation.
+     */
+    fun confirmFor(candidate: ConfirmationSummaryModel): Boolean =
+        withPlatformLock(lock) {
+            if (phase != ConfirmationPhase.Showing || summary != candidate) {
+                false
+            } else {
+                phase = ConfirmationPhase.Confirmed
+                true
+            }
+        }
+
+    /**
+     * Abandon before confirming. After confirming there is no cancel.
+     * Cancelling before anything was shown is terminal too: a gate
+     * dismissed during preparation must not arm afterwards — editing
+     * or retrying means a new preparation and a new gate.
+     */
     fun cancel() {
-        if (phase == ConfirmationPhase.Showing) {
-            summary = null
-            phase = ConfirmationPhase.Cancelled
+        withPlatformLock(lock) {
+            if (phase == ConfirmationPhase.Idle || phase == ConfirmationPhase.Showing) {
+                summary = null
+                phase = ConfirmationPhase.Cancelled
+            }
         }
     }
 
@@ -146,8 +208,21 @@ fun ConfirmationSummaryContent(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Text(line.label, style = MaterialTheme.typography.bodyMedium)
-                Text(line.displayValue, style = MaterialTheme.typography.bodyMedium)
+                // Weighted halves: an unweighted row lets a long label
+                // push the exact value off the dialog edge (or clip
+                // it), so the student would confirm a payload they
+                // could not fully read. Both sides wrap instead.
+                Text(
+                    line.label,
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    line.displayValue,
+                    style = MaterialTheme.typography.bodyMedium,
+                    textAlign = TextAlign.End,
+                    modifier = Modifier.weight(1f).padding(start = Space.sm),
+                )
             }
         }
         if (summary.hiddenFieldCount > 0) {
@@ -187,13 +262,24 @@ fun ConfirmationSummaryDialog(
     onDismiss: () -> Unit,
 ) {
     AlertDialog(
-        onDismissRequest = { if (!submitting) onDismiss() },
+        // Scrim/back dismiss is a cancel, exactly like the Cancel
+        // button: leaving the gate armed after the student dismissed
+        // the dialog would let a later recomposition confirm a
+        // summary they already turned away from.
+        onDismissRequest = {
+            if (!submitting) {
+                gate.cancel()
+                onDismiss()
+            }
+        },
         title = { Text("Confirm ${summary.actionTitle}") },
         text = { ConfirmationSummaryContent(summary) },
         confirmButton = {
             Button(
-                onClick = { if (gate.confirm()) onConfirm() },
-                enabled = gate.canConfirm && !submitting,
+                // Re-check at tap time, not just in enabled: the armed
+                // summary must be the displayed one, atomically.
+                onClick = { if (!submitting && gate.confirmFor(summary)) onConfirm() },
+                enabled = gate.canConfirmFor(summary) && !submitting,
                 modifier = Modifier.testTag("write.confirmation_confirm"),
             ) {
                 Text(summary.submitLabel)

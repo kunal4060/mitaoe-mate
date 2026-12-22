@@ -11,6 +11,9 @@ class SyncedTextFieldStateTest {
         val many = (1..100).map { "edit$it" }.toMutableList()
         trimSent(many)
         assertEquals(64, many.size)
+        // Oldest dropped, newest kept: size+last alone would also pass a
+        // trim that kept edit1..edit63 plus edit100.
+        assertEquals("edit37", many.first())
         assertEquals("edit100", many.last())
 
         // Character bound: 64 copies of a pasted megabyte would otherwise stay

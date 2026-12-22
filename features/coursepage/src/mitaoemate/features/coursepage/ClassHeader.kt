@@ -39,7 +39,7 @@ internal fun ClassHeader(view: CourseView, today: Int, onSwitch: (() -> Unit)?, 
     ) {
         val codeLine = listOf(view.course.code, view.course.label).filter { it.isNotBlank() }.joinToString(" · ")
         if (codeLine.isNotBlank()) {
-            Text(codeLine, style = MaterialTheme.typography.labelMedium, color = tones.accentTone.onSubtle)
+            Text(codeLine, style = MaterialTheme.typography.labelMedium, color = tones.accentTone.onSubtle, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         Text(view.course.title.ifBlank { view.course.code.ifBlank { "Course" } }, style = MaterialTheme.typography.headlineSmallEmphasized, color = scheme.onSurface)
         Spacer(Modifier.height(Space.md))
@@ -56,21 +56,25 @@ internal fun ClassHeader(view: CourseView, today: Int, onSwitch: (() -> Unit)?, 
                 }
             }
         }
-        Spacer(Modifier.height(Space.md))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            if (section.slot.isNotBlank()) {
-                Row(
-                    Modifier.weight(1f, fill = false).background(AppTheme.colors.card, AppTheme.shapes.pill).padding(horizontal = 10.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(Lucide.Clock, null, Modifier.size(14.dp), tint = scheme.onSurfaceVariant)
-                    Spacer(Modifier.width(6.dp))
-                    Text("Slot ${section.slot}", style = MaterialTheme.typography.labelLarge, color = scheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        // No slot and insights off: skip the row entirely, or its spacer
+        // leaves a blank band above the button/progress below.
+        if (section.slot.isNotBlank() || insights) {
+            Spacer(Modifier.height(Space.md))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (section.slot.isNotBlank()) {
+                    Row(
+                        Modifier.weight(1f, fill = false).background(AppTheme.colors.card, AppTheme.shapes.pill).padding(horizontal = 10.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(Lucide.Clock, null, Modifier.size(14.dp), tint = scheme.onSurfaceVariant)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Slot ${section.slot}", style = MaterialTheme.typography.labelLarge, color = scheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                 }
-            }
-            if (insights) {
-                if (section.slot.isNotBlank()) Spacer(Modifier.width(Space.sm))
-                if (section.mine) ToneBadge("YOUR SECTION", tone = tones.accentTone, solid = true) else ToneBadge("OTHER SECTION")
+                if (insights) {
+                    if (section.slot.isNotBlank()) Spacer(Modifier.width(Space.sm))
+                    if (section.mine) ToneBadge("YOUR SECTION", tone = tones.accentTone, solid = true) else ToneBadge("OTHER SECTION")
+                }
             }
         }
         // Undated lectures count neither way: ERP gave no date, so they are not
@@ -95,9 +99,13 @@ internal fun ClassHeader(view: CourseView, today: Int, onSwitch: (() -> Unit)?, 
 }
 
 internal fun initials(name: String): String {
-    val words = name.split(' ', '.').map { it.trimWordEdges() }
+    // Tab/newline/NBSP separate name words too (an ERP cell can carry any of
+    // them); splitting on ' ' alone made "Meera\u00A0Nair" one word, one initial.
+    val words = name.split(' ', '.', '\t', '\n', '\r', '\u00A0').map { it.trimWordEdges() }
         .filter { it.isNotBlank() && it.lowercase() !in TITLES }
-    return listOfNotNull(words.firstOrNull(), words.drop(1).lastOrNull()).joinToString("") { it.firstGlyph().uppercase() }.ifEmpty { "•" }
+    // firstGlyph again after uppercase: "ß".uppercase() is "SS", two glyphs
+    // for one initial, overflowing the avatar beside the name.
+    return listOfNotNull(words.firstOrNull(), words.drop(1).lastOrNull()).joinToString("") { it.firstGlyph().uppercase().firstGlyph() }.ifEmpty { "•" }
 }
 
 /**

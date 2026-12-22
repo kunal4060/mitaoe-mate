@@ -28,7 +28,11 @@ import mitaoemate.ui.Space
  * other, so each feature carries its own copy of this label.
  */
 @Composable
-internal fun DemoDataLabel(modifier: Modifier = Modifier) {
+internal fun DemoDataLabel(
+    modifier: Modifier = Modifier,
+    text: String =
+        "Demo data — not your ERP data. ERP sync isn't wired yet, so this OD data is fictional.",
+) {
     val tone = AppTheme.tones.warning
     Row(
         modifier.fillMaxWidth().background(tone.subtle, MaterialTheme.shapes.medium)
@@ -38,7 +42,7 @@ internal fun DemoDataLabel(modifier: Modifier = Modifier) {
     ) {
         Icon(Lucide.Info, null, Modifier.size(18.dp), tint = tone.onSubtle)
         Text(
-            "Demo data — not your ERP data. ERP sync isn't wired yet, so this OD data is fictional.",
+            text,
             style = MaterialTheme.typography.bodySmall,
             color = tone.onSubtle,
         )

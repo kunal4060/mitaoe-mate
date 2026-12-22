@@ -19,6 +19,10 @@ class AppStoreSettingsTest {
         assertTrue(historyClearNeeded("STUDENT1", "SEM1", null, null))
         assertTrue(historyClearNeeded("STUDENT1", "SEM1", "STUDENT1", "SEM2"))
         assertTrue(historyClearNeeded(null, "SEM1", "STUDENT1", "SEM1"))
+        // An empty-string user is a real (if odd) identity, not the placeholder:
+        // leaving it must clear like any other change away from a real identity.
+        assertTrue(historyClearNeeded("", null, null, null))
+        assertTrue(historyClearNeeded(null, "SEM1", null, null))
     }
 
     @Test
@@ -63,5 +67,10 @@ class AppStoreSettingsTest {
             features = initial.features.copy(mailForwarding = false),
         )
         assertEquals(picked, withSettings(forwardingOff, settings).autofill.picked)
+
+        // Forwarding on with no OTP source in the new settings clears the pick
+        // rather than leaving the previous source selected.
+        val noSource = initial.settings.copy(otpSource = null)
+        assertNull(withSettings(forwardingOn, noSource).autofill.picked)
     }
 }

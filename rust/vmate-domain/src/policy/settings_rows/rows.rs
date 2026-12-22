@@ -6,7 +6,10 @@
 #[cfg(test)]
 mod tests;
 
-use super::{DownloadFolder, LiveUpdateKind, Settings, ThemeMode, TunableKey};
+use super::{
+    DownloadFolder, LiveUpdateKind, Settings, ThemeMode, TunableKey, valid_download_folder,
+    valid_mess_timings, valid_sync_hours,
+};
 use crate::policy::sync_health::SyncHealth;
 
 /// A page (or part of one) described here.
@@ -409,7 +412,7 @@ fn summary(page: SettingsPage, s: &Settings, host: &SettingsHost) -> String {
     let parts: Vec<Option<String>> = match page {
         SettingsPage::Notifications => vec![
             if s.background_sync && host.otp_ready {
-                Some(every(s.sync_hours))
+                Some(every(valid_sync_hours(s.sync_hours)))
             } else {
                 Some("Not checking for changes".into())
             },
@@ -438,13 +441,19 @@ fn summary(page: SettingsPage, s: &Settings, host: &SettingsHost) -> String {
             (!host.demo && host.connected_apps).then(|| "Connected apps".into()),
         ],
         SettingsPage::MessDownloads => vec![
+            // Validated as on set/load: an in-memory empty/out-of-order
+            // list or a non-tree folder URI is not "yours" (see
+            // `Settings::mess_windows`).
             on_off(
-                s.mess_timings.is_some(),
+                valid_mess_timings(s.mess_timings.clone()).is_some(),
                 "Your mess timings",
                 "VIT-AP timings",
             ),
             on_off(
-                matches!(s.download_folder, DownloadFolder::Chosen { .. }),
+                matches!(
+                    valid_download_folder(s.download_folder.clone()),
+                    DownloadFolder::Chosen { .. }
+                ),
                 "Your folder",
                 "Downloads",
             ),
@@ -839,7 +848,10 @@ fn developer(rows: &mut Vec<SettingRow>, s: &Settings, host: &SettingsHost) {
             "dev.reset_times",
             SettingIcon::RotateCw,
             "Reset times",
-            "Every number on this page back to its default",
+            // The action resets every tunable, including the ones not
+            // shown on this page (proof, campus/Wrapped fetch, cookie
+            // wait): say so, not just "on this page".
+            "Every tunable number back to its default, including ones not shown here",
         ),
         SettingAction::ResetTimes,
     ));

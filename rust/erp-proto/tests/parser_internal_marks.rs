@@ -2,7 +2,9 @@
 //!
 //! Two real shapes, both from the 22 Dec 2026 checks
 //! (docs/REAL-STRUCTURE-ANALYSIS-22DEC.md,
-//! docs/ERP-REAL-CHECK-2026-12-22.md), no assumed header kept:
+//! docs/ERP-REAL-CHECK-2026-12-22.md). Shape A's headers are exact
+//! captured text; Shape B's header vocabulary is an assumption
+//! (its headers were unrecorded), disclosed as such below:
 //! **Shape A** (Student Complete Detail → Internal Marks tab,
 //! Session DECEMBER 2026) prints headers exactly
 //! `[Show | SESSION NAME | COURSE NAME | Internal Mark]`, 9 rows,

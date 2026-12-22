@@ -100,6 +100,17 @@ class AssignmentUploadFlow {
             phase = AssignmentUploadPhase.DisabledDemo
             return false
         }
+        // Fail closed on a summary that contradicts itself, even though
+        // the Rust core validated it: an empty/oversize file or a blank
+        // name must never reach the one confirmation. The same goes for
+        // missing choices — confirming without seeing which subject /
+        // assignment the file goes to is a blind submit. Stays Idle, so
+        // a corrected preparation can still be offered.
+        if (summary.fileName.isBlank() ||
+            summary.fileBytes !in 1..summary.effectiveMaxBytes ||
+            summary.choices.isEmpty() ||
+            summary.choices.any { (label, chosen) -> label.isBlank() || chosen.isBlank() }
+        ) return false
         this.summary = summary
         phase = AssignmentUploadPhase.AwaitingConfirmation
         return true

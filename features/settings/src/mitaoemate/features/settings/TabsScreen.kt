@@ -57,6 +57,7 @@ import mitaoemate.core.defaultSettings
 import mitaoemate.core.navTabsAdd
 import mitaoemate.core.navTabsMax
 import mitaoemate.core.navTabsMove
+import mitaoemate.core.navTabsNormalize
 import mitaoemate.core.navTabsRemove
 import mitaoemate.data.AppScope
 import mitaoemate.data.AppStore
@@ -163,8 +164,18 @@ fun TabsScreen() {
     var settle by remember { mutableStateOf<Job?>(null) }
     val heights = remember { mutableMapOf<String, Int>() }
 
-    val rawTabs = pending ?: rawSaved
-    val tabs = dragOrder ?: rawTabs.filter { it in visibleIds }
+    // Normalized for display and merging: a stored list Rust never cleaned
+    // (legacy/tampered file: no "more", duplicates, over the cap) otherwise
+    // showed no locked More row, and a merge that appended More past the cap
+    // was truncated by Rust's write normalize — silently dropping the fifth
+    // tab while the landed check reported "Tabs not saved".
+    val rawTabs = pending ?: navTabsNormalize(rawSaved)
+    // Distinct: a duplicated visible id in the stored raw list (mergeVisibleTabs
+    // already anticipates one) would otherwise render two rows with the same
+    // key(id), share one heights/drag identity, and remove as a pair. The
+    // extra raw slot still counts against the cap until the next save's merge
+    // drops it.
+    val tabs = dragOrder ?: rawTabs.filter { it in visibleIds }.distinct()
     val latestTabs by rememberUpdatedState(tabs)
     // The drag callbacks are captured by pointerInput, so saves merge into the latest raw
     // list, not the one from the composition that created the gesture.
@@ -184,7 +195,11 @@ fun TabsScreen() {
     var editSeq by remember { mutableIntStateOf(0) }
     var selected by remember { mutableStateOf<String?>(null) }
 
-    fun saveRaw(nextRaw: List<String>) {
+    fun saveRaw(nextRawIn: List<String>) {
+        // Write exactly what Rust's normalize will store, or the landed
+        // check below compares against a list that can never come back
+        // (Undo restoring a pre-normalize stored list always "failed").
+        val nextRaw = navTabsNormalize(nextRawIn)
         editSeq++
         pending = nextRaw
         // Await and verify, not fire-and-forget: a failed write (store never
@@ -213,7 +228,7 @@ fun TabsScreen() {
     // tab the first tap removed (or drop one it added). Pending is written
     // synchronously by saveRaw, so it is already current for the second tap.
     fun currentRaw(): List<String> = pending ?: latestRawTabs
-    fun currentTabs(): List<String> = dragOrder ?: currentRaw().filter { it in visibleTabIds() }
+    fun currentTabs(): List<String> = dragOrder ?: currentRaw().filter { it in visibleTabIds() }.distinct()
 
     /** Saves an edit to the visible tabs, preserving the hidden ones in the raw list. */
     fun save(nextVisible: List<String>) {
@@ -221,15 +236,19 @@ fun TabsScreen() {
     }
 
     /** [nextRaw] is a raw list; Undo restores the exact raw list from before, hidden tabs included. */
-    fun undoable(nextRaw: List<String>, title: String, description: String, icon: ImageVector?) {
-        val beforeRaw = currentRaw()
+    fun undoable(nextRawIn: List<String>, title: String, description: String, icon: ImageVector?) {
+        val beforeRaw = navTabsNormalize(currentRaw())
+        val nextRaw = navTabsNormalize(nextRawIn)
         saveRaw(nextRaw)
         val seq = editSeq
         // Toasts queue: remove A, remove B, then tap Undo on A's toast would restore
         // the list from before A and silently undo B's removal too. Only the latest
         // edit is undoable; an older toast's Undo expires instead.
         showToast(title, description, "Undo" to {
-            if (editSeq == seq) saveRaw(beforeRaw)
+            // editSeq only counts this screen's saves: an external push (or a
+            // rolled-back write) since then also expires the Undo, or it
+            // would restore beforeRaw over a list it never saw.
+            if (editSeq == seq && currentRaw() == nextRaw) saveRaw(beforeRaw)
             else showToast("Undo expired", "Tabs changed since then", tone = ToastTone.Warning)
         }, icon = icon)
     }
@@ -287,7 +306,7 @@ fun TabsScreen() {
         }
         haptics.confirm()
         selected = null
-        if (activeId !in next) activeId = next.first()
+        if (activeId !in next) activeId = next.firstOrNull() ?: MORE
         undoable(next, "Tabs reset", next.mapNotNull { env.featureById(it)?.label }.joinToString(", "), Lucide.RotateCcw)
     }
 
@@ -332,21 +351,29 @@ fun TabsScreen() {
             // height: subtracting the full pitch after a swap at height/2
             // left the offset past the reverse threshold by up to the gap,
             // so the loop would swap back and forth forever.
-            when {
+            // A move Rust refuses (order unchanged) must break, not subtract
+            // the pitch and re-test: that looped ticking haptics and walked
+            // the offset a full pitch past the row it never swapped with.
+            val moved = when {
                 below != null && belowH > 0 && dragOffset > (belowH + gapPx) / 2f -> {
-                    order = navTabsMove(order, id, i + 1)
+                    val next = navTabsMove(order, id, i + 1)
+                    if (next == order) break
+                    order = next
                     dragOrder = order
                     dragOffset -= belowH + gapPx
-                    haptics.tick()
+                    true
                 }
                 above != null && aboveH > 0 && dragOffset < -(aboveH + gapPx) / 2f -> {
-                    order = navTabsMove(order, id, i - 1)
+                    val next = navTabsMove(order, id, i - 1)
+                    if (next == order) break
+                    order = next
                     dragOrder = order
                     dragOffset += aboveH + gapPx
-                    haptics.tick()
+                    true
                 }
                 else -> break
             }
+            if (moved) haptics.tick()
         }
         // Clamp at the ends after swapping, in the same event: clamping only
         // when the row started the event at an end let a swap into the end

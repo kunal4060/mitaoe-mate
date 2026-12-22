@@ -110,6 +110,10 @@ fn proxy_cache_key_separates_queries_but_not_volatile_params() {
     // and a body field must not collide with the same query pair.
     let post = |url: &str, body: &str| Hop {
         method: "POST".into(),
+        headers: vec![(
+            "content-type".into(),
+            "multipart/form-data; boundary=x".into(),
+        )],
         body: body.as_bytes().to_vec(),
         ..hop(url)
     };
@@ -129,6 +133,34 @@ fn proxy_cache_key_separates_queries_but_not_volatile_params() {
         proxy_cache_key(&post(&page, "?sem=AP1")),
         proxy_cache_key(&post(&format!("{page}?sem=AP1"), "")),
         "a body field spelled like a query pair is not the query"
+    );
+    // A multipart value containing the old split bytes is one value, not a
+    // truncated one plus invented fields.
+    assert_ne!(
+        proxy_cache_key(&post(&page, &field("a", "x\r\n--y"))),
+        proxy_cache_key(&post(&page, &field("a", "x"))),
+        "a value containing CRLF-- is not its truncation"
+    );
+    // Urlencoded: a value naming the multipart marker does not drop the
+    // fields, and repeated-field order is part of the request.
+    let form = |body: &str| Hop {
+        method: "POST".into(),
+        headers: vec![(
+            "content-type".into(),
+            "application/x-www-form-urlencoded".into(),
+        )],
+        body: body.as_bytes().to_vec(),
+        ..hop(&page)
+    };
+    assert_ne!(
+        proxy_cache_key(&form("a=Content-Disposition: form-data;&sem=AP1")),
+        proxy_cache_key(&form("a=Content-Disposition: form-data;&sem=AP2")),
+        "the multipart marker in a value must not drop the other fields"
+    );
+    assert_ne!(
+        proxy_cache_key(&form("sem=AP1&sem=AP2")),
+        proxy_cache_key(&form("sem=AP2&sem=AP1")),
+        "repeated fields in another order are another request"
     );
 }
 
@@ -268,6 +300,7 @@ fn origins_swap_only_at_the_start() {
 #[derive(Debug)]
 struct OutageHops {
     proxy_status: u16,
+    proxy_content_type: &'static str,
     direct_result: fn() -> Result<HopResponse, vtop_client::client::TransportError>,
     urls: Mutex<Vec<String>>,
 }
@@ -277,11 +310,12 @@ impl Transport for OutageHops {
         self.urls.lock().unwrap().push(hop.url.clone());
         let is_proxy = hop.url.starts_with(PROXY);
         let status = self.proxy_status;
+        let content_type = self.proxy_content_type;
         let direct = self.direct_result;
         Box::pin(async move {
             if is_proxy {
-                let json = vec![("content-type".into(), "application/json".into())];
-                Ok(HopResponse::whole(status, json, hop.url, b"{}".to_vec()))
+                let headers = vec![("content-type".into(), content_type.into())];
+                Ok(HopResponse::whole(status, headers, hop.url, b"{}".to_vec()))
             } else {
                 direct()
             }
@@ -308,6 +342,7 @@ async fn proxy_outage_is_preserved_when_direct_cannot_connect() {
         .set_proxy_for_test(PROXY, core.shared.unix_now());
     let hops = Arc::new(OutageHops {
         proxy_status: 502,
+        proxy_content_type: "application/json",
         direct_result: || {
             Err(vtop_client::client::TransportError::Connect(
                 "connection refused".into(),
@@ -333,6 +368,7 @@ async fn proxy_outage_keeps_direct_timeout_error() {
         .set_proxy_for_test(PROXY, core.shared.unix_now());
     let hops = Arc::new(OutageHops {
         proxy_status: 502,
+        proxy_content_type: "application/json",
         direct_result: || {
             Err(vtop_client::client::TransportError::Timeout(
                 "timed out".into(),
@@ -346,4 +382,33 @@ async fn proxy_outage_keeps_direct_timeout_error() {
         .unwrap_err();
     assert!(err.is_timeout());
     assert!(skipped(&core).is_empty());
+}
+
+#[tokio::test]
+async fn an_html_proxy_outage_also_falls_back_to_direct() {
+    // The proxy platform's own error page is HTML, not the Worker's JSON:
+    // it must not be handed to the VTOP parser as VTOP's answer.
+    let core = test_core("outage-html");
+    core.shared
+        .set_proxy_for_test(PROXY, core.shared.unix_now());
+    let hops = Arc::new(OutageHops {
+        proxy_status: 522,
+        proxy_content_type: "text/html",
+        direct_result: || {
+            Ok(HopResponse::whole(
+                200,
+                Vec::new(),
+                format!("{DEFAULT_BASE_URL}/vtop/content"),
+                Vec::new(),
+            ))
+        },
+        urls: Mutex::default(),
+    });
+    let routed = Routed(hops.clone(), core.shared.clone());
+    let response = transport::with_flow("f".into(), routed.send(content_hop()))
+        .await
+        .unwrap();
+    assert_eq!(response.status, 200);
+    assert_eq!(hops.urls.lock().unwrap().len(), 2);
+    assert_eq!(skipped(&core), [Route::Proxy]);
 }

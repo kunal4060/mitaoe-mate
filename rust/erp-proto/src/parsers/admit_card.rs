@@ -145,6 +145,7 @@ const MAX_CELL_BYTES: usize = 64 * 1024;
 #[derive(Debug, Clone)]
 struct Cell {
     text: String,
+    rowspan: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -170,14 +171,15 @@ struct TableBuilder {
     id: String,
     rows: Vec<Vec<Cell>>,
     cur_row: Option<Vec<Cell>>,
-    cur_cell: Option<String>,
+    cur_cell: Option<(String, usize)>,
 }
 
 impl TableBuilder {
     fn finish_cell(&mut self) {
-        if let Some(raw) = self.cur_cell.take() {
+        if let Some((raw, rowspan)) = self.cur_cell.take() {
             let cell = Cell {
                 text: clean_text(&raw),
+                rowspan,
             };
             self.cur_row.get_or_insert_with(Vec::new).push(cell);
         }
@@ -274,6 +276,21 @@ fn parse_real(html: &str, fetched_at_unix: u64) -> ErpResult<AdmitCardData> {
     let kinds = column_kinds(&headers).unwrap_or_default();
     let mut rows = Vec::new();
     let mut row_download = false;
+    let mut any_withheld = false;
+    if table
+        .rows
+        .iter()
+        .skip(header_idx)
+        .any(|row| row.iter().any(|cell| cell.rowspan != 1))
+    {
+        // A spanned cell shifts every following row's columns;
+        // the captured grid prints no rowspan, so it is drift,
+        // never a shifted parse.
+        return Err(ErpError::layout(
+            PAGE,
+            "admit-card table carries a rowspan cell",
+        ));
+    }
     for row in table.rows.iter().skip(header_idx + 1) {
         if row.iter().all(|cell| cell.text.is_empty()) {
             continue; // spacer row, not a hall ticket
@@ -333,12 +350,90 @@ fn parse_real(html: &str, fetched_at_unix: u64) -> ErpResult<AdmitCardData> {
                     // The captured cell holds a `Hall Ticket` link;
                     // only its availability is kept, never the href
                     // (the scanner does not retain hrefs at all).
-                    if !value.is_empty() && value != "-" {
+                    // A printed refusal (`Not Available`, `N/A`, …)
+                    // is the opposite of an offer: any non-empty
+                    // cell counting would claim a card download the
+                    // ERP explicitly withholds.
+                    let lower = value.to_ascii_lowercase();
+                    let refused = matches!(
+                        lower.as_str(),
+                        "-" | "–"
+                            | "—"
+                            | "no"
+                            | "na"
+                            | "n/a"
+                            | "nil"
+                            | "none"
+                            | "not available"
+                            | "unavailable"
+                            | "not issued"
+                            | "not generated"
+                            | "pending"
+                    ) || [
+                        // Refusal wording anywhere in the cell, not
+                        // only as a prefix: `Hall Ticket Not
+                        // Available` / `Download Unavailable` withhold
+                        // the card exactly as `Not Available` does.
+                        "not available",
+                        "unavailable",
+                        "not issued",
+                        "not generated",
+                        "no download",
+                        "no hall ticket",
+                        // Approval withheld is not an offer, however
+                        // it is spelled: a NON-APPROVED /
+                        // UN-REGISTERED card must never read as
+                        // downloadable/approved.
+                        "not approved",
+                        "non-approved",
+                        "non approved",
+                        "un-approved",
+                        "unapproved",
+                        "not registered",
+                        "un-registered",
+                        "unregistered",
+                        "rejected",
+                        "denied",
+                        "withheld",
+                    ]
+                    .iter()
+                    .any(|phrase| lower.contains(phrase));
+                    if !value.is_empty() && !refused {
                         offered_download = true;
                     }
                 }
                 ColumnKind::Drop => {}
             }
+        }
+        // A row whose own printed state withholds approval
+        // (`Registration Type = UN-REGISTERED`, `Course =
+        // NON-APPROVED`, …) offers no download even beside a
+        // `Hall Ticket` link: the link text alone must not turn a
+        // refused card into an approved/downloadable one.
+        let withheld = parsed
+            .extra
+            .iter()
+            .map(|field| field.value.as_str())
+            .chain(parsed.course_name.as_deref())
+            .chain(parsed.exam_name.as_deref())
+            .any(|value| {
+                let lower = value.to_ascii_lowercase();
+                [
+                    "not approved",
+                    "non-approved",
+                    "non approved",
+                    "un-approved",
+                    "unapproved",
+                    "not registered",
+                    "un-registered",
+                    "unregistered",
+                ]
+                .iter()
+                .any(|phrase| lower.contains(phrase))
+            });
+        if withheld {
+            offered_download = false;
+            any_withheld = true;
         }
         row_download = row_download || offered_download;
         if parsed.course_name.is_none() && parsed.exam_name.is_none() && parsed.extra.is_empty() {
@@ -360,7 +455,10 @@ fn parse_real(html: &str, fetched_at_unix: u64) -> ErpResult<AdmitCardData> {
 
     Ok(AdmitCardData {
         rows,
-        download_available: control_download || row_download,
+        // A withheld row's own link is also a page control; it
+        // must not re-offer through the control path what the row
+        // path refused.
+        download_available: row_download || (control_download && !any_withheld),
         fetched_at_unix,
     })
 }
@@ -557,6 +655,24 @@ fn is_download_control(control: &Control) -> bool {
             "bonafide",
             "transcript",
             "result",
+            // A control labelled with a refusal (`Hall Ticket Not
+            // Available`) withholds the card; its `hall ticket`
+            // wording must not count as the offer below.
+            "not available",
+            "unavailable",
+            "not issued",
+            "not generated",
+            "not approved",
+            "non-approved",
+            "non approved",
+            "un-approved",
+            "unapproved",
+            "not registered",
+            "un-registered",
+            "unregistered",
+            "rejected",
+            "denied",
+            "withheld",
         ]
         .iter()
         .any(|other| haystack.contains(other))
@@ -637,6 +753,7 @@ fn scan_page(html: &str) -> ErpResult<Scan> {
     let mut controls: Vec<Control> = Vec::new();
     let mut open_controls: Vec<ControlBuilder> = Vec::new();
     let mut skip_depth = 0usize;
+    let mut element_stack: Vec<(String, bool)> = Vec::new();
     let mut total_rows = 0usize;
     // Visible text for the heading anchor, capped: the heading sits
     // at the top of the page, and the body cap already bounds work.
@@ -650,7 +767,7 @@ fn scan_page(html: &str) -> ErpResult<Scan> {
             continue;
         }
         // Flush text before the tag.
-        if skip_depth == 0 && !text.is_empty() {
+        if skip_depth == 0 && !element_stack.iter().any(|(_, hidden)| *hidden) && !text.is_empty() {
             if visible_text.len() < 256 * 1024 {
                 visible_text.push_str(&text);
                 visible_text.push(' ');
@@ -699,9 +816,10 @@ fn scan_page(html: &str) -> ErpResult<Scan> {
             &mut open_controls,
             &mut skip_depth,
             &mut total_rows,
+            &mut element_stack,
         )?;
     }
-    if skip_depth == 0 && !text.is_empty() {
+    if skip_depth == 0 && !element_stack.iter().any(|(_, hidden)| *hidden) && !text.is_empty() {
         if visible_text.len() < 256 * 1024 {
             visible_text.push_str(&text);
             visible_text.push(' ');
@@ -741,7 +859,7 @@ fn push_text(
     text: &str,
 ) -> ErpResult<()> {
     if let Some(builder) = stack.last_mut()
-        && let Some(raw) = builder.cur_cell.as_mut()
+        && let Some((raw, _)) = builder.cur_cell.as_mut()
     {
         if raw.len() + text.len() > MAX_CELL_BYTES {
             return Err(ErpError::layout(PAGE, "table cell exceeds parser cap"));
@@ -777,6 +895,7 @@ fn handle_tag(
     open_controls: &mut Vec<ControlBuilder>,
     skip_depth: &mut usize,
     total_rows: &mut usize,
+    element_stack: &mut Vec<(String, bool)>,
 ) -> ErpResult<()> {
     let inner = tag.trim();
     if inner.is_empty() || inner.starts_with('!') || inner.starts_with('?') {
@@ -795,7 +914,11 @@ fn handle_tag(
         return Ok(());
     }
     let self_closing = inner.ends_with('/');
-    let skip_tag = matches!(name.as_str(), "script" | "style" | "textarea" | "select");
+    let skip_tag = matches!(
+        name.as_str(),
+        "script" | "style" | "textarea" | "select" | "template" | "noscript" | "title"
+        | "xmp" | "iframe" | "noembed" | "noframes"
+    );
     if *skip_depth > 0 {
         if skip_tag && closing {
             *skip_depth -= 1;
@@ -821,6 +944,51 @@ fn handle_tag(
             .unwrap_or_default()
     };
     let has_attr = |key: &str| attrs.iter().any(|(k, _)| k == key);
+
+    // Hidden content is not printed content: a hidden table must
+    // not anchor the grid, a hidden heading must not satisfy the
+    // anchor, and a hidden download control offers nothing.
+    const VOID: [&str; 14] = [
+        "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param",
+        "source", "track", "wbr",
+    ];
+    if closing {
+        let was_hidden = element_stack.iter().any(|(_, hidden)| *hidden);
+        if let Some(position) = element_stack.iter().rposition(|(tag, _)| *tag == name) {
+            element_stack.truncate(position);
+        }
+        if was_hidden {
+            return Ok(());
+        }
+    } else {
+        let style_compact: String = attr("style")
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .map(|c| c.to_ascii_lowercase())
+            .collect();
+        let self_hidden = has_attr("hidden")
+            || style_compact.contains("display:none")
+            || style_compact.contains("visibility:hidden")
+            || attr("class").split_whitespace().any(|token| {
+                matches!(
+                    token.to_ascii_lowercase().as_str(),
+                    "d-none" | "sr-only" | "visually-hidden" | "hidden"
+                )
+            });
+        let ancestor_hidden = element_stack.iter().any(|(_, hidden)| *hidden);
+        if !VOID.contains(&name.as_str()) {
+            if element_stack.len() >= 512 {
+                return Err(ErpError::layout(
+                    PAGE,
+                    "element nesting exceeds parser cap",
+                ));
+            }
+            element_stack.push((name.clone(), self_hidden));
+        }
+        if ancestor_hidden || self_hidden {
+            return Ok(());
+        }
+    }
 
     match name.as_str() {
         "table" => {
@@ -862,7 +1030,13 @@ fn handle_tag(
                     {
                         return Err(ErpError::layout(PAGE, "table row exceeds parser cap"));
                     }
-                    builder.cur_cell = Some(String::new());
+                    let rowspan = attr("rowspan")
+                        .trim()
+                        .parse::<usize>()
+                        .ok()
+                        .filter(|span| *span > 0)
+                        .unwrap_or(if has_attr("rowspan") { usize::MAX } else { 1 });
+                    builder.cur_cell = Some((String::new(), rowspan));
                 }
             }
         }
@@ -885,7 +1059,8 @@ fn handle_tag(
                 open_controls.push(ControlBuilder {
                     id: attr("id"),
                     value: attr("value"),
-                    disabled: has_attr("disabled"),
+                    disabled: has_attr("disabled")
+                        || attr("aria-disabled").trim().eq_ignore_ascii_case("true"),
                     text: String::new(),
                 });
                 if self_closing && let Some(builder) = open_controls.pop() {
@@ -894,13 +1069,18 @@ fn handle_tag(
             }
         }
         "input" if !closing => {
-            let kind = attr("type").to_ascii_lowercase();
-            if kind != "hidden" {
+            // Padded prints (`type=" password "`) are still the
+            // credential/hidden control they name.
+            let kind = attr("type").trim().to_ascii_lowercase();
+            // A password input's value is a credential, never a
+            // download offer to retain even transiently.
+            if kind != "hidden" && kind != "password" {
                 controls.push(Control {
                     id: attr("id"),
                     text: String::new(),
                     value: attr("value"),
-                    disabled: has_attr("disabled"),
+                    disabled: has_attr("disabled")
+                        || attr("aria-disabled").trim().eq_ignore_ascii_case("true"),
                 });
             }
         }
@@ -1174,5 +1354,44 @@ mod tests {
             <tr><td>INV301</td><td>A-42</td></tr></table>"#;
         assert!(parse_admit_card(html, 0).is_err(), "seat table is drift");
         assert!(parse_admit_card("<html><body>hello</body></html>", 0).is_err());
+    }
+    #[test]
+    fn non_approved_and_hidden_table_are_not_a_download() {
+        let html = r#"<h2>Exam Hall Ticket</h2><table>
+            <tr><th>Session</th><th>Registration Type</th><th>Semester</th>
+                <th>Course</th><th>Exam Type</th><th>Download</th></tr>
+            <tr><td>DECEMBER 2026</td><td>UN-REGISTERED</td><td>III</td>
+                <td>Invented Course</td><td>Regular</td>
+                <td><a href="x">Hall Ticket</a></td></tr>
+            </table>"#;
+        let data = parse_admit_card(html, 0).expect("row parses");
+        assert!(!data.download_available, "UN-REGISTERED never approved");
+        // A hidden copy of the grid anchors nothing.
+        let html = r#"<h2>Exam Hall Ticket</h2><div style="display:none"><table>
+            <tr><th>Session</th><th>Registration Type</th><th>Semester</th>
+                <th>Course</th><th>Exam Type</th><th>Download</th></tr>
+            </table></div>"#;
+        assert!(parse_admit_card(html, 0).is_err());
+    }
+
+    #[test]
+    fn refusal_wording_and_template_table_are_not_a_download() {
+        // `Hall Ticket Not Available` withholds the card: neither
+        // the cell nor the link control counts as an offer.
+        let html = r#"<h2>Exam Hall Ticket</h2><table>
+            <tr><th>Session</th><th>Registration Type</th><th>Semester</th>
+                <th>Course</th><th>Exam Type</th><th>Download</th></tr>
+            <tr><td>DECEMBER 2026</td><td>Regular</td><td>III</td>
+                <td>Invented Course</td><td>Regular</td>
+                <td><a href="x">Hall Ticket Not Available</a></td></tr>
+            </table>"#;
+        let data = parse_admit_card(html, 0).expect("refusal row parses");
+        assert!(!data.download_available);
+        // A template's table is never rendered: it anchors nothing.
+        let html = r#"<h2>Exam Hall Ticket</h2><template><table>
+            <tr><th>Session</th><th>Registration Type</th><th>Semester</th>
+                <th>Course</th><th>Exam Type</th><th>Download</th></tr>
+            </table></template>"#;
+        assert!(parse_admit_card(html, 0).is_err());
     }
 }

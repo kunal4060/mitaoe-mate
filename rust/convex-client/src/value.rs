@@ -110,7 +110,10 @@ fn check(value: &Value, depth: usize) -> Result<(), WireError> {
                         .and_then(Value::as_str)
                         .is_some_and(|text| STANDARD.decode(text).is_ok());
                 if !valid_bytes {
-                    return Err(WireError::from(format!("unsupported Convex value {key}")));
+                    let _ = key;
+                    return Err(WireError::from(
+                        "unsupported Convex tagged value".to_string(),
+                    ));
                 }
                 return Ok(());
             }

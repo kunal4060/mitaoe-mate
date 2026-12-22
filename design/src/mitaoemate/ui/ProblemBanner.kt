@@ -78,8 +78,12 @@ fun ProblemBanner(
             }
             Spacer(Modifier.width(Space.md))
             Column(Modifier.weight(1f).padding(top = 2.dp)) {
-                Text(problem.title, style = MaterialTheme.typography.titleSmallEmphasized, color = tone.onSubtle, textAlign = textAlign)
-                Text(problem.message, style = MaterialTheme.typography.bodyMedium, color = tone.onSubtle, maxLines = 3, overflow = TextOverflow.Ellipsis, textAlign = textAlign)
+                // Blank is absent, not an empty line pushing the action row down
+                // (the spoken description above already filters blanks).
+                // Title capped like the message below: a long server title wrapped
+                // without bound and pushed the action row off the banner.
+                if (problem.title.isNotBlank()) Text(problem.title, style = MaterialTheme.typography.titleSmallEmphasized, color = tone.onSubtle, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = textAlign)
+                if (problem.message.isNotBlank()) Text(problem.message, style = MaterialTheme.typography.bodyMedium, color = tone.onSubtle, maxLines = 3, overflow = TextOverflow.Ellipsis, textAlign = textAlign)
                 if (action != null || debug) {
                     // Text buttons pad 12 dp at the start; pull them toward the start so their
                     // labels line up with the message. Modifier.offset(x) is layout-direction

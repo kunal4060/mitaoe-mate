@@ -876,3 +876,63 @@ async fn signed_in_and_reserved_sessions_are_not_signed_in_again() {
     );
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// The demo account has no VTOP OTP challenge: a stray code or resend in the
+/// RAM preview (auto-fill, a stale prompt) must be refused locally, never
+/// sign in afresh with the reserved demo credentials — a rejection there
+/// wrote the demo account over the real student's saved one. `keep_regno`
+/// in the preview likewise must not save the demo username as a regno over
+/// the real student's files. The persistent demo sign-in is refused too.
+#[tokio::test]
+async fn demo_otp_paths_never_sign_in_or_overwrite_the_saved_account() {
+    let (core, _memory, dir, _vtop) =
+        turn_core("demo-otp", Arc::new(RefusingTransport), false, false);
+    core.write_account(
+        &Account {
+            username: "22BCE0001".into(),
+            password: "pw".into(),
+            registration_number: Some("22BCE0001".into()),
+        },
+        false,
+    );
+    core.enter_demo_preview("f-preview".into()).await.unwrap();
+    assert!(core.is_demo_preview());
+    // The refusing transport would answer a real sign-in attempt with a
+    // network error; the demo refusal is local and immediate.
+    assert!(matches!(
+        core.submit_otp("f-submit".into(), "123456".into()).await,
+        Err(CoreError::Other { .. })
+    ));
+    assert!(matches!(
+        core.resend_otp("f-resend".into()).await,
+        Err(CoreError::Other { .. })
+    ));
+    let slot = core.current().unwrap();
+    core.keep_regno(&slot).await;
+    assert_eq!(core.saved_username().as_deref(), Some("22BCE0001"));
+    assert_eq!(core.saved_regno().as_deref(), Some("22BCE0001"));
+
+    // Signing out of the preview restores the real student untouched.
+    core.sign_out("f-out".into(), false).await;
+    assert!(!core.is_demo_preview());
+    assert_eq!(core.student().as_deref(), Some("22BCE0001"));
+    assert_eq!(core.saved_username().as_deref(), Some("22BCE0001"));
+
+    // The persistent demo account likewise never answers or resends a code.
+    core.sign_in(
+        "f-demo".into(),
+        demo::USERNAME.into(),
+        demo::PASSWORD.into(),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        core.submit_otp("f-submit".into(), "123456".into()).await,
+        Err(CoreError::Other { .. })
+    ));
+    assert!(matches!(
+        core.resend_otp("f-resend".into()).await,
+        Err(CoreError::Other { .. })
+    ));
+    let _ = fs::remove_dir_all(&dir);
+}

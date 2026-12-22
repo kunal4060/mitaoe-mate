@@ -13,7 +13,13 @@ const FAKE_CA_DER: &[u8] = include_bytes!("../../assets/fake/ca.der");
 fn anchors() -> &'static [TrustAnchor<'static>] {
     static ANCHORS: OnceLock<Vec<TrustAnchor<'static>>> = OnceLock::new();
     ANCHORS.get_or_init(|| {
-        tls12::anchors_from_certs(&[CertificateDer::from(FAKE_CA_DER.to_vec())]).unwrap_or_default()
+        // A fixture CA that no longer parses must fail loudly: empty
+        // anchors would make every verify fail early and fuzz nothing.
+        let anchors =
+            tls12::anchors_from_certs(&[CertificateDer::from(FAKE_CA_DER.to_vec())])
+                .expect("fake CA parses as a trust anchor");
+        assert!(!anchors.is_empty(), "fake CA yields a trust anchor");
+        anchors
     })
 }
 
@@ -29,7 +35,9 @@ fuzz_target!(|data: &[u8]| {
     let rest = &data[34..];
     let at = split.min(rest.len());
     let (c2s, s2c) = rest.split_at(at);
-    let stmt = match (Content {
+    // Constant host/binding: a statement that fails to build is a broken
+    // fixture, so fail loudly instead of fuzzing nothing.
+    let stmt = (Content {
         host: "test-server.io".into(),
         binding: binding(
             "00112233445566778899aabbccddeeff",
@@ -37,10 +45,7 @@ fuzz_target!(|data: &[u8]| {
         ),
     })
     .statement()
-    {
-        Ok(stmt) => stmt,
-        Err(_) => return,
-    };
+    .expect("constant content statement builds");
     let _ = black_box(tls12::verify_with_anchors(
         c2s,
         s2c,

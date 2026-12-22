@@ -84,9 +84,11 @@ impl Core {
                 reason: reason.clone(),
             },
         });
-        // Return the pause that actually stands (PasswordRejected above, or
-        // the old health when persisting failed), not the auto-fill reason
-        // the caller would otherwise act on as the blocker.
+        // Return the pause that actually stands when there is one
+        // (PasswordRejected above, or an older pause kept when persisting
+        // failed). When none stands because persisting failed, the
+        // auto-fill block is still real, so its reason is returned rather
+        // than letting the caller sync into the OTP wall.
         match standing {
             SyncHealth::Paused { reason } => Some(reason),
             _ => Some(reason),

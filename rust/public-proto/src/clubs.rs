@@ -18,8 +18,8 @@ use std::collections::HashSet;
 use serde::{Deserialize, Serialize};
 
 use crate::common::{
-    SourceStamp, check_row_width, is_safe_https_url, opt_cell, require_cell, source_stamp,
-    split_feed,
+    SourceStamp, bounded_name, check_row_width, duplicate_key, is_safe_https_url, opt_cell,
+    require_cell, source_stamp, split_feed,
 };
 use crate::error::{PublicError, PublicResult};
 
@@ -157,7 +157,10 @@ pub fn parse_clubs(text: &str, fetched_at_unix: u64) -> PublicResult<ClubsFeed> 
         {
             return Err(PublicError::validation(
                 FEED,
-                format!("club {:?} URL is not a safe https URL", club.name),
+                format!(
+                    "club {:?} URL is not a safe https URL",
+                    bounded_name(&club.name)
+                ),
             ));
         }
         // `dormant-since:<garbage>` must not silently become plain
@@ -171,13 +174,16 @@ pub fn parse_clubs(text: &str, fetched_at_unix: u64) -> PublicResult<ClubsFeed> 
         {
             return Err(PublicError::layout(
                 FEED,
-                format!("club {:?} dormant-since year is not a year", club.name),
+                format!(
+                    "club {:?} dormant-since year is not a year",
+                    bounded_name(&club.name)
+                ),
             ));
         }
-        if !seen_names.insert(club.name.to_ascii_lowercase()) {
+        if !seen_names.insert(duplicate_key(&club.name)) {
             return Err(PublicError::validation(
                 FEED,
-                format!("duplicate club card: {:?}", club.name),
+                format!("duplicate club card: {:?}", bounded_name(&club.name)),
             ));
         }
         clubs.push(club);
@@ -187,4 +193,37 @@ pub fn parse_clubs(text: &str, fetched_at_unix: u64) -> PublicResult<ClubsFeed> 
         clubs,
         fetched_at_unix,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dormant_since_i32_extremes_are_refused_not_overflowed() {
+        for printed in [
+            "dormant-since:2147483647",
+            "dormant-since:-2147483648",
+            "dormant-since:99999999999999999999",
+        ] {
+            let body = format!(
+                "Source: Mock [MOCK]\nPublished: 2099-07-01\n\
+                 Mock Club | Technical | {printed} | |\n"
+            );
+            assert!(parse_clubs(&body, 0).is_err(), "{printed}");
+        }
+    }
+
+    #[test]
+    fn double_spaced_repeat_is_the_same_club_card() {
+        // Extraction double-spacing on the repeated card bypassed
+        // the exact-text duplicate check and rendered it twice.
+        let duplicate = parse_clubs(
+            "Source: Mock [MOCK]\nPublished: 2099-07-01\n\
+             Mock Coding Club | Technical | active | |\n\
+             Mock  Coding  Club | Technical | active | |\n",
+            0,
+        );
+        assert!(duplicate.is_err(), "double-spaced duplicate refused");
+    }
 }

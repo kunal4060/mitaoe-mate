@@ -81,7 +81,9 @@ fun AttendanceScreen() {
         // chips), so every surface below reads the deduped list.
         val courses = remember(data.courses) { data.courses.distinctBy { it.key } }
         // Read again when a history lands too: what is held but not posted yet counts from it.
-        val outlook = if (insights) rememberOutlook(data to Histories.arrived.values.sum()) else emptyMap()
+        // Long sum: an Int total of arrival counts can wrap back onto a
+        // previous key and leave the outlook reading the old snapshot.
+        val outlook = if (insights) rememberOutlook(data to Histories.arrived.values.sumOf { it.toLong() }) else emptyMap()
         val labs = remember(courses) { courses.count { it.isLab } }
         val pages = remember(labs, courses.size) { if (labs in 1..<courses.size) Kind.entries else listOf(Kind.All) }
         val counts = remember(courses.size, labs) { mapOf(Kind.All to courses.size, Kind.Theory to courses.size - labs, Kind.Lab to labs) }
@@ -91,7 +93,10 @@ fun AttendanceScreen() {
         }
         val lists = Kind.entries.map { rememberLazyListState() }
         ScrollToTopOnReselect(lists[pages[pager.currentPage.coerceIn(0, pages.lastIndex)].ordinal])
-        LaunchedEffect(pager.settledPage) {
+        // Keyed by courses/pages too: a refresh that changes the counts (or
+        // shrinks the pages under the same settled index) must re-report,
+        // not leave the registry describing the previous snapshot.
+        LaunchedEffect(pager.settledPage, courses, pages) {
             val kind = pages.getOrNull(pager.settledPage) ?: return@LaunchedEffect
             StateRegistry.report("ui.attendance", mapOf("filter" to kind.name.lowercase(), "shown" to courses.of(kind).size, "debarred" to courses.count { it.debarred }))
         }

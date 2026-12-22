@@ -1,4 +1,6 @@
-//! The MCP tools: read-only VTOP pages for the caller's account.
+//! The MCP tools: VTOP pages for the caller's account, read-only except
+//! `get_session` (a live login, permission-gated) and the outing actions
+//! in `outings.rs`, which this router also serves.
 
 use std::future::Future;
 use std::sync::Arc;
@@ -675,22 +677,106 @@ impl VtopTools {
     }
 }
 
-/// Labels whose values an agent never needs in full, beyond the Aadhaar
-/// label `is_secret_profile_label` already knows.
+/// Labels whose values an agent never needs in full. `is_secret_profile_label`
+/// already covers every label checked again below; the repeats are
+/// defence in depth, so a future narrowing there cannot unmask them here.
 fn is_sensitive_profile_label(label: &str) -> bool {
     if is_secret_profile_label(label) {
         return true;
     }
     let upper = label.to_uppercase();
-    upper.contains("PASSPORT")
+    let squashed: String = upper
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect();
+    // Every identity-number label the tool description promises to mask,
+    // not just PAN/passport/bank: Aadhaar and date of birth were missing
+    // here, so a future narrowing of `is_secret_profile_label` would have
+    // unmasked exactly the values the description says show last-four only.
+    // The one-word spellings ("Birthdate", "AccountNumber", "Bank A/C No")
+    // and the credential labels are repeated too, for the same reason.
+    upper.contains("AADHAR")
+        || upper.contains("AADHAAR")
+        || upper.contains("PASSPORT")
+        || upper.contains("DATE OF BIRTH")
+        || upper.contains("BIRTH DATE")
+        || upper.contains("BIRTH DAY")
         || upper.contains("VOTER")
         || upper.contains("DRIVING LICEN")
         || upper.contains("BANK ACCOUNT")
+        || upper.contains("BANK DETAIL")
         || upper.contains("ACCOUNT NUMBER")
         || upper.contains("ACCOUNT NO")
+        || upper.contains("UNIQUE IDENTIFICATION")
+        || upper.contains("SOCIAL SECURITY")
+        || upper.contains("TAX ID")
+        || squashed.contains("BANKAC")
+        || squashed.contains("BIRTHDATE")
+        || squashed.contains("BIRTHDAY")
+        || squashed.contains("DATEOFBIRTH")
+        || squashed.contains("ACCOUNTNUMBER")
+        || squashed.contains("DRIVINGLICEN")
+        || squashed.contains("UNIQUEIDENTIFICATION")
+        || squashed.contains("SOCIALSECURITY")
+        || squashed.contains("TAXID")
+        || squashed.contains("PASSWORD")
+        || squashed.contains("PASSCODE")
+        || squashed.contains("SECURITYCODE")
+        || squashed.contains("VERIFICATIONCODE")
         || upper
             .split(|c: char| !c.is_ascii_alphanumeric())
-            .any(|word| word == "PAN")
+            .any(|word| {
+                matches!(
+                    word,
+                    "PAN"
+                        | "DOB"
+                        | "IFSC"
+                        | "UID"
+                        | "UIDAI"
+                        | "IBAN"
+                        | "SWIFT"
+                        | "GSTIN"
+                        | "SSN"
+                        | "OTP"
+                        | "CVV"
+                        | "SECRET"
+                        | "MPIN"
+                        | "TPIN"
+                )
+            })
+        || squashed
+            .strip_prefix("DOB")
+            .is_some_and(|rest| matches!(rest, "" | "NO" | "NUMBER" | "DATE"))
+        || ["PAN", "IFSC", "UID", "SSN", "OTP", "CVV"]
+            .iter()
+            .any(|prefix| {
+                squashed
+                    .strip_prefix(prefix)
+                    .is_some_and(|rest| matches!(rest, "NO" | "NUMBER" | "CARD" | "CODE"))
+            })
+}
+
+/// Credential labels: unlike an identity number, a password/OTP/CVV must
+/// not show even its last four characters (a 3-digit CVV or 4-digit OTP
+/// would pass through whole, and 4 of a 6-digit OTP is most of it).
+fn is_credential_profile_label(label: &str) -> bool {
+    let upper = label.to_uppercase();
+    let squashed: String = upper
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect();
+    squashed.contains("PASSWORD")
+        || squashed.contains("PASSCODE")
+        || squashed.contains("SECURITYCODE")
+        || squashed.contains("VERIFICATIONCODE")
+        || upper
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|word| matches!(word, "OTP" | "CVV" | "SECRET" | "MPIN" | "TPIN"))
+        || ["OTP", "CVV"].iter().any(|prefix| {
+            squashed
+                .strip_prefix(prefix)
+                .is_some_and(|rest| matches!(rest, "NO" | "NUMBER" | "CARD" | "CODE"))
+        })
 }
 
 /// All but the last four digits (Aadhaar/account), or, for alphanumeric ids
@@ -717,8 +803,8 @@ fn mask_sensitive(value: &str) -> String {
 }
 
 /// The profile without what an agent does not need: the photo (a large
-/// base64 image) and all but the last four digits/characters of Aadhaar,
-/// PAN, passport and bank-account values.
+/// base64 image), all but the last four digits/characters of Aadhaar,
+/// PAN, passport and bank-account values, and credential values whole.
 fn for_agent(mut profile: StudentProfile) -> StudentProfile {
     profile.photo.clear();
     for field in profile
@@ -727,7 +813,12 @@ fn for_agent(mut profile: StudentProfile) -> StudentProfile {
         .flat_map(|section| &mut section.groups)
         .flat_map(|group| &mut group.fields)
     {
-        if is_sensitive_profile_label(&field.label) {
+        if is_credential_profile_label(&field.label) {
+            let trimmed = field.value.trim();
+            if !trimmed.is_empty() && !matches!(trimmed, "-" | "NA" | "N/A") {
+                field.value = "[redacted]".to_string();
+            }
+        } else if is_sensitive_profile_label(&field.label) {
             field.value = mask_sensitive(&field.value);
         }
     }
@@ -1001,19 +1092,37 @@ impl VtopTools {
             Err(message) => return tool_error(message),
         }
         // The bridge checks the session with VTOP before handing it out.
-        match self.source.session(&caller.key, caller.ip.as_deref()).await {
-            // A session still waiting on an OTP, or with no cookies, is
-            // not a signed-in browser session: say so instead of handing
-            // over empty cookies that land on the login page.
-            Ok(session) if session.otp_issued_at.is_some() => tool_error(
+        let session = match self.source.session(&caller.key, caller.ip.as_deref()).await {
+            Ok(session) => session,
+            Err(message) => return tool_error(message),
+        };
+        // A session still waiting on an OTP, or with no JSESSIONID, is
+        // not a signed-in browser session: say so instead of handing
+        // over cookies (e.g. only SERVERID, or an empty JSESSIONID)
+        // that land on the login page.
+        if session.otp_issued_at.is_some() {
+            return tool_error(
                 "session_pending: the VTOP login is waiting for an OTP; open VITAP Mate on the phone, finish signing in, then retry.",
-            ),
-            Ok(session) if cookie_pairs(&session.cookies).is_empty() => tool_error(
-                "session_empty: the bridge returned no VTOP cookies; open VITAP Mate on the phone and retry.",
-            ),
-            Ok(session) => json_result(&browser_session(&session.cookies)),
-            Err(message) => tool_error(message),
+            );
         }
+        if !cookie_pairs(&session.cookies).iter().any(|(name, value)| {
+            name.eq_ignore_ascii_case("JSESSIONID") && !value.trim().is_empty()
+        }) {
+            return tool_error(
+                "session_empty: the bridge returned no VTOP session cookie; open VITAP Mate on the phone and retry.",
+            );
+        }
+        // Fetching the session can take a minute of phone polling; the
+        // permission is asked again before the cookies leave, so turning
+        // it off (or revoking the key) during that wait still stops this
+        // call, not just the next one.
+        match self.source.whoami(&caller.key).await {
+            Ok(Some(identity)) if identity.session => {}
+            Ok(Some(_)) => return tool_error(SESSION_OFF),
+            Ok(None) => return tool_error("key_unknown: Unknown or revoked access key."),
+            Err(message) => return tool_error(message),
+        }
+        json_result(&browser_session(&session.cookies))
     }
 
     #[tool(
@@ -1159,8 +1268,6 @@ impl ServerHandler for VtopTools {
 
 #[cfg(test)]
 mod tests {
-    /// A read page with no tool is out of MCP clients' reach. The router macro collects the
-    /// tools from methods, so this reads the source for each spec's constant.
     #[test]
     fn sensitive_profile_values_are_masked_to_the_last_four() {
         // Last four *digits*, even with grouping spaces / trailing text.
@@ -1182,14 +1289,70 @@ mod tests {
             "Bank Account Number",
             "Voter ID",
             "Driving Licence Number",
+            "Date of Birth",
+            "DOB",
+            "IFSC Code",
+            "Bank Details",
+            "Birthdate",
+            "Bank A/C No",
+            "Password",
+            "OTP",
+            "CVV",
         ] {
             assert!(super::is_sensitive_profile_label(label), "{label}");
         }
-        for label in ["Father Name", "Permanent Address", "Company Name"] {
+        for label in ["Father Name", "Permanent Address", "Company Name", "Panel"] {
             assert!(!super::is_sensitive_profile_label(label), "{label}");
         }
+        // Credentials are recognised separately: they are redacted whole,
+        // never masked to a last four (see `for_agent`).
+        for label in ["Password", "OTP Code", "CVV", "Security Code", "MPIN"] {
+            assert!(super::is_credential_profile_label(label), "{label}");
+        }
+        for label in ["PAN Card", "Aadhar Number", "Pin Code"] {
+            assert!(!super::is_credential_profile_label(label), "{label}");
+        }
+        // End to end: a CVV/OTP/password value leaves no characters behind,
+        // where last-four masking would have shown most or all of it.
+        let field = |label: &str, value: &str| vtop_client::types::ProfileField {
+            label: label.to_string(),
+            value: value.to_string(),
+        };
+        let profile = super::for_agent(vtop_client::types::StudentProfile {
+            name: String::new(),
+            registration_number: String::new(),
+            vit_email: String::new(),
+            program: String::new(),
+            school: String::new(),
+            photo: "base64".to_string(),
+            sections: vec![vtop_client::types::ProfileSection {
+                title: String::new(),
+                groups: vec![vtop_client::types::ProfileGroup {
+                    title: String::new(),
+                    fields: vec![
+                        field("CVV", "123"),
+                        field("OTP", "123456"),
+                        field("Password", "hunter2secret"),
+                        field("PAN Card", "ABCDE1234F"),
+                    ],
+                }],
+            }],
+            update_time: 0,
+        });
+        let values: Vec<&str> = profile.sections[0].groups[0]
+            .fields
+            .iter()
+            .map(|field| field.value.as_str())
+            .collect();
+        assert_eq!(
+            values,
+            ["[redacted]", "[redacted]", "[redacted]", "XXXXXX234F"]
+        );
+        assert!(profile.photo.is_empty());
     }
 
+    /// A read page with no tool is out of MCP clients' reach. The router macro collects the
+    /// tools from methods, so this reads the source for each spec's constant.
     #[test]
     fn every_spec_has_a_tool() {
         let tools = include_str!("tools.rs");

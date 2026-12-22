@@ -50,7 +50,7 @@ pub struct LabelValue {
 /// deserialisation recomputes it via [`RecordRow::new`], so a corrupt or
 /// hand-edited cache cannot display e.g. `Approved` for a row whose own
 /// fields say `Pending` (or carry conflicting statuses).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Clone, PartialEq, Eq, Serialize)]
 pub struct RecordRow {
     pub fields: Vec<LabelValue>,
     pub status: Option<String>,
@@ -965,7 +965,7 @@ pub struct FeeInstallment {
 /// Fee status for one ledger (academic or hostel), read-only display.
 /// Amounts integer paise. By Kunal's decision there is no payment in the
 /// app (like Vitap Mate): no gateway field, no hand-off, no pay action.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct FeeStatus {
     pub kind: FeeKind,
     pub rows: Vec<FeeRow>,
@@ -1027,11 +1027,14 @@ impl FeeStatus {
     /// ERP prints no summary total; this derived sum is labelled as
     /// such wherever it is shown.
     pub fn outstanding_paise(&self) -> i64 {
+        // Per row, never netted (as `is_cleared`): a negative
+        // outstanding is corrupt (excess sits in its own column),
+        // and summing it would mask another row's real debt.
         clamped_paise_sum(
             self.rows
                 .iter()
                 .filter(|r| !r.is_cancelled())
-                .map(|r| r.outstanding_paise),
+                .map(|r| r.outstanding_paise.max(0)),
         )
     }
 
@@ -1047,21 +1050,34 @@ impl FeeStatus {
         // contradict each other ("Cleared" beside a due date).
         // Cancelled rows are void: they neither block nor prove
         // "cleared" — a ledger of only cancelled rows is unknown.
-        self.rows.iter().any(|r| !r.is_cancelled())
+        // An unknown Cancelled flag (neither YES nor NO/blank —
+        // corrupt cache; the parser rejects it as drift) is not
+        // proof of settlement either: it blocks "cleared" rather
+        // than silently counting as a live, settled row.
+        self.rows.iter().all(|r| {
+            r.cancelled.as_deref().is_none_or(|flag| {
+                let flag = flag.trim();
+                flag.is_empty()
+                    || flag.eq_ignore_ascii_case("yes")
+                    || flag.eq_ignore_ascii_case("no")
+            })
+        }) && self.rows.iter().any(|r| !r.is_cancelled())
             && self
                 .rows
                 .iter()
                 .filter(|r| !r.is_cancelled())
-                .all(|r| r.outstanding_paise <= 0)
+                // Exactly zero: a negative outstanding/payable/fine
+                // is corrupt data, not proof of settlement.
+                .all(|r| r.outstanding_paise == 0)
             && self.installments.iter().all(|i| {
-                i.payable_paise.is_some_and(|p| p <= 0) && i.fine_paise.is_none_or(|f| f <= 0)
+                i.payable_paise.is_some_and(|p| p == 0) && i.fine_paise.is_none_or(|f| f == 0)
             })
     }
 
     /// Earliest instalment due date with an amount still due (or an
     /// amount the ERP did not print), for Due/Overdue state (may be
     /// in the past: that is the overdue case). A settled instalment
-    /// (payable known <= 0 and no positive fine) never counts: its
+    /// (payable known zero and no non-zero fine) never counts: its
     /// past date would read as overdue on a cleared ledger. Only
     /// real ISO calendar dates count; raw-text or impossible dates
     /// (`2026-99-99`, year 0000) are skipped rather than guessed at.
@@ -1069,7 +1085,10 @@ impl FeeStatus {
         self.installments
             .iter()
             .filter(|i| {
-                i.payable_paise.is_none_or(|p| p > 0) || i.fine_paise.is_some_and(|f| f > 0)
+                // Non-zero, not just positive: a negative payable/fine
+                // is corrupt, and `is_cleared` blocks on it — the two
+                // verdicts must not contradict each other.
+                i.payable_paise.is_none_or(|p| p != 0) || i.fine_paise.is_some_and(|f| f != 0)
             })
             .filter_map(|i| i.due_date.as_deref())
             .filter(|d| is_valid_iso_date(d))
@@ -1343,6 +1362,58 @@ impl fmt::Debug for StudentProfile {
     }
 }
 
+// Manual `Debug` for payloads carrying identity/money/notice text:
+// counts and presence only, never values a log could leak (the same
+// rule as `LabelValue`/`StudentProfile` above). Derived `Debug` on
+// these printed mentor names, receipt numbers and notice bodies.
+impl fmt::Debug for RecordRow {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RecordRow")
+            .field("fields", &self.fields.len())
+            .field("status", &self.status.is_some())
+            .finish()
+    }
+}
+
+impl fmt::Debug for MentorData {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MentorData")
+            .field("mentor_name", &self.mentor_name.is_some())
+            .field("sections", &self.sections.len())
+            .field("fetched_at_unix", &self.fetched_at_unix)
+            .finish()
+    }
+}
+
+impl fmt::Debug for FeeStatus {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FeeStatus")
+            .field("kind", &self.kind)
+            .field("rows", &self.rows.len())
+            .field("installments", &self.installments.len())
+            .field("fetched_at_unix", &self.fetched_at_unix)
+            .finish()
+    }
+}
+
+impl fmt::Debug for DashboardData {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DashboardData")
+            .field("institute", &self.institute.len())
+            .field("announcements", &self.announcements.len())
+            .field("notifications", &self.notifications.len())
+            .field("today_timetable", &self.today_timetable.len())
+            .field("class_timetable", &self.class_timetable.len())
+            .field("attendance_by_subject", &self.attendance_by_subject.len())
+            .field("exam_timetable", &self.exam_timetable.len())
+            .field("placement", &self.placement.len())
+            .field("holidays", &self.holidays.len())
+            .field("notices", &self.notices.len())
+            .field("fetched_at_unix", &self.fetched_at_unix)
+            .finish()
+    }
+}
+
 impl fmt::Debug for StudentDetailData {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("StudentDetailData")
@@ -1478,7 +1549,7 @@ pub struct AssignmentsData {
 /// Mentor-Mentee tab: exists (recon-verified), columns unverified, so
 /// generic sections. `mentor_name` is lifted only when a field is plainly
 /// labelled as the mentor's name; screens must tolerate `None`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MentorData {
     pub mentor_name: Option<String>,
     pub sections: Vec<DetailSection>,
@@ -1535,7 +1606,7 @@ pub struct DashboardAttendanceRow {
     pub percent: Option<f32>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct DashboardData {
     /// Institute Details widget, generic label/value.
     pub institute: Vec<LabelValue>,
@@ -1578,7 +1649,8 @@ impl DashboardData {
             text.is_none_or(|text| blank(text))
         }
         fn notice_blank(notice: &Notice) -> bool {
-            blank(&notice.title)
+            opt_blank(notice.id.as_ref())
+                && blank(&notice.title)
                 && opt_blank(notice.date.as_ref())
                 && opt_blank(notice.category.as_ref())
                 && opt_blank(notice.body.as_ref())
@@ -1616,6 +1688,10 @@ impl DashboardData {
                     && blank(&e.course_code)
                     && opt_blank(e.course_name.as_ref())
                     && opt_blank(e.semester.as_ref())
+                    && match &e.registration_kind {
+                        ExamRegistrationKind::Other(label) => blank(label),
+                        _ => true,
+                    }
             })
             && self.placement.iter().all(|r| {
                 blank(&r.company)
@@ -2149,8 +2225,20 @@ mod tests {
         status.rows = vec![extreme(i64::MAX), extreme(i64::MAX), extreme(-i64::MAX)];
         assert_eq!(status.outstanding_paise(), i64::MAX);
         status.rows = vec![extreme(i64::MIN), extreme(i64::MIN), extreme(i64::MAX)];
-        // Exact sum is i64::MIN - 1, so the final clamp reads i64::MIN.
-        assert_eq!(status.outstanding_paise(), i64::MIN);
+        // Negative outstanding is corrupt (excess has its own column)
+        // and never nets against a real debt: the MAX row stands.
+        assert_eq!(status.outstanding_paise(), i64::MAX);
+        assert!(!status.is_cleared(), "negative outstanding blocks cleared");
+        // Unknown Cancelled flag: not proof of settlement.
+        status.rows = vec![FeeRow {
+            cancelled: Some("MAYBE".into()),
+            ..base.clone()
+        }];
+        status.installments = Vec::new();
+        assert!(
+            !status.is_cleared(),
+            "unknown cancelled flag blocks cleared"
+        );
     }
 
     #[test]

@@ -42,7 +42,8 @@ impl VtopClient {
                 csrf,
                 registration_number,
             }) => {
-                if csrf.trim().is_empty() || csrf.bytes().any(|byte| byte <= b' ' || byte == 0x7f) {
+                let csrf = csrf.trim().to_string();
+                if csrf.is_empty() || csrf.bytes().any(|byte| byte <= b' ' || byte == 0x7f) {
                     self.reset_auth_state();
                     return Err(VtopError::SessionExpired);
                 }
@@ -61,6 +62,7 @@ impl VtopClient {
                 if let Some(csrf) = csrf {
                     state.session.set_csrf_token(csrf);
                 }
+                state.session.set_authenticated(false);
                 state.auth_stage = AuthStage::AwaitingOtp {
                     issued_at_unix_seconds: issued_at,
                 };

@@ -29,6 +29,13 @@ class WidgetRedactionTest {
         assertTrue(redactWidget(0))
         assertTrue(redactWidget(-1))
         assertTrue(redactWidget(AppWidgetProviderInfo.WIDGET_CATEGORY_SEARCHBOX))
+        // Home-screen bit set alongside any other host still redacts: only
+        // the exact home-screen category is positively identified.
+        assertTrue(
+            redactWidget(
+                AppWidgetProviderInfo.WIDGET_CATEGORY_HOME_SCREEN or AppWidgetProviderInfo.WIDGET_CATEGORY_SEARCHBOX,
+            ),
+        )
     }
 
     @Test
@@ -40,7 +47,13 @@ class WidgetRedactionTest {
             ),
         )
         assertTrue(previewRedacted(0))
+        assertTrue(previewRedacted(-1))
         assertTrue(previewRedacted(AppWidgetProviderInfo.WIDGET_CATEGORY_SEARCHBOX))
+        assertTrue(
+            previewRedacted(
+                AppWidgetProviderInfo.WIDGET_CATEGORY_HOME_SCREEN or AppWidgetProviderInfo.WIDGET_CATEGORY_SEARCHBOX,
+            ),
+        )
         assertFalse(previewRedacted(AppWidgetProviderInfo.WIDGET_CATEGORY_HOME_SCREEN))
     }
 }

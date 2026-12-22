@@ -35,13 +35,23 @@ internal actual fun openPdfDocument(doc: Doc): PdfDocument = IosPdfDocument(Docs
 /** An open PDF: page sizes up front, pages drawn one at a time (PDFKit isn't thread-safe) each time they scroll in. */
 internal class IosPdfDocument(path: String) : PdfDocument {
     private val one = Dispatchers.IO.limitedParallelism(1)
+    // Retained for this object's life, not just while the pages are listed:
+    // a PDFPage's document reference is weak, so a document only held by a
+    // local in the autoreleasepool could be freed once the Kotlin wrapper
+    // was collected, leaving later page renders drawing from a dead
+    // document (blank/crash) in a long-lived viewer.
+    private val document = PDFDocument(uRL = NSURL.fileURLWithPath(path))
     private val pages: List<PDFPage> = autoreleasepool {
-        val pdf = PDFDocument(uRL = NSURL.fileURLWithPath(path))
-        check(!pdf.isLocked()) { "the PDF needs a password" }
+        check(!document.isLocked()) { "the PDF needs a password" }
+        // PDFDocument init returns nil for a missing/corrupt file instead of
+        // throwing (as Android's PdfRenderer does): messaging nil reads as
+        // unlocked with zero pages, so a broken file masqueraded as a PDF
+        // with no pages instead of failing to open.
+        check(document.pageCount > 0uL) { "unreadable PDF" }
         // Not mapNotNull: dropping a page PDFKit won't hand back shifted every
         // later page's index, so page numbers (and the saved page) pointed at
         // the wrong page instead of the file failing as unreadable, as Android.
-        (0uL until pdf.pageCount).map { pdf.pageAtIndex(it) ?: error("unreadable page") }
+        (0uL until document.pageCount).map { document.pageAtIndex(it) ?: error("unreadable page") }
     }
     private val sizes = pages.map { it.shownSize() }
 

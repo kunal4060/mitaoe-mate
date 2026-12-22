@@ -502,4 +502,97 @@ class VtopPaymentGuardTest {
             vtopNavigation("mailto:office@example.com", isMainFrame = true, hasGesture = true, isRedirect = false, method = "POST"),
         )
     }
+
+    @Test
+    fun homoglyphTitlesAreBlockedToo() {
+        // Look-alike spellings read as the pay action: Cyrillic/Greek letters,
+        // mathematical/circled/small-cap forms, Latin Extended, a combining
+        // mark and a zero-width joiner must not list what the scripts refuse.
+        for (title in listOf(
+            "P\u0430y Now", // Cyrillic а
+            "\u041Enline Payment", // Cyrillic О
+            "\u039Fnline Payment", // Greek Omicron
+            "\uD835\uDC0F\uD835\uDC1A\uD835\uDC32 Now", // mathematical bold Pay
+            "\u24DF\u24D0\u24E8 Now", // circled pay
+            "\u1D18\u1D00\u028F Now", // small-cap pay
+            "P\u0101y Now", // Latin Extended ā
+            "\u1E56ay Now", // Ṗay
+            "Pa\u0301y Now", // combining acute
+            "P\u200Bay Now", // zero-width space inside the word
+            "Pay\u00A0Now", // non-breaking space
+            "P a y",
+        )) {
+            assertTrue(isBlockedVtopTitle(title), title)
+        }
+        // The excluded menu item itself, full-width and homoglyph-spelled.
+        for (title in listOf("\uFF2F\uFF4E\uFF4C\uFF49\uFF4E\uFF45 \uFF30\uFF41\uFF59\uFF4D\uFF45\uFF4E\uFF54", "\u041Enline Payment")) {
+            assertTrue(isExcludedVtopLabel(title), title)
+            assertTrue(isBlockedVtopTitle(title), title)
+        }
+    }
+
+    @Test
+    fun gatewayAndCompoundNamesAreBlockedToo() {
+        // Gateways named alone or with a suffix, and the payable compound:
+        // "Fees Payable" is an amount due, "FeesPayableNow" is the action.
+        for (title in listOf(
+            "CCAvenue",
+            "CCAvenue Now",
+            "Easebuzz",
+            "Cashfree",
+            "Juspay",
+            "MPay",
+            "PayU",
+            "SBIePay",
+            "FeesPayableNow",
+            "Paytmmp",
+        )) {
+            assertTrue(isBlockedVtopTitle(title), title)
+        }
+        for (title in listOf("FeesPayable", "BillPayable", "OnlinePayable", "Payable", "Fees Details")) {
+            assertFalse(isBlockedVtopTitle(title), title)
+        }
+        // Every JS label copy carries the wider gateway list too, so the page
+        // and search refuse the same names (stripe/paypal/bharatpe included).
+        val wait = VtopScripts.waitForMenu("some/url", "1")
+        for (script in listOf(VtopScripts.ACTIVITY, VtopScripts.PAGES, wait)) {
+            for (token in listOf("'ccavenue'", "'easebuzz'", "'cashfree'", "'juspay'", "'stripe'", "'paypal'", "'bharatpe'", "'mobikwik'")) {
+                assertTrue(script.contains(token), "$token in ${script.take(40)}")
+            }
+        }
+    }
+
+    @Test
+    fun encodedAndCompoundRoutesAreBlockedToo() {
+        // Double-encoded and compound gateway routes, a checkout subdomain,
+        // and the route in the query tail are the payment page however spelled.
+        for (url in listOf(
+            "student/%2570ayment",
+            "student/paymentgateway",
+            "student/makepayment",
+            "https://checkout.example.com/session",
+            "https://example.com/stripe",
+            "https://example.com/paypal",
+            "https://example.com/fees?next=/checkout",
+            "https://mitaoe.mastersofterp.in/vtop/app#/paytm",
+        )) {
+            assertTrue(isPaymentLikeVtopMenuUrl(url) || isPaymentLikeVtopUrl(url), url)
+        }
+        assertTrue(isBlockedVtopPage(VtopPage("student/%2570ayment", "Fees Details", "Academic")))
+        // Encoded/backslash download routes are downloads, not pages.
+        for (url in listOf("%64ownloadPdf/1", "student%2fdownload", "student\\download", "%2564ownloadPdf/1")) {
+            assertTrue(isVtopDownloadMenuUrl(url), url)
+        }
+        // Menu URLs that resolve elsewhere in a browser are never offerable:
+        // a tab inside the scheme, a trailing-dot ERP lookalike, userinfo.
+        for (url in listOf(
+            "java\tscript:alert(1)",
+            " student/feesDetails",
+            "https://mitaoe.mastersofterp.in./vtop/content",
+            "https://mitaoe.mastersofterp.in@evil.example/vtop/content",
+            "data:text/html;base64,PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg==",
+        )) {
+            assertFalse(isSafeVtopMenuUrl(url), url)
+        }
+    }
 }

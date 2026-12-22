@@ -31,6 +31,7 @@ use crate::parsers::mock_html::{
     MAX_ATTR_VALUE_BYTES, MAX_BODY_BYTES, MAX_ROWS, MockRow, PageBudget, mock_page_attr, mock_rows,
     parse_slot_range,
 };
+use crate::term::MAX_TERM_LABEL_CHARS;
 use crate::types::{ExamRegistrationKind, ExamScheduleData, ExamSlot};
 
 pub const PAGE: &str = "exam_schedule";
@@ -50,7 +51,18 @@ pub fn parse_exam_schedule(html: &str, fetched_at_unix: u64) -> ErpResult<ExamSc
         // Page-level semester is only known from the mock fixture
         // attribute; the real widget prints Semester per row, and the
         // row value is never promoted/copied into the page field.
-        semester: mock_page_attr(html, "semester"),
+        // The attribute is read only on a mock body: on a real page
+        // a stray `data-mock-semester` (a remark, hostile markup)
+        // must not file the schedule under an invented term, and a
+        // control-bearing value is never a term identity.
+        semester: if html.contains("MOCK FIXTURE") {
+            mock_page_attr(html, "semester").filter(|value| {
+                !value.chars().any(char::is_control)
+                    && value.chars().count() <= MAX_TERM_LABEL_CHARS
+            })
+        } else {
+            None
+        },
         exams: parse_exam_rows(PAGE, html, "exam", &mut budget)?,
         fetched_at_unix,
     })
@@ -109,6 +121,7 @@ struct Cell {
     text: String,
     header: bool,
     colspan: usize,
+    rowspan: usize,
     /// Text exceeded the per-cell cap and was truncated; a truncated
     /// value must never be stored as if it were the printed one.
     oversized: bool,
@@ -164,7 +177,10 @@ fn column_for(normalised: &str) -> Option<Column> {
 /// guess at which copy is real.
 fn header_map(page: &str, cells: &[Cell]) -> Option<ErpResult<ColumnMap>> {
     let mut found: [Vec<usize>; 6] = Default::default();
-    for (index, cell) in expand(cells).iter().enumerate() {
+    for (index, (cell, first)) in expand(cells).iter().enumerate() {
+        if !first {
+            continue;
+        }
         if let Some(column) = column_for(&normalise_header(&cell.text)) {
             let slot = match column {
                 Column::Date => 0,
@@ -210,14 +226,18 @@ fn header_map(page: &str, cells: &[Cell]) -> Option<ErpResult<ColumnMap>> {
 /// Cells expanded to column positions by `colspan` (a spanned cell
 /// occupies each column it covers), bounded so a hostile span cannot
 /// multiply retained text without limit.
-fn expand(cells: &[Cell]) -> Vec<&Cell> {
+/// Each cell paired with whether it is the first column it
+/// occupies: a spanned value counts once, under its first column —
+/// repeating it would let one merged cell satisfy several required
+/// columns (date = slot = code = kind) at once.
+fn expand(cells: &[Cell]) -> Vec<(&Cell, bool)> {
     let mut expanded = Vec::new();
     for cell in cells {
-        for _ in 0..cell.colspan.clamp(1, MAX_COLSPAN) {
+        for span in 0..cell.colspan.clamp(1, MAX_COLSPAN) {
             if expanded.len() >= MAX_CELLS_PER_ROW * 2 {
                 return expanded;
             }
-            expanded.push(cell);
+            expanded.push((cell, span == 0));
         }
     }
     expanded
@@ -250,6 +270,14 @@ impl ExamTable<'_> {
         {
             return Ok(());
         }
+        if (self.map.is_some() || header_map(self.page, cells).is_some())
+            && cells.iter().any(|cell| cell.rowspan != 1)
+        {
+            return Err(ErpError::layout(
+                self.page,
+                "exam table carries a rowspan cell — columns would shift",
+            ));
+        }
         match header_map(self.page, cells) {
             Some(map) => {
                 self.map = Some(map?);
@@ -278,7 +306,7 @@ impl ExamTable<'_> {
         let required = |index: usize, column: &str| -> ErpResult<&str> {
             let cell = expanded
                 .get(index)
-                .copied()
+                .and_then(|(cell, first)| first.then_some(*cell))
                 .filter(|cell| !cell.text.is_empty());
             match cell {
                 Some(cell) if cell.oversized => Err(ErpError::layout(
@@ -297,10 +325,18 @@ impl ExamTable<'_> {
             }
         };
         let optional = |index: Option<usize>, column: &str| -> ErpResult<Option<String>> {
-            match index.and_then(|index| expanded.get(index).copied()) {
+            match index.and_then(|index| {
+                expanded
+                    .get(index)
+                    .and_then(|(cell, first)| first.then_some(*cell))
+            }) {
                 Some(cell) if cell.oversized && !cell.text.is_empty() => Err(ErpError::layout(
                     self.page,
                     format!("exam table {column} cell exceeds parser size cap"),
+                )),
+                Some(cell) if cell.text.chars().any(char::is_control) => Err(ErpError::layout(
+                    self.page,
+                    format!("exam table {column} cell contains control characters"),
                 )),
                 Some(cell) if !cell.text.is_empty() => Ok(Some(cell.text.clone())),
                 _ => Ok(None),
@@ -348,6 +384,8 @@ fn parse_real_table(page: &str, html: &str) -> ErpResult<Option<Vec<ExamSlot>>> 
     };
     let mut row: Option<Vec<Cell>> = None;
     let mut cell: Option<CellBuilder> = None;
+    let mut elem_stack: Vec<(String, bool)> = Vec::new();
+    let mut hidden_depth = 0usize;
     let mut index = 0;
     while index < bytes.len() {
         if bytes.get(index) != Some(&b'<') {
@@ -355,7 +393,9 @@ fn parse_real_table(page: &str, html: &str) -> ErpResult<Option<Vec<ExamSlot>>> 
                 .get(index..)
                 .and_then(|tail| tail.find('<'))
                 .map_or(bytes.len(), |offset| index + offset);
-            if let (Some(builder), Some(text)) = (&mut cell, html.get(index..end)) {
+            if hidden_depth == 0
+                && let (Some(builder), Some(text)) = (&mut cell, html.get(index..end))
+            {
                 builder.push_text(text);
             }
             index = end;
@@ -377,7 +417,12 @@ fn parse_real_table(page: &str, html: &str) -> ErpResult<Option<Vec<ExamSlot>>> 
         };
         let inner = html.get(index + 1..tag_end).unwrap_or_default();
         let (closing, name) = tag_name(inner);
-        if !closing && matches!(name.as_str(), "script" | "style" | "textarea" | "title") {
+        if !closing
+            && matches!(
+                name.as_str(),
+                "script" | "style" | "textarea" | "title" | "template" | "noscript"
+            )
+        {
             // Raw-text content is text until its closing tag; resume
             // at that tag so the loop consumes it as a plain close.
             let needle = format!("</{name}");
@@ -386,6 +431,53 @@ fn parse_real_table(page: &str, html: &str) -> ErpResult<Option<Vec<ExamSlot>>> 
                 None => break,
             }
             continue;
+        }
+        const VOID: [&str; 14] = [
+            "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param",
+            "source", "track", "wbr",
+        ];
+        if closing {
+            let was_hidden = hidden_depth > 0;
+            if let Some(position) = elem_stack.iter().rposition(|(tag, _)| *tag == name) {
+                hidden_depth -= elem_stack
+                    .get(position..)
+                    .unwrap_or_default()
+                    .iter()
+                    .filter(|(_, hidden)| *hidden)
+                    .count();
+                elem_stack.truncate(position);
+            }
+            if was_hidden {
+                index = tag_end + 1;
+                continue;
+            }
+        } else {
+            let self_hidden = is_hidden_inner(inner);
+            if hidden_depth > 0 || self_hidden {
+                if !VOID.contains(&name.as_str()) {
+                    if elem_stack.len() >= 512 {
+                        return Err(ErpError::layout(
+                            PAGE,
+                            "element nesting exceeds parser cap",
+                        ));
+                    }
+                    elem_stack.push((name.clone(), self_hidden));
+                    if self_hidden {
+                        hidden_depth += 1;
+                    }
+                }
+                index = tag_end + 1;
+                continue;
+            }
+            if !VOID.contains(&name.as_str()) {
+                if elem_stack.len() >= 512 {
+                    return Err(ErpError::layout(
+                        PAGE,
+                        "element nesting exceeds parser cap",
+                    ));
+                }
+                elem_stack.push((name.clone(), false));
+            }
         }
         match (closing, name.as_str()) {
             (false, "tr") => {
@@ -406,6 +498,7 @@ fn parse_real_table(page: &str, html: &str) -> ErpResult<Option<Vec<ExamSlot>>> 
                     text: String::new(),
                     header: name == "th",
                     colspan: parse_colspan(inner),
+                    rowspan: parse_rowspan(inner),
                     oversized: false,
                 });
             }
@@ -433,6 +526,7 @@ struct CellBuilder {
     text: String,
     header: bool,
     colspan: usize,
+    rowspan: usize,
     oversized: bool,
 }
 
@@ -455,6 +549,7 @@ impl CellBuilder {
             text: self.text.split_whitespace().collect::<Vec<_>>().join(" "),
             header: self.header,
             colspan: self.colspan,
+            rowspan: self.rowspan,
             oversized: self.oversized,
         }
     }
@@ -508,25 +603,108 @@ fn tag_name(inner: &str) -> (bool, String) {
     (closing, name)
 }
 
-/// `colspan` value from a cell tag's attributes, clamped by the
-/// caller-side expansion; absent/malformed reads as 1.
-fn parse_colspan(inner: &str) -> usize {
+/// One span attribute from a cell tag: `None` absent, `Some(1..)`
+/// as printed, `Some(usize::MAX)` present-but-malformed. The name
+/// must sit at an attribute boundary, not inside another name
+/// (`data-colspan`) or a quoted value (`title="colspan=9"`).
+fn parse_span(inner: &str, attr_name: &str) -> Option<usize> {
     let lower = inner.to_ascii_lowercase();
-    let Some(pos) = lower.find("colspan") else {
-        return 1;
+    let bytes = lower.as_bytes();
+    let mut from = 0;
+    let rest = loop {
+        let Some(rel) = lower.get(from..).and_then(|tail| tail.find(attr_name)) else {
+            return None;
+        };
+        let pos = from + rel;
+        let before_ok = pos == 0
+            || bytes
+                .get(pos - 1)
+                .is_some_and(|b| b.is_ascii_whitespace() || *b == b'/');
+        let after = lower
+            .get(pos + attr_name.len()..)
+            .unwrap_or_default()
+            .trim_start();
+        let in_quotes = {
+            let mut quote: Option<u8> = None;
+            for byte in bytes.get(..pos).unwrap_or_default() {
+                match quote {
+                    Some(open) if *byte == open => quote = None,
+                    Some(_) => {}
+                    None if matches!(byte, b'"' | b'\'') => quote = Some(*byte),
+                    None => {}
+                }
+            }
+            quote.is_some()
+        };
+        if before_ok && !in_quotes && after.starts_with('=') {
+            break after;
+        }
+        from = pos + attr_name.len();
     };
-    let rest = lower.get(pos + "colspan".len()..).unwrap_or_default();
-    let rest = rest.trim_start();
-    let Some(rest) = rest.strip_prefix('=') else {
-        return 1;
-    };
+    let rest = rest.strip_prefix('=')?;
     let digits: String = rest
         .trim_start()
         .trim_start_matches(['"', '\''])
         .chars()
         .take_while(char::is_ascii_digit)
         .collect();
-    digits.parse().unwrap_or(1)
+    Some(
+        digits
+            .parse::<usize>()
+            .ok()
+            .filter(|span| *span > 0)
+            .unwrap_or(usize::MAX),
+    )
+}
+
+fn parse_colspan(inner: &str) -> usize {
+    // Malformed colspan is 1; the width checks catch the drift.
+    parse_span(inner, "colspan")
+        .filter(|span| *span != usize::MAX)
+        .unwrap_or(1)
+}
+
+fn parse_rowspan(inner: &str) -> usize {
+    // Malformed rowspan is spanned, never silently one row.
+    parse_span(inner, "rowspan").unwrap_or(1)
+}
+
+/// `hidden` attribute / inline hiding style / hiding class.
+fn is_hidden_inner(inner: &str) -> bool {
+    let lower = inner.to_ascii_lowercase();
+    let squashed: String = lower.chars().filter(|c| !c.is_whitespace()).collect();
+    if squashed.contains("display:none") || squashed.contains("visibility:hidden") {
+        return true;
+    }
+    let bytes = lower.as_bytes();
+    let mut quote: Option<u8> = None;
+    let mut index = 0;
+    while index < bytes.len() {
+        match quote {
+            Some(open) if bytes.get(index) == Some(&open) => quote = None,
+            Some(_) => {}
+            None if matches!(bytes.get(index), Some(b'"' | b'\'')) => {
+                quote = bytes.get(index).copied();
+            }
+            None => {
+                if lower.get(index..index + 6) == Some("hidden")
+                    && (index == 0
+                        || bytes
+                            .get(index - 1)
+                            .is_some_and(|b| b.is_ascii_whitespace() || *b == b'/'))
+                    && bytes.get(index + 6).is_none_or(|b| {
+                        b.is_ascii_whitespace() || matches!(b, b'=' | b'/' | b'>')
+                    })
+                {
+                    return true;
+                }
+            }
+        }
+        index += 1;
+    }
+    lower
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+        .any(|token| matches!(token, "d-none" | "sr-only" | "visually-hidden"))
 }
 
 /// Decode the entities a rendered cell can carry, exactly once
@@ -623,5 +801,13 @@ mod tests {
             data.exams[0].registration_kind,
             ExamRegistrationKind::Other("Improvement".to_string())
         );
+    }
+    #[test]
+    fn spanned_cell_does_not_satisfy_every_column() {
+        let html = "<table><tr><th>Exam Date</th><th>Slot</th><th>CCode</th>                    <th>Course</th><th>Semester</th><th>Regular / Backlog</th></tr>                    <tr><td colspan=\"6\">03-May-2027</td></tr></table>";
+        assert!(parse_exam_schedule(html, 0).is_err());
+        // Template rows are never rendered exams.
+        let html = "<template><table><tr><th>Exam Date</th><th>Slot</th>                    <th>CCode</th><th>Course</th><th>Semester</th>                    <th>Regular / Backlog</th></tr></table></template>";
+        assert!(parse_exam_schedule(html, 0).is_err());
     }
 }

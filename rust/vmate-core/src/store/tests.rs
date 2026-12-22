@@ -79,6 +79,9 @@ fn opening_removes_temporary_files_a_crash_left() {
         dir.join("notes.tmp"),
         dir.join("account.json"),
         dir.join(format!("account.tmp{other}")),
+        // Not names write_atomic writes: pid 0, and a `+`-prefixed pid.
+        dir.join("account.json.0.1.tmp"),
+        dir.join(format!("account.json.+{other}.1.tmp")),
     ];
     for path in orphans.iter().chain(&kept) {
         fs::write(path, "x").unwrap();
@@ -129,4 +132,29 @@ fn the_store_cap_trims_each_store_to_its_share() {
             "used {used:?}"
         );
     }
+}
+
+#[test]
+fn in_memory_fs_empty_and_root_paths_match_the_real_one() {
+    use std::path::Path;
+
+    use crate::store::fs::{FileSystem, InMemoryFs};
+
+    let mem = InMemoryFs::new();
+    mem.write_raw("/sim/account.json", b"{}");
+    // The real filesystem errors on "" and reports it absent; the double
+    // must not mask an empty-path bug by treating it as the relative root.
+    assert!(!mem.exists(Path::new("")));
+    assert!(mem.stat(Path::new("")).is_err());
+    assert!(mem.read_bytes(Path::new("")).is_err());
+    assert!(mem.read_capped_with_stamp(Path::new(""), 16).is_err());
+    assert!(mem.list_dir(Path::new("")).is_err());
+    assert!(mem.remove_file(Path::new("")).is_err());
+    // Removing the root (or a path folding into it) never wipes the tree.
+    assert!(mem.remove_dir_all(Path::new("/")).is_err());
+    assert!(mem.remove_dir_all(Path::new("/..")).is_err());
+    assert_eq!(
+        mem.read_raw("/sim/account.json").as_deref(),
+        Some(&b"{}"[..])
+    );
 }

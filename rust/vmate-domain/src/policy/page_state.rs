@@ -461,7 +461,18 @@ fn page_display_name(id: &str) -> String {
         "notices" => PageId::Notices.display_name(),
         "semesters" => "Semesters",
         _ => {
-            let name = id.replace('_', " ");
+            // An unknown id is shown to the student: control and
+            // bidi-override characters in it must not break or spoof
+            // the "Waiting for …" line.
+            let name: String = id
+                .replace('_', " ")
+                .chars()
+                .filter(|c| {
+                    !c.is_control()
+                        && !matches!(*c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}')
+                })
+                .collect();
+            let name = name.trim();
             let mut chars = name.chars();
             return chars
                 .next()
@@ -477,13 +488,20 @@ pub fn waiting_for(pages: &[String]) -> Option<String> {
     let mut distinct: Vec<&str> = Vec::new();
     for page in pages {
         let page = page.trim();
-        if !page.is_empty() && !distinct.contains(&page) {
+        if !page.is_empty() && !distinct.iter().any(|seen| seen.eq_ignore_ascii_case(page)) {
             distinct.push(page);
         }
     }
     match distinct.as_slice() {
         [] => None,
-        [page] => Some(format!("Waiting for {} to finish", page_display_name(page))),
+        [page] => {
+            let name = page_display_name(page);
+            if name.is_empty() {
+                Some("Waiting for other pages to finish".into())
+            } else {
+                Some(format!("Waiting for {name} to finish"))
+            }
+        }
         _ => Some("Waiting for other pages to finish".into()),
     }
 }
@@ -812,6 +830,20 @@ mod tests {
         assert_eq!(
             waiting_for(&["marks".into(), "marks".into()]).as_deref(),
             Some("Waiting for Marks to finish")
+        );
+        // The same page under a different case is still one page.
+        assert_eq!(
+            waiting_for(&["marks".into(), " Marks ".into()]).as_deref(),
+            Some("Waiting for Marks to finish")
+        );
+        // Control/bidi characters in an unknown id never reach the line.
+        assert_eq!(
+            waiting_for(&["evil\u{202e}\npage".into()]).as_deref(),
+            Some("Waiting for Evilpage to finish")
+        );
+        assert_eq!(
+            waiting_for(&["\u{202e}".into()]).as_deref(),
+            Some("Waiting for other pages to finish")
         );
     }
 

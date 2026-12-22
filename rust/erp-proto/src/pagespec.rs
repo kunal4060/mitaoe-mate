@@ -275,6 +275,75 @@ pub fn is_excluded_menu_label(section: &str, label: &str) -> bool {
         // "Hostel Leave Apply" stay navigable).
         "examfee",
     ];
+    // Fold lookalike spellings to ASCII before any matching: an
+    // excluded item printed fullwidth ("Ｐａｙｍｅｎｔ"), accented
+    // ("Pàymént"), with combining marks, or circled must not read
+    // as an unknown (navigable) label just because `norm` keeps
+    // only ASCII alphanumerics. Separators are preserved so the
+    // standalone-word scan below still sees word boundaries.
+    let folded: String = label
+        .chars()
+        .filter_map(|c| match c {
+            '\u{ff01}'..='\u{ff5e}' => char::from_u32(u32::from(c) - 0xfee0),
+            '\u{3000}' => Some(' '),
+            // Combining diacritics: drop, keeping the base letter.
+            '\u{0300}'..='\u{036f}' => None,
+            'à'..='å' | 'ā' | 'ă' | 'ą' => Some('a'),
+            'À'..='Å' | 'Ā' | 'Ă' | 'Ą' => Some('A'),
+            'è'..='ë' | 'ē' | 'ĕ' | 'ė' | 'ę' | 'ě' => Some('e'),
+            'È'..='Ë' | 'Ē' | 'Ĕ' | 'Ė' | 'Ę' | 'Ě' => Some('E'),
+            'ì'..='ï' | 'ĩ' | 'ī' | 'ĭ' | 'į' | 'ı' => Some('i'),
+            'Ì'..='Ï' | 'Ĩ' | 'Ī' | 'Ĭ' | 'Į' | 'İ' => Some('I'),
+            'ò'..='ö' | 'ø' | 'ō' | 'ŏ' | 'ő' => Some('o'),
+            'Ò'..='Ö' | 'Ø' | 'Ō' | 'Ŏ' | 'Ő' => Some('O'),
+            'ù'..='ü' | 'ũ' | 'ū' | 'ŭ' | 'ů' | 'ű' | 'ų' => Some('u'),
+            'Ù'..='Ü' | 'Ũ' | 'Ū' | 'Ŭ' | 'Ů' | 'Ű' | 'Ų' => Some('U'),
+            'ý' | 'ÿ' | 'ŷ' => Some('y'),
+            'Ý' | 'Ŷ' | 'Ÿ' => Some('Y'),
+            'ñ' | 'ń' | 'ņ' | 'ň' => Some('n'),
+            'Ñ' | 'Ń' | 'Ņ' | 'Ň' => Some('N'),
+            'ç' | 'ć' | 'ĉ' | 'ċ' | 'č' => Some('c'),
+            'Ç' | 'Ć' | 'Ĉ' | 'Ċ' | 'Č' => Some('C'),
+            // Cyrillic/Greek homoglyphs: "P\u{430}yment" (Cyrillic а)
+            // or "\u{3a1}ayment" (Greek Rho) must not read as an
+            // unknown navigable label.
+            'а' | 'α' => Some('a'),
+            'е' | 'ε' => Some('e'),
+            'о' | 'ο' => Some('o'),
+            'р' | 'ρ' => Some('p'),
+            'с' => Some('c'),
+            'у' => Some('y'),
+            'х' | 'χ' => Some('x'),
+            'і' | 'ι' => Some('i'),
+            'ј' => Some('j'),
+            'ѕ' => Some('s'),
+            'һ' => Some('h'),
+            'κ' => Some('k'),
+            'μ' | 'υ' => Some('u'),
+            'ν' => Some('v'),
+            'τ' => Some('t'),
+            'ω' => Some('w'),
+            'А' | 'Α' => Some('A'),
+            'В' | 'Β' => Some('B'),
+            'Е' | 'Ε' => Some('E'),
+            'К' | 'Κ' => Some('K'),
+            'М' | 'Μ' => Some('M'),
+            'Н' | 'Η' => Some('H'),
+            'О' | 'Ο' => Some('O'),
+            'Р' | 'Ρ' => Some('P'),
+            'С' => Some('C'),
+            'Т' | 'Τ' => Some('T'),
+            'Х' | 'Χ' => Some('X'),
+            'І' | 'Ι' => Some('I'),
+            'Ј' => Some('J'),
+            'Ѕ' => Some('S'),
+            'Ν' => Some('N'),
+            'Ζ' => Some('Z'),
+            'Ⓐ'..='Ⓩ' => char::from_u32(u32::from(c) - u32::from('Ⓐ') + u32::from('A')),
+            'ⓐ'..='ⓩ' => char::from_u32(u32::from(c) - u32::from('ⓐ') + u32::from('a')),
+            other => Some(other),
+        })
+        .collect();
     // A standalone (or camel-case) "pay"/"payments" word is the same
     // action with words added — "Proceed to Pay", "Pay Hostel",
     // "PayHostel", "Pay Dues" — mirroring Kotlin's isBlockedVtopTitle,
@@ -287,9 +356,9 @@ pub fn is_excluded_menu_label(section: &str, label: &str) -> bool {
     // allocation-free: a hostile menu label must not force a String
     // per word out of the exclusion check.
     let standalone_pay = {
-        let bytes = label.as_bytes();
+        let bytes = folded.as_bytes();
         let is_pay_word = |start: usize, end: usize| {
-            label.get(start..end).is_some_and(|w| {
+            folded.get(start..end).is_some_and(|w| {
                 w.eq_ignore_ascii_case("pay") || w.eq_ignore_ascii_case("payments")
             })
         };
@@ -324,9 +393,14 @@ pub fn is_excluded_menu_label(section: &str, label: &str) -> bool {
         }
         found
     };
-    let label = norm(label);
+    let label = norm(&folded);
     !label.is_empty()
         && (label == "pay"
+            // All-caps suffix forms have no word boundary for the
+            // standalone scan: "HOSTELPAY" / "BILLPAY" / "FEESPAY"
+            // are pay actions. No navigable label ends in "pay"
+            // ("Display"/"Company" do not).
+            || (label.len() > 3 && label.ends_with("pay"))
             || standalone_pay
             || PAYMENT_NEEDLES.iter().any(|needle| label.contains(needle))
             || EXCLUDED_MENU_LABELS
@@ -1038,15 +1112,21 @@ pub const FEES: PageSpec<FeeStatus> = PageSpec {
             blank(&r.year)
                 && opt_blank(r.semester.as_ref())
                 && blank(&r.category)
-                && r.applied_paise == 0
-                && r.paid_paise == 0
-                && r.excess_paise == 0
-                && r.outstanding_paise == 0
+                // Non-positive paise is not data: a negative figure
+                // is corrupt-cache/drift, like a NaN mark, and must
+                // not alone count as a ledger that overwrites cache.
+                && r.applied_paise <= 0
+                && r.paid_paise <= 0
+                && r.excess_paise <= 0
+                && r.outstanding_paise <= 0
+                && opt_blank(r.receipt_date.as_ref())
+                && opt_blank(r.receipt_no.as_ref())
+                && opt_blank(r.cancelled.as_ref())
         }) && d.installments.iter().all(|i| {
             opt_blank(i.label.as_ref())
                 && opt_blank(i.due_date.as_ref())
-                && i.fine_paise.is_none()
-                && i.payable_paise.is_none()
+                && i.fine_paise.is_none_or(|v| v <= 0)
+                && i.payable_paise.is_none_or(|v| v <= 0)
         })
     },
 };
@@ -1088,15 +1168,21 @@ pub const HOSTEL_FEES: PageSpec<FeeStatus> = PageSpec {
             blank(&r.year)
                 && opt_blank(r.semester.as_ref())
                 && blank(&r.category)
-                && r.applied_paise == 0
-                && r.paid_paise == 0
-                && r.excess_paise == 0
-                && r.outstanding_paise == 0
+                // Non-positive paise is not data: a negative figure
+                // is corrupt-cache/drift, like a NaN mark, and must
+                // not alone count as a ledger that overwrites cache.
+                && r.applied_paise <= 0
+                && r.paid_paise <= 0
+                && r.excess_paise <= 0
+                && r.outstanding_paise <= 0
+                && opt_blank(r.receipt_date.as_ref())
+                && opt_blank(r.receipt_no.as_ref())
+                && opt_blank(r.cancelled.as_ref())
         }) && d.installments.iter().all(|i| {
             opt_blank(i.label.as_ref())
                 && opt_blank(i.due_date.as_ref())
-                && i.fine_paise.is_none()
-                && i.payable_paise.is_none()
+                && i.fine_paise.is_none_or(|v| v <= 0)
+                && i.payable_paise.is_none_or(|v| v <= 0)
         })
     },
 };
@@ -1481,9 +1567,9 @@ mod tests {
 
     use crate::types::{
         CourseRegisteredData, CourseType, DashboardData, DetailSection, FeeInstallment, FeeKind,
-        FeeStatus, FeedbackData, InternalMarkComponent, InternalMarksDetailData, LabelValue,
-        MentorData, Notice, NoticesData, RecordRow, RegisteredCourse, ResultCourse, ResultData,
-        StudentDetailData,
+        FeeRow, FeeStatus, FeedbackData, InternalMarkComponent, InternalMarksDetailData,
+        LabelValue, MentorData, Notice, NoticesData, RecordRow, RegisteredCourse, ResultCourse,
+        ResultData, StudentDetailData,
     };
 
     #[test]
@@ -1525,6 +1611,23 @@ mod tests {
             "EPay",
             "Pay123",
             "123Pay",
+            // Lookalike spellings fold to ASCII before matching:
+            // fullwidth, accented, combining-mark and circled
+            // payment items are still payment items.
+            "Ｐａｙｍｅｎｔ",
+            "Ｏｎｌｉｎｅ　Ｐａｙｍｅｎｔ",
+            "Pàymént",
+            "Pa\u{0301}yment",
+            "Ⓟⓐⓨⓜⓔⓝⓣ",
+            "Ｐａｙ Hostel",
+            // All-caps suffix: no boundary for the standalone scan.
+            "HOSTELPAY",
+            "BILLPAY",
+            "FEESPAY",
+            // Cyrillic/Greek homoglyphs fold before matching.
+            "P\u{430}yment",
+            "Paym\u{435}nt",
+            "\u{3a1}ayment",
         ] {
             assert!(is_excluded_menu_label("Academic", label), "{label}");
             assert!(is_excluded_menu_label("Renamed", label), "{label}");
@@ -1555,6 +1658,8 @@ mod tests {
             "Payable",
             "Payroll2026",
             "Payback",
+            "Display Settings",
+            "Company Details",
             "",
         ] {
             assert!(!is_excluded_menu_label("Academic", label), "{label}");
@@ -1782,6 +1887,31 @@ mod tests {
                 due_date: Some("2027-01-15".into()),
                 fine_paise: None,
                 payable_paise: Some(500),
+            }],
+            fetched_at_unix: 0,
+        }));
+        // A blank row whose only content is a negative paise figure
+        // (corrupt cache) is not a ledger, and a lone zero-payable
+        // instalment with no label/date is not a schedule.
+        assert!(FEES.is_empty(&FeeStatus {
+            kind: FeeKind::Academic,
+            rows: vec![FeeRow {
+                year: " ".into(),
+                semester: None,
+                category: " ".into(),
+                applied_paise: -500,
+                paid_paise: 0,
+                excess_paise: 0,
+                outstanding_paise: 0,
+                receipt_date: None,
+                receipt_no: None,
+                cancelled: None,
+            }],
+            installments: vec![FeeInstallment {
+                label: None,
+                due_date: None,
+                fine_paise: None,
+                payable_paise: Some(0),
             }],
             fetched_at_unix: 0,
         }));

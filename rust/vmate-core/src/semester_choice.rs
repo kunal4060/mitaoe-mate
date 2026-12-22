@@ -94,6 +94,13 @@ pub(crate) fn next(state: SemesterState, event: SemesterEvent) -> SemesterState 
 #[derive(Default)]
 pub(crate) struct Choice {
     inner: Mutex<Inner>,
+    /// Serialises a whole [`Core::apply_choice`] — mutate, shell, then
+    /// `pick_changed` — so the phase hears states in the order they were
+    /// applied. Without it the inner lock ordered the shell updates but
+    /// two callers' `pick_changed` calls could still swap: a delayed
+    /// picked=false landing after a newer picked=true moved Ready back to
+    /// the picker (and the reverse landed Ready with no pick).
+    notify: Mutex<()>,
 }
 
 /// How one refresh ended.
@@ -118,27 +125,63 @@ struct Inner {
     started: u64,
     /// Sequence number of the last refresh whose list was applied.
     applied: u64,
+    /// Bumped when a cache read clears a shown list or failure (the list went:
+    /// sign-out, another student). Work that began before the clear — a cache
+    /// read that read the old list, a refresh still fetching it — carries the
+    /// old generation and must not resurrect that student's list afterwards.
+    /// An empty cache during a first refresh clears nothing and bumps nothing,
+    /// so that refresh still lands.
+    generation: u64,
 }
 
 impl Inner {
-    /// A refresh starts; its sequence number, to hand back to [`Inner::finished`].
-    fn started(&mut self) -> u64 {
+    /// A refresh starts; its sequence number and generation, to hand back to
+    /// [`Inner::finished`].
+    fn started(&mut self) -> (u64, u64) {
         self.started += 1;
         self.in_flight += 1;
         self.state = next(
             std::mem::replace(&mut self.state, SemesterState::None),
             SemesterEvent::RefreshStarted,
         );
-        self.started
+        (self.started, self.generation)
+    }
+
+    /// A cache read that began at `generation` lands. One that began before a
+    /// clear is dropped whole: it read the previous student's list, and
+    /// applying it after the clear put that list (and its pick) back in the
+    /// shell signed-out or under the next account.
+    fn cache_read(&mut self, generation: u64, cached: Option<Semesters>) {
+        if generation != self.generation {
+            return;
+        }
+        let clears = cached.is_none()
+            && matches!(
+                self.state,
+                SemesterState::Ready { .. } | SemesterState::Failed { .. }
+            );
+        self.state = next(
+            std::mem::replace(&mut self.state, SemesterState::None),
+            SemesterEvent::CacheRead(cached),
+        );
+        if clears {
+            self.generation = self.generation.saturating_add(1);
+        }
     }
 
     /// Refresh `seq` ended. A success applies only if no newer-started refresh
     /// already applied one and it is not older than the list shown; a failure
     /// surfaces only once nothing is still loading and no newer-started
     /// refresh already succeeded; a cancellation settles only the last one out.
-    fn finished(&mut self, seq: u64, outcome: RefreshOutcome) {
+    /// One from before a clear (see [`Inner::generation`]) settles only: its
+    /// list is the previous student's, however fresh it looks.
+    fn finished(&mut self, seq: u64, generation: u64, outcome: RefreshOutcome) {
         self.in_flight = self.in_flight.saturating_sub(1);
         let still_loading = self.in_flight > 0;
+        if generation != self.generation {
+            self.settle(still_loading);
+            return;
+        }
         match outcome {
             RefreshOutcome::Succeeded(fresh) => {
                 let older_than_shown = matches!(
@@ -200,20 +243,19 @@ impl Inner {
 }
 
 impl Core {
-    /// Applies `event` and puts it in the shell, dropping the choice lock before calling
-    /// `pick_changed` (which acquires `Core::phase` and may write `SettingsStore`).
-    fn on_semesters(&self, event: SemesterEvent) -> SemesterState {
-        self.apply_choice(|inner| {
-            inner.state = next(
-                std::mem::replace(&mut inner.state, SemesterState::None),
-                event,
-            );
-        })
-    }
-
     /// Mutates the choice under its lock, pushes the result to the shell, then
-    /// lets the phase follow — the lock is dropped before `pick_changed`.
+    /// lets the phase follow — the inner lock is dropped before
+    /// `pick_changed`, but [`Choice::notify`] is held across all three so
+    /// concurrent callers cannot deliver their states to the phase out of
+    /// order. `pick_changed` never calls back into the choice, so holding
+    /// it cannot deadlock against the inner lock.
     fn apply_choice(&self, mutate: impl FnOnce(&mut Inner)) -> SemesterState {
+        let _notify = self
+            .sync
+            .choice
+            .notify
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let now = {
             let mut inner = self
                 .sync
@@ -232,14 +274,14 @@ impl Core {
         now
     }
 
-    fn refresh_started(&self) -> u64 {
-        let mut seq = 0;
-        self.apply_choice(|inner| seq = inner.started());
-        seq
+    fn refresh_started(&self) -> (u64, u64) {
+        let mut started = (0, 0);
+        self.apply_choice(|inner| started = inner.started());
+        started
     }
 
-    fn refresh_finished(&self, seq: u64, outcome: RefreshOutcome) {
-        self.apply_choice(|inner| inner.finished(seq, outcome));
+    fn refresh_finished(&self, seq: u64, generation: u64, outcome: RefreshOutcome) {
+        self.apply_choice(|inner| inner.finished(seq, generation, outcome));
     }
 
     /// The semester pages show: the pick, if the cached list still has it.
@@ -252,6 +294,7 @@ impl Core {
 struct Refreshing<'a> {
     core: &'a Core,
     seq: u64,
+    generation: u64,
     armed: bool,
 }
 
@@ -259,7 +302,7 @@ impl Drop for Refreshing<'_> {
     fn drop(&mut self) {
         if self.armed {
             self.core
-                .refresh_finished(self.seq, RefreshOutcome::Cancelled);
+                .refresh_finished(self.seq, self.generation, RefreshOutcome::Cancelled);
         }
     }
 }
@@ -268,16 +311,27 @@ impl Core {
     /// The cached list and pick (a page fetch caches the list too), without the network; the
     /// state after it (the app has been told it already).
     pub fn semester_read_cache(&self, flow: String) -> SemesterState {
+        // Captured before the file read: a clear landing while it runs (the
+        // list deleted at sign-out) makes whatever it read the previous
+        // student's, and `Inner::cache_read` drops it.
+        let generation = self
+            .sync
+            .choice
+            .inner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .generation;
         let cached = self.cached_semesters(flow);
-        self.on_semesters(SemesterEvent::CacheRead(cached))
+        self.apply_choice(|inner| inner.cache_read(generation, cached))
     }
 
     /// Fetches the list from VTOP; a failure is kept in the state.
     pub async fn semester_refresh(&self, flow: String, trigger: String) {
-        let seq = self.refresh_started();
+        let (seq, generation) = self.refresh_started();
         let mut guard = Refreshing {
             core: self,
             seq,
+            generation,
             armed: true,
         };
         let fetched = self
@@ -293,7 +347,7 @@ impl Core {
         match fetched {
             Ok(fresh) => {
                 let count = fresh.items.len().to_string();
-                self.refresh_finished(seq, RefreshOutcome::Succeeded(fresh));
+                self.refresh_finished(seq, generation, RefreshOutcome::Succeeded(fresh));
                 log_ui(
                     "info",
                     &flow,
@@ -304,7 +358,7 @@ impl Core {
             Err(error) => {
                 let problem = Problem::of(&error, &flow, false);
                 let kind = format!("{:?}", problem.kind);
-                self.refresh_finished(seq, RefreshOutcome::Failed(problem));
+                self.refresh_finished(seq, generation, RefreshOutcome::Failed(problem));
                 log_ui(
                     "warn",
                     &flow,

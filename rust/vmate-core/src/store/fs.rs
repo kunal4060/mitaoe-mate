@@ -257,8 +257,17 @@ impl FileSystem for RealFs {
         }
         // The file is whole either way; a folder that can't be synced (some file systems refuse)
         // only risks the old copy after a power cut.
+        // A bare file name's parent is `""`, which cannot be opened: the
+        // folder to sync is the working directory.
+        let folder = path.parent().map(|parent| {
+            if parent.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                parent
+            }
+        });
         if written.is_ok()
-            && let Some(folder) = path.parent()
+            && let Some(folder) = folder
             && let Err(error) = File::open(folder).and_then(|folder| folder.sync_all())
         {
             debug!(%error, "folder not synced");
@@ -310,11 +319,19 @@ pub(crate) fn orphan(name: &OsStr, own: u32) -> bool {
     let (Some(count), Some(pid), Some(file)) = (parts.next(), parts.next(), parts.next()) else {
         return false;
     };
+    // Digits only, as `write_atomic` writes them: `u32::from_str` also
+    // accepts a leading `+`, and pid 0 is never a writer — a file named
+    // either way is not a crash leftover and must not be swept.
+    let digits = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
     !file.is_empty()
+        && file != "."
+        && file != ".."
+        && digits(count)
         && count.parse::<u64>().is_ok()
+        && digits(pid)
         && pid
             .parse::<u32>()
-            .is_ok_and(|pid| pid != own && pid <= PID_MAX)
+            .is_ok_and(|pid| pid != 0 && pid != own && pid <= PID_MAX)
 }
 
 #[cfg(test)]
@@ -429,13 +446,22 @@ mod mem {
         /// its inode/timestamp so caches observe the change.
         pub(crate) fn corrupt_file(&self, path: impl AsRef<Path>, bytes: &[u8]) {
             let path = normalize(path.as_ref());
+            if path.as_os_str().is_empty() {
+                return;
+            }
             let mut state = self.lock();
             if let Some(parent) = path.parent() {
                 for ancestor in parent.ancestors() {
+                    // A file where a parent directory must go cannot
+                    // coexist with it (stat would prefer the file while
+                    // listings showed the directory).
+                    state.files.remove(ancestor);
                     state.dirs.insert(ancestor.to_path_buf());
                 }
             }
-            state.dirs.remove(&path);
+            // Replacing a directory with a file takes its subtree with it.
+            state.dirs.retain(|dir| !dir.starts_with(&path));
+            state.files.retain(|file, _| !file.starts_with(&path));
             let file = state.alloc_file(bytes.to_vec());
             state.files.insert(path, file);
         }
@@ -483,6 +509,11 @@ mod mem {
 
     impl FileSystem for InMemoryFs {
         fn stat(&self, path: &Path) -> io::Result<FileStamp> {
+            // The real `metadata("")` fails; the empty path is not the
+            // relative root here, however `normalize` folds "." into it.
+            if path.as_os_str().is_empty() {
+                return Err(io::Error::new(io::ErrorKind::NotFound, "not found"));
+            }
             let path = normalize(path);
             let state = self.lock();
             if let Some(file) = state.files.get(&path) {
@@ -503,6 +534,9 @@ mod mem {
         }
 
         fn read_bytes(&self, path: &Path) -> io::Result<Vec<u8>> {
+            if path.as_os_str().is_empty() {
+                return Err(io::Error::new(io::ErrorKind::NotFound, "not found"));
+            }
             let path = normalize(path);
             let state = self.lock();
             if let Some(file) = state.files.get(&path) {
@@ -522,6 +556,9 @@ mod mem {
             path: &Path,
             max_bytes: usize,
         ) -> io::Result<(Vec<u8>, FileStamp)> {
+            if path.as_os_str().is_empty() {
+                return Err(io::Error::new(io::ErrorKind::NotFound, "not found"));
+            }
             let path = normalize(path);
             let state = self.lock();
             if let Some(file) = state.files.get(&path) {
@@ -598,6 +635,9 @@ mod mem {
         }
 
         fn remove_file(&self, path: &Path) -> io::Result<()> {
+            if path.as_os_str().is_empty() {
+                return Err(io::Error::new(io::ErrorKind::NotFound, "not found"));
+            }
             let path = normalize(path);
             let mut state = self.lock();
             if state.files.remove(&path).is_some() {
@@ -615,7 +655,18 @@ mod mem {
         fn remove_dir_all(&self, path: &Path) -> io::Result<()> {
             let path = normalize(path);
             let mut state = self.lock();
-            if !state.dirs.contains(&path) && !state.files.contains_key(&path) {
+            if path.as_os_str().is_empty() || path.as_path() == Path::new("/") {
+                // `""` and `/` are ancestors of everything here; the real
+                // `remove_dir_all` on either must never wipe the tree.
+                return Err(io::Error::new(io::ErrorKind::NotFound, "not found"));
+            }
+            if state.files.contains_key(&path) {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotADirectory,
+                    "not a directory",
+                ));
+            }
+            if !state.dirs.contains(&path) {
                 return Err(io::Error::new(io::ErrorKind::NotFound, "not found"));
             }
             state.dirs.retain(|dir| !dir.starts_with(&path));
@@ -628,6 +679,9 @@ mod mem {
         }
 
         fn list_dir(&self, path: &Path) -> io::Result<Vec<DirEntryInfo>> {
+            if path.as_os_str().is_empty() {
+                return Err(io::Error::new(io::ErrorKind::NotFound, "not found"));
+            }
             let path = normalize(path);
             let state = self.lock();
             if !state.dirs.contains(&path) {
@@ -663,6 +717,9 @@ mod mem {
         }
 
         fn exists(&self, path: &Path) -> bool {
+            if path.as_os_str().is_empty() {
+                return false;
+            }
             let path = normalize(path);
             let state = self.lock();
             state.files.contains_key(&path) || state.dirs.contains(&path)
@@ -675,7 +732,18 @@ mod mem {
             match component {
                 Component::CurDir => {}
                 Component::ParentDir => {
-                    out.pop();
+                    // `..` at the root stays at the root, and a leading
+                    // `..` of a relative path is kept: popping either
+                    // would alias `../a` (or `/../a`) onto `a`, a
+                    // different file.
+                    let last = out.components().next_back();
+                    match last {
+                        Some(Component::RootDir | Component::Prefix(_)) => {}
+                        Some(Component::ParentDir) | None => out.push(".."),
+                        Some(_) => {
+                            out.pop();
+                        }
+                    }
                 }
                 other => out.push(other.as_os_str()),
             }

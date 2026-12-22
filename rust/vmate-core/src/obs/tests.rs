@@ -60,6 +60,12 @@ fn secret_names_are_caught_and_plain_ones_kept() {
         "authcode",
         "useremail",
         "phonenumber",
+        // The abbreviation the part split sees, and unambiguous PII/payment names.
+        "pass",
+        "pass_word",
+        "passWord",
+        "passport_number",
+        "cvv",
         // Percent-encoded spellings of the same names.
         "pass%77ord",
         "api%5fkey",
@@ -383,6 +389,15 @@ fn scrub_text_redacts_escaped_grouped_and_path_secrets() {
         ("phone 98765 43210 called", "98765 43210"),
         ("pan ABCDE1234F seen", "ABCDE1234F"),
         ("upi someone@okaxis seen", "someone@okaxis"),
+        // Digit-led handles/blobs follow the letter-led rules.
+        ("upi 12345@okaxis seen", "12345@okaxis"),
+        (
+            "blob 1aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789abcd seen",
+            "1aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789abcd",
+        ),
+        // A form-array suffix is part of the secret's name.
+        ("body password[0]=hunter2 refused", "hunter2"),
+        ("body password[]=hunter2 refused", "hunter2"),
         ("mail someone@example.com.", "someone@example.com"),
         (
             "GET https://erp.example/reset/0123456789abcdef0123456789abcdef 500",
@@ -400,6 +415,9 @@ fn scrub_text_redacts_escaped_grouped_and_path_secrets() {
         ("body password%3Dhunter2 refused", "hunter2"),
         ("body password%253Dhunter2 refused", "hunter2"),
         ("body pass%77ord=hunter2 refused", "hunter2"),
+        // XML-element spelling in a quoted server body.
+        ("<password>hunter2</password> refused", "hunter2"),
+        ("pass_word=hunter2 refused", "hunter2"),
         // A cookie header owns every pair after the colon, not just
         // the first one before the `;`.
         ("Cookie: theme=dark; JSESSIONID=abc123 seen", "abc123"),
@@ -481,9 +499,53 @@ fn format_line_scrubs_msg_and_field_values() {
 }
 
 #[test]
+fn format_line_redacts_secret_named_and_nested_values() {
+    let mut fields = Map::new();
+    // Text under a secret name goes whole at the choke point too, not only
+    // where the producer remembered to redact it.
+    fields.insert("password".into(), "hunter2".into());
+    fields.insert(
+        "detail".into(),
+        serde_json::json!({"otp": "493817", "note": "mail a@b.example", "pulls": 3}),
+    );
+    fields.insert("codes".into(), serde_json::json!(["mail a@b.example", 7]));
+    fields.insert("someone@example.com".into(), "x".into());
+    let (sink, line) = format_line("warn", "core", "hi", fields);
+    let text = Value::Object(line).to_string();
+    for secret in ["hunter2", "493817", "a@b.example", "someone@example.com"] {
+        assert!(!sink.contains(secret), "{secret} in sink: {sink}");
+        assert!(!text.contains(secret), "{secret} in line: {text}");
+    }
+    assert!(
+        text.contains("\"pulls\":3"),
+        "ordinary nested count kept: {text}"
+    );
+}
+
+#[test]
 fn plural_cookie_header_value_is_redacted_whole() {
     let line = "Cookies: theme=dark; session=abc123secret; other=xyz";
     let scrubbed = scrub_text(line);
     assert!(!scrubbed.contains("abc123secret"), "{scrubbed}");
     assert!(!scrubbed.contains("xyz"), "{scrubbed}");
+}
+
+#[test]
+fn format_line_cap_keeps_flow_and_regno_and_drops_spoof_fields() {
+    let mut fields = Map::new();
+    for n in 0..100 {
+        fields.insert(format!("a{n:02}"), n.into());
+    }
+    fields.insert("flow".into(), "f-1".into());
+    fields.insert("regno".into(), "22BCE7777".into());
+    fields.insert("src".into(), "fake".into());
+    fields.insert("msg".into(), "fake".into());
+    let (sink, line) = format_line("info", "core", "hi", fields);
+    assert_eq!(line["flow"], "f-1");
+    assert_eq!(line["regno"], "22BCE7777");
+    assert_eq!(line["src"], "core");
+    assert_eq!(line["msg"], "hi");
+    assert!(!sink.contains("fake"), "spoof field in sink: {sink}");
+    // t/l/src/msg plus at most 64 fields.
+    assert!(line.len() <= 68, "{}", line.len());
 }

@@ -239,10 +239,22 @@ impl Profile {
             }
             let mut rest = Vec::new();
             for group in &section.groups {
-                let group_title = group.title.to_uppercase();
-                if title.contains("PERSONAL") && group_title.contains("ADDRESS") {
+                // Whole words, and a parent relation for the parents
+                // card: a family "BANK DETAILS" group became a parent
+                // named "Bank", and "ADDRESSING ..." an address.
+                let words = label_words(&group.title);
+                let is_address = words.iter().any(|w| w == "address");
+                let is_parent = words == ["details"]
+                    || (words.iter().any(|w| w == "details")
+                        && words.iter().any(|w| {
+                            matches!(
+                                w.as_str(),
+                                "father" | "mother" | "guardian" | "parent" | "spouse"
+                            )
+                        }));
+                if title.contains("PERSONAL") && is_address {
                     addresses.push(group.clone());
-                } else if title.contains("FAMILY") && group_title.contains("DETAILS") {
+                } else if title.contains("FAMILY") && is_parent {
                     parents.push(group.clone());
                 } else {
                     rest.push(group.clone());
@@ -255,7 +267,16 @@ impl Profile {
                 .iter()
                 .map(|group| FieldGroup {
                     title: group.title.trim().to_string(),
-                    fields: fields(group.fields.iter().filter(|f| !shown_above(&f.label))),
+                    // Only the personal section's name/mobile/email
+                    // are shown above; the same label in another
+                    // section is that section's field, not a repeat
+                    // to drop.
+                    fields: fields(
+                        group
+                            .fields
+                            .iter()
+                            .filter(|f| !(title.contains("PERSONAL") && shown_above(&f.label))),
+                    ),
                 })
                 .filter(|group| !group.fields.is_empty())
                 .collect();
@@ -280,13 +301,25 @@ impl Profile {
         if let Some(whatsapp) = field_value(&with_addresses, "PARENT WHATSAPP NUMBER") {
             contacts.push(contact("Parent WhatsApp", &whatsapp));
         }
-        for group in &addresses {
-            if let Some(email) = field_value(std::slice::from_ref(group), "EMAIL")
-                && !contacts
-                    .iter()
-                    .any(|c| c.value.eq_ignore_ascii_case(&email))
-            {
-                contacts.push(contact("Personal email", &email));
+        // Personal email wherever VTOP files it (the personal groups
+        // or an address group), and an address group's phone/mobile:
+        // both were dropped entirely (the address line skips contact
+        // fields, and only address-group email was read).
+        for group in personal.iter().chain(&addresses) {
+            for (label, field) in [
+                ("Personal email", "EMAIL"),
+                ("Phone", "PHONE NUMBER"),
+                ("Phone", "PHONE"),
+                ("Phone", "MOBILE NUMBER"),
+                ("Phone", "MOBILE"),
+            ] {
+                if let Some(value) = field_value(std::slice::from_ref(group), field)
+                    && !contacts
+                        .iter()
+                        .any(|c| c.value.eq_ignore_ascii_case(&value))
+                {
+                    contacts.push(contact(label, &value));
+                }
             }
         }
         let name = nice_case(&data.name);
@@ -317,7 +350,7 @@ impl Profile {
             parents: parents.iter().map(Parent::of).collect(),
             details,
             mentor: mentor.map(Mentor::of),
-            updated_at: data.update_time as i64,
+            updated_at: i64::try_from(data.update_time).unwrap_or(0),
         }
     }
 }
@@ -369,17 +402,43 @@ impl Parent {
         // `more`, and "Surname" is not the name field — `ends_with("NAME")`
         // took it as one whenever it came first.
         let shown = |label: &str| {
-            group
-                .fields
-                .iter()
-                .position(|f| f.label.trim().eq_ignore_ascii_case(label) && has_value(&f.value))
+            group.fields.iter().position(|f| {
+                f.label
+                    .trim()
+                    .trim_end_matches([':', '.'])
+                    .trim()
+                    .eq_ignore_ascii_case(label)
+                    && has_value(&f.value)
+            })
         };
-        let name_at = group.fields.iter().position(|f| {
+        // The person's name, not an organisation's: "Company Name"
+        // ahead of "Father Name" was read as the parent (as
+        // "Department Name" was for the mentor).
+        let is_name = |f: &ProfileField, plain: bool| {
             let words = label_words(&f.label);
             (words.first().is_some_and(|w| w == "name")
                 || words.last().is_some_and(|w| w == "name"))
                 && has_value(&f.value)
-        });
+                && (!plain
+                    || !words.iter().any(|w| {
+                        matches!(
+                            w.as_str(),
+                            "company"
+                                | "bank"
+                                | "employer"
+                                | "organisation"
+                                | "organization"
+                                | "school"
+                                | "college"
+                                | "institution"
+                        )
+                    }))
+        };
+        let name_at = group
+            .fields
+            .iter()
+            .position(|f| is_name(f, true))
+            .or_else(|| group.fields.iter().position(|f| is_name(f, false)));
         let at = |index: Option<usize>| {
             index
                 .and_then(|i| group.fields.get(i))
@@ -444,13 +503,39 @@ impl Mentor {
         ];
         // Shown fields by index: a second field with a shown label (another
         // email) stays in `more` instead of vanishing with the first.
-        let shown_at: Vec<Option<usize>> = SHOWN.iter().map(|label| detail_at(label)).collect();
-        let name = at(detail_at("name"));
+        let mut shown_at: Vec<Option<usize>> = SHOWN.iter().map(|label| detail_at(label)).collect();
+        // The name field itself, not any label containing the word:
+        // "Department Name" ahead of "Faculty Name" was read as the
+        // mentor's name (and shown again as the department line).
+        let name_at = {
+            let is_name = |f: &ProfileField, plain: bool| {
+                let words = label_words(&f.label);
+                (words.first().is_some_and(|w| w == "name")
+                    || words.last().is_some_and(|w| w == "name"))
+                    && has_value(&f.value)
+                    && (!plain
+                        || !words.iter().any(|w| {
+                            matches!(
+                                w.as_str(),
+                                "department" | "designation" | "cabin" | "email" | "mobile"
+                            )
+                        }))
+            };
+            data.details
+                .iter()
+                .position(|f| is_name(f, true))
+                .or_else(|| data.details.iter().position(|f| is_name(f, false)))
+        };
+        let name = at(name_at).as_deref().map(nice_case);
+        if let Some(slot) = shown_at.first_mut() {
+            *slot = name_at;
+        }
         Self {
             initials: name.as_deref().map_or_default(initials),
             lines: [at(detail_at("designation")), at(detail_at("department"))]
                 .into_iter()
                 .flatten()
+                .map(|line| nice_case(&line))
                 .collect(),
             cabin: at(detail_at("cabin")),
             contacts: [
@@ -474,7 +559,9 @@ impl Mentor {
                     let fields: Vec<&ProfileField> = message
                         .fields
                         .iter()
-                        .filter(|f| has_value(&f.value) && !is_serial(&f.label))
+                        .filter(|f| {
+                            has_value(&f.value) && !is_serial(&f.label) && !is_secret(&f.label)
+                        })
                         .collect();
                     // The column headed "message" (exactly, before a
                     // "Message Date" column that merely contains the word),
@@ -505,7 +592,7 @@ impl Mentor {
                 })
                 .collect(),
             name,
-            updated_at: data.update_time as i64,
+            updated_at: i64::try_from(data.update_time).unwrap_or(0),
         }
     }
 }
@@ -552,8 +639,13 @@ fn label_words(label: &str) -> Vec<String> {
 /// The name is in the header and the contacts have their own card.
 fn shown_above(label: &str) -> bool {
     matches!(
-        label.trim().to_uppercase().as_str(),
-        "STUDENT NAME" | "MOBILE NUMBER" | "PARENT WHATSAPP NUMBER"
+        label
+            .trim()
+            .trim_end_matches([':', '.'])
+            .trim()
+            .to_uppercase()
+            .as_str(),
+        "STUDENT NAME" | "MOBILE NUMBER" | "PARENT WHATSAPP NUMBER" | "EMAIL"
     )
 }
 
@@ -562,16 +654,25 @@ fn address(group: &ProfileGroup) -> String {
     let mut parts = Vec::new();
     let mut pincode = None;
     for field in &group.fields {
-        let label = field.label.to_uppercase();
+        // Whole words: "Shipping Address" contains "PIN" but is not
+        // one, and "Phonetic" is not a phone. A mobile/telephone
+        // field is a contact, not an address line (it printed in the
+        // address); contacts read it from the group instead.
+        let words = label_words(&field.label);
         if !has_value(&field.value)
-            || ["PHONE", "EMAIL", "WHATSAPP"]
-                .iter()
-                .any(|s| label.contains(s))
+            // A secret field filed in the address group (Aadhaar, DOB,
+            // password) is not an address line: printing it here lost
+            // the masked/non-copyable flag `fields` would have set.
+            || is_secret(&field.label)
+            || words.iter().any(|w| {
+                matches!(
+                    w.as_str(),
+                    "phone" | "mobile" | "telephone" | "email" | "whatsapp"
+                )
+            })
         {
             continue;
         }
-        // Whole words: "Shipping Address" contains "PIN" but is not one.
-        let words = label_words(&field.label);
         if words
             .iter()
             .any(|w| matches!(w.as_str(), "pin" | "pincode" | "zip" | "zipcode"))
@@ -634,10 +735,13 @@ fn has_value(value: &str) -> bool {
 
 /// The first shown value labelled `label` (any case) in `groups`.
 fn field_value(groups: &[ProfileGroup], label: &str) -> Option<String> {
+    // "ROOM NO" and "ROOM NO." / "MOBILE NUMBER:" are the same label.
+    let norm = |s: &str| s.trim().trim_end_matches([':', '.']).trim().to_uppercase();
+    let label = norm(label);
     groups
         .iter()
         .flat_map(|g| &g.fields)
-        .find(|f| f.label.trim().to_uppercase() == label && has_value(&f.value))
+        .find(|f| norm(&f.label) == label && has_value(&f.value))
         .map(|f| f.value.trim().to_string())
 }
 
@@ -660,6 +764,7 @@ pub fn is_secret(label: &str) -> bool {
         || upper.contains("ACCOUNT NO")
         || upper.contains("DATE OF BIRTH")
         || upper.contains("BIRTH DATE")
+        || upper.contains("BIRTH DAY")
         || upper.contains("VOTER")
         || upper.contains("DRIVING LICEN")
         || upper.contains("UNIQUE IDENTIFICATION")
@@ -670,10 +775,26 @@ pub fn is_secret(label: &str) -> bool {
         || upper.contains("SOCIAL SECURITY")
         || upper.contains("TAX ID")
         || squashed.contains("BANKAC")
+        // The same labels written as one word carry no spaces for the
+        // checks above: "Birthdate", "DateofBirth", "AccountNumber",
+        // "DrivingLicence" rendered unmasked and copyable.
+        || squashed.contains("BIRTHDATE")
+        || squashed.contains("BIRTHDAY")
+        || squashed.contains("TAXID")
+        || squashed.contains("DATEOFBIRTH")
+        || squashed.contains("ACCOUNTNUMBER")
+        || squashed.contains("DRIVINGLICEN")
+        || squashed.contains("SOCIALSECURITY")
+        // Credentials themselves: a password/passcode field rendered
+        // shown and copyable, as did an OTP/CVV field.
+        || squashed.contains("PASSWORD")
+        || squashed.contains("PASSCODE")
+        || squashed.contains("UNIQUEIDENTIFICATION")
         || upper.split(|c: char| !c.is_ascii_alphanumeric()).any(|word| {
             matches!(
                 word,
                 "PAN" | "DOB" | "IFSC" | "UID" | "UIDAI" | "IBAN" | "SWIFT" | "GSTIN" | "SSN"
+                | "OTP" | "CVV" | "SECRET"
             )
         })
         || squashed
@@ -682,7 +803,7 @@ pub fn is_secret(label: &str) -> bool {
         // The same identifiers written as one word ("PANNo", "IFSCCode",
         // "UIDNumber") split into no word above; the suffix bound keeps
         // "PANEL"/"Panchayat" out.
-        || ["PAN", "IFSC", "UID"].iter().any(|prefix| {
+        || ["PAN", "IFSC", "UID", "SSN", "OTP", "CVV"].iter().any(|prefix| {
             squashed
                 .strip_prefix(prefix)
                 .is_some_and(|rest| matches!(rest, "NO" | "NUMBER" | "CARD" | "CODE"))
@@ -701,10 +822,12 @@ fn is_serial(label: &str) -> bool {
 /// "PERSONAL INFORMATION" → "Personal details"; "EDUCATIONAL INFORMATION" → "Education".
 fn details_title(title: &str) -> String {
     let trimmed = title.trim();
+    // Only the trailing word goes: "MISINFORMATION" is not "Mis".
     let base = trimmed
         .to_uppercase()
         .strip_suffix("INFORMATION")
         .and_then(|_| trimmed.get(..trimmed.len().saturating_sub("INFORMATION".len())))
+        .filter(|head| head.is_empty() || head.ends_with(char::is_whitespace))
         .unwrap_or(trimmed);
     let name = nice_label(base);
     if name == "Educational" {
@@ -739,9 +862,15 @@ fn nice_label(label: &str) -> String {
         .replace("no.of.", "")
         .replace("emp.id(", "emp. id (")
         .split_whitespace()
-        .map(|w| match w {
-            "vit" | "vit)" | "id" => w.to_uppercase(),
-            _ => w.to_string(),
+        .map(|w| {
+            // "(vit)" / "id)" keep the abbreviation upper, punctuation
+            // and all.
+            let core = w.trim_matches(|c: char| !c.is_alphanumeric());
+            if matches!(core, "vit" | "id") {
+                w.replace(core, &core.to_uppercase())
+            } else {
+                w.to_string()
+            }
         })
         .collect::<Vec<_>>()
         .join(" ");
@@ -812,9 +941,11 @@ fn word(w: &str, first: bool, all_caps: bool) -> String {
 }
 
 fn initials(name: &str) -> String {
+    // The first letter of each of the first two words that has one:
+    // "(Kunal) Ugale" is KU, not "(U".
     name.split_whitespace()
+        .filter_map(|p| p.chars().find(|c| c.is_alphabetic()))
         .take(2)
-        .filter_map(|p| p.chars().next())
         .flat_map(char::to_uppercase)
         .collect()
 }

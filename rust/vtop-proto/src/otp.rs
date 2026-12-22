@@ -32,7 +32,7 @@ impl OtpReply {
                 .map(str::to_owned)
         };
         Self {
-            status: field("status").map(|status| status.to_uppercase()),
+            status: field("status").map(|status| status.trim().to_uppercase()),
             message: field("message"),
             redirect_url: field("redirectUrl").filter(|url| !url.trim().is_empty()),
         }
@@ -112,7 +112,11 @@ impl SubmitOtp {
     }
 
     /// After the submit answer (and its redirect, if any) without a session.
-    fn after_answer(&mut self) -> VtopResult<Step<SignIn>> {
+    /// `allow_landed` is false once a later step has contradicted the
+    /// answer (a bounce to the login page, a dead session check): the
+    /// answer's own landing on `/vtop/content` must not then sign in over
+    /// that contradiction.
+    fn after_answer(&mut self, allow_landed: bool) -> VtopResult<Step<SignIn>> {
         let answer = &self.answer;
         if let Some(status) = answer.reply.status.as_deref()
             && !matches!(status, "VALID" | "SUCCESS" | "OK")
@@ -122,7 +126,8 @@ impl SubmitOtp {
                 "Verification failed. Please try again.",
             ));
         }
-        let landed_on_content = (200..300).contains(&answer.status)
+        let landed_on_content = allow_landed
+            && (200..300).contains(&answer.status)
             && answer.url.trim_end_matches('/').ends_with("/vtop/content");
         if landed_on_content {
             let (csrf, registration_number) = page::extract_session_fields(&answer.text);
@@ -146,12 +151,26 @@ impl SubmitOtp {
             Stage::Submit if vtop_outage_error(response.status).is_some() => {
                 Err(vtop_outage_error(response.status).unwrap_or(VtopError::InvalidResponse))
             }
+            // Neither is any other failure status: a 500 whose error page
+            // happens to carry a SUCCESS/INVALID body (or the words
+            // "invalid otp" in a template) has not judged the code, and
+            // following its redirect would sign in on an error page's say.
+            // 2xx/3xx still read as before (VTOP may answer with a bounce
+            // to the content page, which the session check then confirms).
+            Stage::Submit if matches!(response.status, 401 | 403) => Err(VtopError::SessionExpired),
+            Stage::Submit if response.status >= 500 => Err(VtopError::VtopServerError(
+                "VTOP isn't responding right now. Please try again.".into(),
+            )),
             Stage::Submit => {
                 let text = response.text();
                 let reply = OtpReply::parse(&text);
                 let status = reply.status.clone();
+                // A stated status decides: "invalid otp" in the text of a
+                // SUCCESS reply (attempts remaining, a template) does not
+                // overturn it, and a stated failure status is reported by
+                // `after_answer` with VTOP's message either way.
                 if status.as_deref() == Some("INVALID")
-                    || text.to_lowercase().contains("invalid otp")
+                    || (status.is_none() && text.to_lowercase().contains("invalid otp"))
                 {
                     return Err(failed(reply.message, "Invalid OTP. Please try again."));
                 }
@@ -161,6 +180,7 @@ impl SubmitOtp {
                     return Err(VtopError::OtpExpired(
                         reply
                             .message
+                            .filter(|message| !message.trim().is_empty())
                             .unwrap_or_else(|| "OTP has expired. Please resend.".to_string()),
                     ));
                 }
@@ -214,48 +234,54 @@ impl SubmitOtp {
                         self.stage = Stage::Redirect;
                         Ok(Step::Send(Request::get(url).header("Accept", "*/*").once()))
                     }
-                    None => self.after_answer(),
+                    None => self.after_answer(true),
                 }
             }
             Stage::Redirect => {
-                if is_login_url(&response.url) || response.redirect().is_some_and(is_login_url) {
-                    return self.after_answer();
+                // A bounce to the login page, or any failure status, is
+                // not the verdict either: the session check decides, and
+                // the submit answer no longer signs in on its own say-so.
+                if is_login_url(&response.url)
+                    || response.redirect().is_some_and(is_login_url)
+                    || !(200..=299).contains(&response.status)
+                {
+                    return self.after_answer(false);
                 }
-                if !(200..=299).contains(&response.status) {
-                    return Err(vtop_outage_error(response.status).unwrap_or_else(|| {
-                        VtopError::VtopServerError(
-                            "VTOP isn't responding right now. Please try again.".into(),
-                        )
-                    }));
-                }
-                let (csrf, registration_number) = page::extract_session_fields(&response.text());
-                RegistrationNumber::parse(
-                    &registration_number.ok_or(VtopError::RegistrationParsingError)?,
-                )?;
+                // The redirect target need not carry the session fields
+                // itself; the content check right after is authoritative.
+                let (csrf, _registration_number) =
+                    page::extract_session_fields(&response.text());
                 if let Some(csrf) = csrf {
                     self.csrf = csrf;
                 }
                 Ok(self.check(Stage::CheckAfterRedirect))
             }
-            Stage::CheckAfterRedirect => match read_content(&response, false) {
+            // A server error on the check is VTOP being down, not a dead
+            // session or a wrong code: it propagates, so the code (by now
+            // consumed) is not resubmitted on a misreading.
+            Stage::CheckAfterRedirect => match read_content(&response, true) {
                 Ok(Some((csrf, registration_number))) => Ok(Step::Done(Ok(SignIn::SignedIn {
                     csrf,
                     registration_number,
                 }))),
-                _ => self.after_answer(),
+                Ok(None) => self.after_answer(false),
+                Err(error) => Err(error),
             },
-            Stage::Check => match read_content(&response, false) {
+            Stage::Check => match read_content(&response, true) {
                 Ok(Some((csrf, registration_number))) => Ok(Step::Done(Ok(SignIn::SignedIn {
                     csrf,
                     registration_number,
                 }))),
-                _ if self.answer.declares_success() => Err(VtopError::AuthenticationFailed(
-                    "VTOP accepted the code, but sign-in didn't finish. Please try again."
-                        .to_string(),
-                )),
-                _ => Err(VtopError::AuthenticationFailed(
+                Ok(None) if self.answer.declares_success() => {
+                    Err(VtopError::AuthenticationFailed(
+                        "VTOP accepted the code, but sign-in didn't finish. Please try again."
+                            .to_string(),
+                    ))
+                }
+                Ok(None) => Err(VtopError::AuthenticationFailed(
                     "We could not verify that OTP. Please try again.".to_string(),
                 )),
+                Err(error) => Err(error),
             },
         }
     }
@@ -329,25 +355,57 @@ impl Machine for ResendOtp {
         if let Some(error) = vtop_outage_error(response.status) {
             return Step::Done(Err(error));
         }
+        // As on submit: rate-limited, a dropped sign-in and a server
+        // error are not a verdict that no code was mailed.
+        if response.status == 429 {
+            return Step::Done(Err(VtopError::VtopUnavailable(
+                "VTOP is busy right now. Please try again in a bit.".into(),
+            )));
+        }
+        if matches!(response.status, 401 | 403) {
+            return Step::Done(Err(VtopError::SessionExpired));
+        }
+        if response.status >= 500 {
+            return Step::Done(Err(VtopError::VtopServerError(
+                "VTOP isn't responding right now. Please try again.".into(),
+            )));
+        }
         let text = response.text();
         let reply = OtpReply::parse(&text);
-        if reply.is_json() {
-            if matches!(
-                reply.status.as_deref(),
-                Some("SUCCESS" | "SENT" | "VALID" | "OK")
-            ) {
+        // A stated status decides, but only on a non-error answer: a 500
+        // carrying `{"status":"SUCCESS"}` has not mailed anything. A reply
+        // with no status (message only) falls through to the text check.
+        if reply.status.is_some() {
+            if (200..400).contains(&response.status)
+                && matches!(
+                    reply.status.as_deref(),
+                    Some("SUCCESS" | "SENT" | "VALID" | "OK")
+                )
+            {
                 return Step::Done(Ok(response.server_time(self.now_unix)));
             }
             return Step::Done(Err(failed(reply.message, FAILED)));
         }
         let lower = text.to_lowercase();
-        // "OTP not sent" contains both words; a negated send is a failure,
-        // not a new code on its way.
-        let sent = lower.contains("otp")
-            && lower.contains("sent")
-            && !lower.contains("not sent")
-            && !lower.contains("sent failed")
-            && !lower.contains("failed to send");
+        // "OTP could not be sent" contains both words; a negated send is a
+        // failure, not a new code on its way.
+        let negated = [
+            "not sent",
+            "not be sent",
+            "not been sent",
+            "n't sent",
+            "n't be sent",
+            "n't been sent",
+            "never sent",
+            "no otp sent",
+            "sent failed",
+            "failed to send",
+            "failed to deliver",
+            "delivery failed",
+        ]
+        .iter()
+        .any(|phrase| lower.contains(phrase));
+        let sent = lower.contains("otp") && lower.contains("sent") && !negated;
         if (200..300).contains(&response.status) && sent {
             return Step::Done(Ok(response.server_time(self.now_unix)));
         }
@@ -356,6 +414,8 @@ impl Machine for ResendOtp {
 }
 
 fn failed(message: Option<String>, otherwise: &str) -> VtopError {
+    // A blank message from VTOP is no message; the user still needs one.
+    let message = message.filter(|message| !message.trim().is_empty());
     VtopError::AuthenticationFailed(message.unwrap_or_else(|| otherwise.to_string()))
 }
 
@@ -491,6 +551,20 @@ mod tests {
             done,
             Step::Done(Err(VtopError::VtopUnavailable(_)))
         ));
+
+        // A 500 carrying a SUCCESS body is an error page, not a verdict:
+        // its redirect is not followed.
+        let mut machine = submit();
+        machine.start();
+        let done = machine.feed(answer(
+            500,
+            "https://vtop.example/vtop/validateSecurityOtp",
+            r#"{"status":"SUCCESS","redirectUrl":"/vtop/content"}"#,
+        ));
+        assert!(matches!(
+            done,
+            Step::Done(Err(VtopError::VtopServerError(_)))
+        ));
     }
 
     #[test]
@@ -557,6 +631,40 @@ mod tests {
     }
 
     #[test]
+    fn a_stated_success_is_not_overturned_by_the_words_invalid_otp() {
+        let mut machine = submit();
+        machine.start();
+        let step = machine.feed(answer(
+            200,
+            "https://vtop.example/vtop/validateSecurityOtp",
+            r#"{"status":"SUCCESS","message":"Invalid OTP attempts reset","redirectUrl":"/vtop/content"}"#,
+        ));
+        assert_eq!(url(&step), "https://vtop.example/vtop/content");
+        // The redirect target carries no session fields; the content
+        // check after it is what confirms the session.
+        let step = machine.feed(answer(200, "https://vtop.example/vtop/content", "<html>shell</html>"));
+        assert_eq!(url(&step), "https://vtop.example/vtop/content");
+        let done = machine.feed(answer(200, "https://vtop.example/vtop/content", CONTENT));
+        assert!(matches!(done, Step::Done(Ok(SignIn::SignedIn { .. }))));
+    }
+
+    #[test]
+    fn an_outage_on_the_session_check_is_not_a_wrong_code() {
+        let mut machine = submit();
+        machine.start();
+        machine.feed(answer(
+            200,
+            "https://vtop.example/vtop/validateSecurityOtp",
+            "OK",
+        ));
+        let done = machine.feed(answer(503, "https://vtop.example/vtop/content", "down"));
+        assert!(matches!(
+            done,
+            Step::Done(Err(VtopError::VtopUnavailable(_)))
+        ));
+    }
+
+    #[test]
     fn landing_on_content_signs_in_without_another_request() {
         let mut machine = submit();
         machine.start();
@@ -617,6 +725,26 @@ mod tests {
         assert!(matches!(
             machine.feed(answer(200, "u", "OTP not sent. Please try again.")),
             Step::Done(Err(_))
+        ));
+        let mut machine = ResendOtp::new("https://vtop.example", "c", 1_700_000_000);
+        machine.start();
+        assert!(matches!(
+            machine.feed(answer(200, "u", "OTP could not be sent.")),
+            Step::Done(Err(_))
+        ));
+        // A failure status carrying a SUCCESS body mailed nothing.
+        let mut machine = ResendOtp::new("https://vtop.example", "c", 1_700_000_000);
+        machine.start();
+        assert!(matches!(
+            machine.feed(answer(500, "u", r#"{"status":"SUCCESS"}"#)),
+            Step::Done(Err(_))
+        ));
+        // A message-only JSON reply still reads by its text.
+        let mut machine = ResendOtp::new("https://vtop.example", "c", 1_700_000_000);
+        machine.start();
+        assert!(matches!(
+            machine.feed(answer(200, "u", r#"{"message":"OTP sent"}"#)),
+            Step::Done(Ok(1_700_000_000))
         ));
     }
 }

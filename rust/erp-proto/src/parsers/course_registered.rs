@@ -177,18 +177,42 @@ fn parse_real_course_registered(
     // inherit these columns.
     let mut in_course_table = false;
     let mut anchored = false;
+    let mut table_index = 0usize;
+    let mut course_table: Option<usize> = None;
     let mut courses: Vec<RegisteredCourse> = Vec::new();
-    for event in table_events(html) {
+    for event in table_events(PAGE, html)? {
         match event {
-            TableEvent::TableStart => in_course_table = false,
-            TableEvent::Row(cells) => {
+            TableEvent::TableStart => {
+                in_course_table = false;
+                table_index += 1;
+            }
+            TableEvent::Row(cells, has_rowspan) => {
                 if is_real_header(&cells) {
+                    if has_rowspan {
+                        return Err(ErpError::layout(
+                            PAGE,
+                            "course header row carries a rowspan cell",
+                        ));
+                    }
+                    if course_table.is_some_and(|first| first != table_index) {
+                        return Err(ErpError::layout(
+                            PAGE,
+                            "more than one course registered table on the page — refusing to merge course lists",
+                        ));
+                    }
+                    course_table = Some(table_index);
                     in_course_table = true;
                     anchored = true;
                     continue;
                 }
                 if !in_course_table {
                     continue;
+                }
+                if has_rowspan {
+                    return Err(ErpError::layout(
+                        PAGE,
+                        "course row carries a rowspan cell",
+                    ));
                 }
                 if courses.len() >= MAX_ROWS {
                     return Err(ErpError::layout(
@@ -250,10 +274,19 @@ fn unanimous<'a>(values: impl Iterator<Item = &'a Option<String>>) -> Option<Str
 /// of a session/semester dropdown, else a `Session : 2025-26` label.
 /// Conflicting prints are ambiguous and read as absent.
 fn page_term(visible: &str, key: &str) -> Option<String> {
-    selected_option(visible, key).or_else(|| labelled_term(visible, key))
+    // A conflicting dropdown print is ambiguous, not absent: it
+    // must not fall through to the label, which would mask the
+    // conflict with whichever value the label happens to print.
+    match selected_option(visible, key) {
+        Some(value) => value,
+        None => labelled_term(visible, key),
+    }
 }
 
-fn selected_option(visible: &str, key: &str) -> Option<String> {
+/// Outer `None` = no matching dropdown printed a value; inner
+/// `None` = matching dropdowns conflict (ambiguous, see
+/// [`page_term`]).
+fn selected_option(visible: &str, key: &str) -> Option<Option<String>> {
     let lower = visible.to_ascii_lowercase();
     let mut found: Option<String> = None;
     let mut i = 0;
@@ -274,11 +307,10 @@ fn selected_option(visible: &str, key: &str) -> Option<String> {
                 let Some(opt_end) = tag_end(visible, opt_start) else {
                     break;
                 };
-                if lower
-                    .get(opt_start..opt_end)
-                    .unwrap_or_default()
-                    .contains("selected")
-                {
+                if has_attr_name(
+                    lower.get(opt_start..opt_end).unwrap_or_default(),
+                    "selected",
+                ) {
                     let text_end = lower
                         .get(opt_end + 1..select_end)
                         .unwrap_or_default()
@@ -296,7 +328,7 @@ fn selected_option(visible: &str, key: &str) -> Option<String> {
                         match &found {
                             None => found = Some(value),
                             Some(existing) if *existing == value => {}
-                            Some(_) => return None,
+                            Some(_) => return Some(None),
                         }
                     }
                 }
@@ -305,7 +337,7 @@ fn selected_option(visible: &str, key: &str) -> Option<String> {
         }
         i = select_end;
     }
-    found
+    found.map(Some)
 }
 
 /// `Session : 2025-26` / `Semester = Sem 5` printed as page text.
@@ -314,15 +346,31 @@ fn selected_option(visible: &str, key: &str) -> Option<String> {
 /// or term label and is at most three words, so surrounding chrome
 /// cannot pour into the term identity.
 fn labelled_term(visible: &str, key: &str) -> Option<String> {
+    // Text only: a `Session :` spelled inside an attribute value
+    // (a title, a session-encrypted href) is not a printed label,
+    // and its tail must never become the term identity.
+    let visible = &text_only(visible);
     let lower = visible.to_ascii_lowercase();
     let mut found: Option<String> = None;
     let mut i = 0;
     while let Some(rel) = lower.get(i..).unwrap_or_default().find(key) {
-        let after = i + rel + key.len();
+        let start = i + rel;
+        let after = start + key.len();
+        // Word boundary before the label: `obsession:` contains
+        // `session` but is not the term label.
+        if start > 0
+            && lower
+                .get(..start)
+                .and_then(|head| head.chars().next_back())
+                .is_some_and(|c| c.is_alphanumeric())
+        {
+            i = after;
+            continue;
+        }
         let rest = visible.get(after..).unwrap_or_default();
         let trimmed = rest.trim_start();
         if let Some(value) = trimmed.strip_prefix([':', '=']) {
-            let end = value.find(['<', '\n', '|']).unwrap_or(value.len());
+            let end = value.find('|').unwrap_or(value.len());
             let mut text = cell_text(value.get(..end).unwrap_or_default());
             // `Session : 2025-26 Semester : Sem 5` in one text node:
             // the next label ends this value.
@@ -353,8 +401,58 @@ fn labelled_term(visible: &str, key: &str) -> Option<String> {
 /// The Registration Slip affordance as printed link/button text.
 /// Availability only; nothing is fetched through it.
 fn slip_available(visible: &str) -> bool {
-    let lower = visible.to_ascii_lowercase().replace("&nbsp;", " ");
-    lower.contains("registration slip") || lower.contains("registration-slip")
+    // Text only: `registration-slip` inside an href/attribute is
+    // not the printed button.
+    let visible = &text_only(visible);
+    // Punctuation between the words (`Registration Slip: Not
+    // Available`, `registration-slip`) is print furniture: match
+    // on the word sequence, not the exact spacing.
+    let lower: String = visible
+        .to_ascii_lowercase()
+        .replace("&nbsp;", " ")
+        .chars()
+        .map(|c| if c.is_alphanumeric() { c } else { ' ' })
+        .collect();
+    let lower = lower.split_whitespace().collect::<Vec<_>>().join(" ");
+    // A printed refusal names the slip too (`Registration Slip
+    // Not Available`, `No registration slip`): counting the mere
+    // mention would claim an affordance the ERP withholds.
+    let refused = [
+        "registration slip not available",
+        "registration slip is not available",
+        "registration slip unavailable",
+        "no registration slip",
+        "registration slip not generated",
+        "registration slip not issued",
+        "registration slip not yet available",
+        "registration slip will be available",
+        "registration slip coming soon",
+    ]
+    .iter()
+    .any(|phrase| lower.contains(phrase));
+    !refused && lower.contains("registration slip")
+}
+
+/// Printed text only: tags (and therefore every attribute value,
+/// session hrefs included) replaced by a space, quote-aware so a
+/// `>` inside an attribute cannot leak its tail as text.
+fn text_only(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut i = 0;
+    while i < html.len() {
+        match html.get(i..).and_then(|tail| tail.find('<')) {
+            Some(rel) => {
+                out.push_str(html.get(i..i + rel).unwrap_or_default());
+                out.push(' ');
+                i = tag_end(html, i + rel).map_or(html.len(), |end| end + 1);
+            }
+            None => {
+                out.push_str(html.get(i..).unwrap_or_default());
+                break;
+            }
+        }
+    }
+    out
 }
 
 /// Page HTML with comments and script/style bodies removed, so a
@@ -363,14 +461,19 @@ fn slip_available(visible: &str) -> bool {
 fn visible_html(html: &str) -> String {
     let lower = html.to_ascii_lowercase();
     let mut out = String::with_capacity(html.len());
+    let mut stack: Vec<(String, bool)> = Vec::new();
     let mut i = 0;
     while i < html.len() {
         let Some(rel) = lower.get(i..).unwrap_or_default().find('<') else {
-            out.push_str(html.get(i..).unwrap_or_default());
+            if !stack.iter().any(|(_, hidden)| *hidden) {
+                out.push_str(html.get(i..).unwrap_or_default());
+            }
             break;
         };
         let start = i + rel;
-        out.push_str(html.get(i..start).unwrap_or_default());
+        if !stack.iter().any(|(_, hidden)| *hidden) {
+            out.push_str(html.get(i..start).unwrap_or_default());
+        }
         if lower.get(start..).unwrap_or_default().starts_with("<!--") {
             i = lower
                 .get(start + 4..)
@@ -380,7 +483,13 @@ fn visible_html(html: &str) -> String {
             continue;
         }
         let (name, closing) = tag_name(&lower, start);
-        if !closing && matches!(name, "script" | "style") {
+        if !closing
+            && matches!(
+                name,
+                "script" | "style" | "template" | "noscript" | "textarea" | "title" | "xmp"
+                | "iframe" | "noembed" | "noframes"
+            )
+        {
             let close = format!("</{name}");
             i = lower
                 .get(start..)
@@ -390,24 +499,108 @@ fn visible_html(html: &str) -> String {
             continue;
         }
         let end = tag_end(html, start).map_or(html.len(), |end| end + 1);
-        out.push_str(html.get(start..end).unwrap_or_default());
+        const VOID: [&str; 14] = [
+            "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param",
+            "source", "track", "wbr",
+        ];
+        if closing {
+            if let Some(position) = stack.iter().rposition(|(tag, _)| tag == name) {
+                stack.truncate(position);
+            }
+            if !stack.iter().any(|(_, hidden)| *hidden) {
+                out.push_str(html.get(start..end).unwrap_or_default());
+            }
+        } else {
+            let self_hidden = is_hidden_tag(lower.get(start..end).unwrap_or_default());
+            let ancestor_hidden = stack.iter().any(|(_, hidden)| *hidden);
+            if !VOID.contains(&name) && stack.len() < 512 {
+                stack.push((name.to_string(), self_hidden));
+            }
+            if !ancestor_hidden && !self_hidden {
+                out.push_str(html.get(start..end).unwrap_or_default());
+            }
+        }
         i = end;
     }
     out
 }
 
+/// True when `key` appears as an attribute name in a lowercased
+/// tag, not inside another name or a quoted value's spelling
+/// (`class="unselected"` does not select an option, and
+/// `data-value` is not `value`).
+fn has_attr_name(tag_lower: &str, key: &str) -> bool {
+    let bytes = tag_lower.as_bytes();
+    let mut quote: Option<u8> = None;
+    let mut index = 0;
+    while index < bytes.len() {
+        match quote {
+            Some(open) if bytes.get(index) == Some(&open) => quote = None,
+            Some(_) => {}
+            None if matches!(bytes.get(index), Some(b'"' | b'\'')) => {
+                quote = bytes.get(index).copied();
+            }
+            None => {
+                let at_name = tag_lower
+                    .get(index..index + key.len())
+                    .is_some_and(|word| word == key);
+                let before_ok = index == 0
+                    || bytes
+                        .get(index - 1)
+                        .is_some_and(|b| b.is_ascii_whitespace() || *b == b'/');
+                let after_ok = bytes
+                    .get(index + key.len())
+                    .is_none_or(|b| b.is_ascii_whitespace() || matches!(b, b'=' | b'/'));
+                if at_name && before_ok && after_ok {
+                    return true;
+                }
+            }
+        }
+        index += 1;
+    }
+    false
+}
+
 fn attr_value(tag: &str, key: &str) -> Option<String> {
     let lower = tag.to_ascii_lowercase();
-    let pos = lower.find(key)? + key.len();
+    // Attribute-name boundary, as in `has_attr_name`: the first
+    // substring hit may be `data-value`, whose value is not this
+    // attribute's.
+    let bytes = lower.as_bytes();
+    let mut from = 0;
+    let pos = loop {
+        let rel = lower.get(from..)?.find(key)?;
+        let pos = from + rel;
+        let before_ok = pos == 0
+            || bytes
+                .get(pos - 1)
+                .is_some_and(|b| b.is_ascii_whitespace() || *b == b'/');
+        let after = lower.get(pos + key.len()..).unwrap_or_default();
+        if before_ok && after.trim_start().starts_with('=') {
+            break pos + key.len();
+        }
+        from = pos + key.len();
+    };
     let rest = tag
         .get(pos..)
         .unwrap_or_default()
         .trim_start()
         .strip_prefix('=')?
         .trim_start();
-    let rest = rest.strip_prefix(['"', '\'']).unwrap_or(rest);
-    let end = rest.find(['"', '\'', ' ', '>']).unwrap_or(rest.len());
-    Some(cell_text(rest.get(..end).unwrap_or_default()))
+    // A quoted value keeps its spaces (`value="DECEMBER 2026"`);
+    // only an unquoted value ends at whitespace.
+    let (value, _) = match rest.chars().next() {
+        Some(quote @ ('"' | '\'')) => {
+            let inner = rest.get(quote.len_utf8()..).unwrap_or_default();
+            let end = inner.find(quote).unwrap_or(inner.len());
+            (inner.get(..end).unwrap_or_default(), end)
+        }
+        _ => {
+            let end = rest.find([' ', '>']).unwrap_or(rest.len());
+            (rest.get(..end).unwrap_or_default(), end)
+        }
+    };
+    Some(cell_text(value))
 }
 
 fn is_dash(text: &str) -> bool {
@@ -565,7 +758,10 @@ fn parse_course_type(raw: &str) -> CourseType {
 
 enum TableEvent {
     TableStart,
-    Row(Vec<String>),
+    /// Cell texts plus whether any cell carries a rowspan (the
+    /// caller judges: a spanned cell in an anchored grid shifts
+    /// every following row's columns).
+    Row(Vec<String>, bool),
 }
 
 /// `<table>` starts and `<tr>` cell-text rows in document order.
@@ -577,10 +773,15 @@ enum TableEvent {
 /// course columns. Nested tables inside a cell are not unfolded —
 /// the outer row ends at the first `</tr>`, which header anchoring
 /// then judges.
-fn table_events(html: &str) -> Vec<TableEvent> {
+fn table_events(page: &str, html: &str) -> ErpResult<Vec<TableEvent>> {
     let lower = html.to_ascii_lowercase();
     let bytes = lower.as_bytes();
     let mut events = Vec::new();
+    let mut row_events = 0usize;
+    // Open elements with their hidden flag: hidden content is not
+    // printed content, so a hidden ledger/grid (a template copy, a
+    // collapsed duplicate) must never anchor or supply rows.
+    let mut stack: Vec<(String, bool)> = Vec::new();
     let mut i = 0;
     while i < bytes.len() {
         let Some(rel) = lower.get(i..).unwrap_or_default().find('<') else {
@@ -596,8 +797,17 @@ fn table_events(html: &str) -> Vec<TableEvent> {
             continue;
         }
         let (name, closing) = tag_name(&lower, start);
+        if name.is_empty() {
+            i = start + 1;
+            continue;
+        }
+        let hidden_now = stack.iter().any(|(_, hidden)| *hidden);
         match (name, closing) {
-            ("script" | "style", false) => {
+            (
+                "script" | "style" | "template" | "noscript" | "textarea" | "title" | "select"
+                | "xmp" | "iframe" | "noembed" | "noframes",
+                false,
+            ) => {
                 let close = format!("</{name}");
                 i = lower
                     .get(start..)
@@ -605,14 +815,34 @@ fn table_events(html: &str) -> Vec<TableEvent> {
                     .find(&close)
                     .map_or(bytes.len(), |end| start + end);
             }
-            ("table", false) => {
-                events.push(TableEvent::TableStart);
+            (_, true) => {
+                if let Some(position) = stack.iter().rposition(|(tag, _)| tag == name) {
+                    stack.truncate(position);
+                }
                 i = tag_end(html, start).map_or(bytes.len(), |end| end + 1);
+            }
+            ("table", false) => {
+                let end = tag_end(html, start).map_or(bytes.len(), |end| end + 1);
+                let self_hidden =
+                    is_hidden_tag(lower.get(start..end).unwrap_or_default());
+                if !hidden_now && !self_hidden {
+                    events.push(TableEvent::TableStart);
+                }
+                if stack.len() >= 512 {
+                    return Err(ErpError::layout(
+                        page,
+                        "element nesting exceeds parser cap",
+                    ));
+                }
+                stack.push((name.to_string(), self_hidden));
+                i = end;
             }
             ("tr", false) => {
                 let Some(open_end) = tag_end(html, start) else {
                     break;
                 };
+                let self_hidden =
+                    is_hidden_tag(lower.get(start..open_end).unwrap_or_default());
                 let body_start = open_end + 1;
                 let body_end = lower
                     .get(body_start..)
@@ -626,18 +856,89 @@ fn table_events(html: &str) -> Vec<TableEvent> {
                             .find("<tr")
                             .map_or(bytes.len(), |next| body_start + next)
                     });
-                events.push(TableEvent::Row(row_cells(
-                    html.get(body_start..body_end).unwrap_or_default(),
-                    lower.get(body_start..body_end).unwrap_or_default(),
-                )));
+                if !hidden_now && !self_hidden {
+                    row_events += 1;
+                    if row_events > MAX_ROWS {
+                        return Err(ErpError::layout(
+                            page,
+                            format!(
+                                "more than {MAX_ROWS} table rows on one page — refusing unbounded parse"
+                            ),
+                        ));
+                    }
+                    let (cells, has_rowspan) = row_cells(
+                        html.get(body_start..body_end).unwrap_or_default(),
+                        lower.get(body_start..body_end).unwrap_or_default(),
+                    );
+                    events.push(TableEvent::Row(cells, has_rowspan));
+                }
                 i = body_end;
             }
             _ => {
-                i = start + 1;
+                // Jump the whole tag (quote-aware): a `<tr>` spelled
+                // inside an attribute value is not a row.
+                let end = tag_end(html, start).map_or(bytes.len(), |end| end + 1);
+                const VOID: [&str; 14] = [
+                    "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta",
+                    "param", "source", "track", "wbr",
+                ];
+                if !VOID.contains(&name) {
+                    if stack.len() >= 512 {
+                        return Err(ErpError::layout(
+                            page,
+                            "element nesting exceeds parser cap",
+                        ));
+                    }
+                    let self_hidden =
+                        is_hidden_tag(lower.get(start..end).unwrap_or_default());
+                    stack.push((name.to_string(), self_hidden));
+                }
+                i = end;
             }
         }
     }
-    events
+    Ok(events)
+}
+
+/// A tag carrying the `hidden` attribute or an inline
+/// `display:none` / `visibility:hidden` style (lowercased tag text).
+fn is_hidden_tag(tag_lower: &str) -> bool {
+    let squashed: String = tag_lower
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    if squashed.contains("display:none") || squashed.contains("visibility:hidden") {
+        return true;
+    }
+    let bytes = tag_lower.as_bytes();
+    let mut from = 0;
+    while let Some(rel) = tag_lower.get(from..).and_then(|tail| tail.find("hidden")) {
+        let pos = from + rel;
+        let before_ok = pos == 0
+            || bytes
+                .get(pos - 1)
+                .is_some_and(|b| b.is_ascii_whitespace() || *b == b'/');
+        let after_ok = bytes
+            .get(pos + "hidden".len())
+            .is_none_or(|b| b.is_ascii_whitespace() || matches!(b, b'=' | b'/' | b'>'));
+        let in_quotes = {
+            let mut quote: Option<u8> = None;
+            for byte in bytes.get(..pos).unwrap_or_default() {
+                match quote {
+                    Some(open) if *byte == open => quote = None,
+                    Some(_) => {}
+                    None if matches!(byte, b'"' | b''') => quote = Some(*byte),
+                    None => {}
+                }
+            }
+            quote.is_some()
+        };
+        if before_ok && after_ok && !in_quotes {
+            return true;
+        }
+        from = pos + "hidden".len();
+    }
+    false
 }
 
 /// Tag name at `<` (lowercased input) and whether it closes.
@@ -671,9 +972,10 @@ fn tag_end(html: &str, start: usize) -> Option<usize> {
 /// Cell texts of one row body; `colspan` repeats the cell so column
 /// indices stay aligned with the header. Capped: a row wider than
 /// any real course grid is drift the caller rejects via its length.
-fn row_cells(body: &str, lower: &str) -> Vec<String> {
+fn row_cells(body: &str, lower: &str) -> (Vec<String>, bool) {
     const MAX_CELLS: usize = 64;
     let mut cells = Vec::new();
+    let mut has_rowspan = false;
     let mut i = 0;
     while i < lower.len() && cells.len() < MAX_CELLS {
         let Some(rel) = lower.get(i..).unwrap_or_default().find('<') else {
@@ -689,6 +991,11 @@ fn row_cells(body: &str, lower: &str) -> Vec<String> {
             break;
         };
         let span = colspan(lower.get(start..open_end).unwrap_or_default());
+        if span_attr(lower.get(start..open_end).unwrap_or_default(), "rowspan")
+            .is_some_and(|rowspan| rowspan != 1)
+        {
+            has_rowspan = true;
+        }
         let cell_start = open_end + 1;
         // Cell ends at its close tag or the next cell/row tag.
         let mut cell_end = lower.len();
@@ -708,39 +1015,119 @@ fn row_cells(body: &str, lower: &str) -> Vec<String> {
             j = tag_at + 1;
         }
         let text = cell_text(body.get(cell_start..cell_end).unwrap_or_default());
-        for _ in 0..span.min(MAX_CELLS - cells.len()) {
-            cells.push(text.clone());
+        // A spanned cell occupies its first column only; the rest
+        // are empty placeholders. Repeating the text would let one
+        // merged cell satisfy several required columns at once.
+        cells.push(text);
+        for _ in 1..span.min(MAX_CELLS - cells.len() + 1) {
+            if cells.len() >= MAX_CELLS {
+                break;
+            }
+            cells.push(String::new());
         }
         i = cell_end;
     }
-    cells
+    (cells, has_rowspan)
 }
 
 fn colspan(tag_lower: &str) -> usize {
-    let Some(pos) = tag_lower.find("colspan") else {
-        return 1;
+    span_attr(tag_lower, "colspan").unwrap_or(1)
+}
+
+/// One span attribute's value: `None` absent, `usize::MAX` for a
+/// present-but-malformed print (never silently one column/row).
+fn span_attr(tag_lower: &str, attr_name: &str) -> Option<usize> {
+    // Attribute-name boundary: `colspan` inside another attribute
+    // name (`data-colspan`) or a quoted value (`title="colspan=9"`)
+    // must not repeat this cell across columns — in a money/course
+    // grid that silently overwrites neighbouring columns.
+    let bytes = tag_lower.as_bytes();
+    let mut from = 0;
+    let rest = loop {
+        let Some(rel) = tag_lower.get(from..).and_then(|tail| tail.find(attr_name)) else {
+            return None;
+        };
+        let pos = from + rel;
+        let before_ok = pos == 0
+            || bytes
+                .get(pos - 1)
+                .is_some_and(|b| b.is_ascii_whitespace() || *b == b'/');
+        let after = tag_lower
+            .get(pos + attr_name.len()..)
+            .unwrap_or_default()
+            .trim_start();
+        let in_quotes = {
+            let mut quote: Option<u8> = None;
+            for byte in bytes.get(..pos).unwrap_or_default() {
+                match quote {
+                    Some(open) if *byte == open => quote = None,
+                    Some(_) => {}
+                    None if matches!(byte, b'"' | b'\'') => quote = Some(*byte),
+                    None => {}
+                }
+            }
+            quote.is_some()
+        };
+        if before_ok && !in_quotes && after.starts_with('=') {
+            break after;
+        }
+        from = pos + attr_name.len();
     };
-    let rest = tag_lower
-        .get(pos + "colspan".len()..)
-        .unwrap_or_default()
-        .trim_start();
     let Some(rest) = rest.strip_prefix('=') else {
-        return 1;
+        return Some(usize::MAX);
     };
     let rest = rest.trim_start().trim_start_matches(['"', '\'']);
     let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
-    digits.parse::<usize>().unwrap_or(1).clamp(1, 64)
+    digits
+        .parse::<usize>()
+        .ok()
+        .filter(|span| *span > 0)
+        .map_or(Some(usize::MAX), |span| Some(span.min(64)))
 }
 
 /// Visible text of a cell: tags stripped, entities decoded,
 /// whitespace (including `&nbsp;`) collapsed to single spaces.
 fn cell_text(html: &str) -> String {
+    let lower = html.to_ascii_lowercase();
     let mut out = String::with_capacity(html.len());
     let mut i = 0;
     while i < html.len() {
         match html.get(i..).unwrap_or_default().chars().next() {
             Some('<') => {
-                i = tag_end(html, i).map_or(html.len(), |end| end + 1);
+                let (name, closing) = tag_name(&lower, i);
+                let end = tag_end(html, i).map_or(html.len(), |end| end + 1);
+                let raw = matches!(
+                    name,
+                    "script"
+                        | "style"
+                        | "textarea"
+                        | "select"
+                        | "template"
+                        | "noscript"
+                        | "title"
+                        | "xmp"
+                        | "iframe"
+                        | "noembed"
+                        | "noframes"
+                );
+                let hidden = !closing
+                    && !name.is_empty()
+                    && is_hidden_tag(lower.get(i..end).unwrap_or_default());
+                if !closing && (raw || hidden) {
+                    // Raw-text and hidden content inside a cell is
+                    // not printed cell text: a scripted/hidden
+                    // figure must not join the visible amount/name.
+                    let close = format!("</{name}");
+                    i = lower
+                        .get(end..)
+                        .and_then(|tail| tail.find(&close))
+                        .map_or(html.len(), |pos| {
+                            let close_at = end + pos;
+                            tag_end(html, close_at).map_or(html.len(), |e| e + 1)
+                        });
+                } else {
+                    i = end;
+                }
                 out.push(' ');
             }
             Some('&') => {

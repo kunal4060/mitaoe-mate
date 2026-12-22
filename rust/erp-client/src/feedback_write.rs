@@ -168,11 +168,22 @@ pub struct FeedbackOption {
 }
 
 /// The student's answer to one field, keyed by served field name.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// `Debug` shows the shape only: answers never appear in logs.
+#[derive(Clone, PartialEq, Eq)]
 pub enum FeedbackAnswer {
     Choice(String),
     Choices(Vec<String>),
     Text(String),
+}
+
+impl fmt::Debug for FeedbackAnswer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Choice(_) => f.write_str("Choice(<redacted>)"),
+            Self::Choices(values) => write!(f, "Choices({} values)", values.len()),
+            Self::Text(text) => write!(f, "Text({} chars)", text.chars().count()),
+        }
+    }
 }
 
 /// One discovered field, ready to render and to map back.
@@ -360,7 +371,7 @@ enum RawKind {
     Forbidden,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 struct RawControl {
     kind: RawKind,
     input_type: String,
@@ -369,6 +380,12 @@ struct RawControl {
     value: String,
     checked: bool,
     disabled: bool,
+    readonly: bool,
+    formaction: Option<String>,
+    /// `formmethod`/`formenctype`/`formtarget`/`form` present:
+    /// the browser would submit differently (or elsewhere) than
+    /// the form element says, so discovery refuses.
+    submit_override: bool,
     required_attr: bool,
     aria_required: Option<bool>,
     data_val_required: bool,
@@ -394,8 +411,11 @@ struct RawOption {
     disabled: bool,
 }
 
-#[derive(Debug, Default)]
+#[derive(Default)]
 struct RawForm {
+    /// More controls were served than discovery scans: the schema
+    /// would be incomplete, so building it must refuse.
+    controls_truncated: bool,
     action: Option<String>,
     method: Option<String>,
     enctype: Option<String>,
@@ -429,21 +449,24 @@ fn collapse(text: &str) -> String {
 }
 
 fn attr_bool(event: &Event, name: &str) -> bool {
-    // Presence is the signal for boolean attributes; `="false"` is
-    // the one spelling that negates it.
-    event
-        .attr(name)
-        .is_some_and(|value| !value.eq_ignore_ascii_case("false"))
+    // HTML boolean attributes are true by presence alone:
+    // `disabled="false"` still disables in every browser, so
+    // reading it as enabled would submit a disabled control.
+    event.attr(name).is_some()
 }
 
 fn raw_control(event: &Event, kind: RawKind, input_type: &str) -> RawControl {
     let unread_validation = match event {
         Event::StartTag { attrs, .. } => attrs.iter().any(|(name, _)| {
-            name.starts_with("data-val-")
+            (name.starts_with("data-val-")
                 && !matches!(
                     name.as_str(),
                     "data-val-required" | "data-val-length-max" | "data-val-length"
-                )
+                ))
+                // Native constraint attributes this code does not
+                // evaluate: preparing must refuse rather than
+                // submit a value the browser would have blocked.
+                || matches!(name.as_str(), "pattern" | "minlength" | "min" | "max" | "step")
         }),
         _ => false,
     };
@@ -458,6 +481,11 @@ fn raw_control(event: &Event, kind: RawKind, input_type: &str) -> RawControl {
         value: event.attr("value").unwrap_or_default().to_string(),
         checked: attr_bool(event, "checked"),
         disabled: attr_bool(event, "disabled"),
+        readonly: attr_bool(event, "readonly"),
+        formaction: event.attr("formaction").map(str::to_string),
+        submit_override: ["formmethod", "formenctype", "formtarget", "form"]
+            .iter()
+            .any(|attr| event.attr(attr).is_some()),
         required_attr: attr_bool(event, "required"),
         aria_required: event
             .attr("aria-required")
@@ -495,6 +523,12 @@ fn collect_forms(html: &str) -> Vec<RawForm> {
     let mut open_option: Option<RawOption> = None;
     let mut open_textarea: Option<usize> = None;
     let mut open_button: Option<usize> = None;
+    // Browser disabled semantics beyond the control's own
+    // attribute: a disabled <fieldset> disables its controls and
+    // a disabled <optgroup> its options. Without this the schema
+    // would offer (and submit) controls the browser never sends.
+    let mut fieldset_disabled: Vec<bool> = Vec::new();
+    let mut optgroup_disabled = 0usize;
 
     let finish_option =
         |form: &mut RawForm, select: Option<usize>, option: &mut Option<RawOption>| {
@@ -508,10 +542,7 @@ fn collect_forms(html: &str) -> Vec<RawForm> {
 
     for event in &events {
         match event {
-            Event::StartTag { name, .. } if name == "form" => {
-                if let Some(form) = current.take() {
-                    forms.push(form);
-                }
+            Event::StartTag { name, .. } if name == "form" && current.is_none() => {
                 current = Some(RawForm {
                     action: event.attr("action").map(str::to_string),
                     method: event.attr("method").map(str::to_string),
@@ -535,6 +566,20 @@ fn collect_forms(html: &str) -> Vec<RawForm> {
                 open_select = None;
                 open_textarea = None;
                 open_button = None;
+            }
+            Event::StartTag { name, .. } if name == "fieldset" => {
+                fieldset_disabled.push(attr_bool(event, "disabled"));
+            }
+            Event::EndTag { name } if name == "fieldset" => {
+                fieldset_disabled.pop();
+            }
+            Event::StartTag { name, .. } if name == "optgroup" => {
+                if attr_bool(event, "disabled") {
+                    optgroup_disabled += 1;
+                }
+            }
+            Event::EndTag { name } if name == "optgroup" => {
+                optgroup_disabled = optgroup_disabled.saturating_sub(1);
             }
             Event::StartTag { name, .. } if name == "label" => {
                 if let Some(form) = current.as_mut() {
@@ -561,6 +606,7 @@ fn collect_forms(html: &str) -> Vec<RawForm> {
                     continue;
                 };
                 if form.controls.len() >= MAX_CONTROLS {
+                    form.controls_truncated = true;
                     continue;
                 }
                 let input_type = event.attr("type").unwrap_or("text").to_ascii_lowercase();
@@ -576,6 +622,7 @@ fn collect_forms(html: &str) -> Vec<RawForm> {
                 };
                 let mut control = raw_control(event, kind, &input_type);
                 control.preceding_text = last_text.clone();
+                control.disabled |= fieldset_disabled.iter().any(|d| *d);
                 control.wrapping_label = label_stack.last().map(|(_, _, idx)| *idx);
                 form.controls.push(control);
                 pending_following = Some(form.controls.len() - 1);
@@ -586,11 +633,13 @@ fn collect_forms(html: &str) -> Vec<RawForm> {
                     continue;
                 };
                 if form.controls.len() >= MAX_CONTROLS {
+                    form.controls_truncated = true;
                     continue;
                 }
                 let multiple = attr_bool(event, "multiple");
                 let mut control = raw_control(event, RawKind::Select { multiple }, "select");
                 control.preceding_text = last_text.clone();
+                control.disabled |= fieldset_disabled.iter().any(|d| *d);
                 control.wrapping_label = label_stack.last().map(|(_, _, idx)| *idx);
                 form.controls.push(control);
                 open_select = Some(form.controls.len() - 1);
@@ -611,7 +660,7 @@ fn collect_forms(html: &str) -> Vec<RawForm> {
                         value: event.attr("value").map(str::to_string),
                         label: String::new(),
                         selected: attr_bool(event, "selected"),
-                        disabled: attr_bool(event, "disabled"),
+                        disabled: attr_bool(event, "disabled") || optgroup_disabled > 0,
                     });
                 }
             }
@@ -625,10 +674,12 @@ fn collect_forms(html: &str) -> Vec<RawForm> {
                     continue;
                 };
                 if form.controls.len() >= MAX_CONTROLS {
+                    form.controls_truncated = true;
                     continue;
                 }
                 let mut control = raw_control(event, RawKind::TextArea, "textarea");
                 control.preceding_text = last_text.clone();
+                control.disabled |= fieldset_disabled.iter().any(|d| *d);
                 control.wrapping_label = label_stack.last().map(|(_, _, idx)| *idx);
                 form.controls.push(control);
                 open_textarea = Some(form.controls.len() - 1);
@@ -642,6 +693,7 @@ fn collect_forms(html: &str) -> Vec<RawForm> {
                     continue;
                 };
                 if form.controls.len() >= MAX_CONTROLS {
+                    form.controls_truncated = true;
                     continue;
                 }
                 let button_type = event.attr("type").unwrap_or("submit").to_ascii_lowercase();
@@ -652,6 +704,7 @@ fn collect_forms(html: &str) -> Vec<RawForm> {
                 };
                 let mut control = raw_control(event, kind, "button");
                 control.preceding_text = last_text.clone();
+                control.disabled |= fieldset_disabled.iter().any(|d| *d);
                 form.controls.push(control);
                 open_button = Some(form.controls.len() - 1);
                 pending_following = open_button;
@@ -672,27 +725,41 @@ fn collect_forms(html: &str) -> Vec<RawForm> {
                 let collapsed = collapse(text);
                 if let Some(form) = current.as_mut() {
                     for (_, buffer, _) in label_stack.iter_mut() {
-                        buffer.push(' ');
-                        buffer.push_str(text);
+                        // Capped: nested labels over a huge page
+                        // must not grow buffers quadratically.
+                        if buffer.len() < 4_096 {
+                            buffer.push(' ');
+                            buffer.push_str(text);
+                        }
                     }
                     if let Some(option) = open_option.as_mut() {
-                        option.label.push(' ');
-                        option.label.push_str(text);
+                        if option.label.len() < 4_096 {
+                            option.label.push(' ');
+                            option.label.push_str(text);
+                        }
                     } else if let Some(idx) = open_textarea {
-                        if let Some(control) = form.controls.get_mut(idx) {
+                        if let Some(control) = form.controls.get_mut(idx)
+                            && control.value.len() < MAX_TEXT_ANSWER_CHARS + 1
+                        {
                             control.value.push_str(text);
                         }
                     } else if let Some(idx) = pending_following
                         && let Some(control) = form.controls.get_mut(idx)
                     {
-                        if !control.following_text.is_empty() && !collapsed.is_empty() {
-                            control.following_text.push(' ');
+                        if control.following_text.len() < 4_096 {
+                            if !control.following_text.is_empty() && !collapsed.is_empty() {
+                                control.following_text.push(' ');
+                            }
+                            control.following_text.push_str(&collapsed);
                         }
-                        control.following_text.push_str(&collapsed);
                     }
                 }
                 if !collapsed.is_empty() && open_option.is_none() {
-                    last_text = collapsed;
+                    // Capped: preceding_text is cloned per control,
+                    // so an uncapped page-sized text node would be
+                    // copied once per control (parser DoS). A label
+                    // this long is refused by check_label anyway.
+                    last_text = collapsed.chars().take(MAX_LABEL_CHARS + 1).collect();
                 }
             }
             _ => {}
@@ -786,7 +853,10 @@ fn already_submitted_message(html: &str) -> Option<String> {
     .into_iter()
     .find(|sentence| {
         let lower = sentence.to_ascii_lowercase();
-        lower.contains("feedback") || lower.contains("submitted")
+        // "not already submitted" is the opposite claim.
+        !lower.contains("not already")
+            && !lower.contains("n't already")
+            && (lower.contains("feedback") || lower.contains("submitted"))
     })
 }
 
@@ -895,23 +965,37 @@ fn build_schema(
             .trim()
             .eq_ignore_ascii_case("application/x-www-form-urlencoded")
     {
+        return Err(discovery("form enctype is not a plain form post; refusing"));
+    }
+    if form.controls_truncated {
         return Err(discovery(format!(
-            "form enctype {enctype:?} is not a plain form post; refusing"
+            "form prints more than {MAX_CONTROLS} controls; refusing an incomplete schema"
         )));
     }
     for control in &form.controls {
+        if control.formaction.is_some() || control.submit_override {
+            return Err(discovery(
+                "a control overrides the form action/method/enctype/target                  (formaction/formmethod/formenctype/formtarget/form); refusing to guess its target",
+            ));
+        }
         if control.kind == RawKind::Forbidden {
-            return Err(discovery(format!(
-                "form carries a {} input; refusing to submit around it",
-                control.input_type
-            )));
+            return Err(discovery(match control.input_type.as_str() {
+                "file" => "form carries a file input; refusing to submit around it",
+                "password" => "form carries a password input; refusing to submit around it",
+                "image" => "form carries an image input; refusing to submit around it",
+                _ => {
+                    "form carries an input type this app cannot collect; refusing to submit around it"
+                }
+            }));
         }
     }
     let action = match &form.action {
         Some(action) if !action.trim().is_empty() => origin
             .resolve(page_url, action)
             .ok_or_else(|| discovery("form action is off the ERP origin"))?,
-        _ => page_url.to_string(),
+        _ => origin
+            .resolve(page_url, page_url)
+            .ok_or_else(|| discovery("form page is off the ERP origin"))?,
     };
 
     // Submit control: exactly one, or exactly one printed as the
@@ -922,7 +1006,10 @@ fn build_schema(
         .filter(|c| c.kind == RawKind::Submit && !c.disabled)
         .collect();
     let submit_label = |c: &RawControl| -> String {
-        let printed = if !c.following_text.is_empty() {
+        // An <input type=submit> is labelled by its value (the
+        // text after it is the next question); a <button> by its
+        // printed content.
+        let printed = if c.input_type == "button" && !c.following_text.is_empty() {
             c.following_text.clone()
         } else {
             c.value.clone()
@@ -966,7 +1053,9 @@ fn build_schema(
     for control in &form.controls {
         match control.kind {
             RawKind::Hidden => {
-                if let Some(name) = &control.name {
+                if !control.disabled
+                    && let Some(name) = &control.name
+                {
                     order.push(SchemaItem::Hidden(hidden_fields.len()));
                     hidden_fields.push((name.clone(), control.value.clone()));
                 }
@@ -1020,8 +1109,7 @@ fn build_schema(
                         .any(|existing| existing.value == option.value)
                     {
                         return Err(discovery(format!(
-                            "field {name} prints option value {:?} twice; refusing",
-                            option.value
+                            "field {name} prints an option value twice; refusing"
                         )));
                     }
                     if field.options.len() >= MAX_OPTIONS_PER_FIELD {
@@ -1122,13 +1210,26 @@ fn build_schema(
                     })
                     .collect();
                 for option in &options {
-                    check_label(&option.label, "a printed option")?;
+                    // A blank placeholder option (empty value,
+                    // empty label) is a printed choice, not drift.
+                    if !(option.value.is_empty() && option.label.is_empty()) {
+                        check_label(&option.label, "a printed option")?;
+                    }
+                }
+                let mut seen_values: Vec<&str> = Vec::new();
+                for option in &options {
+                    if seen_values.contains(&option.value.as_str()) {
+                        return Err(discovery(format!(
+                            "field {name} prints an option value twice; refusing"
+                        )));
+                    }
+                    seen_values.push(option.value.as_str());
                 }
                 let selected: Vec<String> = control
                     .options
                     .iter()
                     .zip(&options)
-                    .filter(|(raw, _)| raw.selected)
+                    .filter(|(raw, opt)| raw.selected && !opt.disabled)
                     .map(|(_, opt)| opt.value.clone())
                     .collect();
                 let kind = if multiple {
@@ -1138,13 +1239,16 @@ fn build_schema(
                 };
                 let prefilled = if multiple {
                     (!selected.is_empty()).then_some(FeedbackAnswer::Choices(selected))
-                } else if let Some(first) = selected.first() {
-                    Some(FeedbackAnswer::Choice(first.clone()))
+                } else if let Some(last) = selected.last() {
+                    // Single-select: the last selected option wins
+                    // in a browser, not the first.
+                    Some(FeedbackAnswer::Choice(last.clone()))
                 } else {
-                    // A browser submits the first option when none
-                    // is marked selected.
+                    // A browser submits the first enabled option
+                    // when none is marked selected.
                     options
-                        .first()
+                        .iter()
+                        .find(|opt| !opt.disabled)
                         .map(|opt| FeedbackAnswer::Choice(opt.value.clone()))
                 };
                 group_index.insert(name.clone(), fields.len());
@@ -1162,6 +1266,15 @@ fn build_schema(
                 });
             }
             RawKind::Text | RawKind::TextArea => {
+                if control.readonly && !control.disabled {
+                    // Readonly is the ERP's printed fact: it
+                    // travels exactly as served, never editable.
+                    if let Some(name) = &control.name {
+                        order.push(SchemaItem::Hidden(hidden_fields.len()));
+                        hidden_fields.push((name.clone(), control.value.clone()));
+                    }
+                    continue;
+                }
                 if control.disabled || control.input_type == "date" {
                     // A disabled text field is printed information,
                     // not an answer. A date input's semantics are
@@ -1279,12 +1392,20 @@ pub fn discover_feedback_page(
                 .to_ascii_lowercase()
             })
             .collect();
-        let payment_shaped = action.contains("payment")
-            || action.contains("paynow")
+        let payment_shaped = [
+            "payment", "paynow", "pay-now", "pay_now", "checkout", "hdfc", "gateway",
+        ]
+        .iter()
+        .any(|needle| action.contains(needle))
             || labels.iter().any(|label| {
                 [
                     "pay now",
                     "card number",
+                    "cardnumber",
+                    "card_number",
+                    "credit card",
+                    "debit card",
+                    "cvv",
                     "upi id",
                     "amount payable",
                     "online payment",
@@ -1364,10 +1485,22 @@ pub fn discover_feedback_page(
 /// One confirmation-screen line: printed label → chosen printed
 /// option label / entered text. `None` display = left blank
 /// (only possible for a printed-optional field).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct FeedbackSummaryLine {
     pub label: String,
     pub display: Option<String>,
+}
+
+impl fmt::Debug for FeedbackSummaryLine {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FeedbackSummaryLine")
+            .field("label", &self.label)
+            .field(
+                "display_chars",
+                &self.display.as_ref().map(|d| d.chars().count()),
+            )
+            .finish()
+    }
 }
 
 /// A confirmed submission, ready for its one POST. Not `Clone`:
@@ -1458,7 +1591,7 @@ impl FeedbackFormSchema {
                 (FeedbackFieldKind::SingleChoice, FeedbackAnswer::Choice(value)) => {
                     match field.options.iter().find(|opt| &opt.value == value) {
                         None => problems.push(format!(
-                            "\"{}\": value {value:?} is not one of the printed options",
+                            "\"{}\": that value is not one of the printed options",
                             field.label
                         )),
                         Some(option) if option.disabled => problems.push(format!(
@@ -1472,13 +1605,12 @@ impl FeedbackFormSchema {
                     let mut seen: Vec<&String> = Vec::new();
                     for value in values {
                         if seen.contains(&value) {
-                            problems
-                                .push(format!("\"{}\": value {value:?} chosen twice", field.label));
+                            problems.push(format!("\"{}\": a value was chosen twice", field.label));
                         }
                         seen.push(value);
                         match field.options.iter().find(|opt| &opt.value == value) {
                             None => problems.push(format!(
-                                "\"{}\": value {value:?} is not one of the printed options",
+                                "\"{}\": that value is not one of the printed options",
                                 field.label
                             )),
                             Some(option) if option.disabled => problems.push(format!(
@@ -1683,6 +1815,13 @@ impl PreparedFeedback {
                 });
             }
         };
+        if !response.within_caps(MAX_RESPONSE_BODY_BYTES) {
+            return Ok(FeedbackOutcome::Unknown {
+                reason: "the ERP's answer was too large to read; \
+                         check the feedback status before trying again"
+                    .to_string(),
+            });
+        }
         Ok(classify_submit_response(response.status, &response.body))
     }
 }
@@ -1714,11 +1853,7 @@ fn classify_submit_response(status: u16, body: &[u8]) -> FeedbackOutcome {
                 .to_string(),
         };
     }
-    if let Some(message) = already_submitted_message(&html) {
-        return FeedbackOutcome::Submitted {
-            printed_message: message,
-        };
-    }
+    let already = already_submitted_message(&html);
     let success = printed_sentences(
         &html,
         &[
@@ -1727,14 +1862,14 @@ fn classify_submit_response(status: u16, body: &[u8]) -> FeedbackOutcome {
             "feedback submitted",
             "successfully recorded",
             "thank you for your feedback",
-            "feedback has been",
+            "feedback has been submitted",
+            "feedback has been recorded",
         ],
     );
-    if let Some(message) = success.into_iter().next() {
-        return FeedbackOutcome::Submitted {
-            printed_message: message,
-        };
-    }
+    let success = success.into_iter().find(|sentence| {
+        let lower = sentence.to_ascii_lowercase();
+        !lower.contains("not successfully") && !lower.contains("not submitted")
+    });
     let rejection = printed_sentences(
         &html,
         &[
@@ -1747,7 +1882,24 @@ fn classify_submit_response(status: u16, body: &[u8]) -> FeedbackOutcome {
             "not submitted",
         ],
     );
-    if let Some(message) = rejection.into_iter().next() {
+    let rejection = rejection.into_iter().next();
+    // Success wording beside validation wording (a banner for
+    // another course over a re-printed form) proves neither:
+    // claiming Submitted there would tell the student a rejected
+    // feedback landed.
+    if (already.is_some() || success.is_some()) && rejection.is_some() {
+        return FeedbackOutcome::Unknown {
+            reason: "the ERP's answer carries both success and validation wording; \
+                     check the feedback status before trying again"
+                .to_string(),
+        };
+    }
+    if let Some(message) = already.or(success) {
+        return FeedbackOutcome::Submitted {
+            printed_message: message,
+        };
+    }
+    if let Some(message) = rejection {
         return FeedbackOutcome::Rejected {
             printed_message: message,
         };

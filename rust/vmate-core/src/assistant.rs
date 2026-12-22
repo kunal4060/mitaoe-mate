@@ -10,7 +10,7 @@ use crate::Core;
 use crate::now::{self};
 use vmate_domain::now::AssistantAsk;
 use vmate_domain::now::ClassUp;
-use vmate_domain::pages::mess_menu::{Meal, MessMenu, read_mess_menu};
+use vmate_domain::pages::mess_menu::{Meal, MessMenu, read_mess_menu, window_at};
 use vmate_domain::policy::settings_rows::MealWindow;
 use vtop_analytics::outing::OutingKind;
 use vtop_analytics::records::{ClassKind, ClassSlot};
@@ -63,7 +63,14 @@ impl Core {
                 for (i, g) in groups.into_iter().enumerate() {
                     let opened = include_past && i32::try_from(i).ok() == opens;
                     for p in g.papers {
-                        let ends = p.end.or(p.start).unwrap_or(1440);
+                        // A corrupt end before the start (or a 0
+                        // placeholder) must not call a paper that is
+                        // sitting now already over.
+                        let ends = [p.end, p.start]
+                            .into_iter()
+                            .flatten()
+                            .max()
+                            .unwrap_or(1440);
                         let ahead = p
                             .day
                             .is_none_or(|d| d > today || (d == today && ends > minute));
@@ -88,6 +95,8 @@ impl Core {
                 .unwrap_or_default()
                 .into_iter()
                 .map(|m| {
+                    let (weighted, max_weighted) =
+                        assessed_totals(insights, m.weighted, m.max_weighted);
                     let assessments: Vec<Value> = m
                         .assessments
                         .into_iter()
@@ -98,16 +107,21 @@ impl Core {
                                 a.reported_weighted
                             };
                             json!({
-                                "title": a.title, "scored": a.scored, "max": a.max,
-                                "weightage": a.weightage, "weighted": weighted, "status": a.status,
+                                "title": a.title, "scored": sane_figure(a.scored),
+                                "max": assessment_max(a.max),
+                                "weightage": sane_figure(a.weightage),
+                                "weighted": sane_figure(weighted), "status": a.status,
                             })
                         })
                         .collect();
                     json!({
                         "course": m.name, "code": m.code, "lab": m.kind == ClassKind::Lab,
-                        "weighted": if insights { m.weighted } else { 0.0 },
-                        "maxWeighted": if insights { m.max_weighted } else { 0.0 },
-                        "percent": m.percent.filter(|_| insights),
+                        // Withheld/unassessed is null, never 0: "weighted
+                        // 0 of 0" reads as scored nothing, not insights-off
+                        // or nothing assessed yet (as canMiss).
+                        "weighted": weighted,
+                        "maxWeighted": max_weighted,
+                        "percent": sane_figure(m.percent.filter(|_| insights)),
                         "assessments": assessments,
                     })
                 })
@@ -192,7 +206,10 @@ impl Core {
                 days_from_today,
             } => {
                 let day = today.saturating_add(days_from_today.clamp(-3660, 3660));
-                let (year, month, _) = civil_date(i64::from(day));
+                // The menu's year is inferred nearest to *today*, not to
+                // the day asked about: passing the target day made a
+                // year-less October menu "cover" next October too.
+                let (year, month, _) = civil_date(i64::from(today));
                 let settings = self.settings();
                 read_mess_menu(tables, name, year as i32, month as i32).map_or(
                     Value::Null,
@@ -255,7 +272,10 @@ impl Core {
                     // Withheld is null, never 0: "can miss 0" is a real
                     // verdict (don't skip), not the skip-advice-off state.
                     "canMiss": skips.then(|| p.can_miss.max(0)),
-                    "mustAttend": p.must_attend, "bestPercent": p.best_percent,
+                    // A negative must-attend is drift, not a verdict;
+                    // best percent clamps to the day, as attendance does.
+                    "mustAttend": p.must_attend.filter(|n| *n >= 0),
+                    "bestPercent": p.best_percent.is_finite().then(|| p.best_percent.clamp(0.0, 100.0)),
                     "advice": advice, "debarred": a.is_some_and(|a| a.debarred),
                 })
             })
@@ -265,23 +285,41 @@ impl Core {
 
 /// `day`'s meals on the picked sheet; null when the menu doesn't cover that day.
 fn mess_day(menu: &MessMenu, picked: Option<&str>, windows: &[MealWindow], day: i32) -> Value {
+    let (year, month, dom) = civil_date(i64::from(day));
+    let (year, month, dom) = (year as i32, month as i32, dom as i32);
+    // A sheet covers `day` when its own month (a workbook can carry
+    // another month's sheet first, which is all `menu.month` names) and
+    // the menu's year match: last October's menu does not cover this
+    // October.
+    let covers = |sheet: &vmate_domain::pages::mess_menu::MessSheet| {
+        sheet.month.or(menu.month).is_none_or(|m| m == month)
+            && menu.year.is_none_or(|y| y == year)
+            && sheet.has_day(dom)
+    };
+    // The picked sheet when it is still there (even if it does not cover
+    // the day: the student's pick is not silently swapped); with no pick,
+    // or a pick the workbook no longer carries, the first sheet that
+    // covers the day instead of blindly the first sheet, which may be
+    // another month's and would answer null for a covered day.
     let Some(sheet) = menu
         .sheets
         .iter()
         .find(|s| Some(s.name.as_str()) == picked)
+        .or_else(|| menu.sheets.iter().find(|s| covers(s)))
         .or_else(|| menu.sheets.first())
     else {
         return Value::Null;
     };
-    let (_, month, dom) = civil_date(i64::from(day));
-    let (month, dom) = (month as i32, dom as i32);
-    if menu.month.is_some_and(|m| m != month) || !sheet.has_day(dom) {
+    if !covers(sheet) {
         return Value::Null;
     }
-    let meals: Vec<Value> = [Meal::Breakfast, Meal::Lunch, Meal::Snacks, Meal::Dinner]
+    // `window_at`, not a zip: saved timings may hold fewer than four
+    // windows (a legacy two-window file is valid), and zipping silently
+    // dropped Snacks/Dinner instead of falling back to their defaults.
+    let meals: Vec<Value> = Meal::ALL
         .into_iter()
-        .zip(windows)
-        .map(|(meal, w)| {
+        .map(|meal| {
+            let w = window_at(windows, meal);
             let dishes: Vec<Value> = sheet
                 .items_for(dom, meal)
                 .into_iter()
@@ -327,6 +365,35 @@ fn snake(name: &str) -> String {
     out
 }
 
+/// Course weighted totals the assistant may relay: null with insights
+/// off, and null before anything is assessed (`max_weighted` 0), where
+/// "0 of 0" would read as scored nothing. A non-finite figure is drift,
+/// never a total.
+fn assessed_totals(insights: bool, weighted: f64, max_weighted: f64) -> (Option<f64>, Option<f64>) {
+    if insights
+        && weighted.is_finite()
+        && weighted >= 0.0
+        && max_weighted.is_finite()
+        && max_weighted > 0.0
+    {
+        (Some(weighted), Some(max_weighted))
+    } else {
+        (None, None)
+    }
+}
+
+/// A marks figure the assistant may relay: a negative or non-finite
+/// value is corrupt-cache drift, relayed as null, never as a score.
+fn sane_figure(figure: Option<f64>) -> Option<f64> {
+    figure.filter(|figure| figure.is_finite() && *figure >= 0.0)
+}
+
+/// An assessment's maximum: the producer encodes an omitted maximum as
+/// 0, which is no denominator, so it relays as null, never "out of 0".
+fn assessment_max(max: f64) -> Option<f64> {
+    (max.is_finite() && max > 0.0).then_some(max)
+}
+
 /// The attendance percent the assistant may relay. No figure is null,
 /// never 0: a course with nothing held, or no ERP-reported percent with
 /// insights off, must not read as 0% attendance. With insights on the
@@ -347,7 +414,11 @@ fn attendance_percent(
     }
     // The reported figure is the producer's `percent` whenever ERP
     // printed one; the computed figure only fills in under insights.
-    let figure = reported_percent.or_else(|| (insights && sessions_held > 0).then_some(percent));
+    // A non-finite reported figure is drift, not a printed percent: it
+    // must not block the computed fallback under insights.
+    let figure = reported_percent
+        .filter(|p| p.is_finite())
+        .or_else(|| (insights && sessions_held > 0).then_some(percent));
     figure
         .filter(|p| p.is_finite())
         .map(|p| p.clamp(0.0, 100.0))

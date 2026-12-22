@@ -153,16 +153,22 @@ data class AppPalette(
             return of(s, dark, accent, List(4) { turnedTone(it, hue, dark) })
         }
 
-        internal fun of(s: ColorScheme, dark: Boolean, accent: Tone, status: List<Tone>) = AppPalette(
-            accent = accent.base,
-            onAccent = if (dark) s.surface else s.onPrimary,
-            accentTone = accent,
-            success = status[0],
-            warning = status[1],
-            danger = status[2],
-            lab = status[3],
-            shadow = if (dark) Color.Transparent else s.scrim.copy(alpha = 0.06f),
-        )
+        internal fun of(s: ColorScheme, dark: Boolean, accent: Tone, status: List<Tone>): AppPalette {
+            // A short status list crashed composition on status[3]; a
+            // missing tone falls back to the accent instead of taking the
+            // theme (and the screen under it) down.
+            fun tone(i: Int) = status.getOrNull(i) ?: accent
+            return AppPalette(
+                accent = accent.base,
+                onAccent = if (dark) s.surface else s.onPrimary,
+                accentTone = accent,
+                success = tone(0),
+                warning = tone(1),
+                danger = tone(2),
+                lab = tone(3),
+                shadow = if (dark) Color.Transparent else s.scrim.copy(alpha = 0.06f),
+            )
+        }
     }
 }
 

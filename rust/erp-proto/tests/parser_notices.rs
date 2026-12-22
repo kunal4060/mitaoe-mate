@@ -7,8 +7,21 @@
 //! are the fallback for marked bodies. `Option` = "ERP didn't
 //! show it", never an empty string.
 
+use erp_proto::error::ErpError;
 use erp_proto::parsers::notices::parse_notices;
 use erp_proto::types::{Notice, NoticeAttachment};
+
+/// Drift must be the typed layout error naming this page: a bare
+/// `is_err()` would also pass a wrong-page/helper error.
+fn assert_layout<T: std::fmt::Debug>(result: Result<T, ErpError>) {
+    match result {
+        Err(ErpError::UnrecognisedLayout { page, detail }) => {
+            assert_eq!(page, "notices", "layout error must name the page");
+            assert!(!detail.is_empty(), "layout error must say what drifted");
+        }
+        other => panic!("expected UnrecognisedLayout for notices, got {other:?}"),
+    }
+}
 
 const NOW: u64 = 1_767_225_600;
 
@@ -178,7 +191,7 @@ fn missing_or_blank_title_is_layout_drift() {
         "<li data-mock-row=\"notice\" data-date=\"2026-12-10\"></li>",
         "<li data-mock-row=\"notice\" data-title=\"  \"></li>",
     ] {
-        assert!(parse_notices(&page(row), NOW).is_err(), "{row}");
+        assert_layout(parse_notices(&page(row), NOW));
     }
 }
 
@@ -186,7 +199,7 @@ fn missing_or_blank_title_is_layout_drift() {
 fn unrecognised_layout_errors_and_empty_widget_is_empty() {
     // A label with no row container is unrecognised layout: it must
     // fail loudly, never parse as "no notices" and overwrite a cache.
-    assert!(parse_notices("<html><body>Notice/News</body></html>", NOW).is_err());
+    assert_layout(parse_notices("<html><body>Notice/News</body></html>", NOW));
     let data = parse_notices(&page(""), NOW).expect("empty widget parses");
     assert!(data.notices.is_empty());
     assert_eq!(data.fetched_at_unix, NOW);
@@ -280,7 +293,7 @@ fn real_scoped_no_records_is_empty_other_widgets_is_not() {
     // Notice/News' empty state: drift, never silent empty.
     let html = "<div><h3>Notice/News</h3></div>\
                 <div><h3>Holiday Details</h3><p>No records to display</p></div>";
-    assert!(parse_notices(html, NOW).is_err());
+    assert_layout(parse_notices(html, NOW));
 }
 
 #[test]
@@ -313,20 +326,14 @@ fn real_unrecognised_layout_errors_never_silent_empty() {
     // No widget heading, a heading with no blocks/empty state, and
     // a synonym heading are all drift — none may overwrite a good
     // cache as empty. (A notices table is not the captured shape.)
-    assert!(parse_notices("<html><body>Welcome</body></html>", NOW).is_err());
-    assert!(parse_notices("<html><body>Notice/News</body></html>", NOW).is_err());
-    assert!(
-        parse_notices(
-            "<div><h3>Notice/News</h3><p>Something changed</p></div>",
-            NOW
-        )
-        .is_err()
-    );
-    assert!(
-        parse_notices(
-            "<div><h3>Notices</h3><article><a href=\"/enc\">Mock title</a></article></div>",
-            NOW
-        )
-        .is_err()
-    );
+    assert_layout(parse_notices("<html><body>Welcome</body></html>", NOW));
+    assert_layout(parse_notices("<html><body>Notice/News</body></html>", NOW));
+    assert_layout(parse_notices(
+        "<div><h3>Notice/News</h3><p>Something changed</p></div>",
+        NOW,
+    ));
+    assert_layout(parse_notices(
+        "<div><h3>Notices</h3><article><a href=\"/enc\">Mock title</a></article></div>",
+        NOW,
+    ));
 }

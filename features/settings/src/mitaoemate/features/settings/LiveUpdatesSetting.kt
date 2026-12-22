@@ -24,6 +24,7 @@ import com.composables.icons.lucide.ExternalLink
 import com.composables.icons.lucide.GraduationCap
 import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.Bell
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import mitaoemate.core.CustomRow
 import mitaoemate.core.LiveUpdateKind
@@ -44,6 +45,11 @@ import mitaoemate.ui.rememberOnResume
 @Composable
 fun LiveUpdatesSetting() {
     if (!Platform.actions.capabilities.liveUpdates) return
+    // Capability is per-platform (all Android); support is per-device
+    // (Android 16+). Rows are gated on both upstream, but this entry point
+    // is also called directly from onboarding, so gate here too rather
+    // than offering kinds that can never post on this device.
+    if (!LocalSettingsEnv.current.liveUpdatesSupported()) return
     SettingsRows(SettingsPage.LIVE_UPDATES) {
         when (it) {
             CustomRow.LIVE_UPDATE_KINDS -> LiveUpdateKinds()
@@ -62,6 +68,7 @@ fun LiveUpdatesSetting() {
 fun AllowLiveUpdates() {
     if (!Platform.actions.capabilities.liveUpdates) return
     val env = LocalSettingsEnv.current
+    if (!env.liveUpdatesSupported()) return
     val openLiveUpdates = rememberOpenLiveUpdatesSettings()
     val promotable by rememberOnResume(true) { env.liveUpdatesPromotable() }
     if (!promotable) GroupItem(
@@ -86,9 +93,13 @@ private val savingKinds = mutableSetOf<LiveUpdateKind>()
 fun LiveUpdateKinds() {
     if (!Platform.actions.capabilities.liveUpdates) return
     val env = LocalSettingsEnv.current
+    if (!env.liveUpdatesSupported()) return
     val haptics = rememberHaptics()
     val s = Settings.current
     val motion = MaterialTheme.motionScheme
+    // Classes and exams only: there are no outing live updates in MITAOE Mate.
+    val kinds = LiveUpdateKind.entries.filter { it != LiveUpdateKind.OUTINGS }
+    if (kinds.isEmpty()) return
     AnimatedVisibility(
         s.liveUpdates,
         enter = expandVertically(motion.defaultSpatialSpec(), Alignment.Top) + fadeIn(motion.defaultEffectsSpec()),
@@ -97,8 +108,7 @@ fun LiveUpdateKinds() {
     ) {
         GroupSegment(Modifier.testTag("settings.live_updates.kinds")) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                // Classes and exams only: there are no outing live updates in MITAOE Mate.
-                for (kind in LiveUpdateKind.entries.filter { it != LiveUpdateKind.OUTINGS }) {
+                for (kind in kinds) {
                     val on = s.liveUpdateEnabled(kind)
                     KindCard(kind, on, Modifier.weight(1f)) {
                         // One write per kind at a time: `on` only flips once the
@@ -124,6 +134,13 @@ fun LiveUpdateKinds() {
                                 }
                                 AppScope.logAction("settings.live_updates.kind", "ui.settings", "live ${kind.name.lowercase()} ${if (on) "off" else "on"}")
                                 env.refreshLiveUpdates("live.settings")
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                // The write may have landed but the refresh
+                                // threw: log it instead of an uncaught
+                                // AppScope error with no kind attached.
+                                Log.warn("ui.settings", "live kind toggle failed: ${e::class.simpleName}", fields = mapOf("kind" to kind.name.lowercase()))
                             } finally {
                                 savingKinds.remove(kind)
                             }

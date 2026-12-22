@@ -80,7 +80,12 @@ pub fn parse_calendar_month(html: &str, cal_date: &str) -> Vec<CalendarEntry> {
                     }
                 },
             );
-            let Some(day) = spans.first().and_then(|day| day.parse::<u32>().ok()) else {
+            // Digits only: `+5` parses as a number but is no day cell.
+            let Some(day) = spans.first().and_then(|day| {
+                (!day.is_empty() && day.bytes().all(|b| b.is_ascii_digit()))
+                    .then(|| day.parse::<u32>().ok())
+                    .flatten()
+            }) else {
                 return;
             };
             let days = crate::dates::days_in_month(i64::from(year), i64::from(month)).unwrap_or(31);
@@ -94,9 +99,16 @@ pub fn parse_calendar_month(html: &str, cal_date: &str) -> Vec<CalendarEntry> {
                 if let Some(note) = parenthesized_note(span) {
                     if entries.len() > cell_start
                         && let Some(prev) = entries.last_mut()
-                        && prev.note.is_empty()
+                        && !note.is_empty()
                     {
-                        prev.note = note.to_string();
+                        // A second note line adds to the first, not replaces
+                        // or vanishes.
+                        if prev.note.is_empty() {
+                            prev.note = note.to_string();
+                        } else if prev.note != note {
+                            prev.note.push(' ');
+                            prev.note.push_str(note);
+                        }
                     }
                     continue;
                 }
@@ -110,7 +122,21 @@ pub fn parse_calendar_month(html: &str, cal_date: &str) -> Vec<CalendarEntry> {
             }
         },
     );
-    entries
+    // A duplicated grid (responsive copies of the same month) must not
+    // double every event.
+    let mut unique: Vec<CalendarEntry> = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let duplicate = unique.iter().any(|seen| {
+            seen.date == entry.date
+                && seen.kind == entry.kind
+                && seen.group == entry.group
+                && seen.note == entry.note
+        });
+        if !duplicate {
+            unique.push(entry);
+        }
+    }
+    unique
 }
 
 /// (year, month 1-12) of a `01-OCT-2026` calendar date.
@@ -173,13 +199,21 @@ mod tests {
     fn a_cell_with_two_events_gives_two_entries() {
         let html = "<table><tr><td><span>5</span>\
             <span>Holiday - General (Semester)</span><span>(Holiday)</span>\
-            <span>CAT - I - Freshers</span><span>(Exam Days)</span></td></tr></table>";
+            <span>CAT - I - Freshers</span><span>(Exam Days)</span><span>(Bring ID)</span></td>\
+            <td><span>5</span><span>Holiday - General (Semester)</span><span>(Holiday)</span>\
+            <span>CAT - I - Freshers</span><span>(Exam Days)</span><span>(Bring ID)</span></td></tr></table>";
         let entries = parse_calendar_month(html, "01-AUG-2026");
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].date, "2026-08-05");
         assert_eq!(entries[1].kind, "CAT - I");
         assert_eq!(entries[1].group, "Freshers");
-        assert_eq!(entries[1].note, "Exam Days");
+        assert_eq!(entries[1].note, "Exam Days Bring ID");
+    }
+
+    #[test]
+    fn a_signed_day_cell_is_not_a_day() {
+        let html = "<table><tr><td><span>+5</span><span>Holiday - General</span></td></tr></table>";
+        assert!(parse_calendar_month(html, "01-AUG-2026").is_empty());
     }
 
     #[test]

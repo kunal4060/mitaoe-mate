@@ -67,14 +67,30 @@ impl SourcePlan {
         if self.vtop_session_expired {
             return false;
         }
-        !self.vtop_outage_until.is_some_and(|until| now < until)
+        // An outage with more than the skip left was recorded under a clock
+        // ahead of `now` (the wall clock jumped back after it): treating it
+        // as live would skip VTOP-first until that future time, however far
+        // off, and nothing would ever retry VTOP to clear it. Like
+        // `route_plan`, a backwards jump ends the skip.
+        !self.vtop_outage_until.is_some_and(|until| {
+            now < until && until.saturating_sub(now) <= VTOP_OUTAGE_SKIP_S
+        })
     }
 
     /// Records a successful VTOP read: clears outage/session-expired state and updates last source.
     pub fn on_vtop_ok(&mut self, now: i64) {
         self.vtop_session_expired = false;
         self.vtop_outage_until = None;
-        self.last_source = Some((DataSource::Vtop, now));
+        self.note_last(DataSource::Vtop, now);
+    }
+
+    /// `last_source` never moves backwards: a success noted under a clock
+    /// that jumped back (or reported late) must not make the last use look
+    /// older than a newer one already recorded.
+    fn note_last(&mut self, source: DataSource, now: i64) {
+        if self.last_source.is_none_or(|(_, at)| now >= at) {
+            self.last_source = Some((source, now));
+        }
     }
 
     /// Records that the VTOP session expired so subsequent fetches skip VTOP until a fresh VTOP
@@ -90,8 +106,10 @@ impl SourcePlan {
 
     /// Records a successful VITian fallback read at `now`.
     pub fn on_vitian_ok(&mut self, now: i64) {
-        self.last_source = Some((DataSource::Vitian, now));
-        self.last_vitian_at = Some(now);
+        self.note_last(DataSource::Vitian, now);
+        if self.last_vitian_at.is_none_or(|at| now >= at) {
+            self.last_vitian_at = Some(now);
+        }
     }
 
     /// Unix seconds of the last successful VITian read, if any.
@@ -223,6 +241,27 @@ mod tests {
         plan.on_vtop_outage(i64::MAX);
         assert!(!plan.should_try_vtop_first(i64::MAX - 1));
         assert!(plan.should_try_vtop_first(i64::MAX));
+    }
+
+    #[test]
+    fn a_backwards_clock_jump_ends_the_outage_skip_and_last_use_never_rewinds() {
+        let mut plan = SourcePlan::new();
+        // Outage recorded while the clock ran a day ahead, then corrected:
+        // VTOP must not stay skipped until that future time.
+        plan.on_vtop_outage(NOW + 86_400);
+        assert!(plan.should_try_vtop_first(NOW));
+        // A fresh outage at the corrected time skips as usual.
+        plan.on_vtop_outage(NOW);
+        assert!(!plan.should_try_vtop_first(NOW));
+        assert!(plan.should_try_vtop_first(NOW + VTOP_OUTAGE_SKIP_S));
+
+        plan.on_vitian_ok(NOW + 100);
+        plan.on_vtop_ok(NOW + 50);
+        assert_eq!(plan.last_source(), Some((DataSource::Vitian, NOW + 100)));
+        plan.on_vitian_ok(NOW + 60);
+        assert_eq!(plan.last_vitian_at(), Some(NOW + 100));
+        // The stale-clock VTOP success still cleared the outage above.
+        assert!(plan.should_try_vtop_first(NOW + 60));
     }
 
     #[test]

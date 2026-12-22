@@ -15,9 +15,11 @@ import mitaoemate.core.WrappedReport
 import mitaoemate.ui.AppTheme
 
 internal fun streakSlide(r: WrappedReport): Slide? {
-    val s = r.streak?.takeIf { it.length > 0 } ?: return null
+    val s = r.streak?.takeIf { it.length > 0 && it.firstDay <= it.lastDay } ?: return null
     val weeks = s.perfectWeeks.takeIf { it > 0 }
-    val total = s.total.takeIf { it > 0 && it >= s.length }
+    // The bar's offset must land the run inside the total, or its clamped
+    // position would claim a place in the semester the run never had.
+    val total = s.total.takeIf { it > 0 && it >= s.length && s.offset >= 0 && s.offset <= it - s.length }
     val share = total?.let { (s.length * 100f / it).roundToInt() }
     return Slide("streak", Ink.Warning, tiles = listOf(Tile(Ink.Warning, "${s.length}", "in a row" + (share?.let { ", $it% of classes" } ?: "")))) {
         val ink = LocalInks.current
@@ -51,11 +53,13 @@ internal fun streakSlide(r: WrappedReport): Slide? {
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 internal fun rhythmSlide(r: WrappedReport): Slide? {
-    val d = r.dayHalf
+    val d = r.dayHalf?.takeIf { it.percent in 0..100 && it.total > 0 && it.classes in 0..it.total }
     val h = r.habits
-    val worst = h?.worstWeekday?.takeIf { it in WEEKDAYS.indices && h.worstWeekdayMisses > 0 }
-    val quiet = h?.quietestWeekday?.takeIf { it in WEEKDAYS.indices }
-    val early = h?.earlyPercent?.takeIf { h.earlyClasses > 0 }
+    val worst = h?.worstWeekday?.takeIf { it in WEEKDAYS.indices && h.worstWeekdayMisses in 1..h.misses }
+    // A negative classes-a-day figure is drift, not a quiet day: the label
+    // printed it raw ("-1.2 classes a day") while the bars clamped it.
+    val quiet = h?.quietestWeekday?.takeIf { it in WEEKDAYS.indices && h.classesPerDayTenths.getOrElse(it) { 0 } >= 0 }
+    val early = h?.earlyPercent?.takeIf { it in 0..100 && h.earlyClasses > 0 }
     if (d == null && worst == null && quiet == null && early == null) return null
     val tile = when {
         d != null -> Tile(Ink.Lab, "${d.percent}%", (if (d.morning) "before noon" else "after 2 PM") + (early?.let { ", before 9: $it%" } ?: ""), span = 3)
@@ -79,7 +83,7 @@ internal fun rhythmSlide(r: WrappedReport): Slide? {
                         d.byHour.forEachIndexed { i, n ->
                             val on = if (d.morning) i < 4 else i >= 6
                             Box(
-                                Modifier.weight(1f).fillMaxHeight((n.toFloat() / most).coerceAtLeast(0.05f))
+                                Modifier.weight(1f).fillMaxHeight((n.toFloat() / most).coerceIn(0.05f, 1f))
                                     .background(if (on) ink.shape else ink.text.copy(alpha = 0.16f), AppTheme.shapes.chip),
                             )
                         }
@@ -125,7 +129,10 @@ internal fun rhythmSlide(r: WrappedReport): Slide? {
     }
 }
 
-private fun tenths(n: Int) = "${n / 10}.${n % 10}"
+private fun tenths(n: Int): String {
+    val a = kotlin.math.abs(n.toLong())
+    return (if (n < 0) "-" else "") + "${a / 10}.${a % 10}"
+}
 
 /**
  * The weekday bars to draw from a Monday-first seven-value list. Sunday
@@ -135,11 +142,16 @@ private fun tenths(n: Int) = "${n / 10}.${n % 10}"
  * empty Sunday bar to the usual Mon–Sat chart.
  */
 internal fun weekdayBars(all: List<Int>, day: Int): List<Int> =
-    all.take(if (day == 6 || all.getOrElse(6) { 0 } > 0) 7 else 6)
+    // Negative counts would size a bar below zero and crash the layout.
+    all.take(if (day == 6 || all.getOrElse(6) { 0 } > 0) 7 else 6).map { it.coerceAtLeast(0) }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 internal fun coursesSlide(r: WrappedReport): Slide? {
-    val a = r.attendance?.takeIf { it.best.isNotBlank() && it.least.isNotBlank() } ?: return null
+    val a = r.attendance?.takeIf {
+        it.best.isNotBlank() && it.least.isNotBlank() && it.bestPercent in 0..100 && it.leastPercent in 0..100
+    } ?: return null
+    // Distinct: a duplicated name counted twice in the tile and chip.
+    val never = r.neverMissed.filter { it.isNotBlank() }.distinct()
     // The core already excludes the least course from the podium by code,
     // not name: a distinct course that merely shares the least course's
     // name is still a top course, so no name filter here. An empty podium
@@ -148,7 +160,7 @@ internal fun coursesSlide(r: WrappedReport): Slide? {
     // Capped at 3: rows are placed at fixed offsets with shrinking widths, so
     // a longer list overlapped the least-attended block and ran to a
     // negative width.
-    val top = a.top.filter { it.name.isNotBlank() }.map { it.name to it.percent }.take(3)
+    val top = a.top.filter { it.name.isNotBlank() && it.percent in 0..100 }.map { it.name to it.percent }.take(3)
     if (top.isEmpty()) return null
     return Slide(
         "courses",
@@ -157,7 +169,7 @@ internal fun coursesSlide(r: WrappedReport): Slide? {
         tiles = listOfNotNull(
             Tile(Ink.Success, titled(a.best), "most attended, ${a.bestPercent}%", span = 3, small = true),
             Tile(Ink.Lab, titled(a.least), "least attended, ${a.leastPercent}%", span = 3, small = true),
-            r.neverMissed.takeIf { it.isNotEmpty() }?.let { Tile(Ink.Lab, "${it.size}", if (it.size == 1) "course never missed" else "courses never missed") },
+            never.takeIf { it.isNotEmpty() }?.let { Tile(Ink.Lab, "${it.size}", if (it.size == 1) "course never missed" else "courses never missed") },
         ),
     ) {
         val ink = LocalInks.current
@@ -188,7 +200,6 @@ internal fun coursesSlide(r: WrappedReport): Slide? {
                 Text(titled(name), color = ink.text, style = type(if (name.length > 22) 13f else 15f, 700, -0.01f, 1.1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
         }
-        val never = r.neverMissed
         if (never.isNotEmpty()) Box(Modifier.offset(24.dp, (182 + 54 * (top.size - 1)).dp)) {
             Chip(if (never.size == 1) "Never missed: ${titled(never[0])}" else "Never missed in ${never.size} courses")
         }
@@ -202,17 +213,22 @@ internal fun coursesSlide(r: WrappedReport): Slide? {
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 internal fun timeSlide(r: WrappedReport): Slide? {
-    val t = r.time?.takeIf { it.minutes > 0 } ?: return null
+    // Under half an hour rounds to "0 hours in class": no slide, not a zero.
+    val t = r.time?.takeIf { it.minutes >= 30 } ?: return null
     val hours = hoursRounded(t.minutes)
-    val labHours = hoursRounded(t.labMinutes)
+    // Lab minutes are part of the total; past it (or below zero) the split
+    // would claim more lab time than class time.
+    val labMinutes = t.labMinutes.coerceIn(0, t.minutes)
+    val labHours = hoursRounded(labMinutes)
     // From theory minutes themselves, not total minus lab after each was
     // rounded: 61 minutes with 31 in labs is an hour of each, not 1 and 0.
-    val theoryMinutes = (t.minutes - t.labMinutes).coerceAtLeast(0)
+    val theoryMinutes = t.minutes - labMinutes
     val theoryHours = hoursRounded(theoryMinutes)
     val busiest = WEEKDAYS.getOrNull(t.busiestWeekday)
     val p = r.places
-    val room = p?.room?.takeIf { it.isNotBlank() && p.roomMinutes > 0 }
-    val faculty = p?.faculty?.takeIf { it.isNotBlank() && p.facultyMinutes > 0 }?.let(::titled)
+    // Same rounding floor as the slide: a 10-minute room is not "0 hours here".
+    val room = p?.room?.takeIf { it.isNotBlank() && p.roomMinutes >= 30 }
+    val faculty = p?.faculty?.takeIf { it.isNotBlank() && p.facultyMinutes >= 30 }?.let(::titled)
     val roomHours = hoursRounded(p?.roomMinutes ?: 0)
     val facultyHours = hoursRounded(p?.facultyMinutes ?: 0)
     val tiles = listOfNotNull(
@@ -230,7 +246,7 @@ internal fun timeSlide(r: WrappedReport): Slide? {
                 ) { Text("$hours", color = ink.onShape, style = type(fits(if (hours >= 1000) 96f else 116f, 92f), 800, -0.05f, 1f), maxLines = 1) }
             }
             H(if (hours == 1) "hour in class" else "hours in class", fits(34f, 30f), Modifier.padding(top = fits(26f, 18f).dp))
-            P("${count(t.classes, "class", "classes")} sat through" + (busiest?.let { ", busiest on ${it}s" } ?: ""), 15f, top = 6)
+            P("${count(t.classes.coerceAtLeast(0), "class", "classes")} sat through" + (busiest?.let { ", busiest on ${it}s" } ?: ""), 15f, top = 6)
             if (labHours > 0 && theoryHours > 0) {
                 val lab = inks(Ink.Lab)
                 Box(Modifier.padding(top = 14.dp)) {
@@ -238,7 +254,7 @@ internal fun timeSlide(r: WrappedReport): Slide? {
                         44,
                         listOf(
                             Triple("Theory $theoryHours h", theoryMinutes.toFloat(), ink.shape to ink.onShape),
-                            Triple("Labs $labHours h", t.labMinutes.toFloat(), lab.shape to lab.onShape),
+                            Triple("Labs $labHours h", labMinutes.toFloat(), lab.shape to lab.onShape),
                         ),
                     )
                 }
@@ -253,7 +269,9 @@ internal fun timeSlide(r: WrappedReport): Slide? {
                 if (faculty != null) Column(Modifier.weight(1f).fillMaxHeight().background(ink.panel, AppTheme.shapes.panel).padding(horizontal = 14.dp, vertical = 12.dp)) {
                     Text("Your faculty", color = ink.text.copy(alpha = 0.8f), style = type(12f, 600, -0.01f, 1.2f))
                     Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        val initials = faculty.split(' ').filter { it.isNotBlank() && !it.endsWith('.') }.take(2).joinToString("") { it.take(1) }
+                        // "Dr. A." filtered to nothing and left the badge blank.
+                        val initials = faculty.split(' ').filter { it.isNotBlank() && !it.endsWith('.') }.take(2)
+                            .joinToString("") { it.take(1) }.ifEmpty { faculty.take(1) }
                         Box(Modifier.size(40.dp).background(ink.mid, MaterialShapes.Cookie9Sided.toShape()), Alignment.Center) {
                             Text(initials, color = ink.text, style = type(15f, 800, -0.03f, 1f), maxLines = 1)
                         }

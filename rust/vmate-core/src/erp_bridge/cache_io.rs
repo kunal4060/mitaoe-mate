@@ -44,6 +44,13 @@
 //!   term-scoped page without a term (or a popup without its arg) is
 //!   refused before any file is touched, and no path can escape the
 //!   namespace root.
+//! - **Generation counter persists here.** The sweep's reserved/
+//!   observed generation lives in `sweep-generation.json` inside
+//!   each namespace root ([`ErpCache::generation_floor`] /
+//!   [`ErpCache::reserve_generation`] /
+//!   [`ErpCache::observe_generation`]), so a generation burned by a
+//!   sweep that stored nothing, or stored under another term, is
+//!   never reused; teardown deletes it with the cache it describes.
 //! - **Teardown verifies itself.** [`ErpCache::teardown`] /
 //!   [`ErpCache::teardown_all`] delete and then check the
 //!   postcondition (the directory is gone); a directory that survives
@@ -68,9 +75,10 @@ use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::PoisonError;
+use std::sync::atomic::Ordering;
 
-use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use tracing::warn;
 
 use erp_proto::cache_guard::{PageStamp, SyncGeneration};
@@ -88,6 +96,30 @@ pub(crate) const ERP_CACHE_ROOT: &str = "erp-pages";
 /// restored/tampered file far past this is corrupt (= absent), not an
 /// unbounded allocation.
 const MAX_ENVELOPE_BYTES: usize = 32 << 20;
+
+/// The persisted sync-generation counter, one per namespace, inside
+/// the namespace root so teardown deletes it with the cache it
+/// describes (a reset counter can then never collide with a surviving
+/// envelope) and demo/real stay structurally separate. The name is
+/// reserved: `path_for` refuses a spec whose global `cache_file`
+/// would land on it, so no page envelope can overwrite the counter
+/// (or be overwritten by it).
+pub(crate) const GENERATION_COUNTER_FILE: &str = "sweep-generation.json";
+
+/// Read cap for the counter file: the whole document is ~40 bytes,
+/// so anything past this is corrupt (= no counter), not a document
+/// to allocate for.
+const MAX_COUNTER_BYTES: usize = 1024;
+
+/// The counter document: `{"version":1,"generation":<u64>}`. A
+/// version this build does not know reads as no counter — the
+/// snapshot-stamp floor still protects stored pages, and the next
+/// reserve rewrites the file in this version.
+#[derive(Serialize, Deserialize)]
+struct GenerationCounter {
+    version: u32,
+    generation: u64,
+}
 
 /// Which student's cache a file belongs to. Structural separation:
 /// distinct directories, so demo data can never overwrite real data
@@ -115,7 +147,8 @@ pub(crate) enum CacheIoError {
     /// The spec refused the query (term-scoped page without a term,
     /// missing popup arg, …) before any file was touched.
     Bridge(BridgeError),
-    /// A filesystem operation failed. `page` is `None` for teardown.
+    /// A filesystem operation failed. `page` is `None` for teardown
+    /// and for the generation counter.
     Io {
         page: Option<&'static str>,
         error: io::Error,
@@ -146,7 +179,7 @@ impl fmt::Display for CacheIoError {
             CacheIoError::Bridge(error) => write!(f, "{error}"),
             CacheIoError::Io { page, error } => match page {
                 Some(page) => write!(f, "erp cache {page}: {error}"),
-                None => write!(f, "erp cache teardown: {error}"),
+                None => write!(f, "erp cache: {error}"),
             },
             CacheIoError::StaleGeneration {
                 page,
@@ -223,7 +256,12 @@ impl<'a> ErpCache<'a> {
         // a future spec change must not be able to aim a write (or a
         // teardown-adjacent read) outside the namespace root.
         let below = spec_path.strip_prefix("pages/").filter(|below| {
-            !below.is_empty()
+            // The generation counter shares the namespace root with
+            // global pages; a spec landing exactly on its reserved
+            // name would let an envelope and the counter overwrite
+            // each other, so it fails closed here.
+            *below != GENERATION_COUNTER_FILE
+                && !below.is_empty()
                 && below.split('/').all(|segment| {
                     !segment.is_empty()
                         && segment != "."
@@ -304,11 +342,13 @@ impl<'a> ErpCache<'a> {
     /// Atomically writes `json` at `path`, creating parent folders.
     /// Temp + rename + sync is the port's `write_atomic`: a crash or
     /// `ENOSPC` mid-write leaves the previous envelope whole.
-    fn write_json(&self, page: &'static str, path: &Path, json: &str) -> Result<(), CacheIoError> {
-        let io_err = |error: io::Error| CacheIoError::Io {
-            page: Some(page),
-            error,
-        };
+    fn write_json(
+        &self,
+        page: Option<&'static str>,
+        path: &Path,
+        json: &str,
+    ) -> Result<(), CacheIoError> {
+        let io_err = |error: io::Error| CacheIoError::Io { page, error };
         if let Some(parent) = path.parent() {
             self.fs.create_dir_all(parent).map_err(io_err)?;
         }
@@ -329,7 +369,7 @@ impl<'a> ErpCache<'a> {
         let path = self.path_for(namespace, spec, query)?;
         self.refuse_stale(namespace, spec, query, generation)?;
         let json = encode_cache(spec, query.term, generation, fetched_at_unix, payload)?;
-        self.write_json(spec.name, &path, &json)?;
+        self.write_json(Some(spec.name), &path, &json)?;
         Ok(PageStamp {
             term: query.term.cloned(),
             generation,
@@ -368,25 +408,128 @@ impl<'a> ErpCache<'a> {
             // `cache_path` string: that string is the spec's logical
             // `pages/…` path, and trusting a string as a disk path is
             // how writes escape their root.
-            self.write_json(spec.name, &path, json)?;
+            self.write_json(Some(spec.name), &path, json)?;
         }
         Ok(outcome)
     }
 
-    /// Counts files under `dir` recursively; `None` when the walk
-    /// fails for a reason other than absence.
-    fn count_files(&self, dir: &Path) -> Option<usize> {
-        let entries = match self.fs.list_dir(dir) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Some(0),
-            Err(_) => return None,
+    fn counter_path(&self, namespace: CacheNamespace) -> PathBuf {
+        self.namespace_root(namespace).join(GENERATION_COUNTER_FILE)
+    }
+
+    /// Last reserved/observed generation in `namespace`; `None` when
+    /// no counter file exists yet. Corrupt/oversize/non-UTF-8/
+    /// wrong-version reads as `None` (the snapshot-stamp floor still
+    /// protects stored pages, and the next reserve rewrites the
+    /// file); a genuine I/O failure is `Err`, never `None` — flattening
+    /// it would re-derive a possibly already-used generation from
+    /// stamps alone.
+    pub(crate) fn generation_floor(
+        &self,
+        namespace: CacheNamespace,
+    ) -> Result<Option<SyncGeneration>, CacheIoError> {
+        let path = self.counter_path(namespace);
+        let bytes = match self.fs.read_capped_with_stamp(&path, MAX_COUNTER_BYTES) {
+            Ok((bytes, _stamp)) => bytes,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::InvalidData
+                ) =>
+            {
+                return Ok(None);
+            }
+            Err(error) => return Err(CacheIoError::Io { page: None, error }),
         };
+        let counter: Option<GenerationCounter> = serde_json::from_slice(&bytes).ok();
+        Ok(counter
+            .filter(|counter| counter.version == 1)
+            .map(|counter| SyncGeneration(counter.generation)))
+    }
+
+    fn write_counter(
+        &self,
+        namespace: CacheNamespace,
+        generation: SyncGeneration,
+    ) -> Result<(), CacheIoError> {
+        let counter = GenerationCounter {
+            version: 1,
+            generation: generation.0,
+        };
+        let json = serde_json::to_string(&counter).map_err(|error| CacheIoError::Io {
+            page: None,
+            error: io::Error::new(io::ErrorKind::InvalidData, error),
+        })?;
+        self.write_json(None, &self.counter_path(namespace), &json)
+    }
+
+    /// Atomically persists and returns `max(counter, floor) + 1`
+    /// (never 0, and never a reused `u64::MAX`: at the ceiling the
+    /// reserve fails closed instead of saturating back onto the
+    /// generation already stored). The caller holds the `erp_cache`
+    /// lock across the read-modify-write, as for every cache op, and
+    /// reserves before fetching anything: a crash after reserving
+    /// wastes a number, which is harmless — gaps are fine, reuse is
+    /// not. A write failure is `Err` and reserves nothing, so the
+    /// caller fails closed instead of fetching under a generation
+    /// that may already have been used.
+    pub(crate) fn reserve_generation(
+        &self,
+        namespace: CacheNamespace,
+        floor: SyncGeneration,
+    ) -> Result<SyncGeneration, CacheIoError> {
+        let current = self
+            .generation_floor(namespace)?
+            .map_or(0, |generation| generation.0);
+        let Some(next) = current.max(floor.0).checked_add(1) else {
+            return Err(CacheIoError::Io {
+                page: None,
+                error: io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "erp cache generation counter exhausted",
+                ),
+            });
+        };
+        let next = SyncGeneration(next.max(1));
+        self.write_counter(namespace, next)?;
+        Ok(next)
+    }
+
+    /// Persists `max(counter, generation)` for a caller-supplied
+    /// generation; never lowers the counter, so later derived
+    /// generations stay ahead of it. Caller holds the `erp_cache`
+    /// lock, as for [`Self::reserve_generation`].
+    pub(crate) fn observe_generation(
+        &self,
+        namespace: CacheNamespace,
+        generation: SyncGeneration,
+    ) -> Result<(), CacheIoError> {
+        let current = self.generation_floor(namespace)?;
+        if current.is_some_and(|counter| counter >= generation) {
+            return Ok(());
+        }
+        self.write_counter(namespace, generation)
+    }
+
+    /// Counts files under `dir` recursively; `None` when the walk
+    /// fails for a reason other than absence. Iterative: a tampered
+    /// tree nested thousands deep must not overflow the stack on
+    /// sign-out teardown, of all paths.
+    fn count_files(&self, dir: &Path) -> Option<usize> {
         let mut total = 0_usize;
-        for entry in entries {
-            if entry.is_dir {
-                total += self.count_files(&dir.join(&entry.name))?;
-            } else {
-                total += 1;
+        let mut stack = vec![dir.to_path_buf()];
+        while let Some(folder) = stack.pop() {
+            let entries = match self.fs.list_dir(&folder) {
+                Ok(entries) => entries,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(_) => return None,
+            };
+            for entry in entries {
+                if entry.is_dir {
+                    stack.push(folder.join(&entry.name));
+                } else {
+                    total += 1;
+                }
             }
         }
         Some(total)
@@ -400,7 +543,22 @@ impl<'a> ErpCache<'a> {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => {
-                return Err(CacheIoError::Io { page: None, error });
+                // The root itself may have been replaced by a plain
+                // file or a symlink (tampered/restored data folder):
+                // remove_dir_all refuses those, and reporting the
+                // error alone would leave the previous student's
+                // cache root in place at every sign-out. Removing
+                // the file/link itself is the same teardown; the
+                // postcondition check below still decides success.
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "the exists postcondition below reports any survivor"
+                )]
+                let _ = self.fs.remove_file(dir);
+                if self.fs.exists(dir) {
+                    return Err(CacheIoError::Io { page: None, error });
+                }
+                return Ok(TeardownReport { files_removed });
             }
         }
         if self.fs.exists(dir) {
@@ -440,9 +598,13 @@ pub(crate) fn stamp_age_secs(stamp: &PageStamp, now_unix: u64) -> u64 {
 
 /// Whether `stamp` is still inside `spec`'s freshness TTL at
 /// `now_unix`. A hint for the sync sweep, not a correctness bound:
-/// stale cache still renders, it just also refetches.
+/// stale cache still renders, it just also refetches. A stamp from
+/// the future is never fresh: `stamp_age_secs` saturates its age to
+/// 0, so without this check a clock moved backwards would keep the
+/// page "fresh" until real time caught up with the stamp — the
+/// sweep's own future-dated rule, applied here too.
 pub(crate) fn is_fresh<T>(spec: &PageSpec<T>, stamp: &PageStamp, now_unix: u64) -> bool {
-    stamp_age_secs(stamp, now_unix) < spec.freshness_ttl_secs
+    stamp.fetched_at_unix <= now_unix && stamp_age_secs(stamp, now_unix) < spec.freshness_ttl_secs
 }
 
 impl Core {
@@ -475,6 +637,42 @@ impl Core {
         }
     }
 
+    /// The identity gate plus the account epoch captured *before*
+    /// it: the caller verifies the epoch again under the
+    /// `erp_cache` lock ([`Self::erp_epoch_still`]), so an identity
+    /// transition that lands while the caller waits for the lock
+    /// (sign-out teardown deleting the cache, a student switch, demo
+    /// preview entry) cannot be followed by this operation reading
+    /// or resurrecting the previous student's cache under the new
+    /// identity — the namespace class alone cannot tell two real
+    /// students apart. Capturing before the gate means a transition
+    /// between capture and gate also fails closed.
+    pub(crate) fn erp_gate_epoch(&self, namespace: CacheNamespace) -> Result<u64, CacheIoError> {
+        let epoch = self.shared.account_epoch.load(Ordering::Acquire);
+        self.erp_namespace_allowed(namespace)?;
+        Ok(epoch)
+    }
+
+    /// Fails closed when the account epoch moved since
+    /// [`Self::erp_gate_epoch`] captured it. A same-student
+    /// Locked→In restore also bumps the epoch, so a racing
+    /// operation can be refused spuriously; the caller retries,
+    /// which is the safe side. No slot/preview lock is taken here,
+    /// so this is safe under the `erp_cache` lock.
+    pub(crate) fn erp_epoch_still(
+        &self,
+        namespace: CacheNamespace,
+        epoch: u64,
+    ) -> Result<(), CacheIoError> {
+        if self.shared.account_epoch.load(Ordering::Acquire) == epoch {
+            Ok(())
+        } else {
+            Err(CacheIoError::WrongNamespace {
+                requested: namespace,
+            })
+        }
+    }
+
     /// Reads `spec`'s cached envelope (absent/corrupt = `None`),
     /// identity-gated and serialised with writes/teardown.
     pub(crate) fn erp_cache_read<T: DeserializeOwned>(
@@ -483,13 +681,14 @@ impl Core {
         spec: &PageSpec<T>,
         query: &Query<'_>,
     ) -> Result<Option<ErpCacheEnvelope<T>>, CacheIoError> {
-        self.erp_namespace_allowed(namespace)?;
+        let epoch = self.erp_gate_epoch(namespace)?;
         let _lock = self
             .shared
             .locks
             .erp_cache
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        self.erp_epoch_still(namespace, epoch)?;
         self.erp_cache().read(namespace, spec, query)
     }
 
@@ -505,13 +704,14 @@ impl Core {
         fetched_at_unix: u64,
         body: &str,
     ) -> Result<IngestOutcome<T>, CacheIoError> {
-        self.erp_namespace_allowed(namespace)?;
+        let epoch = self.erp_gate_epoch(namespace)?;
         let _lock = self
             .shared
             .locks
             .erp_cache
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        self.erp_epoch_still(namespace, epoch)?;
         self.erp_cache()
             .ingest_and_store(namespace, spec, query, generation, fetched_at_unix, body)
     }
@@ -532,6 +732,14 @@ impl Core {
             .erp_cache
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        // Re-checked under the lock: demo preview entered while this
+        // teardown waited for the lock must not have the real
+        // student's disk files deleted under it. The preview mutex
+        // is a leaf (never held across an `erp_cache` acquisition),
+        // so taking it here cannot deadlock.
+        if self.is_demo_preview() {
+            return;
+        }
         if let Err(error) = self.erp_cache().teardown_all() {
             warn!(%error, "erp cache not removed on sign-out");
         }

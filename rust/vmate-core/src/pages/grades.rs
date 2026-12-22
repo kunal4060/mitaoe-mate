@@ -178,18 +178,58 @@ impl Core {
     /// and discarded, so an empty id always failed here).
     fn details_path(&self, semester: &str, course_id: &str) -> Result<(String, String), CoreError> {
         let semester = self.grade_semester(semester)?;
-        let known = self
-            .cached_grade_view(&semester)
-            .is_some_and(|grades| grades.courses.iter().any(|c| c.course_id == course_id));
+        let known = !course_id.is_empty()
+            && self
+                .cached_grade_view(&semester)
+                .is_some_and(|grades| grades.courses.iter().any(|c| c.course_id == course_id));
         if !known {
             return Err(CoreError::Other {
                 reason: "Grade breakdown isn't available for this course.".into(),
             });
         }
-        let file = course_id.replace(['/', '\\', '.'], "_");
-        let path = format!("{PAGES}/{semester}/{DETAILS}/{file}.json");
+        let path = format!("{PAGES}/{semester}/{DETAILS}/{}.json", details_file(course_id));
         Ok((semester, path))
     }
+}
+
+/// A course id as one cache filename, injectively for ordinary ids: plain
+/// ids (the usual alphanumeric form) pass through unchanged, `_` doubles,
+/// and every other byte becomes `_XX` hex (very long ids are hashed,
+/// below). Replacing `/`, `\` and `.` all with `_` let two distinct course
+/// ids (e.g. `A.B` and `A_B`) share one cache file, so one course could be
+/// shown the other's breakdown.
+fn details_file(course_id: &str) -> String {
+    let mut file = String::with_capacity(course_id.len());
+    for byte in course_id.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' => file.push(byte as char),
+            b'_' => file.push_str("__"),
+            _ => file.push_str(&format!("_{byte:02X}")),
+        }
+    }
+    if file.len() <= 200 {
+        return file;
+    }
+    // A very long (or heavily escaped) id encoded past the filesystem's
+    // per-name limit: the cache write failed silently every time, so the
+    // breakdown was refetched forever and never read back. Hash the whole
+    // id instead. The `_h` prefix cannot be an encoded short id (`_` there
+    // is only ever followed by `_` or a hex digit), so the two namespaces
+    // never collide; length plus two FNV-1a passes (forward and reversed)
+    // keep distinct long ids in distinct files.
+    let hash = |seed: u64, bytes: &[u8]| {
+        bytes.iter().fold(seed, |hash, byte| {
+            (hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3)
+        })
+    };
+    let bytes = course_id.as_bytes();
+    let reversed: Vec<u8> = bytes.iter().rev().copied().collect();
+    format!(
+        "_h{}-{:016x}{:016x}",
+        course_id.len(),
+        hash(0xcbf2_9ce4_8422_2325, bytes),
+        hash(0x8422_2325_cbf2_9ce4, &reversed)
+    )
 }
 
 /// Second-to-last semester chronologically (index 1 in VTOP's newest-first list),
@@ -224,7 +264,7 @@ mod tests {
 
     use vtop_client::types::{SemesterData, SemesterInfo};
 
-    use super::{GRADES, default_grade_semester};
+    use super::{GRADES, default_grade_semester, details_file};
     use crate::{Core, PAGES, SEMESTERS};
 
     static SEQ: AtomicUsize = AtomicUsize::new(0);
@@ -342,6 +382,29 @@ mod tests {
         assert_eq!(semester, "AP2025264");
         assert!(path.starts_with("pages/AP2025264/"), "{path}");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn details_file_never_collides_distinct_course_ids() {
+        // Plain ids keep their historical cache filename.
+        assert_eq!(details_file("AP2025264001"), "AP2025264001");
+        let ids = ["A.B", "A_B", "A/B", "A\\B", "A_2E", "A__B", "..", "_", "__"];
+        let files: std::collections::HashSet<String> =
+            ids.iter().map(|id| details_file(id)).collect();
+        assert_eq!(files.len(), ids.len(), "{files:?}");
+        assert!(files.iter().all(|f| !f.contains(['/', '\\', '.'])));
+    }
+
+    #[test]
+    fn details_file_bounds_very_long_course_ids() {
+        let long_a = format!("{}A", "X".repeat(300));
+        let long_b = format!("{}B", "X".repeat(300));
+        let (a, b) = (details_file(&long_a), details_file(&long_b));
+        assert_ne!(a, b);
+        assert!(a.len() <= 200 && b.len() <= 200, "{a} {b}");
+        assert!(!a.contains(['/', '\\', '.']));
+        // The hashed namespace never collides with an encoded short id.
+        assert_ne!(details_file(&format!("_h{}-x", long_a.len())), a);
     }
 
     #[test]

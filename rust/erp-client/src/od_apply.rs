@@ -77,7 +77,7 @@ use std::fmt;
 use erp_proto::error::ErpError;
 use erp_proto::http::Request;
 
-use crate::html::{Event, scan, visible_text};
+use crate::html::{Event, scan};
 use crate::login::page_has_login_form;
 use crate::url::Origin;
 
@@ -192,16 +192,24 @@ impl OdFormField {
     /// form is asking for something the app does not understand,
     /// and submitting around it could file a wrong application.
     pub fn is_unknown_required(&self) -> bool {
-        if !self.required || self.read_only {
+        if !self.required {
             return false;
         }
+        // Read-only exempts only a field the app can faithfully
+        // re-send as served. An unsupported (e.g. captcha/payment)
+        // or option-less required field blocks even read-only:
+        // re-sending its served value is exactly the improvisation
+        // this gate exists to prevent.
         match self.kind {
             OdFieldKind::Unsupported => true,
             OdFieldKind::Select | OdFieldKind::MultiSelect | OdFieldKind::Radio => {
-                self.options.iter().all(|option| option.value.is_empty()) || self.label.is_none()
+                self.options.iter().all(|option| option.value.is_empty())
+                    || (self.label.is_none() && !self.read_only)
             }
-            OdFieldKind::CheckboxGroup => self.options.is_empty() || self.label.is_none(),
-            _ => self.label.is_none(),
+            OdFieldKind::CheckboxGroup => {
+                self.options.is_empty() || (self.label.is_none() && !self.read_only)
+            }
+            _ => self.label.is_none() && !self.read_only,
         }
     }
 }
@@ -315,6 +323,10 @@ struct RawForm {
     action: Option<String>,
     method: Option<String>,
     enctype: Option<String>,
+    /// A submit control carried formaction/formmethod/
+    /// formenctype: the browser destination differs from the
+    /// discovered action. Refused for the candidate form.
+    submit_override: bool,
     elements: Vec<RawElement>,
     next_order: usize,
 }
@@ -372,6 +384,7 @@ struct RawField {
     required: bool,
     read_only: bool,
     value: String,
+    has_value: bool,
     checked: bool,
     options: Vec<RawOption>,
     accept: Option<String>,
@@ -389,6 +402,7 @@ struct RawField {
 #[derive(Clone)]
 struct RawOption {
     value: String,
+    has_value: bool,
     label: String,
     selected: bool,
     disabled: bool,
@@ -454,15 +468,21 @@ fn looks_like_captcha_or_payment(name: &str, hints: &[Option<&str>]) -> bool {
     );
     [
         "captcha",
+        "security code",
         "payment",
         "pay now",
         "card number",
         "cardnumber",
         "cvv",
-        "upi",
     ]
     .iter()
     .any(|needle| haystack.contains(needle))
+        // "upi" as a whole token only: a substring match blocks
+        // innocent names like "grouping".
+        || haystack
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|token| token == "upi")
+        || crate::improvement_exam::payment_signal(&haystack).is_some()
 }
 
 fn input_kind(input_type: &str) -> OdFieldKind {
@@ -497,7 +517,12 @@ pub fn discover_od_apply_form(
             "page is the login form, not the OD Apply form",
         ));
     }
-    let events = scan(html);
+    let mut events = scan(html);
+    for name in ["option", "select", "textarea", "button", "label", "form"] {
+        events.push(Event::EndTag {
+            name: name.to_string(),
+        });
+    }
     let mut forms: Vec<RawForm> = Vec::new();
     let mut current: Option<RawForm> = None;
     let mut labels: Vec<LabelCtx> = Vec::new();
@@ -505,6 +530,12 @@ pub fn discover_od_apply_form(
     let mut select: Option<SelectCtx> = None;
     let mut textarea: Option<RawField> = None;
     let mut button: Option<(Option<String>, String, usize, String)> = None;
+    // Stacks, not depths: an enabled inner </fieldset> must not
+    // re-enable controls inside a disabled outer one. (The
+    // first-legend exception is not modelled: marking those
+    // controls disabled is the no-submit direction.)
+    let mut fieldset_disabled: Vec<bool> = Vec::new();
+    let mut optgroup_disabled: Vec<bool> = Vec::new();
     let mut legend_text: Option<String> = None;
     let mut in_legend = false;
     let mut last_text: Option<String> = None;
@@ -515,8 +546,8 @@ pub fn discover_od_apply_form(
     for event in &events {
         match event {
             Event::StartTag { name, .. } if name == "form" => {
-                if let Some(form) = current.take() {
-                    forms.push(form);
+                if current.is_some() {
+                    continue;
                 }
                 current = Some(RawForm {
                     action: event.attr("action").map(str::to_string),
@@ -528,11 +559,47 @@ pub fn discover_od_apply_form(
                 awaiting_option_label = false;
             }
             Event::EndTag { name } if name == "form" => {
+                if let Some(mut ctx) = select.take() {
+                    if let Some(option) = ctx.option.take() {
+                        ctx.field.options.push(option);
+                    }
+                    if let Some(form) = current.as_mut() {
+                        form.elements.push(RawElement::Field(Box::new(ctx.field)));
+                    }
+                }
+                if let Some(field) = textarea.take()
+                    && let Some(form) = current.as_mut()
+                {
+                    form.elements.push(RawElement::Field(Box::new(field)));
+                }
+                if let Some((field_name, value, order, text)) = button.take()
+                    && let Some(form) = current.as_mut()
+                {
+                    form.elements.push(RawElement::Submit {
+                        name: field_name,
+                        label: clean_label(&text),
+                        value,
+                        image: false,
+                        order,
+                    });
+                }
                 if let Some(form) = current.take() {
                     forms.push(form);
                 }
                 last_text = None;
                 awaiting_option_label = false;
+            }
+            Event::StartTag { name, .. } if name == "fieldset" => {
+                fieldset_disabled.push(attr_flag(event, "disabled"));
+            }
+            Event::EndTag { name } if name == "fieldset" => {
+                fieldset_disabled.pop();
+            }
+            Event::StartTag { name, .. } if name == "optgroup" => {
+                optgroup_disabled.push(attr_flag(event, "disabled"));
+            }
+            Event::EndTag { name } if name == "optgroup" => {
+                optgroup_disabled.pop();
             }
             Event::StartTag { name, .. } if name == "label" => {
                 let index = labels.len();
@@ -567,9 +634,15 @@ pub fn discover_od_apply_form(
                     .to_ascii_lowercase();
                 let order = form.order();
                 awaiting_option_label = false;
+                let control_disabled =
+                    attr_flag(event, "disabled") || fieldset_disabled.iter().any(|d| *d);
                 match input_type.as_str() {
                     "hidden" => {
-                        if let Some(field_name) = event.attr("name") {
+                        if control_disabled {
+                            // Browsers never submit disabled controls.
+                        } else if let Some(field_name) =
+                            event.attr("name").filter(|name| !name.trim().is_empty())
+                        {
                             if !valid_field_name(field_name) {
                                 return Err(ErpError::layout(
                                     "od_apply",
@@ -583,7 +656,16 @@ pub fn discover_od_apply_form(
                             });
                         }
                     }
+                    "submit" | "image" if control_disabled => {
+                        last_text = None;
+                    }
                     "submit" | "image" => {
+                        if ["formaction", "formmethod", "formenctype"]
+                            .iter()
+                            .any(|attr| event.attr(attr).is_some())
+                        {
+                            form.submit_override = true;
+                        }
                         let value = event.attr("value").unwrap_or_default().to_string();
                         form.elements.push(RawElement::Submit {
                             name: event.attr("name").map(str::to_string),
@@ -604,7 +686,7 @@ pub fn discover_od_apply_form(
                         ));
                     }
                     _ => {
-                        if attr_flag(event, "disabled") {
+                        if control_disabled {
                             // A browser never submits a disabled
                             // control; it is not part of the form.
                             last_text = None;
@@ -621,6 +703,7 @@ pub fn discover_od_apply_form(
                             required: required_flag(event),
                             read_only: attr_flag(event, "readonly"),
                             value: event.attr("value").unwrap_or_default().to_string(),
+                            has_value: event.attr("value").is_some(),
                             checked: attr_flag(event, "checked"),
                             options: Vec::new(),
                             accept: event.attr("accept").map(str::to_string),
@@ -644,7 +727,16 @@ pub fn discover_od_apply_form(
                     continue;
                 };
                 awaiting_option_label = false;
-                if attr_flag(event, "disabled") {
+                // A nested <select> closes the open one in a
+                // browser; flush it instead of overwriting (and
+                // silently dropping) the first field.
+                if let Some(mut ctx) = select.take() {
+                    if let Some(option) = ctx.option.take() {
+                        ctx.field.options.push(option);
+                    }
+                    form.elements.push(RawElement::Field(Box::new(ctx.field)));
+                }
+                if attr_flag(event, "disabled") || fieldset_disabled.iter().any(|d| *d) {
                     last_text = None;
                     continue;
                 }
@@ -662,6 +754,7 @@ pub fn discover_od_apply_form(
                         required: required_flag(event),
                         read_only: attr_flag(event, "readonly"),
                         value: String::new(),
+                        has_value: false,
                         checked: false,
                         options: Vec::new(),
                         accept: None,
@@ -684,9 +777,11 @@ pub fn discover_od_apply_form(
                     }
                     ctx.option = Some(RawOption {
                         value: event.attr("value").unwrap_or_default().to_string(),
+                        has_value: event.attr("value").is_some(),
                         label: String::new(),
                         selected: attr_flag(event, "selected"),
-                        disabled: attr_flag(event, "disabled"),
+                        disabled: attr_flag(event, "disabled")
+                            || optgroup_disabled.iter().any(|d| *d),
                     });
                 }
             }
@@ -712,7 +807,10 @@ pub fn discover_od_apply_form(
                     continue;
                 };
                 awaiting_option_label = false;
-                if attr_flag(event, "disabled") {
+                if let Some(field) = textarea.take() {
+                    form.elements.push(RawElement::Field(Box::new(field)));
+                }
+                if attr_flag(event, "disabled") || fieldset_disabled.iter().any(|d| *d) {
                     last_text = None;
                     continue;
                 }
@@ -725,6 +823,7 @@ pub fn discover_od_apply_form(
                     required: required_flag(event),
                     read_only: attr_flag(event, "readonly"),
                     value: String::new(),
+                    has_value: false,
                     checked: false,
                     options: Vec::new(),
                     accept: None,
@@ -757,7 +856,25 @@ pub fn discover_od_apply_form(
                     .unwrap_or("submit")
                     .trim()
                     .to_ascii_lowercase();
-                if button_type == "submit" && !attr_flag(event, "disabled") {
+                if let Some((field_name, value, order, text)) = button.take() {
+                    form.elements.push(RawElement::Submit {
+                        name: field_name,
+                        label: clean_label(&text),
+                        value,
+                        image: false,
+                        order,
+                    });
+                }
+                if button_type == "submit"
+                    && !attr_flag(event, "disabled")
+                    && !fieldset_disabled.iter().any(|d| *d)
+                {
+                    if ["formaction", "formmethod", "formenctype"]
+                        .iter()
+                        .any(|attr| event.attr(attr).is_some())
+                    {
+                        form.submit_override = true;
+                    }
                     let order = form.order();
                     button = Some((
                         event.attr("name").map(str::to_string),
@@ -907,6 +1024,12 @@ pub fn discover_od_apply_form(
             ));
         }
     }
+    if form.submit_override {
+        return Err(ErpError::layout(
+            "od_apply",
+            "submit control overrides the form action/method; refused",
+        ));
+    }
     let enctype = match form.enctype.as_deref() {
         None => OdEnctype::UrlEncoded,
         Some(value) if value.trim().is_empty() => OdEnctype::UrlEncoded,
@@ -929,13 +1052,18 @@ pub fn discover_od_apply_form(
     };
 
     let action = match &form.action {
-        Some(action) if !action.trim().is_empty() => origin
+        Some(action) if !action.trim().is_empty() && !action.trim().starts_with('#') => origin
             .resolve(page_url, action)
             .ok_or_else(|| ErpError::layout("od_apply", "form action is off the ERP origin"))?,
-        _ => page_url.to_string(),
+        _ => origin
+            .resolve(page_url, page_url)
+            .ok_or_else(|| ErpError::layout("od_apply", "OD page is off the ERP origin"))?,
     };
 
-    finalise_form(form, labels, action, page_url.to_string(), enctype)
+    let pinned_page = origin
+        .resolve(page_url, page_url)
+        .ok_or_else(|| ErpError::layout("od_apply", "OD page is off the ERP origin"))?;
+    finalise_form(form, labels, action, pinned_page, enctype)
 }
 
 fn finalise_form(
@@ -997,7 +1125,10 @@ fn finalise_form(
                     value.to_ascii_lowercase(),
                     label.as_deref().unwrap_or_default().to_ascii_lowercase()
                 );
-                ["submit", "apply", "save", "send"]
+                // "save"/"send" are not hints: a Save Draft
+                // button must never be guessed as the filing
+                // button (capture is Submit | Cancel).
+                ["submit", "apply"]
                     .iter()
                     .any(|needle| text.contains(needle))
             })
@@ -1019,6 +1150,7 @@ fn finalise_form(
             "submit control is an image button the app cannot reproduce",
         ));
     }
+    let submit_name = submit_name.filter(|name| !name.trim().is_empty());
     if let Some(name) = &submit_name
         && !valid_field_name(name)
     {
@@ -1107,10 +1239,10 @@ fn finalise_form(
             .filter(|text| !text.is_empty());
 
         if is_choice_input && kind != OdFieldKind::Unsupported {
-            let option_value = if raw.value.is_empty() {
-                "on".to_string()
-            } else {
+            let option_value = if raw.has_value {
                 raw.value.clone()
+            } else {
+                "on".to_string()
             };
             let option = OdFieldOption {
                 label: option_label.unwrap_or_else(|| option_value.clone()),
@@ -1129,13 +1261,26 @@ fn finalise_form(
                         "one field name is used by two different controls",
                     ));
                 }
+                if existing
+                    .field
+                    .options
+                    .iter()
+                    .any(|earlier| earlier.value == option.value)
+                {
+                    return Err(ErpError::layout(
+                        "od_apply",
+                        "one field serves duplicate option values",
+                    ));
+                }
                 existing.field.options.push(option);
                 existing.field.required = existing.field.required || required;
                 if raw.checked {
-                    existing.field.prefilled_choices.push(option_value.clone());
                     if existing.field.kind == OdFieldKind::Radio {
-                        existing.field.prefilled = Some(option_value);
+                        // Browser: the last checked radio wins.
+                        existing.field.prefilled_choices.clear();
+                        existing.field.prefilled = Some(option_value.clone());
                     }
+                    existing.field.prefilled_choices.push(option_value);
                 }
                 if existing.field.label.is_none() {
                     existing.field.label = label;
@@ -1186,22 +1331,36 @@ fn finalise_form(
 
         let (prefilled, prefilled_choices, options) = match kind {
             OdFieldKind::Select | OdFieldKind::MultiSelect => {
+                // Disabled options are not choosable — except a
+                // disabled *selected* one, whose value a browser
+                // does submit (the preset-session shape). Dropping
+                // it would silently preset the first usable option
+                // instead, possibly the wrong session.
                 let usable: Vec<&RawOption> = raw
                     .options
                     .iter()
-                    .filter(|option| !option.disabled)
+                    .filter(|option| !option.disabled || option.selected)
                     .collect();
+                // No value attribute: a browser submits the
+                // option's text.
+                let effective = |option: &RawOption| -> String {
+                    if option.has_value {
+                        option.value.clone()
+                    } else {
+                        clean_label(&option.label).unwrap_or_default()
+                    }
+                };
                 let options: Vec<OdFieldOption> = usable
                     .iter()
                     .map(|option| OdFieldOption {
-                        value: option.value.clone(),
-                        label: clean_label(&option.label).unwrap_or_else(|| option.value.clone()),
+                        value: effective(option),
+                        label: clean_label(&option.label).unwrap_or_else(|| effective(option)),
                     })
                     .collect();
                 let chosen: Vec<String> = usable
                     .iter()
                     .filter(|option| option.selected)
-                    .map(|option| option.value.clone())
+                    .map(|option| effective(option))
                     .collect();
                 // Browser semantics: a single-select with no
                 // `selected` option submits its first usable
@@ -1209,10 +1368,11 @@ fn finalise_form(
                 // the current session exactly that way. An empty
                 // placeholder value is no preset at all.
                 let prefilled = if kind == OdFieldKind::Select {
+                    // Several `selected`: the last one wins in a browser.
                     chosen
-                        .first()
+                        .last()
                         .cloned()
-                        .or_else(|| usable.first().map(|option| option.value.clone()))
+                        .or_else(|| usable.first().map(|option| effective(option)))
                         .filter(|value| !value.is_empty())
                 } else {
                     None
@@ -1234,6 +1394,17 @@ fn finalise_form(
             }
         };
 
+        for (idx, option) in options.iter().enumerate() {
+            if options[..idx]
+                .iter()
+                .any(|earlier| earlier.value == option.value)
+            {
+                return Err(ErpError::layout(
+                    "od_apply",
+                    "one field serves duplicate option values",
+                ));
+            }
+        }
         fields.push(DiscoveredField {
             field: OdFormField {
                 name,
@@ -1255,6 +1426,19 @@ fn finalise_form(
 
     if fields.is_empty() {
         return Err(ErpError::layout("od_apply", "form has no mappable fields"));
+    }
+    // A hidden token or the submit button sharing an editable
+    // field's name makes the POST body ambiguous.
+    if hidden_fields.iter().any(|(name, _, _)| {
+        fields.iter().any(|discovered| &discovered.field.name == name)
+    }) || submit_field.as_ref().is_some_and(|(name, _, _)| {
+        fields.iter().any(|discovered| &discovered.field.name == name)
+            || hidden_fields.iter().any(|(hidden, _, _)| hidden == name)
+    }) {
+        return Err(ErpError::layout(
+            "od_apply",
+            "one field name is used by two different controls",
+        ));
     }
     if enctype == OdEnctype::UrlEncoded
         && fields
@@ -1595,6 +1779,13 @@ impl OdApplyForm {
                             field.display_label().to_string(),
                         ));
                     }
+                    if field.kind == OdFieldKind::Radio {
+                        // Unchecked radio group: a browser omits it.
+                        return Ok(());
+                    }
+                    if !field.options.iter().any(|option| option.value.is_empty()) {
+                        return Err(invalid(field, "that option is not on the served form"));
+                    }
                 } else if !field.options.iter().any(|option| option.value == choice) {
                     return Err(invalid(field, "that option is not on the served form"));
                 }
@@ -1622,7 +1813,7 @@ impl OdApplyForm {
                         return Err(invalid(field, "that option is not on the served form"));
                     }
                 }
-                if choices.is_empty() && field.required {
+                if field.required && choices.iter().all(|choice| choice.is_empty()) {
                     return Err(OdValidationError::MissingRequired(
                         field.display_label().to_string(),
                     ));
@@ -1922,6 +2113,7 @@ fn validate_attachment(
     let file_name: String = base
         .chars()
         .filter(|c| !c.is_control() && *c != '"')
+        .take(200)
         .collect();
     let extension = file_name
         .rsplit_once('.')
@@ -1958,13 +2150,19 @@ fn validate_attachment(
         });
     }
     // The form's own `accept`, when served, narrows further.
-    if let Some(accept) = &field.accept {
+    if let Some(accept) = &field.accept
+        && accept.split(',').any(|token| !token.trim().is_empty())
+    {
         let accepted = accept.split(',').any(|token| {
             let token = token.trim().to_ascii_lowercase();
             if let Some(ext) = token.strip_prefix('.') {
                 ext == extension
+            } else if token == "*/*" {
+                true
             } else if let Some(prefix) = token.strip_suffix("/*") {
-                content_type.starts_with(prefix)
+                content_type
+                    .strip_prefix(prefix)
+                    .is_some_and(|rest| rest.starts_with('/'))
             } else {
                 token == content_type
             }
@@ -2268,13 +2466,39 @@ pub fn classify_od_apply_response(status: u16, html: &str) -> OdApplyOutcome {
     if status == 401 || status == 403 || page_has_login_form(html) {
         return OdApplyOutcome::Unknown(OdUnknownReason::SessionExpired);
     }
-    let text = visible_text(&scan(html)).to_ascii_lowercase();
+    // Text inside select/option/textarea/title is form furniture,
+    // not outcome wording: a re-rendered form's "Please Select"
+    // placeholder must not read as a validation rejection (that
+    // would invite a duplicate resubmit of a maybe-filed OD).
+    let text = {
+        let mut depth = 0usize;
+        let mut kept: Vec<String> = Vec::new();
+        for event in scan(html) {
+            match &event {
+                Event::StartTag { name, .. }
+                    if matches!(name.as_str(), "select" | "option" | "textarea" | "title") =>
+                {
+                    depth += 1;
+                }
+                Event::EndTag { name }
+                    if matches!(name.as_str(), "select" | "option" | "textarea" | "title") =>
+                {
+                    depth = depth.saturating_sub(1);
+                }
+                Event::Text(text) if depth == 0 => kept.push(text.clone()),
+                _ => {}
+            }
+        }
+        kept.join(" ").to_ascii_lowercase()
+    };
     let has = |needles: &[&str]| needles.iter().any(|needle| text.contains(needle));
 
     // Negated success ("not submitted successfully", "submission
     // failed") must never read as success.
     let negated = has(&[
         "not submitted",
+        "not successfully",
+        "never submitted",
         "not been submitted",
         "submission failed",
         "failed to submit",
@@ -2283,6 +2507,7 @@ pub fn classify_od_apply_response(status: u16, html: &str) -> OdApplyOutcome {
         "unsuccessful",
     ]);
     if !negated
+        && (200..300).contains(&status)
         && has(&[
             "successfully submitted",
             "submitted successfully",
@@ -2319,8 +2544,9 @@ pub fn classify_od_apply_response(status: u16, html: &str) -> OdApplyOutcome {
         "please select",
         "please provide",
         "please upload",
-        "is required",
-        "are required",
+        // "is/are required" deliberately absent: that is also
+        // form boilerplate ("fields marked * are required") on a
+        // bare re-render, which must stay Unknown, not Rejected.
         "invalid date",
         "invalid input",
         "invalid file",
@@ -2968,6 +3194,41 @@ mod tests {
                 "{from}..{to} must refuse"
             );
         }
+    }
+
+    #[test]
+    #[test]
+    fn rerendered_form_furniture_is_unknown_not_rejected() {
+        // "Please Select" placeholder + required-fields boilerplate
+        // on a bare re-render must stay Unknown (gate blocks a
+        // duplicate resubmit), never Rejected.
+        let html = "<p>Fields marked * are required</p><form method='post'>\
+            <select name='x'><option value=''>Please Select</option></select>\
+            <input type='submit' value='Submit'></form>";
+        assert_eq!(
+            classify_od_apply_response(200, html),
+            OdApplyOutcome::Unknown(OdUnknownReason::WordingUnrecognised)
+        );
+    }
+
+    #[test]
+    fn disabled_selected_option_keeps_served_preset() {
+        let html = r#"<form action="/enc/submit" method="post">
+          <label>Session * <select name="f_session" required>
+            <option value="2025" >Old Session</option>
+            <option value="2026" selected disabled>Current Session</option>
+          </select></label>
+          <label>Reason * <input type="text" name="f_reason" required></label>
+          <input type="submit" name="go" value="Submit">
+        </form>"#;
+        let form = discover(html);
+        let schema = form.schema(1);
+        let session = schema
+            .fields
+            .iter()
+            .find(|field| field.name == "f_session")
+            .expect("session field");
+        assert_eq!(session.prefilled.as_deref(), Some("2026"));
     }
 
     #[test]

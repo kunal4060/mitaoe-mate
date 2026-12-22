@@ -36,6 +36,10 @@ fun PdfMenu(feature: String, open: Boolean, onDismiss: () -> Unit, build: suspen
         // AppScope, not the composition scope: leaving the screen mid-build cancelled
         // the export the student had just asked for, silently (no share sheet, no toast).
         AppScope.launch {
+            // Which stage a platform Error came from: the outer catch used to
+            // blame share/print (and toast "Couldn't open that") even when the
+            // build itself hit the missing API.
+            var stage = "build"
             try {
                 flow("$feature.pdf") { f ->
                     val path = attempt {
@@ -46,8 +50,14 @@ fun PdfMenu(feature: String, open: Boolean, onDismiss: () -> Unit, build: suspen
                     }
                     if (path == null) return@flow showToast("Nothing to export yet", "Try again once the page has loaded.")
                     // The size is only a log field: its failure must not kill the export.
-                    val bytes = attempt { Platform.pdf.fileSize(path) }.getOrNull() ?: 0L
+                    // A measured 0 is different: the file is missing, empty, or
+                    // outside the staged root, and share/print then refuse it
+                    // silently (Unit, no sheet, no error) — say so instead.
+                    val measured = attempt { Platform.pdf.fileSize(path) }.getOrNull()
+                    if (measured == 0L) return@flow showToast("Couldn't make the PDF", "Please try again.")
+                    val bytes = measured ?: 0L
                     Log.info("ui.$feature", "pdf", f, mapOf("how" to if (print) "print" else "share", "bytes" to "$bytes"))
+                    stage = if (print) "print" else "share"
                     attempt { if (print) Platform.pdf.print(path) else Platform.pdf.share(path) }.onFailure {
                         Log.warn("ui.$feature", "pdf ${if (print) "print" else "share"} failed: ${it::class.simpleName}", f)
                         showToast("Couldn't open that", "Please try again.")
@@ -57,11 +67,12 @@ fun PdfMenu(feature: String, open: Boolean, onDismiss: () -> Unit, build: suspen
                 throw e
             } catch (e: Throwable) {
                 // attempt() above already toasted ordinary Exceptions; what reaches
-                // here is a platform Error (an OEM-missing share/print API) — say so
+                // here is a platform Error (an OEM-missing build/share/print API) — say so
                 // instead of vanishing into AppScope's uncaught-error log.
                 if (!e.isMissingPlatformApi()) throw e
-                Log.warn("ui.$feature", "pdf ${if (print) "print" else "share"} unavailable: ${e::class.simpleName}")
-                showToast("Couldn't open that", "Please try again.")
+                Log.warn("ui.$feature", "pdf $stage unavailable: ${e::class.simpleName}")
+                if (stage == "build") showToast("Couldn't make the PDF", "Please try again.")
+                else showToast("Couldn't open that", "Please try again.")
             } finally {
                 pdfExportBusy = false
             }

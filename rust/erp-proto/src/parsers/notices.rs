@@ -50,7 +50,7 @@ pub(crate) fn parse_notice_rows(
     kind: &str,
     budget: &mut PageBudget,
 ) -> ErpResult<Vec<Notice>> {
-    if !html.contains("MOCK FIXTURE") {
+    if !crate::parsers::mock_html::has_mock_marker(html) {
         return real_notice_rows(page, html, kind);
     }
     let mut notices = Vec::new();
@@ -66,6 +66,14 @@ pub(crate) fn parse_notice_rows(
 fn make_attachment(label: Option<String>) -> Option<NoticeAttachment> {
     label
         .filter(|label| !label.trim().is_empty())
+        // A label that is itself a URL (session href printed as its
+        // own text) is the attachment URL, never stored/surfaced.
+        .filter(|label| {
+            let lower = label.trim().to_ascii_lowercase();
+            !lower.contains("://")
+                && !lower.starts_with("www.")
+                && !(lower.contains('?') && lower.contains('='))
+        })
         .map(|label| NoticeAttachment {
             label: Some(label),
             url: None,
@@ -195,8 +203,19 @@ fn widget_scope<'a>(html: &'a str, lower: &str, start: usize, own_label: &str) -
 /// candidate was a menu link, not the widget); `Ok(Some(vec![]))`
 /// for the scoped "No records to display".
 fn parse_scope(page: &str, scope: &str) -> ErpResult<Option<Vec<Notice>>> {
+    let cleaned = strip_raw_and_comments(scope);
+    let scope = cleaned.as_str();
     let lower = scope.to_ascii_lowercase();
-    let article_starts = tag_starts(&lower, "article");
+    let article_starts: Vec<usize> = tag_starts(&lower, "article")
+        .into_iter()
+        .filter(|start| !opening_tag_hidden(scope, *start))
+        .collect();
+    if article_starts.len() > MAX_ROWS {
+        return Err(ErpError::layout(
+            page,
+            format!("more than {MAX_ROWS} notices in one widget — refusing unbounded parse"),
+        ));
+    }
     let notices = if article_starts.is_empty() {
         parse_title_link_blocks(page, scope)?
     } else {
@@ -287,6 +306,14 @@ fn parse_article_block(page: &str, block: &str) -> ErpResult<Option<Notice>> {
 /// it (before the next title link).
 fn parse_title_link_blocks(page: &str, scope: &str) -> ErpResult<Vec<Notice>> {
     let titles = title_anchors(scope);
+    // Cap before materialising a notice per anchor: checking after
+    // the loop let a hostile widget force unbounded joins first.
+    if titles.len() > MAX_ROWS {
+        return Err(ErpError::layout(
+            page,
+            format!("more than {MAX_ROWS} notices in one widget — refusing unbounded parse"),
+        ));
+    }
     let mut notices = Vec::new();
     for (index, anchor) in titles.iter().enumerate() {
         let pre_start = if index == 0 {
@@ -330,9 +357,20 @@ fn notice(
     attachment_label: Option<String>,
 ) -> ErpResult<Notice> {
     let body = (!body.is_empty() && body != title).then_some(body);
-    for field in [&title, body.as_deref().unwrap_or_default()] {
+    for field in [
+        title.as_str(),
+        body.as_deref().unwrap_or_default(),
+        date.as_deref().unwrap_or_default(),
+        attachment_label.as_deref().unwrap_or_default(),
+    ] {
         if field.len() > MAX_FIELD_BYTES {
             return Err(ErpError::layout(page, "notice field exceeds parser cap"));
+        }
+        if field.chars().any(char::is_control) {
+            return Err(ErpError::layout(
+                page,
+                "notice field contains control characters",
+            ));
         }
     }
     Ok(Notice {
@@ -388,6 +426,135 @@ fn attachment_label(fragment: &str) -> Option<String> {
     })
 }
 
+/// Offset of the `>` closing the tag at `start`, skipping `>` inside
+/// quoted attribute values — an href like `?a="x>y"` must not leak
+/// attribute text (a session URL fragment) into a title/body.
+fn tag_close_at(fragment: &str, start: usize) -> Option<usize> {
+    let mut quote: Option<u8> = None;
+    for (offset, byte) in fragment.get(start..)?.bytes().enumerate() {
+        match quote {
+            Some(open) if byte == open => quote = None,
+            Some(_) => {}
+            None if byte == b'"' || byte == b'\'' => quote = Some(byte),
+            None if byte == b'>' => return Some(start + offset),
+            None => {}
+        }
+    }
+    None
+}
+
+/// True when an opening tag is not printed: `hidden` attribute,
+/// inline `display:none` / `visibility:hidden`, or a padded
+/// `type=" hidden "` — a hidden anchor/article invents no notice.
+fn opening_tag_hidden(fragment: &str, start: usize) -> bool {
+    let Some(close) = tag_close_at(fragment, start) else {
+        return false;
+    };
+    let tag = fragment.get(start..close).unwrap_or_default();
+    let lower = tag.to_ascii_lowercase();
+    let compact: String = lower.chars().filter(|c| !c.is_whitespace()).collect();
+    compact.contains("display:none")
+        || compact.contains("visibility:hidden")
+        || compact.contains("type=\"hidden\"")
+        || compact.contains("type='hidden'")
+        || lower
+            .split(|c: char| c.is_whitespace() || c == '/')
+            .any(|token| token == "hidden" || token.starts_with("hidden="))
+}
+
+/// Scope with comments and raw-text elements removed: a scripted or
+/// commented-out anchor is text, never a notice.
+fn strip_raw_and_comments(scope: &str) -> String {
+    let lower = scope.to_ascii_lowercase();
+    let mut out = String::with_capacity(scope.len());
+    let mut index = 0;
+    while index < scope.len() {
+        let tail = lower.get(index..).unwrap_or_default();
+        let opens = |tag: &str| {
+            tail.starts_with(tag)
+                && tail
+                    .get(tag.len()..)
+                    .is_none_or(|rest| rest.starts_with([' ', '\t', '\n', '\r', '/', '>']))
+        };
+        let raw = if tail.starts_with("<!-->") || tail.starts_with("<!--->") {
+            // Abrupt comment closings end the comment at once.
+            index += if tail.starts_with("<!-->") { 5 } else { 6 };
+            out.push(' ');
+            continue;
+        } else if tail.starts_with("<!--") {
+            Some("-->")
+        } else if opens("<script") {
+            Some("</script")
+        } else if opens("<style") {
+            Some("</style")
+        } else if opens("<textarea") {
+            Some("</textarea")
+        } else if opens("<title") {
+            Some("</title")
+        } else {
+            None
+        };
+        match raw {
+            Some(close) => {
+                // A raw-text close must be delimited (`</scriptx>`
+                // is still script text — ending there would invent
+                // notices from the script body); a comment also ends
+                // at the incorrectly-closed `--!>`.
+                let found = if close == "-->" {
+                    let plain = tail.find("-->").map(|pos| pos + 3);
+                    let bang = tail.find("--!>").map(|pos| pos + 4);
+                    match (plain, bang) {
+                        (Some(a), Some(b)) => Some(a.min(b)),
+                        (Some(a), None) => Some(a),
+                        (None, Some(b)) => Some(b),
+                        (None, None) => None,
+                    }
+                    .map(|end| index + end)
+                } else {
+                    let mut search = index + 1;
+                    loop {
+                        let Some(offset) = lower.get(search..).and_then(|rest| rest.find(close))
+                        else {
+                            break None;
+                        };
+                        let at = search + offset;
+                        let after = at + close.len();
+                        if lower
+                            .get(after..)
+                            .is_none_or(|rest| rest.starts_with([' ', '\t', '\n', '\r', '/', '>']))
+                        {
+                            break Some(
+                                lower
+                                    .get(after..)
+                                    .unwrap_or_default()
+                                    .find('>')
+                                    .map_or(scope.len(), |gt| after + gt + 1),
+                            );
+                        }
+                        search = after;
+                    }
+                };
+                match found {
+                    Some(end) => index = end,
+                    None => break,
+                }
+                out.push(' ');
+            }
+            None => {
+                let ch_len = scope
+                    .get(index..)
+                    .unwrap_or_default()
+                    .chars()
+                    .next()
+                    .map_or(1, char::len_utf8);
+                out.push_str(scope.get(index..index + ch_len).unwrap_or_default());
+                index += ch_len;
+            }
+        }
+    }
+    out
+}
+
 /// Byte offsets of every `<tag` start with a proper tag-name boundary.
 fn tag_starts(lower: &str, tag: &str) -> Vec<usize> {
     let needle = format!("<{tag}");
@@ -410,9 +577,17 @@ fn tag_starts(lower: &str, tag: &str) -> Vec<usize> {
 /// Every `<a ...>inner</a>` in a fragment, as (start, end, inner HTML).
 fn anchors_with_spans(fragment: &str) -> Vec<(usize, usize, String)> {
     let lower = fragment.to_ascii_lowercase();
-    let mut found = Vec::new();
+    let mut found: Vec<(usize, usize, String)> = Vec::new();
     for start in tag_starts(&lower, "a") {
-        let Some(tag_close) = fragment.get(start..).and_then(|tail| tail.find('>')) else {
+        // An anchor nested inside the previous anchor's span is the
+        // same printed link, not a second notice; a hidden anchor
+        // is not printed at all.
+        if found.last().is_some_and(|(_, end, _)| start < *end)
+            || opening_tag_hidden(fragment, start)
+        {
+            continue;
+        }
+        let Some(tag_close) = tag_close_at(fragment, start).map(|end| end - start) else {
             continue;
         };
         let inner_start = start + tag_close + 1;
@@ -435,7 +610,10 @@ fn anchors(fragment: &str) -> Vec<(String, String)> {
     let lower = fragment.to_ascii_lowercase();
     let mut found = Vec::new();
     for start in tag_starts(&lower, "a") {
-        let Some(tag_close) = fragment.get(start..).and_then(|tail| tail.find('>')) else {
+        if opening_tag_hidden(fragment, start) {
+            continue;
+        }
+        let Some(tag_close) = tag_close_at(fragment, start).map(|end| end - start) else {
             continue;
         };
         let attrs = fragment
@@ -464,7 +642,7 @@ fn strip_attachment_anchors(row: &str) -> String {
     let mut out = String::with_capacity(row.len());
     let mut cursor = 0;
     for start in tag_starts(&lower, "a") {
-        let Some(tag_close) = row.get(start..).and_then(|tail| tail.find('>')) else {
+        let Some(tag_close) = tag_close_at(row, start).map(|end| end - start) else {
             continue;
         };
         let inner_start = start + tag_close + 1;
@@ -495,7 +673,7 @@ fn text_lines(fragment: &str) -> String {
     while let Some(hit) = fragment.get(cursor..).and_then(|tail| tail.find('<')) {
         let at = cursor + hit;
         out.push_str(fragment.get(cursor..at).unwrap_or_default());
-        let Some(close) = fragment.get(at..).and_then(|tail| tail.find('>')) else {
+        let Some(close) = tag_close_at(fragment, at).map(|end| end - at) else {
             cursor = fragment.len();
             break;
         };
@@ -574,7 +752,8 @@ fn strip_date_and_serial(text: &str, date: Option<&str>) -> String {
     }
     // Leading serial: `1. Title`, `2) Title`.
     let digits: usize = cleaned.bytes().take_while(|b| b.is_ascii_digit()).count();
-    if digits > 0
+    // A serial is 1-2 digits; "2026. …" / "3.14 …" is title text.
+    if (1..=2).contains(&digits)
         && cleaned
             .get(digits..)
             .is_some_and(|rest| rest.starts_with(['.', ')']))
@@ -586,7 +765,7 @@ fn strip_date_and_serial(text: &str, date: Option<&str>) -> String {
             .to_string();
     }
     cleaned
-        .trim_matches(|c: char| matches!(c, '-' | '–' | '|' | ':' | '(' | ')' | '[' | ']' | ' '))
+        .trim_matches(|c: char| matches!(c, '-' | '–' | '|' | ':' | ' '))
         .to_string()
 }
 
@@ -629,12 +808,14 @@ fn find_date(text: &str) -> Option<String> {
                     number(third_start, third_end),
                 );
                 if let (Some(a), Some(b), Some(c)) = (a, b, c) {
+                    // Real calendar dates only: 31/02/2026 is not a
+                    // printed date to store.
                     let valid = if first_len == 4 {
-                        (1..=12).contains(&b) && (1..=31).contains(&c)
+                        a >= 1970 && c >= 1 && c <= days_in_month(a, b)
                     } else {
-                        (1..=31).contains(&a)
-                            && (1..=12).contains(&b)
-                            && (third_end - third_start == 4 || third_end - third_start == 2)
+                        (third_end - third_start == 4 || third_end - third_start == 2)
+                            && a >= 1
+                            && a <= days_in_month(if c < 100 { 2000 + c } else { c }, b)
                     };
                     if valid {
                         return text.get(index..third_end).map(str::to_string);
@@ -646,7 +827,7 @@ fn find_date(text: &str) -> Option<String> {
         if (1..=2).contains(&first_len) {
             let rest = text.get(first_end..).unwrap_or_default();
             let rest = rest.strip_prefix(['-', ' ']).unwrap_or(rest);
-            if let Some(month_len) = month_name_len(rest) {
+            if let Some((month_len, month)) = month_name(rest) {
                 let after = rest.get(month_len..).unwrap_or_default();
                 let after = after
                     .strip_prefix(['-', ' ', ','])
@@ -654,7 +835,13 @@ fn find_date(text: &str) -> Option<String> {
                     .trim_start();
                 let year_end = after.bytes().take_while(|b| b.is_ascii_digit()).count();
                 if year_end == 4
-                    && number(index, first_end).is_some_and(|day| (1..=31).contains(&day))
+                    && number(index, first_end).is_some_and(|day| {
+                        day >= 1
+                            && after
+                                .get(..year_end)
+                                .and_then(|y| y.parse::<u32>().ok())
+                                .is_some_and(|year| day <= days_in_month(year, month))
+                    })
                 {
                     let total = text.len() - after.len() + year_end;
                     return text.get(index..total).map(str::to_string);
@@ -669,6 +856,16 @@ fn find_date(text: &str) -> Option<String> {
         let mut from = 0;
         while let Some(hit) = lower.get(from..).and_then(|tail| tail.find(month)) {
             let at = from + hit;
+            // Word boundary: "xmay 5, 2026" is not May.
+            if at > 0
+                && text
+                    .get(..at)
+                    .and_then(|head| head.chars().last())
+                    .is_some_and(|c| c.is_ascii_alphabetic())
+            {
+                from = at + month.len();
+                continue;
+            }
             let rest = text
                 .get(at + month.len()..)
                 .unwrap_or_default()
@@ -678,7 +875,17 @@ fn find_date(text: &str) -> Option<String> {
                 let after = rest.get(day_len..).unwrap_or_default();
                 let after = after.strip_prefix(',').unwrap_or(after).trim_start();
                 let year_len = after.bytes().take_while(|b| b.is_ascii_digit()).count();
-                if year_len == 4 {
+                let day_ok = rest
+                    .get(..day_len)
+                    .and_then(|d| d.parse::<u32>().ok())
+                    .is_some_and(|day| {
+                        day >= 1
+                            && after
+                                .get(..year_len)
+                                .and_then(|y| y.parse::<u32>().ok())
+                                .is_some_and(|year| day <= days_in_month(year, month_number(month)))
+                    });
+                if year_len == 4 && day_ok {
                     let total = text.len() - after.len() + year_len;
                     return text.get(at..total).map(str::to_string);
                 }
@@ -716,9 +923,39 @@ const MONTHS: &[&str] = &[
     "dec",
 ];
 
-/// Length of the month name starting `text` (case-insensitive), when a
-/// non-letter follows it so `Marching` is not March.
-fn month_name_len(text: &str) -> Option<usize> {
+/// Days in a month (0 for a non-month), leap years honoured.
+fn days_in_month(year: u32, month: u32) -> u32 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
+        2 => 28,
+        _ => 0,
+    }
+}
+
+fn month_number(name: &str) -> u32 {
+    match name.get(..3).unwrap_or_default() {
+        "jan" => 1,
+        "feb" => 2,
+        "mar" => 3,
+        "apr" => 4,
+        "may" => 5,
+        "jun" => 6,
+        "jul" => 7,
+        "aug" => 8,
+        "sep" => 9,
+        "oct" => 10,
+        "nov" => 11,
+        "dec" => 12,
+        _ => 0,
+    }
+}
+
+/// `(length, month number)` of the month name starting `text`
+/// (case-insensitive), when a non-letter follows it so `Marching`
+/// is not March.
+fn month_name(text: &str) -> Option<(usize, u32)> {
     let lower = text.to_ascii_lowercase();
     MONTHS
         .iter()
@@ -729,8 +966,8 @@ fn month_name_len(text: &str) -> Option<usize> {
                     .and_then(|tail| tail.chars().next())
                     .is_none_or(|c| !c.is_ascii_alphabetic())
         })
-        .map(|month| month.len())
-        .max()
+        .max_by_key(|month| month.len())
+        .map(|month| (month.len(), month_number(month)))
 }
 
 /// Decodes the entities ERP pages print (`&amp;`, `&nbsp;`, numeric);

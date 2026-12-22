@@ -9,7 +9,7 @@ import mitaoemate.platform.PERSONAL_COPY_LABEL
 import mitaoemate.platform.Platform
 
 @Composable
-fun rememberCopy(): (String) -> Unit = { value ->
+fun rememberCopy(): (String) -> Unit = remember { { value: String ->
     // Never echo the copied value in the toast: every caller copies profile
     // data (address, phone, email, registration number, mentor message), and
     // a four-second on-screen repeat is shoulder-surfable long after the tap.
@@ -22,15 +22,19 @@ fun rememberCopy(): (String) -> Unit = { value ->
     } else {
         showToast("Couldn't copy", "Please try again.", tone = ToastTone.Error)
     }
-}
+} }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun Modifier.copyable(value: String, onTap: (() -> Unit)? = null): Modifier {
     val copy = rememberCopy()
     val haptics = rememberHaptics()
-    // minimumInteractive: several copyable rows are bare text (~32dp tall).
-    return minimumInteractiveComponentSize().combinedClickable(
+    // minimumInteractive inside the clickable: several copyable rows are
+    // bare text (~32dp tall), and minimumInteractiveComponentSize only
+    // pads the layout — outside the clickable the padded ring was dead
+    // space and the tap target stayed text-height. Inside, the clickable
+    // bounds are the full 48dp.
+    return combinedClickable(
         // With no onTap the click itself copies. It used to do nothing (copy was
         // long-press only, on the theory that an explicit copy button sits beside
         // these rows — true for profile InfoRow, but not for the mentor cabin
@@ -47,5 +51,5 @@ fun Modifier.copyable(value: String, onTap: (() -> Unit)? = null): Modifier {
             haptics.longPress()
             copy(value)
         },
-    )
+    ).minimumInteractiveComponentSize()
 }

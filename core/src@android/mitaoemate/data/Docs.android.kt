@@ -121,9 +121,27 @@ actual object Docs : DocLibrary() {
     fun uriOf(doc: Doc): Uri? = doc.uri?.let(Uri::parse)
 
     /**
+     * True when an own-provider [path] names a file under the share/docs roots
+     * and is not the Docs index. Judged on the normalized segments, not the
+     * raw spelling: the provider collapses empty and "." segments when it
+     * resolves the path, so "/docs//index.json", "/docs/./index.json" and
+     * "/docs/index.json/" are the index itself however they are spelled, and
+     * an exact-string exclusion let all three through.
+     */
+    private fun ownStagedPath(path: String): Boolean {
+        val segments = path.split('/').filter { it.isNotEmpty() }
+        return segments.size >= 2 && segments[0] in setOf("share", "docs") &&
+            segments.none { it == "." || it == ".." } &&
+            segments.joinToString("/") != "docs/index.json"
+    }
+
+    /**
      * [doc]'s content URI in the download folder, shared as is; a plain file (Android 9 and older,
      * when the public Downloads wasn't writable) goes through the app's FileProvider instead.
      * Null while the document is still being moved there from app storage.
+     * Throws [IllegalArgumentException] for a plain file outside every
+     * FileProvider root (API 28 public Downloads): callers catch exactly
+     * that and stage a copy under `cache/share` instead.
      */
     fun shareableUriOf(context: Context, doc: Doc): Uri? = uriOf(doc)?.let { uri ->
         // A doc record must never turn into a grant on this app's private stores:
@@ -137,8 +155,7 @@ actual object Docs : DocLibrary() {
         if (authority == own || authority?.startsWith("$own.") == true) {
             val path = uri.path.orEmpty()
             // Never the index itself: files/docs/index.json sits under the docs root.
-            val allowed = uri.scheme == "content" && (path.startsWith("/share/") || path.startsWith("/docs/")) &&
-                path != "/docs/index.json" && path.split('/').none { it == ".." }
+            val allowed = uri.scheme == "content" && ownStagedPath(path)
             if (!allowed) return@let null
             ownAllowed = true
         }
@@ -199,8 +216,7 @@ actual object Docs : DocLibrary() {
         val path = uri.path.orEmpty()
         val ownStaged = uri.scheme == "content" &&
             (authority == own || authority?.startsWith("$own.") == true) &&
-            (path.startsWith("/share/") || path.startsWith("/docs/")) &&
-            path != "/docs/index.json" && path.split('/').none { it == ".." }
+            ownStagedPath(path)
         if (!ownStaged && !Downloads.isManagedUri(ctx, uri)) error("can't open the file")
         return uri
     }
@@ -305,7 +321,9 @@ actual object Docs : DocLibrary() {
         if (restrictToSharedTypes && !isSharedDocType(display, mime)) throw DocImportUnsupportedException()
         val fileName = fileNameOf(display, mime)
         val id = UUID.randomUUID().toString()
-        claimStaged(id)
+        // Honour the claim: proceeding on a failed one would write over the
+        // staging files of the import that already owns this id.
+        check(claimStaged(id)) { "can't stage the file" }
         val dir = stagingDir(context)
         val meta = File(dir, "$id.meta")
         val part = File(dir, "$id.part")
@@ -448,7 +466,12 @@ actual object Docs : DocLibrary() {
                     .firstOrNull { file.name.endsWith(it) }?.let { file.name.removeSuffix(it) }
                 orphanId != null && (file.name.endsWith(".meta.tmp") || orphanId !in known)
             }.forEach { orphan ->
-                val orphanId = orphan.name.substringBefore('.')
+                // The full id the suffix was stripped from, not up to the
+                // first dot: claiming a shorter id could delete a file
+                // whose real id a live import holds.
+                val orphanId = listOf(".part", ".ready", ".meta.tmp")
+                    .firstOrNull { orphan.name.endsWith(it) }?.let { orphan.name.removeSuffix(it) }
+                    ?: return@forEach
                 if (claimStaged(orphanId)) {
                     orphan.delete()
                     unclaimStaged(orphanId)

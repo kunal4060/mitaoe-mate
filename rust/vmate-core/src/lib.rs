@@ -186,7 +186,7 @@ pub(crate) fn plain_semester_id(name: &str) -> bool {
 }
 /// The signed-in student's own files, forgotten (with every cached page) on sign-out and when
 /// another account signs in over the saved one.
-const STUDENT_FILES: [&str; 9] = [
+const STUDENT_FILES: [&str; 10] = [
     SEMESTERS,
     SELECTED,
     remote::forwarding::FILE,
@@ -196,6 +196,9 @@ const STUDENT_FILES: [&str; 9] = [
     demo::FILE,
     vtop_recent::FILE,
     remote::vitian::FILE,
+    // The last look's outing standings: left behind, the next student's
+    // request under the same key is judged against this one's standing.
+    now::OUTINGS_FILE,
 ];
 const ATTENDANCE: &str = spec::ATTENDANCE.file;
 const TIMETABLE: &str = spec::TIMETABLE.file;
@@ -930,7 +933,18 @@ impl Core {
     /// [`Core::sign_out`]); the synchronous [`Core::current`] restore, which can hold
     /// neither, uses the epoch-conditional activation instead.
     fn restore_saved(&self) -> Result<Signed, CoreError> {
-        let (signed, pending) = self.prepare_restore_saved()?;
+        // A saved account that cannot build a session (a corrupt username
+        // or password the parsers refuse) opens signed out, as
+        // [`Core::current`]'s restore already does: propagating the error
+        // failed `Core::open` itself, bricking the app until its data was
+        // cleared instead of landing on the sign-in screen.
+        let (signed, pending) = match self.prepare_restore_saved() {
+            Ok(restored) => restored,
+            Err(error) => {
+                warn!(%error, "saved account not restored");
+                return Ok(Signed::Out);
+            }
+        };
         if let Some(pending) = pending {
             self.finish_restore_cookies(pending);
         }
@@ -1199,6 +1213,16 @@ impl Core {
                     changed = true;
                 } else if matches!(restored, Signed::Out) {
                     changed = true;
+                } else if matches!(
+                    &restored,
+                    Signed::Locked { username } if username != &locked_user
+                ) {
+                    // The saved account changed under the lock and its
+                    // password is locked too: the assignment below swaps
+                    // the named student, so it is a transition like any
+                    // other — without the epoch bump and account_changed,
+                    // watchers kept naming the previous student.
+                    changed = true;
                 }
                 let installs = matches!(restored, Signed::In { .. });
                 *signed = restored;
@@ -1415,7 +1439,46 @@ impl Core {
         let Some(core) = self.me.get().and_then(std::sync::Weak::upgrade) else {
             return Box::pin(self.page_now(policy, spec, semester, args, save.as_deref())).await;
         };
-        let key = key.unwrap_or_else(|| self.request_key(spec.name, semester, args));
+        let mut key = key.unwrap_or_else(|| self.request_key(spec.name, semester, args));
+        if policy == SecondaryPolicy::Skip {
+            // The queue hands a joiner the first caller's result: a
+            // VTOP-only request (Wrapped's older-semester attendance)
+            // joining an Allow run of the same page could be served the
+            // VITian backup's running-semester data and cache it under
+            // the older semester for good. Its own key keeps it apart
+            // while the lane limit still applies.
+            key = match key {
+                RunKey::Page {
+                    page,
+                    mut item,
+                    semester,
+                } => {
+                    item.push_str("#vtop-only");
+                    RunKey::Page {
+                        page,
+                        item,
+                        semester,
+                    }
+                }
+                RunKey::Spec {
+                    name,
+                    mut args,
+                    semester,
+                } => {
+                    args.push_str("#vtop-only");
+                    RunKey::Spec {
+                        name,
+                        args,
+                        semester,
+                    }
+                }
+                _ => RunKey::Spec {
+                    name: spec.name,
+                    args: "#vtop-only".to_owned(),
+                    semester: semester.map(str::to_owned),
+                },
+            };
+        }
         let flow = transport::flow();
         let span = Span::current();
         let semester = semester.map(str::to_owned);
@@ -1549,6 +1612,15 @@ impl Core {
                     let data =
                         {
                             let session = slot.read().await;
+                            // As in `signed_in!`: relogin Ok does not prove
+                            // no fresh OTP challenge opened since; fetching
+                            // now would wipe it.
+                            if let Some((message, sent_at)) = session.otp_challenge() {
+                                return Err(CoreError::OtpRequired {
+                                    reason: message.to_owned(),
+                                    issued_at: Some(sent_at),
+                                });
+                            }
                             session.client.fetch(spec, &query).await.map_err(
                                 |error| match error {
                                     VtopError::SessionExpired => CoreError::Other {

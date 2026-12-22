@@ -30,6 +30,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -171,18 +172,27 @@ private fun savedPresetId(name: String, existing: List<SavedPreset>): String {
  * read 10 of a 0..20dp range as "50dp".
  */
 private fun paramValueText(param: ThemeParam, current: Float): String {
+    // Pack-declared params are data, not trusted constants: a NaN current
+    // crashed roundToInt, an inverted min/max read as a negative span, and a
+    // value outside the range printed a percentage the coerced slider thumb
+    // was not showing. Clamp into the (sorted) range first.
+    val rawLo = minOf(param.min, param.max)
+    val rawHi = maxOf(param.min, param.max)
+    val lo = if (rawLo.isFinite()) rawLo else 0f
+    val hi = if (rawHi.isFinite() && rawHi >= lo) rawHi else lo + 1f
+    val value = if (current.isFinite()) current.coerceIn(lo, hi) else lo
     if (param.unit.isEmpty()) {
-        val pct = (((current - param.min) / (param.max - param.min).coerceAtLeast(0.001f)) * 100f).roundToInt()
+        val pct = (((value - lo) / (hi - lo).coerceAtLeast(0.001f)) * 100f).roundToInt().coerceIn(0, 100)
         return "$pct%"
     }
-    val span = param.max - param.min
+    val span = hi - lo
     val factor = when {
         !span.isFinite() || span >= 100f -> 1f
         span >= 10f -> 10f
         span >= 0.1f -> 100f
         else -> 1_000f
     }
-    val rounded = round(current * factor) / factor
+    val rounded = round(value * factor) / factor
     val text = if (rounded % 1f == 0f) rounded.toLong().toString()
         else rounded.toString().trimEnd('0').trimEnd('.')
     return "$text${param.unit}"
@@ -380,6 +390,10 @@ fun ThemeStudioScreen() {
                             Spacer(Modifier.height(6.dp))
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 config.savedPresets.forEach { saved ->
+                                    // Keyed by id: deleting a mix otherwise shifts the
+                                    // following rows' remembered chip/icon state onto
+                                    // their neighbour.
+                                    key(saved.id) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         ChoiceChip(
                                             selected = config.matchesSaved(saved),
@@ -399,6 +413,7 @@ fun ThemeStudioScreen() {
                                             label = "Delete ${saved.name}",
                                             kind = IconActionKind.Plain,
                                         )
+                                    }
                                     }
                                 }
                             }
@@ -499,13 +514,19 @@ fun ThemeStudioScreen() {
                             activeParams.forEachIndexed { idx, param ->
                                 if (idx > 0) Spacer(Modifier.height(10.dp))
                                 val current = config.param(param.key, param.default, param.min, param.max)
-                                ParamSliderRow(
-                                    label = param.label,
-                                    value = current,
-                                    range = param.min..param.max,
-                                    valueText = paramValueText(param, current),
-                                    onChange = { v -> update { it.withParam(param.key, v) } },
-                                )
+                                // Keyed by param key (activeParams dedupes them):
+                                // switching a layer swaps this list, and an
+                                // unkeyed slider's internal state would carry
+                                // onto whichever param landed in its slot.
+                                key(param.key) {
+                                    ParamSliderRow(
+                                        label = param.label,
+                                        value = current,
+                                        range = param.min..param.max,
+                                        valueText = paramValueText(param, current),
+                                        onChange = { v -> update { it.withParam(param.key, v) } },
+                                    )
+                                }
                             }
                         }
                     }
@@ -960,6 +981,17 @@ private fun ParamSliderRow(
             Spacer(Modifier.width(8.dp))
             Text(valueText, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        AppSlider(value = value.coerceIn(range.start, range.endInclusive), onValueChange = onChange, modifier = Modifier.semantics { contentDescription = label }, valueRange = range)
+        // coerceIn throws on an inverted range and passes NaN through to the
+        // slider; pack params can declare either. Normalize both ends.
+        val rawLo = minOf(range.start, range.endInclusive)
+        val rawHi = maxOf(range.start, range.endInclusive)
+        val lo = if (rawLo.isFinite()) rawLo else 0f
+        val hi = if (rawHi.isFinite() && rawHi >= lo) rawHi else lo + 1f
+        AppSlider(
+            value = if (value.isFinite()) value.coerceIn(lo, hi) else lo,
+            onValueChange = onChange,
+            modifier = Modifier.semantics { contentDescription = label },
+            valueRange = lo..hi,
+        )
     }
 }

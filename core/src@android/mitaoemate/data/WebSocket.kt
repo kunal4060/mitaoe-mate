@@ -195,8 +195,11 @@ internal class WebSocket(
     }
 
     private fun tls(host: String, port: Int): Socket = (tlsFactory.createSocket(socket, host, port, true) as SSLSocket).apply {
-        // Not for IP literals, which SNI can't carry.
-        if (':' !in host && !host.last().isDigit()) sslParameters = sslParameters.apply { serverNames = listOf(SNIHostName(host)) }
+        // Not for IP literals, which SNI can't carry. A single-label hostname
+        // ending in a digit ("server1") is not an IPv4 literal and still
+        // needs SNI or the peer may serve the wrong certificate/vhost.
+        val ipv4 = host.split('.').let { it.size == 4 && it.all { part -> part.isNotEmpty() && part.all(Char::isDigit) } }
+        if (':' !in host && !ipv4) sslParameters = sslParameters.apply { serverNames = listOf(SNIHostName(host)) }
         startHandshake()
         if (!HttpsURLConnection.getDefaultHostnameVerifier().verify(host, session)) throw SSLPeerUnverifiedException("hostname")
     }
@@ -223,7 +226,14 @@ internal class WebSocket(
                         type = null
                     }
                 }
-                OP_PING -> outbox.trySend(masked(OP_PONG, frame.payload))
+                OP_PING -> if (!outbox.trySend(masked(OP_PONG, frame.payload)).isSuccess && !closing.get()) {
+                    // A dropped pong is not silent recovery: the peer's idle
+                    // check will kill this socket anyway, and a full outbox
+                    // means the writer is stalled. Fail now instead of
+                    // reading on as if the ping had been answered.
+                    runCatching { socket.close() }
+                    throw ProtocolException("pong queue full")
+                }
                 OP_PONG -> Unit
                 OP_CLOSE -> {
                     val p = frame.payload
@@ -336,9 +346,49 @@ internal fun upgradeRequest(url: URI, key: String, headers: List<Pair<String, St
 }
 
 internal fun readBody(head: List<String>, input: InputStream): ByteArray {
-    val length = head.firstOrNull { it.startsWith("content-length:", ignoreCase = true) }
-        ?.substringAfter(':')?.trim()?.toIntOrNull()?.coerceIn(0, 8192) ?: return ByteArray(0)
-    return runCatching { DataInputStream(input).let { data -> ByteArray(length).also(data::readFully) } }.getOrDefault(ByteArray(0))
+    // A refused upgrade's body is diagnostic only, bounded to 8 KiB either
+    // framing. Duplicate/conflicting Content-Length is ambiguous framing,
+    // not first-wins; chunked (what many servers actually send) is decoded
+    // instead of silently returning an empty refusal body.
+    val lengths = head.filter { it.startsWith("content-length:", ignoreCase = true) }
+        .map { it.substringAfter(':').trim().toIntOrNull() }
+    if (lengths.size > 1 && lengths.distinct().size > 1) return ByteArray(0)
+    val chunked = head.any {
+        it.startsWith("transfer-encoding:", ignoreCase = true) &&
+            it.substringAfter(':').split(',').any { token -> token.trim().equals("chunked", ignoreCase = true) }
+    }
+    if (chunked && lengths.isNotEmpty()) return ByteArray(0)
+    return runCatching {
+        val data = DataInputStream(input)
+        if (!chunked) {
+            val length = lengths.firstOrNull()?.coerceIn(0, 8192) ?: return ByteArray(0)
+            return ByteArray(length).also(data::readFully)
+        }
+        val out = ByteArrayOutputStream()
+        while (true) {
+            // One size line only (readHead would consume chunk data too).
+            val sizeLine = run {
+                val line = StringBuilder()
+                while (true) {
+                    val b = data.read()
+                    if (b == -1) return ByteArray(0)
+                    if (b == '\n'.code) break
+                    line.append(b.toChar())
+                    if (line.length > 8192) return ByteArray(0)
+                }
+                line.trimEnd('\r').toString()
+            }
+            val size = sizeLine.substringBefore(';').trim().toIntOrNull(16) ?: return ByteArray(0)
+            if (size < 0) return ByteArray(0)
+            if (size == 0) break
+            if (out.size() + size > 8192) return ByteArray(0)
+            val chunk = ByteArray(size).also(data::readFully)
+            out.write(chunk)
+            // Chunk data is followed by CRLF.
+            if (data.readUnsignedByte() != '\r'.code || data.readUnsignedByte() != '\n'.code) return ByteArray(0)
+        }
+        out.toByteArray()
+    }.getOrDefault(ByteArray(0))
 }
 
 internal fun readHead(input: InputStream): List<String> {
@@ -367,8 +417,15 @@ internal fun checkUpgrade(head: List<String>, key: String, input: InputStream? =
     // (99999 -> 34463, -1 -> 65535) and report a refusal that never happened.
     if (code !in 100..999) throw ProtocolException("bad status line")
     if (code != 101) throw Refused(code, input?.let { readBody(head, it) } ?: ByteArray(0))
-    val headers = head.drop(1).associate { it.substringBefore(':').trim().lowercase() to it.substringAfter(':').trim() }
-    if (!headers["upgrade"].equals("websocket", ignoreCase = true) || headers["connection"]?.contains("upgrade", ignoreCase = true) != true) {
+    val headerPairs = head.drop(1).map { it.substringBefore(':').trim().lowercase() to it.substringAfter(':').trim() }
+    // A duplicated handshake header is ambiguous (last-wins here, first-wins
+    // elsewhere): refuse rather than pick one.
+    if (headerPairs.count { it.first in setOf("upgrade", "connection", "sec-websocket-accept") } !=
+        headerPairs.map { it.first }.filter { it in setOf("upgrade", "connection", "sec-websocket-accept") }.distinct().size
+    ) throw ProtocolException("duplicate upgrade header")
+    val headers = headerPairs.toMap()
+    val connectionTokens = headers["connection"]?.split(',')?.map { it.trim().lowercase() }.orEmpty()
+    if (!headers["upgrade"].equals("websocket", ignoreCase = true) || "upgrade" !in connectionTokens) {
         throw ProtocolException("not an upgrade")
     }
     if (headers["sec-websocket-accept"] != accept(key)) throw ProtocolException("bad Sec-WebSocket-Accept")

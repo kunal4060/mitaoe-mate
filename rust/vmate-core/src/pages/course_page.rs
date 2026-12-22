@@ -24,8 +24,15 @@ impl Core {
     /// The selected semester's cached course list.
     pub fn cached_course_page(&self, flow: String) -> Option<CoursePage> {
         traced_sync("cached_course_page", &flow, || {
+            // A misfiled/restored copy stamped for another semester is
+            // not the selected semester's course list.
+            let wanted = self.semester_of("").ok();
             Ok(self
                 .read_page::<CoursePageCourses>(COURSES)
+                .filter(|data| {
+                    data.semester_id.is_empty()
+                        || wanted.as_deref() == Some(data.semester_id.as_str())
+                })
                 .map(|data| logged(CoursePage::from(data))))
         })
         .ok()
@@ -53,18 +60,32 @@ impl Core {
     ) -> Option<CourseView> {
         traced_sync("cached_course_view", &flow, || {
             let course_id = plain(&course_id)?;
-            let Some(classes) = self.read_page::<CoursePageClasses>(&classes_file(course_id))
+            let Some(classes) = self
+                .read_page::<CoursePageClasses>(&classes_file(course_id))
+                // A misfiled/restored copy stamped for another course or
+                // semester is not this course's section list, however it
+                // got into this file: showing it would present another
+                // course's sections (and plan) as this one's.
+                .filter(|classes| self.classes_match(classes, course_id))
             else {
                 return Ok(None);
             };
             let mut view = self.view(course_id, classes, class_id.as_deref(), match_timetable);
             if let Some(selected) = &view.selected {
-                let Some(detail) = self.read_page::<CoursePageDetail>(&plan_file(selected)) else {
+                let Some(detail) = self
+                    .read_page::<CoursePageDetail>(&plan_file(selected))
+                    // A plan saved for another section (an old flattened
+                    // filename collision, a misfiled copy) is not this
+                    // section's plan, however it got there.
+                    .filter(|detail| detail.class.class_id == *selected)
+                else {
                     return Ok(None);
                 };
-                view.updated_at = view
-                    .updated_at
-                    .max(i64::try_from(detail.update_time).unwrap_or(i64::MAX));
+                // No `updated_at` bump here: `add_plan` lowers it to the
+                // older of the sections and the plan, so the view never
+                // looks fresher than its stalest part. Raising it to the
+                // plan's time first would defeat that whenever the plan
+                // is the newer copy.
                 view.add_plan(detail);
             }
             Ok(Some(logged_view(view)))
@@ -96,7 +117,7 @@ impl Core {
                 .filter(|c| {
                     (0..CLASSES_CACHE_SECS).contains(
                         &now_s.saturating_sub(i64::try_from(c.update_time).unwrap_or(i64::MAX)),
-                    )
+                    ) && self.classes_match(c, course_id)
                 });
             let classes = match cached_classes {
                 Some(cached) => {
@@ -151,7 +172,10 @@ impl Core {
                         &[("erp_id", &erp_id), ("class_id", &selected)],
                     )
                     .await?;
-                view.updated_at = i64::try_from(detail.update_time).unwrap_or(i64::MAX);
+                // As in the cached view: `add_plan` lowers `updated_at`
+                // to the older of the sections (possibly a reused cache
+                // copy) and this plan; stamping the plan's time here
+                // would hide how old the sections are.
                 view.add_plan(detail);
             }
             Ok(logged_view(view))
@@ -204,6 +228,14 @@ impl Core {
 }
 
 impl Core {
+    /// Whether a cached section list is stamped for `course_id` in the
+    /// selected semester (an unstamped legacy copy is taken as filed).
+    fn classes_match(&self, classes: &CoursePageClasses, course_id: &str) -> bool {
+        (classes.course_id.is_empty() || classes.course_id == course_id)
+            && (classes.semester_id.is_empty()
+                || self.semester_of("").ok().as_deref() == Some(classes.semester_id.as_str()))
+    }
+
     fn view(
         &self,
         course_id: &str,
@@ -239,13 +271,17 @@ impl Core {
             });
         let has = |id: &str| classes.classes.iter().any(|class| class.class_id == id);
         let selected = asked
+            .map(str::trim)
             .filter(|id| has(id))
             .map(str::to_string)
             .or_else(|| mine.clone())
             .or_else(|| match classes.classes.as_slice() {
                 [only] => Some(only.class_id.clone()),
                 _ => None,
-            });
+            })
+            // An empty id opens no plan; never select it (a cached copy
+            // can carry one even though the parser drops such rows).
+            .filter(|id| !id.trim().is_empty());
         CourseView {
             updated_at: i64::try_from(classes.update_time).unwrap_or(i64::MAX),
             course,
@@ -275,13 +311,28 @@ pub(crate) fn file_link(link: vtop_client::client::FileLink, fallback: &str) -> 
         .unwrap_or_default()
         .trim()
         .to_ascii_lowercase();
-    let mime = Some(mime).filter(|mime| !mime.is_empty());
+    // Only a well-formed `type/subtype` reaches the downloader: a
+    // malformed server header must not become an invalid intent type.
+    let mime = Some(mime).filter(|mime| {
+        mime.split_once('/').is_some_and(|(kind, sub)| {
+            !kind.is_empty()
+                && !sub.is_empty()
+                && !sub.contains('/')
+                && mime
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "!#$&^_.+-/".contains(c))
+        })
+    });
     info!(?mime, "file link ready");
     FileLink {
         url: link.url,
         cookie: link.cookie,
         name: if link.file_name.trim().is_empty() {
-            fallback.to_string()
+            if fallback.trim().is_empty() {
+                "file".to_string()
+            } else {
+                fallback.to_string()
+            }
         } else {
             link.file_name
         },
@@ -328,13 +379,35 @@ fn classes_file(course_id: &str) -> String {
     format!("{CLASSES}/{course_id}.json")
 }
 
-/// Only for ids from VTOP's class list, which [`plain`] would pass; anything
-/// else is flattened so it can't leave the cache.
+/// Only for ids from VTOP's class list. Encoded byte-wise so it can't leave
+/// the cache and distinct ids never share a file: alphanumerics as-is, `_`
+/// doubled, every other byte as `_` plus its two hex digits (`a-b` and
+/// `a_b` flattened to the same name before, so one section could be shown
+/// another's cached plan). An over-long id is cut with a hash of the whole
+/// id, so its file name stays within filesystem limits instead of the
+/// write silently failing and the plan never caching.
 fn plan_file(class_id: &str) -> String {
-    let safe: String = class_id
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-        .collect();
+    if class_id.is_empty() {
+        return format!("{PLANS}/_.json");
+    }
+    let mut safe = String::with_capacity(class_id.len());
+    for byte in class_id.bytes() {
+        match byte {
+            b'_' => safe.push_str("__"),
+            _ if byte.is_ascii_alphanumeric() => safe.push(byte as char),
+            _ => safe.push_str(&format!("_{byte:02x}")),
+        }
+    }
+    if safe.len() > 96 {
+        // FNV-1a over the whole id: stable across runs and versions.
+        let hash = class_id
+            .bytes()
+            .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+                (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
+            });
+        safe.truncate(80);
+        safe.push_str(&format!("-{hash:016x}"));
+    }
     format!("{PLANS}/{safe}.json")
 }
 

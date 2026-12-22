@@ -43,7 +43,9 @@ fun AttendanceGuide() {
                 horizontalArrangement = Arrangement.spacedBy(Space.md),
             ) {
                 Icon(Lucide.TriangleAlert, null, Modifier.size(22.dp), tint = tones.warning.onSubtle)
-                Column(verticalArrangement = Arrangement.spacedBy(Space.xs)) {
+                // Weighted: unweighted, the long warning text measures at
+                // full row width and clips past the icon on narrow screens.
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
                     Text("Estimates only, not official", style = MaterialTheme.typography.titleMedium, color = tones.warning.onSubtle)
                     Text(
                         "The app works these numbers out from ERP's attendance, your timetable and the academic " +
@@ -95,6 +97,8 @@ fun AttendanceGuide() {
                     Icon(Lucide.FlaskConical, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text(
                         "The card and detail always show ERP's own attended/total and percentage first. Inside the estimates, the app counts a lab session as one unit: Can skip, left, to spare and the calculator are all sessions, shown beside ERP's counts as a labelled extra. If ERP lists a two-period lab as 2 classes, the app halves ERP's attended and held counts into sessions before working out Can skip (an odd held count rounds up, an odd attended count rounds down). The app also stops counting labs at the lab-exam days on its calendar. Whether MITAOE's ERP counts labs either way is unverified, so check ERP.",
+                        // Weighted so it wraps beside the icon, not past it.
+                        modifier = Modifier.weight(1f),
                         style = MaterialTheme.typography.bodyMedium,
                     )
                 }

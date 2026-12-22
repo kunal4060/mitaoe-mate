@@ -196,6 +196,7 @@ internal fun InkActionButtonImpl(
     val dark = scheme.isDark()
     val highlight = design.param(PARAM_HIGHLIGHTER, DEFAULT_HIGHLIGHTER)
     val shape = controlShape()
+    val reduced = isReducedMotion()
     val interaction = remember { MutableInteractionSource() }
     val depth = rememberPressDepth(interaction)
     val enabled = phase == ActionPhase.Idle && onPress != null
@@ -210,10 +211,13 @@ internal fun InkActionButtonImpl(
             ActionPhase.Busy -> lerp(scheme.primary, scheme.surface, 0.18f)
             ActionPhase.Done -> tones.success.base
         },
+        // Reduced motion: snap, as the slide's colour spec already does.
+        animationSpec = if (reduced) tween(1) else spring(),
         label = "notebook.action.fill",
     )
     val contentColor by animateColorAsState(
         targetValue = if (phase == ActionPhase.Done) (if (dark) scheme.surface else Color.White) else scheme.onPrimary,
+        animationSpec = if (reduced) tween(1) else spring(),
         label = "notebook.action.content",
     )
     val border = lerp(fill, if (dark) Color.White else Color.Black, 0.3f)
@@ -264,7 +268,7 @@ internal fun InkActionButtonImpl(
                         ActionPhase.Done -> Icon(Lucide.Check, contentDescription = null, modifier = Modifier.size(18.dp))
                         ActionPhase.Idle -> icon?.let { Icon(it, contentDescription = null, modifier = Modifier.size(18.dp)) }
                     }
-                    Text(label, maxLines = 1)
+                    Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
@@ -357,15 +361,18 @@ internal fun InkChoiceChipImpl(
     val ink = design.param(PARAM_INK, DEFAULT_INK)
     val highlight = design.param(PARAM_HIGHLIGHTER, DEFAULT_HIGHLIGHTER)
     val shape = RoundedCornerShape(design.shapes.cornerRadius(6.dp))
+    val reduced = isReducedMotion()
     val interaction = remember { MutableInteractionSource() }
     val depth = rememberPressDepth(interaction)
     val paper = paperColor(scheme, dark)
     val washed = lerp(paper, highlighterColor(dark), (if (dark) 0.24f else 0.4f) * (0.4f + 0.6f * highlight))
 
-    val bg by animateColorAsState(if (selected) washed else paper, label = "notebook.chip.bg")
-    val fg by animateColorAsState(if (selected) scheme.onSurface else scheme.onSurfaceVariant, label = "notebook.chip.fg")
+    val colorSpec = if (reduced) tween<Color>(1) else spring<Color>()
+    val bg by animateColorAsState(if (selected) washed else paper, colorSpec, label = "notebook.chip.bg")
+    val fg by animateColorAsState(if (selected) scheme.onSurface else scheme.onSurfaceVariant, colorSpec, label = "notebook.chip.fg")
     val border by animateColorAsState(
         targetValue = if (selected) scheme.primary else inkLine(scheme, dark, ink * 0.5f).copy(alpha = 0.7f),
+        animationSpec = colorSpec,
         label = "notebook.chip.border",
     )
     val edgeWidth = inkWidth(design, if (selected) 1.4f else 0.9f)
@@ -396,7 +403,7 @@ internal fun InkChoiceChipImpl(
                     icon != null -> Icon(icon, null, Modifier.size(16.dp), tint = if (selected) scheme.primary else fg)
                     selected -> Icon(Lucide.Check, null, Modifier.size(14.dp), tint = scheme.primary)
                 }
-                Text(label, style = MaterialTheme.typography.labelLarge, maxLines = 1)
+                Text(label, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }
@@ -423,7 +430,11 @@ internal fun InkSwitchImpl(
         animationSpec = if (reduced) tween(1) else spring(dampingRatio = 0.82f, stiffness = 620f),
         label = "notebook.switch.pos",
     )
-    val track by animateColorAsState(if (checked) scheme.primary else paperColor(scheme, dark), label = "notebook.switch.track")
+    val track by animateColorAsState(
+        if (checked) scheme.primary else paperColor(scheme, dark),
+        if (reduced) tween(1) else spring(),
+        label = "notebook.switch.track",
+    )
     val inkEdge = inkLine(scheme, dark, ink)
     val trackEdge = if (checked) lerp(scheme.primary, if (dark) Color.White else Color.Black, 0.3f) else inkEdge
     val wash = highlighterColor(dark).copy(alpha = (if (dark) 0.3f else 0.5f) * highlight)
@@ -434,17 +445,39 @@ internal fun InkSwitchImpl(
     val travelPx = with(density) { (trackW - thumb - pad * 2).toPx() }
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
 
+    val haptics = rememberHaptics()
     val toggle = if (onCheckedChange != null) {
-        Modifier.toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onCheckedChange)
+        Modifier.toggleable(value = checked, enabled = enabled, role = Role.Switch) { next ->
+            haptics.toggle(next)
+            onCheckedChange(next)
+        }
     } else {
-        Modifier
+        // Read-only switch: still announce role + state to TalkBack (was a
+        // bare Modifier, so the control and its state were invisible to it).
+        Modifier.semantics {
+            role = Role.Switch
+            toggleableState = if (checked) ToggleableState.On else ToggleableState.Off
+            if (!enabled) disabled()
+        }
     }
 
+    // 48dp minimum touch target around the 30dp track (M3 Switch gets this
+    // from minimumInteractiveComponentSize internally; a custom track must
+    // add it, as the Liquid Glass switch does).
     Box(
         modifier = modifier
+            .minimumInteractiveComponentSize()
+            // Clip the toggleable ripple/focus indication to a rounded rect instead
+            // of flashing as a sharp rectangle around the rounded track.
+            .clip(trackShape)
+            .alpha(if (enabled) 1f else DISABLED_ALPHA)
+            .then(toggle),
+        contentAlignment = Alignment.Center,
+    ) {
+      Box(
+        modifier = Modifier
             .width(trackW)
             .height(30.dp)
-            .alpha(if (enabled) 1f else DISABLED_ALPHA)
             .clip(trackShape)
             .background(track, trackShape)
             .drawBehind {
@@ -456,10 +489,9 @@ internal fun InkSwitchImpl(
                 }
             }
             .border(inkWidth(design, 1.2f), trackEdge, trackShape)
-            .then(toggle)
             .padding(pad),
         contentAlignment = Alignment.CenterStart,
-    ) {
+      ) {
         Box(
             modifier = Modifier
                 .offset { IntOffset(((if (rtl) -1f else 1f) * position.coerceIn(0f, 1f) * travelPx).roundToInt(), 0) }
@@ -472,6 +504,7 @@ internal fun InkSwitchImpl(
         ) {
             if (checked) Icon(Lucide.Check, null, Modifier.size(13.dp), tint = if (dark) Chalkboard else InkNavy)
         }
+      }
     }
 }
 
@@ -507,8 +540,13 @@ internal fun RulerSliderImpl(
     val highlight = design.param(PARAM_HIGHLIGHTER, DEFAULT_HIGHLIGHTER)
     // Non-finite value/range must not reach semantics or onValueChange as NaN/∞
     // (coerceIn passes NaN through); mirror the sibling packs' slider guard.
-    val rangeStart = if (valueRange.start.isFinite()) valueRange.start else 0f
-    val safeEnd = maxOf(if (valueRange.endInclusive.isFinite()) valueRange.endInclusive else rangeStart, rangeStart)
+    // Bounds are sorted too: a reversed range (10..0) collapsed to a constant
+    // at its start instead of spanning 0..10 as in the Liquid Glass slider.
+    val rangeStart = minOf(valueRange.start, valueRange.endInclusive).takeIf { it.isFinite() } ?: 0f
+    val safeEnd = maxOf(
+        maxOf(valueRange.start, valueRange.endInclusive).takeIf { it.isFinite() } ?: 1f,
+        rangeStart,
+    )
     val clamped = if (value.isFinite()) value.coerceIn(rangeStart, safeEnd) else rangeStart
     val fraction = notebookSliderFraction(clamped, rangeStart, safeEnd)
 
@@ -525,8 +563,11 @@ internal fun RulerSliderImpl(
         val usable = (widthPx - thumbRadiusPx * 2f).coerceAtLeast(1f)
         val rawF = ((x - thumbRadiusPx) / usable).coerceIn(0f, 1f)
         val f = if (rtl) 1f - rawF else rawF
-        val lo = if (latestRange.start.isFinite()) latestRange.start else 0f
-        val hi = maxOf(if (latestRange.endInclusive.isFinite()) latestRange.endInclusive else lo, lo)
+        val lo = minOf(latestRange.start, latestRange.endInclusive).takeIf { it.isFinite() } ?: 0f
+        val hi = maxOf(
+            maxOf(latestRange.start, latestRange.endInclusive).takeIf { it.isFinite() } ?: 1f,
+            lo,
+        )
         return notebookSliderValue(f, lo, hi)
     }
 
@@ -546,7 +587,9 @@ internal fun RulerSliderImpl(
                 if (!enabled) disabled()
                 if (enabled) {
                     setProgress { target ->
-                        latestOnChange(if (target.isFinite()) target.coerceIn(rangeStart, safeEnd) else rangeStart)
+                        // A NaN target is not a request to jump to the range start.
+                        if (!target.isFinite()) return@setProgress false
+                        latestOnChange(target.coerceIn(rangeStart, safeEnd))
                         latestOnFinished?.invoke()
                         true
                     }
@@ -857,7 +900,8 @@ internal fun HighlighterTrackImpl(
     val clamped = if (progress.isFinite()) progress.coerceIn(0f, 1f) else 0f
     val safeThreshold = threshold?.takeIf { it.isFinite() }
     val safeMarker = marker?.takeIf { it.isFinite() }
-    val safeHeight = if (height.value.isFinite()) height.coerceAtLeast(0.dp) else 8.dp
+    // Cap like the glass track: a huge finite height sized a huge canvas.
+    val safeHeight = if (height.value.isFinite()) height.coerceIn(0.dp, 24.dp) else 8.dp
     val extra = if (safeThreshold != null || safeMarker != null) 8.dp else 0.dp
     val paperTrack = lerp(trackColor, paperColor(scheme, dark), if (dark) 0.25f else 0.45f)
     val inkColor = inkLine(scheme, dark, ink)
@@ -1007,13 +1051,14 @@ internal fun HighlightedIconImpl(
     val highlight = LocalDesign.current.param(PARAM_HIGHLIGHTER, DEFAULT_HIGHLIGHTER)
     val dab = highlighterColor(dark).copy(alpha = (if (dark) 0.26f else 0.42f) * highlight)
     val marks = highlight > 0.04f && tint.alpha > 0.5f && tint != scheme.onSurfaceVariant
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     Icon(
         icon,
         contentDescription,
         modifier.drawBehind {
             if (!marks || size.minDimension <= 0f) return@drawBehind
             val band = size.height * 0.42f
-            rotate(-12f) {
+            rotate(if (rtl) 12f else -12f) {
                 drawRoundRect(
                     color = dab,
                     topLeft = Offset(-size.width * 0.08f, size.height * 0.5f),

@@ -18,6 +18,20 @@ class DisplayLabelsTest {
         assertEquals("Exam", examDisplayName("FAT"))
         assertEquals("Lab exam", examDisplayName("Lab FAT"))
         assertEquals("Debarred for Exam · Clear for Exam", examDisplayName("Debarred for CAT-II · Clear for FAT"))
+        // Same legacy names past V, with en-dash separators, and numbered.
+        assertEquals("Exam", examDisplayName("CAT-VI"))
+        assertEquals("Exam", examDisplayName("CAT–II"))
+        assertEquals("Lab exam", examDisplayName("Lab-FAT"))
+        assertEquals("Lab exam", examDisplayName("Lab FAT-2"))
+        assertEquals("Exam", examDisplayName("FAT-1"))
+        assertEquals("Exam", examDisplayName("  FAT  "))
+        // Slash separates every legacy name, not just CAT.
+        assertEquals("Exam", examDisplayName("CAT/II"))
+        assertEquals("Exam", examDisplayName("FAT/1"))
+        assertEquals("Lab exam", examDisplayName("Lab/FAT"))
+        assertEquals("Lab exam", examDisplayName("Lab FAT/2"))
+        // A sentence-ending dot still maps.
+        assertEquals("Exam. Next", examDisplayName("CAT-II. Next"))
     }
 
     @Test
@@ -27,6 +41,14 @@ class DisplayLabelsTest {
         // A longer name, not CAT-2 with a stray letter: no "Exam-2A".
         assertEquals("CAT-2A", examDisplayName("CAT-2A"))
         assertEquals("Fatima festival", examDisplayName("Fatima festival"))
+        assertEquals("FAT-2A", examDisplayName("FAT-2A"))
+        assertEquals("Lab FAT-2A", examDisplayName("Lab FAT-2A"))
+        assertEquals("Lab FAT/2A", examDisplayName("Lab FAT/2A"))
+        // A dotted longer token is not the exam name plus a suffix:
+        // no "Exam.5" / "Exam.II".
+        assertEquals("CAT-1.5", examDisplayName("CAT-1.5"))
+        assertEquals("FAT-1.5", examDisplayName("FAT-1.5"))
+        assertEquals("CAT.II", examDisplayName("CAT.II"))
     }
 
     @Test

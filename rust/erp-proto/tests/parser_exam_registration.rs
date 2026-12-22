@@ -230,7 +230,8 @@ fn regular_backlog_and_unknown_kinds_are_preserved_in_order() {
     assert!(
         data.rows
             .iter()
-            .all(|r| r.course_code.as_deref() != Some("MOCK301") || r.is_registered())
+            .all(|r| r.status.as_deref() == Some("REGISTERED") && r.is_registered()),
+        "every printed REGISTERED status is carried, none upgraded/dropped"
     );
 }
 

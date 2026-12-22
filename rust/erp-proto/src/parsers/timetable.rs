@@ -101,6 +101,17 @@ pub(crate) fn push_class_slot(
     seen: &mut HashMap<(Weekday, SlotKey), String>,
     slot: TimetableSlot,
 ) -> ErpResult<()> {
+    // Slot label and course code key the cache/join: control
+    // characters make an identity no later fetch may use. The
+    // values are never echoed.
+    if slot.slot_label.chars().any(char::is_control)
+        || slot.course_code.chars().any(char::is_control)
+    {
+        return Err(ErpError::layout(
+            page,
+            "timetable slot identity contains control characters",
+        ));
+    }
     let key = (slot.weekday, slot_key(&slot));
     match seen.get(&key) {
         Some(existing) if *existing == slot.course_code => Ok(()),
@@ -123,6 +134,12 @@ pub(crate) fn push_class_slot(
 }
 
 pub fn parse_timetable(html: &str, fetched_at_unix: u64) -> ErpResult<TimetableData> {
+    if html.len() > MAX_BODY_BYTES {
+        return Err(ErpError::layout(
+            PAGE,
+            format!("body exceeds {MAX_BODY_BYTES} byte parser cap"),
+        ));
+    }
     // Mock fixtures keep their exact contract; anything else is a
     // real dashboard body and goes through the header-anchor path.
     if html.contains("MOCK FIXTURE") {
@@ -191,6 +208,8 @@ const MAX_CELL_BYTES: usize = 64 * 1024;
 struct HtmlRow {
     table: usize,
     cells: Vec<String>,
+    header_cells: Vec<bool>,
+    has_rowspan: bool,
 }
 
 #[derive(Default)]
@@ -201,9 +220,18 @@ struct Scanner {
     next_table: usize,
     current_row: Option<HtmlRow>,
     current_cell: Option<String>,
-    /// Visible page text (tags become spaces), for the widget
-    /// heading anchor. Bounded by the body cap.
+    /// `colspan` of the cell being read: a merged cell occupies each
+    /// column it spans, or every following weekday shifts a day.
+    current_colspan: usize,
+    current_rowspan: usize,
+    current_cell_header: bool,
+    /// Visible page text (tags become spaces). Bounded by the body cap.
     visible: String,
+    /// Text inside heading elements only: the empty-widget anchor
+    /// must be a heading, never nav/link text naming the widget on
+    /// some other page (that read as a silent empty timetable).
+    heading_visible: String,
+    heading_depth: usize,
 }
 
 impl Scanner {
@@ -213,6 +241,9 @@ impl Scanner {
 
     fn push_text(&mut self, text: &str) {
         self.visible.push_str(text);
+        if self.heading_depth > 0 {
+            self.heading_visible.push_str(text);
+        }
         if let Some(cell) = &mut self.current_cell {
             cell.push_str(text);
         }
@@ -231,14 +262,24 @@ impl Scanner {
                 format!("timetable cell exceeds {MAX_CELL_BYTES} byte parser cap"),
             ));
         }
-        if row.cells.len() >= MAX_CELLS_PER_ROW || self.total_cells >= MAX_TOTAL_CELLS {
+        let colspan = self.current_colspan.clamp(1, MAX_CELLS_PER_ROW);
+        if row.cells.len() + colspan > MAX_CELLS_PER_ROW
+            || self.total_cells + colspan > MAX_TOTAL_CELLS
+        {
             return Err(ErpError::layout(
                 PAGE,
                 "too many table cells on one page — refusing unbounded parse",
             ));
         }
-        self.total_cells += 1;
-        row.cells.push(clean_cell_text(&raw));
+        self.total_cells += colspan;
+        if self.current_rowspan > 1 {
+            row.has_rowspan = true;
+        }
+        let text = clean_cell_text(&raw);
+        for _ in 0..colspan {
+            row.cells.push(text.clone());
+            row.header_cells.push(self.current_cell_header);
+        }
         Ok(())
     }
 
@@ -267,16 +308,21 @@ impl Scanner {
         self.current_row = Some(HtmlRow {
             table,
             cells: Vec::new(),
+            header_cells: Vec::new(),
+            has_rowspan: false,
         });
         Ok(())
     }
 
-    fn start_cell(&mut self) -> ErpResult<()> {
+    fn start_cell(&mut self, colspan: usize, rowspan: usize, header: bool) -> ErpResult<()> {
         if self.current_row.is_none() {
             self.start_row()?;
         }
         self.finish_cell()?;
         self.current_cell = Some(String::new());
+        self.current_colspan = colspan;
+        self.current_rowspan = rowspan;
+        self.current_cell_header = header;
         Ok(())
     }
 }
@@ -368,6 +414,8 @@ fn raw_text_element(name: &str) -> Option<&'static str> {
         "style" => Some("style"),
         "textarea" => Some("textarea"),
         "title" => Some("title"),
+        "template" => Some("template"),
+        "noscript" => Some("noscript"),
         _ => None,
     }
 }
@@ -392,7 +440,56 @@ fn find_raw_close(bytes: &[u8], from: usize, name: &str) -> Option<usize> {
     None
 }
 
-fn scan_html(html: &str) -> ErpResult<(Vec<HtmlRow>, String)> {
+/// `colspan` from a cell tag's attributes, at an attribute position
+/// only (the word inside a quoted value is not an attribute);
+/// absent/malformed reads as 1, clamped by the caller.
+fn parse_span(inner: &str, attr: &str) -> usize {
+    let bytes = inner.as_bytes();
+    let mut quote: Option<u8> = None;
+    let mut index = 0;
+    while index < bytes.len() {
+        match quote {
+            Some(open) if bytes.get(index) == Some(&open) => quote = None,
+            Some(_) => {}
+            None if matches!(bytes.get(index), Some(b'"' | b'\'')) => {
+                quote = bytes.get(index).copied();
+            }
+            None => {
+                let at_name = inner
+                    .get(index..index + attr.len())
+                    .is_some_and(|word| word.eq_ignore_ascii_case(attr));
+                let before_ok = index == 0
+                    || bytes
+                        .get(index - 1)
+                        .is_some_and(|b| b.is_ascii_whitespace() || *b == b'/');
+                // The name must end here: `colspanfoo` is another
+                // attribute, and must not shadow a real `colspan`
+                // later in the tag by returning 1 early.
+                let after_ok = bytes
+                    .get(index + attr.len())
+                    .is_none_or(|b| b.is_ascii_whitespace() || matches!(b, b'=' | b'/' | b'>'));
+                if at_name && before_ok && after_ok {
+                    let rest = inner.get(index + attr.len()..).unwrap_or_default();
+                    let Some(rest) = rest.trim_start().strip_prefix('=') else {
+                        return 1;
+                    };
+                    let digits: String = rest
+                        .trim_start()
+                        .trim_start_matches(['"', '\''])
+                        .trim_start()
+                        .chars()
+                        .take_while(char::is_ascii_digit)
+                        .collect();
+                    return digits.parse().unwrap_or(1);
+                }
+            }
+        }
+        index += 1;
+    }
+    1
+}
+
+fn scan_html(html: &str) -> ErpResult<(Vec<HtmlRow>, String, String)> {
     let bytes = html.as_bytes();
     let mut scanner = Scanner::default();
     let mut raw_text: Option<&'static str> = None;
@@ -508,13 +605,28 @@ fn scan_html(html: &str) -> ErpResult<(Vec<HtmlRow>, String)> {
             }
             ("tr", false) => scanner.start_row()?,
             ("tr", true) => scanner.finish_row()?,
-            ("td" | "th", false) => scanner.start_cell()?,
+            ("td" | "th", false) => {
+                let inner = html.get(name_start..end).unwrap_or_default();
+                scanner.start_cell(
+                    parse_span(inner, "colspan"),
+                    parse_span(inner, "rowspan"),
+                    name == "th",
+                )?
+            }
             ("td" | "th", true) => scanner.finish_cell()?,
             ("br", _) => scanner.push_text(" "),
             // Block boundaries separate words in the visible text
             // and in a cell; inline tags (span/b/…) must not split
             // a course code printed across them.
-            ("p" | "div" | "li" | "ul" | "ol" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6", _) => {
+            ("h1" | "h2" | "h3" | "h4" | "h5" | "h6", false) => {
+                scanner.heading_depth += 1;
+                scanner.push_text(" ");
+            }
+            ("h1" | "h2" | "h3" | "h4" | "h5" | "h6", true) => {
+                scanner.push_text(" ");
+                scanner.heading_depth = scanner.heading_depth.saturating_sub(1);
+            }
+            ("p" | "div" | "li" | "ul" | "ol", _) => {
                 scanner.push_text(" ");
             }
             (other, false) => {
@@ -527,7 +639,7 @@ fn scan_html(html: &str) -> ErpResult<(Vec<HtmlRow>, String)> {
         }
     }
     scanner.finish_row()?;
-    Ok((scanner.rows, scanner.visible))
+    Ok((scanner.rows, scanner.visible, scanner.heading_visible))
 }
 
 /// Header text reduced to its letters/digits, lowercased, so
@@ -665,15 +777,20 @@ fn grid_header(cells: &[String]) -> ErpResult<GridHeader> {
 }
 
 /// A merged empty-state row (`No records found` spanning the table,
-/// one cell once colspan is flattened by the scanner) is the widget
+/// repeated across its colspan by the scanner) is the widget
 /// saying "empty", not a class row. Only a single-non-empty-cell
 /// row can be one — a full-width row is data and is judged as data,
 /// so a course code can never be mistaken for the empty state.
 fn is_empty_state_row(cells: &[String]) -> bool {
+    // One non-empty cell, or the same marker repeated across the
+    // columns its `colspan` spans (the scanner expands merged cells).
     let mut non_empty = cells.iter().filter(|cell| !cell.is_empty());
-    let (Some(only), None) = (non_empty.next(), non_empty.next()) else {
+    let Some(only) = non_empty.next() else {
         return false;
     };
+    if non_empty.any(|cell| cell != only) {
+        return false;
+    }
     let text = only.to_ascii_lowercase();
     [
         "no record",
@@ -694,6 +811,21 @@ fn is_empty_state_row(cells: &[String]) -> bool {
 /// convention the other parsers apply). A missing trailing cell
 /// reads the same way — column indices still align the cells that
 /// are present, so nothing shifts.
+/// A merged message/footer row: every non-empty cell carries the
+/// same multi-word text (the scanner repeats a colspan cell into
+/// each column it spans, time column included). A real class row's
+/// time label never equals a multi-word course code in every
+/// weekday column.
+fn is_merged_message_row(cells: &[String]) -> bool {
+    let mut non_empty = cells.iter().filter(|cell| !cell.is_empty());
+    let Some(only) = non_empty.next() else {
+        return false;
+    };
+    only.contains(char::is_whitespace)
+        && cells.iter().filter(|cell| !cell.is_empty()).count() >= 2
+        && non_empty.all(|cell| cell == only)
+}
+
 fn empty_grid_cell(cell: Option<&String>) -> Option<&str> {
     cell.map(String::as_str)
         .filter(|value| !value.is_empty() && !matches!(*value, "-" | "--" | "–" | "—"))
@@ -724,7 +856,7 @@ fn parse_timetable_real(html: &str, fetched_at_unix: u64) -> ErpResult<Timetable
             format!("body exceeds {MAX_BODY_BYTES} byte parser cap"),
         ));
     }
-    let (rows, visible) = scan_html(html)?;
+    let (rows, _visible, heading_visible) = scan_html(html)?;
     let mut slots = Vec::new();
     let mut seen = HashMap::new();
     // The grid columns of the table currently being read, and
@@ -739,6 +871,12 @@ fn parse_timetable_real(html: &str, fetched_at_unix: u64) -> ErpResult<Timetable
     for row in &rows {
         match grid_header(&row.cells)? {
             GridHeader::Grid(columns) => {
+                if row.has_rowspan {
+                    return Err(ErpError::layout(
+                        PAGE,
+                        "class timetable grid header uses rowspan — refusing to guess day alignment",
+                    ));
+                }
                 // A header row (first, or repeated mid-table)
                 // re-anchors its table; it is never itself a
                 // class row. Headers-only is the legitimate empty
@@ -760,12 +898,37 @@ fn parse_timetable_real(html: &str, fetched_at_unix: u64) -> ErpResult<Timetable
                 partial = Some(row.table);
                 continue;
             }
-            GridHeader::NotGrid => {}
+            GridHeader::NotGrid => {
+                // Another widget's all-`<th>` header inside the same
+                // table markup ends the grid: its data rows must not
+                // be read as weekday course codes.
+                if !row.header_cells.is_empty()
+                    && row.header_cells.iter().all(|header| *header)
+                    && active
+                        .as_ref()
+                        .is_some_and(|(table, _)| *table == row.table)
+                {
+                    active = None;
+                }
+            }
         }
         if let Some((table, columns)) = &active
             && *table == row.table
         {
             if row.cells.iter().all(|cell| cell.is_empty()) || is_empty_state_row(&row.cells) {
+                continue;
+            }
+            if row.has_rowspan {
+                return Err(ErpError::layout(
+                    PAGE,
+                    "class timetable grid row uses rowspan — refusing to guess day alignment",
+                ));
+            }
+            if is_merged_message_row(&row.cells) {
+                // A footer/message cell merged across the grid
+                // ("Page 1 of 2", repeated into every column by its
+                // colspan) is navigation, not six classes whose
+                // course code is the footer text.
                 continue;
             }
             // One slot per filled weekday cell, in printed
@@ -798,6 +961,12 @@ fn parse_timetable_real(html: &str, fetched_at_unix: u64) -> ErpResult<Timetable
                     )
                 })?
                 .to_string();
+            if slot_label.chars().any(char::is_control) {
+                return Err(ErpError::layout(
+                    PAGE,
+                    "slot label identity contains control characters",
+                ));
+            }
             let (start_min, end_min) = parse_slot_range(&slot_label);
             for (weekday, course_code) in codes {
                 // The code keys cache paths and joins, so — as in
@@ -846,7 +1015,7 @@ fn parse_timetable_real(html: &str, fetched_at_unix: u64) -> ErpResult<Timetable
         // this body is not the dashboard widget at all.
         // Padded so the heading matches on word boundaries, never
         // as the tail of a longer word.
-        let words = format!(" {} ", visible_words(&visible));
+        let words = format!(" {} ", visible_words(&heading_visible));
         if !words.contains(" class time table ") && !words.contains(" class timetable ") {
             return Err(ErpError::layout(
                 PAGE,
@@ -942,5 +1111,43 @@ mod tests {
                     <th>Wednesday</th><th>Thursday</th><th>Friday</th>\
                     <th>Saturday</th><th>Sunday</th></tr></table></body></html>";
         assert!(parse_timetable(html, 0).is_err());
+    }
+
+    #[test]
+    fn nav_link_text_is_not_an_empty_timetable_and_other_widget_rows_are_not_slots() {
+        // Sidebar/link text naming the widget on another page is not
+        // the widget heading: no silent empty timetable.
+        let html = "<html><body><a href=\"/tt\">Class Time Table</a><p>Login</p></body></html>";
+        assert!(parse_timetable(html, 0).is_err());
+        // Another widget's header inside the same table ends the
+        // grid; its rows are not weekday course codes.
+        let html = "<html><body><h3>Class Time Table</h3><table>\
+            <tr><th>Time</th><th>Day</th><th>Monday</th><th>Tuesday</th>\
+            <th>Wednesday</th><th>Thursday</th><th>Friday</th>\
+            <th>Saturday</th></tr>\
+            <tr><td>09:00-10:00</td><td></td><td>MOCK301</td><td></td>\
+            <td></td><td></td><td></td><td></td></tr>\
+            <tr><th>Subject</th><th>Lectures</th><th>%</th></tr>\
+            <tr><td>10:00-11:00</td><td>x</td><td>FAKE101</td><td></td>\
+            <td></td><td></td><td></td><td></td></tr>\
+            </table></body></html>";
+        let data = parse_timetable(html, 0).expect("parses");
+        assert_eq!(data.slots.len(), 1);
+        assert_eq!(data.slots[0].course_code, "MOCK301");
+    }
+
+    #[test]
+    fn merged_footer_row_invents_no_slots() {
+        let html = "<html><body><h3>Class Time Table</h3><table>\
+            <tr><th>Time</th><th>Day</th><th>Monday</th><th>Tuesday</th>\
+            <th>Wednesday</th><th>Thursday</th><th>Friday</th>\
+            <th>Saturday</th></tr>\
+            <tr><td>09:00-10:00</td><td></td><td>MOCK301</td><td></td>\
+            <td></td><td></td><td></td><td></td></tr>\
+            <tr><td colspan=\"8\">Page 1 of 2</td></tr>\
+            </table></body></html>";
+        let data = parse_timetable(html, 0).expect("parses");
+        assert_eq!(data.slots.len(), 1);
+        assert_eq!(data.slots[0].course_code, "MOCK301");
     }
 }

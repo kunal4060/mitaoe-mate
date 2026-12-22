@@ -28,8 +28,10 @@ fun TextDialog(
     onDefault: () -> Unit,
     onSave: (String) -> Unit,
 ) {
-    // Keyed by current: reusing this dialog for another row must not show the last row's text.
-    val text = remember(current) { TextFieldState(current) }
+    // Keyed by title+current, like `done` below: reusing this dialog for another
+    // row must not show the last row's text — keying on current alone carried the
+    // typed text across when two rows happened to share the same current value.
+    val text = remember(title, current) { TextFieldState(current) }
     val value = text.text.toString().trim()
     val valid = check(value)
     // One outcome per dialog: a double-tap on Save (or Save then Default before
@@ -47,7 +49,9 @@ fun TextDialog(
         onDismiss,
         title,
         "Save",
-        { finish { onSave(value) } },
+        // Guard here, not only via confirmEnabled: a semantics click can reach a
+        // disabled confirm button, and onSave must never see a value check() rejected.
+        { if (valid) finish { onSave(value) } },
         confirmEnabled = valid,
         confirmTag = "dev.edit.save",
         extra = {

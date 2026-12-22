@@ -835,6 +835,15 @@ fn out_of_order_mess_timings_and_a_non_tree_download_folder_read_as_unset() {
     });
     assert_eq!(s.mess_timings.as_ref().map(Vec::len), Some(2));
 
+    // An invalid list already in memory (public FFI fields) reads as the
+    // default windows, never as an empty/out-of-order set.
+    let invalid = Settings {
+        mess_timings: Some(Vec::new()),
+        ..Settings::default()
+    };
+    assert_eq!(invalid.mess_windows(), Settings::default().mess_windows());
+    assert!(!invalid.mess_windows().is_empty());
+
     // A content: URI that names no SAF tree is not a chosen folder: the
     // ask-where prompt must come back instead of downloads failing.
     for bad in [
@@ -844,6 +853,9 @@ fn out_of_order_mess_timings_and_a_non_tree_download_folder_read_as_unset() {
         "content:///tree/primary%3ADownload",
         "content://user@evil/tree/primary%3ADownload",
         "content://com.android.externalstorage.documents/tree/primary%3ADownload?x=1",
+        "content://com.android.externalstorage.documents/tree//primary%3ADownload",
+        "content://com.android.externalstorage.documents/tree/primary%3A\\Download",
+        "content://com.android.externalstorage.documents\\tree/primary%3ADownload",
     ] {
         s.apply(SettingChange::DownloadFolder {
             value: DownloadFolder::Chosen { uri: bad.into() },
@@ -935,4 +947,121 @@ fn lane_floor_never_reads_above_the_ceiling() {
         value: None,
     });
     assert_eq!(s.tunable(TunableKey::FetchLanesMin), 40);
+    // The starting lanes read clamped into the floor..=ceiling the queue
+    // runs in, while the stored start survives for when they move back.
+    assert_eq!(s.tunable(TunableKey::FetchLanes), 40);
+    s.apply(SettingChange::Tunable {
+        key: TunableKey::FetchLanesMin,
+        value: None,
+    });
+    s.apply(SettingChange::Tunable {
+        key: TunableKey::FetchLanesMax,
+        value: Some(1),
+    });
+    assert_eq!(s.tunable(TunableKey::FetchLanes), 1);
+    s.apply(SettingChange::Tunable {
+        key: TunableKey::FetchLanesMax,
+        value: None,
+    });
+    assert_eq!(s.tunable(TunableKey::FetchLanes), 10);
+}
+
+#[test]
+fn inspect_traffic_never_outlives_the_developer_unlock() {
+    let mut s = Settings::default();
+    // Cannot be turned on without the unlock, by either change shape.
+    s.apply(SettingChange::InspectTraffic { value: true });
+    assert!(!s.inspect_traffic);
+    s.apply(SettingChange::Switch {
+        key: SwitchKey::InspectTraffic,
+        value: true,
+    });
+    assert!(!s.inspect_traffic);
+    // With the unlock it turns on; turning Developer off turns it off.
+    s.apply(SettingChange::DeveloperEnabled { value: true });
+    s.apply(SettingChange::InspectTraffic { value: true });
+    assert!(s.inspect_traffic);
+    s.apply(SettingChange::DeveloperEnabled { value: false });
+    assert!(!s.developer_enabled);
+    assert!(!s.inspect_traffic);
+    // A restored/persisted pair with inspect on but no unlock reads and
+    // writes back off; with the unlock it survives.
+    let stored: StoredSettings =
+        serde_json::from_str(r#"{"developer_enabled":false,"inspect_traffic":true}"#).unwrap();
+    assert!(!Settings::from(stored).inspect_traffic);
+    let s = Settings {
+        inspect_traffic: true,
+        ..Settings::default()
+    };
+    assert!(!StoredSettings::from(&s).inspect_traffic);
+    let stored: StoredSettings =
+        serde_json::from_str(r#"{"developer_enabled":true,"inspect_traffic":true}"#).unwrap();
+    assert!(Settings::from(stored).inspect_traffic);
+}
+
+#[test]
+fn control_characters_drop_text_fields_but_not_design_json_whitespace() {
+    let mut s = Settings::default();
+    for bad in ["22BCE\nINFO forged", "98765\t43210", "blue\u{7}"] {
+        s.apply(SettingChange::Student {
+            value: Some(bad.into()),
+        });
+        assert_eq!(s.student, None, "{bad:?}");
+    }
+    s.apply(SettingChange::Student {
+        value: Some("22BCE1234".into()),
+    });
+    assert_eq!(s.student.as_deref(), Some("22BCE1234"));
+    // Pretty-printed design JSON keeps its whitespace; other controls drop it.
+    s.apply(SettingChange::DesignConfig {
+        value: Some("{\n\t\"v\": 1\r\n}".into()),
+    });
+    assert!(s.design_config.is_some());
+    s.apply(SettingChange::DesignConfig {
+        value: Some("{\"v\":1}\u{7}".into()),
+    });
+    assert_eq!(s.design_config, None);
+    // The same on load.
+    let stored: StoredSettings =
+        serde_json::from_str(r#"{"student":"22BCE\nforged","outing_contact":"9876543210"}"#)
+            .unwrap();
+    let s = Settings::from(stored);
+    assert_eq!(s.student, None);
+    assert_eq!(s.outing_contact.as_deref(), Some("9876543210"));
+}
+
+#[test]
+fn bidi_format_characters_drop_text_and_ids_but_zwj_names_survive() {
+    // Bidi overrides/isolates are format characters, not controls, so the
+    // control check alone let a restored value reorder how a row renders.
+    let mut s = Settings::default();
+    for bad in ["22BCE\u{202e}4321", "\u{2066}22BCE1234\u{2069}", "blue\u{feff}"] {
+        s.apply(SettingChange::Student {
+            value: Some(bad.into()),
+        });
+        assert_eq!(s.student, None, "{bad:?}");
+    }
+    // A zero-width joiner is legitimate in an Indic sheet name.
+    s.apply(SettingChange::MessSheet {
+        value: Some("विशेष\u{200d}मेनू".into()),
+    });
+    assert!(s.mess_sheet.is_some());
+    // Nav-tab and Wrapped ids carrying one are no route/semester either.
+    assert_eq!(
+        normalize_nav_tabs(vec!["marks\u{202e}".into(), "grades".into()]),
+        ["grades", "more"]
+    );
+    s.apply(SettingChange::WrappedSeen {
+        ids: vec!["AP1\u{2066}".into(), "AP2".into()],
+    });
+    assert_eq!(s.wrapped_seen, ["AP2"]);
+    // A download-folder URI is ASCII (authority + percent-encoded id):
+    // a raw bidi override in it is no picker-minted tree URI.
+    s.apply(SettingChange::DownloadFolder {
+        value: DownloadFolder::Chosen {
+            uri: "content://com.android.externalstorage.documents/tree/primary%3A\u{202e}Download"
+                .into(),
+        },
+    });
+    assert_eq!(s.download_folder, DownloadFolder::Unasked);
 }

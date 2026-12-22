@@ -5,6 +5,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.coroutines.cancellation.CancellationException
 import mitaoemate.core.PageId
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -75,6 +76,55 @@ class PageHandleTest {
     }
 
     @Test
+    fun `watch open cancellation fails the calls instead of cancelling them`() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val handle = PageHandle<String>("test_fail_cancel", scope) { null }
+            val (pendingRefresh, pendingReload) = pending(handle)
+            // An opener's CancellationException is a failed open, not the
+            // refresh caller's cancellation: both calls return normally.
+            handle.failOpen(CancellationException("opener cancelled"))
+            withTimeout(2_000) {
+                pendingRefresh.await()
+                pendingReload.await()
+                handle.refresh("retry")
+                handle.reloadCache()
+            }
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `page cache evicts the least recently used entry past the cap`() {
+        PageMemoryCache.clear()
+        try {
+            fun key(item: String) = PageCacheKey(PageId.Attendance, item, "sem-1", "student-a")
+            for (i in 0 until 12) PageMemoryCache.put(key("i$i"), "d$i", 1L)
+            // Touching i0 makes i1 the eldest; the 13th put evicts i1 only.
+            assertEquals("d0", PageMemoryCache.get(key("i0"))?.data)
+            PageMemoryCache.put(key("i12"), "d12", 1L)
+            assertNull(PageMemoryCache.get(key("i1")))
+            assertEquals("d0", PageMemoryCache.get(key("i0"))?.data)
+            assertEquals("d12", PageMemoryCache.get(key("i12"))?.data)
+            // Re-putting an existing key refreshes its recency and timestamp:
+            // i2 (now eldest after the i0 touch and i12 put) goes next, not i0.
+            PageMemoryCache.put(key("i0"), "d0-new", 2L)
+            assertEquals(2L, PageMemoryCache.get(key("i0"))?.updatedAt)
+            assertEquals("d0-new", PageMemoryCache.get(key("i0"))?.data)
+            PageMemoryCache.put(key("i13"), "d13", 1L)
+            assertNull(PageMemoryCache.get(key("i2")))
+            assertEquals("d0-new", PageMemoryCache.get(key("i0"))?.data)
+            // remove drops exactly its key.
+            PageMemoryCache.remove(key("i0"))
+            assertNull(PageMemoryCache.get(key("i0")))
+            assertEquals("d13", PageMemoryCache.get(key("i13"))?.data)
+        } finally {
+            PageMemoryCache.clear()
+        }
+    }
+
+    @Test
     fun `page cache is account-scoped across a switch`() {
         // A snapshot queued before sign-out can put after Histories.clear();
         // the next student (same page/item/semester) must not read it back.
@@ -106,6 +156,16 @@ class PageHandleTest {
             assertNull(Histories.arrived["course-1"])
             assertTrue(Histories.applyArrived(Histories.generation(), listOf("course-1")))
             assertEquals(1, Histories.arrived["course-1"])
+            // Duplicate keys in one batch count once each; an empty batch applies.
+            assertTrue(Histories.applyArrived(Histories.generation(), listOf("course-1", "course-1")))
+            assertEquals(3, Histories.arrived["course-1"])
+            assertTrue(Histories.applyArrived(Histories.generation(), emptyList()))
+            // The same clear drops the page cache: a departed student's Ready
+            // page must not survive sign-out in the process-local mirror.
+            val key = PageCacheKey(PageId.Attendance, "", "sem-1", "student-a")
+            PageMemoryCache.put(key, "a-data", 1L)
+            Histories.clear()
+            assertNull(PageMemoryCache.get(key))
         } finally {
             Histories.clear()
         }

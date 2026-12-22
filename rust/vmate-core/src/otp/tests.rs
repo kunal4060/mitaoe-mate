@@ -342,3 +342,26 @@ async fn await_otp_after_the_code_was_accepted_elsewhere_is_ok() {
     assert_eq!(core.await_otp("account.save".into()).await, Ok(()));
     assert_eq!(told.last(), None, "no prompt for a completed sign-in");
 }
+
+#[test]
+fn challenged_updates_an_open_prompt_and_never_reopens_a_closed_one() {
+    let board = Board::default();
+    let session = board.session();
+    // No prompt open: a challenge notice alone opens nothing.
+    board.challenged(session, ASKED, 7);
+    assert!(!board.is_shown(session));
+    board.prompt(session, ASKED, 7);
+    let opened = board.state().challenge().expect("prompt open");
+    board.challenged(session, "VTOP sent a new code.", 9);
+    let shown = board.state().challenge().expect("prompt still open");
+    assert_eq!(shown.id, opened.id, "same prompt, new code");
+    assert_eq!(
+        (shown.message.as_str(), shown.issued_at),
+        ("VTOP sent a new code.", 9)
+    );
+    // Closed (cancelled/signed in): a late challenge notice must not
+    // reopen the prompt for a session whose challenge is over.
+    board.close(session);
+    board.challenged(session, ASKED, 11);
+    assert!(!board.is_shown(session));
+}

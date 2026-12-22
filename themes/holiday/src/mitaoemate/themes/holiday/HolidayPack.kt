@@ -1284,7 +1284,12 @@ private fun FestiveSwitchImpl(
                 onValueChange = onCheckedChange,
             )
         } else {
-            Modifier
+            // Read-only switch: still announce role + state to TalkBack.
+            Modifier.semantics {
+                role = Role.Switch
+                toggleableState = if (checked) ToggleableState.On else ToggleableState.Off
+                if (!enabled) disabled()
+            }
         }
 
         val density = LocalDensity.current
@@ -1351,13 +1356,19 @@ private fun FestiveSwitchImpl(
  *  Float.MAX_VALUE (e.g. -3e38..3e38) overflows the span to infinity in Float and
  *  the fraction/value degenerate to NaN, which coerceIn passes through. */
 internal fun holidaySliderFraction(value: Float, lo: Float, hi: Float): Float {
-    if (!value.isFinite()) return 0f
+    // NaN bounds make span NaN (span <= 0 is false) and -inf..+inf makes the
+    // quotient NaN; coerceIn passes NaN through to the thumb position.
+    if (!value.isFinite() || !lo.isFinite() || !hi.isFinite()) return 0f
     val span = hi.toDouble() - lo.toDouble()
     if (span <= 0.0) return 0f
     return ((value.toDouble() - lo.toDouble()) / span).coerceIn(0.0, 1.0).toFloat()
 }
 
 internal fun holidaySliderValue(norm: Float, lo: Float, hi: Float): Float {
+    // Reversed bounds would make coerceIn(lo, hi) below throw; non-finite
+    // bounds would hand NaN/infinity to onValueChange.
+    if (!lo.isFinite() || !hi.isFinite()) return if (lo.isFinite()) lo else 0f
+    if (hi <= lo) return lo
     val n = if (norm.isFinite()) norm.coerceIn(0f, 1f).toDouble() else 0.0
     return (lo.toDouble() + n * (hi.toDouble() - lo.toDouble()))
         .coerceIn(lo.toDouble(), hi.toDouble()).toFloat()
@@ -1584,6 +1595,7 @@ private fun FestiveSlideToConfirmImpl(
         // Thumb sits at CenterStart (right in RTL); offset/drag are physical, so both flip sign in RTL.
         val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
         var dragging by remember { mutableStateOf(false) }
+        var dragGen by remember { mutableStateOf(0) }
         var focused by remember { mutableStateOf(false) }
         var dragProgress by remember { mutableFloatStateOf(0f) }
         // One confirm per arming: until the parent flips `confirmed` (or the reset
@@ -1603,7 +1615,9 @@ private fun FestiveSlideToConfirmImpl(
             // Disabling mid-drag restarts pointerInput without onDragCancel, which
             // would strand the thumb mid-track; settle it and clear the drag state.
             if (!enabled) dragging = false
-            settle(if (confirmed) 1f else 0f, 0.85f, 700f)
+            // A reduced-motion toggle mid-drag must not settle the thumb out
+            // from under the finger; the drag's own snap/end decides.
+            if (!dragging || confirmed) settle(if (confirmed) 1f else 0f, 0.85f, 700f)
         }
         // Parent reset (confirmed true -> false) re-arms; the initial false is a no-op.
         LaunchedEffect(confirmed) { if (!confirmed) fired = false }
@@ -1613,6 +1627,17 @@ private fun FestiveSlideToConfirmImpl(
             latestOnConfirm()
             return true
         }
+        // Controlled component: if the parent never flips `confirmed`
+        // (rejected/async failure), the thumb must not stay parked at the
+        // end under an unconfirmed label, and the latch re-arms. The delay
+        // is also the window in which a second confirm must not fire.
+        suspend fun resetIfUnconfirmed() {
+            delay(400)
+            if (!latestConfirmed && !dragging) {
+                settle(0f, 0.78f, 620f)
+                fired = false
+            }
+        }
         // TalkBack/keyboard confirm: same feedback as the drag path (thumb travels
         // to the end, confirm haptic) and the same re-arm if the parent never flips.
         fun assistConfirm() {
@@ -1620,11 +1645,7 @@ private fun FestiveSlideToConfirmImpl(
                 haptics.confirm()
                 scope.launch {
                     settle(1f, 0.82f, 750f)
-                    delay(400)
-                    if (!latestConfirmed && !dragging) {
-                        settle(0f, 0.78f, 620f)
-                        fired = false
-                    }
+                    resetIfUnconfirmed()
                 }
             }
         }
@@ -1744,39 +1765,40 @@ private fun FestiveSlideToConfirmImpl(
                     .pointerInput(enabled, confirmed, rtl) {
                         if (!enabled || confirmed) return@pointerInput
                         detectHorizontalDragGestures(
-                            onDragStart = { dragging = true; dragProgress = progress.value.coerceIn(0f, 1f) },
+                            onDragStart = { dragGen++; dragging = true; dragProgress = progress.value.coerceIn(0f, 1f) },
                             onDragEnd = {
                                 dragging = false
+                                dragGen++
                                 val finalProgress = dragProgress
                                 scope.launch {
                                     if (finalProgress >= 0.82f) {
                                         haptics.confirm()
                                         settle(1f, 0.82f, 750f)
                                         fire()
-                                        // Controlled component: if the parent never flips
-                                        // `confirmed` (rejected/async failure), the thumb must
-                                        // not stay parked at the end under an unconfirmed label.
-                                        delay(400)
-                                        if (!latestConfirmed && !dragging) {
-                                            settle(0f, 0.78f, 620f)
-                                            fired = false
-                                        }
+                                        resetIfUnconfirmed()
                                     } else {
                                         settle(0f, 0.78f, 620f)
-                                        // Re-drag below threshold after firing re-arms, else the
-                                        // latch sticks if the delayed reset was skipped mid-drag.
-                                        if (!latestConfirmed) fired = false
+                                        // If the assist path already fired during this
+                                        // drag, re-arming now would let a second
+                                        // confirm through while the first is still
+                                        // being processed; wait out the rejection
+                                        // window instead (also covers a reset that
+                                        // was skipped mid-drag, else the latch sticks).
+                                        if (fired && !latestConfirmed) resetIfUnconfirmed()
                                     }
                                 }
                             },
                             onDragCancel = {
                                 dragging = false
+                                dragGen++
                                 // Cancel also fires when enabled/confirmed flips mid-drag;
                                 // resetting then would fight the confirmed settle to 1.
                                 scope.launch {
                                     if (!latestConfirmed) {
                                         settle(0f, 0.8f, 620f)
-                                        fired = false
+                                        // Same latch rule as drag-end: an assist
+                                        // confirm fired mid-drag keeps its window.
+                                        if (fired) resetIfUnconfirmed()
                                     }
                                 }
                             },
@@ -1786,7 +1808,9 @@ private fun FestiveSlideToConfirmImpl(
                             // snap must not cancel the settle animation.
                             dragProgress = (dragProgress + (if (rtl) -drag else drag) / trackWidthPx).coerceIn(0f, 1f)
                             val target = dragProgress
-                            scope.launch { if (dragging) progress.snapTo(target) }
+                            val gen = dragGen
+                            // A snap queued by a previous drag must not land in this one.
+                            scope.launch { if (dragging && gen == dragGen) progress.snapTo(target) }
                         }
                     },
                 contentAlignment = Alignment.Center,

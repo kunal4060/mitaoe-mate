@@ -188,11 +188,13 @@ pub struct AcademicCalendar {
 }
 
 /// `(year, month 1-12)` of an ISO `YYYY-MM-DD` calendar entry date.
+/// The whole date must be real: a cached `2026-07-99` or `2026-13-01`
+/// must not count as July's (or any month's) cached entries and keep
+/// that month from being fetched fresh.
 fn entry_ym(date: &str) -> Option<(u32, u32)> {
-    let mut parts = date.split('-');
-    let year: u32 = parts.next()?.parse().ok()?;
-    let month: u32 = parts.next()?.parse().ok()?;
-    Some((year, month))
+    let days = crate::dates::parse_iso_date(date)?;
+    let (year, month, _) = crate::dates::civil_date(days);
+    Some((u32::try_from(year).ok()?, u32::try_from(month).ok()?))
 }
 
 impl AcademicCalendar {
@@ -393,6 +395,14 @@ mod tests {
             listed.iter().map(|m| url_encode(m)).collect::<Vec<_>>()
         );
         assert!(matches!(step, Step::Done(Ok(_))));
+    }
+
+    #[test]
+    fn entry_ym_needs_a_real_date() {
+        assert_eq!(entry_ym("2026-07-15"), Some((2026, 7)));
+        assert_eq!(entry_ym("2026-07-99"), None);
+        assert_eq!(entry_ym("2026-13-01"), None);
+        assert_eq!(entry_ym("2026-02-29"), None);
     }
 
     #[test]

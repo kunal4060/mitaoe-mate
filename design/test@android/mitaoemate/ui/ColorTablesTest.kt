@@ -116,7 +116,14 @@ class ColorTablesTest {
         out.appendLine("/** CAM16's default viewing conditions (materialkolor's ViewingConditions.DEFAULT). */")
         out.appendLine("internal val CAM16_RGB_D = doubleArrayOf(${vc.rgbD.joinToString(", ") { dec(it) }})")
         out.appendLine("internal const val CAM16_FL = ${dec(vc.fl)}")
-        val file = File("").absoluteFile.let { if (it.name == "design") it else it.resolve("design") }.resolve("src/mitaoemate/ui/ColorTables.kt")
+        // Nearest ancestor holding the table: the test may be launched from
+        // the repo root, design/, or any other directory inside the repo —
+        // resolving only root/design read (and with REGEN_COLORS, wrote) a
+        // wrong path from anywhere else.
+        val file = generateSequence(File("").absoluteFile) { it.parentFile }
+            .map { it.resolve("design/src/mitaoemate/ui/ColorTables.kt") }
+            .firstOrNull { it.isFile }
+            ?: File("design/src/mitaoemate/ui/ColorTables.kt")
         val generated = out.toString()
         if (System.getenv("REGEN_COLORS") == "1") file.writeText(generated)
         val existing = file.readText()

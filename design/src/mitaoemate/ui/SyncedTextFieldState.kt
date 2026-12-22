@@ -49,7 +49,9 @@ fun rememberSyncedTextFieldState(value: String, onValueChange: (String) -> Unit)
  * the one an echo is most likely to name — even if it alone exceeds the budget.
  */
 internal fun trimSent(sent: MutableList<String>) {
-    var chars = sent.sumOf { it.length }
+    // Long, not Int: enough huge entries overflowed the Int sum negative and
+    // the character bound silently stopped trimming.
+    var chars = sent.sumOf { it.length.toLong() }
     while (sent.size > 1 && (sent.size > 64 || chars > 8_192)) {
         chars -= sent.removeAt(0).length
     }

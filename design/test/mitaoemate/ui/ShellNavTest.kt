@@ -132,6 +132,15 @@ class ShellNavTest {
         nav.push(Route.Settings(SettingsPage.DEVELOPER))
         assertEquals(listOf(MORE, SETTINGS), nav.keys())
         assertEquals(Route.Screen(SETTINGS), nav.top)
+        // MAIN is the hub itself, likewise never a nested page (parse agrees).
+        val main = Nav(listOf(MORE))
+        main.push(Route.Settings(SettingsPage.MAIN))
+        assertEquals(Route.Screen(SETTINGS), main.top)
+        // A padded Detail feature canonicalises like a padded Screen id, or
+        // the in-session route and its restored key name different features.
+        val padded = Nav(listOf(MORE))
+        padded.push(Route.Detail(" attendance ", "guide", "T"))
+        assertEquals(Route.Detail("attendance", "guide", "T"), padded.top)
     }
 
     @Test
@@ -172,6 +181,15 @@ class ShellNavTest {
         assertEquals(listOf("attendance"), nav.keys())
         nav.goTab("flow:x")
         assertEquals(listOf(MORE), nav.keys())
+        // ThemeStudio is a reserved key like Tabs: pushing its Screen form must
+        // canonicalise to the studio (not a ComingSoon orphan that restores as
+        // the studio), and it can never root a tab.
+        val studio = Nav(listOf(MORE))
+        studio.push(Route.Screen("settings.theme_studio"))
+        assertEquals(Route.ThemeStudio, studio.top)
+        assertEquals(Route.ThemeStudio, Route.parse(Route.ThemeStudio.key))
+        studio.goTab("settings.theme_studio")
+        assertEquals(listOf(MORE), studio.keys())
     }
 
     @Test

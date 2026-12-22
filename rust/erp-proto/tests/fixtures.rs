@@ -1,7 +1,9 @@
 //! Fixture parse tests. Fixtures are MOCK (invented values, labelled in
-//! each file) encoding the recon-verified ERP structure; these tests pin
-//! the typed-output contract that real-layout parsers must keep when
-//! redacted captures replace the mock extraction.
+//! each file) in an invented `data-*` extraction format — NOT the real
+//! ERP HTML. Where the 22 Dec 2026 real check
+//! (docs/REAL-STRUCTURE-ANALYSIS-22DEC.md) contradicts a mock shape
+//! (results, admit card, mentor, fees), the mock test pins only the
+//! fallback contract; the real shape is pinned in the parser_* tests.
 
 use erp_proto::error::ErpError;
 use erp_proto::pagespec::{
@@ -148,8 +150,9 @@ fn internal_marks_course_table_and_component_popup() {
 
 #[test]
 fn marks_details_and_results_empty_states_parse() {
-    // Both tabs were empty in the recon session; empty is legitimate and
-    // the SGPA schema stays unverified (no invented values asserted).
+    // Mock empty states only. Real Result Details (22 Dec 2026) prints
+    // one row per semester with SGPA/CGPA columns (values personal, not
+    // recorded); this mock fixture asserts no invented values.
     let marks =
         marks_details::parse_marks_details(include_str!("../fixtures/marks_details.html"), NOW)
             .expect("empty marks details parse");
@@ -256,7 +259,9 @@ fn exam_registration_grid_status() {
 
 #[test]
 fn admit_card_empty_now_and_seat_no_when_issued() {
-    // Recon state: table exists with a Seat No column, no card issued.
+    // Mock empty state only. The real ADMIT CARD page (22 Dec 2026) has
+    // no Seat No column and two downloadable rows; see
+    // parser_admit_card.rs for the real shape.
     let data = admit_card::parse_admit_card(include_str!("../fixtures/admit_card.html"), NOW)
         .expect("empty admit card parses");
     assert!(data.rows.is_empty());
@@ -362,6 +367,8 @@ fn placement_holidays_assignments_parse() {
 
 #[test]
 fn generic_tabs_parse_without_invented_columns() {
+    // Mock only: the real Mentor-Mentee tab (22 Dec 2026) is empty with
+    // no data table and no mentor name printed.
     let mentor = mentor::parse_mentor(include_str!("../fixtures/mentor.html"), NOW)
         .expect("mock mentor parses");
     assert_eq!(mentor.mentor_name.as_deref(), Some("Prof. Mock Mentor"));
@@ -528,6 +535,31 @@ fn menu_and_tab_labels_are_the_real_vocabulary() {
         assert_eq!(*items, expected.as_slice(), "{section} > {subsection}");
     }
     assert_eq!(MENU_SECTIONS[0].2.len(), 17);
+    // Explicit navigable list, not derived from the exclusion predicate
+    // under test: the 20 real items minus the 3 payment items, in order.
+    assert_eq!(
+        MENU_SECTIONS[0].2,
+        [
+            "My Time Table",
+            "Student Complete Detail",
+            "Apply for Bonafide Certificate",
+            "Assignment Upload",
+            "Student Elective Registration",
+            "Student Attendance Details",
+            "Document Upload",
+            "Apply for Scholarship",
+            "Scholarship Registration",
+            "Student Course Registration",
+            "Student Course Feedback",
+            "Apply for Branch Change",
+            "Assignment Marks",
+            "Course Pre-Requisite",
+            "Exam Time Table",
+            "Syllabus Coverage Status",
+            "Hostel Leave Apply",
+        ]
+        .as_slice()
+    );
     // Payment items: known-but-excluded (Kunal: no payment in the
     // app), exact real labels in menu order, never navigable.
     assert_eq!(

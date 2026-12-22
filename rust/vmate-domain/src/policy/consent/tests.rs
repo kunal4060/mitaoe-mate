@@ -862,3 +862,77 @@ fn terminal_handover_sheets_ignore_late_status_updates() {
         }
     ));
 }
+
+#[test]
+fn invisible_only_actions_and_spoofed_askers_never_reach_the_sheet() {
+    // Variation selectors, tag characters and blank-looking fillers are
+    // invisible spelling too: an action of only them names no purpose.
+    let mut m = ConsentMachine::default();
+    for action in ["\u{fe0f}", "\u{e0061}\u{e0062}", "\u{2800}\u{115f}"] {
+        let blank = ConsentScope::new(
+            CookieKind::Account,
+            CookiePayload::CookieAndPassword,
+            action,
+            "https://vmate.example",
+        );
+        assert!(blank.action.is_empty(), "{action:?}");
+        m.remember(blank.clone());
+        assert!(!m.is_remembered(&blank), "{action:?}");
+    }
+
+    // A listing-built ask is cleaned like an FCM-built one: no bidi label, no
+    // fake IP, no credentials in the server shown on the sheet.
+    let mut ask = sample_handover(" req-z ");
+    ask.server = "https://user:secret@evil.example/path".into();
+    if let Some(asker) = ask.asker.as_mut() {
+        asker.key_label = "Claude\u{202e}\nSpoof".into();
+        asker.ip = Some(AskerIp {
+            address: "1.2.3.4 (seen before)".into(),
+            seen: true,
+        });
+    }
+    let _ = m.open_handover_prompt("f", ask);
+    let ConsentAsk::Handover { ask, .. } = m.current_ask() else {
+        panic!("expected handover ask");
+    };
+    assert_eq!(ask.request_id, "req-z");
+    assert_eq!(ask.server, "https://evil.example");
+    let asker = ask.asker.expect("asker");
+    assert_eq!(asker.key_label, "ClaudeSpoof");
+    assert_eq!(asker.ip, None);
+}
+
+#[test]
+fn fetching_status_updates_the_sheet_asker_cleaned() {
+    let mut m = ConsentMachine::default();
+    let mut ask = sample_handover("req-f");
+    ask.asker = None;
+    let sheet = m.open_handover_prompt("f", ask);
+    let _ = m.answer(
+        sheet.prompt_id,
+        ConsentAnswer::Handover {
+            answer: HandoverAnswer::Approve,
+        },
+    );
+    let _ = m.update_handover_status(
+        "f",
+        "req-f",
+        &HandoverStatus::Fetching {
+            asker: Some(HandoverAsker {
+                key_label: "Chrome\u{202e}\nSpoof".into(),
+                via: KeyKind::Browser,
+                ip: Some(AskerIp {
+                    address: "not-an-ip".into(),
+                    seen: true,
+                }),
+            }),
+        },
+    );
+    let ConsentAsk::Handover { ask, phase, .. } = m.current_ask() else {
+        panic!("expected handover ask");
+    };
+    assert_eq!(phase, HandoverSheetPhase::Sending);
+    let asker = ask.asker.expect("asker from Fetching status");
+    assert_eq!(asker.key_label, "ChromeSpoof");
+    assert_eq!(asker.ip, None);
+}

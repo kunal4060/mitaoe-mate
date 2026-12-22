@@ -1388,3 +1388,178 @@ fn round4_exam_time_semester_and_split_marks() {
     assert_eq!(out.len(), 1, "{out:?}");
     assert!(out[0].body.contains("CAT-2"), "{}", out[0].body);
 }
+
+#[test]
+fn round2_corrupt_scores_blank_names_and_cleared_fields() {
+    // A negative or infinite score is corrupt, not a Positive gain.
+    for score in ["-5", "inf"] {
+        let out = dt(
+            MARKS,
+            &json(&marks_of("", &["CAT-1"])),
+            &json(&marks_of(score, &["CAT-1"])),
+        );
+        assert_eq!(
+            out[0].delta.as_ref().unwrap().tone,
+            ChangeTone::Danger,
+            "{score}"
+        );
+    }
+    // The same corrupt value respelled is no change.
+    assert!(
+        dt(
+            MARKS,
+            &json(&marks_of("inf", &["CAT-1"])),
+            &json(&marks_of("Infinity", &["CAT-1"]))
+        )
+        .is_empty()
+    );
+    // A blank stored name falls back to the code.
+    let context = Context {
+        names: [("CSE4007".to_string(), "  ".to_string())].into(),
+        today: 0,
+    };
+    assert_eq!(context.name("", "CSE4007"), "CSE4007");
+    // A cleared venue reads as removed, not "venue ".
+    let out = dt(
+        EXAMS,
+        &json(&exam("16-Nov-2026", "CB 101")),
+        &json(&exam("16-Nov-2026", "-")),
+    );
+    assert_eq!(out[0].body, "FAT updated · venue removed");
+    // Blank place/date leave no dangling comma.
+    assert_eq!(outing_about("", "2026-11-22"), "Sun 22 Nov");
+    assert_eq!(outing_about("Home", ""), "Home");
+    // A dotted code keeps its kind: lab, named by the full code.
+    let data = |status: &str| FullAttendanceData {
+        records: vec![FullAttendanceRecord {
+            serial: "1".into(),
+            date: "03-Nov-2026".into(),
+            slot: "B2".into(),
+            day_time: String::new(),
+            status: status.into(),
+            remark: String::new(),
+        }],
+        semester_id: "S".into(),
+        update_time: 0,
+        course_id: String::new(),
+        course_type: "ELA".into(),
+    };
+    let page = format!("{ATTENDANCE_DETAIL}/CSE.2001.lab.json");
+    let out = dt(&page, &json(&data("Absent")), &json(&data("Present")));
+    assert_eq!(out[0].title, "CSE.2001 (Lab)");
+    // A blank calendar entry is no entry: a copy of only blanks is
+    // VTOP failing, not a day changed to "".
+    let context = Context {
+        names: BTreeMap::new(),
+        today: epoch_day("2026-11-21").unwrap(),
+    };
+    let old = cal(&[("2026-12-07", "Holiday", "")]);
+    let blank = cal(&[("2026-12-07", "", "")]);
+    assert!(detect(CALENDAR, &old, &blank, &context).is_empty());
+}
+
+#[test]
+fn round3_absent_status_session_slot_and_store_spellings() {
+    // Absent in the status column with a blank score is a result.
+    let mut absent = marks_of("", &["CAT-1"]);
+    absent.records[0].marks[0].status = "Absent".into();
+    let out = dt(MARKS, &json(&marks_of("", &["CAT-1"])), &json(&absent));
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].body, "New marks · CAT-1 Absent");
+    assert_eq!(out[0].delta.as_ref().unwrap().tone, ChangeTone::Danger);
+    // A score replaced by an absence is a danger update, not "/50".
+    let out = dt(MARKS, &json(&marks_of("40", &["CAT-1"])), &json(&absent));
+    assert_eq!(out[0].body, "Marks updated · CAT-1 40 → Absent");
+    // Unchanged absent rows stay silent; absent → score is new marks.
+    assert!(dt(MARKS, &json(&absent), &json(&absent)).is_empty());
+    let out = dt(MARKS, &json(&absent), &json(&marks_of("40", &["CAT-1"])));
+    assert_eq!(out[0].body, "New marks · CAT-1 40/50");
+    // A respelled title or course type is the same assessment/course.
+    assert!(
+        dt(
+            MARKS,
+            &json(&marks_of("40", &["CAT-1"])),
+            &json(&marks_of("40", &["CAT 1"]))
+        )
+        .is_empty()
+    );
+    let mut respelled = marks_of("42", &["CAT-1"]);
+    respelled.records[0].coursetype = "Embedded Theory".into();
+    let out = dt(MARKS, &json(&marks_of("40", &["CAT-1"])), &json(&respelled));
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].body, "Marks updated · CAT-1 40 → 42/50");
+
+    // Session and slot moves are exam news; a seat move keeps its before.
+    let mut before = exam("16-Nov-2026", "CB 101");
+    before.exams[0].records[0].exam_session = "FN".into();
+    before.exams[0].records[0].slot = "A1".into();
+    before.exams[0].records[0].seat_location = "R6C6".into();
+    before.exams[0].records[0].seat_no = "14".into();
+    let mut after = before.clone();
+    after.exams[0].records[0].exam_session = "AN".into();
+    after.exams[0].records[0].slot = "B1".into();
+    let out = dt(EXAMS, &json(&before), &json(&after));
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].body, "FAT updated · session AN, slot B1");
+    let mut reseated = before.clone();
+    reseated.exams[0].records[0].seat_no = "20".into();
+    let out = dt(EXAMS, &json(&before), &json(&reseated));
+    assert_eq!(
+        out[0].delta.as_ref().unwrap().before.as_deref(),
+        Some("Seat R6C6 14")
+    );
+
+    // An unrecognised grade is neutral, not good news.
+    let out = dt(GRADES, &json(&grade("")), &json(&grade("X")));
+    assert_eq!(out[0].delta.as_ref().unwrap().tone, ChangeTone::Neutral);
+
+    // Two slots changing teacher independently are both reported.
+    let mut mon = slot("MON", "08:00", "321");
+    mon.faculty = "Dr. A".into();
+    let mut tue = slot("TUE", "09:00", "321");
+    tue.faculty = "Dr. C".into();
+    let mut mon2 = mon.clone();
+    mon2.faculty = "Dr. B".into();
+    let mut tue2 = tue.clone();
+    tue2.faculty = "Dr. D".into();
+    let out = dt(
+        TIMETABLE,
+        &json(&tt(vec![mon, tue])),
+        &json(&tt(vec![mon2, tue2])),
+    );
+    assert_eq!(out.len(), 1);
+    assert!(
+        out[0].body.contains("faculty Dr. A → Dr. B")
+            && out[0].body.contains("faculty Dr. C → Dr. D"),
+        "{}",
+        out[0].body
+    );
+
+    // Stored spellings normalise: padded semester in, trimmed out;
+    // a store missing newer fields still reads.
+    let change: Change = serde_json::from_str(
+        r#"{"id":"1","kind":"Marks","at_ms":1,"title":"T","body":"B","semester":" AP1 "}"#,
+    )
+    .unwrap();
+    assert_eq!(change.semester.as_deref(), Some("AP1"));
+    let store: ChangeStore = serde_json::from_str(r#"{"changes":[]}"#).unwrap();
+    assert_eq!(store.seen_ms, 0);
+    let mut store = ChangeStore {
+        semester: Some(" AP1 ".into()),
+        ..ChangeStore::default()
+    };
+    assert!(!prime(&mut store, Some("AP1"), Some("AP1"), MARKS));
+    assert_eq!(store.semester.as_deref(), Some("AP1"));
+    // Delta spacing alone is a repeat.
+    let mut store = ChangeStore::default();
+    let step = |before: &str| {
+        draft(ChangeKind::Attendance, "Course", "Attendance posted", "", None).delta(
+            Some(before.into()),
+            "73%",
+            None,
+            ChangeTone::Warning,
+        )
+    };
+    assert_eq!(add(&mut store, vec![step("78 %")], None, 1_000), 1);
+    assert_eq!(add(&mut store, vec![step("78  %")], None, 2_000), 0);
+}

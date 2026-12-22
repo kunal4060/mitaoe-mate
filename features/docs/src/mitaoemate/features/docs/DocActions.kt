@@ -23,6 +23,7 @@ import com.composables.icons.lucide.Trash2
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import mitaoemate.core.Doc
+import mitaoemate.data.AppScope
 import mitaoemate.data.Docs
 import mitaoemate.data.attempt
 import mitaoemate.observability.Log
@@ -50,29 +51,54 @@ internal fun DocActions(
 ) {
     val shareSingleDoc = rememberSingleDocSharer()
     val openDocExternally = rememberDocExternalOpener()
-    // The sheet's own scope ends with it; [act] runs on the screen's [scope].
+    // The sheet's own scope ends with it; [act] runs on the screen's [scope]
+    // (or AppScope for confirmed writes — see act).
     val sheetScope = rememberCoroutineScope()
     var dialog by remember { mutableStateOf<String?>(null) }
     val sheet = rememberAppSheetState()
-    fun act(name: String, handoff: Boolean = false, block: suspend (String) -> Unit) {
+    // Block returns whether it actually happened: open-with reports false
+    // (and toasts itself) when no app can open the file, and logging that
+    // as a plain success made the log claim a handoff that never occurred.
+    fun act(name: String, handoff: Boolean = false, outliveScreen: Boolean = false, block: suspend (String) -> Boolean) {
         // Claimed synchronously on the tap, as the screen's own handoffs are:
         // claiming inside the launch left a frame where a card tap could also claim.
-        if (handoff && !claimHandoff()) return
-        scope.launch {
-            try {
+        // A refused claim is not silent: the sheet has already closed by the
+        // time act runs, so returning quietly read as a dead Share/Open tap
+        // (the screen's own multi-share toasts the same words).
+        if (handoff && !claimHandoff()) {
+            showToast("Still working on those files", "Please wait for it to finish.")
+            return
+        }
+        // Rename/delete are confirmed writes: on the screen scope, backing
+        // out of Docs while the write waited for Docs' lock cancelled it
+        // silently after the user had confirmed. AppScope is the process
+        // scope for writes that must outlive a screen; share/open stay on
+        // the screen scope, since their chooser needs the screen's context.
+        val job = try {
+            (if (outliveScreen) AppScope else scope).launch {
                 attempt {
                     flow("docs.$name") { f ->
-                        block(f)
-                        Log.info(SRC, name, f, mapOf("kind" to doc.kind.name, "count" to "${Docs.docs.size}"))
+                        if (block(f)) {
+                            Log.info(SRC, name, f, mapOf("kind" to doc.kind.name, "count" to "${Docs.docs.size}"))
+                        } else {
+                            Log.warn(SRC, "$name not handed off", f, mapOf("kind" to doc.kind.name))
+                        }
                     }
                 }.onFailure { e ->
                     Log.warn(SRC, "$name failed: ${e::class.simpleName}")
                     showToast("Something went wrong", "Please try again.")
                 }
-            } finally {
-                if (handoff) releaseHandoff()
             }
+        } catch (e: Throwable) {
+            if (handoff) releaseHandoff()
+            throw e
         }
+        // Released on completion, not in a finally inside the launch: a
+        // launch on an already-cancelled screen scope never runs its block
+        // (finally included), so the claim leaked and every later share /
+        // open-with on that screen was silently dropped. invokeOnCompletion
+        // fires exactly once, including for a job that never ran.
+        if (handoff) job.invokeOnCompletion { releaseHandoff() }
     }
     var closing by remember { mutableStateOf(false) }
     fun close(then: () -> Unit) {
@@ -80,7 +106,18 @@ internal fun DocActions(
         // twice (two share choosers, stacked dialogs).
         if (closing) return
         closing = true
-        sheetScope.launch { sheet.hide() }.invokeOnCompletion { then() }
+        // Only on a normal hide: a cancelled hide (back press / dismissal
+        // disposing this sheet mid-animation) must not run then(), or the
+        // share chooser opened after the user had already backed out —
+        // attempt rethrows cancellation, so onSuccess never fires there.
+        // A non-cancellation hide failure is caught instead of crashing the
+        // sheet scope, and closing resets so the still-open sheet's actions
+        // are not dead for the rest of its life.
+        sheetScope.launch {
+            attempt { sheet.hide() }
+                .onSuccess { then() }
+                .onFailure { closing = false }
+        }
     }
 
     if (dialog == null) {
@@ -95,7 +132,7 @@ internal fun DocActions(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Action(Lucide.PencilLine, "Rename", "docs.action.rename") { close { dialog = "rename" } }
-                    Action(Lucide.Share2, "Share", "docs.action.share") { close { onDismiss(); act("share", handoff = true) { shareSingleDoc(doc) } } }
+                    Action(Lucide.Share2, "Share", "docs.action.share") { close { onDismiss(); act("share", handoff = true) { shareSingleDoc(doc); true } } }
                     Action(Lucide.ExternalLink.autoMirrored(), "Open with…", "docs.action.open_with") { close { onDismiss(); act("open_with", handoff = true) { openDocExternally(doc) } } }
                     Action(Lucide.Trash2, "Delete", "docs.action.delete", AppTheme.tones.danger.base, AppTheme.tones.danger.subtle) { close { dialog = "delete" } }
                 }
@@ -113,7 +150,7 @@ internal fun DocActions(
                 "Save",
                 // Trimmed: "  notes  " was saved verbatim, and an unchanged name still
                 // fired a rename write.
-                { onDismiss(); act("rename") { Docs.rename(doc.id, name.text.toString().trim()) } },
+                { onDismiss(); act("rename", outliveScreen = true) { Docs.rename(doc.id, name.text.toString().trim()); true } },
                 confirmEnabled = name.text.isNotBlank() && name.text.toString().trim() != doc.name,
                 confirmTag = "docs.rename.save",
             ) {
@@ -130,7 +167,7 @@ internal fun DocActions(
             onDismiss,
             "Delete \"${doc.name}\"?",
             "Delete",
-            { onDismiss(); act("delete") { Docs.remove(doc.id) } },
+            { onDismiss(); act("delete", outliveScreen = true) { Docs.remove(doc.id); true } },
             icon = Lucide.Trash2,
             danger = true,
             confirmTag = "docs.delete.confirm",

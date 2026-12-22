@@ -96,7 +96,7 @@ pub fn parse_internal_marks(html: &str, fetched_at_unix: u64) -> ErpResult<Inter
     // Fixtures only: the explicit mock marker selects the mock format.
     // A real ERP body never carries it and goes through the
     // header-anchored table extraction below.
-    if html.contains("MOCK FIXTURE") {
+    if crate::parsers::mock_html::has_mock_marker(html) {
         return parse_mock(html, fetched_at_unix);
     }
     parse_real_table(html, fetched_at_unix)
@@ -158,13 +158,8 @@ fn parse_real_table(html: &str, fetched_at_unix: u64) -> ErpResult<InternalMarks
     };
     // Data rows belong to the anchored table only: stop at its
     // closing tag so a following table's rows never leak in.
-    let lower = cleaned.to_ascii_lowercase();
     let header_start = rows.get(header_index).map_or(0, |row| row.start);
-    let table_end = lower
-        .get(header_start..)
-        .unwrap_or_default()
-        .find("</table")
-        .map_or(cleaned.len(), |offset| header_start + offset);
+    let table_end = anchored_table_end(&cleaned, header_start);
 
     let mut courses = Vec::new();
     // Shape A prints the session on every row: collect the printed
@@ -239,6 +234,36 @@ fn parse_real_table(html: &str, fetched_at_unix: u64) -> ErpResult<InternalMarks
     })
 }
 
+/// End of the anchored table: its own closing tag, counting nested
+/// tables — a nested table's `</table>` (or a `</tablex>` lookalike)
+/// must not truncate the real rows after it.
+fn anchored_table_end(cleaned: &str, header_start: usize) -> usize {
+    let lower = cleaned.to_ascii_lowercase();
+    let mut depth = 1usize;
+    let mut search = header_start;
+    while let Some(offset) = lower.get(search..).and_then(|tail| tail.find('<')) {
+        let at = search + offset;
+        let tail = lower.get(at..).unwrap_or_default();
+        let delimited = |len: usize| {
+            tail.get(len..)
+                .is_none_or(|rest| rest.starts_with([' ', '\t', '\n', '\r', '/', '>']))
+        };
+        if tail.starts_with("<table") && delimited(6) {
+            depth += 1;
+            search = at + 6;
+        } else if tail.starts_with("</table") && delimited(7) {
+            depth -= 1;
+            if depth == 0 {
+                return at;
+            }
+            search = at + 7;
+        } else {
+            search = at + 1;
+        }
+    }
+    cleaned.len()
+}
+
 fn parse_course_row(cells: &[String], columns: &Columns) -> ErpResult<InternalMarksCourse> {
     let cell = |index: usize| cells.get(index).map_or("", String::as_str);
     // Shape A: the `Show` cell's link text is the code, verbatim.
@@ -269,6 +294,21 @@ fn parse_course_row(cells: &[String], columns: &Columns) -> ErpResult<InternalMa
             "course code identity contains control characters",
         ));
     }
+    if code.len() > 64 {
+        return Err(ErpError::layout(
+            PAGE,
+            "course code identity exceeds parser size cap",
+        ));
+    }
+    if name
+        .as_deref()
+        .is_some_and(|name| name.chars().any(char::is_control))
+    {
+        return Err(ErpError::layout(
+            PAGE,
+            "course name contains control characters",
+        ));
+    }
     Ok(InternalMarksCourse {
         course_code: code,
         course_name: name,
@@ -292,7 +332,9 @@ fn parse_obtained(raw: &str) -> ErpResult<Option<f32>> {
     ) {
         return Ok(None);
     }
-    let digits = text.strip_prefix('-').unwrap_or(text);
+    // A leading '-' is drift (the bare dash placeholder returned
+    // above); `-0` must not slip through `>= 0.0` as a posted mark.
+    let digits = text;
     let (int_part, frac_part) = match digits.split_once('.') {
         Some((int_part, frac_part)) => (int_part, Some(frac_part)),
         None => (digits, None),
@@ -413,48 +455,76 @@ fn strip_comments_and_raw_text(html: &str) -> String {
     let mut index = 0;
     while index < html.len() {
         let rest = lower.get(index..).unwrap_or_default();
-        let raw_close = if rest.starts_with("<!--") {
-            Some(("-->", false))
-        } else if rest.starts_with("<script") && tag_name_ends(rest, "<script") {
-            Some(("</script", true))
-        } else if rest.starts_with("<style") && tag_name_ends(rest, "<style") {
-            Some(("</style", true))
-        } else {
-            None
-        };
-        match raw_close {
-            Some((close, skip_tag_tail)) => match rest.get(1..).unwrap_or_default().find(close) {
-                Some(offset) => {
-                    let end = index + 1 + offset + close.len();
-                    // A comment's close already ends at '>'; a
-                    // raw-text close tag still needs skipping to its
-                    // '>' (skipping for a comment would eat the next
-                    // real tag, e.g. a following <script> opener).
-                    index = if skip_tag_tail {
-                        lower
-                            .get(end..)
-                            .unwrap_or_default()
-                            .find('>')
-                            .map_or(html.len(), |gt| end + gt + 1)
-                    } else {
-                        end
+        let raw_name = ["script", "style", "textarea", "title"]
+            .iter()
+            .copied()
+            .find(|name| {
+                rest.starts_with(&format!("<{name}")) && tag_name_ends(rest, &format!("<{name}"))
+            });
+        if rest.starts_with("<!--") || raw_name.is_some() {
+            let end = if rest.starts_with("<!--") {
+                // Abrupt (`<!-->`) and bang (`--!>`) closes end a
+                // comment too; searching only for `-->` swallowed
+                // every real row after one.
+                let tail = rest.get(4..).unwrap_or_default();
+                if tail.starts_with('>') {
+                    Some(index + 5)
+                } else if tail.starts_with("->") {
+                    Some(index + 6)
+                } else {
+                    let plain = tail.find("-->").map(|pos| pos + 3);
+                    let bang = tail.find("--!>").map(|pos| pos + 4);
+                    match (plain, bang) {
+                        (Some(a), Some(b)) => Some(index + 4 + a.min(b)),
+                        (Some(a), None) => Some(index + 4 + a),
+                        (None, Some(b)) => Some(index + 4 + b),
+                        (None, None) => None,
+                    }
+                }
+            } else {
+                // Delimited close only: `</scriptx>` is still script
+                // text, and ending there would invent rows from it.
+                let name = raw_name.unwrap_or_default();
+                let needle = format!("</{name}");
+                let mut search = index + 1;
+                loop {
+                    let Some(offset) = lower.get(search..).and_then(|t| t.find(&needle)) else {
+                        break None;
                     };
+                    let at = search + offset;
+                    let after = at + needle.len();
+                    if lower
+                        .get(after..)
+                        .is_none_or(|t| t.starts_with([' ', '\t', '\n', '\r', '/', '>']))
+                    {
+                        break Some(
+                            lower
+                                .get(after..)
+                                .unwrap_or_default()
+                                .find('>')
+                                .map_or(html.len(), |gt| after + gt + 1),
+                        );
+                    }
+                    search = after;
+                }
+            };
+            match end {
+                Some(end) => {
+                    out.push(' ');
+                    index = end;
+                    continue;
                 }
                 None => break,
-            },
-            None => {
-                // Copy one char (UTF-8 safe; offsets stay aligned
-                // because ASCII-lowercasing preserves byte length).
-                let ch_len = html
-                    .get(index..)
-                    .unwrap_or_default()
-                    .chars()
-                    .next()
-                    .map_or(1, char::len_utf8);
-                out.push_str(html.get(index..index + ch_len).unwrap_or_default());
-                index += ch_len;
             }
         }
+        let ch_len = html
+            .get(index..)
+            .unwrap_or_default()
+            .chars()
+            .next()
+            .map_or(1, char::len_utf8);
+        out.push_str(html.get(index..index + ch_len).unwrap_or_default());
+        index += ch_len;
     }
     out
 }
@@ -567,7 +637,9 @@ fn cell_text(raw: &str) -> ErpResult<String> {
     while let Some(open) = rest.find('<') {
         text.push_str(rest.get(..open).unwrap_or_default());
         let tail = rest.get(open..).unwrap_or_default();
-        match tail.find('>') {
+        // Quote-aware: `title="a>b"` must not leak attribute
+        // text (a session href fragment) into the cell value.
+        match tag_close(tail, 0) {
             Some(close) => {
                 if tail
                     .get(..close)
@@ -674,7 +746,28 @@ fn tag_close(lower: &str, start: usize) -> Option<usize> {
 /// `colspan` of a cell opening tag (lowercased), clamped to the row
 /// cell cap; absent/malformed is 1.
 fn colspan_of(tag_lower: &str) -> usize {
-    let Some(pos) = tag_lower.find("colspan") else {
+    // Attribute position only: `data-colspan=` / quoted
+    // `title=" colspan=5"` must not shift the columns.
+    let bytes = tag_lower.as_bytes();
+    let mut quote: Option<u8> = None;
+    let mut pos = None;
+    for index in 0..bytes.len() {
+        match quote {
+            Some(open) if bytes[index] == open => quote = None,
+            Some(_) => {}
+            None if matches!(bytes[index], b'"' | b'\'') => quote = Some(bytes[index]),
+            None if tag_lower[index..].starts_with("colspan")
+                && (index == 0
+                    || bytes[index - 1].is_ascii_whitespace()
+                    || bytes[index - 1] == b'/') =>
+            {
+                pos = Some(index);
+                break;
+            }
+            None => {}
+        }
+    }
+    let Some(pos) = pos else {
         return 1;
     };
     let rest = tag_lower

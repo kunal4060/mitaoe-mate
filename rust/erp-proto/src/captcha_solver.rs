@@ -123,6 +123,15 @@ pub const TEMPLATE_HEIGHT: u32 = 24;
 /// force (a captcha is a small rendered strip, ~1 MP is generous).
 pub const MAX_DECODED_PIXELS: usize = 1_048_576;
 
+/// Most column segments [`extract_cells_expected`] will process.
+/// A captcha answer is at most [`MAX_LABEL_LEN`] characters; even
+/// heavily over-segmented glyphs stay far below this. Beyond it the
+/// image is noise/hostile geometry (e.g. a 1 MP alternating-column
+/// strip yields ~500k segments): merging those down to an expected
+/// count is quadratic and normalizing/classifying each is unbounded
+/// work, so extraction declines (empty) and the student types it.
+pub const MAX_CAPTCHA_SEGMENTS: usize = 256;
+
 /// If the best template for a different label is within this many
 /// per-mille of the winning label, the cell is ambiguous and its
 /// confidence is capped below [`MIN_CONFIDENCE_MILLI`] — the student
@@ -140,7 +149,7 @@ pub const MAX_TEMPLATES_PER_CELL: usize = 17;
 /// display. `gray` is the caller-decoded grayscale (row-major,
 /// `width * height`, 0 = black); `None` until the shell decodes the
 /// (still uncaptured) encoded format.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct CaptchaImage<'a> {
     /// Encoded image bytes as fetched (format uncaptured: PNG/JPEG/GIF
     /// all possible until capture).
@@ -151,6 +160,19 @@ pub struct CaptchaImage<'a> {
     pub width: u32,
     /// Decoded height in pixels, 0 if unknown.
     pub height: u32,
+}
+
+impl core::fmt::Debug for CaptchaImage<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        // Lengths/dimensions only: the bytes/pixels are a readable
+        // captcha answer and must never reach a log via `{:?}`.
+        f.debug_struct("CaptchaImage")
+            .field("encoded_len", &self.encoded.len())
+            .field("gray_len", &self.gray.map(|gray| gray.len()))
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .finish()
+    }
 }
 
 /// What a solver concluded. `Solved` is a *proposal*: [`decide`] still
@@ -251,6 +273,9 @@ pub fn decide_with_policy(
         SolveOutcome::Solved {
             confidence_milli, ..
         } if *confidence_milli >= MIN_CONFIDENCE_MILLI
+            // Per-mille is 0..=1000 by contract; an out-of-range
+            // value is a broken solver, not extra confidence.
+            && *confidence_milli <= 1000
             && auto_attempts_used < MAX_AUTO_ATTEMPTS_PER_LOGIN =>
         {
             CaptchaDecision::SubmitAuto
@@ -274,11 +299,21 @@ pub fn decide(outcome: &SolveOutcome, auto_attempts_used: u32) -> CaptchaDecisio
 /// An owned grayscale image (row-major, 0 = black, 255 = white):
 /// one labelled calibration sample's pixels, or a synthetic test
 /// captcha. Construction validates shape and the decoded-size cap.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct GrayImage {
     pixels: Vec<u8>,
     width: u32,
     height: u32,
+}
+
+impl core::fmt::Debug for GrayImage {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        // Dimensions only: the pixels are a readable captcha answer.
+        f.debug_struct("GrayImage")
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .finish_non_exhaustive()
+    }
 }
 
 impl GrayImage {
@@ -436,6 +471,12 @@ pub fn denoise_binary(binary: &[u8], width: u32, height: u32) -> Vec<u8> {
     if w == 0 || h == 0 || binary.len() != w.saturating_mul(h) {
         return binary.to_vec();
     }
+    if binary.len() > MAX_DECODED_PIXELS {
+        // Over the decoded cap (the pipeline's `preprocess` already
+        // refuses these; a direct caller must not bypass it into an
+        // 8-bytes-per-pixel component map). Empty declines upstream.
+        return Vec::new();
+    }
     let ink = |x: usize, y: usize| binary.get(y * w + x) == Some(&0);
     // Connected components of ink, 8-connectivity.
     let mut component_of = vec![usize::MAX; w * h];
@@ -543,7 +584,8 @@ pub struct ColumnSegment {
 /// model). Returns empty on shape mismatch.
 pub fn column_segments(binary: &[u8], width: u32, height: u32) -> Vec<ColumnSegment> {
     let (w, h) = (width as usize, height as usize);
-    if w == 0 || h == 0 || binary.len() != w.saturating_mul(h) {
+    if w == 0 || h == 0 || binary.len() != w.saturating_mul(h) || binary.len() > MAX_DECODED_PIXELS
+    {
         return Vec::new();
     }
     let mut segments = Vec::new();
@@ -575,9 +617,22 @@ pub fn column_segments(binary: &[u8], width: u32, height: u32) -> Vec<ColumnSegm
 
 /// One character cell normalized to [`TEMPLATE_WIDTH`] x
 /// [`TEMPLATE_HEIGHT`] binary pixels (ink = 0, background = 255).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct BinaryCell {
     pixels: Vec<u8>,
+}
+
+impl core::fmt::Debug for BinaryCell {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        // Ink count only: the pixels are a readable glyph.
+        f.debug_struct("BinaryCell")
+            .field("pixel_count", &self.pixels.len())
+            .field(
+                "ink_count",
+                &self.pixels.iter().filter(|&&p| p == 0).count(),
+            )
+            .finish()
+    }
 }
 
 impl BinaryCell {
@@ -612,7 +667,8 @@ pub fn normalize_cell(
     segment: ColumnSegment,
 ) -> Option<BinaryCell> {
     let (w, h) = (width as usize, height as usize);
-    if w == 0 || h == 0 || binary.len() != w.saturating_mul(h) {
+    if w == 0 || h == 0 || binary.len() != w.saturating_mul(h) || binary.len() > MAX_DECODED_PIXELS
+    {
         return None;
     }
     let x0 = segment.x_start as usize;
@@ -695,8 +751,19 @@ pub fn extract_cells_expected(
     height: u32,
     expected: Option<usize>,
 ) -> Vec<BinaryCell> {
+    if expected == Some(0) {
+        // Zero expected characters means zero cells; merging down
+        // to one segment (the loop below stops at one) would
+        // invent a character the caller said does not exist.
+        return Vec::new();
+    }
     let cleaned = denoise_binary(binary, width, height);
     let mut segments = column_segments(&cleaned, width, height);
+    if segments.len() > MAX_CAPTCHA_SEGMENTS {
+        // Noise/hostile geometry, not a captcha (see the cap's docs):
+        // decline instead of quadratic merging / unbounded cells.
+        return Vec::new();
+    }
     if let Some(expected) = expected {
         while segments.len() > expected && segments.len() >= 2 {
             // Adjacent pair with the smallest blank gap between runs.
@@ -730,10 +797,19 @@ pub fn extract_cells_expected(
 }
 
 /// One labelled template exemplar: a normalized cell and its character.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Template {
     pub label: char,
     pub cell: BinaryCell,
+}
+
+impl core::fmt::Debug for Template {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        // Label and glyph are answer material; neither is logged.
+        f.debug_struct("Template")
+            .field("cell", &self.cell)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Outcome of training from labelled samples. Skipped samples are the
@@ -747,7 +823,7 @@ pub struct TrainReport {
 }
 
 /// What [`TemplateClassifier::classify`] concluded for one cell.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct ClassifiedCell {
     pub label: char,
     /// Per-mille confidence: winning similarity plus half the margin
@@ -757,6 +833,16 @@ pub struct ClassifiedCell {
     pub confidence_milli: u32,
     /// Best similarity among templates of a different label, if any.
     pub runner_up_milli: Option<u32>,
+}
+
+impl core::fmt::Debug for ClassifiedCell {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        // Scores only: logging every cell's label would log the answer.
+        f.debug_struct("ClassifiedCell")
+            .field("confidence_milli", &self.confidence_milli)
+            .field("runner_up_milli", &self.runner_up_milli)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Per-character classifier interface: the seam where a future CNN or
@@ -774,7 +860,7 @@ pub trait CellClassifier {
 /// the right first classifier if capture shows a clean fixed-font
 /// captcha (prep doc §2 option 1). Ships empty
 /// ([`TemplateCaptchaSolver::uncalibrated`]) until samples exist.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct TemplateClassifier {
     templates: Vec<Template>,
     /// Packed ink bitmasks per template (see [`pack_cell`]), one
@@ -785,6 +871,15 @@ pub struct TemplateClassifier {
     /// holds thousands of exemplars and must still classify in
     /// milliseconds.
     template_rows: Vec<[PackedCell; 3]>,
+}
+
+impl core::fmt::Debug for TemplateClassifier {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        // Count only: templates are labelled glyphs (answer material).
+        f.debug_struct("TemplateClassifier")
+            .field("template_count", &self.templates.len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl TemplateClassifier {
@@ -1037,6 +1132,18 @@ fn similarity_milli(a: &PackedCell, b_by_dy: &[PackedCell; 3]) -> u32 {
 
 impl CellClassifier for TemplateClassifier {
     fn classify(&self, cell: &BinaryCell) -> Option<ClassifiedCell> {
+        // A blank/solid/malformed cell is not a glyph. Pixel
+        // agreement is background-dominated, so a blank cell (thin
+        // stroke normalized under the ink-coverage floor) would
+        // otherwise match a sparse template (e.g. `1`) at >900
+        // per-mille and spend credential budget on a guess.
+        let ink = cell.pixels().iter().filter(|&&px| px == 0).count();
+        if cell.pixels().len() != (TEMPLATE_WIDTH * TEMPLATE_HEIGHT) as usize
+            || ink == 0
+            || ink == cell.pixels().len()
+        {
+            return None;
+        }
         let cell_rows = pack_cell(cell, 0);
         // Single pass: best score per label, from which both the
         // winner and the best different-label runner-up fall out.
@@ -1105,10 +1212,19 @@ pub struct SolverConfig {
 /// The shipped solver: preprocessing + segmentation + a
 /// [`CellClassifier`]. Generic over the classifier so a CNN/OCR cell
 /// classifier can replace templates behind the same pipeline.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct TemplateCaptchaSolver<C: CellClassifier = TemplateClassifier> {
     classifier: C,
     config: SolverConfig,
+}
+
+impl<C: CellClassifier> core::fmt::Debug for TemplateCaptchaSolver<C> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        // Config only: a derived Debug would dump every template.
+        f.debug_struct("TemplateCaptchaSolver")
+            .field("config", &self.config)
+            .finish_non_exhaustive()
+    }
 }
 
 impl TemplateCaptchaSolver<TemplateClassifier> {
@@ -1225,7 +1341,9 @@ pub fn evaluate_solver<S: CaptchaSolver>(
             }
             let expected_chars: Vec<char> = expected.chars().collect();
             let answer_chars: Vec<char> = answer.chars().collect();
-            report.per_char_total += expected_chars.len();
+            // Over-long answers count their extra characters in the
+            // denominator: "AX" for expected "A" is not 1/1 per-char.
+            report.per_char_total += expected_chars.len().max(answer_chars.len());
             report.per_char_correct += expected_chars
                 .iter()
                 .zip(answer_chars.iter())
@@ -1260,12 +1378,25 @@ pub fn evaluate_solver<S: CaptchaSolver>(
 /// overlap. Nothing may flip [`AUTO_CAPTCHA_CALIBRATED`] on this
 /// function alone.
 pub fn meets_enable_bar(report: &EvalReport) -> bool {
-    report.total >= MIN_CALIBRATION_SAMPLES
-        && report.exact_match.saturating_mul(1000)
-            >= (MIN_EXACT_MATCH_MILLI as usize).saturating_mul(report.total)
+    // Internally contradictory counts (e.g. more submitted-exact
+    // than exact) are not a measurement, however good they look.
+    let consistent = report.exact_match <= report.total
+        && report.submitted <= report.total
+        && report.submitted_exact <= report.submitted
+        && report.submitted_exact <= report.exact_match
+        && report.per_char_correct <= report.per_char_total;
+    // u128, not saturating usize: saturating both sides of a
+    // fabricated huge report would let a 50% exact-match "meet"
+    // the 95% bar once both products pin at usize::MAX.
+    consistent
+        && report.total >= MIN_CALIBRATION_SAMPLES
+        && meets_milli(report.exact_match, report.total, MIN_EXACT_MATCH_MILLI)
         && report.submitted > 0
-        && report.submitted_exact.saturating_mul(1000)
-            >= (MIN_SUBMITTED_ACCURACY_MILLI as usize).saturating_mul(report.submitted)
+        && meets_milli(
+            report.submitted_exact,
+            report.submitted,
+            MIN_SUBMITTED_ACCURACY_MILLI,
+        )
 }
 
 // ---------------------------------------------------------------------
@@ -1529,7 +1660,10 @@ impl std::error::Error for SampleFormatError {}
 /// bucketing, and deterministic split assignment — all
 /// accident-detection/bucketing jobs, none of them security.
 fn fnv1a64(bytes: &[u8]) -> u64 {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    fnv1a64_update(0xcbf2_9ce4_8422_2325, bytes)
+}
+
+fn fnv1a64_update(mut hash: u64, bytes: &[u8]) -> u64 {
     for &b in bytes {
         hash ^= u64::from(b);
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
@@ -1678,11 +1812,14 @@ impl SampleCollection {
             if total_pixels > MAX_COLLECTION_PIXELS {
                 return Err(SampleFormatError::TooManyPixels);
             }
-            let mut fingerprint_input = Vec::with_capacity(sample.image.pixels().len() + 8);
-            fingerprint_input.extend_from_slice(&sample.image.width().to_le_bytes());
-            fingerprint_input.extend_from_slice(&sample.image.height().to_le_bytes());
-            fingerprint_input.extend_from_slice(sample.image.pixels());
-            let fingerprint = fnv1a64(&fingerprint_input);
+            // Incremental: no per-sample copy of the pixels.
+            let fingerprint = fnv1a64_update(
+                fnv1a64_update(
+                    fnv1a64(&sample.image.width().to_le_bytes()),
+                    &sample.image.height().to_le_bytes(),
+                ),
+                sample.image.pixels(),
+            );
             for &(seen_fingerprint, seen_index) in &by_fingerprint {
                 if seen_fingerprint == fingerprint
                     && let Some(seen) = samples.get(seen_index)
@@ -1835,7 +1972,10 @@ impl SampleCollection {
         if lines.last() == Some(&"") {
             lines.pop();
         }
-        if lines.len() < 5 || lines.iter().any(|l| l.is_empty() || l.contains('\r')) {
+        if let Some(bad) = lines.iter().position(|l| l.is_empty() || l.contains('\r')) {
+            return Err(SampleFormatError::Malformed { line: bad + 1 });
+        }
+        if lines.len() < 5 {
             return Err(SampleFormatError::Malformed {
                 line: lines.len().max(1),
             });
@@ -1847,9 +1987,9 @@ impl SampleCollection {
         if magic != SAMPLE_FORMAT_MAGIC || header_parts.next().is_some() {
             return Err(SampleFormatError::BadMagic { line: 1 });
         }
-        let version: u32 = version_text
-            .parse()
-            .map_err(|_| SampleFormatError::BadMagic { line: 1 })?;
+        let version: u32 = parse_canonical_u64(version_text)
+            .and_then(|v| u32::try_from(v).ok())
+            .ok_or(SampleFormatError::BadMagic { line: 1 })?;
         if version != SAMPLE_FORMAT_VERSION {
             return Err(SampleFormatError::UnsupportedVersion { line: 1, version });
         }
@@ -1863,7 +2003,8 @@ impl SampleCollection {
         let end_line = lines.get(end_index).copied().unwrap_or_default();
         let end_fields = parse_fields(end_line, end_index + 1, "end", &["count", "checksum"])?;
         let declared_count: usize = field_value(&end_fields, "count")
-            .and_then(|v| v.parse().ok())
+            .and_then(parse_canonical_u64)
+            .and_then(|v| usize::try_from(v).ok())
             .ok_or(SampleFormatError::Malformed {
                 line: end_index + 1,
             })?;
@@ -1877,25 +2018,63 @@ impl SampleCollection {
                 line: end_index + 1,
             });
         }
-        let mut checksummed = String::new();
+        // Incremental checksum: building a second copy of a
+        // near-cap (96 MiB) collection just to hash it doubles the
+        // parser's peak memory for no reason.
+        let mut checksum = fnv1a64(&[]);
         for line in lines.get(..end_index).unwrap_or_default() {
-            checksummed.push_str(line);
-            checksummed.push('\n');
+            checksum = fnv1a64_update(checksum, line.as_bytes());
+            checksum = fnv1a64_update(checksum, b"\n");
         }
-        if declared_checksum != format!("{:016x}", fnv1a64(checksummed.as_bytes())) {
+        if declared_checksum != format!("{checksum:016x}") {
             return Err(SampleFormatError::ChecksumMismatch {
                 line: end_index + 1,
             });
         }
 
         let mut samples = Vec::with_capacity(sample_lines.len());
+        let mut total_pixels: usize = 0;
         for (index, line) in sample_lines.iter().enumerate() {
-            samples.push(parse_sample_line(line, index + 4)?);
+            let sample = parse_sample_line(line, index + 4)?;
+            // Enforce the collection pixel cap as samples land, not
+            // only in `validate` after every sample is allocated: a
+            // near-cap file must not force ~48 MiB of pixel buffers
+            // before being refused.
+            total_pixels = total_pixels
+                .checked_add(sample.image.pixels().len())
+                .ok_or(SampleFormatError::TooManyPixels)?;
+            if total_pixels > MAX_COLLECTION_PIXELS {
+                return Err(SampleFormatError::TooManyPixels);
+            }
+            samples.push(sample);
         }
         // Sample i sits on file line i+4, so validation errors line
         // up with the file (offset 3 + index + 1).
         Self::validate(source, consent, samples, 3)
     }
+}
+
+/// Canonical unsigned decimal as the serializer emits it: digits
+/// only, no sign, no leading zero unless the value is exactly `0`.
+/// The format is strict ("anything else is refused, never
+/// repaired"), so `+1` / `01` are malformed, not alternate spellings
+/// of a version/count/dimension.
+fn parse_canonical_u64(text: &str) -> Option<u64> {
+    if text.is_empty()
+        || !text.bytes().all(|b| b.is_ascii_digit())
+        || (text.len() > 1 && text.starts_with('0'))
+    {
+        return None;
+    }
+    text.parse().ok()
+}
+
+fn is_forbidden_field(key: &str) -> bool {
+    // Case-insensitive: `Password=` is the same forbidden field
+    // wearing a capital, and must be reported (and refused) as such.
+    FORBIDDEN_FIELDS
+        .iter()
+        .any(|forbidden| key.eq_ignore_ascii_case(forbidden))
 }
 
 fn parse_header_value<'a>(
@@ -1907,7 +2086,7 @@ fn parse_header_value<'a>(
     let (found_key, value) = line
         .split_once('=')
         .ok_or(SampleFormatError::Malformed { line: line_no })?;
-    if FORBIDDEN_FIELDS.contains(&found_key) {
+    if is_forbidden_field(found_key) {
         return Err(SampleFormatError::ForbiddenField {
             line: line_no,
             field: found_key.to_string(),
@@ -1937,16 +2116,29 @@ fn parse_fields<'a>(
         let (key, value) = token
             .split_once('=')
             .ok_or(SampleFormatError::Malformed { line: line_no })?;
-        if FORBIDDEN_FIELDS.contains(&key) {
+        if is_forbidden_field(key) {
             return Err(SampleFormatError::ForbiddenField {
                 line: line_no,
                 field: key.to_string(),
             });
         }
         if !allowed.contains(&key) {
+            // The error is documented log-safe, but an unknown
+            // field name is arbitrary file content (it could be a
+            // pasted secret with no `=` in it): only echo short
+            // token-shaped names, never the raw value.
+            let field = if key.len() <= 64
+                && key
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+            {
+                key.to_string()
+            } else {
+                "<invalid-field>".to_string()
+            };
             return Err(SampleFormatError::UnknownField {
                 line: line_no,
-                field: key.to_string(),
+                field,
             });
         }
         if value.is_empty() || fields.iter().any(|(k, _)| *k == key) {
@@ -1977,10 +2169,12 @@ fn parse_sample_line(line: &str, line_no: usize) -> Result<CalibrationSample, Sa
         .and_then(SampleSplit::parse)
         .ok_or_else(|| malformed.clone())?;
     let width: u32 = field_value(&fields, "width")
-        .and_then(|v| v.parse().ok())
+        .and_then(parse_canonical_u64)
+        .and_then(|v| u32::try_from(v).ok())
         .ok_or_else(|| malformed.clone())?;
     let height: u32 = field_value(&fields, "height")
-        .and_then(|v| v.parse().ok())
+        .and_then(parse_canonical_u64)
+        .and_then(|v| u32::try_from(v).ok())
         .ok_or_else(|| malformed.clone())?;
     let label = field_value(&fields, "label").ok_or_else(|| malformed.clone())?;
     let gray_hex = field_value(&fields, "gray_hex").ok_or(malformed)?;
@@ -2196,4 +2390,210 @@ pub fn calibrate_from_collection(
     let solver = TemplateCaptchaSolver::new(classifier, config);
     let (eval_report, gate) = evaluate_collection_gate(&solver, collection);
     (solver, train_report, eval_report, gate)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct FixedSolver(&'static str);
+
+    impl CaptchaSolver for FixedSolver {
+        fn solve(&self, _image: &CaptchaImage<'_>) -> SolveOutcome {
+            SolveOutcome::Solved {
+                answer: self.0.to_string(),
+                confidence_milli: 1000,
+            }
+        }
+    }
+
+    #[test]
+    fn zero_expected_cells_and_overlong_answer_accounting() {
+        // One ink blob, zero expected characters: no invented cell.
+        let binary = vec![0u8, 255, 0, 255];
+        assert!(extract_cells_expected(&binary, 4, 1, Some(0)).is_empty());
+        // Over-long answer: extra characters count in per-char total.
+        let image = GrayImage::new(vec![0, 255], 2, 1).expect("image");
+        let report = evaluate_solver(&FixedSolver("AX"), &[(image, "A".to_string())]);
+        assert_eq!(report.per_char_correct, 1);
+        assert_eq!(report.per_char_total, 2);
+        assert_eq!(report.exact_match, 0);
+    }
+
+    #[test]
+    fn inconsistent_report_never_meets_enable_bar() {
+        let report = EvalReport {
+            total: 200,
+            exact_match: 190,
+            per_char_correct: 0,
+            per_char_total: 0,
+            submitted: 200,
+            // More submitted-exact than exact: contradictory counts.
+            submitted_exact: 200,
+        };
+        assert!(!meets_enable_bar(&report));
+    }
+
+    #[test]
+    fn blank_cell_and_out_of_range_confidence_never_submit() {
+        // Sparse template (one ink pixel): a blank cell agrees on
+        // 383/384 pixels, which must still decline, not score 997.
+        let mut pixels = vec![255u8; (TEMPLATE_WIDTH * TEMPLATE_HEIGHT) as usize];
+        if let Some(slot) = pixels.first_mut() {
+            *slot = 0;
+        }
+        let classifier = TemplateClassifier::new(vec![Template {
+            label: '1',
+            cell: BinaryCell { pixels },
+        }]);
+        let blank = BinaryCell {
+            pixels: vec![255u8; (TEMPLATE_WIDTH * TEMPLATE_HEIGHT) as usize],
+        };
+        assert!(classifier.classify(&blank).is_none());
+        let solid = BinaryCell {
+            pixels: vec![0u8; (TEMPLATE_WIDTH * TEMPLATE_HEIGHT) as usize],
+        };
+        assert!(classifier.classify(&solid).is_none());
+        // Confidence is per-mille: 1001 is a broken solver.
+        assert_eq!(
+            decide_with_policy(
+                true,
+                true,
+                &SolveOutcome::Solved {
+                    answer: "A1".to_string(),
+                    confidence_milli: 1001,
+                },
+                0,
+            ),
+            CaptchaDecision::AskManual
+        );
+        // GrayImage Debug carries dimensions, never pixels.
+        let image = GrayImage::new(vec![0, 255], 2, 1).expect("image");
+        assert!(!format!("{image:?}").contains("255"));
+    }
+
+    #[test]
+    fn huge_fabricated_report_cannot_saturate_past_enable_bar() {
+        let total = usize::MAX / 2;
+        let report = EvalReport {
+            total,
+            exact_match: total / 2,
+            per_char_correct: 0,
+            per_char_total: 0,
+            submitted: total / 2,
+            submitted_exact: total / 2,
+        };
+        assert!(!meets_enable_bar(&report), "50% exact is not 95%");
+    }
+
+    #[test]
+    fn strict_format_rejects_noncanonical_numbers_and_reports_blank_line() {
+        // `01` is not the canonical version spelling.
+        assert_eq!(
+            SampleCollection::parse(
+                "MITAOE-CAPTCHA-SAMPLES 01\nsource=synthetic\nconsent=not-applicable\n\
+                 sample id=a split=train width=1 height=1 label=A gray_hex=00\n\
+                 end count=1 checksum=0000000000000000\n"
+            )
+            .unwrap_err(),
+            SampleFormatError::BadMagic { line: 1 }
+        );
+        // A blank line is reported at its own line, not the file end.
+        assert_eq!(
+            SampleCollection::parse(
+                "MITAOE-CAPTCHA-SAMPLES 1\n\nsource=synthetic\nconsent=not-applicable\n\
+                 end count=0 checksum=0000000000000000\n"
+            )
+            .unwrap_err(),
+            SampleFormatError::Malformed { line: 2 }
+        );
+        assert_eq!(parse_canonical_u64("0"), Some(0));
+        assert_eq!(parse_canonical_u64("+1"), None);
+        assert!(is_forbidden_field("Password"));
+    }
+
+    #[test]
+    fn debug_never_prints_captcha_pixels_or_labels() {
+        let image = CaptchaImage {
+            encoded: &[0xAB, 0xCD],
+            gray: Some(&[0, 255]),
+            width: 2,
+            height: 1,
+        };
+        let shown = format!("{image:?}");
+        assert!(!shown.contains("171") && !shown.contains("255"), "{shown}");
+        let cell = BinaryCell {
+            pixels: vec![0u8; (TEMPLATE_WIDTH * TEMPLATE_HEIGHT) as usize],
+        };
+        let template = Template {
+            label: 'Z',
+            cell: cell.clone(),
+        };
+        assert!(!format!("{template:?}").contains('Z'));
+        let classifier = TemplateClassifier::new(vec![template]);
+        let shown = format!("{classifier:?}");
+        assert!(shown.contains("template_count: 1"), "{shown}");
+        assert!(!shown.contains('Z'), "{shown}");
+        let solver = TemplateCaptchaSolver::new(classifier, SolverConfig::default());
+        assert!(!format!("{solver:?}").contains('Z'));
+        let classified = ClassifiedCell {
+            label: 'Z',
+            confidence_milli: 990,
+            runner_up_milli: Some(800),
+        };
+        assert!(!format!("{classified:?}").contains('Z'));
+    }
+
+    #[test]
+    fn segment_explosion_and_over_cap_images_decline() {
+        // 301 full-height ink columns separated by blanks: far past
+        // the segment cap, extraction declines instead of merging
+        // quadratically / normalizing hundreds of cells.
+        let (w, h) = (601u32, 10u32);
+        let mut binary = vec![255u8; (w * h) as usize];
+        for y in 0..h as usize {
+            for x in (0..w as usize).step_by(2) {
+                if let Some(slot) = binary.get_mut(y * w as usize + x) {
+                    *slot = 0;
+                }
+            }
+        }
+        assert!(extract_cells_expected(&binary, w, h, Some(5)).is_empty());
+        assert!(extract_cells(&binary, w, h).is_empty());
+        // Over the decoded-pixel cap: every pipeline stage declines,
+        // even called directly (preprocess is not the only gate).
+        let big = vec![255u8; MAX_DECODED_PIXELS + 1];
+        let big_w = u32::try_from(MAX_DECODED_PIXELS + 1).expect("fits u32");
+        assert!(denoise_binary(&big, big_w, 1).is_empty());
+        assert!(column_segments(&big, big_w, 1).is_empty());
+        assert!(
+            normalize_cell(
+                &big,
+                big_w,
+                1,
+                ColumnSegment {
+                    x_start: 0,
+                    x_end: 0
+                }
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn collection_format_round_trips_through_incremental_checksum() {
+        let collection = SampleCollection::new(
+            SampleSource::Synthetic,
+            SampleConsent::NotApplicable,
+            vec![CalibrationSample {
+                id: "syn-0001".to_string(),
+                split: SampleSplit::Train,
+                image: GrayImage::new(vec![0x1e, 0xf0], 2, 1).expect("image"),
+                label: "A1".to_string(),
+            }],
+        )
+        .expect("collection");
+        let parsed = SampleCollection::parse(&collection.to_format_string()).expect("round trip");
+        assert_eq!(parsed, collection);
+    }
 }

@@ -81,7 +81,7 @@ pub fn parse_internal_marks_detail(
     // Fixtures only: the explicit mock marker selects the mock format.
     // A real ERP body never carries it and goes through the
     // header-anchored table extraction below.
-    if html.contains("MOCK FIXTURE") {
+    if crate::parsers::mock_html::has_mock_marker(html) {
         return parse_mock(html, fetched_at_unix);
     }
     parse_real_table(html, fetched_at_unix)
@@ -142,13 +142,8 @@ fn parse_real_table(html: &str, fetched_at_unix: u64) -> ErpResult<InternalMarks
     };
     // Data rows belong to the anchored table only: stop at its
     // closing tag so a following table's rows never leak in.
-    let lower = cleaned.to_ascii_lowercase();
     let header_start = rows.get(header_index).map_or(0, |row| row.start);
-    let table_end = lower
-        .get(header_start..)
-        .unwrap_or_default()
-        .find("</table")
-        .map_or(cleaned.len(), |offset| header_start + offset);
+    let table_end = anchored_table_end(&cleaned, header_start);
 
     // Popup identity printed above the table (label/value), if any.
     let (label_code, label_name) = printed_identity(
@@ -188,8 +183,20 @@ fn parse_real_table(html: &str, fetched_at_unix: u64) -> ErpResult<InternalMarks
         }
         let cell = |index: usize| row.cells.get(index).map_or("", String::as_str);
         let assessment_type = cell(columns.assessment).trim().to_string();
+        if assessment_type.chars().any(char::is_control) {
+            return Err(ErpError::layout(
+                PAGE,
+                "internal-marks-detail assessment type contains control characters",
+            ));
+        }
         if is_total_label(&assessment_type) {
             continue;
+        }
+        if assessment_type.len() > 512 {
+            return Err(ErpError::layout(
+                PAGE,
+                "internal-marks-detail assessment type exceeds parser size cap",
+            ));
         }
         if assessment_type.is_empty() {
             return Err(ErpError::layout(
@@ -216,7 +223,9 @@ fn parse_real_table(html: &str, fetched_at_unix: u64) -> ErpResult<InternalMarks
         }
         if let Some(index) = columns.name {
             let name = cell(index).trim();
-            if !name.is_empty() {
+            if name.chars().any(char::is_control) {
+                name_conflict = true;
+            } else if !name.is_empty() {
                 match &column_name {
                     None => column_name = Some(name.to_string()),
                     Some(existing) if existing == name => {}
@@ -257,6 +266,36 @@ fn parse_real_table(html: &str, fetched_at_unix: u64) -> ErpResult<InternalMarks
     })
 }
 
+/// End of the anchored table: its own closing tag, counting nested
+/// tables — a nested table's `</table>` (or a `</tablex>` lookalike)
+/// must not truncate the real rows after it.
+fn anchored_table_end(cleaned: &str, header_start: usize) -> usize {
+    let lower = cleaned.to_ascii_lowercase();
+    let mut depth = 1usize;
+    let mut search = header_start;
+    while let Some(offset) = lower.get(search..).and_then(|tail| tail.find('<')) {
+        let at = search + offset;
+        let tail = lower.get(at..).unwrap_or_default();
+        let delimited = |len: usize| {
+            tail.get(len..)
+                .is_none_or(|rest| rest.starts_with([' ', '\t', '\n', '\r', '/', '>']))
+        };
+        if tail.starts_with("<table") && delimited(6) {
+            depth += 1;
+            search = at + 6;
+        } else if tail.starts_with("</table") && delimited(7) {
+            depth -= 1;
+            if depth == 0 {
+                return at;
+            }
+            search = at + 7;
+        } else {
+            search = at + 1;
+        }
+    }
+    cleaned.len()
+}
+
 /// Merge the label-printed identity with any code/name column values.
 /// The code is required and every source must agree; the name is
 /// optional display text and any conflict reads as unknown.
@@ -267,15 +306,33 @@ fn resolve_identity(
     column_name: Option<String>,
     name_conflict: bool,
 ) -> ErpResult<(String, Option<String>)> {
-    let mut name = match (label_name, column_name) {
-        (Some(label), Some(column)) if label != column => None,
-        (Some(label), _) => Some(label),
-        (None, column) => column,
+    // Normalise each source before comparing: a label printing
+    // "2310211T - Subject" and a column printing "2310211T" agree,
+    // and "2310211-T" keeps its type suffix — joins key on the
+    // full code+type, so the `T`/`L` is never split off as a name.
+    let split = |raw: Option<String>| -> (Option<String>, Option<String>) {
+        let Some(raw) = raw else {
+            return (None, None);
+        };
+        if let Some((head, tail)) = raw.split_once(['-', '–', ':']) {
+            let head = head.trim();
+            let tail = tail.trim();
+            if !head.is_empty()
+                && !head.contains(char::is_whitespace)
+                && head.chars().any(|c| c.is_ascii_digit())
+                && !tail.is_empty()
+            {
+                if tail.len() == 1 && tail.chars().all(|c| matches!(c, 'T' | 'L' | 't' | 'l')) {
+                    return (Some(format!("{head}{}", tail.to_ascii_uppercase())), None);
+                }
+                return (Some(head.to_string()), Some(tail.to_string()));
+            }
+        }
+        (Some(raw), None)
     };
-    if name_conflict {
-        name = None;
-    }
-    let mut code = match (label_code, column_code) {
+    let (label_code, label_tail_name) = split(label_code);
+    let (column_code, column_tail_name) = split(column_code);
+    let code = match (label_code, column_code) {
         (Some(label), Some(column)) if label != column => {
             return Err(ErpError::layout(
                 PAGE,
@@ -291,22 +348,21 @@ fn resolve_identity(
             ));
         }
     };
-    // Combined "2310211T - Subject Name" printed as the code: split
-    // only when the head is a code-shaped token (contains a digit),
-    // so a hyphen inside a genuine code/name is never guessed at.
-    if let Some((head, tail)) = code.split_once(['-', '–', ':']) {
-        let head = head.trim();
-        let tail = tail.trim();
-        if !head.is_empty()
-            && !head.contains(char::is_whitespace)
-            && head.chars().any(|c| c.is_ascii_digit())
-            && !tail.is_empty()
-        {
-            if name.is_none() && !name_conflict {
-                name = Some(tail.to_string());
-            }
-            code = head.to_string();
+    let mut name: Option<String> = None;
+    let mut conflict = name_conflict;
+    for candidate in [label_name, column_name, label_tail_name, column_tail_name]
+        .into_iter()
+        .flatten()
+        .filter(|candidate| !candidate.trim().is_empty())
+    {
+        match &name {
+            None => name = Some(candidate),
+            Some(existing) if *existing == candidate => {}
+            Some(_) => conflict = true,
         }
+    }
+    if conflict {
+        name = None;
     }
     if code.is_empty() {
         return Err(ErpError::layout(
@@ -320,7 +376,22 @@ fn resolve_identity(
             "course code identity contains control characters",
         ));
     }
-    Ok((code, name.filter(|name| !name.is_empty())))
+    if code.chars().any(char::is_whitespace) {
+        return Err(ErpError::layout(
+            PAGE,
+            "course code identity contains whitespace",
+        ));
+    }
+    if code.len() > 64 {
+        return Err(ErpError::layout(
+            PAGE,
+            "course code identity exceeds parser size cap",
+        ));
+    }
+    Ok((
+        code,
+        name.filter(|name| !name.is_empty() && !name.chars().any(char::is_control)),
+    ))
 }
 
 /// Course code/name printed as label/value above the anchored table:
@@ -420,7 +491,9 @@ fn visible_lines(fragment: &str) -> Vec<String> {
     while let Some(open) = rest.find('<') {
         text.push_str(rest.get(..open).unwrap_or_default());
         let tail = rest.get(open..).unwrap_or_default();
-        match tail.find('>') {
+        // Quote-aware: `title="a>b"` must not leak attribute
+        // text (a session href fragment) into the cell value.
+        match tag_close(tail, 0) {
             Some(close) => {
                 text.push('\n');
                 rest = tail.get(close + 1..).unwrap_or_default();
@@ -453,7 +526,9 @@ fn parse_mark(raw: &str, field: &str) -> ErpResult<Option<f32>> {
     ) {
         return Ok(None);
     }
-    let digits = text.strip_prefix('-').unwrap_or(text);
+    // A leading '-' is drift (the bare dash placeholder returned
+    // above); `-0` must not slip through `>= 0.0` as a posted mark.
+    let digits = text;
     let (int_part, frac_part) = match digits.split_once('.') {
         Some((int_part, frac_part)) => (int_part, Some(frac_part)),
         None => (digits, None),
@@ -564,7 +639,7 @@ fn classify_header(cells: &[String]) -> Option<Columns> {
         .map(|(index, _)| index)
         .collect();
     let code = unique(&code_matches);
-    let name = headers
+    let name_matches: Vec<usize> = headers
         .iter()
         .enumerate()
         .filter(|(index, h)| {
@@ -573,13 +648,12 @@ fn classify_header(cells: &[String]) -> Option<Columns> {
                 && Some(*index) != max
                 && Some(*index) != code
                 && (h.contains("subject") || h.contains("course") || h.contains("paper"))
+                && (h.contains("name") || h.contains("title"))
         })
         .map(|(index, _)| index)
-        .find(|index| {
-            headers
-                .get(*index)
-                .is_some_and(|header| header.contains("name") || header.contains("title"))
-        });
+        .collect();
+    // Duplicate name columns are ambiguous, never first-wins.
+    let name = unique(&name_matches);
     Some(Columns {
         assessment,
         obtained,
@@ -608,41 +682,76 @@ fn strip_comments_and_raw_text(html: &str) -> String {
     let mut index = 0;
     while index < html.len() {
         let rest = lower.get(index..).unwrap_or_default();
-        let raw_close = if rest.starts_with("<!--") {
-            Some("-->")
-        } else if rest.starts_with("<script") && tag_name_ends(rest, "<script") {
-            Some("</script")
-        } else if rest.starts_with("<style") && tag_name_ends(rest, "<style") {
-            Some("</style")
-        } else {
-            None
-        };
-        match raw_close {
-            Some(close) => match rest.get(1..).unwrap_or_default().find(close) {
-                Some(offset) => {
-                    let end = index + 1 + offset + close.len();
-                    // Skip to just past the closing tag's '>'.
-                    index = lower
-                        .get(end..)
-                        .unwrap_or_default()
-                        .find('>')
-                        .map_or(html.len(), |gt| end + gt + 1);
+        let raw_name = ["script", "style", "textarea", "title"]
+            .iter()
+            .copied()
+            .find(|name| {
+                rest.starts_with(&format!("<{name}")) && tag_name_ends(rest, &format!("<{name}"))
+            });
+        if rest.starts_with("<!--") || raw_name.is_some() {
+            let end = if rest.starts_with("<!--") {
+                // Abrupt (`<!-->`) and bang (`--!>`) closes end a
+                // comment too; searching only for `-->` swallowed
+                // every real row after one.
+                let tail = rest.get(4..).unwrap_or_default();
+                if tail.starts_with('>') {
+                    Some(index + 5)
+                } else if tail.starts_with("->") {
+                    Some(index + 6)
+                } else {
+                    let plain = tail.find("-->").map(|pos| pos + 3);
+                    let bang = tail.find("--!>").map(|pos| pos + 4);
+                    match (plain, bang) {
+                        (Some(a), Some(b)) => Some(index + 4 + a.min(b)),
+                        (Some(a), None) => Some(index + 4 + a),
+                        (None, Some(b)) => Some(index + 4 + b),
+                        (None, None) => None,
+                    }
+                }
+            } else {
+                // Delimited close only: `</scriptx>` is still script
+                // text, and ending there would invent rows from it.
+                let name = raw_name.unwrap_or_default();
+                let needle = format!("</{name}");
+                let mut search = index + 1;
+                loop {
+                    let Some(offset) = lower.get(search..).and_then(|t| t.find(&needle)) else {
+                        break None;
+                    };
+                    let at = search + offset;
+                    let after = at + needle.len();
+                    if lower
+                        .get(after..)
+                        .is_none_or(|t| t.starts_with([' ', '\t', '\n', '\r', '/', '>']))
+                    {
+                        break Some(
+                            lower
+                                .get(after..)
+                                .unwrap_or_default()
+                                .find('>')
+                                .map_or(html.len(), |gt| after + gt + 1),
+                        );
+                    }
+                    search = after;
+                }
+            };
+            match end {
+                Some(end) => {
+                    out.push(' ');
+                    index = end;
+                    continue;
                 }
                 None => break,
-            },
-            None => {
-                // Copy one char (UTF-8 safe; offsets stay aligned
-                // because ASCII-lowercasing preserves byte length).
-                let ch_len = html
-                    .get(index..)
-                    .unwrap_or_default()
-                    .chars()
-                    .next()
-                    .map_or(1, char::len_utf8);
-                out.push_str(html.get(index..index + ch_len).unwrap_or_default());
-                index += ch_len;
             }
         }
+        let ch_len = html
+            .get(index..)
+            .unwrap_or_default()
+            .chars()
+            .next()
+            .map_or(1, char::len_utf8);
+        out.push_str(html.get(index..index + ch_len).unwrap_or_default());
+        index += ch_len;
     }
     out
 }
@@ -755,7 +864,10 @@ fn cell_text(raw: &str) -> ErpResult<String> {
     while let Some(open) = rest.find('<') {
         text.push_str(rest.get(..open).unwrap_or_default());
         let tail = rest.get(open..).unwrap_or_default();
-        match tail.find('>') {
+        // Quote-aware, like the tab parser: `title="a>b"` must not
+        // leak attribute text (a session href fragment) into the
+        // assessment/name/code value.
+        match tag_close(tail, 0) {
             Some(close) => {
                 if tail
                     .get(..close)
@@ -862,7 +974,28 @@ fn tag_close(lower: &str, start: usize) -> Option<usize> {
 /// `colspan` of a cell opening tag (lowercased), clamped to the row
 /// cell cap; absent/malformed is 1.
 fn colspan_of(tag_lower: &str) -> usize {
-    let Some(pos) = tag_lower.find("colspan") else {
+    // Attribute position only: `data-colspan=` / quoted
+    // `title=" colspan=5"` must not shift the columns.
+    let bytes = tag_lower.as_bytes();
+    let mut quote: Option<u8> = None;
+    let mut pos = None;
+    for index in 0..bytes.len() {
+        match quote {
+            Some(open) if bytes[index] == open => quote = None,
+            Some(_) => {}
+            None if matches!(bytes[index], b'"' | b'\'') => quote = Some(bytes[index]),
+            None if tag_lower[index..].starts_with("colspan")
+                && (index == 0
+                    || bytes[index - 1].is_ascii_whitespace()
+                    || bytes[index - 1] == b'/') =>
+            {
+                pos = Some(index);
+                break;
+            }
+            None => {}
+        }
+    }
+    let Some(pos) = pos else {
         return 1;
     };
     let rest = tag_lower

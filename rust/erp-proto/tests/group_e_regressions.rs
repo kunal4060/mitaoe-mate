@@ -249,6 +249,16 @@ fn missing_summary_or_popup_identity_fails_loudly() {
 #[test]
 fn notice_attachment_url_never_stored_whatever_its_shape() {
     let fixture = include_str!("../fixtures/notices.html");
+    // The mutation target must exist exactly once: without this, a
+    // fixture URL change makes every replace below a no-op and the
+    // whole hostile-URL sweep passes vacuously on the original URL.
+    assert_eq!(
+        fixture
+            .matches("https://example.invalid/mock-notice-attachment")
+            .count(),
+        1,
+        "mutation target present exactly once"
+    );
     for hostile in [
         "javascript:alert(1)",
         "/enc-session-href/attachment",

@@ -28,7 +28,15 @@ pub(super) fn ffcs(slots: &[ClassSlot]) -> Option<WrappedFfcs> {
     // Each class once, by its day and start.
     let mut week: Vec<(i32, i32, i32, bool, String)> = slots
         .iter()
-        .filter(|slot| (0..7).contains(&slot.day) && slot.end > slot.start)
+        // A slot outside the day's minutes is drift, not a class: a
+        // negative start counted as an 8 AM, and a far-future end
+        // overflowed the gap maths against the next slot.
+        .filter(|slot| {
+            (0..7).contains(&slot.day)
+                && (0..=24 * 60).contains(&slot.start)
+                && (0..=24 * 60).contains(&slot.end)
+                && slot.end > slot.start
+        })
         .map(|slot| {
             let block = slot
                 .block
@@ -100,7 +108,9 @@ pub(super) fn ffcs(slots: &[ClassSlot]) -> Option<WrappedFfcs> {
         (WrappedFfcsPart::Early, (PART - EARLY_COST * early).max(0)),
         (
             WrappedFfcsPart::Gaps,
-            (PART - PART * gap_minutes / GAPS_ZERO).max(0),
+            // i64: PART * a drift-scale gap overflowed i32.
+            (i64::from(PART) - i64::from(PART) * i64::from(gap_minutes) / i64::from(GAPS_ZERO))
+                .clamp(0, i64::from(PART)) as i32,
         ),
         (
             WrappedFfcsPart::Lunch,

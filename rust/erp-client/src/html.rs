@@ -14,7 +14,10 @@
 /// Most events one scan yields. Real ERP pages are far below this.
 const MAX_EVENTS: usize = 200_000;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Most attributes stored per tag. Real ERP tags carry a handful.
+const MAX_ATTRS_PER_TAG: usize = 128;
+
+#[derive(Clone, PartialEq, Eq)]
 pub enum Event {
     /// `<name attr="value" ...>`; names lowercased, attribute names
     /// lowercased, values entity-decoded.
@@ -28,6 +31,31 @@ pub enum Event {
     },
     /// Entity-decoded text between tags.
     Text(String),
+}
+
+/// Attribute values are never shown: a hidden input's value is a
+/// session token, and an event list in a log line or panic must
+/// not carry it. Names only, as everywhere else in this crate.
+impl std::fmt::Debug for Event {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Event::StartTag {
+                name,
+                attrs,
+                self_closing,
+            } => f
+                .debug_struct("StartTag")
+                .field("name", name)
+                .field(
+                    "attr_names",
+                    &attrs.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(),
+                )
+                .field("self_closing", self_closing)
+                .finish(),
+            Event::EndTag { name } => f.debug_tuple("EndTag").field(name).finish(),
+            Event::Text(text) => write!(f, "Text({} chars)", text.chars().count()),
+        }
+    }
 }
 
 impl Event {
@@ -60,10 +88,16 @@ pub fn scan(html: &str) -> Vec<Event> {
         // Comments and declarations carry no form/menu meaning.
         if html.get(i..).is_some_and(|rest| rest.starts_with("<!--")) {
             push_text(&mut events, html.get(text_start..i).unwrap_or_default());
-            i = html
-                .get(i + 4..)
-                .and_then(|rest| rest.find("-->"))
-                .map_or(bytes.len(), |end| i + 4 + end + 3);
+            // `<!-->` and `<!--->` are complete (abruptly closed)
+            // comments in HTML; without this they swallow the page.
+            let rest = html.get(i + 4..).unwrap_or_default();
+            i = if rest.starts_with('>') {
+                i + 5
+            } else if rest.starts_with("->") {
+                i + 6
+            } else {
+                rest.find("-->").map_or(bytes.len(), |end| i + 4 + end + 3)
+            };
             text_start = i;
             continue;
         }
@@ -75,18 +109,29 @@ pub fn scan(html: &str) -> Vec<Event> {
         push_text(&mut events, html.get(text_start..i).unwrap_or_default());
         i = tag.end;
         text_start = i;
-        let skip_body = matches!(tag.event, Event::StartTag { ref name, self_closing: false, .. }
-            if name == "script" || name == "style");
-        let tag_name = match &tag.event {
-            Event::StartTag { name, .. } | Event::EndTag { name } => name.clone(),
-            Event::Text(_) => String::new(),
+        // Raw-text / RCDATA elements: their bodies are text, never
+        // markup. A self-closing slash does not close them in HTML
+        // (`<script/>` still runs to `</script>`), so `self_closing`
+        // is deliberately ignored here. Script/style bodies are
+        // dropped; textarea/title bodies are emitted as one text
+        // event so a default value survives without any tag inside
+        // it being read as a control.
+        let raw_body = match &tag.event {
+            Event::StartTag { name, .. }
+                if matches!(name.as_str(), "script" | "style" | "textarea" | "title") =>
+            {
+                Some(name.clone())
+            }
+            _ => None,
         };
         events.push(tag.event);
-        if skip_body {
-            // Script/style bodies may contain '<' that is not markup
-            // (and must never be read as a form or menu label).
+        if let Some(tag_name) = raw_body {
             let closer = format!("</{tag_name}");
-            i = find_case_insensitive(html, i, &closer).unwrap_or(bytes.len());
+            let end = find_raw_text_close(html, i, &closer).unwrap_or(bytes.len());
+            if matches!(tag_name.as_str(), "textarea" | "title") && events.len() < MAX_EVENTS {
+                push_text(&mut events, html.get(i..end).unwrap_or_default());
+            }
+            i = end;
             text_start = i;
         }
     }
@@ -207,8 +252,9 @@ fn parse_tag(html: &str, start: usize) -> Option<ParsedTag> {
                             // `<input type=text/>`: the slash is the
                             // self-closing marker, not value text.
                             let mut value_end = i;
-                            if html.get(value_start..i).is_some_and(|v| v.ends_with('/'))
-                                && bytes.get(i) == Some(&b'>')
+                            if html.get(value_start..i).is_some_and(|v| {
+                                v.len() > 1 && v.ends_with('/') && !v.starts_with('/')
+                            }) && bytes.get(i) == Some(&b'>')
                             {
                                 value_end = i - 1;
                                 self_closing = true;
@@ -219,8 +265,15 @@ fn parse_tag(html: &str, start: usize) -> Option<ParsedTag> {
                         }
                     }
                 }
-                // First occurrence wins, as in browsers.
-                if !attrs.iter().any(|(n, _)| *n == attr_name) {
+                // First occurrence wins, as in browsers. The
+                // stored list is capped: a tag with tens of
+                // thousands of attributes would otherwise make
+                // the duplicate check quadratic (parser DoS on a
+                // hostile/broken page). Attributes past the cap
+                // are still scanned past, just not stored — a
+                // control whose name/type/action sits that deep
+                // is drift and discovery refuses it, fail-closed.
+                if attrs.len() < MAX_ATTRS_PER_TAG && !attrs.iter().any(|(n, _)| *n == attr_name) {
                     attrs.push((attr_name, value));
                 }
             }
@@ -243,13 +296,25 @@ fn skip_ws(bytes: &[u8], mut i: usize) -> usize {
     i
 }
 
-fn find_case_insensitive(haystack: &str, from: usize, needle: &str) -> Option<usize> {
-    let hay = haystack.get(from..)?;
-    let needle_lower = needle.to_ascii_lowercase();
-    hay.as_bytes()
-        .windows(needle.len())
-        .position(|w| w.eq_ignore_ascii_case(needle_lower.as_bytes()))
-        .map(|pos| from + pos)
+/// Find a raw-text close tag (`</script`, …). The name must be
+/// followed by whitespace, `/`, `>` or end of input: `</scriptx>`
+/// inside a script is script text, not a close tag, and must not
+/// let the rest of the script be scanned as markup.
+fn find_raw_text_close(haystack: &str, from: usize, needle: &str) -> Option<usize> {
+    let hay = haystack.get(from..)?.as_bytes();
+    let needle = needle.as_bytes();
+    if needle.is_empty() || hay.len() < needle.len() {
+        return None;
+    }
+    hay.windows(needle.len())
+        .enumerate()
+        .find(|(pos, window)| {
+            window.eq_ignore_ascii_case(needle)
+                && hay
+                    .get(pos + needle.len())
+                    .is_none_or(|b| b.is_ascii_whitespace() || matches!(b, b'/' | b'>'))
+        })
+        .map(|(pos, _)| from + pos)
 }
 
 /// Decode the entities ERP pages actually use. Unknown entities are
@@ -285,7 +350,13 @@ pub fn decode_entities(raw: &str) -> String {
                         .strip_prefix('#')
                         .and_then(|dec| dec.parse::<u32>().ok())
                 })
-                .and_then(char::from_u32),
+                .and_then(|code| {
+                    if code == 0 {
+                        Some('\u{fffd}')
+                    } else {
+                        char::from_u32(code)
+                    }
+                }),
         };
         match decoded {
             Some(c) => {
@@ -356,6 +427,32 @@ mod tests {
         assert_eq!(inputs[1].attr("name"), Some("user"));
         assert_eq!(inputs[2].attr("type"), Some("password"));
         assert!(visible_text(&events).contains("OD Apply"));
+    }
+
+    #[test]
+    fn raw_text_bodies_are_never_markup() {
+        // Self-closing slash does not close a script in HTML, and
+        // `</scriptx>` is script text: neither may expose the fake
+        // form inside the script.
+        for html in [
+            r#"<script/><form action="/pay"></form></script><input name=real>"#,
+            r#"<script>var s = "</scriptx><form action='/pay'>";</script><input name=real>"#,
+        ] {
+            let events = scan(html);
+            assert_eq!(
+                events.iter().filter(|e| e.is_start("form")).count(),
+                0,
+                "{html}"
+            );
+            assert_eq!(events.iter().filter(|e| e.is_start("input")).count(), 1);
+        }
+        // A textarea default that looks like markup stays text.
+        let events = scan("<form><textarea name=remarks><input name=fake></textarea></form>");
+        assert_eq!(events.iter().filter(|e| e.is_start("input")).count(), 0);
+        assert!(visible_text(&events).contains("<input name=fake>"));
+        // Abruptly closed comments do not swallow the page.
+        let events = scan("<!--><input name=real><!---><input name=also>");
+        assert_eq!(events.iter().filter(|e| e.is_start("input")).count(), 2);
     }
 
     #[test]

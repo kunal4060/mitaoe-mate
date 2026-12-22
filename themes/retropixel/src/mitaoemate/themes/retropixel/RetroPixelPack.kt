@@ -1219,7 +1219,9 @@ private fun RetroSwitchImpl(
             val pad = (borderPx + 2.dp.toPx()).roundToInt().toFloat()
             val thumbSize = (size.height - pad * 2f).coerceAtLeast(10f).roundToInt().toFloat()
             val travel = (size.width - pad * 2f - thumbSize).coerceAtLeast(0f)
-            val frac = thumbFraction.coerceIn(0f, 1f) // spring overshoot must not push the thumb into the border
+            // Spring overshoot must not push the thumb into the border; a NaN
+            // fraction would throw in roundToInt below, so it reads as rest.
+            val frac = thumbFraction.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: if (checked) 1f else 0f
             val thumbX = (pad + travel * (if (rtl) 1f - frac else frac)).roundToInt().toFloat()
             val thumbY = pad
 
@@ -1395,10 +1397,16 @@ private fun RetroSliderImpl(
                     // 12 discrete blocky pixel segments inside the track.
                     val segments = 12
                     val innerPad = borderPx + 2.dp.toPx().roundToInt().toFloat()
-                    val gap = 2.dp.toPx().roundToInt().toFloat()
                     val innerW = (trackW - innerPad * 2f).coerceAtLeast(1f)
                     val innerH = (trackH - innerPad * 2f).coerceAtLeast(2f)
-                    val segW = ((innerW - gap * (segments - 1)) / segments).coerceAtLeast(2f)
+                    // On a track too narrow for 12 segments plus 2dp gaps the
+                    // gaps shrink first; a 2dp floor on segW overflowed the
+                    // housing and painted segments past its right edge.
+                    val gap = minOf(
+                        2.dp.toPx().roundToInt().toFloat(),
+                        ((innerW - segments) / (segments - 1)).coerceAtLeast(0f),
+                    )
+                    val segW = ((innerW - gap * (segments - 1)) / segments).coerceAtLeast(0f)
                     val activeCount = (fraction * segments).roundToInt().coerceIn(0, segments)
                     val hiH = maxOf(1f, (innerH * 0.3f).roundToInt().toFloat())
 
@@ -1518,6 +1526,11 @@ private fun RetroSlideToConfirmImpl(
         // end under an unconfirmed label. Give a synchronous flip a beat.
         suspend fun resetIfUnconfirmed() {
             delay(400)
+            // A re-drag (or its settle) inside the grace beat must not strand
+            // the latch: skipping the reset left fired=true with the thumb
+            // parked at the end under an unconfirmed label, and a second
+            // full slide then fired nothing. Wait the gesture out instead.
+            while (!latestConfirmed && (dragging || settling)) delay(100)
             if (!latestConfirmed && !dragging) {
                 settle(0f, fast = false)
                 fired = false
@@ -1640,7 +1653,7 @@ private fun RetroSlideToConfirmImpl(
                 modifier = Modifier
                     .align(Alignment.CenterStart)
                     .padding(padDp)
-                    .offset { IntOffset(((if (rtl) -1f else 1f) * progress.value.coerceIn(0f, 1f) * trackWidthPx).roundToInt(), 0) }
+                    .offset { IntOffset(((if (rtl) -1f else 1f) * (progress.value.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0f) * trackWidthPx).roundToInt(), 0) }
                     .size(thumbSizeDp)
                     .pixelFrame(
                         fill = thumbFill,
@@ -1657,7 +1670,7 @@ private fun RetroSlideToConfirmImpl(
                     .pointerInput(enabled, confirmed, rtl) {
                         if (!enabled || confirmed) return@pointerInput
                         detectHorizontalDragGestures(
-                            onDragStart = { if (!settling) { dragGen++; dragging = true; dragProgress = progress.value } },
+                            onDragStart = { if (!settling) { dragGen++; dragging = true; dragProgress = progress.value.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0f } },
                             onDragEnd = {
                                 if (!dragging) return@detectHorizontalDragGestures
                                 dragging = false
@@ -1702,6 +1715,7 @@ private fun RetroSlideToConfirmImpl(
                             // onDragEnd, which must decide from the final position, and a stale
                             // snap must not cancel the settle animation.
                             if (!dragging) return@detectHorizontalDragGestures
+                            if (!drag.isFinite()) return@detectHorizontalDragGestures
                             dragProgress = (dragProgress + (if (rtl) -drag else drag) / trackWidthPx).coerceIn(0f, 1f)
                             val target = dragProgress
                             val gen = dragGen

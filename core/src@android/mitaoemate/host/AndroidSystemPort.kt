@@ -43,7 +43,13 @@ class AndroidSystemPort(
         }.onFailure { Log.warn("core", "link not opened: ${it::class.simpleName}") }
     }
 
-    override fun connectivity(): ProofConnectivity {
+    override fun connectivity(): ProofConnectivity = runCatching { connectivityOrThrow() }
+        .getOrElse { e ->
+            Log.warn("core", "connectivity unreadable: ${e::class.simpleName}")
+            ProofConnectivity(unmetered = false, validated = false, cellular = false)
+        }
+
+    private fun connectivityOrThrow(): ProofConnectivity {
         val manager = context.getSystemService(ConnectivityManager::class.java)
             ?: return ProofConnectivity(unmetered = false, validated = false, cellular = false)
         val caps = manager.getNetworkCapabilities(manager.activeNetwork)
@@ -60,7 +66,9 @@ class AndroidSystemPort(
         val store = KeyStore.getInstance("AndroidCAStore").apply { load(null) }
         store.aliases().toList().filter { it.startsWith("system:") }.mapNotNull { store.getCertificate(it)?.encoded }
     }.getOrElse { e ->
-        // The bundled Sectigo intermediate still lets the proof check ERP's certificate.
+        // No bundled intermediate is shipped for MITAOE's ERP, so an empty
+        // list leaves the proof without system roots rather than falling
+        // back to a user-installed CA.
         Log.warn("proof", "system roots unreadable: ${e::class.simpleName}")
         emptyList()
     }
@@ -70,7 +78,8 @@ class AndroidSystemPort(
             PlatformCleanup.CLEAR_WEB_VIEW_COOKIES -> {
                 // Clears VtopCookies and Chromium's CookieManager if WebView may hold cookies
                 // (opened this process, seeded in an earlier one, or the jar had a session).
-                VtopCookies.clear()
+                runCatching { VtopCookies.clear() }
+                    .onFailure { Log.warn("host", "platform cleanup $kind failed: ${it::class.simpleName}") }
             }
             else -> runCatching { onCleanup(kind) }
                 .onFailure { Log.warn("host", "platform cleanup $kind failed: ${it::class.simpleName}") }

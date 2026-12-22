@@ -136,7 +136,10 @@ impl Core {
             let _ = self.cancel_otp_in_turn(cancel_flow).await;
             let mut session = slot.write().await;
             session.restart(&self.shared)?;
-            self.remove_file(SESSION);
+            // Checked: a session file that survives would resurrect the
+            // dropped cookies on the next restart, so success must mean
+            // it is gone, not merely that removal was attempted.
+            remove_file_checked(self, SESSION)?;
             info!("session dropped; the next fetch signs in again");
             Ok(())
         })
@@ -232,7 +235,13 @@ impl Core {
             require_debuggable(&self.shared)?;
             require_not_demo_preview(self)?;
             match scope {
-                CacheScope::All => self.forget(&[]),
+                CacheScope::All => {
+                    self.forget(&[]);
+                    // `forget` is fire-and-forget: verify the pages are
+                    // actually gone instead of reporting a clear that a
+                    // failed recursive delete never landed.
+                    remove_dir(&self.shared.fs, &self.at(PAGES))?;
+                }
                 CacheScope::Semester => {
                     let Some(semester) = self.selected_semester() else {
                         info!("no semester picked: nothing to clear");
@@ -258,7 +267,18 @@ impl Core {
     pub fn dev_reset_semester(&self, flow: String) -> Result<(), CoreError> {
         let result = traced_sync("dev_reset_semester", &flow, || {
             require_debuggable(&self.shared)?;
-            self.remove_file(SELECTED);
+            if self.is_demo_preview() {
+                // The pick lives in RAM here; the checked disk removal
+                // below would delete the real student's pick file.
+                self.remove_file(SELECTED);
+                if self.demo_preview_read(SELECTED) != Some(None) {
+                    return Err(CoreError::Other {
+                        reason: "semester pick was not forgotten".to_string(),
+                    });
+                }
+            } else {
+                remove_file_checked(self, SELECTED)?;
+            }
             info!("semester pick forgotten");
             Ok(())
         });
@@ -543,6 +563,23 @@ fn cookie_editor(header: &str) -> Vec<serde_json::Value> {
         .collect()
 }
 
+/// [`Core::remove_file`] with its result checked: that helper is
+/// fire-and-forget (it logs and carries on), so a caller promising a
+/// file is gone re-attempts the removal and surfaces any failure other
+/// than the file already being absent. Never for a demo-preview RAM
+/// file, whose disk namesake is the real student's.
+fn remove_file_checked(core: &Core, file: &str) -> Result<(), CoreError> {
+    core.remove_file(file);
+    match core.shared.fs.remove_file(&core.at(file)) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        Err(error) => {
+            warn!(file, %error, "not removed");
+            Err(error.into())
+        }
+    }
+}
+
 fn remove_dir(fs: &crate::store::fs::Fs, path: &Path) -> Result<(), CoreError> {
     match fs.remove_dir_all(path) {
         Ok(()) => Ok(()),
@@ -642,6 +679,35 @@ fn valid_server_url(url: &str) -> bool {
     // was validated in its branch above.
     if host.is_empty() || (!authority.starts_with('[') && host.contains(':')) {
         return false;
+    }
+    // A plain host is dot-separated labels of letters/digits/hyphens:
+    // `a..b`, `-a`, `a-`, `exa%6dple` and `999.1.1.1` saved a server
+    // no resolver or certificate could ever match.
+    if !authority.starts_with('[') {
+        // One trailing dot is a valid fully-qualified spelling.
+        let labels: Vec<&str> = host.strip_suffix('.').unwrap_or(host).split('.').collect();
+        let dotted_number = labels.len() > 1
+            && labels
+                .iter()
+                .all(|label| !label.is_empty() && label.bytes().all(|b| b.is_ascii_digit()));
+        if dotted_number
+            && !(labels.len() == 4
+                && labels
+                    .iter()
+                    .all(|label| label.parse::<u32>().is_ok_and(|octet| octet <= 255)))
+        {
+            return false;
+        }
+        if labels.iter().any(|label| {
+            label.is_empty()
+                || label.starts_with('-')
+                || label.ends_with('-')
+                || !label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        }) {
+            return false;
+        }
     }
     port.is_none_or(|port| {
         !port.is_empty()

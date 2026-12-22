@@ -7,6 +7,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.*
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.Paperclip
@@ -47,9 +48,13 @@ internal fun LectureCard(
                 Alignment.CenterHorizontally,
             ) {
                 Text(
-                    (day?.let { formatDay(it, "MMM") } ?: lecture.weekday.ifBlank { "—" }).uppercase(),
+                    (day?.let { formatDay(it, "MMM") } ?: lecture.weekday.trim().ifBlank { "—" }).uppercase(),
                     style = MaterialTheme.typography.labelSmall,
                     color = scheme.onSurfaceVariant,
+                    // Fixed 44x48dp box: a full weekday ("WEDNESDAY") must ellipsize
+                    // on one line, not wrap and push the day number out of the box.
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 Text(day?.let { formatDay(it, "d") } ?: "—", style = MaterialTheme.typography.titleMediumEmphasized.nums(), color = strong)
             }
@@ -57,9 +62,14 @@ internal fun LectureCard(
             Column(Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        listOf(lecture.serial.takeIf { it.isNotBlank() }?.let { "#$it" }.orEmpty(), lecture.weekday).filter { it.isNotBlank() }.joinToString(" · ").ifBlank { "Lecture" },
+                        listOf(lecture.serial.trim().takeIf { it.isNotEmpty() }?.let { "#$it" }.orEmpty(), lecture.weekday.trim()).filter { it.isNotEmpty() }.joinToString(" · ").ifBlank { "Lecture" },
+                        // Weight + ellipsis: a long serial/weekday must not push the
+                        // TODAY/NEXT/PLANNED badge off the card.
+                        Modifier.weight(1f, fill = false),
                         style = MaterialTheme.typography.labelMedium.nums(),
                         color = scheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                     when {
                         next -> {
@@ -73,14 +83,16 @@ internal fun LectureCard(
                     }
                 }
                 Spacer(Modifier.height(2.dp))
-                Text(lecture.topic.ifBlank { "No topic given" }, style = MaterialTheme.typography.bodyLarge, color = strong)
+                Text(lecture.topic.trim().ifBlank { "No topic given" }, style = MaterialTheme.typography.bodyLarge, color = strong)
                 if (materials.isNotEmpty()) {
                     // Chips keep 48dp touch targets: 8dp above and below each is already gap.
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.xs + 2.dp), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
                         materials.forEachIndexed { index, material ->
                             FileChip(
                                 Lucide.Paperclip,
-                                material.label.ifBlank { "Material" },
+                                // Blank labels are numbered when there are several: identical
+                                // "Material" chips give no way to tell the files apart.
+                                material.label.trim().ifBlank { if (materials.size > 1) "Material ${index + 1}" else "Material" },
                                 material.path in busy,
                                 { onMaterial(material.path) },
                                 Modifier.testTag("coursepage.material.${lecture.serial}.$index"),

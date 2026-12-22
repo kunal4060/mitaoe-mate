@@ -49,11 +49,27 @@ pub(super) fn edge_error(path: &str, error: CallError) -> EdgeError {
                     .into(),
             }
         }
-        CallError::Convex { message, data } => {
+        CallError::Convex { message: _, data } => {
             let text = |key| data.get(key).and_then(Value::as_str).map(str::to_string);
             let code =
                 text("code").map_or(ServerCode::ServerError, |code| ServerCode::parse(&code));
-            let message = text("error").unwrap_or(message);
+            // Only the contract's `error` text is shown to the student,
+            // bounded like the proof refusal. The raw Convex message is
+            // never the fallback: like the `Message` branch above, it can
+            // quote the arguments (a saved password, say) back onto the
+            // screen, and an empty `error` must not blank the error out.
+            let message: String = text("error")
+                .filter(|error| !error.trim().is_empty())
+                .unwrap_or_default()
+                .trim()
+                .chars()
+                .take(500)
+                .collect();
+            let message = if message.is_empty() {
+                "Something went wrong talking to MITAOE Mate. Try again in a moment.".into()
+            } else {
+                message
+            };
             // These answer the phone's own state (an expired JWT, a removed phone, the demo):
             // the caller handles them. Any other code is worth a look. The
             // server's message text is never logged: it can quote arguments.
@@ -97,16 +113,50 @@ impl Core {
     /// The client, made on first use for the server; None before Kotlin set a network or when no
     /// server URL is configured.
     pub(crate) fn backend(&self) -> Result<Arc<dyn Backend>, EdgeError> {
+        self.backend_for_server(None)
+    }
+
+    /// [`Self::backend`], refusing when the configured server no longer
+    /// names `expected`: the check and capturing (or creating) the client
+    /// happen under the one state lock a server switch also takes to drop
+    /// the old client, so a switch either landed first (refused here) or
+    /// lands after (and closes the captured old client) — the call never
+    /// goes to a client created for the new server.
+    fn backend_for_server(
+        &self,
+        expected: Option<&str>,
+    ) -> Result<Arc<dyn Backend>, EdgeError> {
         let mut state = self.shared.backend_state();
         if let Some(backend) = &state.backend {
+            // A client created for another server (a switch wrote the new
+            // server but has not dropped this client yet, or the caller
+            // read the new server first) is not the expected server's
+            // client. A test double names no server and serves any.
+            if let Some(expected) = expected
+                && state
+                    .backend_server
+                    .as_deref()
+                    .is_some_and(|server| !super::auth::same_server(server, expected))
+            {
+                return Err(EdgeError::Offline);
+            }
             return Ok(backend.clone());
         }
         let Some(server) = self.configured_server() else {
             return Err(EdgeError::Offline);
         };
+        // Creating the client is the dangerous step: after a switch it
+        // would be the new server's client, so only create it for the
+        // server the call is bound to.
+        if let Some(expected) = expected
+            && !super::auth::same_server(&server, expected)
+        {
+            return Err(EdgeError::Offline);
+        }
         #[cfg(test)]
         if let Some(fake) = crate::test_edge::backend_for(&server) {
             state.backend = Some(fake.clone());
+            state.backend_server = Some(server);
             return Ok(fake);
         }
         let network = self.shared.convex.clone().ok_or_else(|| {
@@ -120,6 +170,7 @@ impl Core {
             }
         });
         state.backend = Some(client.clone());
+        state.backend_server = Some(server);
         Ok(client)
     }
 
@@ -259,11 +310,41 @@ impl Core {
         path: &str,
         payload: &Value,
     ) -> Result<Value, EdgeError> {
+        self.signed_call_expected(flow, kind, path, payload, None)
+            .await
+    }
+
+    /// [`Self::signed_call`] bound to `server`: the signature does not name
+    /// a host, so the signed envelope must only ever reach the server it
+    /// was meant for — sent to another, it could be replayed to this one
+    /// inside its time window. A switch landing before the backend is
+    /// captured refuses the call instead of creating the new server's
+    /// client for it.
+    pub(crate) async fn signed_call_on_server(
+        &self,
+        flow: &str,
+        kind: Kind,
+        path: &str,
+        payload: &Value,
+        server: &str,
+    ) -> Result<Value, EdgeError> {
+        self.signed_call_expected(flow, kind, path, payload, Some(server))
+            .await
+    }
+
+    async fn signed_call_expected(
+        &self,
+        flow: &str,
+        kind: Kind,
+        path: &str,
+        payload: &Value,
+        expected: Option<&str>,
+    ) -> Result<Value, EdgeError> {
         let text = payload.to_string();
         // One backend for both attempts: a server switch during the
         // `stale_time` retry must not re-send this signed payload (a proved
         // ticket, say) to the new server.
-        let backend = self.backend()?;
+        let backend = self.backend_for_server(expected)?;
         let mut retried = false;
         loop {
             let device = self.device();
@@ -342,6 +423,12 @@ impl Core {
     ) -> Result<Result<Value, EdgeError>, CoreError> {
         let start_gen = self.shared.backend_state().auth.stamp().generation;
         for attempt in 0..2 {
+            // The server these arguments are meant for, read before the
+            // identity is taken: a switch writes the new server before its
+            // handler bumps the generation, so the generation check below
+            // alone cannot tell a client created for the new server from
+            // the one the identity was taken on.
+            let server = self.forwarding_server();
             let stamp = match self.ensure_identity(flow, action, ask).await {
                 Ok(stamp) => stamp,
                 Err(CoreError::ConsentDenied) => {
@@ -365,8 +452,12 @@ impl Core {
             // instead of the call landing on the new server's socket (with
             // whatever it carries, e.g. a saved password) under no identity
             // or the new one.
-            let backend = self.backend().map_err(|_| CoreError::Offline)?;
-            if self.shared.backend_state().auth.stamp().generation != stamp.generation {
+            let backend = self
+                .backend_for_server(Some(&server))
+                .map_err(|_| CoreError::Offline)?;
+            if self.shared.backend_state().auth.stamp().generation != stamp.generation
+                || !super::auth::same_server(&self.forwarding_server(), &server)
+            {
                 info!(path, gen = stamp.generation, "identity changed: call not sent");
                 return Err(CoreError::Offline);
             }

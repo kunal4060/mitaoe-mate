@@ -3415,3 +3415,310 @@ fn shard42_round4_regressions() {
         .collect();
     assert_eq!(moves(&days).unwrap().floors, i32::MAX);
 }
+
+#[test]
+fn shard83_regressions() {
+    // Hyphenated CAT / digital-assessment titles name the same thing
+    // as the spaced forms.
+    assert_eq!(
+        cat_of("Continuous-Assessment-Test - I").as_deref(),
+        Some("CAT-I")
+    );
+    assert_eq!(
+        assessment_kind("Digital-Assessment 1"),
+        "digital assessments"
+    );
+    assert_eq!(assessment_kind("Assessment of Digital Systems"), "other");
+
+    // A negative scored value is corrupt, not a posted assessment:
+    // it inflates neither the count nor full marks' denominator.
+    let fixture = Fixture::new();
+    fixture.page(
+        "marks.json",
+        &marks_page(&[("CSE1001", &[("QUIZ1", "50"), ("QUIZ2", "-5")])]),
+    );
+    let report = fixture.report();
+    assert_eq!(report.assessments.map(|a| a.total), Some(1));
+    assert_eq!(report.full_marks.map(|f| (f.count, f.of)), Some((1, 1)));
+
+    // "-" is no venue, not the top venue, however often it appears.
+    let paper = |code: &str, venue: &str| {
+        json!({"serial": "1", "slot": "A1", "course_name": code, "course_code": code,
+            "course_type": "ETH", "course_id": "", "exam_date": "01-Aug-2025",
+            "exam_session": "FN", "reporting_time": "", "exam_time": "",
+            "venue": venue, "seat_location": "", "seat_no": ""})
+    };
+    fixture.page(
+        "exam_schedule.json",
+        &json!({"exams": [{"exam_type": "CAT1", "records": [
+            paper("A", "-"), paper("B", "-"), paper("C", " AB1-101 ")]}],
+            "semester_id": "AP2", "update_time": 1}),
+    );
+    assert_eq!(
+        fixture.report().exams.and_then(|e| e.top_venue).as_deref(),
+        Some("AB1-101")
+    );
+
+    // Lowercase class venues parse, and the block is one identity.
+    let read = |venue: &str| class_punch(venue).map(|p| (p.block, p.room, p.floor));
+    assert_eq!(read("ab1-g05-face"), Some(("AB1".into(), "g05".into(), 0)));
+    assert_eq!(read("cb-214-face"), Some(("CB".into(), "214".into(), 2)));
+
+    // An exact duplicate timetable row is one class, not two.
+    let slot = (
+        "MON", "A1", "CSE1001", "Theory", "08:00", "08:50", "101", "AB1", "X",
+    );
+    let data: vtop_proto::types::TimetableData =
+        serde_json::from_value(timetable(&[slot, slot])).unwrap();
+    assert_eq!(Timetable::from(data).slots.len(), 1);
+
+    // Drift-scale facts do not overflow the title/mixtape/ffcs maths.
+    let report = WrappedReport {
+        full_marks: Some(WrappedFullMarks {
+            count: i32::MAX,
+            of: i32::MAX,
+            ..Default::default()
+        }),
+        streak: Some(WrappedStreak {
+            length: i32::MAX,
+            total: i32::MAX,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    assert!(traits(&report).len() > 1);
+    let slot = |start: i32, end: i32| ClassSlot {
+        day: 0,
+        start,
+        end,
+        code: "CSE1".into(),
+        name: "Course".into(),
+        kind: ClassKind::Theory,
+        room: "101".into(),
+        block: "AB1".into(),
+        slot: "A1".into(),
+        faculty: "Faculty".into(),
+        credits: Some(3.0),
+    };
+    let graded = ffcs(&[slot(0, 60), slot(i32::MAX - 60, i32::MAX)]).unwrap();
+    assert!((0..=100).contains(&graded.score));
+}
+
+#[test]
+fn shard83_round3_regressions() {
+    let d = d0();
+
+    // A page naming another semester is not this story's data, and
+    // the previous semester's page must not name this one.
+    let fixture = Fixture::new();
+    fixture.page(
+        ATTENDANCE,
+        &attendance("AP2", vec![course("CSE1001", "ETH", 45, 50)]),
+    );
+    fixture.write(
+        &format!("{PAGES}/AP1/{ATTENDANCE}"),
+        &attendance("AP2", vec![course("MAT1001", "ETH", 40, 50)]),
+    );
+    assert_eq!(fixture.report().previous, None);
+    fixture.page(
+        ATTENDANCE,
+        &attendance("AP1", vec![course("CSE1001", "ETH", 45, 50)]),
+    );
+    let stale = fixture.report();
+    assert_eq!((stale.courses, stale.attendance), (0, None));
+
+    // Another student's grade history and outings lend nothing.
+    let calendar_data: AcademicCalendarData =
+        serde_json::from_value(calendar(d..d + 60, &[(d + 70, "Final Assessment Test")])).unwrap();
+    let attendance_data: AttendanceData =
+        serde_json::from_value(attendance("AP2", vec![course("CSE1001", "ETH", 20, 20)])).unwrap();
+    let history_course = |code: &str, grade: &str, credits: f64| {
+        crate::grades_plan::HistoryCourse {
+            key: code.into(),
+            code: code.into(),
+            title: code.into(),
+            distribution: "PC".into(),
+            credits: Some(credits),
+            grade: grade.into(),
+            components: Vec::new(),
+        }
+    };
+    let session = |month: &str, courses: Vec<crate::grades_plan::HistoryCourse>| GradeSession {
+        month: month.into(),
+        label: String::new(),
+        short: String::new(),
+        gpa: Some(10.0),
+        courses,
+    };
+    let history = GradeHistory {
+        updated_at: 1,
+        name: String::new(),
+        reg_no: "OTHER".into(),
+        cgpa: "10".into(),
+        credits_earned: "4".into(),
+        credits_registered: "4".into(),
+        completed_credits: String::new(),
+        mix: Vec::new(),
+        filters: Vec::new(),
+        course_count: 1,
+        sessions: vec![session("Nov-2025", vec![history_course("CSE1001", "S", 4.0)])],
+    };
+    let mut outing_value = general_outing(vec![general(d + 1, d + 2, "Accepted", "Home")]);
+    outing_value["student"] = json!({"registration_number": "OTHER", "name": "",
+        "application_no": "", "gender": "", "hostel_block": "", "room_number": "",
+        "parent_contact_number": ""});
+    let outing_data: GeneralOutingData = serde_json::from_value(outing_value).unwrap();
+    let histories: HashMap<String, Vec<AttendedClass>> = HashMap::new();
+    let biometric_days: HashMap<i32, BiometricDay> = HashMap::new();
+    let build_for = |regno: &str| {
+        build(&WrappedInputs {
+            semester_id: "AP2",
+            semester_name: "Fall Semester 2025-26",
+            today: d + 80,
+            regno,
+            calendar: &calendar_data,
+            attendance: Some(&attendance_data),
+            histories: &histories,
+            timetable: None,
+            grade_history: Some(&history),
+            own_grades: None,
+            previous_semester_name: None,
+            previous_attendance: None,
+            exams: None,
+            marks: None,
+            general_outing: Some(&outing_data),
+            weekend_outing: None,
+            biometric_days: &biometric_days,
+        })
+        .unwrap()
+    };
+    let mine = build_for("MINE");
+    assert_eq!((mine.grades, mine.cgpa, mine.outings), (None, None, None));
+    let theirs = build_for("OTHER");
+    assert!(theirs.cgpa.is_some() && theirs.outings.is_some());
+
+    // While this semester is not in the history, the previous
+    // session is not a future one.
+    let future = GradeHistory {
+        sessions: vec![
+            session("Apr-2025", vec![history_course("OLD1001", "A", 4.0)]),
+            session("Apr-2026", vec![history_course("NEW1001", "S", 4.0)]),
+        ],
+        ..history.clone()
+    };
+    let codes: HashSet<String> = ["CSE1001".to_string()].into_iter().collect();
+    assert_eq!(sessions(&future, &codes, d, d + 59), (None, Some(0)));
+
+    // A code listed twice in the session earns its credits once.
+    let duplicated = GradeHistory {
+        cgpa: "9".into(),
+        credits_earned: "7".into(),
+        sessions: vec![session(
+            "Nov-2025",
+            vec![
+                history_course("CSE1001", "S", 4.0),
+                history_course("CSE1001", "S", 4.0),
+                history_course("CSE1002", "A", 3.0),
+            ],
+        )],
+        ..history.clone()
+    };
+    assert_eq!(cgpa(&duplicated, 0).unwrap().credits_semester, 7.0);
+
+    // Slots outside the day's minutes are drift, not classes: no
+    // negative 8 AM, no overflow against the next slot.
+    let slot = |start: i32, end: i32| ClassSlot {
+        day: 0,
+        start,
+        end,
+        code: "CSE1".into(),
+        name: "Course".into(),
+        kind: ClassKind::Theory,
+        room: "101".into(),
+        block: "AB1".into(),
+        slot: "A1".into(),
+        faculty: "Faculty".into(),
+        credits: Some(3.0),
+    };
+    let graded = ffcs(&[
+        slot(480, 660),
+        slot(-600, -500),
+        slot(665, i32::MAX),
+        slot(700, 760),
+    ])
+    .unwrap();
+    assert_eq!((graded.early, graded.gap_minutes, graded.week.len()), (1, 40, 2));
+    assert!(ffcs(&[slot(0, i32::MAX)]).is_none());
+    assert!(ffcs(&[slot(-60, 60)]).is_none());
+
+    // One pass id is one trip, and a weekend outing day breaks the
+    // longest stay on campus.
+    let fixture = Fixture::new();
+    let mut leave = general(d + 10, d + 12, "Accepted", "Home");
+    leave["pass_id"] = json!("P1");
+    fixture.shared(
+        "outing_general.json",
+        &general_outing(vec![leave.clone(), leave]),
+    );
+    let mut weekend_day = weekend(d + 30, "Accepted", "Guntur");
+    weekend_day["pass_id"] = json!("W1");
+    fixture.shared(
+        "outing_weekend.json",
+        &weekend_outing(vec![weekend_day.clone(), weekend_day]),
+    );
+    let o = fixture.report().outings.unwrap();
+    assert_eq!(
+        (o.leaves, o.weekends, o.days_away, o.longest_stay_days),
+        (1, 1, 3, 40)
+    );
+
+    // No cached biometric day is no campus data, not zero days on it.
+    assert!(campus(&[], 10).is_none());
+    let cached = [BiometricDay {
+        day: d,
+        updated_at: 0,
+        complete: true,
+        punches: Vec::new(),
+        entries: 0,
+        exits: 0,
+    }];
+    assert_eq!(campus(&cached, 10).unwrap().days_on_campus, 0);
+
+    // The hops track names no block pair it cannot know was hopped
+    // between, and floors are "up", not "climbed".
+    let report = WrappedReport {
+        moves: Some(WrappedMoves {
+            floors: 200,
+            rooms: 3,
+            most_hops: 5,
+            most_hops_day: d,
+            blocks: vec![
+                WrappedBlock {
+                    block: "AB1".into(),
+                    rooms: 2,
+                },
+                WrappedBlock {
+                    block: "CB".into(),
+                    rooms: 1,
+                },
+            ],
+        }),
+        ..Default::default()
+    };
+    let rule = |id: &str| {
+        super::mixtape::RULES
+            .iter()
+            .find(|rule| rule.id == id)
+            .unwrap()
+    };
+    assert_eq!(
+        (rule("ca_hops").track)(&report).unwrap().0,
+        "Block-Hopping Tempo"
+    );
+    assert!(
+        (rule("ca_stairs").track)(&report)
+            .unwrap()
+            .1
+            .contains("floors up")
+    );
+}

@@ -331,6 +331,40 @@ fn calendar_cancel_forgets_try() {
 }
 
 #[test]
+fn calendar_joiner_does_not_resurrect_a_cancelled_fetch() {
+    let lab = lab();
+    let (entered, _release) = lab.fake.gate_calendar();
+    let key = RunKey::Calendar {
+        semester: "SEM1".into(),
+    };
+    let joined = lab.fake.schedule.flight.watch_joined(&key);
+    let fetcher1 = lab.fetcher.clone();
+    let first = lab.fake.schedule.runtime.spawn("test.cal1", async move {
+        fetcher1
+            .schedule()
+            .freshness
+            .calendar_if_old(&fetcher1, "SEM1", "timetable", false)
+            .await
+    });
+    block_on(entered.recv()).unwrap();
+    let fetcher2 = lab.fetcher.clone();
+    let second = lab.fake.schedule.runtime.spawn("test.cal2", async move {
+        fetcher2
+            .schedule()
+            .freshness
+            .calendar_if_old(&fetcher2, "SEM1", "attendance", true)
+            .await
+    });
+    block_on(joined.recv()).unwrap();
+    // Sign-out cancels the fetch and forgets the tries; the joiner's
+    // second pass must not start a fresh fetch after it.
+    lab.fake.schedule.cancel_all();
+    assert!(!block_on(first));
+    assert!(!block_on(second));
+    assert_eq!(lab.fake.calendar_fetches(), 1);
+}
+
+#[test]
 fn calendar_second_caller_joins_in_flight_fetch() {
     let lab = lab();
     lab.fake.calendar_answer(Ok(5));

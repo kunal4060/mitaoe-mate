@@ -112,6 +112,11 @@ internal fun AssessmentRow(assessment: Assessment, latest: Boolean, insights: Bo
                 Modifier.padding(top = Space.xs),
                 style = MaterialTheme.typography.labelMedium,
                 color = scheme.onSurfaceVariant,
+                // Capped visually (the merged TalkBack description above
+                // keeps the whole remark): a paragraph-length ERP remark
+                // must not stretch one assessment row down the screen.
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }

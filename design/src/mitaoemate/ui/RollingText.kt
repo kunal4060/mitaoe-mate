@@ -28,7 +28,10 @@ fun RollingText(text: String, modifier: Modifier = Modifier, style: TextStyle = 
     }
     val previous = remember { mutableStateOf(latch.initial) }
     val prev = previous.value
-    val up = numberIn(text) >= numberIn(prev)
+    // Direction is latched per text: the SideEffect below then sets prev = text,
+    // and recomputing from that made up always true on the next frame — a
+    // downward roll's transition spec flipped to upward mid-animation.
+    val up = remember(text) { numberIn(text) >= numberIn(prev) }
     SideEffect { previous.value = text }
     val spatial = MaterialTheme.motionScheme.defaultSpatialSpec<IntOffset>()
     val effects = MaterialTheme.motionScheme.fastEffectsSpec<Float>()

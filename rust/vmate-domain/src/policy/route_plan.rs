@@ -153,10 +153,15 @@ impl RoutePlan {
                 }
             }
             Outcome::Failed(reason) => {
-                if self
-                    .skipped
-                    .get(&route)
-                    .is_none_or(|(failed_at, _)| *failed_at <= now)
+                // A failure reported late, from before this route last
+                // answered, is stale too: skipping on it would bench a
+                // route that has since proved it works.
+                let superseded = matches!(self.last, Some((used, at)) if used == route && at > now);
+                if !superseded
+                    && self
+                        .skipped
+                        .get(&route)
+                        .is_none_or(|(failed_at, _)| *failed_at <= now)
                 {
                     self.skipped.insert(route, (now, reason));
                 }

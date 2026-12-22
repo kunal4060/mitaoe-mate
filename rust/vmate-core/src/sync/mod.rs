@@ -637,16 +637,20 @@ pub(crate) fn biometric_days(today: i32, complete: &HashSet<i32>, n: usize) -> V
 /// landing on it again would re-check that course every run and starve the
 /// rest of the rotation, since `last` would never move past it.
 pub(crate) fn next_after(ids: &[String], last: Option<&str>) -> Option<String> {
-    let first = ids.first()?;
-    let Some(last) = last.filter(|last| ids.iter().any(|id| id == last)) else {
-        return Some(first.clone());
+    // Rotate over the distinct ids in first-seen order: with a non-adjacent
+    // duplicate ([a, b, a, c]) rotating over the raw list from the first `a`
+    // cycles a -> b -> a forever and `c` is never checked.
+    let mut distinct: Vec<&String> = Vec::new();
+    for id in ids {
+        if !distinct.contains(&id) {
+            distinct.push(id);
+        }
+    }
+    let first = distinct.first()?;
+    let Some(at) = last.and_then(|last| distinct.iter().position(|id| id.as_str() == last)) else {
+        return Some((*first).clone());
     };
-    let at = ids.iter().position(|id| id == last).unwrap_or(0);
-    (1..=ids.len())
-        .filter_map(|step| ids.get((at + step) % ids.len()))
-        .find(|id| id.as_str() != last)
-        .cloned()
-        .or_else(|| Some(first.clone()))
+    Some(distinct[(at + 1) % distinct.len()].clone())
 }
 
 /// Why a run stopped before its end.
@@ -777,69 +781,76 @@ impl Run {
     /// One try of `page` once it has a lane, tracked as `<label> <page>`, within the page
     /// timeout.
     async fn queued(&self, page: &SyncPage) -> Result<Fetched, FlightError> {
-        let core = self.core.clone();
-        let source = self.source.clone();
-        let page_owned = page.clone();
-        let (flow, timeout) = (self.flow.clone(), self.page_timeout_ms);
-        let label = format!("{} {}", self.label, page.label());
-        let everything = self.kind == SyncKind::FetchAll;
-        let fetch_all_status = everything.then(|| format!("Updating {}…", page.label()));
-        let opts = RunOpts {
-            source: RunSource::Sync,
-            user: everything,
-            has_cache: false,
-            priority: None,
-        };
-        let timed_out = Arc::new(AtomicBool::new(false));
-        let timed_out_run = timed_out.clone();
-        let work = async move {
-            if let Some(status) = fetch_all_status {
-                core.events
-                    .shell
-                    .update(|view| view.fetch_all_status = Some(status));
-            }
-            core.schedule
-                .activity
-                .track(&label, &flow, async {
-                    let fetch = source.fetch(flow.clone(), page_owned);
-                    let Some(ms) = timeout else {
-                        return fetch.await;
-                    };
-                    match core.schedule.runtime.timeout(ms, fetch).await {
-                        Ok(fetched) => fetched,
-                        Err(TimedOut) => {
-                            timed_out_run.store(true, Ordering::SeqCst);
-                            Err(CoreError::VtopUnavailable {
-                                reason: "VTOP took too long to answer".into(),
-                            })
+        // Two attempts at most: joining a run the queue then drops (an
+        // automatic cached fetch left waiting off screen) fetched nothing
+        // and must not fail this page; the second attempt starts its own
+        // run, which sync's `has_cache: false` keeps from being dropped.
+        for attempt in 0..2 {
+            let core = self.core.clone();
+            let source = self.source.clone();
+            let page_owned = page.clone();
+            let (flow, timeout) = (self.flow.clone(), self.page_timeout_ms);
+            let label = format!("{} {}", self.label, page.label());
+            let everything = self.kind == SyncKind::FetchAll;
+            let fetch_all_status = everything.then(|| format!("Updating {}…", page.label()));
+            let opts = RunOpts {
+                source: RunSource::Sync,
+                user: everything,
+                has_cache: false,
+                priority: None,
+            };
+            let timed_out = Arc::new(AtomicBool::new(false));
+            let timed_out_run = timed_out.clone();
+            let work = async move {
+                if let Some(status) = fetch_all_status {
+                    core.events
+                        .shell
+                        .update(|view| view.fetch_all_status = Some(status));
+                }
+                core.schedule
+                    .activity
+                    .track(&label, &flow, async {
+                        let fetch = source.fetch(flow.clone(), page_owned);
+                        let Some(ms) = timeout else {
+                            return fetch.await;
+                        };
+                        match core.schedule.runtime.timeout(ms, fetch).await {
+                            Ok(fetched) => fetched,
+                            Err(TimedOut) => {
+                                timed_out_run.store(true, Ordering::SeqCst);
+                                Err(CoreError::VtopUnavailable {
+                                    reason: "VTOP took too long to answer".into(),
+                                })
+                            }
                         }
+                    })
+                    .await
+            };
+            let key = page.key(&self.core);
+            let run = self.core.schedule.flight.start(key, &self.flow, opts, work);
+            let joined = run.joined;
+            let outcome = if joined && let Some(ms) = timeout {
+                if run.started.await {
+                    match self.core.schedule.runtime.timeout(ms, run.result).await {
+                        Ok(outcome) => outcome,
+                        Err(TimedOut) => return Ok(Fetched::TimedOut),
                     }
-                })
-                .await
-        };
-        let key = page.key(&self.core);
-        let run = self.core.schedule.flight.start(key, &self.flow, opts, work);
-        let outcome = if run.joined
-            && let Some(ms) = timeout
-        {
-            if run.started.await {
-                match self.core.schedule.runtime.timeout(ms, run.result).await {
-                    Ok(outcome) => outcome,
-                    Err(TimedOut) => return Ok(Fetched::TimedOut),
+                } else {
+                    run.result.await
                 }
             } else {
                 run.result.await
+            };
+            match outcome {
+                Ok(()) => return Ok(Fetched::Ok),
+                Err(FlightError::Failed(_)) if timed_out.load(Ordering::SeqCst) => {
+                    return Ok(Fetched::TimedOut);
+                }
+                Err(FlightError::Dropped) if joined && attempt == 0 => {}
+                Err(error) => return Err(error),
             }
-        } else {
-            run.result.await
-        };
-        match outcome {
-            Ok(()) => Ok(Fetched::Ok),
-            Err(FlightError::Failed(_)) if timed_out.load(Ordering::SeqCst) => {
-                Ok(Fetched::TimedOut)
-            }
-            Err(error) => Err(error),
         }
+        Err(FlightError::Dropped)
     }
 
     /// Whether `page` is due for a background sync run at `now_s` given its minimum cadence
@@ -1250,62 +1261,84 @@ pub(crate) async fn histories_refresh_on(
         let try_guard = if schedule.flight.is_running(&flight_key) {
             None
         } else if let Some(tk) = try_key(&key) {
-            let Some(guard) = schedule.tries.begin(tk, HISTORY_RETRY_MS) else {
-                continue;
-            };
-            Some(guard)
+            match schedule.tries.begin(tk, HISTORY_RETRY_MS) {
+                Some(guard) => Some(guard),
+                // Another caller began the try and started the run between
+                // the check above and here: join that run instead of
+                // reporting the key as not arrived.
+                None if schedule.flight.is_running(&flight_key) => None,
+                None => continue,
+            }
         } else {
             None
         };
-        let opts = RunOpts {
-            source: RunSource::History,
-            user: false,
-            has_cache: false,
-            priority: None,
-        };
-        let fetcher_run = fetcher.clone();
-        let flow_run = flow.clone();
-        let key_run = key.clone();
-        let run = schedule.flight.start(flight_key, &flow, opts, async move {
-            fetcher_run
-                .schedule()
-                .activity
-                .track("Refreshing class history", &flow_run, async {
-                    fetcher_run
-                        .clone()
-                        .fetch_page(PageId::AttendanceDetail, &key_run, flow_run.clone())
-                        .await
-                        .map(drop)
-                })
-                .await
-        });
-        match run.result.await {
-            Ok(()) => {
-                if let Some(guard) = try_guard {
-                    guard.keep();
+        // Two attempts at most: this run's `has_cache: false` could never be
+        // dropped itself, but a droppable automatic run it joined (a watch's
+        // cached refresh left waiting off screen) can be, and that fetched
+        // nothing — the second attempt starts its own run instead of
+        // reporting the key as not arrived and keeping the try for 15 min.
+        let mut arrived_key = false;
+        let mut cancelled = false;
+        for attempt in 0..2 {
+            let opts = RunOpts {
+                source: RunSource::History,
+                user: false,
+                has_cache: false,
+                priority: None,
+            };
+            let fetcher_run = fetcher.clone();
+            let flow_run = flow.clone();
+            let key_run = key.clone();
+            let run = schedule.flight.start(flight_key.clone(), &flow, opts, async move {
+                fetcher_run
+                    .schedule()
+                    .activity
+                    .track("Refreshing class history", &flow_run, async {
+                        fetcher_run
+                            .clone()
+                            .fetch_page(PageId::AttendanceDetail, &key_run, flow_run.clone())
+                            .await
+                            .map(drop)
+                    })
+                    .await
+            });
+            let joined = run.joined;
+            match run.result.await {
+                Ok(()) => {
+                    arrived_key = true;
+                    break;
                 }
-                arrived.push(key);
-            }
-            Err(FlightError::Failed(error)) => {
-                if let Some(guard) = try_guard {
-                    guard.keep();
+                Err(FlightError::Failed(error)) => {
+                    sync_log(
+                        "warn",
+                        &ui,
+                        &flow,
+                        "history not fetched",
+                        [("course", key.clone()), ("error", error.kind().into())],
+                    );
+                    break;
                 }
-                sync_log(
-                    "warn",
-                    &ui,
-                    &flow,
-                    "history not fetched",
-                    [("course", key), ("error", error.kind().into())],
-                );
-            }
-            Err(FlightError::Dropped) => {
-                // Waited off screen past the queue drop: still this course's one
-                // try in the window, or every screen open re-queues it at once.
-                if let Some(guard) = try_guard {
-                    guard.keep();
+                Err(FlightError::Dropped) if joined && attempt == 0 => {}
+                Err(FlightError::Dropped) => {
+                    // Waited off screen past the queue drop: still this course's one
+                    // try in the window, or every screen open re-queues it at once.
+                    break;
+                }
+                Err(FlightError::Cancelled) => {
+                    cancelled = true;
+                    break;
                 }
             }
-            Err(FlightError::Cancelled) => break,
+        }
+        if cancelled {
+            // The try guard drops unkept: sign-out forgets the try anyway.
+            break;
+        }
+        if let Some(guard) = try_guard {
+            guard.keep();
+        }
+        if arrived_key {
+            arrived.push(key);
         }
     }
     sync_log(

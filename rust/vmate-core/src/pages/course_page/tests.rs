@@ -59,7 +59,9 @@ fn view_picks_the_asked_then_mine_then_the_only_one() {
         semester_id: "AP1".into(),
         course_id: "X1".into(),
         classes: list,
-        update_time: 5,
+        // Older than the plan below (3): the view's `updated_at` must
+        // stay at the sections' time, not rise to the plan's.
+        update_time: 2,
     };
     let two = || {
         classes(vec![
@@ -136,7 +138,7 @@ fn view_picks_the_asked_then_mine_then_the_only_one() {
         .cached_course_view("f".into(), "X1".into(), None, true)
         .unwrap();
     let plan = view.plan.unwrap();
-    assert_eq!(view.updated_at, 3);
+    assert_eq!(view.updated_at, 2);
     assert_eq!(plan.lectures[0].day, records::epoch_day("2026-07-14"));
     assert_eq!(plan.lectures[0].topic, "Arrays");
     assert_eq!(plan.lectures[0].materials[0].label, "Material I");
@@ -269,6 +271,24 @@ fn a_file_link_without_a_type_has_none() {
         Some("application/pdf")
     );
     assert_eq!(link(" ", "").name, "course-plan");
+    // A malformed server type never reaches the downloader, and a
+    // blank name with a blank fallback still names the file.
+    assert_eq!(link("Plan.xls", "not a mime").mime, None);
+    assert_eq!(link("Plan.xls", "application/").mime, None);
+    assert_eq!(link("Plan.xls", "/pdf").mime, None);
+    assert_eq!(
+        file_link(
+            vtop_client::client::FileLink {
+                url: "u".into(),
+                cookie: "c".into(),
+                file_name: " ".into(),
+                content_type: String::new(),
+            },
+            " ",
+        )
+        .name,
+        "file"
+    );
 }
 
 #[tokio::test]
@@ -302,5 +322,13 @@ async fn a_plan_link_needs_a_semester() {
 fn ids_and_cache_files() {
     assert!(plain("AP2026A1").is_ok());
     assert!(plain("../etc").is_err() && plain("").is_err());
-    assert_eq!(plan_file("a/../b"), "course_page/plan/a____b.json");
+    assert_eq!(plan_file("a/../b"), "course_page/plan/a_2f_2e_2e_2fb.json");
+    // Distinct ids never share a plan file, and none leaves the folder.
+    assert_ne!(plan_file("DEMO-CLASS-301"), plan_file("DEMO_CLASS_301"));
+    assert_ne!(plan_file(""), plan_file("_"));
+    assert!(!plan_file("../x").contains(".."));
+    let long_a = plan_file(&format!("{}A", "x".repeat(200)));
+    let long_b = plan_file(&format!("{}B", "x".repeat(200)));
+    assert_ne!(long_a, long_b);
+    assert!(long_a.len() < 128, "{long_a}");
 }

@@ -35,8 +35,17 @@ pub fn parse_courses(html: &str, semester_id: &str, now_unix: u64) -> CoursePage
                     [code, middle @ .., kind] if !middle.is_empty() => {
                         ((*code).to_string(), middle.join(" - "), (*kind).to_string())
                     }
+                    // No type suffix: still code and title, not one title.
+                    [code, title] => ((*code).to_string(), (*title).to_string(), String::new()),
                     _ => (String::new(), label, String::new()),
                 };
+                // The same option listed twice is one course.
+                if courses
+                    .iter()
+                    .any(|seen: &CoursePageCourse| seen.id == id)
+                {
+                    return;
+                }
                 courses.push(CoursePageCourse {
                     id,
                     code,
@@ -68,9 +77,12 @@ pub fn parse_classes(
                 return;
             }
             let rows = header_rows(table.inner);
+            // A summary table can carry the same headers; only a table
+            // whose rows actually open a class is the class list, or the
+            // real list after it would never be reached.
             if rows
                 .iter()
-                .any(|row| row.has("faculty") && row.has("class id"))
+                .any(|row| row.has("faculty") && row.has("class id") && row.view_args.is_some())
             {
                 matched_rows = rows;
             }
@@ -101,6 +113,20 @@ pub fn parse_classes(
                 faculty,
                 faculty_school,
             })
+        })
+        .collect::<Vec<_>>();
+    // The same class listed twice (a duplicated table) is one class.
+    let mut seen_classes: Vec<(String, String)> = Vec::new();
+    let classes: Vec<CoursePageClass> = classes
+        .into_iter()
+        .filter(|class| {
+            let key = (class.class_id.clone(), class.erp_id.clone());
+            if seen_classes.contains(&key) {
+                false
+            } else {
+                seen_classes.push(key);
+                true
+            }
         })
         .collect();
     CoursePageClasses {
@@ -174,7 +200,7 @@ pub fn parse_detail(
         .filter(|row| row.has("lecture topic"))
         .filter_map(|row| {
             let serial = row.cell("sl.no");
-            serial.parse::<u32>().ok()?;
+            serial.trim_end_matches('.').parse::<u32>().ok()?;
             let date_cell = row.raw("lecture date")?;
             Some(CourseLecture {
                 serial,
@@ -184,7 +210,27 @@ pub fn parse_detail(
                 materials: row.raw("reference material").map_or_default(materials),
             })
         })
-        .collect();
+        .collect::<Vec<CourseLecture>>();
+    // A duplicated lecture-plan table must not double every lecture.
+    let mut unique_lectures: Vec<CourseLecture> = Vec::with_capacity(lectures.len());
+    for lecture in lectures {
+        let duplicate = unique_lectures.iter().any(|seen| {
+            seen.serial == lecture.serial
+                && seen.date == lecture.date
+                && seen.day == lecture.day
+                && seen.topic == lecture.topic
+                && seen.materials.len() == lecture.materials.len()
+                && seen
+                    .materials
+                    .iter()
+                    .zip(&lecture.materials)
+                    .all(|(a, b)| a.label == b.label && a.path == b.path)
+        });
+        if !duplicate {
+            unique_lectures.push(lecture);
+        }
+    }
+    let lectures = unique_lectures;
 
     let mut all_materials_path = String::new();
     let mut general_materials_path = String::new();
@@ -259,7 +305,7 @@ fn header_key(cell_html: &str) -> String {
     let header = normalize_header(cell_html);
     match header.as_str() {
         "class nbr" => "class id".to_string(),
-        "s.no" => "sl.no".to_string(),
+        "s.no" | "sno" | "sr.no" | "sr. no" | "sr no" => "sl.no".to_string(),
         _ => header,
     }
 }
@@ -355,6 +401,15 @@ fn header_rows(table_html: &str) -> Vec<HeaderRow<'_>> {
 /// "70435 - Sucharitha M - SENSE" → ("Sucharitha M", "SENSE").
 fn split_faculty(value: &str) -> (String, String) {
     let parts: Vec<&str> = value.split(" - ").map(str::trim).collect();
+    // Only a numeric first segment is the ERP id. Without it the value
+    // is kept verbatim: "Sucharitha M - SENSE" must not read the school
+    // as the faculty name.
+    let has_id = parts
+        .first()
+        .is_some_and(|first| !first.is_empty() && first.bytes().all(|b| b.is_ascii_digit()));
+    if !has_id {
+        return (value.to_string(), String::new());
+    }
     match parts.as_slice() {
         [_, middle @ .., school] if !middle.is_empty() => {
             (middle.join(" - "), (*school).to_string())
@@ -370,7 +425,7 @@ fn lecture_date(cell_html: &str) -> String {
         .map_or_else(|| word_text(cell_html), |span| word_text(span.inner));
     let parts: Vec<&str> = raw.split('-').collect();
     match parts.as_slice() {
-        [day, month, year] if year.len() == 4 => {
+        [day, month, year] if year.trim().len() == 4 => {
             let parsed = (
                 day.trim().parse::<u32>(),
                 month.trim().parse::<u32>(),
@@ -391,16 +446,22 @@ fn lecture_date(cell_html: &str) -> String {
 }
 
 fn materials(cell_html: &str) -> Vec<CourseMaterial> {
-    let mut items = Vec::new();
+    let mut items: Vec<CourseMaterial> = Vec::new();
     for_each_element(
         cell_html,
         |tag, _| tag.eq_ignore_ascii_case("a"),
         |link| {
             if let Some(path) = link.attrs.get_raw("href").and_then(download_path) {
-                items.push(CourseMaterial {
-                    label: word_text(link.inner),
-                    path,
-                });
+                let label = word_text(link.inner);
+                // An icon link and a text link to the same file are one
+                // material; keep the label that says something.
+                if let Some(seen) = items.iter_mut().find(|item| item.path == path) {
+                    if seen.label.is_empty() {
+                        seen.label = label;
+                    }
+                    return;
+                }
+                items.push(CourseMaterial { label, path });
             }
         },
     );
@@ -415,7 +476,70 @@ fn download_path(raw_href: &str) -> Option<String> {
         .into_iter()
         .next()?;
     let path = path.trim();
-    (!path.is_empty()).then(|| path.to_string())
+    // The path is fetched with the student's session, so it must stay a
+    // relative VTOP path: no scheme, no protocol-relative or absolute
+    // URL, no backslashes and no `..` climb out of the download tree.
+    // The checks run on the percent-decoded form too: `%2e%2e%2f`,
+    // `..%2f` and `%5c` climb just as well once the server decodes them,
+    // and `..;` is a path-parameter climb on some servers.
+    let decoded = percent_decoded(path);
+    let climbs = |candidate: &str| {
+        candidate
+            .split(['/', '?', '#'])
+            .any(|segment| segment == ".." || segment.starts_with("..;"))
+    };
+    let safe = !path.is_empty()
+        && !path.starts_with(['/', '\\'])
+        && !decoded.starts_with(['/', '\\'])
+        && !path.contains("://")
+        && !decoded.contains("://")
+        && !path.contains('\\')
+        && !decoded.contains('\\')
+        && !path.chars().any(char::is_control)
+        && !decoded.chars().any(char::is_control)
+        && !decoded
+            .split('/')
+            .next()
+            .is_some_and(|first| first.contains(':'))
+        && !climbs(path)
+        && !climbs(&decoded);
+    safe.then(|| path.to_string())
+}
+
+/// One pass of `%XX` decoding for the safety checks above. Non-ASCII
+/// bytes become the replacement character; only ASCII structure matters.
+fn percent_decoded(path: &str) -> String {
+    let bytes = path.as_bytes();
+    let mut out = String::with_capacity(path.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes.get(i) == Some(&b'%')
+            && let (Some(hi), Some(lo)) = (
+                bytes.get(i + 1).and_then(|b| (*b as char).to_digit(16)),
+                bytes.get(i + 2).and_then(|b| (*b as char).to_digit(16)),
+            )
+        {
+            let byte = (hi * 16 + lo) as u8;
+            out.push(if byte.is_ascii() {
+                byte as char
+            } else {
+                '\u{fffd}'
+            });
+            i += 3;
+        } else {
+            // Copy the whole char, not one byte of it.
+            let rest = path.get(i..).unwrap_or_default();
+            let mut chars = rest.chars();
+            match chars.next() {
+                Some(ch) => {
+                    out.push(ch);
+                    i += ch.len_utf8();
+                }
+                None => break,
+            }
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -428,9 +552,13 @@ mod tests {
             <option value="" selected="selected">--Choose Course --</option>
             <option value="AP2026272000055">CSE4007 - Digital Image Processing - ETH</option>
             <option value="AP1">ABC1001 - Design - Build - Test - ELA</option>
+            <option value="AP2">MAT1001 - Calculus</option>
             </select>"##;
         let data = parse_courses(html, "AP2026272", 0);
-        assert_eq!(data.courses.len(), 2);
+        assert_eq!(data.courses.len(), 3);
+        assert_eq!(data.courses[2].code, "MAT1001");
+        assert_eq!(data.courses[2].title, "Calculus");
+        assert_eq!(data.courses[2].course_type, "");
         assert_eq!(data.courses[0].id, "AP2026272000055");
         assert_eq!(data.courses[0].code, "CSE4007");
         assert_eq!(data.courses[0].title, "Digital Image Processing");
@@ -572,7 +700,7 @@ mod tests {
 
     #[test]
     fn lectures_accept_serial_header_aliases() {
-        for serial in ["Sl.No.", "Sl.No", "S.No", "S.No.", "SL.NO:"] {
+        for serial in ["Sl.No.", "Sl.No", "S.No", "S.No.", "SL.NO:", "Sr.No.", "Sr. No."] {
             let html = format!(
                 "<table><tr><td>{serial}</td><td>Lecture Date</td><td>Lecture Topic.</td></tr>\
                  <tr><td>1</td><td>17-07-2026</td><td>Intro</td></tr></table>"
@@ -610,5 +738,51 @@ mod tests {
             Some("downloadPdf/a".to_string())
         );
         assert_eq!(download_path("javascript:void(0)"), None);
+        // Traversal, absolute and scheme paths are not download paths.
+        for bad in [
+            "javascript:vtopDownload('../../hostel/downloadLeavePass/L1')",
+            "javascript:vtopDownload('/vtop/downloadPdf/a')",
+            "javascript:vtopDownload('//evil.example/a')",
+            "javascript:vtopDownload('https://evil.example/a')",
+            "javascript:vtopDownload('downloadPdf/%2e%2e/secret')",
+            "javascript:vtopDownload('downloadPdf/%2e%2e%2fsecret')",
+            "javascript:vtopDownload('downloadPdf/..%2fsecret')",
+            "javascript:vtopDownload('downloadPdf%5c..%5csecret')",
+            "javascript:vtopDownload('downloadPdf/..;/secret')",
+            "javascript:vtopDownload('%2f%2fevil.example/a')",
+        ] {
+            assert_eq!(download_path(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn faculty_without_a_numeric_id_is_kept_verbatim() {
+        assert_eq!(
+            split_faculty("70435 - Sucharitha M - SENSE"),
+            ("Sucharitha M".to_string(), "SENSE".to_string())
+        );
+        assert_eq!(
+            split_faculty("Sucharitha M - SENSE"),
+            ("Sucharitha M - SENSE".to_string(), String::new())
+        );
+        assert_eq!(
+            split_faculty("Sucharitha M"),
+            ("Sucharitha M".to_string(), String::new())
+        );
+    }
+
+    #[test]
+    fn duplicate_course_options_and_material_links_are_one() {
+        let html = r##"<select id="courseCode">
+            <option value="AP1">CSE4007 - Digital Image Processing - ETH</option>
+            <option value="AP1">CSE4007 - Digital Image Processing - ETH</option>
+            </select>"##;
+        assert_eq!(parse_courses(html, "S", 0).courses.len(), 1);
+
+        let cell = r##"<a href="javascript:vtopDownload('downloadPdf/a')"></a>
+            <a href="javascript:vtopDownload('downloadPdf/a')">Reference Material I</a>"##;
+        let items = materials(cell);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].label, "Reference Material I");
     }
 }

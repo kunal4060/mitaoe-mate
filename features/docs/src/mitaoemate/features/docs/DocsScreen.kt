@@ -58,9 +58,12 @@ internal fun DocsScreen() {
     // Deleting the last doc of the picked kind must not strand the filter: the chips row hides
     // at one kind, so a stale pick would show "0 of N" with no way to clear it. Ignore a pick
     // with no docs left, and drop it once the library is known non-empty (not while it loads).
-    val pickedKind = kind?.takeIf { it in kinds }
+    // The same trap at exactly one kind left, when the pick IS that kind: every doc shows,
+    // yet the invisible filter still counted as searching ("5 of 5", no Continue viewing)
+    // and resurrected when a doc of another kind arrived.
+    val pickedKind = kind?.takeIf { kinds.size > 1 && it in kinds }
     LaunchedEffect(all.isEmpty(), kinds, kind) {
-        if (all.isNotEmpty() && kind != null && kind !in kinds) kind = null
+        if (all.isNotEmpty() && kind != null && (kinds.size <= 1 || kind !in kinds)) kind = null
     }
     val shown = remember(all, sort, query, pickedKind) { queryDocs(all, sort, query, pickedKind) }
     val searching = query.isNotBlank() || pickedKind != null
@@ -86,10 +89,11 @@ internal fun DocsScreen() {
     }
 
     fun open(doc: Doc) {
-        if (doc.kind == DocKind.FILE) {
-            if (handingOff) return
-            handingOff = true
-        }
+        // Every kind, not just FILE: the launch below suspends (flow logging)
+        // before opener.open, so a double tap on a previewable card stacked
+        // two detail screens for the same document.
+        if (handingOff) return
+        handingOff = true
         scope.launch {
             try {
                 flow("docs.open") { f -> Log.info(SRC, "open", f, mapOf("kind" to doc.kind.name)) }
@@ -108,7 +112,7 @@ internal fun DocsScreen() {
                     opener.open(doc.id, doc.name)
                 }
             } finally {
-                if (doc.kind == DocKind.FILE) handingOff = false
+                handingOff = false
             }
         }
     }
@@ -137,7 +141,19 @@ internal fun DocsScreen() {
         }
     }
 
-    val recent = remember(shown) { shown.filter { it.kind != DocKind.FILE && it.lastOpenedAt != null }.maxByOrNull { it.lastOpenedAt ?: 0L } }
+    val recent = remember(shown) { shown.filter { it.kind != DocKind.FILE && (it.lastOpenedAt ?: 0L) > 0L }.maxByOrNull { it.lastOpenedAt ?: 0L } }
+    // Prefixed and occurrence-counted: a bare doc id as the item key crashed
+    // the grid on duplicate keys when it equalled a header key ("search",
+    // "count", …) or a duplicate-id twin the index can carry (Docs.remove
+    // already has to drop twins). Occurrence keeps twins distinct.
+    val docKeys = remember(shown) {
+        val seen = mutableMapOf<String, Int>()
+        shown.map { doc ->
+            val occurrence = seen[doc.id] ?: 0
+            seen[doc.id] = occurrence + 1
+            "doc:${doc.id}#$occurrence"
+        }
+    }
     val grid = rememberLazyGridState()
     val bottom = LocalContentPadding.current.calculateBottomPadding()
     LazyVerticalGrid(
@@ -172,21 +188,42 @@ internal fun DocsScreen() {
                 onShare = {
                     if (!handingOff) {
                         handingOff = true
-                        scope.logAction("docs.share", SRC, "share ${picked.size}")
                         scope.launch {
                             try {
-                                attempt { shareMultipleDocs(picked) }.onFailure { e ->
-                                    Log.warn(SRC, "share failed: ${e::class.simpleName}")
-                                    showToast("Couldn't share those files", "Please try again.")
-                                }
+                                // Logged only on a real handoff: a missing file
+                                // or a sheet that never opened returns false
+                                // (already toasted), and logging first claimed
+                                // a share that never happened.
+                                attempt { shareMultipleDocs(picked) }
+                                    .onSuccess { shared -> if (shared) scope.logAction("docs.share", SRC, "share ${picked.size}") }
+                                    .onFailure { e ->
+                                        Log.warn(SRC, "share failed: ${e::class.simpleName}")
+                                        showToast("Couldn't share those files", "Please try again.")
+                                    }
                             } finally {
                                 handingOff = false
                             }
                         }
                     }
                 },
-                onDelete = { confirmDelete = true },
-                onMore = picked.singleOrNull()?.let { { actions = it.id; selected = emptySet() } },
+                // Not while a share/open handoff is staging these files:
+                // deleting mid-staging failed the share, or the chooser
+                // still offered staged copies of just-deleted documents.
+                onDelete = {
+                    if (handingOff) showToast("Still working on those files", "Please wait for it to finish.")
+                    else confirmDelete = true
+                },
+                // Same staging guard as delete: the sheet's own delete/rename
+                // bypassed it, so a doc could be deleted mid-share-staging.
+                onMore = picked.singleOrNull()?.let {
+                    {
+                        if (handingOff) showToast("Still working on those files", "Please wait for it to finish.")
+                        else {
+                            actions = it.id
+                            selected = emptySet()
+                        }
+                    }
+                },
             )
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f).padding(start = Space.xs)) {
@@ -215,7 +252,7 @@ internal fun DocsScreen() {
                 EmptyView(Lucide.Search, "No documents found", action = { Button({ query = ""; kind = null }, variant = ButtonVariant.Ghost) { Text(if (pickedKind != null) "Clear filters" else "Clear search") } })
             }
         }
-        itemsIndexed(shown, key = { _, d -> d.id }) { i, doc ->
+        itemsIndexed(shown, key = { i, _ -> docKeys[i] }) { i, doc ->
             DocCard(doc, i, Modifier.animateItem(), doc.id in selected, selecting, onOpen = { if (selecting) toggle(doc) else open(doc) }, onLongPress = { toggle(doc) })
         }
     }

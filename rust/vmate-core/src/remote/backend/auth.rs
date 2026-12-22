@@ -23,7 +23,10 @@ pub(crate) fn normalize_server(url: &str) -> String {
     // scheme itself ("https://" must not collapse to "https:", which made a
     // saved JWT/refresh token stop matching its own server).
     let mut out = url.trim();
-    while !out.ends_with("://") {
+    // Only a path's trailing slashes: a slash ending a query or fragment is
+    // part of that value, and eating it would make two different server
+    // values (`?a=/` and `?a=`) name the same server.
+    while !out.ends_with("://") && !out.contains(['?', '#']) {
         let Some(stripped) = out.strip_suffix('/') else {
             break;
         };
@@ -45,6 +48,9 @@ pub(crate) fn normalize_server(url: &str) -> String {
         .get(host_start..)
         .unwrap_or_default()
         .to_ascii_lowercase();
+    // `https://host:443.` names the same host as `https://host`: without
+    // this the port below is not all digits and neither form matches.
+    let host_port = host_port.strip_suffix('.').unwrap_or(&host_port).to_owned();
     // A default port and a trailing root dot name the same host too:
     // `https://host:443` / `https://host.` must not hide a kept token (or
     // make a kept sign-out look like another server's and be dropped).
@@ -77,11 +83,19 @@ pub(crate) fn normalize_server(url: &str) -> String {
         _ => (host_port.as_str(), None),
     };
     let host = host.strip_suffix('.').unwrap_or(host);
+    // Canonical digits: `:08443` is the same server as `:8443`, and a kept
+    // token must not hide behind the leading zero. Strip zeros textually:
+    // parsing overflowed on a long digit run, leaving `:0999…` and `:999…`
+    // naming different servers.
+    let canonical_port = port.map(|p| {
+        let stripped = p.trim_start_matches('0');
+        if stripped.is_empty() { "0" } else { stripped }
+    });
     let default_port = matches!(
-        (scheme.as_str(), port.and_then(|p| p.parse::<u32>().ok())),
-        ("https", Some(443)) | ("http", Some(80))
+        (scheme.as_str(), canonical_port),
+        ("https", Some("443")) | ("http", Some("80"))
     );
-    let port = match port {
+    let port = match canonical_port {
         Some(port) if !default_port => format!(":{port}"),
         _ => String::new(),
     };
@@ -220,9 +234,29 @@ pub(crate) enum Effect {
     /// Save or clear the JWT in `device.json`.
     SaveJwt(Option<Jwt>),
     /// Keep a refresh token aside to sign out with later (`server_last_student.json`).
-    KeepSignOut(KeptSignOut),
-    /// Remove `forwarding.json` because the server removed this install.
-    ForgetForwarding,
+    /// Carries the `jwt_epoch` the set-aside left behind: effects run outside
+    /// the lock, and a delayed one must not overwrite a newer student's
+    /// kept sign-out once another identity transition has landed. The epoch,
+    /// not the generation: a routine refresh keeps the generation, so a
+    /// generation guard alone let a delayed effect land on the identity a
+    /// refresh issued after it.
+    KeepSignOut(KeptSignOut, u64),
+    /// Remove `forwarding.json` because the server removed this install,
+    /// under the `jwt_epoch` the removal left behind (same delayed-effect
+    /// guard as `KeepSignOut`: a newer student's forwarding must survive).
+    ForgetForwarding(u64),
+    /// Clear the JWT on the socket, under the `jwt_epoch` the drop left
+    /// behind: a delayed clear must not take a newer identity's socket auth
+    /// (or a kept sign-out's temporary JWT) down with it.
+    ClearSocketAuth(u64),
+    /// Clear the JWT in `device.json`, under the `jwt_epoch` the drop left
+    /// behind (same delayed-effect guard as `ClearSocketAuth`).
+    ClearSavedJwt(u64),
+    /// Clear the refresh token and JWT in `device.json`, under the
+    /// `jwt_epoch` the clear left behind: a delayed clear must not wipe a
+    /// newer identity's saved record once that identity's own JWT has in
+    /// turn been dropped (none ready, so a ready-check alone cannot tell).
+    ClearSavedIdentity(u64),
 }
 
 impl std::fmt::Debug for Effect {
@@ -234,8 +268,11 @@ impl std::fmt::Debug for Effect {
             Self::SaveRefresh(None) => formatter.write_str("SaveRefresh(None)"),
             Self::SaveJwt(Some(_)) => formatter.write_str("SaveJwt(Some(<redacted>))"),
             Self::SaveJwt(None) => formatter.write_str("SaveJwt(None)"),
-            Self::KeepSignOut(_) => formatter.write_str("KeepSignOut(<redacted>)"),
-            Self::ForgetForwarding => formatter.write_str("ForgetForwarding"),
+            Self::KeepSignOut(..) => formatter.write_str("KeepSignOut(<redacted>)"),
+            Self::ForgetForwarding(_) => formatter.write_str("ForgetForwarding"),
+            Self::ClearSocketAuth(_) => formatter.write_str("ClearSocketAuth"),
+            Self::ClearSavedJwt(_) => formatter.write_str("ClearSavedJwt"),
+            Self::ClearSavedIdentity(_) => formatter.write_str("ClearSavedIdentity"),
         }
     }
 }
@@ -458,6 +495,14 @@ impl AuthMachine {
                     .regno
                     .is_some_and(|r| r.eq_ignore_ascii_case(&saved.regno))
                 && !saved.token.is_empty()
+                // A JWT never carries whitespace/control: a corrupted save
+                // restored as socket auth would only be rejected (or worse,
+                // split a header), so renew instead of restoring it.
+                && !saved
+                    .token
+                    .expose()
+                    .chars()
+                    .any(|c| c.is_whitespace() || c.is_control())
                 && rejected_jwt.as_ref() != Some(&saved.token)
                 && saved.expires_at_ms.saturating_sub(RENEW_AHEAD_MS) > input.now_ms
         }) {
@@ -618,6 +663,23 @@ impl AuthMachine {
             {
                 self.proved = None;
             }
+            // Removed on another phone: the ticket is spent, but so is the
+            // whole identity. Leaving the refresh token/JWT in place would
+            // keep watches and calls running for a removed install until
+            // some later call happened to be refused the same way.
+            if matches!(
+                error,
+                EdgeError::Status {
+                    code: ServerCode::DeviceRemoved,
+                    ..
+                }
+            ) {
+                let mut effects = Vec::new();
+                self.clear_identity("token_refused", "device_removed", true, false, &mut effects);
+                self.removed = Some((self.generation, error.message().to_string()));
+                self.assert_invariants();
+                return (false, effects);
+            }
             return (false, Vec::new());
         }
         let code = match error {
@@ -629,8 +691,30 @@ impl AuthMachine {
         }
         let mut effects = Vec::new();
         let removed = *code == ServerCode::DeviceRemoved;
+        if source == GrantKind::Demo {
+            // The demo grant is derived from the signed-in username, not a
+            // token that can be dropped: retrying would choose it again and
+            // loop `auth:token` until the driver's attempts ran out, then
+            // report a generic failure instead of this refusal. Clear the
+            // identity it named and stop here.
+            self.clear_identity(
+                "token_refused",
+                code.as_str(),
+                removed,
+                false,
+                &mut effects,
+            );
+            if removed {
+                self.removed = Some((self.generation, error.message().to_string()));
+            }
+            self.assert_invariants();
+            return (false, effects);
+        }
         let code = code.as_str();
-        self.clear_identity("token_refused", code, removed, &mut effects);
+        // A refused refresh token is not a refused proof: a ticket proved
+        // earlier for this student is traded in next instead of proving
+        // (and burning a VTOP session) all over again.
+        self.clear_identity("token_refused", code, removed, !removed, &mut effects);
         if removed {
             self.removed = Some((self.generation, error.message().to_string()));
         }
@@ -670,7 +754,13 @@ impl AuthMachine {
             return (false, Vec::new());
         }
         let mut effects = Vec::new();
-        self.clear_identity("device_removed", "device_removed", true, &mut effects);
+        self.clear_identity(
+            "device_removed",
+            "device_removed",
+            true,
+            false,
+            &mut effects,
+        );
         self.removed = Some((
             self.generation,
             "This phone was removed from your account. Sign in again.".into(),
@@ -682,7 +772,7 @@ impl AuthMachine {
     /// Explicit identity forget (server sign-out, account deleted, device deleted).
     pub(crate) fn on_forget(&mut self, reason: &str) -> Vec<Effect> {
         let mut effects = Vec::new();
-        self.clear_identity("forget", reason, false, &mut effects);
+        self.clear_identity("forget", reason, false, false, &mut effects);
         effects
     }
 
@@ -696,14 +786,20 @@ impl AuthMachine {
     ) -> Vec<Effect> {
         let mut effects = Vec::new();
         if let Some(refresh) = current_refresh {
-            effects.push(Effect::KeepSignOut(KeptSignOut {
-                refresh,
-                everywhere,
-            }));
+            // `clear_identity` below bumps the epoch once: that is the
+            // epoch this kept sign-out belongs to.
+            effects.push(Effect::KeepSignOut(
+                KeptSignOut {
+                    refresh,
+                    everywhere,
+                },
+                self.jwt_epoch.saturating_add(1),
+            ));
         }
         self.clear_identity(
             "set_aside",
             "student_switched_or_signed_out",
+            false,
             false,
             &mut effects,
         );
@@ -754,8 +850,8 @@ impl AuthMachine {
             jwt_epoch = self.jwt_epoch,
             "auth transition"
         );
-        effects.push(Effect::SetSocketAuth(None));
-        effects.push(Effect::SaveJwt(None));
+        effects.push(Effect::ClearSocketAuth(self.jwt_epoch));
+        effects.push(Effect::ClearSavedJwt(self.jwt_epoch));
     }
 
     fn clear_identity(
@@ -763,13 +859,16 @@ impl AuthMachine {
         event: &str,
         reason: &str,
         forget_forwarding: bool,
+        keep_proved: bool,
         effects: &mut Vec<Effect>,
     ) {
         let from = self.phase.name();
         self.generation = self.generation.saturating_add(1);
         self.jwt_epoch = self.jwt_epoch.saturating_add(1);
         self.phase = Phase::Unauthenticated;
-        self.proved = None;
+        if !keep_proved {
+            self.proved = None;
+        }
         self.removed = None;
         self.assert_invariants();
         info!(
@@ -781,11 +880,10 @@ impl AuthMachine {
             jwt_epoch = self.jwt_epoch,
             "auth transition"
         );
-        effects.push(Effect::SetSocketAuth(None));
-        effects.push(Effect::SaveRefresh(None));
-        effects.push(Effect::SaveJwt(None));
+        effects.push(Effect::ClearSocketAuth(self.jwt_epoch));
+        effects.push(Effect::ClearSavedIdentity(self.jwt_epoch));
         if forget_forwarding {
-            effects.push(Effect::ForgetForwarding);
+            effects.push(Effect::ForgetForwarding(self.jwt_epoch));
         }
     }
 }

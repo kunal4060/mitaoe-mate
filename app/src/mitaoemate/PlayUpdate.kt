@@ -58,7 +58,11 @@ object PlayUpdate {
         val appContext = activity.applicationContext
         val activityRef = WeakReference(activity)
         AppScope.launch {
-            val created = offMain("app", "update manager") { AppUpdateManagerFactory.create(appContext) } ?: return@launch
+            // A manager that could not be created is not a check performed:
+            // un-latch so the next activity's check asks again instead of
+            // losing update prompts for the whole process.
+            val created = offMain("app", "update manager") { AppUpdateManagerFactory.create(appContext) }
+                ?: run { checked = false; return@launch }
             manager = created
             flow("app.update_check") { f ->
                 val info = fresh(created, f)
@@ -102,33 +106,69 @@ object PlayUpdate {
                     Level.Pill -> pill = UpdatePill.Available
                     Level.Block -> blocked = true
                     Level.Flexible ->
-                        if (host == null || host.isFinishing) checked = false else startFlexible(host, created, info, f)
+                        if (host == null || host.isFinishing || host.isDestroyed) checked = false else startFlexible(host, created, info, f)
                     Level.Resume, Level.Immediate ->
-                        if (host == null || host.isFinishing) checked = false else startImmediate(host, created, info, f)
+                        if (host == null || host.isFinishing || host.isDestroyed) checked = false else startImmediate(host, created, info, f)
                 }
             }
         }
     }
 
     /** From onResume: Play's guidance is to resume an immediate update it reports as left in progress. */
+    /** One resume query at a time: onResume can repeat before Play answers. */
+    private var resumeQuerying = false
+
     fun resume(activity: Activity) {
         val manager = manager?.takeIf { immediate } ?: return
-        manager.appUpdateInfo.addOnSuccessListener { info ->
-            if (info.updateAvailability() == UpdateAvailability.DEVELOPER_TRIGGERED_UPDATE_IN_PROGRESS && !activity.isFinishing) {
-                AppScope.launch { flow("app.update_resume") { f -> startImmediate(activity, manager, info, f) } }
-            }
+        if (resumeQuerying) return
+        resumeQuerying = true
+        // Contained: appUpdateInfo (or listener registration) throwing
+        // synchronously left resumeQuerying latched true, so no later
+        // onResume ever asked Play again and a half-done immediate update
+        // was never resumed for the process life.
+        try {
+            manager.appUpdateInfo
+                .addOnSuccessListener { info ->
+                    resumeQuerying = false
+                    if (info.updateAvailability() == UpdateAvailability.DEVELOPER_TRIGGERED_UPDATE_IN_PROGRESS &&
+                        !activity.isFinishing && !activity.isDestroyed
+                    ) {
+                        AppScope.launch { flow("app.update_resume") { f -> startImmediate(activity, manager, info, f) } }
+                    }
+                }
+                .addOnFailureListener { resumeQuerying = false }
+                .addOnCanceledListener { resumeQuerying = false }
+        } catch (e: Throwable) {
+            resumeQuerying = false
+            Log.info("update", "resume query failed", fields = mapOf("error" to "${e::class.simpleName}"))
         }
     }
 
     fun update(activity: Activity) = AppScope.launch {
         flow("app.update") { f ->
+            // Already downloading (or downloaded): a second tap registered a
+            // second install listener and re-started the flow over the one
+            // in flight (in preview, a second fake-download loop fighting
+            // the first over the pill).
+            if (pill is UpdatePill.Downloading || pill == UpdatePill.Ready) return@flow
             if (preview) {
                 for (i in 0..20) { pill = UpdatePill.Downloading(i / 20f); delay(150) }
                 pill = UpdatePill.Ready
                 return@flow
             }
             val manager = manager ?: return@flow
-            fresh(manager, f)?.let { startFlexible(activity, manager, it, f) }
+            // Only a flexible flow Play still allows: starting one on stale
+            // info (update withdrawn, type disallowed since the pill
+            // showed) just failed in Play with the pill left promising an
+            // update that cannot start.
+            val info = fresh(manager, f)
+            if (info != null && info.isUpdateTypeAllowed(AppUpdateType.FLEXIBLE)) {
+                startFlexible(activity, manager, info, f)
+            } else if (info != null && info.updateAvailability() != UpdateAvailability.UPDATE_AVAILABLE &&
+                info.installStatus() != InstallStatus.DOWNLOADED
+            ) {
+                pill = null
+            }
         }
     }
 
@@ -148,6 +188,14 @@ object PlayUpdate {
             val manager = manager?.takeIf { !preview }
             val info = manager?.let { fresh(it, f) }
             if (manager != null && info?.isUpdateTypeAllowed(AppUpdateType.IMMEDIATE) == true) return@flow startImmediate(activity, manager, info, f)
+            // The fresh() wait can outlive the activity (rotation): launching
+            // the store from a destroyed host is at best a no-op and at
+            // worst a crash; the blocked screen on the new instance asks
+            // again. Preview state is left for that same reason.
+            if (activity.isFinishing || activity.isDestroyed) {
+                Log.info("update", "open store skipped: host gone", f)
+                return@flow
+            }
             Log.info("update", "open store", f, mapOf("preview" to "$preview"))
             val id = activity.packageName
             try {
@@ -183,18 +231,40 @@ object PlayUpdate {
     }
 
     private fun startImmediate(activity: Activity, manager: AppUpdateManager, info: AppUpdateInfo, f: String) {
+        // The fresh() wait can outlive the activity that asked (rotation
+        // destroys without finishing): Play's flow needs a live host.
+        if (activity.isFinishing || activity.isDestroyed) {
+            Log.info("update", "flow skipped: host gone", f, mapOf("type" to "immediate"))
+            return
+        }
         immediate = true
-        manager.startUpdateFlow(info, activity, AppUpdateOptions.defaultOptions(AppUpdateType.IMMEDIATE))
-            .addOnSuccessListener { Log.info("update", "flow answered", f, mapOf("type" to "immediate", "accepted" to "${it == Activity.RESULT_OK}")) }
-            .addOnFailureListener { Log.info("update", "flow failed", f, mapOf("type" to "immediate", "error" to "${it::class.simpleName}")) }
+        // Contained: a synchronous throw from Play escaped into the
+        // caller's flow/AppScope handler with `immediate` already latched,
+        // so every later resume queried for a flow that never started.
+        try {
+            manager.startUpdateFlow(info, activity, AppUpdateOptions.defaultOptions(AppUpdateType.IMMEDIATE))
+                .addOnSuccessListener { Log.info("update", "flow answered", f, mapOf("type" to "immediate", "accepted" to "${it == Activity.RESULT_OK}")) }
+                .addOnFailureListener { Log.info("update", "flow failed", f, mapOf("type" to "immediate", "error" to "${it::class.simpleName}")) }
+        } catch (e: Throwable) {
+            immediate = false
+            Log.info("update", "flow failed", f, mapOf("type" to "immediate", "error" to "${e::class.simpleName}"))
+        }
     }
 
     private fun startFlexible(activity: Activity, manager: AppUpdateManager, info: AppUpdateInfo, f: String) {
+        if (activity.isFinishing || activity.isDestroyed) {
+            Log.info("update", "flow skipped: host gone", f, mapOf("type" to "flexible"))
+            return
+        }
         val listener = object : InstallStateUpdatedListener {
             override fun onStateUpdate(state: InstallState) {
                 when (val status = state.installStatus()) {
                     InstallStatus.PENDING, InstallStatus.DOWNLOADING ->
-                        pill = UpdatePill.Downloading(state.bytesDownloaded().toFloat() / state.totalBytesToDownload().coerceAtLeast(1))
+                        // Clamped: Play can report bytes past the total (or a
+                        // negative count), and the pill draws this as a fraction.
+                        pill = UpdatePill.Downloading(
+                            (state.bytesDownloaded().toFloat() / state.totalBytesToDownload().coerceAtLeast(1)).coerceIn(0f, 1f),
+                        )
                     InstallStatus.DOWNLOADED, InstallStatus.FAILED, InstallStatus.CANCELED -> {
                         manager.unregisterListener(this)
                         Log.info("update", "download ended", f, mapOf("status" to "$status"))
@@ -204,16 +274,24 @@ object PlayUpdate {
                 }
             }
         }
-        manager.registerListener(listener)
-        manager.startUpdateFlow(info, activity, AppUpdateOptions.defaultOptions(AppUpdateType.FLEXIBLE))
-            .addOnSuccessListener { result ->
-                Log.info("update", "flow answered", f, mapOf("type" to "flexible", "accepted" to "${result == Activity.RESULT_OK}"))
-                if (result != Activity.RESULT_OK) manager.unregisterListener(listener)
-            }
-            .addOnFailureListener {
-                Log.info("update", "flow failed", f, mapOf("type" to "flexible", "error" to "${it::class.simpleName}"))
-                manager.unregisterListener(listener)
-            }
+        // Contained, as in startImmediate: a synchronous throw after
+        // registerListener leaked the listener for the process life (every
+        // later install state rewriting the pill) and escaped the caller.
+        try {
+            manager.registerListener(listener)
+            manager.startUpdateFlow(info, activity, AppUpdateOptions.defaultOptions(AppUpdateType.FLEXIBLE))
+                .addOnSuccessListener { result ->
+                    Log.info("update", "flow answered", f, mapOf("type" to "flexible", "accepted" to "${result == Activity.RESULT_OK}"))
+                    if (result != Activity.RESULT_OK) manager.unregisterListener(listener)
+                }
+                .addOnFailureListener {
+                    Log.info("update", "flow failed", f, mapOf("type" to "flexible", "error" to "${it::class.simpleName}"))
+                    manager.unregisterListener(listener)
+                }
+        } catch (e: Throwable) {
+            runCatching { manager.unregisterListener(listener) }
+            Log.info("update", "flow failed", f, mapOf("type" to "flexible", "error" to "${e::class.simpleName}"))
+        }
     }
 }
 

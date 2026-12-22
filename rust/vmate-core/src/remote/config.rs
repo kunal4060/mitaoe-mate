@@ -258,6 +258,9 @@ impl Core {
         self.update_config(|state| {
             state.generation = state.generation.wrapping_add(1);
             state.fetched_at = if wire.is_some() { stored.fetched_at } else { 0 };
+            // The old server's background attempt must not suppress the new
+            // server's first sync for the rest of the cooldown.
+            state.attempted_at = 0;
             state.wire = wire;
             state.dismissed = stored.dismissed;
             state.want_watch = want_watch;
@@ -491,7 +494,9 @@ impl Core {
             reason = "traced logs the call and the sync is best-effort"
         )]
         let _ = traced("sync_client_config", &flow, async {
-            if let Some(server) = self.configured_server() {
+            if let Some(server) = self.configured_server()
+                && self.shared.http.is_some()
+            {
                 let now = self.config_now();
                 let (generation, fresh) = {
                     let mut state = self.config_state();
@@ -554,6 +559,20 @@ impl Core {
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner);
                 let mut stored = self.read_config();
+                // Stale dismissals (notices the current wire no longer carries)
+                // must not fill the cap and make a live notice undismissable
+                // while offline, when no apply will prune them. A preview's
+                // notices are not the wire's, so it never prunes.
+                {
+                    let state = self.config_state();
+                    if state.preview.is_none()
+                        && let Some(wire) = &state.wire
+                    {
+                        stored
+                            .dismissed
+                            .retain(|id, _| wire.notices.iter().any(|n| n.id.trim() == id));
+                    }
+                }
                 if (stored.dismissed.contains_key(id) || stored.dismissed.len() < 256)
                     && stored.dismissed.get(id).is_none_or(|&seen| seen < revision)
                 {

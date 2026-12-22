@@ -144,14 +144,42 @@ struct StoredAccess {
     verified: Option<LegacyVerifiedAccess>,
 }
 
-/// A Discord invite the shell may offer: https, bounded, not payment-like.
+/// A Discord invite the shell may offer: https on a Discord host, bounded,
+/// not payment-like. The host is checked exactly (no userinfo, port or
+/// percent-escapes in the authority): a compromised or misconfigured server
+/// must not be able to put an arbitrary https page — a lookalike login or a
+/// payment page under an innocent path — behind the "Discord" label.
 fn usable_discord_url(url: &str) -> bool {
-    url.len() <= 2048
-        && url
+    if url.len() > 2048
+        || !url
             .get(..8)
             .is_some_and(|scheme| scheme.eq_ignore_ascii_case("https://"))
-        && !url.chars().any(|c| c.is_control() || c.is_whitespace())
-        && !crate::vtop_recent::is_payment_like_url(url)
+        || url.chars().any(|c| c.is_control() || c.is_whitespace())
+        || crate::vtop_recent::is_payment_like_url(url)
+    {
+        return false;
+    }
+    let authority = url[8..]
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if ["discord.gg", "discord.com", "discordapp.com"].contains(&authority.as_str()) {
+        return true;
+    }
+    // `www.discord.com` and friends, still Discord-owned: plain DNS labels
+    // only, so no userinfo (`@`), port (`:`) or escapes (`%`) can sneak in.
+    authority
+        .strip_suffix(".discord.com")
+        .is_some_and(|sub| {
+            !sub.is_empty()
+                && sub
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.'))
+                && !sub.starts_with(['-', '.'])
+                && !sub.ends_with(['-', '.'])
+                && !sub.contains("..")
+        })
 }
 
 fn same_server(a: &str, b: &str) -> bool {
@@ -203,13 +231,27 @@ impl StoredAccess {
         {
             return true;
         }
+        // `invite_exempt` carries no server of its own. Honor it only while
+        // no other server has claimed this file (`flags_server` unset on a
+        // pure legacy file, or naming this server): after a server change
+        // it must not admit the student past the new server's gate offline.
         self.invite_exempt
+            && self
+                .flags_server
+                .as_deref()
+                .is_none_or(|saved| same_server(saved, server))
     }
 
+    /// `alt` is the same student's login username: verdicts cached under it
+    /// by shipped builds before `registration_number` was resolved are
+    /// honored for admission (`run_access_gate`), so their flags and message
+    /// must be too — otherwise an invited student was admitted offline with
+    /// every server feature off until the server answered again.
     fn effective_state(
         &self,
         server: Option<&str>,
         regno: Option<&str>,
+        alt: Option<&str>,
     ) -> (FeatureFlags, Option<String>) {
         let Some(server) = server else {
             return (FeatureFlags::default(), None);
@@ -221,17 +263,24 @@ impl StoredAccess {
         if !server_matches {
             return (FeatureFlags::server_only(), None);
         }
-        let Some(regno) = regno else {
-            return (FeatureFlags::server_only(), self.invite_message.clone());
-        };
-        if self.matches_server_and_regno(server, regno) {
+        // The cached message was confirmed for `allowed_regno` (see its
+        // field doc): never show it to a different student, or before a
+        // student is known, just because it is still in the file.
+        if regno.is_none() && alt.is_none() {
+            return (FeatureFlags::server_only(), None);
+        }
+        if [regno, alt]
+            .into_iter()
+            .flatten()
+            .any(|id| self.matches_server_and_regno(server, id))
+        {
             let flags = FeatureFlags::resolve(true, self.allowed, &self.feature_flags);
             let message = (!self.allowed)
                 .then(|| self.invite_message.clone())
                 .flatten();
             (flags, message)
         } else {
-            (FeatureFlags::server_only(), self.invite_message.clone())
+            (FeatureFlags::server_only(), None)
         }
     }
 }
@@ -289,6 +338,13 @@ pub(crate) struct State {
     want_watch: bool,
     /// Active subscription on `access:check`, if currently subscribed.
     watch: Option<ActiveWatch>,
+    /// Generation whose live watch has already applied an answer. The
+    /// one-shot fetch spawned beside the watch is only a fallback for when
+    /// the watch never answers: its snapshot may predate a live update
+    /// (invite granted or revoked in between), and applying it afterwards
+    /// overwrote the live verdict with the stale one — with no further
+    /// watch push coming to correct it.
+    watch_applied_generation: Option<u64>,
 }
 
 impl State {
@@ -347,6 +403,10 @@ fn gate_failure(error: EdgeError, flow: &str) -> (InviteFailureKind, String) {
 pub(crate) fn init(core: &Core) {
     let server = core.configured_server();
     let regno = saved_non_demo_regno(core);
+    let username = core
+        .saved_account_identity()
+        .map(|(username, _)| username)
+        .filter(|username| !username.eq_ignore_ascii_case(demo::USERNAME));
     let (initial_discord_url, initial_features, initial_invite_message) = {
         let _guard = core
             .shared
@@ -359,7 +419,7 @@ pub(crate) fn init(core: &Core) {
             .map(Arc::unwrap_or_clone)
             .unwrap_or_default();
         let (features, invite_message) =
-            stored.effective_state(server.as_deref(), regno.as_deref());
+            stored.effective_state(server.as_deref(), regno.as_deref(), username.as_deref());
         (stored.effective_discord_url(), features, invite_message)
     };
     core.shared.features.store(initial_features);
@@ -437,9 +497,24 @@ impl Core {
         server: &str,
         regno: Option<&str>,
         answer: AccessAnswer,
+        from_watch: bool,
     ) {
-        if !self.is_access_generation(generation) {
-            return;
+        {
+            let mut state = self
+                .shared
+                .access
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if state.generation != generation {
+                return;
+            }
+            if from_watch {
+                state.watch_applied_generation = Some(generation);
+            } else if state.watch_applied_generation == Some(generation) {
+                // The live watch already applied a (newer) answer for this
+                // generation; this one-shot snapshot must not overwrite it.
+                return;
+            }
         }
         let normalized_server = auth::normalize_server(server);
         let next_discord = answer.discord_url.and_then(|raw| {
@@ -449,7 +524,15 @@ impl Core {
             usable_discord_url(trimmed).then(|| trimmed.to_owned())
         });
         let global_allowed = regno.is_none() || !answer.invite_only || answer.allowed;
-        let server_allowed = global_allowed && answer.server_allowed.unwrap_or(answer.allowed);
+        // An explicit server gate with no server verdict is not an invite:
+        // `allowed` there is only global admission (true for everyone when
+        // the global gate is off), so falling back to it granted every
+        // server feature to uninvited students. The fallback stays for
+        // older servers that send neither server field.
+        let server_allowed = global_allowed
+            && answer
+                .server_allowed
+                .unwrap_or_else(|| answer.allowed && answer.server_invite_only != Some(true));
         // Bounded: server text is shown and stored verbatim otherwise.
         let bounded = |raw: String| {
             let trimmed = raw.trim();
@@ -464,9 +547,12 @@ impl Core {
             Some(_) => FeatureFlags::resolve(true, server_allowed, &answer.flags),
             None => FeatureFlags::server_only(),
         };
+        // Only a real student who is actually gated sees the invite
+        // message: a demo / flag-only sync (no regno) neither shows it
+        // nor (below) overwrites the real student's cached copy.
         let shown_message = match regno {
-            Some(_) if server_allowed => None,
-            _ => server_message.clone(),
+            Some(_) if !server_allowed => server_message.clone(),
+            _ => None,
         };
         {
             let _guard = self
@@ -508,7 +594,11 @@ impl Core {
                 !matches!(name.as_str(), "invite_only" | "server_features")
             });
             next_stored.feature_flags = flags.into_iter().take(64).collect();
-            next_stored.invite_message = shown_message.clone();
+            next_stored.invite_message = match regno {
+                Some(_) => shown_message.clone(),
+                None if server_changed => None,
+                None => next_stored.invite_message.clone(),
+            };
             if let Some(regno) = regno {
                 next_stored.allowed_regno = Some(regno.to_ascii_uppercase());
                 next_stored.global_allowed = Some(global_allowed);
@@ -522,6 +612,10 @@ impl Core {
                 next_stored.global_allowed = None;
                 next_stored.allowed = false;
                 next_stored.verified = None;
+                // The legacy exemption belonged to the old server; a
+                // flag-only sync from the new one must not carry it over
+                // (the read side also refuses it for another server).
+                next_stored.invite_exempt = false;
             }
             let unchanged = cached
                 .as_ref()
@@ -687,27 +781,54 @@ impl Core {
             if !state.want_watch || state.regno.as_deref() == Some(normalized.as_str()) {
                 return;
             }
-            state.student.clone()
+            state
+                .student
+                .clone()
+                .map(|student| (student, state.generation))
         };
-        if let Some(student) = student
+        if let Some((student, generation)) = student
             && let Some(core) = self.me.get().and_then(Weak::upgrade)
         {
-            let flow = mint_flow_id("access.regno");
-            let task_core = core.clone();
-            core.schedule
-                .runtime
-                .spawn(&flow.clone(), async move {
-                    task_core.run_access_gate(student).await;
-                })
-                .detach();
+            core.spawn_access_gate(student, generation, "access.regno");
         }
+    }
+
+    /// Spawns [`Self::run_access_gate`] for `student` as of `generation`.
+    /// The guard is checked when the task runs, not when it is queued:
+    /// `run_access_gate` captures the generation at its own start, so a
+    /// task queued before a sign-out / account switch / newer gate run
+    /// would otherwise re-run the gate for the old student afterwards
+    /// and overwrite the new student's state, watch and flags.
+    fn spawn_access_gate(self: &Arc<Self>, student: String, generation: u64, flow: &'static str) {
+        let flow = mint_flow_id(flow);
+        let task_core = self.clone();
+        self.schedule
+            .runtime
+            .spawn(&flow.clone(), async move {
+                let current = {
+                    let state = task_core
+                        .shared
+                        .access
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner);
+                    state.generation == generation
+                        && state
+                            .student
+                            .as_deref()
+                            .is_some_and(|current| current.eq_ignore_ascii_case(&student))
+                };
+                if current {
+                    task_core.run_access_gate(student).await;
+                }
+            })
+            .detach();
     }
 
     /// User or developer changed the server URL: drops the old `access:check` subscription,
     /// switches active flags to the new server's cache (or off when unset/unsynced), and re-syncs
     /// against the new server if a student is signed in.
     pub(crate) fn on_access_server_changed(&self) {
-        let (student, regno) = {
+        let (student, regno, generation) = {
             let mut state = self
                 .shared
                 .access
@@ -719,9 +840,10 @@ impl Core {
             state.generation = state.generation.saturating_add(1);
             state.admitted = false;
             state.want_watch = false;
+            let generation = state.generation;
             drop(state);
             unwatch(old);
-            (student, regno)
+            (student, regno, generation)
         };
         let server = self.configured_server();
         let (cached_flags, cached_message) = {
@@ -731,8 +853,11 @@ impl Core {
                 .access
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
+            let username = student
+                .as_deref()
+                .filter(|name| !name.eq_ignore_ascii_case(demo::USERNAME));
             self.read_access_cached()
-                .map(|stored| stored.effective_state(server.as_deref(), regno.as_deref()))
+                .map(|stored| stored.effective_state(server.as_deref(), regno.as_deref(), username))
                 .unwrap_or_else(|| {
                     (
                         if server.is_some() {
@@ -749,14 +874,7 @@ impl Core {
         if let Some(student) = student
             && let Some(core) = self.me.get().and_then(Weak::upgrade)
         {
-            let flow = mint_flow_id("access.server_changed");
-            let task_core = core.clone();
-            core.schedule
-                .runtime
-                .spawn(&flow.clone(), async move {
-                    task_core.run_access_gate(student).await;
-                })
-                .detach();
+            core.spawn_access_gate(student, generation, "access.server_changed");
         }
     }
 
@@ -812,7 +930,9 @@ impl Core {
                 .read_access_cached()
                 .map(Arc::unwrap_or_clone)
                 .unwrap_or_default();
-            let (flags, msg) = stored.effective_state(Some(&server), regno.as_deref());
+            let username = (!is_demo).then_some(student.as_str());
+            let (flags, msg) =
+                stored.effective_state(Some(&server), regno.as_deref(), username);
             // Upgrades from <=3.2.5 have no `access.json` yet but already hold `semester.json`
             // (gated students never reach the semester picker, and sign-out / switch deletes it).
             // Admit them provisionally in memory so an offline first launch never locks them out.
@@ -939,7 +1059,7 @@ impl Core {
         }
         match serde_json::from_value::<AccessAnswer>(raw) {
             Ok(answer) => {
-                self.apply_access_answer(generation, &server, regno.as_deref(), answer);
+                self.apply_access_answer(generation, &server, regno.as_deref(), answer, false);
             }
             Err(error) => {
                 warn!(%error, "unexpected access:check payload");
@@ -1030,6 +1150,7 @@ impl Core {
                                 &server,
                                 regno.as_deref(),
                                 answer,
+                                true,
                             );
                         })
                         .detach();

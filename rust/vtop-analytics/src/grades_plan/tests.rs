@@ -559,7 +559,10 @@ fn details_split_sections_and_shorten_cutoffs() {
         [
             ("ETH", "13.5 / 15", 2),
             ("ELA", "45 / 50", 1),
-            ("TH", "", 1)
+            // No weighted mark sent: derived 40/50 × 10, as in
+            // `marks::Assessment`, not an empty total under a
+            // posted score.
+            ("TH", "8 / 10", 1)
         ]
     );
     assert_eq!(details.grand_total, "88.5");
@@ -743,6 +746,13 @@ fn numbers_read_like_flutter() {
     assert_eq!(short_range("<=50"), "≤50");
     assert_eq!(short_range("below 50"), "<50");
     assert_eq!(short_range(">88"), ">88");
+    assert_eq!(short_range("above 83"), ">83");
+    assert_eq!(short_range("up to 50"), "≤50");
+    assert_eq!(short_range("<88 and >=83"), "83–88");
+    assert_eq!(plain_number("-0"), "0");
+    // A real zero credit count stays, with or without its unit.
+    let zero = history(vec![record("CSE1001", "TH", "0 credits", "S", "Jan-2026")]);
+    assert_eq!(zero.sessions[0].courses[0].credits, Some(0.0));
     assert_eq!(short_range("fail"), "fail");
     assert_eq!(short_range(">=.5"), "≥.5");
     assert_eq!(exam_month_key("Jan-999999999"), i32::MIN);
@@ -841,4 +851,106 @@ fn weighted_total_absent_corrupt_and_denominatorless_rows() {
     // Drift-scale totals stay bounded labels, never 309 digits or " / ".
     assert!(one_decimal(1e308).len() < 20);
     assert!(plain_number("1e308").len() < 20);
+}
+
+#[test]
+fn round2_blank_codes_sessions_and_sections() {
+    // Blank codes lend no credits: a blank-coded semester course
+    // is unpriced, not priced on a blank-coded history course.
+    let summary = semester_summary(
+        vec![course("", "S"), course("CSE2001", "A")],
+        Some(history(vec![
+            record("", "TH", "4", "S", "Jan-2026"),
+            record("CSE2001", "TH", "3", "A", "jan-2026"),
+        ])),
+    );
+    assert_eq!(summary.course_credits, [None, Some(3.0)]);
+    assert_eq!(summary.gpa, Some(9.0));
+    // Case-variant months are one session.
+    let merged = history(vec![
+        record("CSE2001", "TH", "3", "A", "Jan-2026"),
+        record("MAT1001", "TH", "3", "B", "jan-2026"),
+    ]);
+    assert_eq!(merged.sessions.len(), 1);
+    assert_eq!(merged.sessions[0].gpa, Some(8.5));
+    // A whitespace semester id falls back; case-variant and blank
+    // sections merge/fall back instead of splitting totals.
+    let grades = Grades::new(
+        GradeViewData {
+            courses: Vec::new(),
+            semesters: Vec::new(),
+            semester_id: "  ".into(),
+            update_time: 0,
+        },
+        "AP1",
+    );
+    assert_eq!(grades.semester_id, "AP1");
+    let mark = |title: &str, weighted: &str| GradeDetailMark {
+        serial: String::new(),
+        mark_title: title.into(),
+        max_mark: "50".into(),
+        weightage: "10".into(),
+        status: String::new(),
+        scored_mark: "40".into(),
+        weightage_mark: weighted.into(),
+    };
+    let details = GradeDetails::from(GradeDetailsData {
+        semester_id: "AP1".into(),
+        course_id: "C1".into(),
+        class_number: String::new(),
+        class_course_type: " TH ".into(),
+        grand_total: String::new(),
+        marks: vec![
+            mark("ETH • CAT-1", "8"),
+            mark("eth • CAT-2", "9"),
+            mark("• Quiz", "7"),
+        ],
+        grade_ranges: Vec::new(),
+        update_time: 0,
+    });
+    let sections: Vec<_> = details
+        .sections
+        .iter()
+        .map(|s| (s.title.as_str(), s.total.as_str()))
+        .collect();
+    assert_eq!(sections, [("ETH", "17 / 20"), ("TH", "7 / 10")]);
+    assert_eq!(details.sections[1].marks[0].title, "Quiz");
+}
+
+#[test]
+fn weighted_total_needs_a_score_and_no_invented_max() {
+    let mark = |title: &str, scored: &str, max: &str, weightage: &str, weighted: &str| {
+        GradeDetailMark {
+            serial: String::new(),
+            mark_title: title.into(),
+            max_mark: max.into(),
+            weightage: weightage.into(),
+            status: String::new(),
+            scored_mark: scored.into(),
+            weightage_mark: weighted.into(),
+        }
+    };
+    let details = GradeDetails::from(GradeDetailsData {
+        semester_id: " AP1 ".into(),
+        course_id: " C1 ".into(),
+        class_number: String::new(),
+        class_course_type: "TH".into(),
+        grand_total: String::new(),
+        marks: vec![
+            // A stray weighted mark with no scored mark is no gain.
+            mark("TH • Quiz", "", "50", "10", "8"),
+            // Obtained-only (no max printed): no derivation from an
+            // invented maximum, and no fake zero in the denominator.
+            mark("TH • Internal", "18", "", "10", ""),
+            // A blank title is still a posted component: 25/50 × 10.
+            mark("TH • ", "25", "50", "10", ""),
+        ],
+        grade_ranges: Vec::new(),
+        update_time: 0,
+    });
+    assert_eq!(details.sections[0].total, "5 / 10");
+    assert_eq!(
+        (details.semester_id.as_str(), details.course_id.as_str()),
+        ("AP1", "C1")
+    );
 }

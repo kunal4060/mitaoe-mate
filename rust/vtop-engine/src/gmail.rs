@@ -130,12 +130,14 @@ impl OtpCodes for GmailCodes {
         // Record such mails as handed out and keep looking, bounded so a
         // mailbox full of duplicate OTP mails cannot spin here.
         for _ in 0..=MAX_DUPLICATE_CODES {
+            // Skip every mail already handed out, not only the ones the
+            // caller lists as tried: re-reading one can only hand back
+            // the same code again.
             let skip: HashSet<String> = self
                 .handed_out
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .iter()
-                .filter(|(code, _)| tried.contains(code))
                 .map(|(_, message_id)| message_id.clone())
                 .collect();
             let left = deadline.map_or(remaining, |end| {

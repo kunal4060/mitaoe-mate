@@ -846,3 +846,74 @@ fn a_panic_reading_the_carried_jar_leaves_the_session_before_live() {
         Some("JSESSIONID=new")
     );
 }
+
+#[test]
+fn a_panic_moving_cookies_into_the_store_is_redone_on_retry() {
+    let (port, shared) = PanicClear::new();
+    let before = SessionCookies::new(test_clock());
+    before.set_cookies(VTOP, &["JSESSIONID=before; Path=/vtop"]);
+    before.activate(&shared, true);
+    let signing_in = SessionCookies::new(test_clock());
+    signing_in.set_cookies(VTOP, &["JSESSIONID=new; Path=/vtop"]);
+
+    // The move panics in the port's clear, after `signing_in` took the
+    // store and `before` was revoked: the old cookies are still in there,
+    // but the new session must neither read nor persist them.
+    port.arm();
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        signing_in.activate(&shared, true);
+    }));
+    assert!(panicked.is_err());
+    assert!(signing_in.is_shared());
+    assert_eq!(signing_in.header_for(VTOP), None);
+    assert!(!before.is_shared());
+
+    // Retrying the activation redoes the whole move instead of seeing
+    // "already this store's session" and inheriting the old cookies.
+    signing_in.activate(&shared, true);
+    assert_eq!(port.cookie(VTOP.into()).as_deref(), Some("JSESSIONID=new"));
+    assert_eq!(
+        signing_in.header_for(VTOP).as_deref(),
+        Some("JSESSIONID=new")
+    );
+}
+
+#[test]
+fn a_panicking_clear_does_not_unblock_a_pending_move() {
+    let (port, shared) = PanicClear::new();
+    let before = SessionCookies::new(test_clock());
+    before.set_cookies(VTOP, &["JSESSIONID=before; Path=/vtop"]);
+    before.activate(&shared, true);
+    let signing_in = SessionCookies::new(test_clock());
+    signing_in.set_cookies(VTOP, &["JSESSIONID=new; Path=/vtop"]);
+
+    // The move panics in the port's clear: `pending` blocks the new
+    // session from the previous one's cookies still in the store.
+    port.arm();
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        signing_in.activate(&shared, true);
+    }));
+    assert!(panicked.is_err());
+    assert_eq!(signing_in.header_for(VTOP), None);
+
+    // A clear that itself panics must not end the pending move: the old
+    // cookies are still there and still not this session's to read.
+    port.arm();
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        signing_in.clear();
+    }));
+    assert!(panicked.is_err());
+    assert_eq!(signing_in.header_for(VTOP), None);
+    signing_in.set_cookies(VTOP, &["JSESSIONID=fresh; Path=/vtop"]);
+    assert_eq!(signing_in.header_for(VTOP), None);
+
+    // The retried clear lands, ends the pending move, and the session
+    // can store its own cookies again.
+    signing_in.clear();
+    assert_eq!(port.cookie(VTOP.into()), None);
+    signing_in.set_cookies(VTOP, &["JSESSIONID=fresh; Path=/vtop"]);
+    assert_eq!(
+        signing_in.header_for(VTOP).as_deref(),
+        Some("JSESSIONID=fresh")
+    );
+}

@@ -484,6 +484,13 @@ object VtopCookies : CookiePort {
                         now,
                     )
                 ) continue
+                // While the load is deferred the file may still hold this name
+                // at a longer path; that stale copy must not be added beside
+                // the read-back value whether it created or updated the entry
+                // here (an entry first stored by setCookies while deferred
+                // never recorded the name, so the stale longer-path copy
+                // would sort first and shadow the rotated value).
+                if (!loaded) deferredMergedNames += name
                 if (existing != null) {
                     // A read-back confirms the value, it does not extend the
                     // cookie's life; only an already-expired entry starts a
@@ -496,10 +503,6 @@ object VtopCookies : CookiePort {
                     }
                 } else {
                     if (entries.size >= MAX_ENTRIES) continue
-                    // Landed at "/" without seeing the persisted jar (load still
-                    // deferred): the file's path-scoped entry for this name is
-                    // this same cookie's stale copy, not a distinct cookie.
-                    if (!loaded) deferredMergedNames += name
                     val key = Key(host, "/", name)
                     // The read-back carries no attributes, so a cookie first seen
                     // here may be the server's HttpOnly session cookie (set
@@ -533,8 +536,8 @@ object VtopCookies : CookiePort {
                 generation++
                 storeVersion++
                 storeFile?.let { f ->
-                    runCatching { f.delete() }
-                    runCatching { File(f.parentFile, "${f.name}.tmp").delete() }
+                    destroy(f)
+                    destroy(File(f.parentFile, "${f.name}.tmp"))
                 }
             }
         }
@@ -552,6 +555,15 @@ object VtopCookies : CookiePort {
          * and any previous sealed file (itself expiry-bounded) is left as is.
          * Caller must hold [lock].
          */
+        /** Deletes [f]; if the delete fails, truncates it first so no session
+         * material survives a sign-out clear to resurrect on next launch. */
+        private fun destroy(f: File) {
+            if (runCatching { f.delete() }.getOrDefault(false) || !f.exists()) return
+            runCatching { f.writeText("") }
+            runCatching { f.delete() }
+            if (f.exists()) Log.warn("cookies", "jar file could not be removed")
+        }
+
         private fun flushLocked(): Boolean {
             // The persisted jar could not be opened yet: writing now would
             // overwrite the sealed session we have not read. In-memory cookies
@@ -561,8 +573,8 @@ object VtopCookies : CookiePort {
             val now = nowMs()
             entries.values.removeAll { it.expired(now) }
             if (entries.isEmpty()) {
-                runCatching { file.delete() }
-                return true
+                destroy(file)
+                return !file.exists()
             }
             return runCatching {
                 file.parentFile?.mkdirs()
@@ -658,6 +670,9 @@ object VtopCookies : CookiePort {
             if (parts.size != 8) return null
             val dec = Base64.getDecoder()
             fun unb64(s: String) = String(dec.decode(s), Charsets.UTF_8)
+            // Flags are exactly "0"/"1": anything else is a corrupt line, not
+            // a Secure/HttpOnly cookie silently downgraded to false.
+            if (parts[4] !in setOf("0", "1") || parts[5] !in setOf("0", "1") || parts[6] !in setOf("0", "1")) return null
             return runCatching {
                 Entry(
                     domain = unb64(parts[0]),

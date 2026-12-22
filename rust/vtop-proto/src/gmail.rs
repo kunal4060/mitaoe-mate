@@ -178,6 +178,29 @@ pub fn address(from: &str) -> &str {
     }
 }
 
+/// Whether the part is an attachment (`Content-Disposition: attachment`),
+/// whatever its media type: a `text/plain` attachment is not the mail body.
+fn is_attachment(part: &Part) -> bool {
+    part.headers
+        .as_deref()
+        .unwrap_or_default()
+        .iter()
+        .any(|header| {
+            header
+                .name
+                .as_deref()
+                .is_some_and(|name| name.eq_ignore_ascii_case("content-disposition"))
+                && header.value.as_deref().is_some_and(|value| {
+                    value
+                        .split(';')
+                        .next()
+                        .unwrap_or_default()
+                        .trim()
+                        .eq_ignore_ascii_case("attachment")
+                })
+        })
+}
+
 fn is_quoted_printable(part: &Part) -> bool {
     part.headers
         .as_deref()
@@ -218,6 +241,7 @@ fn payload_text(message: &Message) -> String {
         });
         let data = part.body.as_ref().and_then(|body| body.data.as_deref());
         if is_text
+            && !is_attachment(part)
             && let Some(data) = data.filter(|data| !data.is_empty())
             && let Some(bytes) = base64_url(data.trim_end_matches('=').as_bytes())
         {
@@ -242,14 +266,16 @@ fn payload_text(message: &Message) -> String {
     text
 }
 
-/// Snippet plus every decoded body part; HTML parts as their text.
+/// Every decoded body part, then the snippet; HTML parts as their text.
+/// Body first, as in [`otp`]: Gmail truncates the snippet, which can cut a
+/// confirmation code or link mid-token, and the truncated copy must not
+/// win over the full one in the body.
 fn message_text(message: &Message) -> String {
-    let mut text = String::new();
+    let mut text = payload_text(message);
     if let Some(snippet) = &message.snippet {
         text.push_str(&crate::parser::html::decode_entities(snippet));
         text.push('\n');
     }
-    text.push_str(&payload_text(message));
     text
 }
 
@@ -353,11 +379,32 @@ fn hex(byte: u8) -> Option<u8> {
         .and_then(|digit| u8::try_from(digit).ok())
 }
 
-/// The first run of exactly six ASCII digits.
+/// The first standalone run of exactly six ASCII digits. A run glued to
+/// letters (`ABC123456`, `123456XYZ`) is part of some other identifier,
+/// not a code standing on its own.
 pub fn first_six_digit_code(text: &str) -> Option<String> {
-    text.split(|c: char| !c.is_ascii_digit())
-        .find(|run| run.len() == 6)
-        .map(str::to_string)
+    let bytes = text.as_bytes();
+    let mut start = 0;
+    while start < bytes.len() {
+        if !bytes.get(start).is_some_and(u8::is_ascii_digit) {
+            start += 1;
+            continue;
+        }
+        let mut end = start;
+        while bytes.get(end).is_some_and(u8::is_ascii_digit) {
+            end += 1;
+        }
+        let glued_before = start
+            .checked_sub(1)
+            .and_then(|at| bytes.get(at))
+            .is_some_and(u8::is_ascii_alphanumeric);
+        let glued_after = bytes.get(end).is_some_and(u8::is_ascii_alphanumeric);
+        if end - start == 6 && !glued_before && !glued_after {
+            return text.get(start..end).map(str::to_string);
+        }
+        start = end;
+    }
+    None
 }
 
 /// Extracts a VTOP OTP from plain email text: first checks the token right after
@@ -394,14 +441,19 @@ fn labeled_otp_code(text: &str) -> Option<String> {
                     continue;
                 };
                 token = next.trim_start_matches(':');
-            }
-            // Legacy sentences like "your OTP is 401295. Valid 5 min." end a numeric code with `.`.
-            if let Some(digits) = token.strip_suffix('.')
-                && !digits.is_empty()
-                && digits.bytes().all(|b| b.is_ascii_digit())
+            } else if token
+                .get(..3)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("is:"))
             {
-                token = digits;
+                // "is:code" with no space after the colon.
+                token = token.get(3..).unwrap_or_default().trim_start_matches(':');
             }
+            // Sentence punctuation around the code is not part of it:
+            // "your OTP is 401295. Valid 5 min.", "is: jut94h+J*N.",
+            // "is (401295)." all carry the code inside the punctuation.
+            token = token
+                .trim_start_matches(['"', '\'', '(', '[', '{'])
+                .trim_end_matches(['.', ',', ';', ':', ')', ']', '}', '"', '\'']);
             if OtpCode::is_valid(token) && !is_plain_prose(token) {
                 return Some(token.to_owned());
             }
@@ -686,6 +738,38 @@ mod tests {
     }
 
     #[test]
+    fn a_text_attachment_is_not_read_as_the_body() {
+        let message = mail(
+            VTOP,
+            "",
+            serde_json::json!([
+                {
+                    "mimeType": "text/plain",
+                    "headers": [{
+                        "name": "Content-Disposition",
+                        "value": "attachment; filename=\"notes.txt\""
+                    }],
+                    "body": {"data": encode("ref 111111")}
+                },
+                {"mimeType": "text/plain", "body": {"data": encode("Your OTP is 401295")}}
+            ]),
+        );
+        assert_eq!(otp(&message, SINCE).as_deref(), Some("401295"));
+    }
+
+    #[test]
+    fn labeled_code_sentence_punctuation_is_not_part_of_the_code() {
+        assert_eq!(
+            extract_otp_code("Your One-Time Password is:jut94h+J*N.").as_deref(),
+            Some("jut94h+J*N")
+        );
+        assert_eq!(
+            extract_otp_code("Your OTP is (401295).").as_deref(),
+            Some("401295")
+        );
+    }
+
+    #[test]
     fn wrong_sender() {
         let message = mail(
             "someone@example.com",
@@ -837,6 +921,42 @@ mod tests {
             Some("654321")
         );
         assert_eq!(first_six_digit_code("no code 12345"), None);
+        // Glued to letters, a run is part of another identifier.
+        assert_eq!(
+            first_six_digit_code("ref ABC123456 then 654321").as_deref(),
+            Some("654321")
+        );
+        assert_eq!(first_six_digit_code("ref 123456XYZ"), None);
+    }
+
+    #[test]
+    fn a_truncated_snippet_does_not_win_over_the_confirm_body() {
+        // The snippet is cut mid-code and mid-link; the body carries both
+        // in full, and the full copies are the ones handed back.
+        let message: Message = serde_json::from_value(serde_json::json!({
+            "internalDate": "1763700000000",
+            "snippet": "confirmation code: 98765 https://mail.google.com/mail/vf-abc",
+            "payload": {
+                "mimeType": "multipart/alternative",
+                "headers": [
+                    {"name": "Subject", "value": "Gmail Forwarding Confirmation"},
+                    {"name": "From", "value": "forwarding-noreply@google.com"}
+                ],
+                "parts": [{
+                    "mimeType": "text/plain",
+                    "body": {"data": encode(
+                        "confirmation code: 987654321\nhttps://mail.google.com/mail/vf-abcdef"
+                    )}
+                }]
+            }
+        }))
+        .unwrap();
+        let confirm = gmail_confirm(&message, SINCE).unwrap();
+        assert_eq!(confirm.code.as_deref(), Some("987654321"));
+        assert_eq!(
+            confirm.link.as_deref(),
+            Some("https://mail.google.com/mail/vf-abcdef")
+        );
     }
 
     #[test]

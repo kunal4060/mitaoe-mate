@@ -48,6 +48,24 @@ class RegistrationWriteSeamTest {
     }
 
     @Test
+    fun servedStateReasonBeatsTheFeatureFlag() {
+        // Flag off (the shipped state) must not tell an already-registered or
+        // closed-form student to go register in the portal.
+        assertEquals(
+            "Already registered in the ERP — nothing to submit.",
+            registrationUnavailableReason(RegistrationFormStateUi.AlreadyRegistered, demoAccount = false),
+        )
+        assertEquals(
+            "Registration is not open in the ERP right now.",
+            registrationUnavailableReason(RegistrationFormStateUi.Closed, demoAccount = false),
+        )
+        assertEquals(
+            "Registration from the app is not switched on yet. Use the ERP portal.",
+            registrationUnavailableReason(RegistrationFormStateUi.Open, demoAccount = false),
+        )
+    }
+
+    @Test
     fun openFormWithSelectionIsTheOnlyOffer() {
         assertTrue(
             registrationSubmitOffer(
@@ -67,6 +85,23 @@ class RegistrationWriteSeamTest {
         )
         assertNull(
             registrationUnavailableReason(RegistrationFormStateUi.Open, demoAccount = false, writeEnabled = true),
+        )
+    }
+
+    @Test
+    fun negativeSelectionAndDemoReasonNeverOfferSubmit() {
+        // A corrupt/negative count is not a selection.
+        assertFalse(
+            registrationSubmitOffer(
+                RegistrationFormStateUi.Open,
+                selectionCount = -1,
+                demoAccount = false,
+                writeEnabled = true,
+            ),
+        )
+        assertEquals(
+            "Registration is not available on the demo account.",
+            registrationUnavailableReason(RegistrationFormStateUi.Open, demoAccount = true, writeEnabled = true),
         )
     }
 

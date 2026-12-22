@@ -353,11 +353,12 @@ impl State {
     fn debug_assert_invariants(&self) {
         self.link.debug_assert_invariants();
         // `close` alone may exceed the cap, by the `Closed` it owes every
-        // subscriber on top of the subscribe errors already queued.
+        // subscriber (and the socket's `Close`) on top of the subscribe
+        // errors already queued.
         debug_assert!(
             self.io.len()
                 <= if self.link.is_closed() {
-                    MAX_IO_QUEUE + MAX_SUBSCRIPTIONS
+                    MAX_IO_QUEUE + MAX_SUBSCRIPTIONS + 1
                 } else {
                     MAX_IO_QUEUE
                 }
@@ -630,7 +631,11 @@ impl ConvexClient {
             self.drop_socket(&mut state, now, "InactiveServer".into());
         }
         let busy = state.pending > 0 || !state.subscriptions.is_empty();
-        if state.link.is_open() && !busy && now >= state.last_used_ms.saturating_add(IDLE_MS) {
+        // Idle applies in every link state, not only `Open`: a client nobody
+        // is using whose handshake never completes (or whose server stays
+        // down) would otherwise reconnect forever, waking the phone on every
+        // backoff, instead of going quiet until the next call.
+        if !busy && !state.link.is_idle() && now >= state.last_used_ms.saturating_add(IDLE_MS) {
             info!("convex socket idle");
             Self::close_socket(&mut state, Link::Idle);
             state.last_close_reason = "Idle".into();
@@ -644,7 +649,7 @@ impl ConvexClient {
             .then_some(state.last_server_ms.saturating_add(SILENCE_MS));
         let reconnect = state.link.reconnect_at();
         let idle =
-            (state.link.is_open() && !busy).then_some(state.last_used_ms.saturating_add(IDLE_MS));
+            (!busy && !state.link.is_idle()).then_some(state.last_used_ms.saturating_add(IDLE_MS));
         let next = silence.into_iter().chain(reconnect).chain(idle).min();
         self.finish_quietly(state, false);
         next
@@ -655,6 +660,11 @@ impl ConvexClient {
     pub fn set_auth(&self, jwt: Option<String>) {
         let _entered = self.span.enter();
         let mut state = self.state();
+        if state.link.is_closed() {
+            // A closed client sends nothing again; storing the JWT would
+            // only keep a live credential in memory for no purpose.
+            return;
+        }
         let token = jwt.map_or(AuthenticationToken::None, AuthenticationToken::User);
         state.base.set_auth(token);
         state.auth_changed = true;
@@ -1059,6 +1069,15 @@ impl ConvexClient {
         let _entered = self.span.enter();
         let mut state = self.state();
         if let Some(subscription) = state.subscriptions.remove(&id) {
+            // Updates already queued for this subscription are not
+            // delivered after it ends (a drainer stuck elsewhere
+            // would otherwise call back into a watch its owner has
+            // torn down). Only when the subscription was live: after
+            // `close`, the queued `Closed` for this id is a one-shot
+            // query's only answer and must stay.
+            state
+                .io
+                .retain(|entry| !matches!(entry, Io::Update(Some(queued), ..) if *queued == id));
             state.base.unsubscribe(subscription.subscriber);
             // The watch kept the socket busy until now: the idle grace
             // runs from its end, not from when it was subscribed.
@@ -1158,25 +1177,40 @@ impl ConvexClient {
             return;
         }
         info!("convex client closed");
+        // Drop the JWT with the socket: a closed client never reconnects,
+        // so keeping the credential in the base state only retains it in
+        // memory. (`close_socket` below clears the queued `Authenticate`.)
+        state.base.set_auth(AuthenticationToken::None);
+        // A queued update with no subscription behind it is a subscribe
+        // error, already that caller's terminal answer and owed no
+        // `Closed` of its own. Take those out before `close_socket`:
+        // queueing the socket's `Close` into a full queue would shed one
+        // of them to make room, hanging that caller (see `push_io`).
+        let mut kept: VecDeque<Io> = VecDeque::new();
+        let mut rest: VecDeque<Io> = VecDeque::new();
+        for entry in state.io.drain(..) {
+            match entry {
+                Io::Update(None, ..) => kept.push_back(entry),
+                entry => rest.push_back(entry),
+            }
+        }
+        state.io = rest;
         Self::close_socket(&mut state, Link::Closed);
         state.base.cancel_requests();
         // Queued subscription updates/auth-errors are superseded by
         // `Closed`; dropping them (keeping the socket's `Close`) plus the
         // subscription cap guarantees every subscriber's `Closed` fits the
         // queue unshed — a shed one would hang a one-shot query awaiting its
-        // answer. A queued update with no subscription behind it is a
-        // subscribe error, already that caller's terminal answer and owed
-        // no `Closed` of its own, so it is kept (ahead of the `Closed`s, so
-        // a blocking subscriber cannot starve it): the queue may then hold
-        // up to a cap of those plus a cap of `Closed`s, once, while it
-        // drains. Only the newest socket's `Close` is kept: older queued
-        // closes are already-stale sockets (the shedding tradeoff above),
-        // and keeping them all could still overflow the queue past the cap.
-        let mut kept: VecDeque<Io> = VecDeque::new();
+        // answer. The subscribe errors taken out above are kept ahead of
+        // the `Closed`s, so a blocking subscriber cannot starve them: the
+        // queue may then hold up to a cap of those plus a cap of `Closed`s
+        // and the socket's `Close`, once, while it drains. Only the newest
+        // socket's `Close` is kept: older queued closes are already-stale
+        // sockets (the shedding tradeoff above), and keeping them all
+        // could still overflow the queue past the cap.
         let mut newest_close = None;
         for entry in state.io.drain(..) {
             match entry {
-                Io::Update(None, ..) => kept.push_back(entry),
                 Io::Close(_) => newest_close = Some(entry),
                 _ => {}
             }
@@ -1189,7 +1223,7 @@ impl ConvexClient {
             let update = Io::Update(Some(id), subscription.on_update, Err(CallError::Closed));
             state.io.push_back(update);
         }
-        debug_assert!(state.io.len() <= MAX_IO_QUEUE + MAX_SUBSCRIPTIONS);
+        debug_assert!(state.io.len() <= MAX_IO_QUEUE + MAX_SUBSCRIPTIONS + 1);
         self.finish(state);
     }
 }

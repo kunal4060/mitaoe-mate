@@ -557,44 +557,96 @@ fn pop_implied(
 /// `display:none` / `visibility:hidden`. Attribute values are only
 /// inspected for hidden-ness, never read as data.
 fn tag_is_hidden(inner: &str) -> bool {
+    // Proper attribute parse: `hidden`/`display:none` spelled
+    // inside another attribute's value (`title="hidden"`) is not
+    // hiding, and must not suppress a visible widget.
     let bytes = inner.as_bytes();
-    // Whitespace-free lowercase scan for the style forms.
-    let squashed: String = inner
-        .chars()
-        .filter(|ch| !ch.is_whitespace())
-        .map(|ch| ch.to_ascii_lowercase())
-        .collect();
-    if squashed.contains("display:none") || squashed.contains("visibility:hidden") {
-        return true;
-    }
-    if squashed.contains("aria-hidden=\"true\"")
-        || squashed.contains("aria-hidden='true'")
-        || squashed.contains("aria-hidden=true")
+    let mut index = 0;
+    // Skip the tag name.
+    while bytes
+        .get(index)
+        .is_some_and(|b| !b.is_ascii_whitespace() && *b != b'/')
     {
-        return true;
+        index += 1;
     }
-    // A bare `hidden` attribute or class token: preceded by whitespace
-    // or a quote, followed by whitespace, `=`, a quote, or the end.
-    let needle = b"hidden";
-    if bytes.len() < needle.len() {
-        return false;
-    }
-    (0..=bytes.len() - needle.len()).any(|index| {
-        bytes
-            .get(index..index + needle.len())
-            .is_some_and(|slice| slice.eq_ignore_ascii_case(needle))
-            && (index == 0
-                || matches!(
-                    bytes.get(index - 1),
-                    Some(b' ' | b'\t' | b'\n' | b'\r' | b'"' | b'\'')
-                ))
-            && bytes.get(index + needle.len()).is_none_or(|byte| {
+    while index < bytes.len() {
+        while bytes
+            .get(index)
+            .is_some_and(|b| b.is_ascii_whitespace() || *b == b'/')
+        {
+            index += 1;
+        }
+        if index >= bytes.len() {
+            break;
+        }
+        let name_start = index;
+        while bytes
+            .get(index)
+            .is_some_and(|b| !b.is_ascii_whitespace() && *b != b'=' && *b != b'/')
+        {
+            index += 1;
+        }
+        let name = inner.get(name_start..index).unwrap_or_default();
+        while bytes.get(index).is_some_and(|b| b.is_ascii_whitespace()) {
+            index += 1;
+        }
+        let mut value = "";
+        if bytes.get(index) == Some(&b'=') {
+            index += 1;
+            while bytes.get(index).is_some_and(|b| b.is_ascii_whitespace()) {
+                index += 1;
+            }
+            match bytes.get(index) {
+                Some(quote @ (b'"' | b'\'')) => {
+                    let start = index + 1;
+                    let tail = inner.get(start..).unwrap_or_default();
+                    let end = tail.find(*quote as char).unwrap_or(tail.len());
+                    value = tail.get(..end).unwrap_or_default();
+                    index = start + end + 1;
+                }
+                Some(_) => {
+                    let start = index;
+                    while bytes
+                        .get(index)
+                        .is_some_and(|b| !b.is_ascii_whitespace())
+                    {
+                        index += 1;
+                    }
+                    value = inner.get(start..index).unwrap_or_default();
+                }
+                None => {}
+            }
+        }
+        if name.eq_ignore_ascii_case("hidden") {
+            return true;
+        }
+        if name.eq_ignore_ascii_case("aria-hidden")
+            && value.trim().eq_ignore_ascii_case("true")
+        {
+            return true;
+        }
+        if name.eq_ignore_ascii_case("style") {
+            let squashed: String = value
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .map(|c| c.to_ascii_lowercase())
+                .collect();
+            if squashed.contains("display:none") || squashed.contains("visibility:hidden") {
+                return true;
+            }
+        }
+        if name.eq_ignore_ascii_case("class")
+            && value.split_whitespace().any(|token| {
                 matches!(
-                    byte,
-                    b' ' | b'\t' | b'\n' | b'\r' | b'=' | b'"' | b'\'' | b'/'
+                    token.to_ascii_lowercase().as_str(),
+                    "hidden" | "d-none" | "sr-only" | "visually-hidden"
                 )
             })
-    })
+        {
+            return true;
+        }
+    }
+    false
 }
 
 // ---------------------------------------------------------------------
@@ -749,7 +801,17 @@ fn classify_label_rest(rest: &str) -> NodeKind {
 /// (`Assignments: Pending`) is a status, not a count claim, and does
 /// not anchor.
 fn count_token_outcome(token: &str) -> NodeKind {
-    if token.is_empty() || token.contains(' ') {
+    if token.is_empty() {
+        return NodeKind::Other;
+    }
+    // `Assignments: 0 pending` — the same count-plus-word shape
+    // `classify_count_node` accepts standalone; rejecting it here
+    // left a printed count unanchored (layout error) purely
+    // because the label shared its node.
+    if let Some((head, word)) = token.split_once(' ') {
+        if word.eq_ignore_ascii_case("pending") || word.eq_ignore_ascii_case("due") {
+            return count_token_outcome(head);
+        }
         return NodeKind::Other;
     }
     if is_absent_token(token) {

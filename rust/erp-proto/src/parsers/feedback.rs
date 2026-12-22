@@ -68,6 +68,7 @@ struct Cell {
     text: String,
     header: bool,
     colspan: usize,
+    rowspan: usize,
     /// Text exceeded the per-cell cap and was truncated; a truncated
     /// value must never be stored as if it were the printed one.
     oversized: bool,
@@ -193,6 +194,14 @@ impl FeedbackTable {
         // header still anchors when no table is open, e.g. after the
         // previous grid's `</table>`.)
         let may_anchor = self.labels.is_none() || cells.iter().all(|cell| cell.header);
+        if (self.labels.is_some() || (may_anchor && header_labels(cells).is_some()))
+            && cells.iter().any(|cell| cell.rowspan != 1)
+        {
+            return Err(ErpError::layout(
+                PAGE,
+                "feedback table carries a rowspan cell — columns would shift",
+            ));
+        }
         if may_anchor && let Some(labels) = header_labels(cells) {
             // An anchored header opens (or re-opens, for a second
             // grid) the feedback table. An oversized header cell
@@ -313,11 +322,28 @@ impl FeedbackTable {
 }
 
 fn is_no_records(text: &str) -> bool {
+    // Exact empty-state phrasing only. A prefix/contains match
+    // also swallows message rows that are not empty at all
+    // (`Notice: record submitted`, `No feedback submitted yet`)
+    // and would silently empty the list instead of drifting.
     let normalised = normalise_header(text);
-    normalised.starts_with("no")
-        && ["record", "data", "feedback", "form"]
-            .iter()
-            .any(|word| normalised.contains(word))
+    matches!(
+        normalised.as_str(),
+        "norecord"
+            | "norecords"
+            | "norecordfound"
+            | "norecordsfound"
+            | "norecordtodisplay"
+            | "norecordstodisplay"
+            | "nodata"
+            | "nodatafound"
+            | "nodatatodisplay"
+            | "nofeedback"
+            | "nofeedbackform"
+            | "nofeedbackforms"
+            | "recordnotfound"
+            | "recordsnotfound"
+    )
 }
 
 /// Walk the body's table rows in document order, feeding each to
@@ -341,6 +367,8 @@ fn parse_real_table(html: &str) -> ErpResult<Vec<RecordRow>> {
     // rendered value; the unselected choices are not data.
     let mut in_select = false;
     let mut option_selected = false;
+    let mut elem_stack: Vec<(String, bool)> = Vec::new();
+    let mut hidden_depth = 0usize;
     let mut index = 0;
     while index < bytes.len() {
         if bytes.get(index) != Some(&b'<') {
@@ -348,7 +376,8 @@ fn parse_real_table(html: &str) -> ErpResult<Vec<RecordRow>> {
                 .get(index..)
                 .and_then(|tail| tail.find('<'))
                 .map_or(bytes.len(), |offset| index + offset);
-            if let (Some(builder), Some(text)) = (&mut cell, html.get(index..end))
+            if hidden_depth == 0
+                && let (Some(builder), Some(text)) = (&mut cell, html.get(index..end))
                 && (!in_select || option_selected)
             {
                 builder.push_text(text);
@@ -372,7 +401,12 @@ fn parse_real_table(html: &str) -> ErpResult<Vec<RecordRow>> {
         };
         let inner = html.get(index + 1..tag_end).unwrap_or_default();
         let (closing, name) = tag_name(inner);
-        if !closing && matches!(name.as_str(), "script" | "style" | "title") {
+        if !closing
+            && matches!(
+                name.as_str(),
+                "script" | "style" | "title" | "template" | "noscript"
+            )
+        {
             // Raw-text content is text until its closing tag; resume
             // at that tag so the loop consumes it as a plain close.
             let needle = format!("</{name}");
@@ -389,8 +423,10 @@ fn parse_real_table(html: &str) -> ErpResult<Vec<RecordRow>> {
             let needle = "</textarea";
             match lower.get(tag_end..).and_then(|tail| tail.find(needle)) {
                 Some(offset) => {
-                    if let (Some(builder), Some(text)) =
-                        (&mut cell, html.get(tag_end + 1..tag_end + offset))
+                    if hidden_depth == 0
+                        && !is_hidden_inner(inner)
+                        && let (Some(builder), Some(text)) =
+                            (&mut cell, html.get(tag_end + 1..tag_end + offset))
                     {
                         builder.push_text(" ");
                         builder.push_text(text);
@@ -401,6 +437,53 @@ fn parse_real_table(html: &str) -> ErpResult<Vec<RecordRow>> {
                 None => break,
             }
             continue;
+        }
+        const VOID: [&str; 14] = [
+            "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param",
+            "source", "track", "wbr",
+        ];
+        if closing {
+            let was_hidden = hidden_depth > 0;
+            if let Some(position) = elem_stack.iter().rposition(|(tag, _)| *tag == name) {
+                hidden_depth -= elem_stack
+                    .get(position..)
+                    .unwrap_or_default()
+                    .iter()
+                    .filter(|(_, hidden)| *hidden)
+                    .count();
+                elem_stack.truncate(position);
+            }
+            if was_hidden {
+                index = tag_end + 1;
+                continue;
+            }
+        } else {
+            let self_hidden = is_hidden_inner(inner);
+            if hidden_depth > 0 || self_hidden {
+                if !VOID.contains(&name.as_str()) {
+                    if elem_stack.len() >= 512 {
+                        return Err(ErpError::layout(
+                            PAGE,
+                            "element nesting exceeds parser cap",
+                        ));
+                    }
+                    elem_stack.push((name.clone(), self_hidden));
+                    if self_hidden {
+                        hidden_depth += 1;
+                    }
+                }
+                index = tag_end + 1;
+                continue;
+            }
+            if !VOID.contains(&name.as_str()) {
+                if elem_stack.len() >= 512 {
+                    return Err(ErpError::layout(
+                        PAGE,
+                        "element nesting exceeds parser cap",
+                    ));
+                }
+                elem_stack.push((name.clone(), false));
+            }
         }
         match (closing, name.as_str()) {
             (false, "tr") => {
@@ -425,6 +508,7 @@ fn parse_real_table(html: &str) -> ErpResult<Vec<RecordRow>> {
                     text: String::new(),
                     header: name == "th",
                     colspan: parse_colspan(inner),
+                    rowspan: parse_rowspan(inner),
                     oversized: false,
                 });
                 in_select = false;
@@ -486,6 +570,7 @@ struct CellBuilder {
     text: String,
     header: bool,
     colspan: usize,
+    rowspan: usize,
     oversized: bool,
 }
 
@@ -508,6 +593,7 @@ impl CellBuilder {
             text: self.text.split_whitespace().collect::<Vec<_>>().join(" "),
             header: self.header,
             colspan: self.colspan,
+            rowspan: self.rowspan,
             oversized: self.oversized,
         }
     }
@@ -561,31 +647,80 @@ fn tag_name(inner: &str) -> (bool, String) {
     (closing, name)
 }
 
-/// `colspan` value from a cell tag's attributes, clamped by the
-/// caller-side expansion; absent/malformed reads as 1.
-fn parse_colspan(inner: &str) -> usize {
+/// One span attribute from a cell tag: `None` absent, `Some(1..)`
+/// as printed, `Some(usize::MAX)` present-but-malformed. The name
+/// must sit at an attribute boundary, not inside another name
+/// (`data-colspan`) or a quoted value (`title="colspan=9"`).
+fn parse_span(inner: &str, attr_name: &str) -> Option<usize> {
     let lower = inner.to_ascii_lowercase();
-    let Some(pos) = lower.find("colspan") else {
-        return 1;
+    let bytes = lower.as_bytes();
+    let mut from = 0;
+    let rest = loop {
+        let Some(rel) = lower.get(from..).and_then(|tail| tail.find(attr_name)) else {
+            return None;
+        };
+        let pos = from + rel;
+        let before_ok = pos == 0
+            || bytes
+                .get(pos - 1)
+                .is_some_and(|b| b.is_ascii_whitespace() || *b == b'/');
+        let after = lower
+            .get(pos + attr_name.len()..)
+            .unwrap_or_default()
+            .trim_start();
+        let in_quotes = {
+            let mut quote: Option<u8> = None;
+            for byte in bytes.get(..pos).unwrap_or_default() {
+                match quote {
+                    Some(open) if *byte == open => quote = None,
+                    Some(_) => {}
+                    None if matches!(byte, b'"' | b'\'') => quote = Some(*byte),
+                    None => {}
+                }
+            }
+            quote.is_some()
+        };
+        if before_ok && !in_quotes && after.starts_with('=') {
+            break after;
+        }
+        from = pos + attr_name.len();
     };
-    let rest = lower.get(pos + "colspan".len()..).unwrap_or_default();
-    let rest = rest.trim_start();
-    let Some(rest) = rest.strip_prefix('=') else {
-        return 1;
-    };
+    let rest = rest.strip_prefix('=')?;
     let digits: String = rest
         .trim_start()
         .trim_start_matches(['"', '\''])
         .chars()
         .take_while(char::is_ascii_digit)
         .collect();
-    digits.parse().unwrap_or(1)
+    Some(
+        digits
+            .parse::<usize>()
+            .ok()
+            .filter(|span| *span > 0)
+            .unwrap_or(usize::MAX),
+    )
 }
 
-/// True when the tag carries attribute `name` (a name at an
-/// attribute position, not the same word inside a quoted value).
-fn has_attribute(inner: &str, name: &str) -> bool {
-    let bytes = inner.as_bytes();
+fn parse_colspan(inner: &str) -> usize {
+    // Malformed colspan is 1; the width checks catch the drift.
+    parse_span(inner, "colspan")
+        .filter(|span| *span != usize::MAX)
+        .unwrap_or(1)
+}
+
+fn parse_rowspan(inner: &str) -> usize {
+    // Malformed rowspan is spanned, never silently one row.
+    parse_span(inner, "rowspan").unwrap_or(1)
+}
+
+/// `hidden` attribute / inline hiding style / hiding class.
+fn is_hidden_inner(inner: &str) -> bool {
+    let lower = inner.to_ascii_lowercase();
+    let squashed: String = lower.chars().filter(|c| !c.is_whitespace()).collect();
+    if squashed.contains("display:none") || squashed.contains("visibility:hidden") {
+        return true;
+    }
+    let bytes = lower.as_bytes();
     let mut quote: Option<u8> = None;
     let mut index = 0;
     while index < bytes.len() {
@@ -596,24 +731,24 @@ fn has_attribute(inner: &str, name: &str) -> bool {
                 quote = bytes.get(index).copied();
             }
             None => {
-                let at_name = inner
-                    .get(index..index + name.len())
-                    .is_some_and(|word| word.eq_ignore_ascii_case(name));
-                let before_ok = index == 0
-                    || bytes
-                        .get(index - 1)
-                        .is_some_and(|b| b.is_ascii_whitespace() || *b == b'/');
-                let after_ok = bytes
-                    .get(index + name.len())
-                    .is_none_or(|b| b.is_ascii_whitespace() || matches!(b, b'=' | b'/'));
-                if at_name && before_ok && after_ok {
+                if lower.get(index..index + 6) == Some("hidden")
+                    && (index == 0
+                        || bytes
+                            .get(index - 1)
+                            .is_some_and(|b| b.is_ascii_whitespace() || *b == b'/'))
+                    && bytes.get(index + 6).is_none_or(|b| {
+                        b.is_ascii_whitespace() || matches!(b, b'=' | b'/' | b'>')
+                    })
+                {
                     return true;
                 }
             }
         }
         index += 1;
     }
-    false
+    lower
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+        .any(|token| matches!(token, "d-none" | "sr-only" | "visually-hidden"))
 }
 
 /// Decode the entities a rendered cell can carry, exactly once

@@ -184,6 +184,11 @@ internal class VtopIosBrowser(
     // press's pending flag, or pop the screen that replaced this one.
     private var backSequence = 0
     private var openSequence = 0
+    // The document whose ready report anchored activity reporting: a delayed
+    // activity/login report from the previous document must not move requests
+    // or trigger a re-login on the page that replaced it. Cleared at every
+    // page start; reports before the new document's ready still count.
+    private var activityDocId: String? = null
     private var pendingOpenReady = false
 
     /** The one web view, made on first use: a host recreated around it gets the same view and page back. */
@@ -264,6 +269,8 @@ internal class VtopIosBrowser(
         address = null
         blockedNotice = null
         blockedRecoveryUrl = null
+        activityDocId = null
+        innerAtTop = true
         purgeBlockedPages()
     }
 
@@ -302,6 +309,7 @@ internal class VtopIosBrowser(
         // payment route, never a userinfo-disguised host.
         val start = NSURL.URLWithString(session.startUrl)
         if (start == null || !isVtop(start) || isPaymentLikeVtopUrl(session.startUrl)) {
+            cancelMenu()
             pendingOpenReady = false
             opening = false
             reopenArmedHome = false
@@ -320,6 +328,7 @@ internal class VtopIosBrowser(
         // page. Armed now, not in the sync callback: when no view exists yet,
         // create() makes the Home load and the reopen must already be set.
         purgeBlockedPages()
+        cancelMenu()
         reopen = page
         reopenArmedHome = true
         opening = true
@@ -462,7 +471,7 @@ internal class VtopIosBrowser(
         // Payment pages are never listed, from the cache or the page: the script excludes
         // them and this filter refuses them again if one slips through. The
         // cache may answer while open() syncs; the page itself may not be read.
-        sidebar?.filter { vtopMenuUrlAllowed(it.url) }?.filterNot(::isBlockedPage)?.takeIf { it.isNotEmpty() }?.let {
+        sidebar?.filter { vtopMenuUrlAllowed(it.url) }?.filterNot(::isBlockedPage)?.filterNot { isVtopDownloadMenuUrl(it.url) }?.takeIf { it.isNotEmpty() }?.let {
             sidebar = it
             return done(it)
         }
@@ -482,7 +491,7 @@ internal class VtopIosBrowser(
                 // the cap first, never scanned or stored whole.
                 VtopPage(link.text("url").take(2049), link.text("title").take(200), link.text("section").take(200))
                     .takeIf { vtopMenuUrlAllowed(it.url) && it.title.isNotEmpty() }
-            }.filterNot(::isBlockedPage)
+            }.filterNot(::isBlockedPage).filterNot { isVtopDownloadMenuUrl(it.url) }
             // Cache only if the student is still on the page this was read from.
             if (pages.isNotEmpty() && epoch == navEpoch) sidebar = pages
             done(pages)
@@ -491,15 +500,25 @@ internal class VtopIosBrowser(
 
     /** Opens sidebar page [url], showing a notice if ERP no longer exposes it. */
     override fun openMenu(url: String) {
-        if (opening) return
+        if (opening) {
+            // The sync's Home load will not open this page: say so instead of
+            // swallowing the tap (the search sheet has already closed).
+            showToast("ERP is signing in", "Please try opening that page again in a moment.")
+            return
+        }
         val web = view ?: return
+        // An explicit open cancels a pending reopen, as on Android: a failed
+        // or superseded open would otherwise leave it to yank the student
+        // away on the next page that finishes.
+        val pendingReopen = reopen
+        reopen = null
         // A payment page is never opened, however it was asked for: search, a recent page
         // recorded before the exclusion, or reopening. The script refuses it by title too.
         if (paymentLikeMenuUrl(url)) {
             cancelMenu()
             return paymentBlocked("openMenu")
         }
-        val known = sidebar.orEmpty() + history + listOfNotNull(page, reopen)
+        val known = sidebar.orEmpty() + history + listOfNotNull(page, pendingReopen)
         if (known.any { it.url == url && isBlockedPage(it) }) {
             cancelMenu()
             return paymentBlocked("openMenu")
@@ -507,6 +526,11 @@ internal class VtopIosBrowser(
         // Bounded and ERP-relative (or ERP https) like every other menu url:
         // a stored recent must not hand the page an unbounded script string,
         // and a `javascript:`/`//evil` data-url is never a menu page.
+        // A download menu item is not a page to open (search refuses it too).
+        if (isVtopDownloadMenuUrl(url)) {
+            cancelMenu()
+            return menuFailed()
+        }
         if (!vtopMenuUrlAllowed(url)) return menuFailed()
         if (web.URL?.let(::isVtop) != true) return menuFailed()
         navEpoch++
@@ -529,7 +553,12 @@ internal class VtopIosBrowser(
     }
 
     private fun cancelMenuObserver() {
-        view?.evaluateJavaScript("window.__mateMenuObserver && window.__mateMenuObserver();", null)
+        // ERP's document only, as on Android: off ERP there is no observer of
+        // ours to cancel, and the snippet would invoke whatever function a
+        // foreign page planted under that name.
+        val web = view ?: return
+        if (web.URL?.let(::isVtop) != true) return
+        web.evaluateJavaScript("window.__mateMenuObserver && window.__mateMenuObserver();", null)
     }
 
     private fun menuFailed() {
@@ -548,8 +577,16 @@ internal class VtopIosBrowser(
      * view's own history. [done] gets false when there was nothing to go back to.
      */
     override fun back(done: (Boolean) -> Unit) {
-        if (opening) return done(true)
+        // No step back is possible while cookies sync, but the arrow is the
+        // only way out of the screen: unhandled closes it instead of
+        // swallowing every tap until the sync (or its timeout) lands.
+        if (opening) return done(false)
         val web = view ?: return done(false)
+        // Stepping back is the student moving on, as on Android: a pending
+        // reopen must not pull them forward again, and a pending menu wait
+        // must not click its target over the page backed to.
+        reopen = null
+        cancelMenu()
         if (web.URL?.let(::isVtop) != true) {
             val target = previousDocument()
             if (target != null) web.goToBackForwardListItem(target)
@@ -620,7 +657,7 @@ internal class VtopIosBrowser(
             menuTarget = null
         }
         if (reopen != null && reopen?.url != url) reopen = null
-        if (url.contains("/download", ignoreCase = true)) return
+        if (isVtopDownloadMenuUrl(url)) return
         // Menu urls are ERP-relative ('' is Home). An absolute off-ERP,
         // protocol-relative, backslash/control-carrying or non-web url is not
         // a menu page and is never recorded, reopened or offered as a recent.
@@ -691,9 +728,23 @@ internal class VtopIosBrowser(
     }
 
     private fun activity(event: Map<*, *>) {
+        val docId = event["id"] as? String ?: ""
+        if (docId.isNotEmpty() && activityDocId != null && docId != activityDocId) return
+        if (event["type"] == "ready" && docId.isNotEmpty()) activityDocId = docId
         when (event["type"]) {
             "activity" -> requests = event.number("active").coerceIn(0L, 999L).toInt()
-            "ready" -> whenSignedIn(then = onAuthenticated)
+            "ready" -> {
+                // Ready carries that document's own active count: taking it
+                // stops a delayed report leaving busy stuck above zero.
+                requests = event.number("active").coerceIn(0L, 999L).toInt()
+                // Reopen at ready or at finish, whichever proves signed-in
+                // first: finish alone left it pending when the sidebar
+                // rendered late, to yank the student on a later page.
+                whenSignedIn {
+                    onAuthenticated()
+                    reopenPending()
+                }
+            }
             // A request inside the page landed on the login page: the session ran out while browsing.
             "login" -> {
                 Log.info(VTOP_LOG_SRC, "login page in request", flow)
@@ -749,6 +800,7 @@ internal class VtopIosBrowser(
         menuRequest = null
         menuTarget = null
         restoring = null
+        activityDocId = null
         pageStart = nanoTime()
         pageLoading = true
         requests = 0
@@ -758,6 +810,20 @@ internal class VtopIosBrowser(
         blockedNotice = null
         innerAtTop = true
         if (trackingProgress != web) trackProgress(web)
+    }
+
+    /** Reopens the interrupted page once signed-in is proved; never a payment page. */
+    private fun reopenPending() {
+        val target = reopen?.takeIf { it.url.isNotEmpty() }
+        reopen = null
+        when {
+            target == null -> {}
+            isBlockedPage(target) -> paymentBlocked("reopen")
+            else -> {
+                Log.info(VTOP_LOG_SRC, "reopen page", flow, mapOf("menu" to vtopUrlPath(target.url)))
+                openMenu(target.url)
+            }
+        }
     }
 
     private fun finished(web: WKWebView) {
@@ -779,17 +845,7 @@ internal class VtopIosBrowser(
         web.evaluateJavaScript(VtopScripts.preferences(dark, compact, desktop), null)
         whenSignedIn(stale = { reopen = null }) {
             onAuthenticated()
-            // Reopening after sign-in or a reload never reopens a payment page.
-            val target = reopen?.takeIf { it.url.isNotEmpty() }
-            reopen = null
-            when {
-                target == null -> {}
-                isBlockedPage(target) -> paymentBlocked("reopen")
-                else -> {
-                    Log.info(VTOP_LOG_SRC, "reopen page", flow, mapOf("menu" to vtopUrlPath(target.url)))
-                    openMenu(target.url)
-                }
-            }
+            reopenPending()
         }
     }
 
@@ -1104,8 +1160,14 @@ internal class VtopIosBrowser(
             val web = view ?: return
             if (pan.state == UIGestureRecognizerStateBegan) pulling = pulling(pan, web)
             if (!pulling) return
-            val distance = (pan.translationInView(web).useContents { y } * UIScreen.mainScreen.scale).toFloat().coerceAtLeast(0f)
+            val translation = pan.translationInView(web).useContents { x to y }
+            val distance = (translation.second * UIScreen.mainScreen.scale).toFloat().coerceAtLeast(0f)
             val moving = pan.state == UIGestureRecognizerStateBegan || pan.state == UIGestureRecognizerStateChanged
+            // A sideways drag (a wide table) is the page's, not a pull.
+            if (moving && abs(translation.first) > 8.0 && abs(translation.first) > abs(translation.second)) {
+                pulling = false
+                return onPullEnd(0f)
+            }
             if (moving && pan.numberOfTouches <= 1uL) return onPull(distance)
             pulling = false
             onPullEnd(if (pan.state == UIGestureRecognizerStateEnded) distance else 0f)
@@ -1230,7 +1292,10 @@ internal fun vtopInViewSchemeAllowed(url: NSURL, mainFrame: Boolean, download: B
 internal fun vtopDownloadAllowed(mainFrame: Boolean, url: NSURL?): Boolean =
     (mainFrame || url?.let(::isVtop) == true) && !isPaymentLikeVtopUrl(url?.absoluteString.orEmpty())
 
-private fun isLogin(url: NSURL) = url.path.orEmpty().startsWith("/vtop/login")
+// Segment-exact, as Android/scripts judge it: a prefix match also claimed
+// /vtop/loginHistory-style pages, bouncing the student into a re-login.
+private fun isLogin(url: NSURL): Boolean =
+    url.path == "/vtop/login" || url.path?.startsWith("/vtop/login/") == true
 
 private fun Any?.isTrue(): Boolean = (this as? NSNumber)?.boolValue == true
 

@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import mitaoemate.core.AcademicCalendar
 import mitaoemate.core.CalendarDay
+import mitaoemate.data.AppStore
 import mitaoemate.data.Settings
 import mitaoemate.data.rememberPage
 import mitaoemate.observability.Log
@@ -38,11 +39,25 @@ import mitaoemate.ui.SemesterPicker
 
 @Composable
 fun CalendarScreen() {
-    var viewed by remember(SemesterChoice.selected) { mutableStateOf("") }
-    val page = rememberPage<AcademicCalendar>(PageId.Calendar, item = viewed)
+    // Saveable like Grades/Marks, so rotation or process death keeps the
+    // semester being viewed, and keyed on the account: the saveable-state
+    // holder outlives sign-out, so unkeyed state would restore under the
+    // next account signed in on this device. Keyed on the global selection
+    // too, so a change there still resets to the default.
+    val account = AppStore.view.account.username
+    var viewed by rememberSaveable(account, SemesterChoice.selected) { mutableStateOf("") }
+    // A restored pick can name a semester the current list no longer has
+    // (account switch, ERP drift): SemesterPicker hides itself for an
+    // unknown id and the page would fetch the stale semester with no way
+    // back, so fall back to the selected semester once the list is known.
+    // While the list is still loading the pick is kept, so it applies
+    // when the list lands.
+    val semesters = SemesterChoice.semesters?.items.orEmpty()
+    val activeViewed = viewed.takeIf { it.isNotEmpty() && (semesters.isEmpty() || semesters.any { s -> s.id == it }) }.orEmpty()
+    val page = rememberPage<AcademicCalendar>(PageId.Calendar, item = activeViewed)
     Column(Modifier.fillMaxSize()) {
         DemoDataLabel(Modifier.padding(start = Space.sm, end = Space.sm, top = Space.xs, bottom = Space.xs))
-        SemesterPicker(viewed.ifEmpty { SemesterChoice.selected.orEmpty() }, "calendar") { id ->
+        SemesterPicker(activeViewed.ifEmpty { SemesterChoice.selected.orEmpty() }, "calendar") { id ->
             viewed = id.takeIf { it != SemesterChoice.selected }.orEmpty()
         }
         PageScaffold(
@@ -60,9 +75,10 @@ fun CalendarScreen() {
             loading = { CalendarSkeleton() },
             modifier = Modifier.weight(1f),
         ) {
-            // Its own state per semester: the shown month and day are saved (and reused when the
-            // content outlives a semester switch), so another semester would open on this one's page.
-            key(it.semesterId) { CalendarContent(it) }
+            // Its own state per account and semester: the shown month and day are saved (and
+            // reused when the content outlives a switch), so another semester — or the next
+            // account signed in on this device — would open on this one's page.
+            key(account, it.semesterId) { CalendarContent(it) }
         }
     }
 }
@@ -90,12 +106,18 @@ private fun CalendarContent(cal: AcademicCalendar) {
         // Today in a gap between months opens on the next month to come,
         // not the last one.
         initialMonthIndex(
-            months.map { m -> m.days.minOf { it.day }..m.days.maxOf { it.day } },
+            // Whole calendar months, not the listed span: a partial parse
+            // truncated at the head or tail must not make today in the
+            // missing part look like a gap and open the next month.
+            months.map { m -> fullMonthRange(m.days.minOf { it.day }).first..fullMonthRange(m.days.maxOf { it.day }).last },
             cal.today,
         )
     }
     val pager = rememberPagerState(initial) { months.size }
-    var selected by rememberSaveable { mutableStateOf<Int?>(null) }
+    // Account-keyed like the viewed semester above: saveable state
+    // outlives sign-out in the activity registry.
+    val account = AppStore.view.account.username
+    var selected by rememberSaveable(account) { mutableStateOf<Int?>(null) }
     var how by remember { mutableStateOf("swipe") }
     val scope = rememberCoroutineScope()
     val month = months[pager.currentPage.coerceIn(months.indices)]
@@ -103,7 +125,7 @@ private fun CalendarContent(cal: AcademicCalendar) {
     // refresh that inserts or drops a month before the one being
     // browsed (a partial parse completing) must not shift the pager
     // onto a neighbouring month.
-    var shownKey by rememberSaveable { mutableStateOf<String?>(null) }
+    var shownKey by rememberSaveable(account) { mutableStateOf<String?>(null) }
     LaunchedEffect(months) {
         // A selected day a refresh removed must not linger invisibly
         // (still reported, and reappearing selected if it returns).
@@ -114,7 +136,17 @@ private fun CalendarContent(cal: AcademicCalendar) {
             shownKey = "${month.month}:${month.days.minOf { it.day }}"
             return@LaunchedEffect
         }
-        val idx = months.indexOfFirst { "${it.month}:${it.days.minOf { d -> d.day }}" == shown }
+        var idx = months.indexOfFirst { "${it.month}:${it.days.minOf { d -> d.day }}" == shown }
+        if (idx < 0) {
+            // The shown month's earliest day moved (a partial parse
+            // completing backwards) at the same refresh that inserted
+            // a month before it: the exact key misses, and re-anchoring
+            // on the current index would silently stay on the
+            // neighbouring month. The month name alone still identifies
+            // it when it is unique.
+            val name = shown.substringBefore(':')
+            if (months.count { it.month == name } == 1) idx = months.indexOfFirst { it.month == name }
+        }
         if (idx >= 0) {
             if (idx != pager.currentPage) {
                 how = "refresh"
@@ -135,7 +167,9 @@ private fun CalendarContent(cal: AcademicCalendar) {
             how = "swipe"
         }
     }
-    LaunchedEffect(month, selected) {
+    // daysLeft keyed too: a refresh that only moves it (same month rows)
+    // left the registry reporting the stale count.
+    LaunchedEffect(month, selected, cal.daysLeft) {
         StateRegistry.report(
             "calendar",
             mapOf(

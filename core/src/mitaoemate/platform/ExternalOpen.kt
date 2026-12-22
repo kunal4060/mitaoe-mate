@@ -288,7 +288,11 @@ fun isPaymentLikeUrlTail(tail: String, bareGatewayIsPayment: Boolean = true): Bo
  * Query/fragment are the caller's business: ERP/OAuth tokens live there.
  */
 fun isPaymentLikeHostAndPath(host: String, path: String, bareGatewayIsPayment: Boolean = true): Boolean {
-    val hostAndPath = normalizedPaymentText(host + percentDecoded(path))
+    // The host is percent-decoded like the path: a browser/IDNA layer reads
+    // "%70ayment.example" as the payment host it spells, so the raw spelling
+    // must not slip the token check (the generic opener refuses such hosts
+    // outright, but the share/copy gate judges text a receiver may open).
+    val hostAndPath = normalizedPaymentText(percentDecoded(host) + percentDecoded(path))
     val segments = hostAndPath.lowercase().split(Regex("[^a-z0-9]+")).filter { it.isNotEmpty() }
     if (segments.any { isPaymentSegment(it, segments, bareGatewayIsPayment) || isPayCompoundSegment(it) }) return true
     val squashed = hostAndPath.filter { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' }.lowercase()
@@ -352,7 +356,9 @@ fun isSafeContactUrl(raw: String): Boolean {
             // A '+' is a country-code marker only at the front; one buried in the
             // number is a second number's prefix, not punctuation.
             rest.count { it == '+' } <= 1 && (!rest.contains('+') || rest.startsWith('+')) &&
-            !rest.startsWith("00")
+            // "00" is the international prefix a dialer expands to '+', with
+            // or without a '+' already in front of it ("+0091…" dials India).
+            !rest.startsWith("00") && !rest.startsWith("+00")
         else -> false
     }
 }
@@ -432,7 +438,11 @@ private val SHARE_SECRET_MARKERS = listOf(
     // {"session_id": "…"} / {"refreshToken": "…"} (lowercased here), which
     // the "=" forms never matched.
     "jsessionid", "phpsessid", "asp.net_sessionid", "sessionid", "session_id",
-    "set-cookie", "cookie:", "cookie=", "authorization:", "authorization=", "bearer ",
+    // Quoted/camelCase JSON spellings too: {"cookie":"…"} / {"setCookie":"…"}
+    // carry neither "cookie:" nor "set-cookie", and a bearer token separated
+    // by a tab/newline is the same header "bearer " names.
+    "set-cookie", "setcookie", "\"cookie\"", "cookie:", "cookie=",
+    "authorization:", "authorization=", "bearer ", "bearer\t", "bearer\n", "bearer\r",
     "auth_token", "authtoken", "access_token", "accesstoken", "refresh_token",
     "refreshtoken", "id_token", "client_secret", "clientsecret",
     "api_key", "apikey", "x-api-key", "private_key", "privatekey", "otp_code", "otpcode",
@@ -453,11 +463,15 @@ private val SHARE_SECRET_MARKERS = listOf(
  * share sheet by accident. Deliberately narrow — ordinary prose about passwords in a
  * notice is not this function's business, but a bare credential dump is.
  */
+private val JWT_SHAPE = Regex("eyJ[A-Za-z0-9_-]{8,}\\.")
+
 fun containsShareSecretMarker(text: String): Boolean {
     val lower = text.lowercase()
-    // `eyJ` is a JWT header's base64 start; case-sensitive, so ordinary
-    // words/ids containing "eyj" do not trip it.
-    return "eyJ" in text || SHARE_SECRET_MARKERS.any { it in lower }
+    // `eyJ` is a JWT header's base64 start; case-sensitive, and shaped like
+    // one (base64url run, then the segment dot): a bare substring also
+    // matches ordinary words ("monkeyJump"), and a header with no payload
+    // segment is not a credential.
+    return JWT_SHAPE.containsMatchIn(text) || SHARE_SECRET_MARKERS.any { it in lower }
 }
 
 /** Payment-app deep-link schemes: `upi:mandate?…`, `paytmmp://pay?…`, `tez://upi/pay?…`. */
@@ -536,7 +550,7 @@ fun containsPaymentLink(text: String): Boolean {
             val labels = authority.substringBefore(':').split('.')
             val port = authority.substringAfter(':', missingDelimiterValue = "")
             if (labels.size < 2 || port.any { it !in '0'..'9' } || labels.any { label ->
-                    label.isEmpty() || label.any { it !in 'a'..'z' && it !in 'A'..'Z' && it !in '0'..'9' && it != '-' }
+                    label.isEmpty() || label.any { it !in 'a'..'z' && it !in 'A'..'Z' && it !in '0'..'9' && it != '-' && it != '%' }
                 }
             ) {
                 continue

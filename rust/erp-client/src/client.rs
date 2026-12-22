@@ -156,12 +156,22 @@ impl fmt::Debug for ProfilePhoto {
 /// decoder downstream is the real validator (with its dimension
 /// cap); this only keeps an HTML error page or script-bearing SVG
 /// from ever reaching avatar storage.
-fn looks_like_raster_image(bytes: &[u8]) -> bool {
-    bytes.starts_with(&[0xFF, 0xD8, 0xFF]) // JPEG
-        || bytes.starts_with(b"\x89PNG\r\n\x1a\n") // PNG
-        || bytes.starts_with(b"GIF87a")
-        || bytes.starts_with(b"GIF89a")
-        || (bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP".as_slice()))
+/// The raster format the magic bytes actually are. The returned
+/// photo carries this, never the server's claimed type: a JPEG
+/// served as `image/png` (or octet-stream) must not be stored
+/// under the wrong type.
+fn raster_content_type(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("image/jpeg")
+    } else if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some("image/gif")
+    } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP".as_slice()) {
+        Some("image/webp")
+    } else {
+        None
+    }
 }
 
 /// A fetched captcha challenge awaiting the student. The image is
@@ -340,6 +350,16 @@ impl<T: Transport> ErpClient<T> {
         login_flow: LoginFlow,
         jar: CookieJar,
     ) -> Self {
+        // A jar pinned to another host can never serve or store a
+        // cookie for this origin; starting `Unknown` on it would
+        // claim a restorable session that cannot exist. Drop it
+        // for an empty jar on the pin (as `CookieJar::import`
+        // refuses a host mismatch whole).
+        let jar = if jar.host().eq_ignore_ascii_case(config.origin.host()) {
+            jar
+        } else {
+            CookieJar::new(config.origin.host())
+        };
         let state = if jar.is_empty() {
             SessionState::SignedOut
         } else {
@@ -430,6 +450,16 @@ impl<T: Transport> ErpClient<T> {
                 ))
             })?;
         request.url = pinned;
+        // A request builder must not smuggle its own Cookie (a
+        // second, stale session beside the jar's), Host or
+        // Content-Length past the pin: the jar's cookie is the
+        // only one, and framing headers are the transport's.
+        request.headers.retain(|(name, _)| {
+            !matches!(
+                name.to_ascii_lowercase().as_str(),
+                "cookie" | "host" | "content-length" | "transfer-encoding"
+            )
+        });
         let path = origin.path_of(&request.url);
         if let Some(cookie) =
             self.jar
@@ -481,8 +511,17 @@ impl<T: Transport> ErpClient<T> {
         for _ in 0..=MAX_REDIRECT_HOPS {
             let response = self
                 .hop(Request::get(current.clone()), body_limit, now_unix)
-                .await?;
-            if !(300..400).contains(&response.status) {
+                .await
+                .map_err(|error| match error {
+                    // A GET submitted nothing: its failure is a
+                    // network failure, never the login POST's
+                    // outcome-unknown.
+                    ClientError::OutcomeUnknown => ClientError::Erp(ErpError::NetworkError),
+                    other => other,
+                })?;
+            // Only redirect statuses follow: a 304/300 carrying a
+            // stray Location is the answer, not a hop.
+            if !matches!(response.status, 301 | 302 | 303 | 307 | 308) {
                 return Ok((response, current));
             }
             let Some(location) = response.header("location").map(str::to_string) else {
@@ -514,12 +553,22 @@ impl<T: Transport> ErpClient<T> {
     /// Expiry signal on a fetched page: 401/403, or a bounce back
     /// to the login form. On expiry the menu map dies with the
     /// session; the jar is kept (F-D4 interim).
+    /// Session known dead: menu and every pending write form die
+    /// with it. A fetched OD/improvement form carries session-
+    /// scoped hidden tokens; leaving one submittable after expiry
+    /// would POST a dead session's form. The jar is kept
+    /// (Remember-Me may revive it — F-D4 interim).
+    fn expire_session(&mut self) {
+        self.state = SessionState::Expired;
+        self.menu = MenuMap::default();
+        self.landing_url = None;
+        self.pending_improvement = None;
+        self.pending_od = None;
+    }
+
     fn check_expiry(&mut self, status: u16, html: &str) -> Result<(), ClientError> {
         if status == 401 || status == 403 || page_has_login_form(html) {
-            self.state = SessionState::Expired;
-            self.menu = MenuMap::default();
-            self.landing_url = None;
-            self.pending_improvement = None;
+            self.expire_session();
             return Err(ClientError::Erp(ErpError::SessionExpired));
         }
         Ok(())
@@ -546,6 +595,9 @@ impl<T: Transport> ErpClient<T> {
         solver: &dyn CaptchaSolver,
         now_unix: u64,
     ) -> Result<ChallengeFetch, ClientError> {
+        // A fresh fetch kills the old challenge: if this fetch
+        // fails, the stale form must not stay submittable.
+        self.pending = None;
         let start = self.config.origin.url_for_path(&self.config.login_path);
         let (response, page_url) = self.get_following(&start, now_unix).await?;
         if (500..600).contains(&response.status) {
@@ -563,7 +615,7 @@ impl<T: Transport> ErpClient<T> {
             return Ok(ChallengeFetch::AlreadySignedIn);
         }
         let form = discover_login_form(&html, &page_url, &self.config.origin)?;
-        self.present_challenge(form, page_url, solver, now_unix)
+        self.present_challenge(form, page_url, solver, now_unix, false)
             .await
             .map(ChallengeFetch::Challenge)
     }
@@ -584,13 +636,31 @@ impl<T: Transport> ErpClient<T> {
         page_url: String,
         solver: &dyn CaptchaSolver,
         now_unix: u64,
+        restore_on_failure: bool,
     ) -> Result<LoginChallenge, ClientError> {
         let (captcha_image, captcha_content_type) = match &form.captcha_image_url {
             Some(url) => {
-                let response = self
+                let response = match self
                     .hop(Request::get(url.clone()), MAX_CAPTCHA_IMAGE_BYTES, now_unix)
-                    .await?;
+                    .await
+                {
+                    Ok(response) => response,
+                    Err(error) => {
+                        if restore_on_failure {
+                            // A failed refresh must not destroy the
+                            // challenge the student was answering.
+                            self.pending = Some(PendingChallenge { form, page_url });
+                        }
+                        return Err(match error {
+                            ClientError::OutcomeUnknown => ClientError::Erp(ErpError::NetworkError),
+                            other => other,
+                        });
+                    }
+                };
                 if response.status != 200 {
+                    if restore_on_failure {
+                        self.pending = Some(PendingChallenge { form, page_url });
+                    }
                     return Err(ClientError::Erp(ErpError::ErpServerError(format!(
                         "captcha image fetch answered HTTP {}",
                         response.status
@@ -650,7 +720,7 @@ impl<T: Transport> ErpClient<T> {
                 "this login presents no captcha image".to_string(),
             )));
         }
-        self.present_challenge(pending.form, pending.page_url, solver, now_unix)
+        self.present_challenge(pending.form, pending.page_url, solver, now_unix, true)
             .await
     }
 
@@ -745,6 +815,15 @@ impl<T: Transport> ErpClient<T> {
                     .record_failure(permit, FailureKind::Network, None, now_unix);
                 return Err(ClientError::Erp(ErpError::NetworkError));
             }
+            Err(ClientError::Erp(error @ ErpError::ConfigurationError(_))) => {
+                // hop() refused before sending (off-pin action):
+                // nothing reached the ERP, so this is a network
+                // failure for the gate, not an abandoned attempt
+                // burning the cooldown.
+                self.login_flow
+                    .record_failure(permit, FailureKind::Network, None, now_unix);
+                return Err(ClientError::Erp(error));
+            }
             Err(other) => {
                 // Sent, outcome unknown (or unusable answer): the
                 // ERP may have counted it — abandon cooldown.
@@ -758,7 +837,7 @@ impl<T: Transport> ErpClient<T> {
         // attempt's outcome unconfirmed: abandon, don't guess.
         let (final_response, final_url) = if (300..400).contains(&response.status) {
             match self
-                .follow_post_redirect(response, &pending.page_url, now_unix)
+                .follow_post_redirect(response, &pending.form.action, now_unix)
                 .await
             {
                 Ok(pair) => pair,
@@ -768,7 +847,9 @@ impl<T: Transport> ErpClient<T> {
                 }
             }
         } else {
-            (response, pending.page_url.clone())
+            // The POST answered directly: relative hrefs on it
+            // resolve against the action URL, as in a browser.
+            (response, pending.form.action.clone())
         };
 
         let html = match Self::body_text(&final_response, "login") {
@@ -822,8 +903,23 @@ impl<T: Transport> ErpClient<T> {
         now_unix: u64,
     ) -> Result<(Response, String), ClientError> {
         let mut response = first;
+        // `start_url` is the POST's own URL: a relative Location
+        // resolves against the request URI, not the page that
+        // printed the form.
         let mut current = start_url.to_string();
         for _ in 0..MAX_REDIRECT_HOPS {
+            if matches!(response.status, 307 | 308) {
+                // Following would either re-POST (never) or turn
+                // the write into a GET the server did not ask for.
+                // The outcome is unconfirmed, not a hop to chase.
+                return Err(ClientError::Erp(ErpError::layout(
+                    "login",
+                    "post-submit redirect would repeat the POST; not followed",
+                )));
+            }
+            if !matches!(response.status, 301 | 302 | 303) {
+                return Ok((response, current));
+            }
             let Some(location) = response.header("location").map(str::to_string) else {
                 return Ok((response, current));
             };
@@ -964,7 +1060,7 @@ impl<T: Transport> ErpClient<T> {
         }
         let html = Self::body_text(&response, spec.name)?;
         self.check_expiry(response.status, &html)?;
-        if self.state == SessionState::Unknown {
+        if matches!(self.state, SessionState::Unknown | SessionState::Expired) {
             self.state = SessionState::Active;
             if self.landing_url.is_none() {
                 self.landing_url = Some(page_url.clone());
@@ -1008,7 +1104,9 @@ impl<T: Transport> ErpClient<T> {
         if self.state == SessionState::SignedOut {
             return Err(ClientError::Erp(ErpError::SessionExpired));
         }
-        let Some(src) = photo_src_live(profile_html)? else {
+        // Fail-soft decoration: an unreadable/ambiguous photo
+        // element is the placeholder, never a sync failure.
+        let Ok(Some(src)) = photo_src_live(profile_html) else {
             return Ok(None);
         };
         // Off-pin src (absolute URL to another host): refused before
@@ -1016,14 +1114,14 @@ impl<T: Transport> ErpClient<T> {
         let Some(url) = self.config.origin.resolve(page_url, &src) else {
             return Ok(None);
         };
-        let (response, _) = self
+        let Ok((response, _)) = self
             .get_following_capped(&url, MAX_DOWNLOAD_BODY_BYTES, now_unix)
-            .await?;
+            .await
+        else {
+            return Ok(None);
+        };
         if response.status == 401 || response.status == 403 {
-            self.state = SessionState::Expired;
-            self.menu = MenuMap::default();
-            self.landing_url = None;
-            self.pending_improvement = None;
+            self.expire_session();
             return Err(ClientError::Erp(ErpError::SessionExpired));
         }
         if response.status != 200 || response.body.is_empty() {
@@ -1052,12 +1150,13 @@ impl<T: Transport> ErpClient<T> {
         {
             return Ok(None);
         }
-        if !looks_like_raster_image(&response.body) {
+        let Some(sniffed) = raster_content_type(&response.body) else {
             return Ok(None);
-        }
+        };
+        let _ = content_type;
         Ok(Some(ProfilePhoto {
             bytes: response.body,
-            content_type,
+            content_type: Some(sniffed.to_string()),
         }))
     }
 
@@ -1115,7 +1214,7 @@ impl<T: Transport> ErpClient<T> {
                     ClientError::OutcomeUnknown => ClientError::Erp(ErpError::NetworkError),
                     other => other,
                 })?;
-            if !(300..400).contains(&response.status) {
+            if !matches!(response.status, 301 | 302 | 303 | 307 | 308) {
                 return self.finish_improvement_fetch(response, current);
             }
             let Some(location) = response.header("location").map(str::to_string) else {
@@ -1167,7 +1266,7 @@ impl<T: Transport> ErpClient<T> {
         }
         let html = Self::body_text(&response, "improvement_exam_registration")?;
         self.check_expiry(response.status, &html)?;
-        if self.state == SessionState::Unknown {
+        if matches!(self.state, SessionState::Unknown | SessionState::Expired) {
             self.state = SessionState::Active;
         }
         let discovered_menu = MenuMap::discover(&html, &page_url, &self.config.origin);
@@ -1202,6 +1301,10 @@ impl<T: Transport> ErpClient<T> {
         &mut self,
         selections: &[ImprovementSelection],
     ) -> Result<PreparedImprovementExam, ClientError> {
+        if matches!(self.state, SessionState::SignedOut | SessionState::Expired) {
+            self.pending_improvement = None;
+            return Err(ClientError::Erp(ErpError::SessionExpired));
+        }
         let pending = self.pending_improvement.as_mut().ok_or_else(|| {
             ClientError::Erp(ErpError::InvalidArgument(
                 "no Improvement Exam Registration form fetched; fetch before preparing".to_string(),
@@ -1232,6 +1335,12 @@ impl<T: Transport> ErpClient<T> {
         confirmation: ImprovementConfirmation,
         now_unix: u64,
     ) -> Result<ImprovementSubmitOutcome, ClientError> {
+        if matches!(self.state, SessionState::SignedOut | SessionState::Expired) {
+            // A dead session's form is never POSTed, confirmation
+            // or not; it dies here instead of on the wire.
+            self.pending_improvement = None;
+            return Err(ClientError::Erp(ErpError::SessionExpired));
+        }
         let pending = self.pending_improvement.take().ok_or_else(|| {
             ClientError::Erp(ErpError::InvalidArgument(
                 "no prepared Improvement Exam Registration; fetch and confirm first".to_string(),
@@ -1293,7 +1402,7 @@ impl<T: Transport> ErpClient<T> {
             }
             Err(other) => return Err(other),
         };
-        self.classify_improvement_response(response, &form.page_url, now_unix)
+        self.classify_improvement_response(response, &form.action, now_unix)
             .await
     }
 
@@ -1311,6 +1420,9 @@ impl<T: Transport> ErpClient<T> {
         let mut current = page_url.to_string();
         for _ in 0..=MAX_REDIRECT_HOPS {
             if (300..400).contains(&response.status) {
+                if !matches!(response.status, 301 | 302 | 303 | 307 | 308) {
+                    return Ok(ImprovementSubmitOutcome::OutcomeUnknown);
+                }
                 if matches!(response.status, 307 | 308) {
                     // Following would re-POST the registration.
                     return Ok(ImprovementSubmitOutcome::OutcomeUnknown);
@@ -1353,9 +1465,7 @@ impl<T: Transport> ErpClient<T> {
                 return Ok(ImprovementSubmitOutcome::OutcomeUnknown);
             }
             if response.status == 401 || response.status == 403 {
-                self.state = SessionState::Expired;
-                self.menu = MenuMap::default();
-                self.landing_url = None;
+                self.expire_session();
                 return Ok(ImprovementSubmitOutcome::OutcomeUnknown);
             }
             if (400..500).contains(&response.status) {
@@ -1366,9 +1476,7 @@ impl<T: Transport> ErpClient<T> {
                 Err(_) => return Ok(ImprovementSubmitOutcome::OutcomeUnknown),
             };
             if page_has_login_form(&html) {
-                self.state = SessionState::Expired;
-                self.menu = MenuMap::default();
-                self.landing_url = None;
+                self.expire_session();
                 return Ok(ImprovementSubmitOutcome::OutcomeUnknown);
             }
             return Ok(match classify_response(&html) {
@@ -1451,6 +1559,9 @@ impl<T: Transport> ErpClient<T> {
         if self.state == SessionState::SignedOut {
             return Err(ClientError::Erp(ErpError::SessionExpired));
         }
+        // Any earlier form dies with a fresh fetch: a failed
+        // re-fetch must not leave the stale form submittable.
+        self.pending_od = None;
         let href = self
             .menu
             .resolve("Academic", "Attendance Management", "OD Apply by Student")?
@@ -1464,7 +1575,7 @@ impl<T: Transport> ErpClient<T> {
         }
         let html = Self::body_text(&response, "od_apply")?;
         self.check_expiry(response.status, &html)?;
-        if self.state == SessionState::Unknown {
+        if matches!(self.state, SessionState::Unknown | SessionState::Expired) {
             self.state = SessionState::Active;
             if self.landing_url.is_none() {
                 self.landing_url = Some(page_url.clone());
@@ -1506,6 +1617,10 @@ impl<T: Transport> ErpClient<T> {
         user_confirmed: bool,
         now_unix: u64,
     ) -> Result<OdApplyOutcome, OdApplyError> {
+        if matches!(self.state, SessionState::SignedOut | SessionState::Expired) {
+            self.pending_od = None;
+            return Err(OdApplyError::Erp(ErpError::SessionExpired));
+        }
         let Some(pending) = self.pending_od.as_ref() else {
             return Err(OdApplyError::NoFormFetched);
         };
@@ -1517,12 +1632,9 @@ impl<T: Transport> ErpClient<T> {
         let request = pending.form.build_request(submission)?;
         let permit = self.od_gate.confirm(form_id, user_confirmed)?;
         let pending = self.pending_od.take().ok_or(OdApplyError::NoFormFetched)?;
-        let page_url = request
-            .headers
-            .iter()
-            .find(|(name, _)| name.eq_ignore_ascii_case("referer"))
-            .map(|(_, value)| value.clone())
-            .unwrap_or_default();
+        // Relative redirect Locations resolve against the POST's
+        // own URL, not the Referer page that printed the form.
+        let page_url = request.url.clone();
         debug_assert_eq!(request.method, Method::Post);
         debug_assert!(!request.retry, "OD submit POST is never retryable");
 
@@ -1589,9 +1701,7 @@ impl<T: Transport> ErpClient<T> {
             OdApplyOutcome::Unknown(reason) => {
                 self.od_gate.record(permit, OdGateOutcome::Unknown);
                 if reason == OdUnknownReason::SessionExpired {
-                    self.state = SessionState::Expired;
-                    self.menu = MenuMap::default();
-                    self.landing_url = None;
+                    self.expire_session();
                 }
             }
         }

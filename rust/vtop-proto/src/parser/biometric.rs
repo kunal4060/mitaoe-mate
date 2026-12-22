@@ -38,6 +38,9 @@ fn detect_columns(cells: &[&str]) -> Option<Columns> {
             "sno",
             "serial",
             "serial no",
+            "sr.no",
+            "sr. no",
+            "sr no",
             "#",
         ],
         &["sl.no", "sl. no", "sl no", "s.no", "serial"],
@@ -93,15 +96,31 @@ pub fn parse_biometric(html: &str, requested_date: &str, now_unix: u64) -> Biome
             return;
         };
         let serial = word_text_cow(serial_cell);
-        if serial.eq_ignore_ascii_case("sl.no") || serial.parse::<u32>().is_err() {
+        if serial.eq_ignore_ascii_case("sl.no")
+            || serial.trim_end_matches('.').parse::<u32>().is_err()
+        {
             return;
         }
-        records.push(BiometricRecord {
+        let record = BiometricRecord {
             serial: serial.into_owned(),
             punch_date: word_text(date_cell),
             punch_time: word_text(time_cell),
             venue: word_text(venue_cell),
+        };
+        // A numbered spacer row is not a punch, and a duplicated table
+        // must not double every punch.
+        if record.punch_date.is_empty() && record.punch_time.is_empty() && record.venue.is_empty() {
+            return;
+        }
+        let duplicate = records.iter().any(|seen: &BiometricRecord| {
+            seen.serial == record.serial
+                && seen.punch_date == record.punch_date
+                && seen.punch_time == record.punch_time
+                && seen.venue == record.venue
         });
+        if !duplicate {
+            records.push(record);
+        }
     });
 
     BiometricData {
@@ -118,7 +137,7 @@ mod tests {
     #[test]
     fn parses_vtop_biometric_rows_and_skips_header() {
         let html = r#"<table><tr><td><b>Sl.No</b></td><td>Punch Date</td><td>Punch Time</td><td>Venue</td></tr>
-            <tr><td>1</td><td>18/07/2026</td><td>19:38</td><td>MH2-IN-6-(349)</td></tr></table>"#;
+            <tr><td>1.</td><td>18/07/2026</td><td>19:38</td><td>MH2-IN-6-(349)</td></tr></table>"#;
         let data = parse_biometric(html, "18/07/2026", 0);
         assert_eq!(data.records.len(), 1);
         assert_eq!(data.records[0].punch_time, "19:38");
@@ -128,6 +147,16 @@ mod tests {
         let data = parse_biometric(extra_col, "18/07/2026", 0);
         assert_eq!(data.records.len(), 1);
         assert_eq!(data.records[0].venue, "MH2-IN-6-(349)");
+    }
+
+    #[test]
+    fn duplicated_table_and_numbered_spacer_do_not_invent_punches() {
+        let table = r#"<table><tr><td>Sr. No.</td><td>Punch Date</td><td>Punch Time</td><td>Venue</td></tr>
+            <tr><td>1</td><td>18/07/2026</td><td>19:38</td><td>MH2</td></tr>
+            <tr><td>2</td><td></td><td></td><td></td></tr></table>"#;
+        let data = parse_biometric(&format!("{table}{table}"), "18/07/2026", 0);
+        assert_eq!(data.records.len(), 1);
+        assert_eq!(data.records[0].venue, "MH2");
     }
 
     #[test]

@@ -90,7 +90,10 @@ internal fun ThemeParam.sanitizedOrNull(): ThemeParam? {
         lo = 0f
         hi = 1f
     }
-    val cleanDefault = if (default.isFinite()) default.coerceIn(lo, hi) else lo
+    // NaN default falls to lo; ±∞ clamps to the bound, as DesignConfig.param
+    // resolves the same declared default for the renderer (else the slider
+    // showed lo for a +∞ default the renderer read as hi).
+    val cleanDefault = if (default.isNaN()) lo else default.coerceIn(lo, hi)
     return copy(
         key = cleanKey,
         // Label/unit render in a fixed slider row; bound them like every other
@@ -388,11 +391,15 @@ class ThemeRegistry(packs: List<ThemePack>) {
     fun palette(id: String?): ThemePalette? = id?.let { key -> palettes.firstOrNull { it.id == key } }
 
     fun activeParams(config: DesignConfig): List<ThemeParam> {
+        // Resolve axes from the normalized config, as resolveDesign does: a raw
+        // ID normalized() would rewrite ("a b" -> "ab") otherwise offered the
+        // fallback renderer's sliders for a different active renderer.
+        val clean = config.withoutSaved().normalized()
         val declared = buildList {
-            addAll(surface(config.surfaceId).params)
-            addAll(controls(config.controlsId).params)
-            addAll(navBar(config.navBarId).params)
-            atmosphere(config.atmosphereId)?.let { addAll(it.params) }
+            addAll(surface(clean.surfaceId).params)
+            addAll(controls(clean.controlsId).params)
+            addAll(navBar(clean.navBarId).params)
+            atmosphere(clean.atmosphereId)?.let { addAll(it.params) }
         }.mapNotNull { it.sanitizedOrNull() }
             .distinctBy { it.key }
         // Params past the persistence cap could be slid but never saved; don't
@@ -401,7 +408,7 @@ class ThemeRegistry(packs: List<ThemePack>) {
         // active pack declares, and withParam then refuses every new key, so
         // each offered slider would snap back dead. Keys already stored
         // always update and stay offered; new keys get only the free slots.
-        val stored = config.normalized().params
+        val stored = clean.params
         var freeSlots = (DesignConfig.MAX_PARAMS - stored.size).coerceAtLeast(0)
         return declared.filter { param ->
             param.key in stored || freeSlots-- > 0

@@ -81,11 +81,24 @@ impl Transport for ReqwestTransport {
         };
         let mut builder = self.client.request(method, &request.url);
         for (name, value) in &request.headers {
+            // `builder.header` panics on an invalid name/value; a
+            // cookie/referer value carrying CRLF or non-ASCII must
+            // refuse as never-sent, never crash the login dance.
+            let Ok(name) = reqwest::header::HeaderName::from_bytes(name.as_bytes()) else {
+                return Err(TransportError::new(
+                    TransportErrorKind::InvalidRequest,
+                    "request header name is invalid",
+                ));
+            };
+            let Ok(value) = reqwest::header::HeaderValue::from_str(value) else {
+                return Err(TransportError::new(
+                    TransportErrorKind::InvalidRequest,
+                    "request header value is invalid",
+                ));
+            };
             builder = builder.header(name, value);
         }
-        if !request.body.is_empty() {
-            builder = builder.body(request.body);
-        }
+        builder = builder.body(request.body);
         let mut response = builder.send().await.map_err(classify_error)?;
 
         // Cap up front when the server declares a length, then
@@ -103,14 +116,32 @@ impl Transport for ReqwestTransport {
         let mut headers: Vec<(String, String)> = Vec::new();
         let mut set_cookies: Vec<String> = Vec::new();
         for (name, value) in response.headers() {
+            // Silently truncating could drop a Location/Set-Cookie
+            // past the cap and misread the hop; over-cap is an
+            // unreadable response, not a shorter one.
+            if headers.len() + set_cookies.len() >= MAX_RESPONSE_HEADERS {
+                return Err(TransportError::new(
+                    TransportErrorKind::TooLarge,
+                    "response headers over cap",
+                ));
+            }
             let Ok(value) = value.to_str() else {
+                // A non-UTF8 Location/Set-Cookie cannot be read
+                // faithfully; dropping it would misread the hop
+                // (lost session cookie, lost redirect). Other
+                // headers are diagnostics and may be skipped.
+                if name.as_str().eq_ignore_ascii_case("set-cookie")
+                    || name.as_str().eq_ignore_ascii_case("location")
+                {
+                    return Err(TransportError::sent_unknown(
+                        "ERP answered with an unreadable header",
+                    ));
+                }
                 continue;
             };
             if name.as_str().eq_ignore_ascii_case("set-cookie") {
-                if set_cookies.len() < MAX_RESPONSE_HEADERS {
-                    set_cookies.push(value.to_string());
-                }
-            } else if headers.len() < MAX_RESPONSE_HEADERS {
+                set_cookies.push(value.to_string());
+            } else {
                 headers.push((name.as_str().to_string(), value.to_string()));
             }
         }

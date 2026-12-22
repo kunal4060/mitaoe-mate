@@ -10,6 +10,8 @@ class PdfTableTest {
         var pages = 0
         val texts = mutableListOf<Triple<String, Float, Float>>() // text, x, y
         val widths = mutableListOf<Float>()
+        val styles = mutableListOf<Pair<Float, Boolean>>() // size, bold
+        val rules = mutableListOf<Float>() // rule y
 
         override fun newPage() {
             pages++
@@ -18,9 +20,12 @@ class PdfTableTest {
         override fun text(text: String, x: Float, y: Float, width: Float, size: Float, bold: Boolean, argb: Int) {
             texts += Triple(text, x, y)
             widths += width
+            styles += size to bold
         }
 
-        override fun rule(fromX: Float, toX: Float, y: Float, argb: Int) = Unit
+        override fun rule(fromX: Float, toX: Float, y: Float, argb: Int) {
+            rules += y
+        }
     }
 
     @Test
@@ -73,6 +78,46 @@ class PdfTableTest {
     }
 
     @Test
+    fun `negative and infinite weights fall back and ragged rows keep alignment`() {
+        val canvas = FakeCanvas()
+        // Negative/Infinity weights are malformed like zero/NaN: equal
+        // shares. The ragged row's one cell keeps the first column's width
+        // instead of stretching across the table.
+        canvas.draw(
+            "T",
+            emptyList(),
+            listOf(
+                PdfTable(
+                    "",
+                    listOf("A", "B", "C"),
+                    listOf(-5f, Float.POSITIVE_INFINITY, 1f),
+                    listOf(listOf("1")),
+                ),
+            ),
+        )
+        assertEquals(listOf("T", "A", "B", "C", "1"), canvas.texts.map { it.first })
+        assertTrue(canvas.widths.all { it.isFinite() && it > 0f }, canvas.widths.toString())
+        val header = canvas.texts.subList(1, 4)
+        assertTrue(abs(header[1].second - (40f + 515f / 3f)) < 0.01f, header.toString())
+        assertEquals(header[0].second, canvas.texts[4].second)
+        assertEquals(canvas.widths[1], canvas.widths[4])
+    }
+
+    @Test
+    fun `embedded newlines draw as spaces and many columns clamp at zero width`() {
+        val canvas = FakeCanvas()
+        val header = (1..100).map { "c$it" }
+        canvas.draw("T\nX", listOf("a\rb"), listOf(PdfTable("", header, emptyList(), emptyList())))
+        // One baseline per call: a newline must not draw over the next row.
+        assertEquals("T X", canvas.texts[0].first)
+        assertEquals("a b", canvas.texts[1].first)
+        // 100 columns over 515pt: each cell is narrower than its 8pt
+        // padding, so widths clamp to 0 instead of going negative.
+        assertTrue(canvas.widths.drop(2).all { it == 0f }, canvas.widths.toString())
+        assertTrue(canvas.texts.drop(2).all { it.second in 40f..555f }, canvas.texts.toString())
+    }
+
+    @Test
     fun `many lines paginate instead of walking off the page`() {
         val canvas = FakeCanvas()
         val lines = (1..100).map { "line $it" }
@@ -90,5 +135,13 @@ class PdfTableTest {
         assertEquals(3, canvas.pages)
         assertEquals(rows.map { it[1] }, canvas.texts.map { it.first }.filter { it.startsWith("course ") })
         assertTrue(canvas.texts.all { it.third <= PDF_HEIGHT - 40f }, canvas.texts.maxOf { it.third }.toString())
+        // One rule per drawn row (header + 100), none off the page; the header
+        // is the small bold style and body rows are not bold.
+        assertEquals(101, canvas.rules.size)
+        assertTrue(canvas.rules.all { it in 0f..PDF_HEIGHT.toFloat() }, canvas.rules.toString())
+        val headerStyle = canvas.styles[canvas.texts.indexOfFirst { it.first == "No" }]
+        val rowStyle = canvas.styles[canvas.texts.indexOfFirst { it.first == "course 1" }]
+        assertEquals(8.5f to true, headerStyle)
+        assertEquals(9.5f to false, rowStyle)
     }
 }

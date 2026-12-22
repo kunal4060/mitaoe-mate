@@ -233,8 +233,13 @@ private fun ReleaseRow(release: GuideRelease, shape: Shape, open: Boolean, all: 
             Box(Modifier.size(48.dp).background(if (open) scheme.primary else scheme.secondaryContainer, shape), Alignment.Center) {
                 Text(
                     release.version.substringBeforeLast('.').ifBlank { "—" },
+                    // Remote version text in a fixed 48dp badge: a long one
+                    // wrapped and overflowed the shape instead of ellipsising.
+                    Modifier.padding(horizontal = 4.dp),
                     style = MaterialTheme.typography.labelLargeEmphasized,
                     color = if (open) scheme.onPrimary else scheme.onSecondaryContainer,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
             Column(Modifier.weight(1f)) {
@@ -358,7 +363,7 @@ private val LICENCES = listOf(
         "androidx.compose.material3:material3-android, androidx.core:core-ktx, " +
         "androidx.glance:glance-appwidget, androidx.graphics:graphics-shapes, " +
         "androidx.navigation3:navigation3-runtime, androidx.tracing:tracing, " +
-        "androidx.webkit:webkit, androidx.work:work-runtime, " +
+        "androidx.webkit:webkit, androidx.work:work-runtime-ktx, " +
         "org.jetbrains.androidx.lifecycle:lifecycle-runtime-compose, " +
         "org.jetbrains.androidx.navigation3:navigation3-ui, " +
         "org.jetbrains.compose.material3:material3, " +

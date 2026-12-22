@@ -45,8 +45,15 @@ internal fun CaptureBox(capture: Capture) {
                 layout(0, 0) { placeable.place(0, 0) }
             }
             .drawWithContent {
-                layer.record { this@drawWithContent.drawContent() }
-                recorded.complete(Unit)
+                // A draw failure in the off-screen copy must fail the capture
+                // (the share's toast), not crash the story or hang the await:
+                // only the bitmap conversion below was guarded before.
+                try {
+                    layer.record { this@drawWithContent.drawContent() }
+                    recorded.complete(Unit)
+                } catch (e: Throwable) {
+                    recorded.completeExceptionally(e)
+                }
             },
     ) {
         CompositionLocalProvider(LocalDensity provides Density(WIDTH / DESIGN_WIDTH, 1f), LocalFrame provides shareFrame(capture.context.wallpaper)) {
@@ -54,9 +61,9 @@ internal fun CaptureBox(capture: Capture) {
         }
     }
     LaunchedEffect(capture) {
-        recorded.await()
         // A failed capture reaches the share's toast instead of crashing.
-        attempt { layer.toImageBitmap() }.onSuccess { capture.image.complete(it) }.onFailure { capture.image.completeExceptionally(it) }
+        attempt { recorded.await(); layer.toImageBitmap() }
+            .onSuccess { capture.image.complete(it) }.onFailure { capture.image.completeExceptionally(it) }
     }
 }
 
@@ -70,7 +77,13 @@ internal fun wrappedImageName(semester: String, slide: String, wallpaper: Boolea
     // slide containing "/" must not be able to write outside that root.
     val safeSemester = semester.replace(Regex("[^A-Za-z0-9_-]"), "_")
     val safeSlide = slide.replace(Regex("[^A-Za-z0-9_-]"), "_")
-    return "wrapped-$safeSemester-$safeSlide${if (wallpaper) "-wallpaper" else ""}.png"
+    val full = "wrapped-$safeSemester-$safeSlide${if (wallpaper) "-wallpaper" else ""}.png"
+    // A long opaque semester id must not push the staged file past the
+    // filesystem's name limit; the hash keeps long names distinct.
+    if (full.length <= 120) return full
+    val hash = (semester.hashCode().toUInt().toString(16).padStart(8, '0') +
+        slide.hashCode().toUInt().toString(16).padStart(8, '0') + if (wallpaper) "w" else "s")
+    return full.removeSuffix(".png").take(100) + "-" + hash + ".png"
 }
 
 /**
@@ -90,7 +103,13 @@ internal suspend fun saveImage(image: ImageBitmap, semester: String, semesterNam
     check(bytes.isNotEmpty()) { "couldn't encode PNG" }
     val id = wrappedImageName(semester, slide, wallpaper).removeSuffix(".png")
     val label = if (wallpaper) "$slide wallpaper" else slide
-    Docs.save("Wrapped ${semesterName.ifBlank { semester }} $label.png", "image/png", bytes, source = "wrapped", id = id, flow = flow)
+    // The Docs display name is shown as-is: control/bidi characters in an ERP
+    // semester name could spoof another file's name there (the staged file
+    // name above is already sanitized; this one was not).
+    val shownSemester = semesterName.ifBlank { semester }
+        .filter { it.code >= 0x20 && it.code !in 0x7f..0x9f && it.code != 0x061c && it.code !in 0x200e..0x200f && it.code !in 0x202a..0x202e && it.code !in 0x2066..0x2069 }
+        .replace(Regex("\\s+"), " ").trim().ifBlank { "semester" }
+    Docs.save("Wrapped $shownSemester $label.png", "image/png", bytes, source = "wrapped", id = id, flow = flow)
 }
 
 @Composable

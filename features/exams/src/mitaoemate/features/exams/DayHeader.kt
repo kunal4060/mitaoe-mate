@@ -6,6 +6,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.*
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import mitaoemate.ui.AppTheme
 import mitaoemate.ui.StatusChip
@@ -32,11 +33,20 @@ internal fun DayHeader(day: Int, today: Int, count: Int, modifier: Modifier = Mo
     ) {
         DateBlock(day, tone)
         Spacer(Modifier.width(Space.md))
-        Text(formatDay(day, "EEE d MMM").uppercase(), style = MaterialTheme.typography.titleSmallEmphasized.nums())
+        // Weighted (not fill) with ellipsis: unweighted, the date + chip +
+        // count overflowed the row on narrow screens / large fonts instead
+        // of the date giving way.
+        Text(
+            formatDay(day, "EEE d MMM").uppercase(),
+            Modifier.weight(1f, fill = false),
+            style = MaterialTheme.typography.titleSmallEmphasized.nums(),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
         Spacer(Modifier.width(Space.sm))
         StatusChip(label, tone)
         Spacer(Modifier.weight(1f))
-        if (count > 1) Text("$count exams", style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant)
+        if (count > 1) Text("$count exams", style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant, maxLines = 1)
     }
 }
 

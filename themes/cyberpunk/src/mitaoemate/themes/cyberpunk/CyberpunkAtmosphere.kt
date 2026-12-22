@@ -3,7 +3,7 @@ package mitaoemate.themes.cyberpunk
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
@@ -93,20 +93,30 @@ private fun CyberGridOverlay(modifier: Modifier, intensity: Float) {
     val reduced = isReducedMotion()
 
     // Clock/effect stay composed across intensity 0 so the beam/motes do not jump on re-enable.
-    val clock = remember { mutableFloatStateOf(0f) }
+    // Double, unwrapped: a Float clock wrapped hourly (% 3600) teleported every mote
+    // at once (3600 * rise is not a whole number of screen heights, and the sway /
+    // twinkle phases do not repeat hourly either), while an unwrapped Float loses
+    // frame-sized increments to its ulp within days. Phases are reduced modulo
+    // their own periods at draw time instead.
+    val clock = remember { mutableDoubleStateOf(0.0) }
     LaunchedEffect(reduced, k <= 0.01f) {
         if (reduced || k <= 0.01f) return@LaunchedEffect
         var lastNs = 0L
         while (true) {
             withFrameNanos { now ->
                 if (lastNs != 0L) {
-                    val dt = ((now - lastNs) / 1_000_000_000f).coerceIn(0f, 0.05f)
-                    clock.floatValue = (clock.floatValue + dt) % 3600f
+                    val dt = ((now - lastNs) / 1_000_000_000.0).coerceIn(0.0, 0.05)
+                    clock.doubleValue += dt
                 }
                 lastNs = now
             }
         }
     }
+    // Tuning values arrive sanitised to 0..1, but a non-finite one must not reach
+    // Color.copy as a NaN alpha (the mote pass draws it: NaN fails its <= check).
+    val scan = if (t.scan.isFinite()) t.scan.coerceIn(0f, 1f) else 0f
+    val chroma = if (t.chroma.isFinite()) t.chroma.coerceIn(0f, 1f) else 0f
+    val glow = if (t.glow.isFinite()) t.glow.coerceIn(0f, 1f) else 0f
 
     val gridColor = ink.cyan.copy(alpha = (if (dark) 0.05f else 0.04f) * k)
     val majorColor = ink.cyan.copy(alpha = (if (dark) 0.085f else 0.065f) * k)
@@ -114,12 +124,12 @@ private fun CyberGridOverlay(modifier: Modifier, intensity: Float) {
     val horizonColor = ink.cyan.copy(alpha = (if (dark) 0.18f else 0.12f) * k)
     val bracketColor = ink.cyan.copy(alpha = (if (dark) 0.32f else 0.26f) * k)
     val rulerColor = ink.cyan.copy(alpha = (if (dark) 0.18f else 0.14f) * k)
-    val magentaMark = ink.magenta.copy(alpha = (if (dark) 0.38f else 0.3f) * k * t.chroma)
-    val scanlineColor = Color.Black.copy(alpha = 0.1f * t.scan * k)
-    val beamColor = ink.cyan.copy(alpha = (if (dark) 0.06f else 0.045f) * t.scan * k)
-    val beamLine = ink.cyan.copy(alpha = (if (dark) 0.12f else 0.08f) * t.scan * k)
-    val moteCyan = ink.cyan.copy(alpha = (if (dark) 0.55f else 0.35f) * k * (0.4f + 0.6f * t.glow))
-    val moteMagenta = ink.magenta.copy(alpha = (if (dark) 0.55f else 0.35f) * k * t.chroma)
+    val magentaMark = ink.magenta.copy(alpha = (if (dark) 0.38f else 0.3f) * k * chroma)
+    val scanlineColor = Color.Black.copy(alpha = 0.1f * scan * k)
+    val beamColor = ink.cyan.copy(alpha = (if (dark) 0.06f else 0.045f) * scan * k)
+    val beamLine = ink.cyan.copy(alpha = (if (dark) 0.12f else 0.08f) * scan * k)
+    val moteCyan = ink.cyan.copy(alpha = (if (dark) 0.55f else 0.35f) * k * (0.4f + 0.6f * glow))
+    val moteMagenta = ink.magenta.copy(alpha = (if (dark) 0.55f else 0.35f) * k * chroma)
     val moteCount = (MAX_MOTES * (0.4f + 0.6f * k)).toInt().coerceIn(0, MAX_MOTES)
     if (k <= 0.01f) return
 
@@ -127,19 +137,21 @@ private fun CyberGridOverlay(modifier: Modifier, intensity: Float) {
         modifier.drawWithCache {
             val grid = buildHudGrid(size, this, dark)
             val hair = 0.75.dp.toPx()
+            // Gradient ends stay past their starts even for an empty/tiny size
+            // (horizonY 0), so no brush is built with start == end.
             val topFade = { c: Color ->
-                Brush.verticalGradient(listOf(c, c.copy(alpha = c.alpha * 0.45f), Color.Transparent), startY = 0f, endY = grid.horizonY)
+                Brush.verticalGradient(listOf(c, c.copy(alpha = c.alpha * 0.45f), Color.Transparent), startY = 0f, endY = grid.horizonY.coerceAtLeast(1f))
             }
             val minorBrush = topFade(gridColor)
             val majorBrush = topFade(majorColor)
-            val floorBrush = Brush.verticalGradient(listOf(Color.Transparent, floorColor), startY = grid.horizonY, endY = size.height)
+            val floorBrush = Brush.verticalGradient(listOf(Color.Transparent, floorColor), startY = grid.horizonY, endY = size.height.coerceAtLeast(grid.horizonY + 1f))
             val horizonBrush = Brush.horizontalGradient(listOf(Color.Transparent, horizonColor, Color.Transparent))
             val hairStroke = Stroke(width = hair)
             val majorStroke = Stroke(width = hair * 1.4f)
             val bracketStroke = Stroke(width = 1.2.dp.toPx(), cap = StrokeCap.Butt, join = StrokeJoin.Miter)
             val markSize = 3.dp.toPx()
             val markInset = 12.dp.toPx()
-            val beamH = 120.dp.toPx()
+            val beamH = 120.dp.toPx().coerceAtLeast(1f)
             val sway = 6.dp.toPx()
 
             onDrawBehind {
@@ -157,9 +169,9 @@ private fun CyberGridOverlay(modifier: Modifier, intensity: Float) {
                 }
 
                 // Reading the clock only here keeps per-frame work to a redraw; the paths stay cached.
-                val time = clock.floatValue
+                val time = clock.doubleValue
                 if (beamColor.alpha > ALPHA_EPS) {
-                    val sweep = if (reduced) 0.32f else (time / SWEEP_SECONDS) % 1f
+                    val sweep = if (reduced) 0.32f else ((time / SWEEP_SECONDS) % 1.0).toFloat()
                     val cy = -beamH / 2f + sweep * (size.height + beamH)
                     drawRect(
                         Brush.verticalGradient(
@@ -182,9 +194,9 @@ private fun CyberGridOverlay(modifier: Modifier, intensity: Float) {
                     val m = MOTES[i]
                     val base = if (m.magenta) moteMagenta else moteCyan
                     if (base.alpha <= ALPHA_EPS) continue
-                    val y = (((m.yFrac - time * m.rise) % 1f) + 1f) % 1f * size.height
-                    val x = m.xFrac * size.width + sin(time * 0.3f + m.phase) * sway
-                    val pulse = 0.35f + 0.65f * (0.5f + 0.5f * sin(time * m.twinkle * TWO_PI + m.phase))
+                    val y = ((((m.yFrac - time * m.rise) % 1.0) + 1.0) % 1.0).toFloat() * size.height
+                    val x = m.xFrac * size.width + sin((time * 0.3 + m.phase) % TWO_PI).toFloat() * sway
+                    val pulse = 0.35f + 0.65f * (0.5f + 0.5f * sin((time * m.twinkle * TWO_PI + m.phase) % TWO_PI).toFloat())
                     val d = m.sizeDp.dp.toPx()
                     val c = base.copy(alpha = base.alpha * pulse)
                     drawCircle(c.copy(alpha = c.alpha * 0.25f), radius = d * 2.2f, center = Offset(x, y))

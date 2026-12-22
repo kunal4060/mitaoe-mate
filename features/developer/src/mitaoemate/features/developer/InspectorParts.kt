@@ -88,7 +88,7 @@ internal fun diffMs(later: Long, earlier: Long): Long = when {
  *  newline (or an override) must not forge extra lines in the copied text. */
 internal fun oneLineText(text: String): String = text.map { c ->
     if (c.isISOControl() || c == '\u061C' || c == '\u180E' || c in '\u200B'..'\u200F' ||
-        c in '\u202A'..'\u202E' || c in '\u2060'..'\u2064' || c in '\u2066'..'\u206F' || c == '\uFEFF'
+        c in '\u2028'..'\u202E' || c in '\u2060'..'\u2064' || c in '\u2066'..'\u206F' || c == '\uFEFF'
     ) ' ' else c
 }.joinToString("")
 

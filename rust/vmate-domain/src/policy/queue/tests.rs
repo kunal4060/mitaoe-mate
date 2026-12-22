@@ -549,4 +549,50 @@ fn a_duplicate_start_drops_the_new_ticket_and_keeps_the_live_run() {
         1_000,
     );
     assert!(q.0.succeeded_within(&ap1(PageId::Marks), 60_000, 1_000));
+
+    // A replayed Start carrying the live ticket's own id drops nothing:
+    // Drop names a run by id alone, so it would cancel the live run
+    // while its slot stayed running here.
+    let mut q = Q::default();
+    let (live, _) = q.start(ap1(PageId::Marks));
+    let replay = Ticket {
+        id: live,
+        key: ap1(PageId::Marks),
+        flow: "f.replay".into(),
+        source: RunSource::Screen,
+        priority: None,
+        user: false,
+        has_cache: true,
+        waiters: 1,
+        at: 0,
+        logged: false,
+    };
+    let effects = q.on(QueueEvent::Start(replay), 0);
+    assert!(
+        !effects.contains(&QueueEffect::Drop(live)),
+        "replay dropped the live run: {effects:?}"
+    );
+    assert!(q.0.active(&ap1(PageId::Marks)).is_some_and(|t| t.id == live));
+}
+
+#[test]
+fn sign_out_resets_the_lane_limit_even_when_fetch_lanes_is_zero() {
+    // 0 is a real tunable value: it must not double as the "unset"
+    // marker, or a limit grown by quick fetches survives sign-out.
+    let cfg = QueueConfig {
+        fetch_lanes: 0,
+        lanes_min: 1,
+        lanes_max: 40,
+        ..CONFIG
+    };
+    let mut q = Q::default();
+    q.on_with(shown("marks", true), 0, cfg);
+    assert_eq!(q.0.lanes, 1);
+    q.on_with(fetched(100), 0, cfg);
+    assert_eq!(q.0.lanes, 2);
+    q.on_with(QueueEvent::CancelAll, 0, cfg);
+    assert_eq!(q.0.lanes, 0);
+    assert!(q.0.recent_fetches().is_empty());
+    q.on_with(shown("marks", true), 0, cfg);
+    assert_eq!(q.0.lanes, 1);
 }

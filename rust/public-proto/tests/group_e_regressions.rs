@@ -1039,3 +1039,199 @@ fn study_link_duplicate_url_sees_zero_padded_default_port() {
     );
     assert!(parse_study_links(&body, NOW).is_err(), "same link twice");
 }
+
+#[test]
+fn study_link_duplicate_title_and_url_print_shapes() {
+    // Round 2 shard 60: the title key was ASCII-lowercase only, so
+    // extraction double-spacing / a non-ASCII case pair listed one
+    // link twice; the URL key folded scheme/host/port but not the
+    // spellings a browser folds (empty path, dot segments, escaped
+    // unreserved characters).
+    for rows in [
+        "Mock  PYQ | pyq | https://example.invalid/a | 5 | Mock credit\n\
+         Mock PYQ | pyq | https://example.invalid/b | 5 | Mock credit",
+        "CAFÉ PYQ | pyq | https://example.invalid/a | 5 | Mock credit\n\
+         café pyq | pyq | https://example.invalid/b | 5 | Mock credit",
+        "Mock A | pyq | https://example.invalid | 5 | Mock credit\n\
+         Mock B | pyq | https://example.invalid/ | 5 | Mock credit",
+        "Mock A | pyq | https://example.invalid/x/../pyq | 5 | Mock credit\n\
+         Mock B | pyq | https://example.invalid/pyq | 5 | Mock credit",
+        "Mock A | pyq | https://example.invalid/%70yq | 5 | Mock credit\n\
+         Mock B | pyq | https://example.invalid/pyq | 5 | Mock credit",
+    ] {
+        let body = feed("Published: 2099-07-01", rows);
+        assert!(parse_study_links(&body, NOW).is_err(), "{rows}");
+    }
+    // Kind print shapes still name the known kinds.
+    let body = feed(
+        "Published: 2099-07-01",
+        "Mock PYQ | Previous Year Questions | https://example.invalid/pyq | 6000 | Mock credit\n\
+         Mock CP | cp_reminder | https://example.invalid/cp |  | Mock credit",
+    );
+    let links = parse_study_links(&body, NOW).expect("parses");
+    assert!(links.pyq_count_warning().is_some(), "PYQ kind recognised");
+    assert_eq!(
+        links
+            .by_kind(&public_proto::study_links::StudyLinkKind::CpReminders)
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn cached_study_links_and_mess_menu_recheck_parser_guards() {
+    // Round 2 shard 60: only `deep_link_only` was re-checked on
+    // load, so a cache JSON with a script URL, no credit, a
+    // duplicated link, an undated menu or a duplicated/unknown/
+    // meal-less day loaded as if the parser had blessed it.
+    let link = |title: &str, url: &str, credit: &str| {
+        format!(
+            r#"{{"title":"{title}","kind":"Pyq","url":"{url}","item_count":5,"credit_note":"{credit}","deep_link_only":true}}"#
+        )
+    };
+    let feed_json = |links: String| {
+        format!(
+            r#"{{"source":{{"source_label":"Mock","source_url":null,"published_on":"2099-07-01","fetched_at_unix":1}},"links":[{links}],"fetched_at_unix":1}}"#
+        )
+    };
+    for bad in [
+        feed_json(link("Mock", "javascript:alert(1)", "Mock credit")),
+        feed_json(link("Mock", "https://example.invalid/pyq", "  ")),
+        feed_json(format!(
+            "{},{}",
+            link("Mock A", "https://example.invalid/pyq", "Mock credit"),
+            link("Mock B", "https://example.invalid/%70yq", "Mock credit")
+        )),
+        feed_json(String::new()),
+    ] {
+        assert!(
+            serde_json::from_str::<public_proto::study_links::StudyLinks>(&bad).is_err(),
+            "{bad}"
+        );
+    }
+    let good = feed_json(link("Mock", "https://example.invalid/pyq", "Mock credit"));
+    assert!(serde_json::from_str::<public_proto::study_links::StudyLinks>(&good).is_ok());
+
+    let day = |weekday: &str, breakfast: &str| {
+        format!(
+            r#"{{"weekday":{weekday},"breakfast":{breakfast},"lunch":null,"snacks":null,"dinner":null}}"#
+        )
+    };
+    let menu_json = |year: &str, days: String| {
+        format!(
+            r#"{{"academic_year":"{year}","source":{{"source_label":"Mock","source_url":null,"published_on":"2099-07-01","fetched_at_unix":1}},"days":[{days}],"fetched_at_unix":1}}"#
+        )
+    };
+    for bad in [
+        menu_json("banana", day(r#""Mon""#, r#""Mock Poha""#)),
+        menu_json(
+            "2099-2100",
+            format!(
+                "{},{}",
+                day(r#""Mon""#, r#""Mock Poha""#),
+                day(r#""Mon""#, r#""Mock Upma""#)
+            ),
+        ),
+        menu_json("2099-2100", day(r#"{"Other":"Funday"}"#, r#""Mock Poha""#)),
+        menu_json("2099-2100", day(r#""Mon""#, r#""  ""#)),
+        menu_json("2099-2100", String::new()),
+    ] {
+        assert!(
+            serde_json::from_str::<public_proto::mess::MessMenu>(&bad).is_err(),
+            "{bad}"
+        );
+    }
+    let good = menu_json("2099-2100", day(r#""Mon""#, r#""Mock Poha""#));
+    let menu: public_proto::mess::MessMenu =
+        serde_json::from_str(&good).expect("valid cached menu loads");
+    assert!(!menu.is_complete_week(), "one day is a partial week");
+}
+
+#[test]
+fn study_links_refuse_session_bearing_urls_and_cache_stamp_bypass() {
+    // Round 3 shard 60: a deep-link is persisted and opened later,
+    // so a URL copied out of a signed-in tab (`?token=…`,
+    // `#access_token=…`, `;jsessionid=…`, encoded spellings) must
+    // not persist as a public study link; the source stamp's URL
+    // is held to the same rule, in the parser and on cache load.
+    for url in [
+        "https://example.invalid/pyq?token=abc",
+        "https://example.invalid/pyq#access_token=abc",
+        "https://example.invalid/pyq;jsessionid=abc",
+        "https://example.invalid/pyq?api%5fkey=abc",
+        "https://example.invalid/pyq?next=/notes&sessionId=abc",
+    ] {
+        let body = feed(
+            "Published: 2099-07-01",
+            &format!("Mock PYQ | pyq | {url} | 5 | Mock credit"),
+        );
+        assert!(parse_study_links(&body, NOW).is_err(), "{url}");
+    }
+    let body = "Source: Mock\nSource-Url: https://example.invalid/?token=abc\n\
+                Published: 2099-07-01\n\
+                Mock PYQ | pyq | https://example.invalid/pyq | 5 | Mock credit\n";
+    assert!(parse_study_links(body, NOW).is_err(), "session source-url");
+    // Ordinary query parameters stay.
+    let body = feed(
+        "Published: 2099-07-01",
+        "Mock PYQ | pyq | https://example.invalid/pyq?branch=cse&year=2 | 5 | Mock credit",
+    );
+    assert!(parse_study_links(&body, NOW).is_ok());
+
+    // Cache load: a script/session source URL, a bidi credit note
+    // and an over-cap meal/day list must fail like the parser's.
+    let link = r#"{"title":"Mock","kind":"Pyq","url":"https://example.invalid/pyq","item_count":5,"credit_note":"Mock credit","deep_link_only":true}"#;
+    for source_url in [
+        r#""javascript:alert(1)""#,
+        r#""https://example.invalid/?token=abc""#,
+    ] {
+        let json = format!(
+            r#"{{"source":{{"source_label":"Mock","source_url":{source_url},"published_on":"2099-07-01","fetched_at_unix":1}},"links":[{link}],"fetched_at_unix":1}}"#
+        );
+        assert!(
+            serde_json::from_str::<public_proto::study_links::StudyLinks>(&json).is_err(),
+            "{source_url}"
+        );
+    }
+    let menu = |source: &str, days: &str| {
+        format!(
+            r#"{{"academic_year":"2099-2100","source":{source},"days":[{days}],"fetched_at_unix":1}}"#
+        )
+    };
+    let day =
+        r#"{"weekday":"Mon","breakfast":"Mock Poha","lunch":null,"snacks":null,"dinner":null}"#;
+    // Mess stamp without its mandatory published date, or with a
+    // session source URL, does not load.
+    for source in [
+        r#"{"source_label":"Mock","source_url":null,"published_on":null,"fetched_at_unix":1}"#,
+        r#"{"source_label":"Mock","source_url":"https://example.invalid/?token=abc","published_on":"2099-07-01","fetched_at_unix":1}"#,
+    ] {
+        assert!(
+            serde_json::from_str::<public_proto::mess::MessMenu>(&menu(source, day)).is_err(),
+            "{source}"
+        );
+    }
+    let good_source = r#"{"source_label":"Mock","source_url":null,"published_on":"2099-07-01","fetched_at_unix":1}"#;
+    // Eight day rows and a bidi meal cell are corrupt, not a week.
+    let eight = vec![day; 8].join(",");
+    assert!(
+        serde_json::from_str::<public_proto::mess::MessMenu>(&menu(good_source, &eight)).is_err()
+    );
+    let bidi_day = "{\"weekday\":\"Mon\",\"breakfast\":\"Mock \\u202eahop\",\"lunch\":null,\"snacks\":null,\"dinner\":null}";
+    assert!(
+        serde_json::from_str::<public_proto::mess::MessMenu>(&menu(good_source, bidi_day)).is_err()
+    );
+}
+
+#[test]
+fn pyq_count_warning_sees_every_pyq_link() {
+    // Round 3 shard 60: only the first counted PYQ link was
+    // checked, so a verified first link hid a drifted second one.
+    let body = feed(
+        "Published: 2099-07-01",
+        "Mock PYQ A | pyq | https://example.invalid/a | 5,795 | Mock credit\n\
+         Mock PYQ B | pyq | https://example.invalid/b | 6000 | Mock credit",
+    );
+    let links = parse_study_links(&body, NOW).expect("parses");
+    assert!(links.pyq_count_warning().is_some());
+}

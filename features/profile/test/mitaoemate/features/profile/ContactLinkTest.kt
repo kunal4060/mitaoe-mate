@@ -2,7 +2,9 @@ package mitaoemate.features.profile
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 import mitaoemate.core.ContactKind
 
 class ContactLinkTest {
@@ -40,6 +42,11 @@ class ContactLinkTest {
         assertNull(contactLink(ContactKind.PHONE, "91+9876543210"))
         assertNull(contactLink(ContactKind.PHONE, "+0091 98765 43210"))
         assertNull(contactLink(ContactKind.PHONE, "00123"))
+        // No country code starts with 0: "+0…" / "00044…" dialled wrong
+        // through a gate that only refuses "+00"/"00" spellings.
+        assertNull(contactLink(ContactKind.PHONE, "+0 98765 43210"))
+        assertNull(contactLink(ContactKind.PHONE, "00044 20 7946 0958"))
+        assertEquals("tel:+442079460958", contactLink(ContactKind.PHONE, "0044 20 7946 0958"))
         // A trunk 0 kept after +91 dials nobody in international form.
         assertEquals("tel:+919876543210", contactLink(ContactKind.PHONE, "+91 098765 43210"))
         assertEquals("tel:+919876543210", contactLink(ContactKind.PHONE, "0091 098765 43210"))
@@ -47,6 +54,12 @@ class ContactLinkTest {
         // number the platform gate and wa.me actually accept.
         assertEquals("tel:+919876543210", contactLink(ContactKind.PHONE, "+९१ ९८७६५ ४३२१०"))
         assertEquals("https://wa.me/919876543210", contactLink(ContactKind.WHATS_APP, "९८७६५४३२१०"))
+        // "(+91) …" and a glued "x123" extension are the same number ERP
+        // prints elsewhere; both used to refuse the link outright.
+        assertEquals("tel:+919876543210", contactLink(ContactKind.PHONE, "(+91) 98765 43210"))
+        assertEquals("https://wa.me/919876543210", contactLink(ContactKind.WHATS_APP, "(+91) 98765 43210"))
+        assertEquals("tel:+919876543210", contactLink(ContactKind.PHONE, "+91 98765 43210x123"))
+        assertEquals("tel:9876543210", contactLink(ContactKind.PHONE, "9876543210x9"))
     }
 
     @Test
@@ -64,6 +77,33 @@ class ContactLinkTest {
         assertEquals("https://wa.me/919876543210", contactLink(ContactKind.WHATS_APP, "+91 098765 43210"))
         assertNull(contactLink(ContactKind.WHATS_APP, "+0091 98765 43210"))
         assertNull(contactLink(ContactKind.WHATS_APP, "call 9876543210"))
+    }
+
+    @Test
+    fun passwordLabelsAreNeverShown() {
+        // The Rust secret classifier has no password label; the UI guard is
+        // what keeps a mentor/profile password masked and uncopyable.
+        assertTrue(isPasswordLabel("Password"))
+        assertTrue(isPasswordLabel("Mentor Password"))
+        assertTrue(isPasswordLabel("MentorPassword"))
+        assertTrue(isPasswordLabel("ERP passwd"))
+        assertTrue(isPasswordLabel("OTP"))
+        assertFalse(isPasswordLabel("Pin code"))
+        assertFalse(isPasswordLabel("Pincode"))
+        assertFalse(isPasswordLabel("Passport number"))
+        assertFalse(isPasswordLabel("Mobile number"))
+    }
+
+    @Test
+    fun secretRevealShowsRawNotDisplayCasedValue() {
+        // Title-casing mangles an identifier's case; reveal and mask must
+        // both come from raw, or the shown PAN is not the document's.
+        assertEquals("ABCDE1234F", fieldShownValue("Abcde1234f", "ABCDE1234F", secret = true, revealed = true))
+        assertEquals("••••••234F", fieldShownValue("Abcde1234f", "ABCDE1234F", secret = true, revealed = false))
+        // Blank sides fall back instead of showing an empty row.
+        assertEquals("ABCDE1234F", fieldShownValue("", "ABCDE1234F", secret = false, revealed = true))
+        assertEquals("••••••234F", fieldShownValue("ABCDE1234F", "", secret = true, revealed = false))
+        assertEquals("Andhra Pradesh", fieldShownValue("Andhra Pradesh", "ANDHRA PRADESH", secret = false, revealed = true))
     }
 
     @Test

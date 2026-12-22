@@ -1,7 +1,10 @@
 //! Feedback parser contract tests (Academic → Student Feedback Form,
 //! read side only; submitting feedback is a write and never happens
-//! here). Recon verified the form table exists; its columns are
-//! unverified beyond status, so rows are generic label/value pairs
+//! here). The menu items exist (Student Course Feedback /
+//! Feedback Submission, 22 Dec 2026 capture) but no feedback table
+//! shape was captured: the generic header anchor below is an
+//! assumption, columns unverified beyond status, so rows are
+//! generic label/value pairs
 //! keyed by the printed headers with `Status` lifted out when
 //! present. Real HTML is anchored on header text; the mock fixture
 //! format is the fallback for marker-carrying bodies. These tests
@@ -195,7 +198,7 @@ fn hostile_and_truncated_input_errors_without_panic() {
          data-fields=\"Course=MOCK302\"></tr>",
     ));
     // NULs / unicode / stray markup: no panic, whatever the verdict.
-    let _ = parse_feedback(
+    let data = parse_feedback(
         &format!(
             "{MARKER}\u{0}\u{1f600}<<<>>>{}",
             row("Course=é;Status=Pending")
@@ -203,6 +206,9 @@ fn hostile_and_truncated_input_errors_without_panic() {
         NOW,
     )
     .expect("unicode row parses");
+    assert_eq!(data.rows.len(), 1);
+    assert_eq!(data.rows[0].get("Course"), Some("é"));
+    assert_eq!(data.rows[0].status.as_deref(), Some("Pending"));
 }
 
 #[test]
@@ -459,11 +465,11 @@ fn real_hostile_input_errors_without_panic() {
         "<table><tr><th>Course</th><th>Status</th></tr>\
          <tr><td>{big}</td><td>Pending</td></tr></table>"
     )));
-    // Truncated markup after a valid header: no panic, header-only
-    // empty or a layout error are both acceptable verdicts.
-    drop(parse_feedback(
-        &real_page("<table><tr><th>Course</th><th>Status</th></tr><tr><td>MOCK301"),
-        NOW,
+    // Truncated markup after a valid header with a partial row is
+    // drift: accepting it as header-only empty would silently drop
+    // the printed row from the cache.
+    assert_layout_error(&real_page(
+        "<table><tr><th>Course</th><th>Status</th></tr><tr><td>MOCK301",
     ));
 }
 

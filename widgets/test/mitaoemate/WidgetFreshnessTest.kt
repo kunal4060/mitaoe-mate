@@ -18,6 +18,10 @@ class WidgetFreshnessTest {
     @Test
     fun staleAfterADay() {
         assertFalse(dataAge(now - STALE_AFTER_MS + 1, now).stale)
+        // The flip is at exactly a day old, not a millisecond past it.
+        val exactlyADay = dataAge(now - STALE_AFTER_MS, now)
+        assertTrue(exactlyADay.stale)
+        assertEquals("stale · 1d ago", exactlyADay.compact)
         val stale = dataAge(now - 2 * 86_400_000L, now)
         assertTrue(stale.stale)
         assertTrue(stale.full.startsWith("Stale · Updated "))
@@ -27,8 +31,13 @@ class WidgetFreshnessTest {
     @Test
     fun compactAgeBuckets() {
         assertEquals("just now", dataAge(now - 30_000, now).compact)
+        assertEquals("just now", dataAge(now - 59_999, now).compact)
+        assertEquals("1m ago", dataAge(now - 60_000, now).compact)
         assertEquals("5m ago", dataAge(now - 5 * 60_000, now).compact)
+        assertEquals("59m ago", dataAge(now - 3_599_999, now).compact)
+        assertEquals("1h ago", dataAge(now - 3_600_000, now).compact)
         assertEquals("2h ago", dataAge(now - 2 * 3_600_000, now).compact)
+        assertEquals("23h ago", dataAge(now - 86_399_999, now).compact)
         assertEquals("stale · 3d ago", dataAge(now - 3 * 86_400_000L, now).compact)
     }
 
@@ -52,7 +61,16 @@ class WidgetFreshnessTest {
         // A seconds/ms mix-up must not read as a just-updated cache forever.
         val age = dataAge(now + 30 * 86_400_000L, now)
         assertEquals("Update time unknown", age.full)
+        assertEquals("age unknown", age.compact)
         assertTrue(age.stale)
+        // Skew tolerance ends exactly a day ahead: that stamp still reads
+        // "just now", one millisecond further is corrupt, not fresh.
+        assertEquals("just now", dataAge(now + STALE_AFTER_MS, now).compact)
+        assertFalse(dataAge(now + STALE_AFTER_MS, now).stale)
+        val pastTolerance = dataAge(now + STALE_AFTER_MS + 1, now)
+        assertEquals("Update time unknown", pastTolerance.full)
+        assertEquals("age unknown", pastTolerance.compact)
+        assertTrue(pastTolerance.stale)
     }
 
     @Test

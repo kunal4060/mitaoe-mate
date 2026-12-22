@@ -108,36 +108,74 @@ class PageHandle<T> internal constructor(
      * joins it.
      */
     suspend fun refresh(trigger: String, user: Boolean = true) {
-        // A failure is in the state and the log already.
-        attempt {
+        // A failure is in the state and the log already. Throwable, not
+        // attempt's Exception: "never throws" includes a native Error from
+        // the watch, which otherwise escaped into the pull-refresh caller.
+        try {
             flow("$id.refresh") { f ->
                 val w = watch.await()
                 withContext(Dispatchers.IO) { w.refresh(f, trigger, user) }
             }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            Log.warn("ui.$id", "refresh failed: ${e::class.simpleName}")
         }
     }
 
     suspend fun reloadCache() {
-        attempt {
+        try {
             flow("$id.cache") { f ->
                 val w = watch.await()
                 withContext(Dispatchers.IO) { w.reloadCache(f) }
             }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            Log.warn("ui.$id", "cache reload failed: ${e::class.simpleName}")
         }
     }
 
     internal fun setVisible(on: Boolean) {
-        if (visible == on) return
+        if (closed || visible == on) return
         visible = on
-        current?.shown(on)
-        if (!closed) report(onScreen = on)
+        val watchNow = current
+        if (watchNow != null) {
+            try {
+                watchNow.shown(on)
+            } catch (e: Throwable) {
+                // Runs in a SideEffect on Main: a native throw crashed the
+                // composition. Revert, so the next recomposition's SideEffect
+                // retries telling Rust instead of visible == on short-circuiting.
+                visible = !on
+                Log.warn("ui.$id", "shown not told: ${e::class.simpleName}")
+                report(onScreen = visible)
+                return
+            }
+        }
+        report(onScreen = on)
     }
 
     internal fun opened(opened: PageWatch) = postMain {
-        if (closed) {
-            opened.stop()
+        // watch already completed means failOpen/close landed first (or this is
+        // a second open): adopting the watch would leak it unstopped and leave
+        // refresh() awaiting the earlier failure forever while snapshots show.
+        if (closed || watch.isCompleted) {
+            try {
+                opened.stop()
+            } catch (e: Throwable) {
+                Log.warn("ui.$id", "late watch not stopped: ${e::class.simpleName}")
+            }
         } else {
-            opened.shown(visible)
+            try {
+                opened.shown(visible)
+            } catch (e: Throwable) {
+                // Adopt the watch anyway (leaking it unstopped and leaving
+                // refresh() awaiting forever is worse); revert visible so
+                // the next SideEffect retries the shown() tell.
+                visible = !visible
+                Log.warn("ui.$id", "shown not told: ${e::class.simpleName}")
+            }
             current = opened
             watch.complete(opened)
             report(onScreen = visible)
@@ -158,7 +196,14 @@ class PageHandle<T> internal constructor(
     internal fun close() {
         closed = true
         watch.completeExceptionally(IllegalStateException("page watch closed"))
-        current?.stop()
+        try {
+            current?.stop()
+        } catch (e: Throwable) {
+            // onDispose on Main: a native throw here crashed the composition
+            // and skipped the registry report below.
+            Log.warn("ui.$id", "watch not stopped: ${e::class.simpleName}")
+        }
+        current = null
         report(onScreen = false)
     }
 
@@ -180,7 +225,10 @@ class PageHandle<T> internal constructor(
                     Log.warn("ui.$id", "unexpected page content: ${content::class.simpleName}", next.flow)
                 }
             }
-        } else {
+        } else if (next is PageStatus.Failed) {
+            // Loading keeps the mirror: evicting on a same-key reload made the
+            // next visit flash Loading instead of opening Ready. A failure
+            // still drops it, so a revisit does not resurrect stale data.
             cacheKey?.let { PageMemoryCache.remove(it) }
         }
         state = stateOf(next)
@@ -197,7 +245,14 @@ class PageHandle<T> internal constructor(
         is PageStatus.Ready -> {
             val shown = data
             val at = dataAt
-            if (shown != null && at != null) PageState.Ready(shown, at, status.activity) else state
+            // Ready with nothing extractable (unhandled/mismatched content, or
+            // a delta with no initial delivery) must not stick in the previous
+            // Loading/Failed state forever: surface a retryable failure; a
+            // later snapshot carrying usable content still lands Ready above.
+            if (shown != null && at != null) PageState.Ready(shown, at, status.activity)
+            else PageState.Failed(
+                Problem(ProblemKind.UNEXPECTED, "Something went wrong", "Please try again. If this keeps happening, tap Details to report it.", status.flow, retryable = true, userInitiated = false, scope = null),
+            )
         }
     }
 
@@ -221,8 +276,14 @@ class PageHandle<T> internal constructor(
     }
 }
 
+/**
+ * The decoded data, or null for a variant this build has no screen for.
+ * Never throws: [PageHandle.show] runs on Main, so the old `error(...)` here
+ * crashed the app on any unhandled Rust variant instead of reaching its
+ * "unexpected page content" warn-and-fail path.
+ */
 @PublishedApi
-internal fun PageContent.payload(): Any = when (this) {
+internal fun PageContent.payload(): Any? = when (this) {
     is PageContent.Attendance -> data
     is PageContent.AttendanceDetail -> data
     is PageContent.Timetable -> data
@@ -239,7 +300,7 @@ internal fun PageContent.payload(): Any = when (this) {
     is PageContent.Fees -> data
     is PageContent.Notices -> data
     // Pages MITAOE Mate does not have (the ERP has no outing or biometric-punch module).
-    else -> error("page not part of MITAOE Mate")
+    else -> null
 }
 
 private fun problemIn(status: PageStatus): Problem? = when (status) {
@@ -287,8 +348,11 @@ internal fun <T> rememberPageHandle(page: PageId, item: String, extract: (PageCo
     val account = AppStore.view.account.username?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
     val visible = LocalPageVisible.current
     val handle = remember(page, item, semester, account) {
-        val key = PageCacheKey(page, item, semester, account)
-        val cached = PageMemoryCache.get(key)
+        // No cache bucket for a null account: null is every signed-out /
+        // not-yet-pushed state at once, so a page cached under it could be
+        // read back as a different student's after sign-out and back in.
+        val key = account?.let { PageCacheKey(page, item, semester, it) }
+        val cached = key?.let { PageMemoryCache.get(it) }
         @Suppress("UNCHECKED_CAST")
         val initial = cached?.data as? T
         PageHandle(pageIdName(page), scope, key, initial, if (initial != null) cached.updatedAt else null, extract)
@@ -350,11 +414,21 @@ object Histories {
      * Flow `<src>.histories` (log src `ui.<src>`): fetches the course keys [due] lists; how many
      * arrived. With [semester], each course is tried at most once per 15 minutes in it.
      */
-    suspend fun sync(src: String, semester: String? = null, due: (Core, String) -> List<String>): Int = flow("$src.histories") { id ->
-        val started = generation()
-        val got = offMain("ui.$src", "histories", id) { AppCore.await().let { core -> core.historiesRefresh(id, src, semester, due(core, id)) } } ?: return@flow 0
-        // Dropped whole after a clear: reporting the count would make the
-        // caller re-read arrived as if this student's histories had landed.
-        if (withContext(Dispatchers.Main) { applyArrived(started, got) }) got.size else 0
-    }
+    suspend fun sync(src: String, semester: String? = null, due: (Core, String) -> List<String>): Int =
+        try {
+            flow("$src.histories") { id ->
+                val started = generation()
+                val got = offMain("ui.$src", "histories", id) { AppCore.await().let { core -> core.historiesRefresh(id, src, semester, due(core, id)) } } ?: return@flow 0
+                // Dropped whole after a clear: reporting the count would make the
+                // caller re-read arrived as if this student's histories had landed.
+                if (withContext(Dispatchers.Main) { applyArrived(started, got) }) got.size else 0
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            // Background catch-up: a native Error (offMain rethrows those)
+            // must not crash the screen that merely asked for fresher counts.
+            Log.warn("ui.$src", "histories failed: ${e::class.simpleName}")
+            0
+        }
 }

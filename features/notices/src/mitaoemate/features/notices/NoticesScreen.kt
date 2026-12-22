@@ -249,7 +249,11 @@ fun NoticeDetailScreen(item: String, notices: List<Notice> = demoNotices) {
     }
     // Keyed on account too: switching accounts with this detail open marks it read
     // for the new account only, never carrying the old account's read state over.
-    LaunchedEffect(account, notice.id) { NoticeReadState.markRead(account, notice.id) }
+    // Only an unread notice seeds read state: marking an already-read
+    // notice's id would suppress a later unread notice reusing that id.
+    LaunchedEffect(account, notice.id, notice.unread) {
+        if (notice.unread) NoticeReadState.markRead(account, notice.id)
+    }
     Column(Modifier.fillMaxSize()) {
         if (notice.isDemo) {
             DemoDataLabel(Modifier.padding(start = Space.lg, end = Space.lg, top = Space.xs, bottom = Space.xs))
@@ -288,7 +292,7 @@ fun NoticeDetailScreen(item: String, notices: List<Notice> = demoNotices) {
                                     color = tones.accentTone.onSubtle,
                                 )
                             }
-                            notice.expiresOn?.let { expires ->
+                            notice.expiresOn?.trim()?.takeIf { it.isNotEmpty() }?.let { expires ->
                                 Text(
                                     "Expires $expires",
                                     style = MaterialTheme.typography.bodyMedium,
@@ -296,9 +300,10 @@ fun NoticeDetailScreen(item: String, notices: List<Notice> = demoNotices) {
                                 )
                             }
                         }
-                        notice.category?.let { category ->
-                            StatusChip(normalizeNoticeCategory(category), tones.accentTone)
-                        }
+                        notice.category?.let { normalizeNoticeCategory(it) }
+                            ?.takeIf { it.isNotEmpty() }?.let { category ->
+                                StatusChip(category, tones.accentTone)
+                            }
                     }
                 }
             }

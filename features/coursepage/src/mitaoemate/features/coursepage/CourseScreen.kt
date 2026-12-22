@@ -28,8 +28,11 @@ import mitaoemate.core.CourseView
 import mitaoemate.core.Lecture
 import mitaoemate.core.FileLink
 import mitaoemate.core.PageId
+import mitaoemate.data.AppStore
+import mitaoemate.data.PageState
 import mitaoemate.data.SemesterChoice
 import mitaoemate.data.Settings
+import mitaoemate.data.demo
 import mitaoemate.data.istDay
 import mitaoemate.data.rememberPage
 import mitaoemate.observability.StateRegistry
@@ -60,6 +63,10 @@ internal fun CourseScreen(courseId: String) {
         PageId.CoursePageCourse(courseId = courseId, classId = picked, insights = insights),
     )
     var sheet by remember { mutableStateOf(false) }
+    // A refresh that empties the sections uncomposes the sheet but left this
+    // true, so the sheet reopened by itself when sections came back.
+    val sectionsGone = (page.state as? PageState.Ready)?.data?.sections?.isEmpty() == true
+    LaunchedEffect(sectionsGone) { if (sectionsGone) sheet = false }
     val scope = rememberCoroutineScope()
     val pick: (String, String) -> Unit = { classId, by ->
         picked = classId
@@ -70,7 +77,15 @@ internal fun CourseScreen(courseId: String) {
         page.state,
         { page.refresh("pull") },
         isEmpty = { it.sections.isEmpty() },
-        empty = { EmptyView(Lucide.BookOpen, "No sections listed", Modifier.testTag("coursepage.course.empty")) },
+        // Empty replaces the content (and its demo label), so the empty state
+        // carries the label itself: on the demo account "no sections" is not
+        // an ERP fact (as in AttendanceScreen's empty state).
+        empty = {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                DemoDataLabel(Modifier.padding(start = Space.sm, end = Space.sm, top = Space.xs, bottom = Space.xs))
+                EmptyView(Lucide.BookOpen, "No sections listed", Modifier.testTag("coursepage.course.empty"))
+            }
+        },
         loading = { SkeletonList(Modifier.padding(Space.md), count = 6, height = 80.dp) },
     ) { view ->
         val plan = view.plan
@@ -84,18 +99,20 @@ internal fun CourseScreen(courseId: String) {
 private fun SectionPicker(view: CourseView, onPick: (String) -> Unit) {
     LaunchedEffect(view) { StateRegistry.report("ui.coursepage.course", mapOf("code" to view.course.code, "sections" to view.sections.size, "selected" to view.selected)) }
     val rowKeys = remember(view.sections) { sectionRowKeys(view.sections) }
+    // Once, not per row inside itemsIndexed (that was O(n^2) on every recomposition, as in SectionSheet).
+    val selectedIndex = remember(view.sections, view.selected) { view.sections.indexOfFirst { it.classId == view.selected } }
     LazyColumn(
         Modifier.fillMaxSize().testTag("coursepage.sections"),
         contentPadding = PaddingValues(start = Space.sm, top = Space.sm, end = Space.sm, bottom = LocalContentPadding.current.calculateBottomPadding() + Space.lg),
         verticalArrangement = Arrangement.spacedBy(Space.sm),
     ) {
-        item("demo_label") { DemoDataLabel() }
+        if (AppStore.view.account.demo) item("demo_label") { DemoDataLabel() } // empty item would still take its spacedBy gap
         item("title") { CourseTitle(view.course, large = true) }
         item("header") { SectionHeader("Sections", trailing = { Text("${view.sections.size}") }) }
         itemsIndexed(view.sections, key = { i, _ -> rowKeys[i] }) { i, section ->
             // First row with the selected id only, as in SectionSheet/ClassHeader:
             // a drifted duplicate class id must not also render as selected.
-            SectionRow(section, selected = i == view.sections.indexOfFirst { it.classId == view.selected }, onPress = { onPick(section.classId) }, Modifier.animateItem())
+            SectionRow(section, selected = i == selectedIndex, onPress = { onPick(section.classId) }, Modifier.animateItem())
         }
         item("updated") { UpdatedFooter() }
     }
@@ -111,12 +128,21 @@ private fun Plan(view: CourseView, plan: CoursePlan, onSwitch: () -> Unit) {
     // Lecture days are ERP (IST) civil dates, so "today" is the IST epoch day — not the
     // phone-local day, which is off by one near midnight on a phone set to another zone.
     val today = istDay(now)
-    var withMaterialOnly by rememberSaveable(plan.classId, SemesterChoice.selected) { mutableStateOf(false) }
-    var showAll by rememberSaveable(plan.classId, SemesterChoice.selected) { mutableStateOf(false) }
+    // Keyed by course too: a blank (or reused) class id alone carried the
+    // filter/expansion into another course's plan.
+    var withMaterialOnly by rememberSaveable(view.course.id, plan.classId, SemesterChoice.selected) { mutableStateOf(false) }
+    var showAll by rememberSaveable(view.course.id, plan.classId, SemesterChoice.selected) { mutableStateOf(false) }
     var busy by remember { mutableStateOf(setOf<String>()) }
     // Busy keys are section-scoped: switching section mid-download must neither spin the
     // new section's same-named tile nor let the old download clear the new one's flag.
-    val busyHere = busy.filter { it.startsWith("${plan.classId}:") }.map { it.removePrefix("${plan.classId}:") }.toSet()
+    // The class id is length-prefixed (scopedBusyKey): a plain "$classId:" prefix would
+    // also match a section whose id extends this one past a colon ("A" vs "A:material").
+    // Course-scoped as well as section-scoped: a blank class id (a plan can
+    // carry one) is shared by every such course, so class id alone let one
+    // course's download spin/block another's tile — and the Docs id below
+    // collided the same way, replacing the other course's kept file.
+    val sectionKey = scopedBusyKey(view.course.id, plan.classId)
+    val busyHere = busyKeysHere(busy, sectionKey)
     // Material busy keys carry their own namespace (materialBusyKey): a material
     // whose ERP path is literally "syllabus"/"plan"/"general"/"all" must neither
     // spin that file tile nor block its download (and vice versa).
@@ -127,12 +153,12 @@ private fun Plan(view: CourseView, plan: CoursePlan, onSwitch: () -> Unit) {
     // id kept serving the first copy after ERP replaced the syllabus, and a
     // material whose path happened to equal a tile key shared that tile's doc.
     val download: (key: String, docId: String, kind: String, keep: Boolean, fetch: suspend (Core, String) -> FileLink) -> Unit = { key, docId, kind, keep, fetch ->
-        val scoped = "${plan.classId}:$key"
+        val scoped = scopedBusyKey(sectionKey, key)
         if (scoped !in busy) {
             busy = busy + scoped
             scope.launch {
                 try {
-                    openFile("${plan.classId}:$docId", kind, keep, fetch)
+                    openFile(scopedBusyKey(sectionKey, docId), kind, keep, fetch)
                 } finally {
                     busy = busy - scoped
                 }
@@ -140,14 +166,27 @@ private fun Plan(view: CourseView, plan: CoursePlan, onSwitch: () -> Unit) {
         }
     }
     val insights = Settings.current.calculatedInsights
-    val lectures = plan.lectures.filter { !withMaterialOnly || it.materials.any { m -> m.path.isNotBlank() } }
+    // Remembered: the minute tick (rememberNow) and every busy flip recompose
+    // Plan, and re-filtering/re-sorting the whole plan each time is waste.
+    val lectures = remember(plan, withMaterialOnly) {
+        plan.lectures.filter { !withMaterialOnly || it.materials.any { m -> m.path.isNotBlank() } }
+    }
     // An undated lecture (ERP gave no parseable date) is neither covered nor planned:
     // it gets its own group below instead of inflating "Covered". Dated groups are
     // sorted by day (stable, so VTOP's order holds within a day) so NEXT is the
     // earliest upcoming lecture even if the plan lists a rescheduled one first.
-    val upcoming = if (insights) lectures.filter { (it.day ?: Int.MIN_VALUE) >= today }.sortedBy { it.day ?: Int.MAX_VALUE } else emptyList()
-    val covered = if (insights) lectures.filter { (it.day ?: Int.MAX_VALUE) < today }.sortedByDescending { it.day ?: Int.MIN_VALUE } else emptyList()
-    val undated = if (insights) lectures.filter { it.day == null } else emptyList()
+    val upcoming = remember(lectures, today, insights) {
+        if (insights) lectures.filter { (it.day ?: Int.MIN_VALUE) >= today }.sortedBy { it.day ?: Int.MAX_VALUE } else emptyList()
+    }
+    val covered = remember(lectures, today, insights) {
+        if (insights) lectures.filter { (it.day ?: Int.MAX_VALUE) < today }.sortedByDescending { it.day ?: Int.MIN_VALUE } else emptyList()
+    }
+    val undated = remember(lectures, insights) {
+        if (insights) lectures.filter { it.day == null } else emptyList()
+    }
+    // An expansion left true while the toggle was gone (filter narrowed the
+    // list) re-expanded by itself when the list grew back.
+    LaunchedEffect(upcoming.size) { if (upcoming.size <= UPCOMING_SHOWN) showAll = false }
     val next = upcoming.firstOrNull()
     val withMaterial = plan.lectures.count { it.materials.any { m -> m.path.isNotBlank() } }
     LaunchedEffect(view, withMaterialOnly, showAll, today) {
@@ -165,7 +204,7 @@ private fun Plan(view: CourseView, plan: CoursePlan, onSwitch: () -> Unit) {
                 "undated" to undated.size,
                 "filter" to if (withMaterialOnly) "material" else "all",
                 "showAll" to showAll,
-                "files" to listOf("syllabus" to plan.syllabusPath.isNotEmpty(), "plan" to plan.hasCoursePlan, "general" to plan.generalMaterialsPath.isNotEmpty(), "all" to plan.allMaterialsPath.isNotEmpty())
+                "files" to listOf("syllabus" to plan.syllabusPath.isNotBlank(), "plan" to plan.hasCoursePlan, "general" to plan.generalMaterialsPath.isNotBlank(), "all" to plan.allMaterialsPath.isNotBlank())
                     .filter { it.second }.map { it.first },
             ),
         )
@@ -177,15 +216,15 @@ private fun Plan(view: CourseView, plan: CoursePlan, onSwitch: () -> Unit) {
         contentPadding = PaddingValues(start = Space.sm, top = Space.sm, end = Space.sm, bottom = LocalContentPadding.current.calculateBottomPadding() + Space.lg),
         verticalArrangement = Arrangement.spacedBy(Space.sm),
     ) {
-        item("demo_label") { DemoDataLabel() }
+        if (AppStore.view.account.demo) item("demo_label") { DemoDataLabel() } // empty item would still take its spacedBy gap
         item("header") {
             ClassHeader(view, today, onSwitch = onSwitch.takeIf { view.sections.size > 1 })
         }
         val files = buildList {
-            if (plan.syllabusPath.isNotEmpty()) add(FileAction("syllabus", Lucide.FileText, "Syllabus", true, "syllabus:${plan.syllabusPath}") { c, f -> c.courseFileLink(f, plan.syllabusPath) })
+            if (plan.syllabusPath.isNotBlank()) add(FileAction("syllabus", Lucide.FileText, "Syllabus", true, "syllabus:${plan.syllabusPath}") { c, f -> c.courseFileLink(f, plan.syllabusPath) })
             if (plan.hasCoursePlan) add(FileAction("plan", Lucide.Sheet, "Course plan", false, "plan") { c, f -> c.coursePlanLink(f, plan.classId) })
-            if (plan.generalMaterialsPath.isNotEmpty()) add(FileAction("general", Lucide.FolderArchive, "General material", false, "general") { c, f -> c.courseFileLink(f, plan.generalMaterialsPath) })
-            if (plan.allMaterialsPath.isNotEmpty()) add(FileAction("all", Lucide.Download, "All material (zip)", false, "all") { c, f -> c.courseFileLink(f, plan.allMaterialsPath) })
+            if (plan.generalMaterialsPath.isNotBlank()) add(FileAction("general", Lucide.FolderArchive, "General material", false, "general") { c, f -> c.courseFileLink(f, plan.generalMaterialsPath) })
+            if (plan.allMaterialsPath.isNotBlank()) add(FileAction("all", Lucide.Download, "All material (zip)", false, "all") { c, f -> c.courseFileLink(f, plan.allMaterialsPath) })
         }
         if (files.isNotEmpty()) item("files") {
             val motion = MaterialTheme.motionScheme
@@ -317,6 +356,15 @@ private class FileAction(
     val docId: String,
     val fetch: suspend (Core, String) -> FileLink,
 )
+
+/** Section-scoped busy key; the length prefix makes the class-id boundary unambiguous. */
+internal fun scopedBusyKey(classId: String, key: String): String = "${classId.length}:$classId:$key"
+
+/** This section's busy keys, decoded from the section-scoped set. */
+internal fun busyKeysHere(busy: Set<String>, classId: String): Set<String> {
+    val prefix = "${classId.length}:$classId:"
+    return busy.filter { it.startsWith(prefix) }.map { it.removePrefix(prefix) }.toSet()
+}
 
 /** Busy key for a lecture material, namespaced away from the fixed file-tile keys. */
 internal fun materialBusyKey(path: String): String = "material:$path"

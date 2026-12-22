@@ -18,3 +18,21 @@ fn kept_sign_out_format_roundtrips() {
         text
     );
 }
+
+#[test]
+fn kept_sign_out_transient_errors_block_a_same_student_identity() {
+    let status = |code| EdgeError::Status {
+        code,
+        message: String::new(),
+    };
+    assert!(kept_sign_out_transient(&EdgeError::Offline));
+    assert!(kept_sign_out_transient(&status(ServerCode::ServerError)));
+    assert!(kept_sign_out_transient(&status(ServerCode::Unknown(
+        "unavailable".into()
+    ))));
+    assert!(!kept_sign_out_transient(&status(ServerCode::NotFound)));
+    assert!(!kept_sign_out_transient(&status(ServerCode::BadRequest)));
+    assert!(!kept_sign_out_transient(&status(
+        ServerCode::Unauthenticated
+    )));
+}

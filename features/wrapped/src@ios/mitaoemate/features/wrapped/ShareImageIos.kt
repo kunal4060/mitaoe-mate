@@ -40,7 +40,8 @@ internal actual fun encodeImagePng(image: ImageBitmap): ByteArray {
 @Composable
 internal actual fun rememberShareWrappedCardPlatform(): suspend (ImageBitmap, String, String, Boolean) -> Unit = remember {
     { image, semester, slide, wallpaper ->
-        val caches = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, true).first() as String
+        val caches = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, true).firstOrNull() as? String
+            ?: error("no caches directory")
         val dir = "$caches/share"
         val path = "$dir/${wrappedShareName(semester, slide, wallpaper)}"
         withContext(Dispatchers.IO) {

@@ -108,8 +108,9 @@ pub fn tool_definitions() -> Value {
              receipt_date, receipt_no and cancelled when printed, null \
              when not — a row with cancelled YES is void and must not \
              be counted in any total, and receipt_no is printed text \
-             only, never a link; installments with due date and fine \
-             if printed). Read-only display only: there is no payment \
+             only, never a link; installments with label, due date, \
+             fine and payable amount in paise if printed, null when \
+             not). Read-only display only: there is no payment \
              tool, payment link or pay action, in the app or via MCP.",
             no_args_schema(),
         ),

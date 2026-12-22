@@ -33,9 +33,15 @@ use vmate_domain::server::SessionSource;
 use vmate_domain::server::SignInOutcome;
 use vmate_domain::server::VaultOptions;
 
-/// This phone's name on the server: its model, or `mitaoemate` when the app gave none.
+/// This phone's name on the server: its model, or `mitaoemate` when the app gave none
+/// (or only whitespace, which would list a nameless phone).
 pub(crate) fn label(shared: &crate::Shared) -> &str {
-    shared.label.as_deref().unwrap_or("mitaoemate")
+    shared
+        .label
+        .as_deref()
+        .map(str::trim)
+        .filter(|label| !label.is_empty())
+        .unwrap_or("mitaoemate")
 }
 
 /// `account:view`'s answer as the server sends it (older servers leave fields out), read once
@@ -317,7 +323,8 @@ impl Core {
                 answer => serde_json::from_value(answer.map_err(refused)?).map_err(unexpected)?,
             };
             info!(count = views.len(), "server sign-ins");
-            Ok(views.into_iter().map(ServerSignIn::from).collect())
+            // At most 10, as promised, whatever the server sent.
+            Ok(views.into_iter().take(10).map(ServerSignIn::from).collect())
         })
         .await
     }
@@ -397,9 +404,10 @@ impl Core {
             if rejoining && view.devices.iter().any(|p| p.this_device) {
                 self.promote_joined(&id);
             }
-            info!(count = view.devices.len(), "forwarding phones");
-            Ok(view
-                .devices
+            // At most 5, as promised, whatever the server sent.
+            let devices: Vec<_> = view.devices.into_iter().take(5).collect();
+            info!(count = devices.len(), "forwarding phones");
+            Ok(devices
                 .into_iter()
                 .map(|p| MailPhone {
                     id: p.device_id,
@@ -529,7 +537,7 @@ impl Core {
         gmail: Option<GmailGrant>,
     ) -> Result<bool, CoreError> {
         traced("resend_server_password", &flow, async {
-            if !self.feature_flags().connected_apps {
+            if self.is_demo() || !self.feature_flags().connected_apps {
                 return Ok(false);
             }
             let action = "Send your password to the server again";
@@ -821,6 +829,12 @@ impl Core {
         prove: bool,
         gmail: Option<GmailGrant>,
     ) -> Result<(), CoreError> {
+        // The demo account has no server account to seal a password on; a
+        // kept identity from the real student must not take the demo's
+        // credentials (or a Gmail grant) over theirs.
+        if self.is_demo() {
+            return Err(crate::demo::unavailable());
+        }
         // The password leaves the phone whatever carries the call (a kept JWT or a proof,
         // neither of which asks).
         if !consented {
@@ -839,9 +853,23 @@ impl Core {
                 return Err(CoreError::ConsentDenied);
             }
         }
-        let account = (self.read_account())
-            .and_then(crate::store::account::Saved::usable)
-            .ok_or(CoreError::NotSignedIn)?;
+        let saved = self.read_account().ok_or(CoreError::NotSignedIn)?;
+        // A password VTOP already rejected must not be sealed on the
+        // server (each use counts towards locking the account), and the
+        // saved account must be the signed-in student's: a leftover
+        // account file would otherwise upload one student's password
+        // under another's identity.
+        if saved.rejected {
+            return Err(CoreError::InvalidCredentials);
+        }
+        // Signed out is no match either: a kept identity would otherwise
+        // seal whatever account file is on disk under the previous
+        // student's server account.
+        match self.student() {
+            Some(student) if saved.username.eq_ignore_ascii_case(&student) => {}
+            _ => return Err(CoreError::NotSignedIn),
+        }
+        let account = saved.usable().ok_or(CoreError::NotSignedIn)?;
         let otp = if gmail.is_some() {
             "gmail"
         } else {

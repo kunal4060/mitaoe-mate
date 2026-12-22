@@ -126,12 +126,21 @@ internal fun CaptchaChallengeField(
                 value = answer,
                 // Cap pasted input; a captcha answer is a short string. The value
                 // is never transformed (no upper-casing): charset/case are
-                // uncaptured, and the ERP may be case-sensitive.
-                onValueChange = { onAnswerChange(it.take(MAX_CAPTCHA_ANSWER_LENGTH)) },
+                // uncaptured, and the ERP may be case-sensitive. The cap must
+                // not split a surrogate pair: a lone high surrogate at the cap
+                // is not a character the student typed or can submit.
+                onValueChange = {
+                    onAnswerChange(
+                        it.take(MAX_CAPTCHA_ANSWER_LENGTH)
+                            .let { t -> if (t.lastOrNull()?.isHighSurrogate() == true) t.dropLast(1) else t },
+                    )
+                },
                 modifier = Modifier.weight(1f).testTag("login.captcha.answer"),
                 singleLine = true,
                 label = { Text("Captcha") },
-                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None),
+                // No autocorrect either: it must not "fix" a captcha
+                // answer into a dictionary word.
+                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false),
             )
             if (onRefresh != null) {
                 Spacer(Modifier.width(8.dp))

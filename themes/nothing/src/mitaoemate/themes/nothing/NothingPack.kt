@@ -301,7 +301,9 @@ object NothingDotSurfaceRenderer : SurfaceRenderer {
                     Modifier.drawWithContent {
                         drawContent()
                         val inset = 16.dp.toPx()
-                        drawLed(Offset(size.width - inset, inset), 2.dp.toPx(), tuning.red, tuning.glyph)
+                        // Top-end corner, mirroring with the layout direction.
+                        val ledX = if (layoutDirection == LayoutDirection.Rtl) inset else size.width - inset
+                        drawLed(Offset(ledX, inset), 2.dp.toPx(), tuning.red, tuning.glyph)
                     }
                 } else {
                     Modifier
@@ -386,7 +388,11 @@ private fun NothingTopBarRule(modifier: Modifier) {
         val ledR = 1.75.dp.toPx()
         val edge = 6.dp.toPx()
         val gapHalf = 10.dp.toPx()
-        if (!size.width.isFinite() || size.width < edge * 4f + gapHalf * 2f) return@Canvas
+        // pitch 0 (zero density) never advances the dot loop below; a
+        // huge-but-finite width loops for as long as an infinite one.
+        if (!size.width.isFinite() || pitch <= 0f || size.width / pitch > 10_000f ||
+            size.width < edge * 4f + gapHalf * 2f
+        ) return@Canvas
         val cx = size.width / 2f
         // Brackets: two bold dots hugging each edge.
         for (x in floatArrayOf(edge, edge + bracketR * 3.2f, size.width - edge, size.width - edge - bracketR * 3.2f)) {

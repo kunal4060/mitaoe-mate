@@ -128,7 +128,15 @@ impl Decoded {
             }
         };
         let cacheable = stamp.len <= LARGEST;
-        let value = Arc::new(load(&bytes)?);
+        let Some(value) = load(&bytes) else {
+            // The file no longer decodes as `T` (corrupt, or now holding a
+            // form the loader refuses, e.g. a plain-text password): the
+            // copy kept from before must not linger in memory — nor be
+            // served again if the stamp ever recurs.
+            self.forget(path);
+            return None;
+        };
+        let value = Arc::new(value);
         let mut cache = self.cache();
         let fresh = token
             .1
@@ -169,10 +177,17 @@ impl Decoded {
     /// Drops the copies of `path` and of every file under it (written, removed, or a folder
     /// removed).
     pub(crate) fn forget(&self, path: &Path) {
+        // An empty path is no folder at all, yet every path `starts_with`
+        // it: forgetting it (a stat failure on `""`) must drop only a copy
+        // kept under that exact path, not the whole cache and every read
+        // in flight. Dropping everything is [`Decoded::clear`]'s job.
+        let under = |at: &Path| {
+            at == path || (!path.as_os_str().is_empty() && at.starts_with(path))
+        };
         let mut cache = self.cache();
         let mut freed = 0_u64;
         cache.entries.retain(|(at, _), entry| {
-            let keep = !at.starts_with(path);
+            let keep = !under(at);
             if !keep {
                 freed = freed.saturating_add(entry.stamp.len);
             }
@@ -181,7 +196,7 @@ impl Decoded {
         cache.bytes = cache.bytes.saturating_sub(freed);
         cache.assert_invariants();
         for reading in cache.reads.values_mut() {
-            if reading.path.starts_with(path) {
+            if under(&reading.path) {
                 reading.spoiled = true;
             }
         }

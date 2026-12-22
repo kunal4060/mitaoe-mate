@@ -28,8 +28,12 @@ fun Pips(filled: Int, total: Int, modifier: Modifier = Modifier) {
         // Past the cap the pips scale proportionally (semantics above keep the
         // real count); Long maths, as filled * cap overflows Int near Int.MAX_VALUE.
         val shown = total.coerceIn(0, 60)
+        // Round to nearest, not down: flooring showed zero filled pips for
+        // 1-of-61. The interior clamp keeps a part-filled bar from reading
+        // empty (1-of-1000) or full (999-of-1000) at any total.
         val filledShown = if (total <= 60) filled.coerceIn(0, shown)
-            else (filled.coerceIn(0, total).toLong() * shown / total).toInt()
+            else ((filled.coerceIn(0, total).toLong() * shown + total / 2) / total).toInt()
+                .let { if (filled in 1 until total) it.coerceIn(1, shown - 1) else it }
         repeat(shown) { Box(Modifier.weight(1f).height(6.dp).background(if (it < filledShown) AppTheme.tones.accent else empty, CircleShape)) }
     }
 }

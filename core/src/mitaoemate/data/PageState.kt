@@ -8,6 +8,7 @@ import mitaoemate.core.CoreError
 import mitaoemate.core.PageActivity
 import mitaoemate.core.problemToasts
 import mitaoemate.core.problemOf as rustProblemOf
+import mitaoemate.observability.Log
 
 sealed interface PageState<out T> {
     /**
@@ -44,7 +45,13 @@ object BackgroundProblems {
     val shown = MutableSharedFlow<Problem>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
 
     fun report(e: Throwable, flow: String) {
-        problemOf(e, flow).copy(userInitiated = false).takeIf { it.toasts }?.let { shown.tryEmit(it) }
+        // Called from failure handlers: mapping/toast-checking is native, and
+        // an Error there must not replace the handled failure with a crash.
+        try {
+            problemOf(e, flow).copy(userInitiated = false).takeIf { it.toasts }?.let { shown.tryEmit(it) }
+        } catch (t: Throwable) {
+            Log.warn("app", "background problem not shown: ${t::class.simpleName}", flow)
+        }
     }
 }
 

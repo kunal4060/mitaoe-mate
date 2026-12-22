@@ -8,6 +8,7 @@
 //! headers; guessed synonym headers must NOT anchor. The MOCK
 //! fixture format remains as fallback, pinned at the end.
 
+use erp_proto::error::ErpError;
 use erp_proto::parsers::exam_schedule::parse_exam_schedule;
 use erp_proto::types::ExamRegistrationKind;
 
@@ -28,6 +29,20 @@ fn row() -> String {
     "<tr><td>2027-05-03</td><td>10:00-13:00</td><td>EXM301</td>\
      <td>Invented Data Structures</td><td>III</td><td>Regular</td></tr>"
         .to_string()
+}
+
+fn assert_layout<T: std::fmt::Debug>(result: Result<T, ErpError>) {
+    assert_layout_ctx(result, "");
+}
+
+fn assert_layout_ctx<T: std::fmt::Debug>(result: Result<T, ErpError>, ctx: &str) {
+    match result {
+        Err(ErpError::UnrecognisedLayout { page, detail }) => {
+            assert_eq!(page, "exam_schedule", "layout error must name the page");
+            assert!(!detail.is_empty(), "layout error must say what drifted");
+        }
+        other => panic!("expected UnrecognisedLayout for exam_schedule {ctx}, got {other:?}"),
+    }
 }
 
 #[test]
@@ -55,25 +70,40 @@ fn full_row_maps_every_verified_column() {
 fn exact_real_headers_anchor_in_any_order_extra_columns_ignored() {
     // Reordered exact headers, an extra Sr. No. column, and <td>
     // header cells map by header text, not fixed position.
-    for (header, cells) in [
+    for (header, cells, code, date, slot, name, kind) in [
         (
             "<tr><th>Sr. No.</th><th>Regular / Backlog</th><th>CCode</th><th>Slot</th>\
              <th>Course</th><th>Semester</th><th>Exam Date</th></tr>",
             "<tr><td>1</td><td>Backlog</td><td>EXM301</td><td>Slot 1</td>\
              <td>Invented DS</td><td>III</td><td>2027-05-03</td></tr>",
+            "EXM301",
+            "2027-05-03",
+            "Slot 1",
+            "Invented DS",
+            ExamRegistrationKind::Backlog,
         ),
         (
             "<tr><td>Exam Date</td><td>Slot</td><td>CCode</td><td>Course</td>\
              <td>Semester</td><td>Regular / Backlog</td></tr>",
             "<tr><td>2027-05-05</td><td>Slot 2</td><td>EXM303</td>\
              <td>Invented OS</td><td>III</td><td>Regular</td></tr>",
+            "EXM303",
+            "2027-05-05",
+            "Slot 2",
+            "Invented OS",
+            ExamRegistrationKind::Regular,
         ),
     ] {
         let html = format!("<table>{header}{cells}</table>");
         let data = parse_exam_schedule(&html, NOW).expect("exact header parses");
         assert_eq!(data.exams.len(), 1, "header {header}");
-        assert!(data.exams[0].course_code.starts_with("EXM30"));
-        assert!(data.exams[0].date.starts_with("2027-05-0"));
+        // Exact values, not prefixes: a column swap between the two
+        // shapes must fail here, not pass on a shared prefix.
+        assert_eq!(data.exams[0].course_code, code, "header {header}");
+        assert_eq!(data.exams[0].date, date, "header {header}");
+        assert_eq!(data.exams[0].slot_label, slot, "header {header}");
+        assert_eq!(data.exams[0].course_name.as_deref(), Some(name));
+        assert_eq!(data.exams[0].registration_kind, kind);
         assert_eq!(data.exams[0].semester.as_deref(), Some("III"));
     }
 }
@@ -99,9 +129,9 @@ fn guessed_synonym_headers_do_not_anchor() {
     ] {
         let header = HEADER.replacen(real, synonym, 1);
         let html = format!("<table>{header}{}</table>", row());
-        assert!(
-            parse_exam_schedule(&html, NOW).is_err(),
-            "synonym header {synonym:?} must not anchor"
+        assert_layout_ctx(
+            parse_exam_schedule(&html, NOW),
+            &format!("synonym header {synonym:?} must not anchor"),
         );
     }
 }
@@ -137,9 +167,9 @@ fn each_required_column_blank_or_missing_is_drift() {
         "<td>Regular</td>",
     ] {
         let blank = page(&row().replace(cell, "<td>   </td>"));
-        assert!(
-            parse_exam_schedule(&blank, NOW).is_err(),
-            "blank {cell} must be drift"
+        assert_layout_ctx(
+            parse_exam_schedule(&blank, NOW),
+            &format!("blank {cell} must be drift"),
         );
     }
     // Row shorter than the header: the trailing kind cell is absent.
@@ -147,7 +177,7 @@ fn each_required_column_blank_or_missing_is_drift() {
         "<tr><td>2027-05-03</td><td>Slot 1</td><td>EXM301</td>\
          <td>Invented DS</td><td>III</td></tr>",
     );
-    assert!(parse_exam_schedule(&short, NOW).is_err());
+    assert_layout(parse_exam_schedule(&short, NOW));
 }
 
 #[test]
@@ -157,13 +187,13 @@ fn table_without_a_required_header_is_not_the_exam_table() {
     // never a schedule with an invented kind.
     let html = "<table><tr><th>Exam Date</th><th>Slot</th><th>CCode</th></tr>\
                 <tr><td>2027-05-03</td><td>Slot 1</td><td>EXM301</td></tr></table>";
-    assert!(parse_exam_schedule(html, NOW).is_err());
+    assert_layout(parse_exam_schedule(html, NOW));
     // A repeated required column is ambiguous, hence drift.
     let html = "<table><tr><th>Exam Date</th><th>Exam Date</th><th>Slot</th><th>CCode</th>\
                 <th>Course</th><th>Semester</th><th>Regular / Backlog</th></tr>\
                 <tr><td>2027-05-03</td><td>2027-05-03</td><td>Slot 1</td>\
                 <td>EXM301</td><td>Invented DS</td><td>III</td><td>Regular</td></tr></table>";
-    assert!(parse_exam_schedule(html, NOW).is_err());
+    assert_layout(parse_exam_schedule(html, NOW));
 }
 
 #[test]
@@ -181,7 +211,7 @@ fn missing_course_or_semester_header_is_not_the_exam_table() {
             "<table>{header}<tr><td>2027-05-03</td><td>Slot 2</td><td>EXM301</td>\
              <td>Invented DS</td><td>Regular</td></tr></table>"
         );
-        assert!(parse_exam_schedule(&html, NOW).is_err(), "header {header}");
+        assert_layout_ctx(parse_exam_schedule(&html, NOW), &format!("header {header}"));
     }
     // Columns printed but blank in the row: None, not "" and not a guess.
     let html = page(
@@ -209,14 +239,11 @@ fn empty_schedule_is_ok_but_unrecognised_layout_fails() {
 
     // No exam header and no mock marker (login bounce / drift):
     // failure, never silently an empty schedule.
-    assert!(
-        parse_exam_schedule(
-            "<html><body><form>Username Password Captcha Login</form></body></html>",
-            NOW
-        )
-        .is_err()
-    );
-    assert!(parse_exam_schedule("", NOW).is_err());
+    assert_layout(parse_exam_schedule(
+        "<html><body><form>Username Password Captcha Login</form></body></html>",
+        NOW,
+    ));
+    assert_layout(parse_exam_schedule("", NOW));
 }
 
 #[test]
@@ -224,7 +251,7 @@ fn one_drifted_row_fails_whole_page_no_partial_schedule() {
     let bad = "<tr><td>2027-05-04</td><td>10:00-13:00</td><td></td>\
                <td>Invented DS</td><td>III</td><td>Regular</td></tr>";
     let html = page(&format!("{}{bad}", row()));
-    assert!(parse_exam_schedule(&html, NOW).is_err());
+    assert_layout(parse_exam_schedule(&html, NOW));
 }
 
 #[test]
@@ -320,9 +347,9 @@ fn control_characters_in_course_code_are_drift() {
     // CCode is an identity field; a control character in it must fail
     // rather than be stored under an unusable identity.
     let html = page(&row().replace("EXM301", "EXM\u{7}301"));
-    assert!(parse_exam_schedule(&html, NOW).is_err());
+    assert_layout(parse_exam_schedule(&html, NOW));
     let html = page(&row().replace("EXM301", "EXM&#7;301"));
-    assert!(parse_exam_schedule(&html, NOW).is_err());
+    assert_layout(parse_exam_schedule(&html, NOW));
 }
 
 #[test]

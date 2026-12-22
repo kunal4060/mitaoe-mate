@@ -61,7 +61,10 @@ fun AppDialog(
     val scheme = MaterialTheme.colorScheme
     val tones = AppTheme.tones
     val design = AppTheme.design
-    BasicAlertDialog(onDismiss, modifier.tagsAsResourceIds()) {
+    // dismissEnabled locks every exit, not just the Cancel button: back
+    // press and scrim tap reach onDismiss directly, so a disabled Cancel
+    // alone left a "locked" dialog (e.g. sign-out in flight) dismissible.
+    BasicAlertDialog(if (dismissEnabled) onDismiss else ({}), modifier.tagsAsResourceIds()) {
         design.surface.Container(
             role = SurfaceRole.Dialog,
             modifier = Modifier.widthIn(max = 400.dp),

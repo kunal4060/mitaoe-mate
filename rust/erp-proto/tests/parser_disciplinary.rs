@@ -1,18 +1,25 @@
-//! Disciplinary tab parser contracts.
+//! Disciplinary parser contracts (disabled page, retained parser).
 //!
-//! Recon (21 Dec 2026, `docs/ERP-DATA-LAYER.md`) verified the tab
-//! exists; its columns are unverified, so rows are generic
-//! label/value pairs and an empty list is legitimate. These tests pin
+//! DISABLED page: the real Student Complete Detail tabs captured
+//! 22 Dec 2026 (`docs/REAL-STRUCTURE-ANALYSIS-22DEC.md`, 11 tabs)
+//! include no Disciplinary tab and no menu item carries it, so the
+//! spec stays disabled/out of the registry (pinned below) and this
+//! retained parser must never be wired to a guessed route. Its
+//! generic label/value table shape is an uncaptured assumption,
+! not a verified layout; an empty list is legitimate only for
+//! that retained-parser contract. These tests pin
 //! the distinction that matters for the cache guard: a recognised
 //! layout with no rows is `Ok(empty)`, while an unrecognised or
 //! drifted body is a typed [`ErpError::UnrecognisedLayout`] naming
 //! the page — never a panic, never silent empty, never invented data.
 //! All values below are invented MOCK values; no real student data.
 //!
-//! The real layout is a header-anchored HTML table (generic header
-//! row, whatever labels the ERP prints); the mock fixture format is
+//! The assumed layout is a header-anchored HTML table (generic
+//! header row, whatever labels print); the mock fixture format is
 //! the fallback when a marked body carries no such table. The first
-//! tests pin the mock fallback, the `real_*` tests pin the table.
+//! tests pin the mock fallback, the `real_*` tests pin that assumed
+//! table shape — `real_*` here means real-HTML syntax, not a
+//! captured ERP page.
 
 use erp_proto::error::ErpError;
 use erp_proto::pagespec;
@@ -50,8 +57,27 @@ fn page_name_and_fetched_at_pass_through_verbatim() {
 }
 
 #[test]
+fn spec_stays_disabled_and_out_of_registry() {
+    // No real tab/menu route exists (see header): enabling needs a
+    // captured route and Kunal's decision, never a guessed tab.
+    assert_eq!(pagespec::DISCIPLINARY.name, "disciplinary");
+    let nav = pagespec::DISCIPLINARY.nav;
+    assert!(nav.menu_section.is_none() && nav.menu_label.is_none());
+    assert!(nav.tab_label.is_none() && nav.dashboard_widget.is_none());
+    assert!(nav.popup_of.is_none());
+    assert!(matches!(
+        (pagespec::DISCIPLINARY.build_request)(&pagespec::Query::default()),
+        Err(ErpError::ConfigurationError(_))
+    ));
+    assert!(
+        !pagespec::names().contains(&"disciplinary"),
+        "disciplinary must stay out of the sync registry"
+    );
+}
+
+#[test]
 fn recognised_empty_layout_is_ok_empty_not_failure() {
-    // The shipped fixture is the empty state: tab exists, no records.
+    // The shipped fixture is the retained parser's empty state.
     let data = parse_disciplinary(include_str!("../fixtures/disciplinary.html"), NOW)
         .expect("empty disciplinary fixture parses");
     assert!(data.rows.is_empty());
@@ -297,9 +323,10 @@ fn unicode_values_survive_verbatim_without_panic() {
         .expect("unicode fields parse");
     assert_eq!(data.rows[0].get("Remark"), Some("Mock नोट 📌 café"));
 
-    // Hostile bytes in a value must never panic the parser.
+    // Hostile bytes in a value are drift, never stored and never a
+    // panic: control characters must not reach the cache.
     let html = body(&row("Remark=Mock\u{0}note\u{1b}[31m;Status=Pending"));
-    drop(parse_disciplinary(&html, NOW));
+    assert_layout(parse_disciplinary(&html, NOW));
 }
 
 #[test]

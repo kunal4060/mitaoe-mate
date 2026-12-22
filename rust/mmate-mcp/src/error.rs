@@ -33,7 +33,7 @@ fn bounded(raw: &str) -> String {
 
 /// Everything a [`crate::core::CoreData`] implementation (or the consent
 /// gate) can refuse a read with.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum CoreError {
     /// No client consent scope covers this read (per-student, per-client,
     /// revocable; PLAN.md section 4e consent gate).
@@ -64,6 +64,18 @@ pub enum CoreError {
     /// Anything else; message must never contain credentials, cookies,
     /// session tokens or encrypted ERP URLs.
     Internal { detail: String },
+}
+
+/// Bounded like [`CoreError::message`]: the derived form printed
+/// the raw detail/client id unbounded, so a stray `{:?}` in a log
+/// could pin megabytes and forge lines the message path strips.
+impl std::fmt::Debug for CoreError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CoreError")
+            .field("kind", &self.kind())
+            .field("message", &self.message())
+            .finish()
+    }
 }
 
 impl CoreError {

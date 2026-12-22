@@ -565,9 +565,8 @@ fn real_drifted_cells_fail_loudly() {
         data.courses[0].course_type,
         Some(CourseType::Other("Tutorial".to_string()))
     );
-    // Printed rows are kept as printed, duplicates included: rows
-    // differing only in columns with no stored field (Section etc.)
-    // must not collapse into one.
+    // Printed rows are kept as printed, exact duplicates included:
+    // the parser must not dedup identical rows into one.
     let rows = format!("{rows}{rows}");
     let data = parse_course_registered(&real_page(&rows), NOW).expect("duplicate rows parse");
     assert_eq!(data.courses.len(), 2);

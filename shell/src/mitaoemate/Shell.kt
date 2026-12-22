@@ -331,8 +331,14 @@ fun Shell(nav: Nav) {
                 val tabRoute = Route.Screen(tabs[idx])
                 val tabVisible = idx == activeTabIndex && atTabsRoot
                 // Warm neighbour pages are composed off-screen: keep their
-                // controls out of the focus order until they are the page.
-                Box(Modifier.fillMaxSize().focusProperties { canFocus = idx == activeTabIndex }) {
+                // controls out of the focus order and the semantics tree until
+                // they are the page, else TalkBack can focus and activate
+                // controls on a tab that is not on screen.
+                Box(
+                    Modifier.fillMaxSize()
+                        .focusProperties { canFocus = idx == activeTabIndex }
+                        .then(if (idx != activeTabIndex) Modifier.clearAndSetSemantics {} else Modifier),
+                ) {
                     CompositionLocalProvider(
                         LocalIsTabRoot provides true,
                         LocalPageVisible provides tabVisible,

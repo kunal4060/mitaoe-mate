@@ -392,8 +392,11 @@ class WebSocketTest {
         withTimeout(5_000) { pending.cancelAndJoin() }
 
         // Socket must be closed immediately on cancellation rather than leaking or waiting 30 s.
-        withTimeout(2_000) {
-            assertEquals(-1, input.read())
-        }
+        // No withTimeout around the read: it cannot interrupt a blocking
+        // socket read, and its 2 s bound raced the peer's identical
+        // soTimeout, so a leak surfaced as either exception at random.
+        // The soTimeout alone bounds this read to 2 s (SocketTimeoutException
+        // if the socket stayed open), and EOF proves the close.
+        assertEquals(-1, input.read())
     }
 }

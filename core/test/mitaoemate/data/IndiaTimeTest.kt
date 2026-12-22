@@ -39,6 +39,21 @@ class IndiaTimeTest {
         assertTrue(minuteOf(Long.MIN_VALUE) in 0..1_439)
         assertTrue(istMinute(Long.MAX_VALUE) in 0..1_439)
         assertTrue(istSecond(Long.MIN_VALUE) in 0..86_399)
+        assertTrue(istMinute(Long.MIN_VALUE) in 0..1_439)
+        assertEquals(Int.MAX_VALUE, istDay(Long.MAX_VALUE))
+        assertEquals(Int.MIN_VALUE, istDay(Long.MIN_VALUE))
+    }
+
+    @Test
+    fun `ist offset is exactly plus five thirty`() {
+        // The relation-only tests above pass for ANY fixed offset (even a
+        // sign flip): pin the absolute anchor, shift included, so a wrong
+        // IST_OFFSET_MS cannot silently move every live class/countdown.
+        // Epoch 0 UTC is 05:30 IST on day 0, plus the debug clock shift.
+        val shiftedMin = 330L + clockShiftMin
+        assertEquals(Math.floorMod(shiftedMin, 1_440L).toInt(), istMinute(0L))
+        assertEquals(Math.floorDiv(shiftedMin, 1_440L).toInt(), istDay(0L))
+        assertEquals(Math.floorMod(shiftedMin, 1_440L).toInt() * 60, istSecond(0L))
     }
 
     @Test

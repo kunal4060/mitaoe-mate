@@ -142,12 +142,49 @@ fn refusal(body: &[u8]) -> CoreError {
             failed("Couldn't verify your VTOP account right now. Try again in a moment.")
         }
         // Bounded: server text is shown to the student verbatim.
-        (code, message) => EdgeError::Status {
-            code: ServerCode::parse(code),
-            message: message.trim().chars().take(500).collect(),
+        (code, message) => {
+            let message: String = message.trim().chars().take(500).collect();
+            EdgeError::Status {
+                code: ServerCode::parse(code),
+                message: if message.is_empty() {
+                    "Couldn't verify your VTOP account right now. Try again in a moment.".into()
+                } else {
+                    message
+                },
+            }
+            .into()
         }
-        .into(),
     }
+}
+
+/// The verifier socket URL for `server` (http/https, any scheme case), or None for a
+/// server value that names no socket at all: opening `https://…` as a WebSocket, or a
+/// relative `/proof/…`, would only fail later with a vaguer error.
+fn proof_url(server: &str, ticket: &str) -> Option<String> {
+    let server = server.trim().trim_end_matches('/');
+    let (scheme, rest) = server.split_once("://")?;
+    let scheme = if scheme.eq_ignore_ascii_case("https") {
+        "wss"
+    } else if scheme.eq_ignore_ascii_case("http") {
+        "ws"
+    } else {
+        return None;
+    };
+    // A query/fragment would swallow the appended path (the ticket would
+    // land inside the server's own query, naming no verifier), and
+    // whitespace/control/backslash make the authority ambiguous to the
+    // socket opener: name no socket instead of opening a wrong one.
+    // Userinfo (`trusted@evil`) names a different host than the one it
+    // reads as, and a server value carries no credentials: reject it too,
+    // so the ticket only ever goes to the host the value plainly names.
+    let authority = rest.split('/').next().unwrap_or_default();
+    (!rest.is_empty()
+        && !rest.starts_with(['/', '?', '#'])
+        && !authority.contains('@')
+        && !rest
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '?' | '#' | '\\')))
+    .then(|| format!("{scheme}://{rest}/proof/v2?ticket={ticket}"))
 }
 
 /// A closed socket when the proof is done with it, whichever way.
@@ -294,11 +331,26 @@ impl Core {
             (regno, session_id)
         };
         let slot = self.current()?;
+        // Capture (and shape-check) the server before spending a rate-limited
+        // ticket: re-reading it after `auth:proveStart` would send that
+        // ticket to a different server's verifier if the Developer server
+        // switched while the call was in flight, and an unusable server
+        // value would waste the ticket before failing.
+        let server = self.forwarding_server();
+        if proof_url(&server, "ticket").is_none() {
+            warn!(route = "proof", "no usable server for account verification");
+            return Err(failed(
+                "Couldn't start account verification. Try again in a moment.",
+            ));
+        }
 
         let ticket = {
             let at = Instant::now();
+            // Bound to the captured server, like the socket below: a switch
+            // landing here must not take a ticket from the new server and
+            // present it to the old one's verifier (or the reverse).
             let start = self
-                .signed_call(flow, Kind::Mutation, "auth:proveStart", &json!({}))
+                .signed_call_on_server(flow, Kind::Mutation, "auth:proveStart", &json!({}), &server)
                 .await;
             Stats::set(&stats.prove_start_ms, since(at));
             // Only URL-safe characters: it goes in the query as it is.
@@ -318,13 +370,10 @@ impl Core {
         };
         let prepared = prover.prepare(self, &ticket, &device, session_id.clone())?;
         let shut = {
-            let url = format!(
-                "{}/proof/v2?ticket={ticket}",
-                self.forwarding_server()
-                    .trim_end_matches('/')
-                    .replacen("https://", "wss://", 1)
-                    .replacen("http://", "ws://", 1)
-            );
+            let url = proof_url(&server, &ticket).ok_or_else(|| {
+                warn!(route = "proof", "no usable server for account verification");
+                failed("Couldn't start account verification. Try again in a moment.")
+            })?;
             let at = Instant::now();
             let opened = network
                 .open(url, Vec::new(), OPEN_TIMEOUT.as_millis() as u32)
@@ -540,17 +589,29 @@ impl Core {
                 otp_issued_at: None,
                 logged_in_at: state.logged_in_at,
             };
-            if let Ok(mut direct_client) = VtopClient::builder()
+            // A direct client that cannot even be built is not "Direct cannot
+            // reach VTOP": falling back would hand the proven cookie to the
+            // chosen route (possibly the proxy) for a local config fault.
+            // Fail closed, session unburned, instead.
+            let direct_client = VtopClient::builder()
                 .config(crate::dev::vtop_config(&self.shared))
                 .transport(direct_transport)
                 .clock(self.shared.runtime.vtop_clock())
-                .with_session(&snapshot)
-            {
-                match direct_client.logout_session(proven_session_id).await {
-                    Ok(()) => {
-                        self.remove_file(SESSION);
-                        session.client.clear_session();
-                        let dead = direct_client
+                .with_session(&snapshot);
+            match direct_client {
+                Err(error) => {
+                    cleanup.armed = false;
+                    warn!(route = "proof", %error, "could not build direct VTOP burn client");
+                    return Err(failed(
+                        "Couldn't finish verifying your account with VTOP. Try again in a moment.",
+                    ));
+                }
+                Ok(mut direct_client) => {
+                    match direct_client.logout_session(proven_session_id).await {
+                        Ok(()) => {
+                            self.remove_file(SESSION);
+                            session.client.clear_session();
+                            let dead = direct_client
                             .confirm_logged_out_session(proven_session_id)
                             .await
                             .map_err(|error| {
@@ -559,30 +620,31 @@ impl Core {
                                     "Couldn't finish verifying your account with VTOP. Try again in a moment.",
                                 )
                             })?;
-                        if !dead {
+                            if !dead {
+                                warn!(
+                                    route = "proof",
+                                    "direct VTOP burn did not confirm session ended"
+                                );
+                                return Err(failed(
+                                    "Couldn't finish verifying your account with VTOP. Try again in a moment.",
+                                ));
+                            }
+                            cleanup.armed = false;
+                            return Ok(());
+                        }
+                        Err(VtopError::NetworkError | VtopError::VtopUnavailable(_)) => {
                             warn!(
                                 route = "proof",
-                                "direct VTOP burn did not confirm session ended"
+                                "direct VTOP burn unreachable; falling back to chosen route"
                             );
+                        }
+                        Err(error) => {
+                            cleanup.armed = false;
+                            warn!(route = "proof", %error, "could not end VTOP session directly");
                             return Err(failed(
                                 "Couldn't finish verifying your account with VTOP. Try again in a moment.",
                             ));
                         }
-                        cleanup.armed = false;
-                        return Ok(());
-                    }
-                    Err(VtopError::NetworkError | VtopError::VtopUnavailable(_)) => {
-                        warn!(
-                            route = "proof",
-                            "direct VTOP burn unreachable; falling back to chosen route"
-                        );
-                    }
-                    Err(error) => {
-                        cleanup.armed = false;
-                        warn!(route = "proof", %error, "could not end VTOP session directly");
-                        return Err(failed(
-                            "Couldn't finish verifying your account with VTOP. Try again in a moment.",
-                        ));
                     }
                 }
             }
@@ -628,14 +690,26 @@ async fn recv_verdict(socket: &Arc<dyn ProofSocket>, counters: &RelayCounters) -
     loop {
         match socket.receive().await {
             Ok(Some(ProofFrame::Text { text })) => {
-                return (text.len() <= 64 * 1024).then_some(text);
+                counters.count_down(text.len());
+                // An oversized verdict still arrived: hand back a bounded
+                // prefix, which fails to parse as `Proved`/`refusal` and is
+                // reported as a refusal. Returning None here would read as
+                // "answer lost" and trade the ticket in as if proved.
+                return Some(if text.len() <= 64 * 1024 {
+                    text
+                } else {
+                    text.chars().take(64 * 1024).collect()
+                });
             }
             Ok(Some(ProofFrame::Binary { data })) => {
                 counters.count_down(data.len());
                 frames += 1;
                 bytes = bytes.saturating_add(data.len());
                 if frames > 1024 || bytes > 1024 * 1024 {
-                    return None;
+                    // A flooding peer is a refusal, not a lost answer:
+                    // returning None would trade the ticket in as if the
+                    // proof had been accepted (see the oversized verdict).
+                    return Some(String::new());
                 }
             }
             Ok(None) | Err(_) => return None,

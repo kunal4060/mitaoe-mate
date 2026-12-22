@@ -45,6 +45,11 @@ internal class Planner {
 
     fun loadSemester() {
         if (semester.isEmpty()) return
+        // A manual load counts as loaded too: with autoLoaded still
+        // false, a later fetch (retry/selection) auto-loaded over a
+        // plan the user had loaded by hand and then edited back to a
+        // single default row.
+        autoLoaded = true
         // Same ceiling as add(): a restore can leave nextId within
         // MAX_LOADED_ROWS of it, so a second load would wrap ids
         // negative. The rows are being replaced, so restart at 1.
@@ -57,9 +62,19 @@ internal class Planner {
             // A non-finite credit sum (ERP drift) would leave the row's
             // steppers dead and the plan unweighted; land it on the cap
             // the minus stepper can walk down from. Finite credits over
-            // the cap stay as loaded.
-            val credits = if (it.credits.isFinite()) it.credits else MAX_CREDITS
-            rows += PlanRow(nextId++, credits, code = it.code, name = it.name)
+            // the cap stay as loaded. Negative credits are corrupt, not
+            // a weight (the saver restore already lands them on the
+            // stepper floor; loading must not resurrect a "-4 cr" row
+            // the plan silently excludes until process death fixes it).
+            val credits = when {
+                !it.credits.isFinite() -> MAX_CREDITS
+                it.credits < 0.0 -> 0.5
+                else -> it.credits
+            }
+            // Truncated to what the saver keeps, so a drift-length
+            // code/name does not change identity across process death
+            // or bloat every picker semantics label on the row.
+            rows += PlanRow(nextId++, credits, code = it.code.take(64), name = it.name.take(200))
         }
     }
 

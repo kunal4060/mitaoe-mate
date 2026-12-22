@@ -268,6 +268,15 @@ impl From<TimetableData> for Timetable {
             })
             .collect();
         slots.sort_by_key(|slot| (slot.day, slot.start));
+        // An exact duplicate row is one class listed twice, not two:
+        // it would double in the agenda (next/ffcs already dedupe).
+        let mut unique: Vec<ClassSlot> = Vec::with_capacity(slots.len());
+        for slot in slots {
+            if !unique.contains(&slot) {
+                unique.push(slot);
+            }
+        }
+        let slots = unique;
         // Join back-to-back periods of the same lab into one session. VTOP's lab
         // grid leaves a minute or two between periods (08:01-08:49, then
         // 08:51-09:40), so that much of a gap still merges; anything wider, or

@@ -112,37 +112,44 @@ class AndroidNetPort internal constructor(
     }
 
     private fun emitWs(event: WsEvent) {
-        var overflow: WebSocket? = null
-        var shouldDrain = false
+        // Every event goes through the queue and a single drainer: delivering
+        // directly when the queue happened to be empty let two sockets' reader
+        // threads call the sink concurrently and out of order.
+        var overflow: List<WebSocket> = emptyList()
         var drainToken = 0L
         val sink = synchronized(wsLock) {
+            overflow = enqueuePendingWs(event)
             val current = wsSink
             if (current == null || drainingWs) {
-                overflow = enqueuePendingWs(event)
                 null
-            } else if (pendingWsEvents.isNotEmpty()) {
-                overflow = enqueuePendingWs(event)
+            } else {
                 drainingWs = true
                 drainToken = ++wsDrainToken
-                shouldDrain = true
-                current
-            } else {
                 current
             }
         }
-        overflow?.disconnect()
-        if (sink == null) return
-        if (shouldDrain) drainPendingWs(sink, drainToken) else deliverWs(sink, event)
+        overflow.forEach { it.disconnect() }
+        if (sink != null) drainPendingWs(sink, drainToken)
     }
 
-    private fun enqueuePendingWs(event: WsEvent): WebSocket? {
+    private fun enqueuePendingWs(event: WsEvent): List<WebSocket> {
         if (pendingWsEvents.size < MAX_PENDING_WS_EVENTS) {
             pendingWsEvents.addLast(event)
-            return null
+            return emptyList()
         }
-        pendingWsEvents.removeFirst()
+        // Drop the oldest non-Closed event first: a dropped Closed leaves Rust
+        // believing a dead socket is live forever, a dropped Text only loses
+        // one message. Both the dropped event's socket (its stream now has
+        // a gap Rust cannot see) and the new event's socket (the flood
+        // source) are disconnected; previously only the latter was, so a
+        // different socket silently lost a message and stayed live.
+        val dropAt = pendingWsEvents.indexOfFirst { it !is WsEvent.Closed }
+        val dropped = if (dropAt >= 0) pendingWsEvents.removeAt(dropAt) else pendingWsEvents.removeFirst()
         pendingWsEvents.addLast(event)
-        return if (event !is WsEvent.Closed) wsSockets[event.id] else null
+        return listOfNotNull(
+            if (dropped !is WsEvent.Closed) wsSockets[dropped.id] else null,
+            if (event !is WsEvent.Closed && event.id != dropped.id) wsSockets[event.id] else null,
+        ).distinct()
     }
 
     private fun drainPendingWs(sink: WsSink, token: Long) {
@@ -156,7 +163,14 @@ class AndroidNetPort internal constructor(
                     }
                     item
                 }
-                deliverWs(sink, next)
+                // Deliver to the currently attached sink, not the one that
+                // started this drain: a re-attach (new Core) mid-drain must
+                // not keep feeding events to the superseded sink. A sink
+                // throw drops that one event instead of wedging the queue
+                // (a queued Closed would otherwise sit until a later event
+                // happened to restart the drain).
+                val current = synchronized(wsLock) { wsSink } ?: sink
+                runCatching { deliverWs(current, next) }
             }
         } finally {
             // Only the current drainer disarms the flag. The empty-queue exit above
@@ -192,7 +206,9 @@ class AndroidNetPort internal constructor(
             override fun closed(reason: String, refused: Refused?) {
                 val current = wsSockets[id]
                 wsSockets.remove(id, socket)
-                if (current == null || current === socket) emitWs(WsEvent.Closed(id, reason))
+                // current == null means a successor already opened and closed
+                // under this id; this stale close must not report again.
+                if (current === socket) emitWs(WsEvent.Closed(id, reason))
             }
         }
         socket = WebSocket(url, events, scope, tls, cleartext)

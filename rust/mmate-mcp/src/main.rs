@@ -50,13 +50,30 @@ fn log_line(message: &str) {
     drop(writeln!(io::stderr(), "{message}"));
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 struct CacheConfig {
     data_dir: PathBuf,
     session: Option<String>,
     semester: Option<String>,
     allow_clients: Vec<String>,
     demo_namespace: bool,
+}
+
+/// Redacted: the cache path can carry the student's username and
+/// the allow-list their client names; neither belongs in a log
+/// line via a stray `{:?}` (the launch log prints counts only).
+impl std::fmt::Debug for CacheConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CacheConfig")
+            .field("data_dir", &"<redacted>")
+            .field(
+                "term_configured",
+                &(self.session.is_some() && self.semester.is_some()),
+            )
+            .field("allow_clients", &self.allow_clients.len())
+            .field("demo_namespace", &self.demo_namespace)
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -120,7 +137,12 @@ fn parse_cache_args(args: &[std::ffi::OsString]) -> Result<Mode, ()> {
                 }
                 match flag {
                     "--cache-dir" => {
-                        if have_cache_dir {
+                        // An empty value would make the cache root
+                        // the relative `erp-pages/…` under whatever
+                        // directory the host launched us from —
+                        // reading a cache the student never pointed
+                        // at. Labels/names already reject empty.
+                        if have_cache_dir || value.is_empty() {
                             return Err(());
                         }
                         have_cache_dir = true;
@@ -220,12 +242,17 @@ fn main() -> ExitCode {
             for client in &config.allow_clients {
                 consent.grant(client.clone(), Scope::Read);
             }
+            let grant_count = consent.grant_count();
             // Log the mode and grant count only: never the cache
             // path (it can carry the student's username), term
             // labels, or client names into a transcript.
             log_line(&format!(
-                "mmate-mcp: cache mode ({} namespace, term {}, {} client(s) \
-                 granted read consent)",
+                // Grant count, not client count: duplicate or
+                // canonicalising-equal names are one grant in the
+                // gate, and the log must not overstate how many
+                // clients were consented.
+                "mmate-mcp: cache mode ({} namespace, term {}, {} \
+                 --allow-client grant(s) named)",
                 if config.demo_namespace {
                     "demo — invented demo data, not ERP data"
                 } else {
@@ -236,12 +263,12 @@ fn main() -> ExitCode {
                 } else {
                     "not configured; term-scoped pages will report cache_unavailable"
                 },
-                config.allow_clients.len(),
+                grant_count,
             ));
-            if config.allow_clients.is_empty() {
+            if grant_count == 0 {
                 log_line(
-                    "mmate-mcp: no --allow-client named; consent gate denies \
-                     all tool calls",
+                    "mmate-mcp: no usable --allow-client grant; consent gate \
+                     denies all tool calls",
                 );
             }
             (
@@ -359,6 +386,9 @@ mod tests {
             // Missing values, and flag-shaped values (a swallowed
             // --demo must never read as a path).
             &["--cache-dir"][..],
+            // Empty cache dir would resolve relative to the host's
+            // working directory, not a directory the student named.
+            &["--cache-dir", ""][..],
             &["--cache-dir", "--demo"][..],
             &["--cache-dir", "/a", "--allow-client"][..],
             &["--cache-dir", "/a", "--allow-client", "--demo"][..],

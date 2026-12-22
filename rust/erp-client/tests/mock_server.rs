@@ -68,7 +68,7 @@ fn spawn_mock() -> (u16, Arc<Mutex<Vec<Recorded>>>) {
                 };
                 let response = route(&request);
                 sink.lock().expect("recorded lock").push(request);
-                drop(stream.write_all(response.as_bytes()));
+                drop(stream.write_all(&response));
                 drop(stream.flush());
             });
         }
@@ -111,6 +111,11 @@ fn read_request(stream: &mut std::net::TcpStream) -> Option<Recorded> {
             }
         }
     }
+    // A bogus Content-Length must not make the mock buffer
+    // unboundedly, and bytes past it are not part of this body.
+    if content_length > 1024 * 1024 {
+        return None;
+    }
     let mut body = buf[header_end..].to_vec();
     while body.len() < content_length {
         let n = stream.read(&mut chunk).ok()?;
@@ -119,6 +124,7 @@ fn read_request(stream: &mut std::net::TcpStream) -> Option<Recorded> {
         }
         body.extend_from_slice(&chunk[..n]);
     }
+    body.truncate(content_length);
     Some(Recorded {
         method,
         path,
@@ -133,17 +139,21 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
         .position(|window| window == needle)
 }
 
-fn respond(status: &str, headers: &[(&str, &str)], body: &[u8]) -> String {
-    let mut out = format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\n", body.len());
+fn respond(status: &str, headers: &[(&str, &str)], body: &[u8]) -> Vec<u8> {
+    // Bytes end to end: lossy UTF-8 conversion corrupted the
+    // binary captcha body (0x89 became a 3-byte replacement char)
+    // while Content-Length still named the original length, so
+    // clients read a truncated, altered image.
+    let mut out = format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\n", body.len()).into_bytes();
     for (name, value) in headers {
-        out.push_str(&format!("{name}: {value}\r\n"));
+        out.extend_from_slice(format!("{name}: {value}\r\n").as_bytes());
     }
-    out.push_str("Connection: close\r\n\r\n");
-    out.push_str(&String::from_utf8_lossy(body));
+    out.extend_from_slice(b"Connection: close\r\n\r\n");
+    out.extend_from_slice(body);
     out
 }
 
-fn route(request: &Recorded) -> String {
+fn route(request: &Recorded) -> Vec<u8> {
     match (request.method.as_str(), request.path.as_str()) {
         ("GET", "/") => respond(
             "302 Found",
@@ -230,7 +240,11 @@ async fn login_dance_over_loopback_mock_server() {
     let ChallengeFetch::Challenge(challenge) = fetch else {
         panic!("expected a challenge");
     };
-    assert!(challenge.captcha_image.is_some());
+    // Exact bytes: the mock must not corrupt its binary body.
+    assert_eq!(
+        challenge.captcha_image.as_deref(),
+        Some(b"\x89PNG-mock-captcha".as_slice())
+    );
 
     client
         .submit_login(

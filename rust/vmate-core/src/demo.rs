@@ -106,7 +106,21 @@ fn demo_semesters(bundle: &RawBundle) -> Result<vtop_client::types::SemesterData
         .pages
         .get(vtop_client::spec::SEMESTERS.name)
         .and_then(|raw| serde_json::from_str::<vtop_client::types::SemesterData>(raw.get()).ok())
-        .filter(|list| !list.semesters.is_empty())
+        .filter(|list| {
+            // Every id must be one plain folder name, once: an empty,
+            // duplicated or path-like id (`../x`) picks a semester no
+            // page path can resolve, signing in onto a dead picker.
+            let mut seen = std::collections::HashSet::new();
+            !list.semesters.is_empty()
+                && list.semesters.iter().all(|semester| {
+                    let id = semester.id.as_str();
+                    !id.is_empty()
+                        && id != "."
+                        && id != ".."
+                        && !id.chars().any(|ch| matches!(ch, '/' | '\\' | '\0'))
+                        && seen.insert(id)
+                })
+        })
         .ok_or_else(|| {
             warn!("demo bundle has no semesters page");
             CoreError::Other {
@@ -301,6 +315,12 @@ impl Core {
         }
 
         let pages = raw_bundle.pages.len();
+        // The real student's in-flight fetches/watches end here, as they
+        // do on exit: one completing inside the preview would write its
+        // real page into the RAM overlay (and its changes into the RAM
+        // inbox), showing real data as the demo's.
+        self.stop_live_watches();
+        self.schedule.cancel_all();
         *self
             .shared
             .demo_preview
@@ -402,6 +422,13 @@ impl Core {
 
     /// Signs in as the demo account on `bytes`, the sample pages.
     async fn open_demo(&self, account: Account, bytes: Vec<u8>) -> Result<SignIn, CoreError> {
+        // Fail closed inside a preview: installing the persistent demo
+        // over it would leave the preview overlay (RAM pages, demo
+        // bundle) live under a saved account, and the eventual preview
+        // exit would "restore" over the sign-in. Exit the preview first.
+        if self.is_demo_preview() {
+            return Err(unavailable());
+        }
         let bundle: RawBundle = serde_json::from_slice(&bytes).map_err(|error| {
             warn!(%error, "unreadable demo bundle");
             CoreError::Other {
@@ -421,6 +448,10 @@ impl Core {
         // `Gone`) once the demo account is the saved one, as a real sign-in's
         // save does. The caller ([`Core::sign_in`]) holds
         // `Shared::session_turn`.
+        // As on preview entry: the previous account's in-flight fetches
+        // must not land their real pages under the demo's cache.
+        self.stop_live_watches();
+        self.schedule.cancel_all();
         let slot = self.install(session);
         self.save(&slot, &*slot.read().await);
         // After the save, which drops the last account's files (these among them): the
@@ -511,7 +542,17 @@ impl Core {
                 bundle
                     .pages
                     .iter()
-                    .find(|(key, _)| **key == base || key.starts_with(&prefix))
+                    .find(|(key, _)| {
+                        // Only a date may differ on the recorded side
+                        // too: a page recorded with an identity argument
+                        // (`?course_id=C1&date=…`) is that course's page,
+                        // never a stand-in for a date-only ask.
+                        **key == base
+                            || key.strip_prefix(&prefix).is_some_and(|args| {
+                                !args.is_empty()
+                                    && args.split('&').all(|arg| arg.starts_with("date="))
+                            })
+                    })
                     .map(|(_, page)| page)
             })
         });

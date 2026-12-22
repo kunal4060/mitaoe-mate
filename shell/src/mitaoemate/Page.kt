@@ -134,7 +134,10 @@ fun ShellPage(
                             null
                         },
                         modifier = Modifier.padding(horizontal = Space.page, vertical = Space.xs),
-                        onUpdate = updateUrl?.let { url -> { openUpdateUrl?.invoke(url) } },
+                        // No opener provided: no Update button. A non-null callback
+                        // that invokes nothing still counted as an update offer
+                        // (suppressing the pill) while doing nothing on tap.
+                        onUpdate = openUpdateUrl?.let { open -> updateUrl?.let { url -> { open(url) } } },
                         queuedCount = (clientConfig.notices.size - 1).coerceAtLeast(0),
                     )
                 }

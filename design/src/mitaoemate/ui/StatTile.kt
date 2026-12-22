@@ -40,14 +40,16 @@ fun StatTile(
         padding = PaddingValues(design.dp(Space.md)),
     ) {
         Column {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            // Blank label/value is absent, not an empty text line still taking
+            // its height (and an icon spacer with nothing after it).
+            if (label.isNotBlank() || icon != null) Row(verticalAlignment = Alignment.CenterVertically) {
                 icon?.let {
                     Icon(it, null, Modifier.size(14.dp), tint = tone?.base ?: scheme.onSurfaceVariant)
-                    Spacer(Modifier.width(Space.xs))
+                    if (label.isNotBlank()) Spacer(Modifier.width(Space.xs))
                 }
-                Text(label, style = MaterialTheme.typography.labelMedium, color = fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (label.isNotBlank()) Text(label, style = MaterialTheme.typography.labelMedium, color = fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            Text(value, style = MaterialTheme.typography.titleLargeEmphasized.nums(), color = fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (value.isNotBlank()) Text(value, style = MaterialTheme.typography.titleLargeEmphasized.nums(), color = fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }

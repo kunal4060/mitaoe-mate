@@ -45,8 +45,8 @@ class AvatarIosTest {
     }
 
     @Test fun oversizedValidImageIsRejectedBeforeDecode() {
-        // A valid PNG padded past the encoded cap: without the size-first check
-        // in decodeImageFile, UIImage would decode it (trailing bytes ignored)
+        // A valid PNG padded past the encoded cap: without decodeImageFile's
+        // capped read, UIImage would decode it (trailing bytes ignored)
         // after the whole oversized file had been read into memory.
         val path = NSTemporaryDirectory() + NSUUID().UUIDString
         try {

@@ -29,13 +29,19 @@ private val MINOR_WORDS = setOf("and", "of", "the", "to", "in", "for")
 internal fun CourseCard(group: CourseGroup, onOpen: (CoursePart) -> Unit, modifier: Modifier = Modifier) {
     val scheme = MaterialTheme.colorScheme
     val tones = AppTheme.tones
-    val pick = group.code.hashCode()
+    // Blank-coded groups are each their own course; hashing the blank code
+    // gave every one the same mark and tone. The title tells them apart.
+    val pick = group.code.ifBlank { group.title }.hashCode()
     val mark = listOf(MaterialShapes.Cookie7Sided, MaterialShapes.Clover4Leaf, MaterialShapes.Sunny, MaterialShapes.Cookie6Sided)[pick.mod(4)]
     val markTone = listOf(tones.accentTone, tones.lab, tones.success, tones.warning)[(pick / 4).mod(4)]
     val monogram = remember(group.title, group.code) {
-        group.title.split(Regex("[^\\p{L}\\p{N}]+")).filter { it.isNotEmpty() && it.lowercase() !in MINOR_WORDS }
-            .take(2).joinToString("") { it.firstGlyph().uppercase() }
-            .ifEmpty { group.code.filter { it.isLetter() }.take(2).uppercase().ifEmpty { "•" } }
+        // \p{M} stays inside a word: a Devanagari vowel sign is a combining
+        // mark, and splitting on it shredded the title into single consonants
+        // ("डेटा" -> ड + ट) for a monogram of the wrong letters.
+        group.title.split(Regex("[^\\p{L}\\p{M}\\p{N}]+")).filter { it.isNotEmpty() && it.lowercase() !in MINOR_WORDS }
+            // firstGlyph again after uppercase: "ß" -> "SS" is two glyphs.
+            .take(2).joinToString("") { it.firstGlyph().uppercase().firstGlyph() }
+            .ifEmpty { Regex("\\p{L}").findAll(group.code).take(2).joinToString("") { it.value.uppercase().firstGlyph() }.ifEmpty { "•" } }
     }
     SectionCard(modifier.fillMaxWidth(), shape = AppTheme.shapes.extraLarge) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -46,7 +52,7 @@ internal fun CourseCard(group: CourseGroup, onOpen: (CoursePart) -> Unit, modifi
             Spacer(Modifier.width(Space.md))
             Column(Modifier.weight(1f)) {
                 if (group.code.isNotBlank()) {
-                    Text(group.code, style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant)
+                    Text(group.code, style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 Text(group.title.ifBlank { group.code.ifBlank { "Course" } }, style = MaterialTheme.typography.titleMediumEmphasized, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
@@ -59,7 +65,7 @@ internal fun CourseCard(group: CourseGroup, onOpen: (CoursePart) -> Unit, modifi
                     Modifier.weight(1f)
                         .height(48.dp)
                         .background(tone.subtle, ListItemDefaults.segmentedShapes(1, 3).shape)
-                        .tappable({ onOpen(part) }, part.label.ifBlank { part.title.ifBlank { part.code } }, Role.Button, haptic = true, pressedScale = 0.97f)
+                        .tappable({ onOpen(part) }, part.label.ifBlank { part.title.ifBlank { part.code.ifBlank { "Open" } } }, Role.Button, haptic = true, pressedScale = 0.97f)
                         .testTag("coursepage.part.${part.id}")
                         .padding(horizontal = Space.sm),
                     horizontalArrangement = Arrangement.Center,

@@ -45,7 +45,9 @@ fun Modifier.flashOnChange(key: Any?, shape: Shape, color: Color = MaterialTheme
     if (!flashing) return this
     return drawWithContent {
         drawContent()
-        if (glow.value > 0f) {
+        // A collapsed element has no outline to glow: the 2dp stroke alone
+        // painted a stray line/dot where the card used to be.
+        if (glow.value > 0f && size.width > 0f && size.height > 0f) {
             drawOutline(
                 shape.createOutline(size, layoutDirection, this),
                 // Scale the colour's own alpha; replacing it made a translucent tone opaque.

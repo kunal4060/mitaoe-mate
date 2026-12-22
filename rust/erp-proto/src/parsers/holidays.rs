@@ -74,7 +74,7 @@ pub(crate) fn parse_holiday_rows(
     }
     // Captured real empty state: heading-scoped "No records to
     // display", no table. Mock-marked bodies keep the mock path.
-    if !html.contains("MOCK FIXTURE") && holiday_empty_state(html) {
+    if !crate::parsers::mock_html::has_mock_marker(html) && holiday_empty_state(html) {
         return Ok(Vec::new());
     }
     let mut holidays = Vec::new();
@@ -104,6 +104,7 @@ struct ColumnMap {
     title: usize,
     date: usize,
     day: Option<usize>,
+    width: usize,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -151,6 +152,12 @@ fn header_map(page: &str, cells: &[Cell]) -> Option<ErpResult<ColumnMap>> {
     if titles.is_empty() || dates.is_empty() {
         return None;
     }
+    if expand(cells).iter().any(|cell| cell.oversized) {
+        return Some(Err(ErpError::layout(
+            page,
+            "holiday table header cell exceeds parser size cap",
+        )));
+    }
     if titles.len() > 1 || dates.len() > 1 || days.len() > 1 {
         return Some(Err(ErpError::layout(
             page,
@@ -161,6 +168,7 @@ fn header_map(page: &str, cells: &[Cell]) -> Option<ErpResult<ColumnMap>> {
         title: *titles.first()?,
         date: *dates.first()?,
         day: days.first().copied(),
+        width: expand(cells).len(),
     }))
 }
 
@@ -187,17 +195,36 @@ fn expand(cells: &[Cell]) -> Vec<&Cell> {
 struct HolidayTable<'a> {
     page: &'a str,
     map: Option<ColumnMap>,
+    anchored_depth: usize,
+    done: bool,
     found_header: bool,
     holidays: Vec<Holiday>,
 }
 
 impl HolidayTable<'_> {
-    fn on_table_end(&mut self) {
-        self.map = None;
+    fn on_table_end(&mut self, depth: usize) {
+        // Only the anchored table's own close ends it (a nested
+        // table must not), and only the first anchored table is
+        // read — a second widget must not append duplicates.
+        if self.map.is_some() && depth < self.anchored_depth {
+            self.map = None;
+            self.done = true;
+        }
     }
 
-    fn on_row(&mut self, cells: &[Cell]) -> ErpResult<()> {
+    fn on_row(&mut self, cells: &[Cell], depth: usize) -> ErpResult<()> {
+        if self.done || (self.map.is_some() && depth != self.anchored_depth) {
+            return Ok(());
+        }
         if cells.iter().all(|cell| cell.text.is_empty()) {
+            // A blank-looking row carrying the overflow sentinel is
+            // a wide row whose cells were dropped, not a spacer.
+            if self.map.is_some() && cells.iter().any(|cell| cell.oversized) {
+                return Err(ErpError::layout(
+                    self.page,
+                    "holiday table cell exceeds parser size cap",
+                ));
+            }
             return Ok(());
         }
         // The empty-grid row ("No records to display" spanning the
@@ -211,6 +238,7 @@ impl HolidayTable<'_> {
         match header_map(self.page, cells) {
             Some(map) => {
                 self.map = Some(map?);
+                self.anchored_depth = depth;
                 self.found_header = true;
                 return Ok(());
             }
@@ -219,6 +247,7 @@ impl HolidayTable<'_> {
                 // Another widget's header inside the same table
                 // markup: the holiday table is over.
                 self.map = None;
+                self.done = true;
                 return Ok(());
             }
             None => {}
@@ -232,7 +261,25 @@ impl HolidayTable<'_> {
                 format!("more than {MAX_ROWS} holiday rows on one page — refusing unbounded parse"),
             ));
         }
+        if cells.iter().any(|cell| cell.oversized) {
+            return Err(ErpError::layout(
+                self.page,
+                "holiday table cell exceeds parser size cap",
+            ));
+        }
         let expanded = expand(cells);
+        // A non-blank cell past the header's width has no column to
+        // ride under; dropping it would silently lose data.
+        if expanded
+            .iter()
+            .skip(map.width)
+            .any(|cell| !cell.text.is_empty() || cell.oversized)
+        {
+            return Err(ErpError::layout(
+                self.page,
+                "holiday table row has cells past the header's width",
+            ));
+        }
         let required = |index: usize, column: &str| -> ErpResult<&str> {
             let cell = expanded
                 .get(index)
@@ -255,7 +302,7 @@ impl HolidayTable<'_> {
             }
         };
         let day = match map.day.and_then(|index| expanded.get(index).copied()) {
-            Some(cell) if cell.oversized && !cell.text.is_empty() => {
+            Some(cell) if cell.oversized => {
                 return Err(ErpError::layout(
                     self.page,
                     "holiday table Day cell exceeds parser size cap",
@@ -293,6 +340,7 @@ fn is_no_records(text: &str) -> bool {
 /// widget's "No records to display" is never read as holidays.
 const OTHER_WIDGET_HEADINGS: &[&str] = &[
     "institute details",
+    "assignments",
     "announcement",
     "notifications",
     "today's time table",
@@ -314,10 +362,17 @@ const MAX_HEADING_TO_EMPTY_BYTES: usize = 4_096;
 /// before any table — a printed table is the non-empty shape,
 /// handled by the table walk, never this empty state).
 fn holiday_empty_state(html: &str) -> bool {
+    // Script/comment/textarea text is not a printed heading or
+    // empty state: judge only the visible body.
+    let cleaned = strip_raw_and_comments(html);
+    let html = cleaned.as_str();
     let lower = html.to_ascii_lowercase();
     for (pos, len) in visible_label_positions(html, &lower, "holiday details") {
         let scope_start = pos + len;
-        let window_end = (scope_start + MAX_HEADING_TO_EMPTY_BYTES).min(html.len());
+        let mut window_end = (scope_start + MAX_HEADING_TO_EMPTY_BYTES).min(html.len());
+        while window_end > scope_start && !html.is_char_boundary(window_end) {
+            window_end -= 1;
+        }
         let Some(window) = lower.get(scope_start..window_end) else {
             continue;
         };
@@ -340,9 +395,10 @@ fn holiday_empty_state(html: &str) -> bool {
         let Some(at) = scope.find("no records to display") else {
             continue;
         };
-        // A table before the text means a printed (non-empty) shape
-        // this empty state must not mask.
-        if scope.get(..at).is_some_and(|head| head.contains("<table")) {
+        // A table anywhere in the widget scope means a printed
+        // (non-empty) shape this empty state must not mask, even
+        // when the empty text prints before it.
+        if scope.contains("<table") {
             continue;
         }
         if is_visible_label(html, scope_start + at, "no records to display".len()) {
@@ -350,6 +406,56 @@ fn holiday_empty_state(html: &str) -> bool {
         }
     }
     false
+}
+
+/// Body with comments and raw-text elements removed (delimited
+/// closes only: `</scriptx>` is still script text).
+fn strip_raw_and_comments(scope: &str) -> String {
+    let lower = scope.to_ascii_lowercase();
+    let mut out = String::with_capacity(scope.len());
+    let mut index = 0;
+    while index < scope.len() {
+        let tail = lower.get(index..).unwrap_or_default();
+        let raw_name = ["script", "style", "textarea", "title"]
+            .iter()
+            .copied()
+            .find(|name| {
+                tail.starts_with(&format!("<{name}"))
+                    && tail
+                        .get(name.len() + 1..)
+                        .is_none_or(|rest| rest.starts_with([' ', '\t', '\n', '\r', '/', '>']))
+            });
+        if tail.starts_with("<!--") || raw_name.is_some() {
+            let end = if tail.starts_with("<!--") {
+                comment_end(&lower, index)
+            } else {
+                raw_text_close(&lower, raw_name.unwrap_or_default(), index).map(|close| {
+                    lower
+                        .get(close..)
+                        .unwrap_or_default()
+                        .find('>')
+                        .map_or(scope.len(), |gt| close + gt + 1)
+                })
+            };
+            match end {
+                Some(end) => {
+                    out.push(' ');
+                    index = end;
+                    continue;
+                }
+                None => break, // unterminated raw text/comment swallows the rest
+            }
+        }
+        let ch_len = scope
+            .get(index..)
+            .unwrap_or_default()
+            .chars()
+            .next()
+            .map_or(1, char::len_utf8);
+        out.push_str(scope.get(index..index + ch_len).unwrap_or_default());
+        index += ch_len;
+    }
+    out
 }
 
 /// Byte offsets/lengths of a label printed as visible text.
@@ -391,11 +497,14 @@ fn parse_real_table(page: &str, html: &str) -> ErpResult<Option<Vec<Holiday>>> {
     let mut table = HolidayTable {
         page,
         map: None,
+        anchored_depth: 0,
+        done: false,
         found_header: false,
         holidays: Vec::new(),
     };
     let mut row: Option<Vec<Cell>> = None;
     let mut cell: Option<CellBuilder> = None;
+    let mut depth = 0usize;
     let mut index = 0;
     while index < bytes.len() {
         if bytes.get(index) != Some(&b'<') {
@@ -413,11 +522,12 @@ fn parse_real_table(page: &str, html: &str) -> ErpResult<Option<Vec<Holiday>>> {
             .get(index..)
             .is_some_and(|tail| tail.starts_with("<!--"))
         {
-            // Unterminated comment swallows the rest, as in HTML.
-            let Some(end) = lower.get(index + 4..).and_then(|tail| tail.find("-->")) else {
+            // Unterminated comment swallows the rest, as in HTML;
+            // abrupt (`<!-->`) and bang (`--!>`) closes end it.
+            let Some(end) = comment_end(&lower, index) else {
                 break;
             };
-            index += 4 + end + 3;
+            index = end;
             continue;
         }
         let Some(tag_end) = tag_end(bytes, index) else {
@@ -428,22 +538,22 @@ fn parse_real_table(page: &str, html: &str) -> ErpResult<Option<Vec<Holiday>>> {
         if !closing && matches!(name.as_str(), "script" | "style" | "textarea" | "title") {
             // Raw-text content is text until its closing tag; resume
             // at that tag so the loop consumes it as a plain close.
-            let needle = format!("</{name}");
-            match lower.get(tag_end..).and_then(|tail| tail.find(&needle)) {
-                Some(offset) => index = tag_end + offset,
+            match raw_text_close(&lower, &name, tag_end) {
+                Some(close) => index = close,
                 None => break,
             }
             continue;
         }
         match (closing, name.as_str()) {
+            (false, "table") => depth += 1,
             (false, "tr") => {
                 finish_cell(&mut row, &mut cell);
-                finish_row(&mut table, &mut row)?;
+                finish_row(&mut table, &mut row, depth)?;
                 row = Some(Vec::new());
             }
             (true, "tr") => {
                 finish_cell(&mut row, &mut cell);
-                finish_row(&mut table, &mut row)?;
+                finish_row(&mut table, &mut row, depth)?;
             }
             (false, "td" | "th") => {
                 if row.is_none() {
@@ -460,8 +570,9 @@ fn parse_real_table(page: &str, html: &str) -> ErpResult<Option<Vec<Holiday>>> {
             (true, "td" | "th") => finish_cell(&mut row, &mut cell),
             (true, "table") => {
                 finish_cell(&mut row, &mut cell);
-                finish_row(&mut table, &mut row)?;
-                table.on_table_end();
+                finish_row(&mut table, &mut row, depth)?;
+                depth = depth.saturating_sub(1);
+                table.on_table_end(depth);
             }
             (false, "br" | "div" | "p" | "li") => {
                 if let Some(builder) = &mut cell {
@@ -473,8 +584,47 @@ fn parse_real_table(page: &str, html: &str) -> ErpResult<Option<Vec<Holiday>>> {
         index = tag_end + 1;
     }
     finish_cell(&mut row, &mut cell);
-    finish_row(&mut table, &mut row)?;
+    finish_row(&mut table, &mut row, depth)?;
     Ok(table.found_header.then_some(table.holidays))
+}
+
+/// Offset of a raw-text element's real closing tag at/after `from`:
+/// `</scriptx>` is still script text, not the close — treating it
+/// as one would expose the rest of the script as markup.
+fn raw_text_close(lower: &str, name: &str, from: usize) -> Option<usize> {
+    let needle = format!("</{name}");
+    let mut search = from;
+    loop {
+        let close = search + lower.get(search..)?.find(&needle)?;
+        let after = close + needle.len();
+        if lower
+            .get(after..)
+            .is_none_or(|tail| tail.starts_with([' ', '\t', '\n', '\r', '/', '>']))
+        {
+            return Some(close);
+        }
+        search = after;
+    }
+}
+
+/// Index just past a comment starting at `start` (`<!--`), honouring
+/// the abrupt and incorrectly-closed forms; `None` when unterminated.
+fn comment_end(lower: &str, start: usize) -> Option<usize> {
+    let tail = lower.get(start + 4..)?;
+    if tail.starts_with('>') {
+        return Some(start + 5);
+    }
+    if tail.starts_with("->") {
+        return Some(start + 6);
+    }
+    let plain = tail.find("-->").map(|pos| pos + 3);
+    let bang = tail.find("--!>").map(|pos| pos + 4);
+    match (plain, bang) {
+        (Some(a), Some(b)) => Some(start + 4 + a.min(b)),
+        (Some(a), None) => Some(start + 4 + a),
+        (None, Some(b)) => Some(start + 4 + b),
+        (None, None) => None,
+    }
 }
 
 struct CellBuilder {
@@ -513,13 +663,24 @@ fn finish_cell(row: &mut Option<Vec<Cell>>, cell: &mut Option<CellBuilder>) {
         let cells = row.get_or_insert_with(Vec::new);
         if cells.len() < MAX_CELLS_PER_ROW {
             cells.push(builder.finish());
+        } else if !cells.iter().any(|cell| cell.oversized) {
+            cells.push(Cell {
+                text: String::new(),
+                header: false,
+                colspan: 1,
+                oversized: true,
+            });
         }
     }
 }
 
-fn finish_row(table: &mut HolidayTable, row: &mut Option<Vec<Cell>>) -> ErpResult<()> {
+fn finish_row(
+    table: &mut HolidayTable,
+    row: &mut Option<Vec<Cell>>,
+    depth: usize,
+) -> ErpResult<()> {
     if let Some(cells) = row.take() {
-        table.on_row(&cells)?;
+        table.on_row(&cells, depth)?;
     }
     Ok(())
 }
@@ -560,7 +721,29 @@ fn tag_name(inner: &str) -> (bool, String) {
 /// caller-side expansion; absent/malformed reads as 1.
 fn parse_colspan(inner: &str) -> usize {
     let lower = inner.to_ascii_lowercase();
-    let Some(pos) = lower.find("colspan") else {
+    // Attribute position only: `data-colspan=` is a different
+    // attribute, and `title=" colspan=5"` is quoted text — either
+    // would otherwise shift every column after this cell.
+    let bytes = lower.as_bytes();
+    let mut quote: Option<u8> = None;
+    let mut pos = None;
+    for index in 0..bytes.len() {
+        match quote {
+            Some(open) if bytes[index] == open => quote = None,
+            Some(_) => {}
+            None if matches!(bytes[index], b'"' | b'\'') => quote = Some(bytes[index]),
+            None if lower[index..].starts_with("colspan")
+                && (index == 0
+                    || bytes[index - 1].is_ascii_whitespace()
+                    || bytes[index - 1] == b'/') =>
+            {
+                pos = Some(index);
+                break;
+            }
+            None => {}
+        }
+    }
+    let Some(pos) = pos else {
         return 1;
     };
     let rest = lower.get(pos + "colspan".len()..).unwrap_or_default();

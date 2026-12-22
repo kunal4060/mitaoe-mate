@@ -73,7 +73,12 @@ sealed interface Route {
                 trimmed == Tabs.key -> Tabs
                 trimmed == ThemeStudio.key -> ThemeStudio
                 trimmed.startsWith("settings.page:") ->
-                    SettingsPage.entries.firstOrNull { it.name == trimmed.removePrefix("settings.page:").trim() }?.let { page ->
+                    // A blank page name is malformed, not a future page: land on the
+                    // Settings hub (as DEVELOPER/MAIN below do) instead of a
+                    // "settings.page:" ComingSoon orphan. A non-blank unknown name
+                    // still falls through to Screen(trimmed) — a newer build's page.
+                    if (trimmed.removePrefix("settings.page:").isBlank()) Screen(SETTINGS)
+                    else SettingsPage.entries.firstOrNull { it.name == trimmed.removePrefix("settings.page:").trim() }?.let { page ->
                         // DEVELOPER is never a nested Settings page (the shell routes
                         // Screen("developer") to the debuggable-gated DeveloperScreen) and
                         // MAIN is the hub itself, so neither is ever pushed as Route.Settings.
@@ -91,7 +96,10 @@ sealed interface Route {
                     val item = it.getOrElse(1) { "" }
                     if (it[0].isBlank() || item.isBlank()) Screen(MORE) else Detail(it[0].trim(), item, it.getOrElse(2) { "" })
                 }
-                else -> Screen(trimmed)
+                // A blank key names no screen (flow:/detail blanks land on More
+                // above): Screen("") would carry a blank NavDisplay key that the
+                // saver then drops on restore, changing the stack under the user.
+                else -> if (trimmed.isBlank()) Screen(MORE) else Screen(trimmed)
             }
         }
 

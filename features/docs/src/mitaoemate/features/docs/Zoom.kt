@@ -37,7 +37,12 @@ internal class ZoomState(initial: Float, private val scope: CoroutineScope) {
         if (!factor.isFinite() || !centroid.x.isFinite() || !centroid.y.isFinite() || !pan.x.isFinite() || !pan.y.isFinite()) return
         running?.cancel()
         val next = (scale * factor).coerceIn(MIN, MAX)
-        offset = clamp(centroid - (centroid - offset) * (next / scale) + pan, next)
+        // [centroid] is where the fingers are now and [pan] is how far they
+        // moved, so the content point to keep under them sat under
+        // centroid - pan before this event: offset' = centroid -
+        // (centroid - pan - offset) * ratio. Adding pan outside instead
+        // drifted a moving pinch by pan * (1 - ratio) — backwards on zoom-in.
+        offset = clamp(centroid - (centroid - pan - offset) * (next / scale), next)
         scale = next
     }
 
@@ -89,7 +94,12 @@ internal fun rememberZoom(initial: Float = 1f): ZoomState {
     return remember { ZoomState(initial, scope) }
 }
 
-internal fun Modifier.zoomGestures(zoom: ZoomState, list: Boolean): Modifier = this
+internal fun Modifier.zoomGestures(
+    zoom: ZoomState,
+    list: Boolean,
+    atTop: () -> Boolean = { false },
+    atBottom: () -> Boolean = { false },
+): Modifier = this
     .onSizeChanged { zoom.resize(it) }
     .pointerInput(zoom) { detectTapGestures(onDoubleTap = zoom::toggle) }
     .pointerInput(zoom, list) {
@@ -103,8 +113,26 @@ internal fun Modifier.zoomGestures(zoom: ZoomState, list: Boolean): Modifier = t
                     event.changes.forEach { it.consume() }
                 } else if (fingers == 1 && zoom.scale > 1.01f) {
                     val pan = event.calculatePan()
-                    zoom.transform(1f, Offset.Zero, if (list) Offset(pan.x, 0f) else pan)
-                    if (!list) event.changes.forEach { it.consume() }
+                    // A tap has zero pan: consuming it here, in the Initial pass,
+                    // starved the zoom buttons drawn inside this box, so a zoomed
+                    // image's zoom-out/re-centre buttons never received the tap.
+                    // Only a real drag pans and (off a list) consumes.
+                    if (pan != Offset.Zero) {
+                        // In a list the vertical drag scrolls — but at the
+                        // list's ends scrolling can move no further, and the
+                        // zoom offset alone decides whether the first page's
+                        // top / last page's bottom is on screen at all: a
+                        // centre button-zoom left both cut off with no
+                        // single-finger way back. Pan the offset there.
+                        val panY = when {
+                            !list -> pan.y
+                            pan.y > 0f && atTop() -> pan.y
+                            pan.y < 0f && atBottom() -> pan.y
+                            else -> 0f
+                        }
+                        zoom.transform(1f, Offset.Zero, Offset(pan.x, panY))
+                        if (!list) event.changes.forEach { it.consume() }
+                    }
                 }
             } while (event.changes.any { it.pressed })
         }

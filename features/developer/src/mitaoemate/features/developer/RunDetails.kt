@@ -197,7 +197,8 @@ private fun HitRow(hits: Hits, maxHit: Long) {
             overflow = TextOverflow.Ellipsis,
         )
         val fill = if (bad) danger else scheme.onSurfaceVariant.copy(alpha = 0.7f)
-        val share = ((avg ?: 0).toFloat() / maxHit).coerceIn(0.06f, 1f)
+        // No timing, no bar: the 0.06 floor drew a latency fill for untimed hits.
+        val share = if (avg == null) 0f else (avg.toFloat() / maxHit).coerceIn(0.06f, 1f)
         Box(Modifier.width(54.dp).height(4.dp).background(scheme.surfaceContainerHigh, AppTheme.shapes.pill)) {
             Box(Modifier.fillMaxWidth(share).fillMaxHeight().background(fill, AppTheme.shapes.pill))
         }

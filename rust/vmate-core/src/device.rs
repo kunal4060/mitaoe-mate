@@ -239,6 +239,14 @@ impl Core {
         }
         if let Err(error) = self.try_write_plain(FILE, &StoredDevice::from(&next)) {
             warn!(file = FILE, %error, "not saved");
+            // A just-created device is kept in memory even when its
+            // first write fails: dropping it regenerated a different
+            // identity (and lost the refresh/JWT just handed in) on the
+            // next call, where a later update retries the whole write.
+            // An existing device's failed update keeps the old state.
+            if created {
+                *kept = Some(next);
+            }
             return;
         }
         if created {
@@ -304,11 +312,15 @@ impl Core {
             return Ok(());
         }
         #[cfg(feature = "remote-server")]
+        // Trimmed once: a padded token stored/sent verbatim never matches
+        // the bare one FCM minted (and `device_info` would re-send the pad).
+        let token = token.trim().to_owned();
+        #[cfg(feature = "remote-server")]
         return traced("set_push_token", &flow, async {
             self.device();
             // An empty token is FCM saying there is none: clear the kept
             // one instead of storing/sending "" as a live token.
-            if token.trim().is_empty() {
+            if token.is_empty() {
                 self.update_device(|d| d.push_token = None);
                 return Ok(());
             }

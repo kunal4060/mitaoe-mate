@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
 import mitaoemate.core.CoursePart
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -12,7 +13,7 @@ internal fun CourseTitle(course: CoursePart, modifier: Modifier = Modifier, larg
     Column(modifier) {
         val codeLine = listOf(course.code, course.label).filter { it.isNotBlank() }.joinToString(" · ")
         if (codeLine.isNotBlank()) {
-            Text(codeLine, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(codeLine, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         Text(
             course.title.ifBlank { course.code.ifBlank { "Course" } },

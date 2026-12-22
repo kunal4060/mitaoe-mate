@@ -54,8 +54,12 @@ fn clock_times(text: &str) -> Vec<i32> {
             };
             let has_colon = (1..=2).contains(&minute_digits);
             let mut k = if has_colon { j + 1 + minute_digits } else { j };
-            while bytes.get(k) == Some(&b' ') {
-                k += 1;
+            // Any whitespace before AM/PM (a non-breaking space in
+            // VTOP's slot text included), as `records::minutes` trims.
+            while let Some(rest) = text.get(k..)
+                && let Some(space) = rest.chars().next().filter(|c| c.is_whitespace())
+            {
+                k += space.len_utf8();
             }
             let suffix = text.get(k..k + 2).map(str::to_ascii_uppercase);
             let boundary = !bytes.get(k + 2).is_some_and(u8::is_ascii_alphabetic);
@@ -91,11 +95,16 @@ pub fn slot_label(slot: &str) -> String {
 
 /// "Sundays and Mondays", or "Sun & Mon" when `short`.
 pub fn list_days(days: &[u8], and: &str, short: bool) -> String {
-    let names: Vec<&str> = days
+    let mut names: Vec<&str> = Vec::new();
+    for name in days
         .iter()
         .filter_map(|&d| Weekday::from_sun0(d))
         .map(|day| if short { day.short() } else { day.plural() })
-        .collect();
+    {
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
     match names.split_last() {
         None => String::new(),
         Some((last, [])) => (*last).to_string(),

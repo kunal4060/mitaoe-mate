@@ -20,6 +20,9 @@ import mitaoemate.ui.system.SurfaceRole
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun StatusChip(label: String, tone: Tone, modifier: Modifier = Modifier, icon: ImageVector? = null, solid: Boolean = false) {
+    // A blank label with no icon is no chip: it still drew an empty padded
+    // pill (a blank ERP status/default note) saying nothing.
+    if (label.isBlank() && icon == null) return
     val fg = if (solid) MaterialTheme.colorScheme.surface else tone.onSubtle
     val design = AppTheme.design
     design.surface.Container(
@@ -34,9 +37,11 @@ fun StatusChip(label: String, tone: Tone, modifier: Modifier = Modifier, icon: I
         Row(verticalAlignment = Alignment.CenterVertically) {
             icon?.let {
                 Icon(it, null, Modifier.size(14.dp), tint = if (solid) fg else tone.base)
-                Spacer(Modifier.width(Space.xs))
+                // No spacer/text for a blank label: icon-only chip, not an
+                // off-centre icon with trailing gap and an empty text line.
+                if (label.isNotBlank()) Spacer(Modifier.width(Space.xs))
             }
-            Text(label, style = MaterialTheme.typography.labelMediumEmphasized.nums(), color = fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (label.isNotBlank()) Text(label, style = MaterialTheme.typography.labelMediumEmphasized.nums(), color = fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }

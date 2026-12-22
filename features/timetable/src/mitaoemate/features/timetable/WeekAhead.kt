@@ -43,18 +43,28 @@ fun WeekAhead(from: Int, days: (Int) -> TimetableDay?, onOpen: (Int) -> (() -> U
         val slots = meeting(day)
         if (papers.isNotEmpty()) {
             // A day with one of your papers is an exam day whatever the calendar says.
-            val paper = papers.first()
+            // Earliest paper first, as in FreeDayCard: list order is not a time order.
+            val paper = papers.sortedWith(compareBy({ it.start == null }, { it.start ?: Int.MAX_VALUE })).first()
             rows += AheadRow(
-                date, null, listOf(paper.name, paper.course).filter { it.isNotBlank() }.joinToString(" · ").ifBlank { "Exam" },
-                listOfNotNull(paper.start?.let { clock(it, h24) }, if (papers.size > 1) "+${papers.size - 1} more" else null).joinToString("  ·  "),
-                tones.warning, emptyList(),
+                date, null,
+                listOf(paper.name, paper.course).filter { it.isNotBlank() }
+                    .distinctBy { it.trim().lowercase() }.joinToString(" · ").ifBlank { "Exam" },
+                // Classes that still meet on a paper day are part of the day ahead;
+                // an exam-only row read as a day with nothing else on.
+                listOfNotNull(
+                    paper.start?.let { clock(it, h24) },
+                    if (papers.size > 1) "+${papers.size - 1} more" else null,
+                    if (slots.isEmpty()) null else "${slots.size} ${if (slots.size == 1) "class" else "classes"}",
+                ).joinToString("  ·  "),
+                tones.warning, slots.map { it.slot },
             )
         } else if (slots.isNotEmpty()) {
             val fats = slots.filter { it.state == ClassDay.LAB_FAT }.map { it.slot.code }.filter { it.isNotBlank() }.distinct()
             rows += AheadRow(
                 date, null, "${slots.size} ${if (slots.size == 1) "class" else "classes"}",
                 listOfNotNull(
-                    "${clock(slots.minOf { it.slot.start }, h24)} – ${clock(slots.maxOf { it.slot.end }, h24)}",
+                    // A reversed drift slot (end before start) must not print a backwards range.
+                    "${clock(slots.minOf { it.slot.start }, h24)} – ${clock(maxOf(slots.maxOf { it.slot.end }, slots.minOf { it.slot.start }), h24)}",
                     if (fats.isEmpty()) null else "Lab FAT ${fats.joinToString(", ")}",
                     if (day.lastClassDay) "Last class day" else null,
                 ).joinToString("  ·  "),
@@ -64,14 +74,17 @@ fun WeekAhead(from: Int, days: (Int) -> TimetableDay?, onOpen: (Int) -> (() -> U
             val mark = day.mark
             val named = mark == CalendarMark.HOLIDAY || mark == CalendarMark.NO_CLASSES || mark == CalendarMark.EXAM
             val title = if (named) day.title.orEmpty().ifBlank { "No classes" } else "No classes"
+            val detail = if (mark == CalendarMark.HOLIDAY && day.named) "Holiday" else null
             val prev = rows.lastOrNull()
-            if (prev != null && prev.off && prev.mark == mark && prev.title == title && date - 1 == (prev.till ?: prev.date)) {
+            // Detail must match too: a named and an unnamed holiday with the same title
+            // merged into one run, keeping whichever detail came first for both days.
+            if (prev != null && prev.off && prev.mark == mark && prev.title == title && prev.detail == detail && date - 1 == (prev.till ?: prev.date)) {
                 rows[rows.lastIndex] = AheadRow(prev.date, date, title, prev.detail, prev.tone, emptyList(), off = true, mark = mark)
                 continue
             }
             rows += AheadRow(
                 date, null, title,
-                if (mark == CalendarMark.HOLIDAY && day.named) "Holiday" else null,
+                detail,
                 when (mark) {
                     CalendarMark.HOLIDAY -> tones.success
                     CalendarMark.EXAM -> tones.warning
@@ -94,14 +107,18 @@ fun WeekAhead(from: Int, days: (Int) -> TimetableDay?, onOpen: (Int) -> (() -> U
             val mark = next.mark
             val named = mark == CalendarMark.HOLIDAY || mark == CalendarMark.NO_CLASSES || mark == CalendarMark.EXAM
             val title = if (named) next.title.orEmpty().ifBlank { "No classes" } else "No classes"
-            if (mark != tail.mark || title != tail.title || meeting(next).isNotEmpty() || next.papers.isNotEmpty()) break
+            val detail = if (mark == CalendarMark.HOLIDAY && next.named) "Holiday" else null
+            if (mark != tail.mark || title != tail.title || detail != tail.detail || meeting(next).isNotEmpty() || next.papers.isNotEmpty()) break
             till++
         }
         if (till != tail.date) rows[rows.lastIndex] = AheadRow(tail.date, till, tail.title, tail.detail, tail.tone, emptyList(), off = true, mark = tail.mark)
     }
     if (rows.isEmpty()) return
     val classRows = rows.filter { it.slots.isNotEmpty() }
-    val span = if (classRows.isEmpty()) null else classRows.minOf { r -> r.slots.minOf { it.start } } to classRows.maxOf { r -> r.slots.maxOf { it.end } }
+    val span = if (classRows.isEmpty()) null else classRows.minOf { r -> r.slots.minOf { it.start } }.let { start ->
+        // Reversed drift slots must not invert the shared DayBar span.
+        start to maxOf(classRows.maxOf { r -> r.slots.maxOf { it.end } }, start)
+    }
     val scheme = MaterialTheme.colorScheme
 
     Column(Modifier.fillMaxWidth().testTag("timetable.weekahead")) {

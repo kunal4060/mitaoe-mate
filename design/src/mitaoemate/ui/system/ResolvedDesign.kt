@@ -226,7 +226,11 @@ fun isReducedMotion(): Boolean {
 fun AtmosphereHost(modifier: Modifier = Modifier) {
     val design = LocalDesign.current
     val atmosphere = design.atmosphere
-    val intensity = design.config.atmosphereIntensity
+    // Same bounds as normalized(), re-applied for a manually built design:
+    // NaN falls back to the 0.7 default, ±∞ clamps (raw NaN hid the overlay,
+    // raw >1 handed renderers an out-of-contract intensity).
+    val rawIntensity = design.config.atmosphereIntensity
+    val intensity = (if (rawIntensity.isNaN()) 0.7f else rawIntensity).coerceIn(0f, 1f)
     if (!rememberIsResumed()) return
     Box(modifier.fillMaxSize()) {
         if (atmosphere != null && intensity > 0.01f) {

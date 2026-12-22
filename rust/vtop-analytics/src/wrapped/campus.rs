@@ -25,10 +25,17 @@ pub(super) fn outings(
 ) -> Option<WrappedOutings> {
     let window = first..=end;
     let approved = |status: &str| outing::view::standing(status) == OutingStanding::Approved;
+    // One pass id is one request, however often the page lists it:
+    // a duplicated row is not a second trip (or a second vote for
+    // the top place). A blank id identifies nothing.
+    let mut seen_passes: HashSet<&str> = HashSet::new();
     let leaves: Vec<(Option<(i32, i32)>, &str)> = general
         .iter()
         .flat_map(|data| &data.records)
         .filter(|record| approved(&record.status))
+        .filter(|record| {
+            record.pass_id.trim().is_empty() || seen_passes.insert(record.pass_id.trim())
+        })
         .filter_map(|record| {
             let from = records::epoch_day(&record.from_date).filter(|day| window.contains(day))?;
             // Clip to the window before picking the trip, not after: a
@@ -45,14 +52,18 @@ pub(super) fn outings(
             Some((trip(from, to, on_campus), record.place.trim()))
         })
         .collect();
-    let weekends: Vec<&str> = weekend
+    let mut seen_passes: HashSet<&str> = HashSet::new();
+    let weekends: Vec<(i32, &str)> = weekend
         .iter()
         .flat_map(|data| &data.records)
+        .filter(|record| approved(&record.status))
         .filter(|record| {
-            approved(&record.status)
-                && records::epoch_day(&record.date).is_some_and(|day| window.contains(&day))
+            record.pass_id.trim().is_empty() || seen_passes.insert(record.pass_id.trim())
         })
-        .map(|record| record.place.trim())
+        .filter_map(|record| {
+            let day = records::epoch_day(&record.date).filter(|day| window.contains(day))?;
+            Some((day, record.place.trim()))
+        })
         .collect();
     if leaves.is_empty() && weekends.is_empty() {
         return None;
@@ -61,21 +72,37 @@ pub(super) fn outings(
     // Interval union, not one entry per day: a drifted calendar window
     // spanning centuries must not materialise or walk every day of it
     // (the mosaic already skips such a window).
-    let mut away: Vec<(i64, i64)> = trips()
-        .map(|(from, to)| (i64::from(from), i64::from(to)))
-        .collect();
-    away.sort_unstable();
-    let mut merged: Vec<(i64, i64)> = Vec::new();
-    for (from, to) in away {
-        match merged.last_mut() {
-            Some((_, last)) if from <= *last + 1 => *last = (*last).max(to),
-            _ => merged.push((from, to)),
+    let merge = |mut away: Vec<(i64, i64)>| -> Vec<(i64, i64)> {
+        away.sort_unstable();
+        let mut merged: Vec<(i64, i64)> = Vec::new();
+        for (from, to) in away {
+            match merged.last_mut() {
+                Some((_, last)) if from <= *last + 1 => *last = (*last).max(to),
+                _ => merged.push((from, to)),
+            }
         }
-    }
+        merged
+    };
+    let merged = merge(
+        trips()
+            .map(|(from, to)| (i64::from(from), i64::from(to)))
+            .collect(),
+    );
     let days_away: i64 = merged.iter().map(|(from, to)| to - from + 1).sum();
+    // The longest stay is broken by a weekend outing day too, not
+    // only by a leave: "straight days on campus" must not run
+    // through a day the student went out. (Days away stays the
+    // leaves' count, as before.)
+    let stay_merged = merge(
+        merged
+            .iter()
+            .copied()
+            .chain(weekends.iter().map(|&(day, _)| (i64::from(day), i64::from(day))))
+            .collect(),
+    );
     let mut longest_stay: i64 = 0;
     let mut stay_from = i64::from(first);
-    for (from, to) in &merged {
+    for (from, to) in &stay_merged {
         longest_stay = longest_stay.max(from - stay_from);
         stay_from = stay_from.max(to + 1);
     }
@@ -83,7 +110,7 @@ pub(super) fn outings(
     let places = leaves
         .iter()
         .map(|leave| leave.1)
-        .chain(weekends.iter().copied())
+        .chain(weekends.iter().map(|&(_, place)| place))
         .filter(|place| !place.is_empty())
         .map(|place| (place.to_string(), 1));
     Some(WrappedOutings {
@@ -119,11 +146,12 @@ pub(super) fn trip(from: i32, to: i32, on_campus: &HashSet<i32>) -> Option<(i32,
     best.map(|(a, b)| (a as i32, b as i32))
 }
 
-/// From the cached days of the semester's `total` class days; none without class days. A
+/// From the cached days of the semester's `total` class days; none without class days
+/// or without a cached day (no cache is no data, not zero days on campus). A
 /// hosteller's day starts at a hostel gate's OUT and ends at its IN; a day scholar's starts and
 /// ends at a campus gate's IN.
 pub(super) fn campus(days: &[BiometricDay], total: i32) -> Option<WrappedCampus> {
-    if total <= 0 {
+    if total <= 0 || days.is_empty() {
         return None;
     }
     let minutes = |day: &BiometricDay, starts: bool| -> Vec<i32> {
@@ -168,7 +196,11 @@ pub(super) struct ClassPunch {
 /// ("LIB-FACE").
 pub(super) fn class_punch(venue: &str) -> Option<ClassPunch> {
     let mut parts = venue.split('-').map(str::trim);
-    let block = parts.next().filter(|block| !block.is_empty())?.to_string();
+    // Normalised: "cb" and "CB" are one block for hops/rooms.
+    let block = parts
+        .next()
+        .filter(|block| !block.is_empty())?
+        .to_uppercase();
     let rest: Vec<&str> = parts.collect();
     if rest
         .iter()
@@ -181,7 +213,10 @@ pub(super) fn class_punch(venue: &str) -> Option<ClassPunch> {
         .iter()
         .map(|part| part.trim_start_matches('(').trim_end_matches(')'))
         .find(|part| {
-            (part.len() >= 3 && digits(part)) || part.strip_prefix('G').is_some_and(digits)
+            (part.len() >= 3 && digits(part))
+                || part
+                    .strip_prefix(['G', 'g'])
+                    .is_some_and(|rest| !rest.is_empty() && digits(rest))
         })?;
     let floor = rest
         .iter()

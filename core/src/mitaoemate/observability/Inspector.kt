@@ -142,13 +142,22 @@ object Inspector {
         // the same either side of the current read; rolls are 1 MB of writes
         // apart, so two retries are ample.
         var retries = 0
-        while (retries < 2) {
+        while (true) {
             val again = readFileBytes(rolledPath)
             if (again.contentEquals(rolled)) break
+            // Still rolling after the retries: the pair in hand is the
+            // mismatched one the re-reads exist to avoid, so fail the export
+            // (the share path turns a throw into "not shared") rather than
+            // hand out a copy silently missing the segment that just rolled.
+            if (retries >= 2) error("log rolled during export")
             rolled = again
             current = readFileBytes(currentPath)
             retries++
         }
+        // Neither file exists: the pipeline never wrote, so there is no log
+        // to share — an empty staged file would read as "shared, but blank"
+        // instead of the failure it is (the share path toasts on a throw).
+        if (rolled == null && current == null) error("no log file to export")
         val logs = listOfNotNull(rolled, current)
         // A torn or unterminated last line in the rolled file must not glue itself to the
         // current file's first line: that would corrupt both lines in the shared copy.

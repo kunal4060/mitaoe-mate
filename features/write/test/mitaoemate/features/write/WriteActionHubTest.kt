@@ -185,6 +185,7 @@ class WriteActionHubTest {
         assertFalse("exam fees" in rendered)
         assertFalse("online payment" in rendered)
         assertFalse("payment history" in rendered)
+        assertFalse("pay now" in rendered)
     }
 
     @Test
@@ -198,6 +199,10 @@ class WriteActionHubTest {
             "Pay Now",
             "Fee Payment",
             "Hostel Fees",
+            "Fees",
+            "Pay",
+            "Checkout",
+            "Billing",
             "",
             "   ",
         )) {

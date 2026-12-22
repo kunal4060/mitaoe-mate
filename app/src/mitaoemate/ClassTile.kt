@@ -120,7 +120,21 @@ class ClassTile : TileService() {
                             // don't open DND access over the lock screen; the refresh
                             // settles what it can and the Allow row waits in Settings.
                             val hasAccess = offMain("classmode", "grant check", f) { ClassMode.granted(app) }
-                            if (on && hasAccess != true && !secure()) allow() else ClassMode.refresh(app, "classmode.tile")
+                            if (on && hasAccess != true && !secure()) {
+                                allow()
+                                // Granting access in the settings screen just opened
+                                // triggers no refresh of its own: without these, the
+                                // rule was never created and no alarm armed, so In
+                                // class stayed inert until the app was next opened
+                                // and left. Refresh arms the schedule alarm now;
+                                // the retry picks the grant up minutes later and
+                                // silences a class already on (one extra wake if
+                                // access is never granted, then it settles).
+                                ClassMode.refresh(app, "classmode.tile")
+                                offMain("classmode", "retry alarm", f) { LiveUpdates.retryAlarm(app) }
+                            } else {
+                                ClassMode.refresh(app, "classmode.tile")
+                            }
                         }
                     }
                 }
@@ -173,14 +187,20 @@ class ClassTile : TileService() {
         // and the class/room subtitle then sat readable over the lock
         // screen until the next listening update blanked it.
         val shown = if (secure()) "Unlock to see today's classes" else subtitle
+        // Each field contained, subtitle first: a throw setting one field
+        // (stale tile, OEM quirk) must not skip the rest or escape the flow
+        // leaving the previous subtitle — class and room — readable over
+        // the lock screen, and updateTile below still pushes what landed.
+        fun field(what: String, set: () -> Unit) =
+            runCatching(set).onFailure { Log.warn("classmode", "tile: $what failed: ${it::class.simpleName}") }
+        if (Build.VERSION.SDK_INT >= 29) {
+            field("subtitle") { tile.subtitle = shown }
+            field("state description") { tile.stateDescription = shown }
+        }
         // The localized manifest label, not a hardcoded English one: setting label
         // here overrode the Hindi/Marathi tile name on every update.
-        tile.label = getString(R.string.tile_in_class)
-        tile.state = state
-        if (Build.VERSION.SDK_INT >= 29) {
-            tile.subtitle = shown
-            tile.stateDescription = shown
-        }
+        field("label") { tile.label = getString(R.string.tile_in_class) }
+        field("state") { tile.state = state }
         offMain("classmode", "tile") { tile.updateTile() }
     }
 

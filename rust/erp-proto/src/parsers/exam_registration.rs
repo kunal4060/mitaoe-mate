@@ -151,6 +151,10 @@ fn optional_page_identity(html: &str, key: &str) -> ErpResult<Option<String>> {
             PAGE,
             format!("data-mock-{key} identity contains control characters"),
         )),
+        Some(value) if value.chars().count() > MAX_TERM_LABEL_CHARS => Err(ErpError::layout(
+            PAGE,
+            format!("data-mock-{key} identity exceeds {MAX_TERM_LABEL_CHARS} characters"),
+        )),
         Some(value) => Ok(Some(value)),
     }
 }
@@ -382,6 +386,7 @@ const MAX_HEADER_FIELDS: usize = 64;
 fn is_exact_header(row: &RealRow) -> bool {
     row.raw_cells == REAL_HEADERS.len()
         && row.cells.len() == REAL_HEADERS.len()
+        && row.cells.iter().all(|cell| cell.rowspan == 1)
         && row
             .cells
             .iter()
@@ -469,7 +474,10 @@ fn parse_real_exam_registration(
 fn label_value_header_fields(rows: &[RealRow]) -> ErpResult<Vec<LabelValue>> {
     let mut fields: Vec<LabelValue> = Vec::new();
     for row in rows {
-        if row.raw_cells != row.cells.len() || !matches!(row.cells.len(), 2 | 4 | 6) {
+        if row.raw_cells != row.cells.len()
+            || !matches!(row.cells.len(), 2 | 4 | 6)
+            || row.cells.iter().any(|cell| cell.rowspan != 1)
+        {
             continue;
         }
         let pairs: Vec<(&RealCell, &RealCell)> = row
@@ -599,6 +607,12 @@ fn parse_real_row(
         {
             return Ok(None);
         }
+    }
+    if row.cells.iter().any(|cell| cell.rowspan != 1) {
+        return Err(ErpError::layout(
+            PAGE,
+            "exam registration row carries a rowspan cell — columns would shift",
+        ));
     }
     if row.cells.len() != REAL_HEADERS.len() || row.raw_cells != REAL_HEADERS.len() {
         return Err(ErpError::layout(
@@ -753,6 +767,7 @@ struct RealCell {
     /// Printed as `<th>` (label/value pair shape).
     is_header: bool,
     checkboxes: Vec<Checkbox>,
+    rowspan: usize,
 }
 
 struct RealRow {
@@ -788,6 +803,7 @@ struct SelectBuilder {
     option_text: String,
     option_selected: bool,
     in_option: bool,
+    multiple: bool,
 }
 
 impl SelectBuilder {
@@ -795,7 +811,14 @@ impl SelectBuilder {
         if self.in_option && self.option_selected {
             let text = cell_text(&self.option_text);
             if !text.is_empty() {
-                self.chosen.push(text);
+                if self.multiple {
+                    self.chosen.push(text);
+                } else {
+                    // A single-select prints one value; with
+                    // several `selected` prints the last is the
+                    // rendered one, never a joined invention.
+                    self.chosen = vec![text];
+                }
             }
         }
         self.option_text.clear();
@@ -809,6 +832,7 @@ struct CellBuilder {
     is_header: bool,
     checkboxes: Vec<Checkbox>,
     colspan: usize,
+    rowspan: usize,
     /// Depth of the row stack this cell belongs to (nested tables
     /// inside a cell push their own rows above it).
     row_depth: usize,
@@ -929,6 +953,7 @@ fn is_hidden(attrs: &str) -> bool {
         return true;
     }
     attr_lookup(attrs, "style").flatten().is_some_and(|style| {
+        let style = decode_cell_entities(style);
         let compact: String = style
             .chars()
             .filter(|ch| !ch.is_whitespace())
@@ -944,13 +969,31 @@ fn colspan_of(attrs: &str) -> usize {
     attr_lookup(attrs, "colspan")
         .flatten()
         .and_then(|raw| {
-            let text = raw.trim();
+            let decoded = decode_cell_entities(raw);
+            let text = decoded.trim();
             (!text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit()))
                 .then(|| text.parse::<usize>().ok())
                 .flatten()
         })
         .filter(|span| *span > 0)
         .map_or(1, |span| span.min(MAX_CELLS_PER_ROW))
+}
+
+/// `rowspan` as printed: absent is 1, malformed is spanned.
+fn rowspan_of(attrs: &str) -> usize {
+    match attr_lookup(attrs, "rowspan") {
+        None => 1,
+        Some(raw) => raw
+            .map(|value| decode_cell_entities(value))
+            .and_then(|value| {
+                let text = value.trim();
+                (!text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit()))
+                    .then(|| text.parse::<usize>().ok())
+                    .flatten()
+            })
+            .filter(|span| *span > 0)
+            .unwrap_or(usize::MAX),
+    }
 }
 
 /// Offset of the `>` closing the tag starting at `from`, skipping
@@ -1141,12 +1184,14 @@ impl Scanner {
             text: cell_text(&cell.text),
             is_header: cell.is_header,
             checkboxes: cell.checkboxes,
+            rowspan: cell.rowspan,
         });
         for _ in 1..cell.colspan {
             row.cells.push(RealCell {
                 text: String::new(),
                 is_header: false,
                 checkboxes: Vec::new(),
+                rowspan: 1,
             });
         }
         Ok(())
@@ -1176,7 +1221,7 @@ impl Scanner {
         Ok(())
     }
 
-    fn start_cell(&mut self, colspan: usize, is_header: bool) -> ErpResult<()> {
+    fn start_cell(&mut self, colspan: usize, rowspan: usize, is_header: bool) -> ErpResult<()> {
         // A new cell implicitly closes the previous one.
         if self
             .open_cells
@@ -1193,6 +1238,7 @@ impl Scanner {
             is_header,
             checkboxes: Vec::new(),
             colspan,
+            rowspan,
             row_depth: self.open_rows.len(),
             select: None,
         });
@@ -1201,8 +1247,9 @@ impl Scanner {
 }
 
 fn scan_table_rows(html: &str) -> ErpResult<RealScan> {
-    const RAW_TEXT: [&str; 8] = [
-        "script", "style", "textarea", "title", "xmp", "iframe", "noembed", "noframes",
+    const RAW_TEXT: [&str; 10] = [
+        "script", "style", "textarea", "title", "xmp", "iframe", "noembed", "noframes", "template",
+        "noscript",
     ];
     const VOID: [&str; 13] = [
         "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param",
@@ -1346,14 +1393,16 @@ fn scan_table_rows(html: &str) -> ErpResult<RealScan> {
 
         match name.as_str() {
             "input" => {
-                let kind = attr_lookup(attrs, "type").flatten();
-                if kind.is_some_and(|kind| kind.eq_ignore_ascii_case("password")) {
+                let kind = attr_lookup(attrs, "type")
+                    .flatten()
+                    .map(|kind| decode_cell_entities(kind).trim().to_ascii_lowercase());
+                if kind.as_deref() == Some("password") {
                     scanner.has_password_input = true;
                 }
                 // A visible checkbox inside a cell: record only its
                 // checked/disabled state (the All cell's registered
                 // derivation). A hidden box is not printed state.
-                if kind.is_some_and(|kind| kind.eq_ignore_ascii_case("checkbox"))
+                if kind.as_deref() == Some("checkbox")
                     && !scanner.hidden()
                     && !is_hidden(attrs)
                     && let Some(cell) = scanner.open_cells.last_mut()
@@ -1399,7 +1448,7 @@ fn scan_table_rows(html: &str) -> ErpResult<RealScan> {
                 }
             }
             "td" | "th" => {
-                scanner.start_cell(colspan_of(attrs), name == "th")?;
+                scanner.start_cell(colspan_of(attrs), rowspan_of(attrs), name == "th")?;
                 if self_closing {
                     scanner.finish_cell()?;
                 }
@@ -1408,7 +1457,10 @@ fn scan_table_rows(html: &str) -> ErpResult<RealScan> {
                 if let Some(cell) = scanner.open_cells.last_mut()
                     && cell.select.is_none()
                 {
-                    cell.select = Some(SelectBuilder::default());
+                    cell.select = Some(SelectBuilder {
+                        multiple: attr_lookup(attrs, "multiple").is_some(),
+                        ..SelectBuilder::default()
+                    });
                     if self_closing {
                         cell.finish_select();
                     }

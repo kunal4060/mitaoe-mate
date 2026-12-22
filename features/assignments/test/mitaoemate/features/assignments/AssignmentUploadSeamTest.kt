@@ -80,4 +80,27 @@ class AssignmentUploadSeamTest {
         assertEquals(AssignmentUploadPhase.Idle, flow.phase)
         assertFalse(flow.confirm())
     }
+
+    @Test
+    fun selfContradictingSummaryNeverPrepares() {
+        for (bad in listOf(
+            summary().copy(fileBytes = 0),
+            summary().copy(fileBytes = -1),
+            summary().copy(fileBytes = 5 * 1024 * 1024 + 1),
+            summary().copy(effectiveMaxBytes = 0),
+            summary().copy(fileName = " "),
+            // No choices (or a blank one) would confirm blind: the
+            // student never sees which assignment the file goes to.
+            summary().copy(choices = emptyList()),
+            summary().copy(choices = listOf("Subject" to " ")),
+            summary().copy(choices = listOf(" " to "Assignment 1")),
+        )) {
+            val flow = AssignmentUploadFlow()
+            assertFalse(flow.prepare(bad, demoAccount = false), "$bad")
+            assertEquals(AssignmentUploadPhase.Idle, flow.phase)
+            assertFalse(flow.confirm())
+            // A corrected preparation is still accepted afterwards.
+            assertTrue(flow.prepare(summary(), demoAccount = false))
+        }
+    }
 }

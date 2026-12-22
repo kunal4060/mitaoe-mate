@@ -6,6 +6,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.dp
+import kotlin.math.floor
 import kotlin.math.roundToInt
 import mitaoemate.core.AttendanceCourse
 import mitaoemate.data.Settings
@@ -41,23 +42,24 @@ internal fun isComputedPercent(c: AttendanceCourse): Boolean =
  * Percent digits at the figure's own precision, or null when absent (the
  * surfaces print "–"). An ERP-printed percent keeps ERP's precision
  * (89.23% stays "89.23", never rounded to "89"; trailing zeros ERP did not
- * print are not invented, so 85.0 reads "85") — the same reading as the
- * attendance feature's percentLabel, which features cannot share. The
- * computed fallback is a whole percent; [percentLabel] marks it estimated.
+ * print are not invented, so 85.0 reads "85"). Four decimals are kept, not
+ * two: rounding to hundredths turned an ERP-printed 74.996 into "75"
+ * beside a "need N" hint, crossing the line the figure itself sits below,
+ * and four decimals is the most the f32 bridge value can honestly carry
+ * (89.23 arrives as 89.230003… and still reads "89.23"). The
+ * computed fallback is a whole percent, floored so an estimate never
+ * overstates attendance or rounds across the 75% line (74.6% is "74% est.",
+ * never "75% est." beside a "need N" hint); [percentLabel] marks it estimated.
  * Either figure clamps to 0–100 like the ring: a drifted 140 / -5 must not
  * print as "140%" / "-5%" beside a ring that shows 100% / 0%.
  */
 internal fun percentDigits(c: AttendanceCourse): String? {
     val value = displayedPercent(c)?.coerceIn(0.0, 100.0) ?: return null
-    if (isComputedPercent(c)) return "${value.roundToInt()}"
-    val hundredths = (value * 100).roundToInt()
-    val whole = hundredths / 100
-    val fraction = hundredths % 100
-    return when {
-        fraction == 0 -> "$whole"
-        fraction % 10 == 0 -> "$whole.${fraction / 10}"
-        else -> "$whole.${fraction.toString().padStart(2, '0')}"
-    }
+    if (isComputedPercent(c)) return "${floor(value + 1e-9).toInt()}"
+    val tenThousandths = (value * 10_000).roundToInt()
+    val whole = tenThousandths / 10_000
+    val fraction = (tenThousandths % 10_000).toString().padStart(4, '0').trimEnd('0')
+    return if (fraction.isEmpty()) "$whole" else "$whole.$fraction"
 }
 
 /**

@@ -154,7 +154,10 @@ fn hub_rows_sum_up_their_page_and_show_its_warning() {
         calendar_sync: true,
         calculated_insights: true,
         show_skip_advice: true,
-        mess_timings: Some(Vec::new()),
+        mess_timings: Some(vec![super::super::MealWindow {
+            start: 450,
+            end: 570,
+        }]),
         background_sync: true,
         sync_hours: 6,
         live_updates: true,
@@ -255,6 +258,16 @@ fn hub_rows_sum_up_their_page_and_show_its_warning() {
             .unwrap();
         assert_eq!((got.1.as_str(), got.2), (detail, warn), "{page:?}");
     }
+    // An invalid in-memory mess list is not "your timings" on the hub.
+    let invalid = Settings {
+        mess_timings: Some(Vec::new()),
+        ..Settings::default()
+    };
+    let got = hub(&invalid, &phone())
+        .into_iter()
+        .find(|(p, ..)| *p == P::MessDownloads)
+        .unwrap();
+    assert_eq!(got.1, "VIT-AP timings · Downloads");
 }
 
 #[test]

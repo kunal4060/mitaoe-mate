@@ -382,7 +382,10 @@ async fn oversized_captcha_is_refused() {
         .fetch_login_challenge_default_solver(NOW)
         .await
         .expect_err("oversized captcha");
-    assert_eq!(error, ClientError::OutcomeUnknown);
+    // A captcha-image GET submitted nothing, so its failure is a
+    // network failure, never the login POST's outcome-unknown
+    // (which would wrongly imply a login may have been sent).
+    assert_eq!(error, ClientError::Erp(ErpError::NetworkError));
     assert_eq!(transport.count_method(Method::Post), 0);
 }
 

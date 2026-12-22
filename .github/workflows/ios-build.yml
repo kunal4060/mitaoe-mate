@@ -1,6 +1,6 @@
 name: iOS Build (flag-gated)
 # iOS enablement flag: OFF by default. v1 is Android-only (docs/PLAN.md:
-# iosApp dropped), so 28 modules declare iosArm64/iosSimulatorArm64 and
+# iosApp dropped), so 31 modules declare iosArm64/iosSimulatorArm64 and
 # 35 src@ios/test@ios Kotlin files exist but nothing compiled them — only
 # detekt linted them, on Linux. This workflow is the compile proof, gated
 # so it costs no macOS minutes until iOS is actually revived:

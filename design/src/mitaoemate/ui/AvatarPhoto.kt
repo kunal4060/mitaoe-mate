@@ -101,6 +101,10 @@ object AvatarPhoto {
 
     private val cacheLock = PlatformLock()
     private var cachedPath: String? = null
+    // The owner the cached bitmap was decoded for: the name alone is not
+    // identity — a reused minted name (restore, clock rollback) under a
+    // different student must not serve the previous student's bitmap.
+    private var cachedOwner: Owner? = null
     private var cachedBitmap: ImageBitmap? = null
 
     // Bumped by every clearCache: a decode that started before a remove/replace (or the
@@ -113,7 +117,7 @@ object AvatarPhoto {
         // path and the bare name are the same file, and keying by the raw
         // string missed the cache (and the gone-file clear below) whenever
         // the stored form changed between the two.
-        if (cachedPath != null && cachedPath == confinedName(path)) cachedBitmap else null
+        if (cachedPath != null && cachedPath == confinedName(path) && cachedOwner == owner()) cachedBitmap else null
     }
 
     internal suspend fun load(path: String): ImageBitmap? {
@@ -121,14 +125,19 @@ object AvatarPhoto {
         // string as a path.
         val name = confinedName(path) ?: return null
         val file = avatarFile(name) ?: return null
-        // The cache is keyed by name alone: if the file is gone (sign-out
-        // deleted it, a restore dropped it) the cached bitmap is a previous
-        // student's photo and must not be served for a reused name.
+        // Captured before the decode: a bitmap decoded for this owner is
+        // cached under them, so an account switch mid-decode cannot make
+        // peek serve it to the next student under a reused name.
+        val loadOwner = owner()
+        // If the file is gone (sign-out deleted it, a restore dropped it)
+        // the cached bitmap is a previous student's photo and must not be
+        // served for a reused name.
         if (!withContext(Dispatchers.IO) { fileExists(file) }) {
             withPlatformLock(cacheLock) {
                 if (cachedPath == name) {
                     cacheGeneration++
                     cachedPath = null
+                    cachedOwner = null
                     cachedBitmap = null
                 }
             }
@@ -137,12 +146,17 @@ object AvatarPhoto {
         peek(name)?.let { return it }
         val generation = withPlatformLock(cacheLock) { cacheGeneration }
         val decoded = withContext(Dispatchers.IO) { decodeImageFile(file) }
+        // The account moved on mid-decode (sign-out, another student): this
+        // bitmap is the previous owner's — neither serve nor cache it, or a
+        // cache clear that already ran (path now null) is undone behind it.
+        if (!loadOwner.sameAccount(owner())) return null
         // Cache only a real bitmap from the current generation: caching a null decode
         // (file momentarily missing) pinned initials until the path changed.
         if (decoded != null) {
             withPlatformLock(cacheLock) {
                 if (cacheGeneration == generation) {
                     cachedPath = name
+                    cachedOwner = loadOwner
                     cachedBitmap = decoded
                 }
             }
@@ -155,6 +169,7 @@ object AvatarPhoto {
                 if (cacheGeneration == generation && cachedPath == name) {
                     cacheGeneration++
                     cachedPath = null
+                    cachedOwner = null
                     cachedBitmap = null
                 }
             }
@@ -165,6 +180,7 @@ object AvatarPhoto {
     fun clearCache() = withPlatformLock(cacheLock) {
         cacheGeneration++
         cachedPath = null
+        cachedOwner = null
         cachedBitmap = null
     }
 
@@ -328,7 +344,13 @@ object AvatarPhoto {
 
 @Composable
 fun rememberAvatarBitmap(): State<ImageBitmap?> {
-    val path = Settings.current.avatarPath
+    val view = AppStore.view
+    val path = view.settings.avatarPath
+    // Owner plus path, not path alone: an account switch that lands on the
+    // same minted name (restore, clock rollback) changes neither the path
+    // string nor a path-keyed producer, so the previous student's bitmap
+    // stayed on the new account indefinitely.
+    val key = Triple(view.account.username, view.account.demo, view.settings.student) to path
     // No path, no cached photo: sign-out deletes the file and clears the
     // path in Rust, but nothing cleared this cache, so the previous
     // student's bitmap stayed in memory (and could be peeked for a reused
@@ -337,19 +359,19 @@ fun rememberAvatarBitmap(): State<ImageBitmap?> {
     // produceState keeps its previous value while the producer for a new key
     // runs, so a bare produceState<ImageBitmap?> shows the previous account's
     // photo on the new account until the load lands. Tagging the result with
-    // the path it belongs to and only surfacing a match shows initials
+    // the owner+path it belongs to and only surfacing a match shows initials
     // instead of someone else's photo.
-    val loaded = produceState<Pair<String?, ImageBitmap?>?>(null, path) {
-        value = path to path?.let { AvatarPhoto.load(it) }
+    val loaded = produceState<Pair<Pair<Triple<String?, Boolean, String?>, String?>, ImageBitmap?>?>(null, key) {
+        value = key to path?.let { AvatarPhoto.load(it) }
     }
-    return remember(path, loaded) {
+    return remember(key, loaded) {
         derivedStateOf {
-            // No peek fallback here: peek is keyed by file name alone, so
-            // serving it before load()'s existence check showed the previous
-            // student's cached bitmap when a restored/re-minted path reused
-            // the name of a file sign-out had deleted. load() peeks itself,
-            // after proving the file is still there; initials show until then.
-            loaded.value?.takeIf { it.first == path }?.second
+            // No peek fallback here: serving it before load()'s existence
+            // and owner checks showed the previous student's cached bitmap
+            // when a restored/re-minted path reused a deleted file's name.
+            // load() peeks itself, after proving the file is still there;
+            // initials show until then.
+            loaded.value?.takeIf { it.first == key }?.second
         }
     }
 }
@@ -382,7 +404,14 @@ fun rememberApplyErpPhoto(): suspend (String) -> Unit {
     val saveErpAvatar = rememberSaveErpAvatar()
     val currentSave by rememberUpdatedState(saveErpAvatar)
     val apply: suspend (String) -> Unit = remember {
-        { base64 -> currentSave(base64, AvatarPhoto.beginChange()) }
+        { base64 ->
+            // Refused before beginChange, as in remove(): a demo-preview
+            // apply must not bump the generation and cancel a real pick
+            // still decoding underneath the preview, only to be refused
+            // at commit anyway.
+            if (AvatarPhoto.isDemoPreview()) error("demo preview")
+            currentSave(base64, AvatarPhoto.beginChange())
+        }
     }
     return apply
 }

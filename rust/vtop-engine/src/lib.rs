@@ -312,10 +312,19 @@ async fn limit_and_timeout(
 /// cookies, passwords and tokens.
 async fn access_log(request: Request, next: Next) -> Response {
     let method = request.method().clone();
-    let route = request
-        .extensions()
-        .get::<MatchedPath>()
-        .map_or_else(|| "-".into(), |path| path.as_str().to_string());
+    let route = request.extensions().get::<MatchedPath>().map_or_else(
+        || {
+            // The nested `/mcp` service carries no `MatchedPath`; name
+            // the mount only, never the path (it may hold the key).
+            let path = request.uri().path();
+            if path == "/mcp" || path.starts_with("/mcp/") {
+                "/mcp".into()
+            } else {
+                "-".into()
+            }
+        },
+        |path| path.as_str().to_string(),
+    );
     // Same rule as flow/regno below: caller-set headers are logged only
     // when short and plain, so a value cannot spoof extra log fields or
     // echo a secret a caller mistakenly put in `x-request-id`.

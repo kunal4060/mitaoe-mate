@@ -144,19 +144,27 @@ impl Core {
         } else {
             GENERAL
         };
-        if let Some(saved) = self.read_kept::<GeneralOutingData>(&format!("{PAGES}/{file}")) {
-            let rules = GeneralOutingRules::new(kind, &saved);
-            general_check(
-                &rules,
-                &form.place,
-                &form.purpose,
-                form.leaving,
-                form.returning,
-                self.ist_now(),
-            )
-            .first()
-            .map_or(Ok(()), refused)?;
-        }
+        // No saved form, no application: vtop-client's fresh-form check
+        // covers text length and offered hours only, not the date rules
+        // (past leaving, return before leaving, notice, max days away).
+        // Skipping this check when the cache was empty sent exactly those
+        // invalid applications to VTOP once.
+        let Some(saved) = self.read_kept::<GeneralOutingData>(&format!("{PAGES}/{file}")) else {
+            return refused(
+                "Open the outing form first so its rules can be checked before applying.".into(),
+            );
+        };
+        let rules = GeneralOutingRules::new(kind, &saved);
+        general_check(
+            &rules,
+            &form.place,
+            &form.purpose,
+            form.leaving,
+            form.returning,
+            self.ist_now(),
+        )
+        .first()
+        .map_or(Ok(()), refused)?;
         let application = GeneralOutingApplication {
             place: tidy(&form.place),
             purpose: tidy(&form.purpose),
@@ -184,19 +192,26 @@ impl Core {
     ) -> Result<OutingResult, CoreError> {
         traced("apply_weekend_outing", &flow, async {
             self.require_scope(SCOPE_VTOP_WRITES)?;
-            if let Some(saved) = self.read_kept::<WeekendOutingData>(&format!("{PAGES}/{WEEKEND}"))
-            {
-                let rules = WeekendOutingRules::from(&saved);
-                weekend_check(
-                    &rules,
-                    &form.purpose,
-                    Some(form.day),
-                    &form.contact,
-                    self.ist_now().0,
-                )
-                .first()
-                .map_or(Ok(()), refused)?;
-            }
+            // As in `apply_leave`: the fresh-form check does not cover the
+            // offered weekdays or how far ahead a weekend outing may be
+            // booked, so without the saved form nothing is sent.
+            let Some(saved) = self.read_kept::<WeekendOutingData>(&format!("{PAGES}/{WEEKEND}"))
+            else {
+                return refused(
+                    "Open the outing form first so its rules can be checked before applying."
+                        .into(),
+                );
+            };
+            let rules = WeekendOutingRules::from(&saved);
+            weekend_check(
+                &rules,
+                &form.purpose,
+                Some(form.day),
+                &form.contact,
+                self.ist_now().0,
+            )
+            .first()
+            .map_or(Ok(()), refused)?;
             let application = WeekendOutingApplication {
                 place: form.place.clone(),
                 purpose: tidy(&form.purpose),
@@ -267,7 +282,7 @@ impl Core {
     }
 }
 
-fn refused(message: String) -> Result<(), CoreError> {
+fn refused<T>(message: String) -> Result<T, CoreError> {
     info!("outing refused before sending");
     Err(CoreError::Other { reason: message })
 }

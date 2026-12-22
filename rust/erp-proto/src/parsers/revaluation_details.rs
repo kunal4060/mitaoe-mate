@@ -77,6 +77,7 @@ struct Cell {
     text: String,
     header: bool,
     colspan: usize,
+    rowspan: usize,
     /// Text exceeded the per-cell cap and was truncated; a truncated
     /// value must never be stored as if it were the printed one.
     oversized: bool,
@@ -96,13 +97,64 @@ fn normalise_header(text: &str) -> String {
 /// itself (lifted as `Status`), as opposed to a payment/fee status,
 /// which is a different fact and stays under its printed label.
 fn is_status_header(norm: &str) -> bool {
-    norm.ends_with("status") && !norm.contains("payment") && !norm.contains("fee")
+    // A money status (`Paid Status`, `Amount Status`, `Transaction
+    // Status`, …) is not the revaluation status and must never be
+    // lifted as it.
+    norm.ends_with("status")
+        && ![
+            "payment",
+            "fee",
+            "paid",
+            "amount",
+            "transaction",
+            "bank",
+            "receipt",
+            "due",
+            "balance",
+            "invoice",
+            "refund",
+            "gateway",
+            "upi",
+            "checkout",
+        ]
+        .iter()
+        .any(|marker| norm.contains(marker))
 }
 
 /// Write-side columns: the apply/pay/select affordance lives here.
 /// Their cell text (an "Apply" / "Pay Now" link label, a checkbox)
 /// is never stored — this parser is read-only.
 fn is_write_column(norm: &str) -> bool {
+    // Credential columns are dropped with the write-side ones: a
+    // generic grid must never cache a secret printed beside the
+    // revaluation columns.
+    if [
+        "password",
+        "passwd",
+        "passphrase",
+        "passcode",
+        "passkey",
+        "credential",
+        "apikey",
+        "privatekey",
+        "secretkey",
+        "clientsecret",
+        "csrftoken",
+        "accesstoken",
+        "authtoken",
+        "sessiontoken",
+        "sessionid",
+        "username",
+        "userid",
+        "loginid",
+        "otpcode",
+    ]
+    .iter()
+    .any(|marker| norm.contains(marker))
+        || matches!(norm, "otp" | "totp" | "pwd" | "cvv" | "token" | "secret" | "auth" | "cookie" | "csrf" | "bearer")
+    {
+        return true;
+    }
     matches!(
         norm,
         "action"
@@ -117,7 +169,23 @@ fn is_write_column(norm: &str) -> bool {
             | "edit"
             | "delete"
             | "remove"
-    )
+    ) || [
+        // Glued affordance spellings (`ApplyForRevaluation`,
+        // `PayFee`, `SelectAll`, `EditRecord`): the link/button
+        // label is never stored. `payable…` is an amount column,
+        // not an affordance, so `pay` alone does not prefix-match.
+        "applyfor",
+        "applynow",
+        "paynow",
+        "payfee",
+        "payonline",
+        "selectall",
+        "editrecord",
+        "deleterecord",
+        "removerecord",
+    ]
+    .iter()
+    .any(|prefix| norm.starts_with(prefix))
 }
 
 /// The stored column labels for a candidate header row (one per
@@ -129,7 +197,7 @@ fn is_write_column(norm: &str) -> bool {
 /// subject column beside status/marks/applied-on, or marks beside
 /// applied-on. A lone `Status`, lone `Course` or lone `Revaluation`
 /// header is some other widget, not this table.
-fn header_labels(cells: &[Cell]) -> Option<Vec<String>> {
+fn header_labels(cells: &[Cell], already_open: bool) -> Option<Vec<String>> {
     let expanded = expand(cells);
     let normalised: Vec<String> = expanded
         .iter()
@@ -144,13 +212,55 @@ fn header_labels(cells: &[Cell]) -> Option<Vec<String>> {
     let labelled = normalised.iter().filter(|h| !h.is_empty()).count();
     let any = |needle: &str| normalised.iter().any(|h| h.contains(needle));
     let has_revaluation = any("revaluation");
-    let has_course = any("course") || any("subject") || any("paper");
+    // `paper` must not anchor on `Newspaper`; `marks` must not
+    // anchor on `Remarks` (a remarks column beside a course is some
+    // other grid, not a revaluation listing).
+    let has_course = any("course")
+        || any("subject")
+        || normalised
+            .iter()
+            .any(|h| h.contains("paper") && !h.contains("newspaper"));
     let has_status = normalised.iter().any(|h| is_status_header(h));
-    let has_marks = any("marks") || normalised.iter().any(|h| h == "mark");
+    let has_marks = normalised
+        .iter()
+        .any(|h| h == "mark" || h.replace("remarks", "").contains("marks"));
     let has_applied =
         any("applied") || any("applicationdate") || any("applydate") || any("submitted");
     let has_exam = any("exam") || any("semester");
+    // Anchor signals must sit in at least two distinct, header-short
+    // cells: one data cell naming both a course and revaluation
+    // ("Revaluation of Course X" beside "Approved") is a record,
+    // not a header, and re-anchoring on it silently dropped the row
+    // and remapped every row after it.
+    let signal_cells = normalised
+        .iter()
+        .filter(|h| {
+            !h.is_empty()
+                && (h.contains("revaluation")
+                    || h.contains("course")
+                    || h.contains("subject")
+                    || (h.contains("paper") && !h.contains("newspaper"))
+                    || is_status_header(h)
+                    || *h == "mark"
+                    || h.replace("remarks", "").contains("marks")
+                    || h.contains("applied")
+                    || h.contains("submitted")
+                    || h.contains("exam")
+                    || h.contains("semester"))
+        })
+        .count();
+    let header_short = expanded
+        .iter()
+        .all(|(cell, first)| !*first || cell.text.chars().count() <= 48);
+    // Re-anchoring mid-table on a row carrying digits (a course
+    // code, a mark) is a data row, not a second grid's header.
+    let digit_row = cells
+        .iter()
+        .any(|cell| cell.text.chars().any(|c| c.is_ascii_digit()));
     let anchored = labelled >= 2
+        && signal_cells >= 2
+        && header_short
+        && !(already_open && digit_row)
         && ((has_revaluation
             && (has_course || has_status || has_marks || has_applied || has_exam))
             || (has_course && (has_status || has_marks || has_applied))
@@ -209,19 +319,33 @@ struct RevaluationTable {
     found_header: bool,
     rows: Vec<RecordRow>,
     fields: usize,
+    /// `<table>` nesting depth / anchored header depth: a nested
+    /// table must not end the revaluation table or inject rows.
+    depth: usize,
+    header_depth: usize,
 }
 
 impl RevaluationTable {
+    fn on_table_start(&mut self) {
+        self.depth += 1;
+    }
+
     fn on_table_end(&mut self) {
-        self.labels = None;
-        self.header_texts.clear();
+        self.depth = self.depth.saturating_sub(1);
+        if self.depth < self.header_depth || self.header_depth == 0 {
+            self.labels = None;
+            self.header_texts.clear();
+        }
     }
 
     fn on_row(&mut self, cells: &[Cell], truncated: bool) -> ErpResult<()> {
         if cells.iter().all(|cell| cell.text.is_empty()) {
             return Ok(());
         }
-        if let Some(labels) = header_labels(cells) {
+        if self.labels.is_some() && self.depth != self.header_depth {
+            return Ok(());
+        }
+        if let Some(labels) = header_labels(cells, self.labels.is_some()) {
             // An anchored header opens (or re-opens, for a second
             // grid) the revaluation table. An oversized or truncated
             // header cell/row cannot anchor reliably: its text might
@@ -232,6 +356,13 @@ impl RevaluationTable {
                     "revaluation table header exceeds parser size cap",
                 ));
             }
+            if cells.iter().any(|cell| cell.rowspan > 1) {
+                return Err(ErpError::layout(
+                    PAGE,
+                    "revaluation table header uses rowspan — refusing to guess column alignment",
+                ));
+            }
+            self.header_depth = self.depth;
             self.header_texts = expand(cells)
                 .iter()
                 .map(|(cell, _)| cell.text.clone())
@@ -243,6 +374,12 @@ impl RevaluationTable {
         let Some(labels) = &self.labels else {
             return Ok(());
         };
+        if cells.iter().any(|cell| cell.rowspan > 1) {
+            return Err(ErpError::layout(
+                PAGE,
+                "revaluation table row uses rowspan — refusing to guess column alignment",
+            ));
+        }
         // The empty-grid row ("No records found" spanning the table)
         // is an empty list, not a record about nothing; a pager row
         // is navigation, not a record either. Neither can be a
@@ -279,7 +416,8 @@ impl RevaluationTable {
         if cells.iter().all(|cell| cell.header) {
             // Another widget's header inside the same table markup:
             // the revaluation table is over.
-            self.on_table_end();
+            self.labels = None;
+            self.header_texts.clear();
             return Ok(());
         }
         if truncated || expanded.len() != labels.len() {
@@ -349,11 +487,27 @@ impl RevaluationTable {
 }
 
 fn is_no_records(text: &str) -> bool {
+    // Word-boundary prefixes only: `Normal record …` / `Notable
+    // result …` start with the letters "no" but are message rows,
+    // not the empty state, and must not be silently swallowed.
     let normalised = normalise_header(text);
-    normalised.starts_with("no")
-        && ["record", "data", "revaluation", "application", "result"]
-            .iter()
-            .any(|word| normalised.contains(word))
+    [
+        "norecord",
+        "nodata",
+        "norevaluation",
+        "noapplication",
+        "noresult",
+        "notfound",
+        "noentries",
+        // Not bare "nothing": "Nothing is approved yet, contact…"
+        // is a message row, not the empty state.
+        "nothingfound",
+        "nothingtodisplay",
+        "nothingtoshow",
+        "nothinghere",
+    ]
+    .iter()
+    .any(|prefix| normalised.starts_with(prefix))
 }
 
 /// A pager footer ("1 2 3", "Page 1 of 4") spanning the grid.
@@ -361,9 +515,15 @@ fn is_pager(text: &str) -> bool {
     let normalised = normalise_header(text);
     !normalised.is_empty() && normalised.chars().all(|c| c.is_ascii_digit())
         || (normalised.starts_with("page")
-            && normalised
-                .get(4..)
-                .is_some_and(|rest| rest.chars().all(|c| c.is_ascii_digit())))
+            && normalised.get(4..).is_some_and(|rest| {
+                // `Page 1` and `Page 1 of 4` (normalised `page1of4`).
+                let digits =
+                    |text: &str| !text.is_empty() && text.chars().all(|c| c.is_ascii_digit());
+                digits(rest)
+                    || rest
+                        .split_once("of")
+                        .is_some_and(|(page, total)| digits(page) && digits(total))
+            }))
 }
 
 /// Walk the body's table rows in document order, feeding each to
@@ -382,6 +542,8 @@ fn parse_real_table(html: &str) -> ErpResult<Vec<RecordRow>> {
         found_header: false,
         rows: Vec::new(),
         fields: 0,
+        depth: 0,
+        header_depth: 0,
     };
     let mut row: Option<RowBuilder> = None;
     let mut cell: Option<CellBuilder> = None;
@@ -438,13 +600,17 @@ fn parse_real_table(html: &str) -> ErpResult<Vec<RecordRow>> {
         };
         let inner = html.get(index + 1..tag_end).unwrap_or_default();
         let (closing, name) = tag_name(inner);
-        if !closing && matches!(name.as_str(), "script" | "style" | "title" | "textarea") {
+        if !closing
+            && matches!(
+                name.as_str(),
+                "script" | "style" | "title" | "textarea" | "template" | "noscript"
+            )
+        {
             // Raw-text content is text until its closing tag; resume
             // at that tag so the loop consumes it as a plain close.
             // A textarea's content is a form value, never cell data.
-            let needle = format!("</{name}");
-            match lower.get(tag_end..).and_then(|tail| tail.find(&needle)) {
-                Some(offset) => index = tag_end + offset,
+            match find_raw_close(&lower, tag_end, &name) {
+                Some(close) => index = close,
                 None => break,
             }
             continue;
@@ -469,7 +635,8 @@ fn parse_real_table(html: &str) -> ErpResult<Vec<RecordRow>> {
                 cell = Some(CellBuilder {
                     text: String::new(),
                     header: name == "th",
-                    colspan: parse_colspan(inner),
+                    colspan: parse_span(inner, "colspan"),
+                    rowspan: parse_span(inner, "rowspan"),
                     oversized: false,
                 });
                 in_select = false;
@@ -478,6 +645,7 @@ fn parse_real_table(html: &str) -> ErpResult<Vec<RecordRow>> {
                 finish_cell(&mut row, &mut cell);
                 in_select = false;
             }
+            (false, "table") => table.on_table_start(),
             (true, "table") => {
                 finish_cell(&mut row, &mut cell);
                 finish_row(&mut table, &mut row)?;
@@ -523,6 +691,7 @@ struct CellBuilder {
     text: String,
     header: bool,
     colspan: usize,
+    rowspan: usize,
     oversized: bool,
 }
 
@@ -545,6 +714,7 @@ impl CellBuilder {
             text: self.text.split_whitespace().collect::<Vec<_>>().join(" "),
             header: self.header,
             colspan: self.colspan,
+            rowspan: self.rowspan,
             oversized: self.oversized,
         }
     }
@@ -566,6 +736,25 @@ fn finish_row(table: &mut RevaluationTable, row: &mut Option<RowBuilder>) -> Erp
         table.on_row(&row.cells, row.truncated)?;
     }
     Ok(())
+}
+
+/// Offset of `</name` at a tag delimiter at/after `from` in the
+/// ASCII-lowercased body (`</scriptx>` is script text, not a close).
+fn find_raw_close(lower: &str, from: usize, name: &str) -> Option<usize> {
+    let needle = format!("</{name}");
+    let mut search = from;
+    while let Some(offset) = lower.get(search..).and_then(|tail| tail.find(&needle)) {
+        let at = search + offset;
+        if lower
+            .as_bytes()
+            .get(at + needle.len())
+            .is_none_or(|byte| byte.is_ascii_whitespace() || matches!(byte, b'/' | b'>'))
+        {
+            return Some(at);
+        }
+        search = at + needle.len();
+    }
+    None
 }
 
 /// Offset of the `>` closing the tag starting at `start`, skipping
@@ -603,7 +792,7 @@ fn tag_name(inner: &str) -> (bool, String) {
 /// `colspan` value from a cell tag's attributes, read at an
 /// attribute position (the same word inside a quoted value is not
 /// an attribute); absent/malformed reads as 1.
-fn parse_colspan(inner: &str) -> usize {
+fn parse_span(inner: &str, attr: &str) -> usize {
     let bytes = inner.as_bytes();
     let mut quote: Option<u8> = None;
     let mut index = 0;
@@ -616,20 +805,27 @@ fn parse_colspan(inner: &str) -> usize {
             }
             None => {
                 let at_name = inner
-                    .get(index..index + "colspan".len())
-                    .is_some_and(|word| word.eq_ignore_ascii_case("colspan"));
+                    .get(index..index + attr.len())
+                    .is_some_and(|word| word.eq_ignore_ascii_case(attr));
                 let before_ok = index == 0
                     || bytes
                         .get(index - 1)
                         .is_some_and(|b| b.is_ascii_whitespace() || *b == b'/');
-                if at_name && before_ok {
-                    let rest = inner.get(index + "colspan".len()..).unwrap_or_default();
+                // The name must end here: `colspanfoo` is another
+                // attribute, and must not shadow a real `colspan`
+                // later in the tag by returning 1 early.
+                let after_ok = bytes
+                    .get(index + attr.len())
+                    .is_none_or(|b| b.is_ascii_whitespace() || matches!(b, b'=' | b'/' | b'>'));
+                if at_name && before_ok && after_ok {
+                    let rest = inner.get(index + attr.len()..).unwrap_or_default();
                     let Some(rest) = rest.trim_start().strip_prefix('=') else {
                         return 1;
                     };
                     let digits: String = rest
                         .trim_start()
                         .trim_start_matches(['"', '\''])
+                        .trim_start()
                         .chars()
                         .take_while(char::is_ascii_digit)
                         .collect();
@@ -695,4 +891,33 @@ fn decode_entities(text: &str) -> String {
     }
     out.push_str(rest);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn data_row_naming_course_and_revaluation_is_not_a_header() {
+        let html = "<table><tr><th>Course</th><th>Revaluation Status</th></tr>\
+                    <tr><td>Revaluation of Course Mock</td><td>Approved</td></tr>\
+                    <tr><td>Mock Course</td><td>Pending</td></tr></table>";
+        let data = parse_revaluation_details(html, 0).expect("parses");
+        assert_eq!(data.rows.len(), 2);
+        assert_eq!(data.rows[0].status.as_deref(), Some("Approved"));
+    }
+
+    #[test]
+    fn credential_column_is_never_stored() {
+        let html = "<table><tr><th>Course</th><th>Status</th><th>Password</th></tr>\
+                    <tr><td>Mock Course</td><td>Pending</td><td>invented-secret</td></tr></table>";
+        let data = parse_revaluation_details(html, 0).expect("parses");
+        assert_eq!(data.rows.len(), 1);
+        assert!(
+            data.rows[0]
+                .fields
+                .iter()
+                .all(|field| !field.value.contains("invented-secret"))
+        );
+    }
 }

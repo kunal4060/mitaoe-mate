@@ -137,9 +137,12 @@ pub(crate) enum Event {
     Submit {
         code: String,
     },
-    /// VTOP took the code; `gmail_picked`: Gmail is the student's OTP source.
+    /// VTOP took the code; `forwarding_in_use`: forwarded mail is the
+    /// source auto-fill is actually reading (not merely the saved pick,
+    /// which the forwarding feature flag or a Gmail connection can
+    /// override — see `Core::autofill_state`).
     Accepted {
-        gmail_picked: bool,
+        forwarding_in_use: bool,
     },
     Rejected {
         reason: String,
@@ -344,10 +347,10 @@ pub(crate) fn next(mut entry: Entry, event: Event) -> (Entry, Effect) {
                 _ => Effect::None,
             }
         }
-        Event::Accepted { gmail_picked } => {
+        Event::Accepted { forwarding_in_use } => {
             match std::mem::replace(&mut entry.phase, Phase::Done) {
                 Phase::Submitting { code, .. }
-                    if !gmail_picked && !entry.autofilled.contains(&code) =>
+                    if forwarding_in_use && !entry.autofilled.contains(&code) =>
                 {
                     info!("otp typed while forwarding");
                     Effect::NoteTyped {
@@ -399,15 +402,22 @@ pub(crate) fn next(mut entry: Entry, event: Event) -> (Entry, Effect) {
             Effect::None
         }
         Event::Resent { sent_at } => {
-            if let Some(at) = sent_at {
-                entry.issued_at = at;
+            match sent_at {
+                Some(at) => {
+                    entry.issued_at = at;
+                    entry.message = RESENT_MESSAGE.into();
+                    entry.phase = Phase::Active {
+                        remaining: LIFETIME_S,
+                    };
+                    entry.round = entry.round.saturating_add(1);
+                }
+                // No code was mailed (already signed in, or signing in
+                // afresh needed none): claiming a new code with a fresh
+                // countdown is false, and Sync against the old
+                // `issued_at` would expire it a second later anyway.
+                None => entry.phase = Phase::Done,
             }
-            entry.message = RESENT_MESSAGE.into();
             entry.error = None;
-            entry.phase = Phase::Active {
-                remaining: LIFETIME_S,
-            };
-            entry.round = entry.round.saturating_add(1);
             Effect::None
         }
         Event::ResendFailed { message } => {
@@ -416,7 +426,13 @@ pub(crate) fn next(mut entry: Entry, event: Event) -> (Entry, Effect) {
             Effect::None
         }
         Event::Found { code, round } => {
+            // Trimmed like a submitted code, so the rejected/auto-filled
+            // sets compare the same spelling; a found string that is not
+            // code-shaped at all (parser junk from the mail) is not worth
+            // filling into the sheet.
+            let code = code.trim().to_owned();
             let fresh = round == entry.round
+                && OtpCode::is_valid(&code)
                 && !entry.rejected.contains(&code)
                 && !entry.autofilled.contains(&code);
             // Not while Resending: a code found then is the old round's, and
@@ -439,6 +455,11 @@ pub(crate) fn next(mut entry: Entry, event: Event) -> (Entry, Effect) {
             source,
             gmail_reconnect,
         } => {
+            // A watch starting after acceptance must not put a
+            // "Watching…" line back on a done entry.
+            if entry.phase == Phase::Done {
+                return (entry, Effect::None);
+            }
             entry.autofill = source.is_some();
             entry.watching = source;
             match source {
@@ -713,12 +734,21 @@ impl OtpEntry {
         let (event, result) = match core.submit_otp(flow.clone(), code.clone()).await {
             Ok(()) => {
                 info!("otp accepted");
-                let filled = self
-                    .gmail
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .take();
-                if let Some(otp) = filled.filter(|otp| otp.code == code) {
+                // Only the accepted code's mail is taken for tidy-up: a
+                // stored mail for a different (filled but not used) code
+                // stays recorded instead of being dropped untidied.
+                let filled = {
+                    let mut gmail = self
+                        .gmail
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner);
+                    if gmail.as_ref().is_some_and(|otp| otp.code == code) {
+                        gmail.take()
+                    } else {
+                        None
+                    }
+                };
+                if let Some(otp) = filled {
                     // Gmail clean-up runs after the prompt has closed.
                     let (tidy, flow) = (core.clone(), flow.clone());
                     core.shared
@@ -729,8 +759,10 @@ impl OtpEntry {
                         )
                         .detach();
                 }
-                let gmail_picked = core.settings().otp_source == Some(OtpSource::Gmail);
-                if let Effect::NoteTyped { at } = self.apply(Event::Accepted { gmail_picked }) {
+                let forwarding_in_use =
+                    core.autofill_state(&flow).in_use() == Some(OtpSource::Forwarding);
+                let accepted = Event::Accepted { forwarding_in_use };
+                if let Effect::NoteTyped { at } = self.apply(accepted) {
                     core.note_typed_otp(flow, i64::try_from(at).unwrap_or(0));
                 }
                 return Ok(true);
@@ -807,6 +839,12 @@ async fn watch(entry: Weak<OtpEntry>, core: Arc<Core>, src: String, generation: 
         source: in_use,
         gmail_reconnect,
     });
+    if this.view().done {
+        // Accepted before this watch started: no Watching step, and never
+        // an open sheet over the prompt that just closed.
+        this.tell_autofill(AutofillStep::Ended { open: false });
+        return;
+    }
     let Some(source) = in_use else {
         // Nothing is watched this round (not set up, or the source went
         // away between rounds): say so, or a sheet left as its pill by the
@@ -914,7 +952,7 @@ async fn watch(entry: Weak<OtpEntry>, core: Arc<Core>, src: String, generation: 
         }
         drop(this);
         let every = u64::try_from(core.settings().tunable(TunableKey::OtpPoll)).unwrap_or(1);
-        wake.next(&core, every * 1000).await;
+        wake.next(&core, every.saturating_mul(1000)).await;
     }
     let what = if filled == 0 {
         format!("no otp from {from}")
@@ -941,7 +979,10 @@ async fn watch(entry: Weak<OtpEntry>, core: Arc<Core>, src: String, generation: 
         // Nothing will come this round or the next: open, so the student types the code.
         // Never after Done: a code accepted while this watch slept must not
         // reopen the sheet it just closed.
-        let open = !now.done && (off || (!now.resending && !now.will_auto_resend));
+        // A refusal (revoked grant) ends watching for good, like
+        // forwarding off: the next round would only be refused again, so
+        // the sheet opens now instead of staying shut for another round.
+        let open = !now.done && (off || refused || (!now.resending && !now.will_auto_resend));
         this.tell_autofill(AutofillStep::Ended { open });
     }
     log("info", "flow", &flow, &format!("{name} done"), step("done"));
@@ -1014,12 +1055,16 @@ impl OtpEntry {
     }
 
     /// Resends the code (the entry already Resending) and moves on with VTOP's answer.
+    /// True only when VTOP actually mailed a new code: `sent_at` None means
+    /// signing in afresh needed none (the entry is Done), and reporting a
+    /// sent code then would be claiming a round that does not exist.
     async fn resent(&self, core: &Core, flow: &str) -> bool {
         match core.resend_otp(flow.to_owned()).await {
             Ok(sent_at) => {
                 info!("otp resent");
+                let sent = sent_at.is_some();
                 self.apply(Event::Resent { sent_at });
-                true
+                sent
             }
             Err(error) => {
                 warn!(error = error.kind(), "otp resend failed");

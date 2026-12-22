@@ -213,6 +213,12 @@ internal fun openRequestLands(request: OpenRequest.Pending, topKey: String, now:
 val LocalOpenRequest = staticCompositionLocalOf { OpenRequest() }
 
 suspend fun pageOpened(page: String) {
+    // The inbox itself is not a kind's page: pageOf's else-branch maps OUTING
+    // (and any future kind with no page) to INBOX, so matching it here marked
+    // that kind seen the moment the inbox opened — before its list loaded,
+    // and even when the load then failed, dropping the badge for a change
+    // never shown. InboxScreen's MarkAllSeen owns seen-marking for the inbox.
+    if (page == INBOX) return
     val kind = ChangeKind.entries.firstOrNull { pageOf(it) == page } ?: return
     orNull { coreFlow("inbox.page_seen") { c, id -> c.changesAction(id, ChangesAction.MarkPageSeen(kind)) } }
 }
@@ -290,66 +296,97 @@ fun InboxScreen() {
     var menu by remember { mutableStateOf(false) }
     var confirmClear by remember { mutableStateOf(false) }
     var clearing by remember { mutableStateOf(false) }
+    var loading by remember { mutableStateOf(false) }
+    // The unseen count when the clear dialog was opened: Clear is a blanket
+    // delete, so a change arriving while the dialog is up (never shown in
+    // its counts) must abort the confirm, not be deleted unseen.
+    var clearBaselineUnseen by remember { mutableStateOf<UInt?>(null) }
     val unseenCount = AppStore.view.unseenChanges
+    // The menu and clear dialog only compose over a non-empty list, so a load landing
+    // empty under either (a reload already in flight when the dialog opened, a trim
+    // while the menu was up) left their state set with nothing on screen to dismiss:
+    // the menu popped open unprompted on the next change, and a stuck confirmClear
+    // blocked every later reload below, leaving the inbox empty under a rising badge
+    // until the student left and re-entered. Reset both with the list they belonged to;
+    // clearing confirmClear re-judges the badge and reloads then.
+    LaunchedEffect(changes.isNullOrEmpty()) {
+        if (changes.isNullOrEmpty()) {
+            menu = false
+            confirmClear = false
+            clearBaselineUnseen = null
+        }
+    }
     // Not while a clear is in flight: its re-fetch already accounts for what
     // survives it, and a reload racing it would mark seen a change the blanket
     // Clear is about to delete. The clearing flag flipping re-judges the badge.
-    LaunchedEffect(unseenCount, changes != null, clearing) {
-        if (!clearing && inboxShouldReload(unseenCount, changes != null)) round++
+    // Not while the clear dialog is up either: its counts are the list the
+    // student is approving, and a reload under it would change them (the
+    // baseline check on confirm catches the arrival instead; closing the
+    // dialog re-judges the badge and reloads then).
+    LaunchedEffect(unseenCount, changes != null, clearing, confirmClear) {
+        if (!clearing && !confirmClear && inboxShouldReload(unseenCount, changes != null)) round++
     }
     LaunchedEffect(round) {
-        problem = null
-        flow("inbox.open") { id ->
-            val loaded = offMain("ui.inbox", "open", id) {
-                val core = AppCore.await()
-                // Changes first, then unseen: a change landing between the two is
-                // named by unseen (and picked up by the re-fetch below), instead of
-                // sitting in the list unmarked while the summary says caught up.
-                val first = core.changes(id)
-                core.unseenChangeIds(id).toSet() to first
+        val myRound = round
+        loading = true
+        try {
+            problem = null
+            flow("inbox.open") { id ->
+                val loaded = offMain("ui.inbox", "open", id) {
+                    val core = AppCore.await()
+                    // Changes first, then unseen: a change landing between the two is
+                    // named by unseen (and picked up by the re-fetch below), instead of
+                    // sitting in the list unmarked while the summary says caught up.
+                    val first = core.changes(id)
+                    core.unseenChangeIds(id).toSet() to first
+                }
+                if (loaded == null) {
+                    // offMain already logged the failure; a failed load is not an empty inbox,
+                    // and nothing is marked seen, so a retry still shows what is new.
+                    problem = Problem(ProblemKind.UNEXPECTED, "Couldn't load changes", "Please try again.", id, retryable = true, userInitiated = true, scope = null)
+                    // A live-arrival reload failing over a list already on screen:
+                    // the problem view only renders with no list, so without this
+                    // the stale list reads as current and the arrival stays hidden.
+                    if (changes != null) showToast("Couldn't load changes", "Please try again.", tone = ToastTone.Error)
+                    return@flow
+                }
+                val (unseen, loadedAll) = loaded
+                // The list keys rows by id and groups by day: a duplicated id would crash the
+                // LazyColumn and an out-of-order batch would scramble the day headers (and the
+                // spotlight's "newest urgent" lead). Normalise here, whatever the store handed up.
+                // Sorted first, so a duplicated id keeps its newest copy, not whichever
+                // stale copy the store happened to hand up first.
+                val first = loadedAll.sortedByDescending { it.atMs }.distinctBy { it.id }
+                // Marking seen is its own offMain call: if it fails (logged there), the changes
+                // just fetched still show, with their new marks, instead of being discarded.
+                // Re-fetch in the same call, after the mark: MarkAllSeen is a blanket
+                // watermark, so a change a sync recorded between the first fetch and the
+                // mark is already counted seen — the re-fetch is what still shows it,
+                // marked new for this visit (see inboxFreshIds). Anything arriving after
+                // the mark keeps its badge as usual. A failed re-fetch falls back to the
+                // first list rather than discarding it.
+                val refetched = offMain("ui.inbox", "mark seen", id) {
+                    val core = AppCore.await()
+                    core.changesAction(id, ChangesAction.MarkAllSeen)
+                    core.changes(id)
+                }
+                val all = refetched?.sortedByDescending { it.atMs }?.distinctBy { it.id } ?: first
+                // Union with this visit's earlier new marks: a live-arrival reload
+                // must not strip the New mark from changes that were new when the
+                // student opened the inbox. Intersected with what is shown now, so
+                // a since-cleared id cannot inflate the summary.
+                fresh = (fresh + inboxFreshIds(
+                    unseen,
+                    first.mapTo(mutableSetOf()) { it.id },
+                    all.mapTo(mutableSetOf()) { it.id },
+                )) intersect all.mapTo(mutableSetOf()) { it.id }
+                changes = all
+                Log.info("ui.inbox", "open", id, mapOf("changes" to "${changes?.size}", "new" to "${fresh.size}"))
             }
-            if (loaded == null) {
-                // offMain already logged the failure; a failed load is not an empty inbox,
-                // and nothing is marked seen, so a retry still shows what is new.
-                problem = Problem(ProblemKind.UNEXPECTED, "Couldn't load changes", "Please try again.", id, retryable = true, userInitiated = true, scope = null)
-                // A live-arrival reload failing over a list already on screen:
-                // the problem view only renders with no list, so without this
-                // the stale list reads as current and the arrival stays hidden.
-                if (changes != null) showToast("Couldn't load changes", "Please try again.", tone = ToastTone.Error)
-                return@flow
-            }
-            val (unseen, loadedAll) = loaded
-            // The list keys rows by id and groups by day: a duplicated id would crash the
-            // LazyColumn and an out-of-order batch would scramble the day headers (and the
-            // spotlight's "newest urgent" lead). Normalise here, whatever the store handed up.
-            // Sorted first, so a duplicated id keeps its newest copy, not whichever
-            // stale copy the store happened to hand up first.
-            val first = loadedAll.sortedByDescending { it.atMs }.distinctBy { it.id }
-            // Marking seen is its own offMain call: if it fails (logged there), the changes
-            // just fetched still show, with their new marks, instead of being discarded.
-            // Re-fetch in the same call, after the mark: MarkAllSeen is a blanket
-            // watermark, so a change a sync recorded between the first fetch and the
-            // mark is already counted seen — the re-fetch is what still shows it,
-            // marked new for this visit (see inboxFreshIds). Anything arriving after
-            // the mark keeps its badge as usual. A failed re-fetch falls back to the
-            // first list rather than discarding it.
-            val refetched = offMain("ui.inbox", "mark seen", id) {
-                val core = AppCore.await()
-                core.changesAction(id, ChangesAction.MarkAllSeen)
-                core.changes(id)
-            }
-            val all = refetched?.sortedByDescending { it.atMs }?.distinctBy { it.id } ?: first
-            // Union with this visit's earlier new marks: a live-arrival reload
-            // must not strip the New mark from changes that were new when the
-            // student opened the inbox. Intersected with what is shown now, so
-            // a since-cleared id cannot inflate the summary.
-            fresh = (fresh + inboxFreshIds(
-                unseen,
-                first.mapTo(mutableSetOf()) { it.id },
-                all.mapTo(mutableSetOf()) { it.id },
-            )) intersect all.mapTo(mutableSetOf()) { it.id }
-            changes = all
-            Log.info("ui.inbox", "open", id, mapOf("changes" to "${changes?.size}", "new" to "${fresh.size}"))
+        } finally {
+            // Only the current round clears the flag: a cancelled load's
+            // finally can land after its successor set it.
+            if (round == myRound) loading = false
         }
     }
     val open: (Change) -> Unit = { change ->
@@ -368,13 +405,16 @@ fun InboxScreen() {
                 DropdownMenu(menu, { menu = false }) {
                     DropdownMenuItem(
                         { Text("Clear all…", color = MaterialTheme.colorScheme.error) },
-                        { menu = false; confirmClear = true },
+                        { menu = false; clearBaselineUnseen = unseenCount; confirmClear = true },
                         Modifier.testTag("inbox.clear"),
                         leadingIcon = { Icon(Lucide.Trash2, null, tint = MaterialTheme.colorScheme.error) },
                         // A clear already in flight must not be confirmed again: the
                         // second blanket Clear would delete changes that arrived
                         // after the first, which the student never saw or approved.
-                        enabled = !clearing,
+                        // Nor while a reload is in flight: it could land after the
+                        // clear's re-fetch and resurrect the cleared list on screen
+                        // (badge already zero) until the student re-enters.
+                        enabled = !clearing && !loading,
                     )
                 }
             }
@@ -425,10 +465,18 @@ fun InboxScreen() {
             total = list.size,
             urgent = list.count { it.urgent },
             new = list.count { it.id in fresh },
-            onDismiss = { confirmClear = false },
+            onDismiss = { confirmClear = false; clearBaselineUnseen = null },
         ) {
             confirmClear = false
-            if (!clearing) {
+            val baseline = clearBaselineUnseen
+            clearBaselineUnseen = null
+            if (baseline == null || baseline != 0u || unseenCount != baseline) {
+                // Unseen changes exist that the dialog's counts never
+                // included — arrived under it, or just before it opened:
+                // the blanket Clear would delete them unseen. Closing
+                // re-judges the badge and reloads with them shown.
+                showToast("New changes arrived", "Review them before clearing.", tone = ToastTone.Error)
+            } else if (!clearing) {
                 clearing = true
                 val clearedIds = list.mapTo(mutableSetOf()) { it.id }
                 scope.launch {
@@ -440,13 +488,25 @@ fun InboxScreen() {
                             val remaining = offMain("ui.inbox", "clear re-fetch") {
                                 coreFlow("inbox.clear_refetch") { c, f -> c.changes(f) }
                             }?.sortedByDescending { it.atMs }?.distinctBy { it.id }
-                            changes = remaining ?: emptyList()
-                            fresh = inboxFreshIds(
-                                emptySet(),
-                                clearedIds,
-                                changes.orEmpty().mapTo(mutableSetOf()) { it.id },
-                            )
-                            if (changes.isNullOrEmpty()) filter = InboxFilter.All
+                            if (remaining == null) {
+                                // The clear landed but what survived it is
+                                // unknown: claiming an empty inbox would be
+                                // a guess. Reload from scratch instead; a
+                                // failed reload shows its problem view.
+                                showToast("Changes cleared", "Couldn't reload the list. Please try again.", tone = ToastTone.Error)
+                                changes = null
+                                fresh = emptySet()
+                                filter = InboxFilter.All
+                                round++
+                            } else {
+                                changes = remaining
+                                fresh = inboxFreshIds(
+                                    emptySet(),
+                                    clearedIds,
+                                    remaining.mapTo(mutableSetOf()) { it.id },
+                                )
+                                if (remaining.isEmpty()) filter = InboxFilter.All
+                            }
                         } else {
                             // The dialog already closed; without this the unchanged list reads as
                             // a clear that silently did not happen.
@@ -723,7 +783,7 @@ private fun ClearDialog(total: Int, urgent: Int, new: Int, onDismiss: () -> Unit
     AppDialog(
         onDismiss = onDismiss,
         title = if (total == 1) "Clear this change?" else "Clear all $total changes?",
-        confirm = "Clear all",
+        confirm = if (total == 1) "Clear" else "Clear all",
         onConfirm = onConfirm,
         modifier = Modifier.testTag("inbox.clear.dialog"),
         icon = Lucide.Trash2,

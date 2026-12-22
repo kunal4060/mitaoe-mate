@@ -33,7 +33,8 @@ internal fun updatePercent(fraction: Float): Int = (updateFraction(fraction) * 1
 
 /** "v1.2 available" whether or not the remote version already carries the v. */
 internal fun remoteVersionTitle(version: String?): String {
-    val v = cleanDisplayText(version, 32) ?: return "Update available"
+    val v = cleanDisplayText(version, 32)?.takeUnless { it == "v" || it == "V" }
+        ?: return "Update available"
     // Only a v directly before a digit is a version prefix; "version2" is a name,
     // and stripping/keeping its v as a prefix would misstate it either way.
     val prefixed = v.length > 1 && (v[0] == 'v' || v[0] == 'V') && v[1].isDigit()
@@ -75,12 +76,15 @@ fun UpdatePillHost(
         if (p != null) {
             Pill(
                 p = p,
-                onStart = if (overridePill != null && onOverrideStart != null) onOverrideStart else host::startUpdate,
+                // An override pill is not the host's pill (see dismiss above):
+                // with no override start action it must do nothing, never
+                // start the host's different, unseen update.
+                onStart = if (overridePill != null) onOverrideStart ?: {} else host::startUpdate,
                 onPillClick = if (overridePill != null) onOverrideClick else null,
                 dismissible = if (overridePill != null) overrideDismissible else p !is UpdatePill.Downloading,
                 forced = isForcedOffline,
                 onDismiss = if (overridePill != null) ({ overrideDismissed = true }) else host::dismissUpdate,
-                onRestart = if (overridePill != null) onOverrideStart ?: host::startUpdate else host::completeUpdate,
+                onRestart = if (overridePill != null) onOverrideStart ?: {} else host::completeUpdate,
             )
         }
     }

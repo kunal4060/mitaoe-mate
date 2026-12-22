@@ -67,7 +67,7 @@ internal fun MarksCard(course: MarksCourse, expanded: Boolean, onToggle: () -> U
                     } else {
                         "${course.assessments.size} assessments"
                     },
-                    latest?.let { "latest ${it.title} ${it.scoreLabel}" },
+                    latest?.let { "latest ${it.title.ifBlank { "Assessment" }} ${it.scoreLabel}" },
                 ).joinToString(", ")
             },
     ) {
@@ -77,7 +77,11 @@ internal fun MarksCard(course: MarksCourse, expanded: Boolean, onToggle: () -> U
                 Spacer(Modifier.height(Space.xs))
                 Row(horizontalArrangement = Arrangement.spacedBy(Space.sm), verticalAlignment = Alignment.CenterVertically) {
                     KindChip(course.isLab, project = course.isProject)
-                    Text(course.code, style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant, maxLines = 1)
+                    // Not when blank, and not again when the title already
+                    // fell back to the code above.
+                    if (course.code.isNotBlank() && course.code != name) {
+                        Text(course.code, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                 }
             }
             if (insights) {
@@ -106,7 +110,7 @@ internal fun MarksCard(course: MarksCourse, expanded: Boolean, onToggle: () -> U
                     Icon(Lucide.Sparkles, null, Modifier.size(14.dp), tint = latest.displayBand.tone().base)
                     Spacer(Modifier.width(Space.xs))
                     Text(
-                        "${latest.title} · ${latest.scoreLabel}",
+                        "${latest.title.ifBlank { "Assessment" }} · ${latest.scoreLabel}",
                         Modifier.weight(1f),
                         style = MaterialTheme.typography.labelLarge.nums(),
                         color = scheme.onSurfaceVariant,

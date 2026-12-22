@@ -1,6 +1,7 @@
 package mitaoemate.data
 
 import androidx.compose.runtime.mutableStateOf
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -46,7 +47,7 @@ internal fun isErpHttpsUrl(url: String): Boolean {
     // A space or control character is never valid unencoded, and transports disagree on
     // stripping tabs/newlines: fail closed rather than gate on a spelling another parser
     // may read as a different authority.
-    if (url.any { it <= ' ' || it == '\u007f' }) return false
+    if (url.any { it <= ' ' || it in '\u007f'..'\u009f' }) return false
     val rest = url.substringAfter("://", "").takeIf { url.substringBefore("://", "").equals("https", ignoreCase = true) } ?: return false
     val authority = rest.takeWhile { it != '/' && it != '?' && it != '#' }
     if (authority.isEmpty() || '@' in authority || '%' in authority) return false
@@ -63,7 +64,7 @@ internal fun isErpHttpsUrl(url: String): Boolean {
  */
 internal fun erpCookieFor(url: String, cookie: String): String? =
     // A control character could split the Cookie header on a transport that writes it raw.
-    cookie.takeIf { it.isNotEmpty() && it.none { c -> c < ' ' || c == '\u007f' } && isErpHttpsUrl(url) }
+    cookie.takeIf { it.isNotEmpty() && it.none { c -> c < ' ' || c in '\u007f'..'\u009f' } && isErpHttpsUrl(url) }
 
 /**
  * The [referer] a download hop may carry: only an ERP referer, and only when the download
@@ -112,6 +113,13 @@ internal suspend fun fetchDoc(url: String, cookie: String, send: suspend (url: S
         // it. The ordinary Docs download previously fetched such hops and saved
         // the gateway page as a document.
         if (isPaymentLikeDocHop(current)) throw DocDownloadBlockedException()
+        // Only web hops are ever fetched, judged here rather than trusting
+        // every caller's scheme check: a redirect to file:/content:/intent:
+        // (or a bare "https:host" a transport reads differently) is refused
+        // unfetched, on the tab/backslash-normalized spelling transports use.
+        val normalizedHop = backslashNormalizedHead(current.filterNot { it == '\t' || it == '\r' || it == '\n' })
+        val hopScheme = normalizedHop.substringBefore("://", "").lowercase()
+        if (hopScheme != "https" && hopScheme != "http") throw DocDownloadBlockedException()
         val answer = send(current, session?.let { erpCookieFor(current, it) })
         val location = answer.location?.takeIf { it.isNotBlank() }
         if (answer.status !in REDIRECT_STATUSES || location == null || hop == MAX_DOC_REDIRECTS) return answer.status
@@ -126,8 +134,8 @@ internal suspend fun fetchDoc(url: String, cookie: String, send: suspend (url: S
  * names a payment route as a whole segment ([isPaymentLikeUrlTail]: a
  * `?next=/payonline` hop is fetched-then-saved exactly like the path spelling).
  * The tail is segment-scanned only, never substring-scanned, so an opaque ERP
- * file token there does not trip it. A non-web hop is the caller's scheme check
- * to refuse, not this one's.
+ * file token there does not trip it. A non-web hop is [fetchDoc]'s scheme
+ * check to refuse, not this one's.
  */
 internal fun isPaymentLikeDocHop(url: String): Boolean {
     // Judged on the backslash-normalized spelling (see [backslashNormalizedHead]):
@@ -138,8 +146,10 @@ internal fun isPaymentLikeDocHop(url: String): Boolean {
     // fetching: tab/CR/LF are stripped anywhere in the URL (`/gate<TAB>way`
     // fetches `/gateway`, a `?next=/gate<TAB>way` tail likewise), and the host
     // is percent-decoded and IDNA-mapped (`%70ayment.example`,
-    // `securepg%2ehdfcbank.com` and a fullwidth `ｐayment.example` all fetch the
-    // payment host their raw spelling hides). Judge that spelling, not the raw
+    // `securepg%2ehdfcbank.com`, a fullwidth `ｐayment.example`, and its
+    // percent-encoded UTF-8 spelling `%EF%BD%90ayment.example` — which the
+    // ASCII-only percentDecoded left untouched — all fetch the payment host
+    // their raw spelling hides). Judge that spelling, not the raw
     // one — [isErpHttpsUrl] already fails closed on controls for this reason,
     // but this gate must also catch the route they join back together.
     val normalized = backslashNormalizedHead(url.filterNot { it == '\t' || it == '\r' || it == '\n' })
@@ -147,13 +157,41 @@ internal fun isPaymentLikeDocHop(url: String): Boolean {
     if (scheme != "https" && scheme != "http") return false
     val rest = normalized.substringAfter("://")
     val authority = rest.takeWhile { it != '/' && it != '?' && it != '#' }
-    val host = percentDecoded(authority.substringAfterLast('@').substringBefore(':'))
-        .map { if (it in '\uFF01'..'\uFF5E') (it.code - 0xFEE0).toChar() else it }
+    val host = percentUtf8Decoded(percentDecoded(authority.substringAfterLast('@').substringBefore(':')))
+        .map {
+            when {
+                it in '\uFF01'..'\uFF5E' -> (it.code - 0xFEE0).toChar()
+                it == '\u3002' -> '.'
+                else -> it
+            }
+        }
         .joinToString("")
     val afterAuthority = rest.substring(authority.length)
     val path = afterAuthority.substringBefore('#').substringBefore('?')
     return isPaymentLikeHostAndPath(host, path) ||
         isPaymentLikeUrlTail(afterAuthority.removePrefix(path))
+}
+
+/** [text] with runs of `%XX` escapes decoded as UTF-8 bytes (invalid sequences become U+FFFD). */
+private fun percentUtf8Decoded(text: String): String {
+    if ('%' !in text) return text
+    val out = StringBuilder(text.length)
+    var i = 0
+    while (i < text.length) {
+        if (text[i] == '%' && i + 2 < text.length && text.substring(i + 1, i + 3).toIntOrNull(16) != null) {
+            val bytes = mutableListOf<Byte>()
+            while (i + 2 < text.length && text[i] == '%') {
+                val hex = text.substring(i + 1, i + 3).toIntOrNull(16) ?: break
+                bytes.add(hex.toByte())
+                i += 3
+            }
+            out.append(bytes.toByteArray().decodeToString())
+        } else {
+            out.append(text[i])
+            i++
+        }
+    }
+    return out.toString()
 }
 
 private const val MAX_DOC_REDIRECTS = 10
@@ -437,7 +475,15 @@ abstract class DocLibrary internal constructor() {
 
     // Bookkeeping only: a failure is logged, never shown or thrown into the screen.
     suspend fun opened(id: String) {
-        attempt { act("docs.opened", DocAction.Opened(id, nowMs())) }.onFailure { Log.warn("docs", "opened not saved: ${it::class.simpleName}") }
+        // Throwable, not attempt's Exception: "never thrown" includes a
+        // native Error from the index write.
+        try {
+            act("docs.opened", DocAction.Opened(id, nowMs()))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            Log.warn("docs", "opened not saved: ${e::class.simpleName}")
+        }
     }
 
     suspend fun saveView(id: String, page: Int, zoom: Float) {
@@ -445,8 +491,13 @@ abstract class DocLibrary internal constructor() {
         // outright (page included): clamp here so a transient bad scale or index
         // cannot persist a negative page or lose the position entirely.
         val safeZoom = if (zoom.isFinite() && zoom > 0f) zoom else 1f
-        attempt { act("docs.view", DocAction.SaveView(id, page.coerceAtLeast(0), safeZoom.toDouble())) }
-            .onFailure { Log.warn("docs", "view not saved: ${it::class.simpleName}") }
+        try {
+            act("docs.view", DocAction.SaveView(id, page.coerceAtLeast(0), safeZoom.toDouble()))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            Log.warn("docs", "view not saved: ${e::class.simpleName}")
+        }
     }
 
     suspend fun remove(id: String) {
@@ -497,16 +548,33 @@ abstract class DocLibrary internal constructor() {
         // The length bound is generous (16: "markdown", "webarchive", a dated suffix) —
         // at 5, "notes.markdown" silently landed as "notes" — and applies to the MIME
         // extension too, so base (180 bytes) + extension stays under the 255-byte limit.
-        val ext = clean.substringAfterLast('.', "").lowercase()
+        // A MIME may carry parameters ("application/pdf; charset=binary"):
+        // iOS's extensionOf strips them, Android's MimeTypeMap does not, so
+        // the same download kept its extension on one platform and lost it
+        // on the other. Judge the bare type here, once.
+        val mimeExt = mime?.substringBefore(';')?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+            ?.let { extensionOf(it) }?.lowercase()
+            ?.takeIf { it.isNotEmpty() && it.length <= 16 && it.all(Char::isLetterOrDigit) }
+        // A leading dot is not an extension separator: ".hidden" is a stem,
+        // not an empty stem with a "hidden" extension (which landed the file
+        // as "document.hidden"). Only a dot after some stem splits — except a
+        // bare known extension (".pdf", or one the MIME itself names), which
+        // is an extension with no stem and lands as "document.pdf".
+        val dot = clean.lastIndexOf('.')
+        val leadingDotExt = if (dot == 0) {
+            clean.substring(1).lowercase()
+                .takeIf { it in sharedDocExtensions || it == mimeExt }
+        } else {
+            null
+        }
+        val ext = (if (dot > 0) clean.substring(dot + 1).lowercase() else "")
             .takeIf { it.isNotEmpty() && it.length <= 16 && it.all(Char::isLetterOrDigit) }
-            // A MIME may carry parameters ("application/pdf; charset=binary"):
-            // iOS's extensionOf strips them, Android's MimeTypeMap does not, so
-            // the same download kept its extension on one platform and lost it
-            // on the other. Judge the bare type here, once.
-            ?: mime?.substringBefore(';')?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
-                ?.let { extensionOf(it) }?.lowercase()
-                ?.takeIf { it.isNotEmpty() && it.length <= 16 && it.all(Char::isLetterOrDigit) }
-        val stem = clean.substringBeforeLast('.')
+            ?: leadingDotExt ?: mimeExt
+        val stem = when {
+            dot > 0 -> clean.substring(0, dot)
+            leadingDotExt != null -> ""
+            else -> clean
+        }
         // DEL/C1 controls and bidi overrides/isolates go too: the latter can make
         // "invoice<RLO>fdp.exe" display as a PDF in Docs and the file manager.
         var base = stem.replace(Regex("""[\\/:*?"<>|\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]"""), "_")
@@ -560,7 +628,9 @@ abstract class DocLibrary internal constructor() {
                 fileName,
                 uri,
                 docKindOf(fileName),
-                size,
+                // A provider reporting a negative size must not persist one:
+                // the index and every size format downstream assume >= 0.
+                size.coerceAtLeast(0),
                 source,
                 nowMs(),
                 lastOpenedAt = null,
@@ -579,7 +649,10 @@ abstract class DocLibrary internal constructor() {
                 try {
                     val core = AppCore.await()
                     withContext(Dispatchers.IO) { core.docAction(flow ?: "docs.save", DocAction.Add(doc)) }
-                } catch (e: Exception) {
+                } catch (e: Throwable) {
+                    // Throwable, not Exception: a native Error after Rust
+                    // persisted (or not) still needs the generation bump and
+                    // the unsaved-file cleanup, or reconcile resurrects it.
                     indexGeneration++
                     if (uri !in previousUris && !uriReferenced(uri, exceptId = null)) deleteQuietly(uri, "unsaved")
                     throw e
@@ -613,7 +686,15 @@ abstract class DocLibrary internal constructor() {
         // NonCancellable: the index change this follows has already landed, so a caller
         // cancelled in between must not strand the file for reconcile to resurrect.
         withContext(NonCancellable) {
-            attempt { deleteFile(uri) }.onFailure { Log.warn("docs", "$what file not deleted: ${it::class.simpleName}") }
+            // Throwable, not attempt's Exception: an Error here escaped
+            // register/remove after the index change had already landed —
+            // register then reported failure for a saved doc, and remove
+            // skipped deleting the remaining URIs.
+            try {
+                deleteFile(uri)
+            } catch (e: Throwable) {
+                Log.warn("docs", "$what file not deleted: ${e::class.simpleName}")
+            }
         }
     }
 
@@ -622,7 +703,13 @@ abstract class DocLibrary internal constructor() {
      * lists its files and lets Rust reconcile removed, renamed and newly added files.
      */
     suspend fun refresh() {
-        attempt { reconcile() }.onFailure { Log.warn("docs", "refresh failed: ${it::class.simpleName}") }
+        try {
+            reconcile()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            Log.warn("docs", "refresh failed: ${e::class.simpleName}")
+        }
     }
 
     private suspend fun reconcile() {
@@ -688,7 +775,7 @@ abstract class DocLibrary internal constructor() {
                             savedUriById[id]?.let { saved -> action.moves[saved]?.let { savedUriById[id] = it } }
                         }
                     }
-                } catch (e: Exception) {
+                } catch (e: Throwable) {
                     // The files already moved even when the remap persist failed,
                     // so a pre-move listing is stale either way.
                     if (action is DocAction.Remap) indexGeneration++

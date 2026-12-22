@@ -34,7 +34,7 @@ fun List<AttendanceCourse>.forSlot(slot: ClassSlot): AttendanceCourse? {
 fun classTag(slot: ClassSlot) = "timetable.class.${slot.day}.${slot.start}"
 
 /** ERP timetable rows can be code-only: a blank name falls back to the code, never a nameless card. */
-fun slotTitle(slot: ClassSlot): String = slot.name.ifBlank { slot.code }.ifBlank { "Class" }
+fun slotTitle(slot: ClassSlot): String = slot.name.trim().ifBlank { slot.code.trim() }.ifBlank { "Class" }
 
 class DayOff(val mark: CalendarMark, val title: String)
 
@@ -44,11 +44,13 @@ class AgendaDay(val day: TimetableDay, today: Int, val minuteNow: Int) {
     val labFats = slots.filter { it.state == ClassDay.LAB_FAT }.toSet()
     val isToday = day.day == today
     val past = day.day < today
-    val current = if (isToday) slots.firstOrNull { it.slot.start <= minuteNow && it.slot.end > minuteNow } else null
-    val next = if (past) null else slots.firstOrNull { !isToday || it.slot.start > minuteNow }
+    // Earliest by start, not first in list order: the producer sorts, but
+    // "now"/"next" must not silently become a later class if it ever stops.
+    val current = if (isToday) slots.filter { it.slot.start <= minuteNow && it.slot.end > minuteNow }.minByOrNull { it.slot.start } else null
+    val next = if (past) null else slots.filter { !isToday || it.slot.start > minuteNow }.minByOrNull { it.slot.start }
     val remaining = if (isToday) slots.count { it.slot.end > minuteNow } else if (past) 0 else slots.size
 
-    val beforeFirst = isToday && slots.isNotEmpty() && minuteNow < slots.first().slot.start
+    val beforeFirst = isToday && slots.isNotEmpty() && minuteNow < slots.minOf { it.slot.start }
 
     val done = slots.isNotEmpty() && current == null && next == null
 
@@ -66,6 +68,8 @@ class AgendaDay(val day: TimetableDay, today: Int, val minuteNow: Int) {
 
     // Plain "Holiday" Sundays and "No instructional day" Mondays say nothing new, so only named
     // days get a note. Lab FAT only when you write one.
+    // Blank titles (a mark with no name) are no note, not an empty-string
+    // note the heading renders as a blank line.
     val note: String? = when {
         slots.isNotEmpty() && day.lastClassDay -> "Last class day"
         dayOff != null -> dayOff.title
@@ -73,7 +77,7 @@ class AgendaDay(val day: TimetableDay, today: Int, val minuteNow: Int) {
             (day.mark == CalendarMark.LAB_FAT && labFats.isEmpty()) ||
             !day.named -> null
         else -> day.title
-    }
+    }?.takeIf { it.isNotBlank() }
 
     val noteIsLabFat: Boolean = day.isLabFat && note != null && note == day.title
 
@@ -97,7 +101,9 @@ class AgendaDay(val day: TimetableDay, today: Int, val minuteNow: Int) {
             // Every clashing class under way is Now, not just the first: the others have
             // already started, so "in -30m" / a hollow Later node would be wrong.
             live && c.slot.start <= minuteNow && c.slot.end > minuteNow -> ClassState.Now
-            c == next && live -> ClassState.Next
+            // Identity, not equality: duplicate identical rows are all == next,
+            // but only the one next actually points at is Next.
+            c === next && live -> ClassState.Next
             // An OFF class whose time has passed is Done, as on a past day; leaving it Later
             // today made the same class change meaning at midnight.
             past || (isToday && c.slot.end <= minuteNow) -> ClassState.Done

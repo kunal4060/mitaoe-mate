@@ -18,8 +18,12 @@ import com.composables.icons.lucide.Info
 import com.composables.icons.lucide.Lucide
 import mitaoemate.data.AppStore
 import mitaoemate.data.demo
+import mitaoemate.data.username
 import mitaoemate.ui.AppTheme
 import mitaoemate.ui.Space
+
+// The demo account's username (vmate-core/src/demo.rs), as LoginScreen names it.
+private const val DEMO_USERNAME = "DEMO2026"
 
 /**
  * Mock-honesty label (docs/PLAN.md section 3c: demo mode is labelled on every screen).
@@ -29,7 +33,11 @@ import mitaoemate.ui.Space
  */
 @Composable
 internal fun DemoDataLabel(modifier: Modifier = Modifier) {
-    if (!AppStore.view.account.demo) return
+    // Identity as well as standing (as ChooseSemester judges it): during
+    // sign-in the account can name the demo user before its standing flips
+    // to Demo, and standing alone left the fictional schedule unlabelled.
+    val account = AppStore.view.account
+    if (!account.demo && !account.username.equals(DEMO_USERNAME, ignoreCase = true)) return
     val tone = AppTheme.tones.warning
     Row(
         modifier.fillMaxWidth().background(tone.subtle, MaterialTheme.shapes.medium)

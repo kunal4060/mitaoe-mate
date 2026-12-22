@@ -44,7 +44,28 @@ fn or(value: Option<String>, fallback: &str) -> String {
     value
         .map(|value| {
             value
-                .replace('`', "")
+                .chars()
+                // Backticks, non-whitespace controls and invisible/bidi
+                // format characters must not reach the prompt text either:
+                // they would reorder or hide part of the request.
+                .filter(|c| {
+                    (!c.is_control() || c.is_whitespace())
+                        && *c != '`'
+                        && !matches!(
+                            c,
+                            '\u{061c}'
+                                | '\u{200b}'
+                                | '\u{200e}'
+                                | '\u{200f}'
+                                | '\u{202a}'..='\u{202e}'
+                                | '\u{2060}'..='\u{2064}'
+                                | '\u{2066}'..='\u{2069}'
+                                | '\u{feff}'
+                                | '\u{e0001}'
+                                | '\u{e0020}'..='\u{e007f}'
+                        )
+                })
+                .collect::<String>()
                 .split_whitespace()
                 .collect::<Vec<_>>()
                 .join(" ")
@@ -69,8 +90,9 @@ impl VtopTools {
 1. Classes: for each day, my classes from get_timetable, after checking \
 get_academic_calendar for holidays, exam days, lab FATs and day-order changes. Say \
 plainly when a day has no classes.
-2. Attendance: from get_attendance, every course under 80%, with how many more \
-classes I must attend to reach 75%, or how many I can still miss and stay at 75%.
+2. Attendance: from get_attendance, every course under 80%, using its analytics \
+must_attend (classes I must attend to reach 75%) or can_skip (classes I can still \
+miss and stay at 75%) and advice, not your own arithmetic on the raw counts.
 3. Exams: anything in get_exam_schedule or marked in get_academic_calendar within the \
 next 14 days, with date, time, venue and seat.
 4. Mentor: messages from get_mentor this week, if any.
@@ -119,7 +141,8 @@ Then give a one-line answer: skip all, skip some (which), or skip none."
             "What do I need in the FAT for {course}?
 
 1. Use the current semester from get_semesters, and get_marks for the weighted marks \
-I have so far and the FAT's weightage.
+I have so far and the FAT's weightage (its analytics weighted, max_weighted and \
+remaining_weightage per course).
 2. Passing needs at least 40% in the FAT itself and enough in total; say the FAT \
 mark needed to pass.
 3. If get_grades has grades for the course, use get_grade_details for the grade \
@@ -178,5 +201,17 @@ word for word, with the weekday of each date.
 4. Send it with the confirmation code only after I say yes. If I change anything, \
 check it again first. Then tell me what VTOP answered."
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prompt_arguments_cannot_hide_or_reorder_text() {
+        assert_eq!(or(Some("a\u{202e}b\nc".into()), "x"), "ab c");
+        assert_eq!(or(Some("\u{e0041}".into()), "fallback"), "fallback");
+        assert_eq!(or(Some("  CSE3005  ".into()), "x"), "CSE3005");
     }
 }

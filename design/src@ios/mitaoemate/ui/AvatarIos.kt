@@ -29,9 +29,10 @@ import mitaoemate.platform.withPlatformLock
 import platform.CoreGraphics.CGRectMake
 import platform.CoreGraphics.CGSizeMake
 import platform.Foundation.NSData
+import platform.Foundation.NSFileHandle
 import platform.Foundation.NSFileManager
-import platform.Foundation.NSFileSize
-import platform.Foundation.NSNumber
+import platform.Foundation.NSFileType
+import platform.Foundation.NSFileTypeRegular
 import platform.Foundation.NSItemProvider
 import platform.Foundation.dataWithBytes
 import platform.PhotosUI.PHPickerConfiguration
@@ -46,7 +47,6 @@ import platform.darwin.NSObject
 import mitaoemate.platform.fileExists
 import mitaoemate.platform.filesDirPath
 import mitaoemate.platform.nowMs
-import mitaoemate.platform.readFileBytes
 import mitaoemate.platform.topViewController
 import mitaoemate.platform.writeFileBytes
 
@@ -59,17 +59,55 @@ import mitaoemate.platform.writeFileBytes
  * picker/ERP paths below already did.
  */
 internal actual fun decodeImageFile(path: String): ImageBitmap? {
-    // Resolve a relative name under Documents once, as readFileBytes does: the
-    // size check used the raw path (relative to the process cwd), so a relative
-    // name failed the size check even though the read would have found the file.
+    // Resolve a relative name under Documents once: the raw path is relative
+    // to the process cwd, so a relative name failed even though the file
+    // sits in Documents where the saver minted it.
     val resolved = if (path.startsWith("/")) path else filesDirPath()?.let { "$it/$path" } ?: return null
-    // Size first: reading the whole file and only then applying the cap lets a
-    // replaced/corrupt oversized file allocate its full size before rejection.
-    val size = (NSFileManager.defaultManager.attributesOfItemAtPath(resolved, error = null)
-        ?.get(NSFileSize) as? NSNumber)?.longLongValue ?: return null
-    if (size > AvatarPhoto.MAX_SOURCE_BYTES) return null
-    return readFileBytes(resolved)?.takeIf { it.size <= AvatarPhoto.MAX_SOURCE_BYTES }?.let { bytes ->
+    return readCappedFileBytes(resolved)?.let { bytes ->
         runCatching { boundedBitmap(bytes.toData()) }.getOrNull()
+    }
+}
+
+/**
+ * At most [AvatarPhoto.MAX_SOURCE_BYTES] from [path], or null if it holds more.
+ * The old size-check-then-readFileBytes still allocated the whole file when it
+ * grew or was swapped between the check and the read, before the post-read cap
+ * could reject it; reading cap+1 through a handle bounds the allocation itself.
+ * Regular files only: a directory/FIFO at the path must fail, not throw or block.
+ */
+private fun readCappedFileBytes(path: String): ByteArray? {
+    val type = NSFileManager.defaultManager.attributesOfItemAtPath(path, error = null)?.get(NSFileType)
+    if (type != NSFileTypeRegular) return null
+    val handle = NSFileHandle.fileHandleForReadingAtPath(path) ?: return null
+    try {
+        // Loop to cap+1 or EOF: readDataOfLength may return fewer bytes than
+        // asked for without being at EOF, and a single short read silently
+        // truncated the image into a decode failure (or a wrong "not an
+        // image") for a file that was fine.
+        val limit = AvatarPhoto.MAX_SOURCE_BYTES + 1
+        val chunks = mutableListOf<ByteArray>()
+        var total = 0
+        while (total < limit) {
+            val data = handle.readDataOfLength((limit - total).toULong())
+            if (data.length == 0uL) break
+            val chunk = data.bytes?.readBytes(data.length.toInt()) ?: return null
+            chunks += chunk
+            total += chunk.size
+        }
+        if (total > AvatarPhoto.MAX_SOURCE_BYTES) return null
+        return when (chunks.size) {
+            0 -> ByteArray(0)
+            1 -> chunks[0]
+            else -> ByteArray(total).also { out ->
+                var at = 0
+                for (chunk in chunks) {
+                    chunk.copyInto(out, at)
+                    at += chunk.size
+                }
+            }
+        }
+    } finally {
+        runCatching { handle.closeFile() }
     }
 }
 
@@ -97,17 +135,38 @@ internal actual fun rememberAvatarPicker(onPick: (saveAvatar: (suspend (Long) ->
     val presented = remember { mutableStateOf(false) }
     // Remembered, since the picker holds its delegate weakly.
     val delegate = remember {
-        PickerDelegate { provider ->
-            presented.value = false
-            latest.value(provider?.let { { token -> saveAvatar(imageData(it), token) } })
-        }
+        PickerDelegate(
+            onPicked = { provider ->
+                latest.value(provider?.let { { token -> saveAvatar(imageData(it), token) } })
+            },
+            // Only once dismissal finishes: clearing on pick let a fast retap
+            // present a second picker from a controller still dismissing the
+            // first, which UIKit drops or stacks over the first save.
+            onDismissed = { presented.value = false },
+        )
     }
     return {
+        val top = topViewController()
+        // A picker torn down without its delegate firing (the presenting
+        // controller dismissed under it, e.g. sign-out) never cleared
+        // presented, and every later tap was silently swallowed until this
+        // composition left. If no picker is actually up, the flag is stale.
+        // Mid-presentation/dismissal the picker is in the presenting chain
+        // (possibly under another modal), so a live picker still blocks a
+        // second one; only a chain with no picker in it proves it stale.
+        var chain = top
+        var pickerUp = false
+        while (chain != null && !pickerUp) {
+            pickerUp = chain is PHPickerViewController
+            chain = chain.presentingViewController
+        }
+        if (presented.value && !pickerUp) presented.value = false
         if (!presented.value) {
-            val top = topViewController()
-            if (top == null) {
-                // Nothing to present from: report "none picked" rather than silently
-                // swallowing the tap, so the caller logs the cancellation.
+            if (top == null || top.isBeingDismissed || top.isBeingPresented || top.presentedViewController != null) {
+                // Nothing stable to present from: report "none picked" rather
+                // than silently swallowing the tap (or wedging presented=true
+                // on a presentation UIKit never made, with no delegate call
+                // ever coming to clear it), so the caller logs the cancellation.
                 latest.value(null)
             } else {
                 presented.value = true
@@ -134,9 +193,12 @@ internal actual fun rememberSaveErpAvatar(): suspend (String, Long) -> Unit = { 
 
 private val avatarSaveLock = PlatformLock()
 
-private class PickerDelegate(private val onPicked: (NSItemProvider?) -> Unit) : NSObject(), PHPickerViewControllerDelegateProtocol {
+private class PickerDelegate(
+    private val onPicked: (NSItemProvider?) -> Unit,
+    private val onDismissed: () -> Unit,
+) : NSObject(), PHPickerViewControllerDelegateProtocol {
     override fun picker(picker: PHPickerViewController, didFinishPicking: List<*>) {
-        picker.dismissViewControllerAnimated(true, completion = null)
+        picker.dismissViewControllerAnimated(true) { onDismissed() }
         onPicked((didFinishPicking.firstOrNull() as? PHPickerResult)?.itemProvider)
     }
 }
@@ -151,16 +213,9 @@ private suspend fun imageData(provider: NSItemProvider): NSData = suspendCancell
         // The provider may still call back after cancellation (or twice); resuming
         // a settled continuation throws inside its callback.
         if (waiting.isActive) {
-            val path = url?.path
-            val size = path?.let {
-                (NSFileManager.defaultManager.attributesOfItemAtPath(it, error = null)
-                    ?.get(NSFileSize) as? NSNumber)?.longLongValue
-            }
-            val bytes = if (path != null && size != null && size <= AvatarPhoto.MAX_SOURCE_BYTES) {
-                readFileBytes(path)?.takeIf { it.size <= AvatarPhoto.MAX_SOURCE_BYTES }
-            } else {
-                null
-            }
+            // Capped read, not size-check-then-read: the allocation itself is
+            // bounded even if the temporary file grows between check and read.
+            val bytes = url?.path?.let { readCappedFileBytes(it) }
             if (bytes != null) waiting.resume(bytes.toData())
             else waiting.resumeWithException(IllegalStateException("not an image"))
         }

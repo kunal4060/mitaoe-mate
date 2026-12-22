@@ -208,3 +208,18 @@ fn each_change_reaches_the_view() {
 
     assert!(matches!(view().forwarding, Forwarding::Off { .. }));
 }
+
+#[test]
+fn stop_takes_its_wake_out_at_once() {
+    // Stopped watches used to stay in the hub until the next update pruned
+    // closed wakes: churn without a change grew the list without bound,
+    // and `watching` answered true until the executor dropped the task.
+    let core = core("stop-wake");
+    let (listener, versions) = heard(None, false);
+    let watch = core.watch_shell(listener);
+    versions.recv().unwrap();
+    assert!(core.events.shell.watching());
+    watch.stop();
+    assert!(!core.events.shell.watching(), "stopped watch still counted");
+    assert!(core.events.shell.hub().wakes.is_empty());
+}

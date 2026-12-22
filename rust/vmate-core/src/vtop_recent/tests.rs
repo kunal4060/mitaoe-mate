@@ -251,6 +251,21 @@ fn pay_word_and_gateway_url_variants_are_payment_pages() {
         titled("t", "Hostel", "billpay"),
         // "checkout" as a suffix, not only a prefix or a whole word.
         titled("u", "feecheckout", "Academic"),
+        // A payment method/gateway named on its own, as the Kotlin guard
+        // refuses it exact, as a prefix and as a standalone word; and the
+        // same pay action printed full-width or accented, which the Kotlin
+        // guard folds to ASCII before judging.
+        titled("gw1", "UPI", "Academic"),
+        titled("gw2", "Paytm", "Academic"),
+        titled("gw3", "PhonePe", "Academic"),
+        titled("gw4", "Razorpay", "Academic"),
+        titled("gw5", "Hostel", "BillDesk"),
+        titled("gw6", "CCAvenue", "Academic"),
+        titled("gw7", "easebuzzfees", "Academic"),
+        titled("gw8", "Cashfree", "Academic"),
+        titled("gw9", "Juspay", "Academic"),
+        titled("gw10", "Ｐａｙ Ｎｏｗ", "Academic"),
+        titled("gw11", "Páy Now", "Academic"),
         // Compound URL segments ending in "pay" (the Kotlin/JS segment
         // test), in the path and in the query tail alike.
         titled("https://erp/amazonpay", "Receipt", "Academic"),
@@ -311,6 +326,82 @@ fn payment_url_spelling_variants_do_not_leave_an_innocent_twin() {
         ),
         ("https://ERP.example/opaque", "https://erp.example/opaque"),
         ("https://erp.example/%6fpaque", "https://erp.example/opaque"),
+    ] {
+        let stored = StoredRecent {
+            user: "23BCE1234".into(),
+            pages: vec![
+                titled(innocent, "Fees Details", "Academic"),
+                titled(payment, "Online Payment", "Academic"),
+            ],
+        };
+        assert!(stored.of("23bce1234").is_empty(), "{payment} vs {innocent}");
+    }
+}
+
+#[test]
+fn folded_and_gateway_label_variants_are_payment_pages() {
+    for page in [
+        // Macron/Cyrillic/math-font spellings of the pay action: the
+        // letters used to be filtered away, leaving "py" or nothing.
+        titled("a", "P\u{101}y Now", "Academic"),
+        titled("b", "P\u{430}y Now", "Academic"),
+        titled("c", "\u{1d40f}\u{1d41a}\u{1d432} Now", "Academic"),
+        titled("d", "\u{24df}\u{24d0}\u{24e8} Now", "Academic"),
+        // Gateway names the URL test already knew, as bare titles.
+        titled("e", "PayU", "Academic"),
+        titled("f", "Stripe", "Academic"),
+        titled("g", "Hostel", "SabPaisa"),
+        // Compound pay-brand words, as in the URL segment test.
+        titled("h", "AutoPay", "Academic"),
+        titled("i", "SamsungPay", "Academic"),
+        // Percent-encoded separator inside the payment word.
+        titled("https://erp/pa%09yment", "Receipt", "Academic"),
+        titled("https://erp/p\u{101}yment", "Receipt", "Academic"),
+        // A literal tab/newline is stripped by the browser's URL parser,
+        // gluing the segment-exact name back together.
+        titled("https://erp/gate\tway", "Receipt", "Academic"),
+        titled("https://erp/u\npi/collect", "Receipt", "Academic"),
+    ] {
+        assert!(is_payment_page(&page), "{page:?}");
+    }
+    for page in [
+        titled("payroll", "Payroll", "Academic"),
+        titled("fees", "Fees Payable", "Academic"),
+        titled("display", "Display", "Academic"),
+    ] {
+        assert!(!is_payment_page(&page), "{page:?}");
+    }
+}
+
+#[test]
+fn more_url_spelling_variants_do_not_leave_an_innocent_twin() {
+    for (payment, innocent) in [
+        (
+            "https://erp.example:443/opaque",
+            "https://erp.example/opaque",
+        ),
+        ("https://erp.example./opaque", "https://erp.example/opaque"),
+        (
+            "https://user@erp.example/opaque",
+            "https://erp.example/opaque",
+        ),
+        (
+            "https://erp.example/x/../opaque",
+            "https://erp.example/opaque",
+        ),
+        ("https://erp.example/./opaque", "https://erp.example/opaque"),
+        ("https://erp.example/opaque?", "https://erp.example/opaque"),
+        ("//erp.example/opaque", "https://erp.example/opaque"),
+        ("http://erp.example/opaque", "https://erp.example/opaque"),
+        (
+            "https://erp.example/%2e%2e/opaque",
+            "https://erp.example/opaque",
+        ),
+        // Browsers strip tab/newline anywhere in the URL.
+        (
+            "https://erp.example/opaque",
+            "https://erp.exam\tple/opa\nque",
+        ),
     ] {
         let stored = StoredRecent {
             user: "23BCE1234".into(),

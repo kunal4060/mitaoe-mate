@@ -8,7 +8,6 @@ import androidx.compose.ui.*
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.PathEffect
-import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.*
 import androidx.compose.ui.text.font.FontWeight
@@ -37,8 +36,9 @@ fun GapRow(
     val scheme = MaterialTheme.colorScheme
     val color = if (isNow) scheme.primary else scheme.onSurfaceVariant
     val rail = if (done) AppTheme.tones.accent else scheme.outlineVariant
-    val length = if (isNow) "${compactMinutes(nextStart - minuteNow)} left" else compactMinutes(nextStart - previousEnd)
-    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    // Long maths capped at a day: extreme drift times overflowed Int and
+    // printed a gap of thousands of hours (or wrapped to a plausible one).
+    val length = if (isNow) "${compactMinutes((nextStart.toLong() - minuteNow).coerceIn(0L, 24L * 60).toInt())} left" else compactMinutes((nextStart.toLong() - previousEnd).coerceIn(0L, 24L * 60).toInt())
     Row(
         Modifier
             .fillMaxWidth()
@@ -54,7 +54,9 @@ fun GapRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.width(Rail).padding(vertical = 9.dp)) {
-            Box(Modifier.offset(x = if (rtl) Rail - RailX - 10.dp else RailX - 10.dp).size(20.dp).background(scheme.surface, AppTheme.shapes.pill), Alignment.Center) {
+            // offset(x) is layout-direction aware: RailX-10 centres on the rail in LTR and RTL alike;
+            // flipping it for RTL (as if offset were physical) put the icon 4dp off the rail.
+            Box(Modifier.offset(x = RailX - 10.dp).size(20.dp).background(scheme.surface, AppTheme.shapes.pill), Alignment.Center) {
                 Icon(Lucide.Coffee, null, Modifier.size(14.dp), tint = color)
             }
         }

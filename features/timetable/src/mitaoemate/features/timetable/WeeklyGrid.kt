@@ -90,6 +90,18 @@ internal fun weeklyGridRange(displayed: List<ClassSlot>, fallback: List<ClassSlo
     return start to end
 }
 
+/**
+ * A day header's note and whether it is an exam note: an exam day whose calendar
+ * title is missing or blank still says "Exam" (it used to show no note at all, or
+ * a blank note row), and the header colours exam notes as warnings, not success.
+ */
+internal fun weeklyDayNote(mark: CalendarMark?, title: String?): Pair<String, Boolean>? = when (mark) {
+    CalendarMark.HOLIDAY -> "Holiday" to false
+    CalendarMark.NO_CLASSES -> "No class" to false
+    CalendarMark.EXAM -> (title?.takeIf { it.isNotBlank() } ?: "Exam") to true
+    else -> null
+}
+
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun WeeklyGrid(
@@ -168,14 +180,7 @@ fun WeeklyGrid(
         }
     }
     val notes = if (dates == null) emptyMap() else days.associateWith { d ->
-        dates.getOrNull(d - 1)?.let { date ->
-            when (date.mark) {
-                CalendarMark.HOLIDAY -> "Holiday"
-                CalendarMark.NO_CLASSES -> "No class"
-                CalendarMark.EXAM -> date.title
-                else -> null
-            }
-        }
+        dates.getOrNull(d - 1)?.let { date -> weeklyDayNote(date.mark, date.title) }
     }.filterValues { it != null }
     val headerHeight = HEADER + if (notes.isEmpty()) 0.dp else NOTE
     val bottom = LocalContentPadding.current.calculateBottomPadding()
@@ -231,7 +236,8 @@ fun WeeklyGrid(
                                     // column still shows the template, but holds none.
                                     count = blocks.count { it.column == days.indexOf(day) && !it.off },
                                     // An empty note keeps every header aligned when one day has a note.
-                                    note = if (notes.isEmpty()) null else notes[day] ?: "",
+                                    note = if (notes.isEmpty()) null else notes[day]?.first ?: "",
+                                    noteExam = notes[day]?.second == true,
                                     modifier = Modifier.width(dayWidth).fillMaxHeight(),
                                 )
                             }
@@ -384,7 +390,9 @@ internal fun gridBlockSemanticsLabel(dayLabel: String, slot: ClassSlot, labFat: 
             else -> null
         },
         "${clock(slot.start, h24)} to ${clock(slot.end, h24)}",
-        slot.room.takeIf { it.isNotBlank() }?.let { "room $it" },
+        // A block-only location is still the location: say it, as the agenda does.
+        slot.room.takeIf { it.isNotBlank() }?.let { "room $it" }
+            ?: slot.block.takeIf { it.isNotBlank() },
         "now".takeIf { live },
         "clash".takeIf { clash },
         "not held".takeIf { off },
@@ -517,13 +525,14 @@ private fun NowTime(now: State<Long>, start: Int, end: Int, h24: Boolean, yOf: (
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun DayHeader(name: String, date: Int?, isToday: Boolean, count: Int, note: String?, modifier: Modifier) {
+private fun DayHeader(name: String, date: Int?, isToday: Boolean, count: Int, note: String?, noteExam: Boolean, modifier: Modifier) {
     val scheme = MaterialTheme.colorScheme
     Column(
         modifier.clearAndSetSemantics {
             // Today is a filled pill visually; say it, or TalkBack cannot tell which
             // column is today.
-            contentDescription = "$name${date?.let { " ${dayOfMonth(it)}" }.orEmpty()}${if (isToday) ", today" else ""}, ${if (note.isNullOrEmpty()) "$count classes" else note}"
+            val classes = if (count == 1) "1 class" else "$count classes"
+            contentDescription = "$name${date?.let { " ${dayOfMonth(it)}" }.orEmpty()}${if (isToday) ", today" else ""}, ${if (note.isNullOrEmpty()) classes else note}"
         },
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -536,7 +545,10 @@ private fun DayHeader(name: String, date: Int?, isToday: Boolean, count: Int, no
             }
         }
         if (note != null) {
-            Text(note, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall, color = AppTheme.tones.success.onSubtle)
+            // An exam note is a warning, not a success: it used to render in the
+            // same green as "Holiday".
+            val noteColor = if (noteExam) AppTheme.tones.warning.onSubtle else AppTheme.tones.success.onSubtle
+            Text(note, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall, color = noteColor)
         }
     }
 }
@@ -557,7 +569,9 @@ private fun GridBlock(slot: ClassSlot, labFat: Boolean, live: Boolean, clash: Bo
     val ink = if (live) scheme.surface else if (off) scheme.onSurfaceVariant else scheme.onSurface
     val accent = if (live) scheme.surface else if (off) scheme.onSurfaceVariant else tone.onSubtle
     val muted = if (live) scheme.surface else scheme.onSurfaceVariant
-    val lines = gridBlockLines(height, LocalDensity.current.fontScale, slot.room.isNotBlank())
+    // A block-only location takes the room line, as in the agenda's badge.
+    val location = slot.room.ifBlank { slot.block }
+    val lines = gridBlockLines(height, LocalDensity.current.fontScale, location.isNotBlank())
     fun short(m: Int) = clock(m, h24).substringBefore(' ')
     val blockRadius = AppTheme.shapes.cornerRadius(14.dp)
     PressScale(
@@ -578,10 +592,14 @@ private fun GridBlock(slot: ClassSlot, labFat: Boolean, live: Boolean, clash: Bo
                     .padding(start = if (narrow) 6.dp else 9.dp, top = 5.dp, end = 4.dp, bottom = 4.dp),
             ) {
                 val small = MaterialTheme.typography.labelSmall.nums(fontSize = 10.sp)
+                // A blank code must not leave the block nameless: the name (or
+                // "Class") takes the headline, as slotTitle reads elsewhere, and
+                // the name line below then stays off instead of repeating it.
+                val headline = slot.code.ifBlank { slotTitle(slot) }
                 // End room on the code line only, so it never runs under the clash badge.
-                Text(slot.code, Modifier.then(if (clash) Modifier.padding(end = 12.dp) else Modifier).fitDown(), maxLines = 1, softWrap = false, style = MaterialTheme.typography.labelMediumEmphasized.nums(fontSize = 12.sp), color = ink)
+                Text(headline, Modifier.then(if (clash) Modifier.padding(end = 12.dp) else Modifier).fitDown(), maxLines = 1, softWrap = false, style = MaterialTheme.typography.labelMediumEmphasized.nums(fontSize = 12.sp), color = ink)
                 if (lines.room) {
-                    Text(slot.room, maxLines = 1, overflow = TextOverflow.Clip, style = MaterialTheme.typography.labelMediumEmphasized.nums(fontSize = 11.5.sp), color = accent)
+                    Text(location, maxLines = 1, overflow = TextOverflow.Clip, style = MaterialTheme.typography.labelMediumEmphasized.nums(fontSize = 11.5.sp), color = accent)
                 }
                 if (lines.time) {
                     Row(Modifier.fitDown(), verticalAlignment = Alignment.CenterVertically) {
@@ -594,7 +612,7 @@ private fun GridBlock(slot: ClassSlot, labFat: Boolean, live: Boolean, clash: Bo
                         Text("${short(slot.start)}–${short(slot.end)}", style = small, color = muted)
                     }
                 }
-                if (lines.nameLines > 0) {
+                if (lines.nameLines > 0 && slot.code.isNotBlank() && slot.name.isNotBlank()) {
                     Spacer(Modifier.height(2.dp))
                     Text(slot.name, maxLines = lines.nameLines, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, lineHeight = 12.sp), color = muted)
                 }

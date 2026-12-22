@@ -36,7 +36,9 @@ internal fun demoDataActive(): Boolean {
     // as the shell's Wrapped card: DEMO2026 named before its standing
     // flips must still be labelled fictional (on the share image too),
     // and a real username must never be labelled demo on a stale standing.
-    val user = AppStore.view.account.username
+    // A blank username is nobody named, not a real account: it must not
+    // suppress the demo standing (an unlabelled share image otherwise).
+    val user = AppStore.view.account.username?.trim()?.takeIf { it.isNotEmpty() }
     return user?.equals("DEMO2026", ignoreCase = true) ?: AppStore.view.account.demo
 }
 
@@ -48,7 +50,8 @@ internal fun DemoDataBadge(modifier: Modifier = Modifier) {
         modifier.background(tone.subtle, MaterialTheme.shapes.large)
             .padding(horizontal = 10.dp, vertical = 5.dp)
             .testTag("wrapped.demo_label")
-            .semantics { contentDescription = "Demo data, fictional, not your ERP data" },
+            // Merged: TalkBack read the badge text and this description as two stops.
+            .semantics(mergeDescendants = true) { contentDescription = "Demo data, fictional, not your ERP data" },
         horizontalArrangement = Arrangement.spacedBy(5.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

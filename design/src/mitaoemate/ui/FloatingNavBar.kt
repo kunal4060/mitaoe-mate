@@ -11,9 +11,10 @@ import androidx.compose.ui.unit.dp
 val FloatingNavBarHeight = 62.dp
 
 /**
- * Bar height at the user's font scale (DESIGN-REVIEW P1 #14): 62dp up to fontScale 1.3,
- * then +20dp per unit of scale (66dp at 1.5, 76dp at 2.0) so the selected tab's label
- * is not clipped by the pill. Renderers that still read [FloatingNavBarHeight] directly
+ * Bar height at the user's font scale (DESIGN-REVIEW P1 #14): 62dp below fontScale 1.3,
+ * then the two-line-label height below (64.4dp at 1.3, 69.2dp at 1.5, 71.6dp at 1.6),
+ * rising to 76dp at 2.0, so the selected tab's label is not clipped by the pill.
+ * Renderers that still read [FloatingNavBarHeight] directly
  * keep 62dp; SharedNavItem's icon-only-unselected rule protects their labels meanwhile.
  */
 @Composable

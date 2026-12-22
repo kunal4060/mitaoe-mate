@@ -346,6 +346,8 @@ fn secret_box_refuses_names_that_escape_the_data_dir() {
         ".hidden",
         "",
         "a..b",
+        // The account password's own alias: its Keystore key is reserved.
+        "account.password",
     ] {
         assert!(boxed.seal(bad.into(), b"x".to_vec()).is_err(), "{bad}");
         assert!(boxed.open(bad.into()).is_err(), "{bad}");
@@ -528,4 +530,34 @@ fn core_new_wires_host_ports_and_ws_callbacks() {
     core.ws_on_text(999, "ignored".into());
     core.ws_on_closed(999, "done".into());
     let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn secret_box_refuses_a_sealed_blob_it_could_never_open_again() {
+    struct HugeSecretPort;
+    impl SecretPort for HugeSecretPort {
+        fn seal(&self, _alias: String, _plain: Vec<u8>) -> Result<Vec<u8>, SecretError> {
+            Ok(vec![0u8; 2 * 1024 * 1024])
+        }
+        fn open(&self, _alias: String, _sealed: Vec<u8>) -> SecretOpen {
+            SecretOpen::WrongKey
+        }
+    }
+    let dir = temp_dir("secret-box-huge");
+    let boxed = secret_box(Arc::new(HugeSecretPort), dir.clone());
+    assert!(matches!(
+        boxed.seal("gmail".into(), b"x".to_vec()),
+        Err(SecretError::Unavailable { .. })
+    ));
+    assert!(!dir.join("gmail.sealed").exists());
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn secret_box_with_no_data_dir_touches_nothing() {
+    // A blank data dir would put `<name>.sealed` in the process cwd.
+    let boxed = secret_box(Arc::new(FakeSecretPort::new(b"k1")), PathBuf::new());
+    assert!(boxed.seal("gmail".into(), b"x".to_vec()).is_err());
+    assert!(boxed.open("gmail".into()).is_err());
+    assert!(boxed.remove("gmail".into()).is_err());
 }

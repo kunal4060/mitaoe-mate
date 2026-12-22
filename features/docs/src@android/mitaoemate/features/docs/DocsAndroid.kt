@@ -60,36 +60,48 @@ internal actual fun rememberDocImportPicker(onImported: (Doc) -> Unit): () -> Un
     // file as two documents; one launch until its result lands.
     val picking = remember { mutableStateOf(false) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
-        picking.value = false
+        // picking stays claimed until the import itself lands: clearing it
+        // when the result arrived let a second tap reopen the picker and
+        // import the same file again while the first copy was still running.
         scope.launch {
-            attempt {
-                flow("docs.import") { f ->
-                    if (uri == null) return@flow Log.info(SRC, "import cancelled", f)
-                    // Picked by the student, and the picker also offers text/JSON/XML, which the
-                    // manifest share filter does not: only shared/opened files are type-restricted.
-                    val doc = Docs.import(context, uri, f, restrictToSharedTypes = false)
-                    Log.info(SRC, "imported", f, mapOf("kind" to doc.kind.name, "bytes" to "${doc.size}", "count" to "${Docs.docs.size}"))
-                    currentOnImported(doc)
+            try {
+                attempt {
+                    flow("docs.import") { f ->
+                        if (uri == null) return@flow Log.info(SRC, "import cancelled", f)
+                        // Picked by the student, and the picker also offers text/JSON/XML, which the
+                        // manifest share filter does not: only shared/opened files are type-restricted.
+                        val doc = Docs.import(context, uri, f, restrictToSharedTypes = false)
+                        Log.info(SRC, "imported", f, mapOf("kind" to doc.kind.name, "bytes" to "${doc.size}", "count" to "${Docs.docs.size}"))
+                        currentOnImported(doc)
+                    }
+                }.onFailure { e ->
+                    Log.warn(SRC, "import failed: ${e::class.simpleName}")
+                    if (e is DocImportTooLargeException) {
+                        showToast("File too large", "Files up to 50 MB can be added to Docs.", tone = ToastTone.Error)
+                    } else {
+                        showToast("Couldn't add that file", "Please try another file.")
+                    }
                 }
-            }.onFailure { e ->
-                Log.warn(SRC, "import failed: ${e::class.simpleName}")
-                if (e is DocImportTooLargeException) {
-                    showToast("File too large", "Files up to 50 MB can be added to Docs.", tone = ToastTone.Error)
-                } else {
-                    showToast("Couldn't add that file", "Please try another file.")
-                }
+            } finally {
+                picking.value = false
             }
         }
     }
     return remember(picker) {
         {
-            if (!picking.value) {
+            if (picking.value) {
+                showToast("Still adding a document", "Please wait for it to finish.")
+            } else {
                 picking.value = true
                 try {
                     picker.launch(pickable)
                 } catch (e: Throwable) {
+                    // No DocumentsUI / a guarded picker activity: rethrowing
+                    // crashed the tap instead of saying the picker can't open
+                    // (as iOS already toasts with no presenter).
                     picking.value = false
-                    throw e
+                    Log.warn(SRC, "import picker failed: ${e::class.simpleName}")
+                    showToast("Couldn't open the file picker", "Please try again.", tone = ToastTone.Error)
                 }
             }
         }
@@ -103,13 +115,13 @@ internal actual fun rememberDocExternalOpener(): suspend (Doc) -> Boolean {
 }
 
 @Composable
-internal actual fun rememberSingleDocSharer(): suspend (Doc) -> Unit {
+internal actual fun rememberSingleDocSharer(): suspend (Doc) -> Boolean {
     val context = LocalContext.current
     return remember(context) { { doc -> shareSingleDocAndroid(context, doc) } }
 }
 
 @Composable
-internal actual fun rememberMultiDocSharer(): suspend (List<Doc>) -> Unit {
+internal actual fun rememberMultiDocSharer(): suspend (List<Doc>) -> Boolean {
     val context = LocalContext.current
     return remember(context) { { docs -> shareMultipleDocsAndroid(context, docs) } }
 }
@@ -123,8 +135,10 @@ internal actual fun loadDocImage(doc: Doc): ImageBitmap {
     if (bounds.outWidth <= 0 || bounds.outHeight <= 0) error("not an image")
     var sample = 1
     // Ceiling division: plain division stopped at 8193/2 = 4096 and decoded 4097 px,
-    // one past the texture cap this loop exists to respect.
-    while ((maxOf(bounds.outWidth, bounds.outHeight) + sample - 1) / sample > 4096) sample *= 2
+    // one past the texture cap this loop exists to respect. In Long: a crafted
+    // header claiming near-Int.MAX sides overflowed the Int sum negative, the
+    // loop stopped at sample 2, and the decode then tried the huge bitmap.
+    while ((maxOf(bounds.outWidth, bounds.outHeight).toLong() + sample - 1) / sample > 4096) sample *= 2
     val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
         ?: error("not an image")
     // BitmapFactory ignores EXIF orientation, so an imported camera photo showed sideways.
@@ -197,6 +211,9 @@ private suspend fun stageCopy(context: Context, doc: Doc): Uri {
         val ext = raw.substringAfterLast('.', "").takeIf { it.isNotEmpty() && it.length <= 10 }
         val suffix = ext?.let { ".$it" } ?: ""
         var stem = (if (ext == null) raw else raw.dropLast(suffix.length)).take(120 - suffix.length)
+            // The char cap can cut a surrogate pair in half; a lone high
+            // surrogate staged as a replacement char in the shared name.
+            .let { if (it.isNotEmpty() && it.last().isHighSurrogate()) it.dropLast(1) else it }
         while (stem.isNotEmpty() && (stem + suffix).toByteArray(Charsets.UTF_8).size > 200) {
             // Drop a whole code point, never half a surrogate pair.
             stem = stem.dropLast(if (stem.length >= 2 && stem[stem.lastIndex - 1].isHighSurrogate()) 2 else 1)
@@ -226,28 +243,28 @@ private suspend fun stageCopy(context: Context, doc: Doc): Uri {
     return FileProvider.getUriForFile(context, "${context.packageName}.logs", staged)
 }
 
-private suspend fun shareMultipleDocsAndroid(context: Context, docs: List<Doc>) {
-    if (docs.isEmpty()) return
+private suspend fun shareMultipleDocsAndroid(context: Context, docs: List<Doc>): Boolean {
+    if (docs.isEmpty()) return false
     if (docs.size == 1) return shareSingleDocAndroid(context, docs.single())
-    val uris = docs.map { shareableUriOf(context, it) ?: return }
+    val uris = docs.map { shareableUriOf(context, it) ?: return false }
     val types = docs.map { Docs.mimeOf(it.file) }.distinct()
     val send = Intent(Intent.ACTION_SEND_MULTIPLE)
         .setType(types.singleOrNull() ?: types.map { it.substringBefore('/') }.distinct().singleOrNull()?.let { "$it/*" } ?: "*/*")
         .putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uris))
         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     send.clipData = ClipData.newRawUri(docs.first().name, uris.first()).apply { uris.drop(1).forEach { addItem(ClipData.Item(it)) } }
-    context.startSafely(Intent.createChooser(send, "${docs.size} documents"), SRC)
+    return context.startSafely(Intent.createChooser(send, "${docs.size} documents"), SRC)
 }
 
-private suspend fun shareSingleDocAndroid(context: Context, doc: Doc) {
-    val uri = shareableUriOf(context, doc) ?: return
+private suspend fun shareSingleDocAndroid(context: Context, doc: Doc): Boolean {
+    val uri = shareableUriOf(context, doc) ?: return false
     val send = Intent(Intent.ACTION_SEND)
         .setType(Docs.mimeOf(doc.file))
         .putExtra(Intent.EXTRA_STREAM, uri)
         .putExtra(Intent.EXTRA_SUBJECT, doc.name)
         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     send.clipData = ClipData.newRawUri(doc.name, uri)
-    context.startSafely(Intent.createChooser(send, doc.name), SRC)
+    return context.startSafely(Intent.createChooser(send, doc.name), SRC)
 }
 
 private suspend fun openDocExternallyAndroid(context: Context, doc: Doc): Boolean {

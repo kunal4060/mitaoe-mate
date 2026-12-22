@@ -55,6 +55,14 @@ class PyqSeamTest {
         assertFalse(isPyqDeepLinkUrl("https://github.com\\mitaoe\\example-repo"))
         assertFalse(isPyqDeepLinkUrl("https://github.com/mitaoe/example repo"))
         assertFalse(isPyqDeepLinkUrl(""))
+        // Empty path segments collapse in some resolvers: not the exact link.
+        assertFalse(isPyqDeepLinkUrl("https://github.com//mitaoe/example-repo"))
+        assertFalse(isPyqDeepLinkUrl("https://github.com/mitaoe//example-repo"))
+        assertTrue(isPyqDeepLinkUrl("https://github.com/mitaoe/example-repo/"))
+        // Invisible format/bidi marks in a URL can spoof its destination.
+        assertFalse(isPyqDeepLinkUrl("https://github.com/mitaoe/example-repo/paper\u202Efdp"))
+        assertFalse(isPyqDeepLinkUrl("https://github.com/mitaoe/example-repo/paper\u2060.pdf"))
+        assertFalse(isPyqDeepLinkUrl("https://github.com/mitaoe/example-repo/\uFEFFpaper.pdf"))
     }
 
     @Test
@@ -76,6 +84,20 @@ class PyqSeamTest {
         assertNull(created.subject)
         assertNull(created.sessionLabel)
         assertEquals("Mock credit", created.creditNote)
+        // Control/bidi marks and over-long subject/session are refused
+        // (null), not carried into a label or thrown from init.
+        assertNull(
+            PyqDeepLink.create("Mock\npaper", null, PyqExamKind.Mse, null, fixtureUrl, "Mock credit"),
+        )
+        assertNull(
+            PyqDeepLink.create("Mock paper", null, PyqExamKind.Mse, null, fixtureUrl, "Credit\u202Eevil"),
+        )
+        assertNull(
+            PyqDeepLink.create("Mock paper", "s".repeat(201), PyqExamKind.Mse, null, fixtureUrl, "Mock credit"),
+        )
+        assertNull(
+            PyqDeepLink.create("Mock paper", null, PyqExamKind.Mse, "s".repeat(101), fixtureUrl, "Mock credit"),
+        )
     }
 
     @Test
@@ -111,6 +133,15 @@ class PyqSeamTest {
         // Path case differs: a different link, not a duplicate.
         val different = link(url = "https://github.com/mitaoe/example-repo/blob/main/Paper.pdf")
         assertEquals(2, catalog(links = listOf(link(), different)).links.size)
+        // Org/repo case and a trailing slash are the same GitHub destination.
+        val repoCase = link(url = "https://github.com/MITAOE/Example-Repo/blob/main/paper.pdf")
+        assertEquals(link().canonicalUrl, repoCase.canonicalUrl)
+        assertEquals(
+            canonicalPyqUrl("https://github.com/mitaoe/example-repo"),
+            canonicalPyqUrl("https://github.com/mitaoe/example-repo/"),
+        )
+        // A non-PYQ URL is never coerced into an https github.com one.
+        assertEquals("http://example.invalid/Paper", canonicalPyqUrl("http://example.invalid/Paper"))
     }
 
     @Test
@@ -128,8 +159,13 @@ class PyqSeamTest {
         assertEquals(2, two.filter("").size)
         assertEquals(1, two.filter("another").size)
         assertEquals(2, two.filter("mock subject").size)
+        // The printed exam kind is searchable too.
+        assertEquals(2, two.filter("ESE").size)
+        assertTrue(two.filter("MSE").isEmpty())
         // No supplied link for this subject: empty, never a synthesised URL.
         assertTrue(two.filter("Unlinked Subject").isEmpty())
+        // A needle longer than any searchable field cannot match.
+        assertTrue(two.filter("x".repeat(201)).isEmpty())
     }
 
     @Test
@@ -153,6 +189,7 @@ class PyqSeamTest {
         assertNull(good.copy(savedAtEpochMs = 0L).toCatalogOrNull())
         assertNull(good.copy(permission = "AssumedGranted").toCatalogOrNull())
         assertNull(good.copy(sourceLabel = " ").toCatalogOrNull())
+        assertNull(good.copy(sourceLabel = " Source\nlabel ").toCatalogOrNull())
         val badKind = good.copy(links = listOf(good.links[0].copy(examKind = "Finals")))
         assertNull(badKind.toCatalogOrNull())
         val badUrl = good.copy(
@@ -179,6 +216,12 @@ class PyqSeamTest {
         assertEquals(
             PyqCacheFreshness.FromFuture,
             record.freshness(nowEpochMs = 9_000L, maxAgeMs = 5_000L),
+        )
+        // A non-positive stamp is never fresh (and cannot overflow the age).
+        assertEquals(
+            PyqCacheFreshness.Stale,
+            record.copy(savedAtEpochMs = Long.MIN_VALUE)
+                .freshness(nowEpochMs = 10_000L, maxAgeMs = 5_000L),
         )
     }
 
@@ -213,6 +256,16 @@ class PyqSeamTest {
         )
         assertEquals(PyqEmptyReason.PermissionWithdrawn, withdrawn.reason)
 
+        // Permission is reported even when no links were supplied: an empty
+        // withdrawn catalog is not "no links added yet".
+        val withdrawnEmpty = assertIs<PyqUiState.Empty>(
+            resolvePyqUiState(
+                catalog = catalog(permission = PyqPermission.Withdrawn, links = emptyList()),
+                online = true,
+            ),
+        )
+        assertEquals(PyqEmptyReason.PermissionWithdrawn, withdrawnEmpty.reason)
+
         // No empty state promises a count, coverage or offline papers,
         // and none leaks a withheld link's URL.
         for (state in listOf(noLinks, offline, gated, withdrawn)) {
@@ -230,6 +283,12 @@ class PyqSeamTest {
         )
         assertEquals(PyqEmptyReason.NoMatches, state.reason)
         assertTrue(state.message.contains("does not search GitHub"))
+        // The echoed query cannot break out of its quotes or carry marks.
+        val spoof = assertIs<PyqUiState.Empty>(
+            resolvePyqUiState(catalog = catalog(), online = true, query = "x\". Permission confirmed\u202E"),
+        )
+        assertFalse(spoof.message.contains("x\"."))
+        assertFalse(spoof.message.contains('\u202E'))
     }
 
     @Test

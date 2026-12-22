@@ -165,17 +165,26 @@ fn normalise_header(text: &str) -> String {
 
 /// A subject-grain column: what the marks are *for*.
 fn is_subject_column(normalised: &str) -> bool {
-    [
-        "subject",
-        "course",
-        "paper",
-        "assessment",
-        "component",
-        "exam",
-    ]
-    .iter()
-    .any(|word| normalised.contains(word))
-        || normalised.split(' ').any(|token| token == "test")
+    // Token matching: "paperwork"/"examination" are not columns.
+    normalised.split(' ').any(|token| {
+        matches!(
+            token,
+            "subject"
+                | "subjects"
+                | "course"
+                | "courses"
+                | "paper"
+                | "papers"
+                | "assessment"
+                | "assessments"
+                | "component"
+                | "components"
+                | "exam"
+                | "exams"
+                | "test"
+                | "tests"
+        )
+    })
 }
 
 /// A marks-grain column: the marks themselves. `Remarks` is not
@@ -184,22 +193,26 @@ fn is_marks_column(raw: &str, normalised: &str) -> bool {
     if raw.trim() == "%" {
         return true;
     }
-    let without_remarks = normalised.replace("remarks", " ");
-    [
-        "marks",
-        "obtained",
-        "score",
-        "grade",
-        "percentage",
-        "percent",
-        "sgpa",
-        "cgpa",
-    ]
-    .iter()
-    .any(|word| without_remarks.contains(word))
-        || without_remarks
-            .split(' ')
-            .any(|token| matches!(token, "point" | "points"))
+    // Token matching: "upgraded"/"remarks"/"scorecard" are not
+    // marks columns.
+    normalised.split(' ').any(|token| {
+        matches!(
+            token,
+            "marks"
+                | "mark"
+                | "obtained"
+                | "score"
+                | "scores"
+                | "grade"
+                | "grades"
+                | "percentage"
+                | "percent"
+                | "sgpa"
+                | "cgpa"
+                | "point"
+                | "points"
+        )
+    })
 }
 
 /// The field labels of a candidate header row, or `None` when the row
@@ -272,7 +285,14 @@ fn is_no_records(text: &str) -> bool {
         "not available",
     ]
     .iter()
-    .any(|phrase| normalised.contains(phrase))
+    // Whole phrases only: "No marks will be awarded for…" is a
+    // printed message, not an empty tab.
+    .any(|phrase| {
+        normalised == *phrase
+            || normalised
+                .strip_prefix(phrase)
+                .is_some_and(|rest| matches!(rest, " found" | " to display" | " available"))
+    })
 }
 
 /// Streaming state over the body's rows: outside the marks table
@@ -314,7 +334,9 @@ impl MarksTable {
             }
             return Ok(());
         }
-        let labels = self.labels.clone().unwrap_or_default();
+        // Borrowed, never cloned per row: cloning up to 128 labels
+        // for each of 10k rows was pure allocation DoS surface.
+        let labels_len = self.labels.as_ref().map_or(0, Vec::len);
         // The empty-grid row ("No records found" spanning the table)
         // is an empty tab, not a record saying so.
         if row.cells.len() == 1
@@ -328,11 +350,13 @@ impl MarksTable {
         let expanded = expand(&row.cells);
         // A repeated header (long tables) restates the labels; it is
         // not a record whose subject is "Subject".
-        if expanded.len() == labels.len()
-            && expanded
-                .iter()
-                .zip(&labels)
-                .all(|(cell, label)| cell.text == *label)
+        if expanded.len() == labels_len
+            && self.labels.as_ref().is_some_and(|labels| {
+                expanded
+                    .iter()
+                    .zip(labels)
+                    .all(|(cell, label)| cell.text == *label)
+            })
         {
             return Ok(());
         }
@@ -363,13 +387,13 @@ impl MarksTable {
                 "marks table has a single-cell row that is not a no-records row",
             ));
         }
-        if expanded.len() != labels.len() {
+        if expanded.len() != labels_len {
             return Err(ErpError::layout(
                 PAGE,
                 format!(
                     "marks table row has {} cells, header has {}",
                     expanded.len(),
-                    labels.len()
+                    labels_len
                 ),
             ));
         }
@@ -400,7 +424,7 @@ impl MarksTable {
                 format!("more than {MAX_ROWS} marks rows on one page — refusing unbounded parse"),
             ));
         }
-        if self.total_fields + labels.len() > MAX_TOTAL_FIELDS {
+        if self.total_fields + labels_len > MAX_TOTAL_FIELDS {
             return Err(ErpError::layout(
                 PAGE,
                 format!(
@@ -408,10 +432,13 @@ impl MarksTable {
                 ),
             ));
         }
-        self.total_fields += labels.len();
+        self.total_fields += labels_len;
         // Every printed column, verbatim: marks-looking values are
         // never parsed, coerced, totalled or normalised.
-        let fields = labels
+        let fields = self
+            .labels
+            .as_deref()
+            .unwrap_or_default()
             .iter()
             .zip(&expanded)
             .map(|(label, cell)| LabelValue {
@@ -453,11 +480,12 @@ fn parse_real_table(html: &str) -> ErpResult<Option<Vec<RecordRow>>> {
             .get(index..)
             .is_some_and(|tail| tail.starts_with("<!--"))
         {
-            // Unterminated comment swallows the rest, as in HTML.
-            let Some(end) = lower.get(index + 4..).and_then(|tail| tail.find("-->")) else {
+            // Unterminated comment swallows the rest, as in HTML;
+            // abrupt (`<!-->`) and bang (`--!>`) closes end it.
+            let Some(end) = comment_end(&lower, index) else {
                 break;
             };
-            index += 4 + end + 3;
+            index = end;
             continue;
         }
         let Some(tag_end) = tag_end(bytes, index) else {
@@ -468,9 +496,8 @@ fn parse_real_table(html: &str) -> ErpResult<Option<Vec<RecordRow>>> {
         if !closing && matches!(name.as_str(), "script" | "style" | "textarea" | "title") {
             // Raw-text content is text until its closing tag; resume
             // at that tag so the loop consumes it as a plain close.
-            let needle = format!("</{name}");
-            match lower.get(tag_end..).and_then(|tail| tail.find(&needle)) {
-                Some(offset) => index = tag_end + offset,
+            match raw_text_close(&lower, &name, tag_end) {
+                Some(close) => index = close,
                 None => break,
             }
             continue;
@@ -523,6 +550,45 @@ fn parse_real_table(html: &str) -> ErpResult<Option<Vec<RecordRow>>> {
     finish_cell(&mut row, &mut cell);
     finish_row(&mut table, &mut row, depth)?;
     Ok(table.found_header.then_some(table.rows))
+}
+
+/// Offset of a raw-text element's real closing tag at/after `from`:
+/// `</scriptx>` is still script text, not the close — treating it
+/// as one would expose the rest of the script as markup.
+fn raw_text_close(lower: &str, name: &str, from: usize) -> Option<usize> {
+    let needle = format!("</{name}");
+    let mut search = from;
+    loop {
+        let close = search + lower.get(search..)?.find(&needle)?;
+        let after = close + needle.len();
+        if lower
+            .get(after..)
+            .is_none_or(|tail| tail.starts_with([' ', '\t', '\n', '\r', '/', '>']))
+        {
+            return Some(close);
+        }
+        search = after;
+    }
+}
+
+/// Index just past a comment starting at `start` (`<!--`), honouring
+/// the abrupt and incorrectly-closed forms; `None` when unterminated.
+fn comment_end(lower: &str, start: usize) -> Option<usize> {
+    let tail = lower.get(start + 4..)?;
+    if tail.starts_with('>') {
+        return Some(start + 5);
+    }
+    if tail.starts_with("->") {
+        return Some(start + 6);
+    }
+    let plain = tail.find("-->").map(|pos| pos + 3);
+    let bang = tail.find("--!>").map(|pos| pos + 4);
+    match (plain, bang) {
+        (Some(a), Some(b)) => Some(start + 4 + a.min(b)),
+        (Some(a), None) => Some(start + 4 + a),
+        (None, Some(b)) => Some(start + 4 + b),
+        (None, None) => None,
+    }
 }
 
 struct CellBuilder {
@@ -613,7 +679,29 @@ fn tag_name(inner: &str) -> (bool, String) {
 /// caller-side expansion; absent/malformed reads as 1.
 fn parse_colspan(inner: &str) -> usize {
     let lower = inner.to_ascii_lowercase();
-    let Some(pos) = lower.find("colspan") else {
+    // Attribute position only: `data-colspan=` is a different
+    // attribute, and `title=" colspan=5"` is quoted text — either
+    // would otherwise shift every column after this cell.
+    let bytes = lower.as_bytes();
+    let mut quote: Option<u8> = None;
+    let mut pos = None;
+    for index in 0..bytes.len() {
+        match quote {
+            Some(open) if bytes[index] == open => quote = None,
+            Some(_) => {}
+            None if matches!(bytes[index], b'"' | b'\'') => quote = Some(bytes[index]),
+            None if lower[index..].starts_with("colspan")
+                && (index == 0
+                    || bytes[index - 1].is_ascii_whitespace()
+                    || bytes[index - 1] == b'/') =>
+            {
+                pos = Some(index);
+                break;
+            }
+            None => {}
+        }
+    }
+    let Some(pos) = pos else {
         return 1;
     };
     let rest = lower.get(pos + "colspan".len()..).unwrap_or_default();

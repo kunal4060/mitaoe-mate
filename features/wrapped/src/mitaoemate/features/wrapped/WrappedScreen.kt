@@ -39,6 +39,7 @@ import mitaoemate.core.Core
 import mitaoemate.core.SettingChange
 import mitaoemate.core.WrappedReport
 import mitaoemate.data.AppCore
+import mitaoemate.data.AppStore
 import mitaoemate.data.Problem
 import mitaoemate.data.ProblemKind
 import mitaoemate.data.SemesterChoice
@@ -82,14 +83,19 @@ private sealed interface Phase {
 @Composable
 internal fun WrappedScreen() {
     val semester = SemesterChoice.selected
+    // Keyed on the account too, as the More card pairs its report with
+    // account+semester: an account switch that keeps the same semester id
+    // otherwise left the previous student's report (and name) on screen,
+    // shareable, because neither the load nor the effect ever reran.
+    val account = AppStore.view.account.username
     var attempt by remember { mutableIntStateOf(0) }
-    var loaded by remember(semester) { mutableStateOf<Loaded?>(null) }
+    var loaded by remember(account, semester) { mutableStateOf<Loaded?>(null) }
     // Settings.set lands async: opening two semesters in quick succession must
     // build on the seen set just queued, not the stale snapshot, or the second
     // write drops the first semester back to unseen.
-    var seenQueued by remember { mutableStateOf<Set<String>?>(null) }
-    var phase by remember(semester, attempt) { mutableStateOf<Phase>(Phase.Loading) }
-    LaunchedEffect(semester, attempt) {
+    var seenQueued by remember(account) { mutableStateOf<Set<String>?>(null) }
+    var phase by remember(account, semester, attempt) { mutableStateOf<Phase>(Phase.Loading) }
+    LaunchedEffect(account, semester, attempt) {
         if (semester == null) {
             phase = Phase.Done
             return@LaunchedEffect
@@ -125,7 +131,7 @@ internal fun WrappedScreen() {
     val report = loaded?.report
     when {
         semester != null && report != null -> {
-            Story(report, semester, loaded?.name)
+            Story(report, semester, loaded?.name, account)
         }
         phase == Phase.Loading -> Box(Modifier.fillMaxSize().background(Ink.Accent.tone().subtle), Alignment.Center) {
             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -195,28 +201,28 @@ private suspend fun fetchMissing(f: String, semester: String): Problem? {
 }
 
 @Composable
-private fun Story(report: WrappedReport, semester: String, name: String?) {
+private fun Story(report: WrappedReport, semester: String, name: String?, account: String?) {
     val shareWrappedCard = rememberShareWrappedCard()
     val close = rememberCloseWrapped()
     val scope = rememberCoroutineScope()
     val haptics = rememberHaptics()
     val slides = remember(report) { slides(report) }
-    var index by rememberSaveable(semester) { mutableIntStateOf(0) }
-    val state = remember(semester) { StoryState() }
+    var index by rememberSaveable(account, semester) { mutableIntStateOf(0) }
+    val state = remember(account, semester) { StoryState() }
     val at = index.coerceIn(0, slides.lastIndex)
     val slide = slides[at]
     // Same async-write hazard as seenQueued, for the hide-grades set: hiding
     // grades on one semester then switching and hiding on another before the
     // first write lands must not drop the first semester (silently un-hiding
     // its grades on the next open).
-    var hideGradesQueued by remember { mutableStateOf<Set<String>?>(null) }
-    var privacy by remember(semester) {
+    var hideGradesQueued by remember(account) { mutableStateOf<Set<String>?>(null) }
+    var privacy by remember(account, semester) {
         val s = Settings.current
         mutableStateOf(Privacy(semester in (hideGradesQueued ?: s.wrappedHideGrades.toSet()), s.wrappedHideName))
     }
     // Keyed by semester: a switch with the sheet open must not share the old
     // semester's slide under the new semester's name and report.
-    var sharing by remember(semester) { mutableStateOf<Slide?>(null) }
+    var sharing by remember(account, semester) { mutableStateOf<Slide?>(null) }
     var capture by remember { mutableStateOf<Capture?>(null) }
     // Keyed on everything reported: privacy toggles and a same-named slide at
     // a new index otherwise left the registry showing the stale values.
@@ -315,8 +321,8 @@ private fun Story(report: WrappedReport, semester: String, name: String?) {
     // launches can run after onDragEnd, so the close decision read a stale
     // offset and a late snap could cancel the settle, leaving the story
     // stuck translated/scaled (the pattern ExpressivePack already avoids).
-    val drag = remember(semester) { mutableFloatStateOf(0f) }
-    val settle = remember(semester) { mutableStateOf<Job?>(null) }
+    val drag = remember(account, semester) { mutableFloatStateOf(0f) }
+    val settle = remember(account, semester) { mutableStateOf<Job?>(null) }
     fun settleBack() {
         settle.value?.cancel()
         settle.value = scope.launch {
@@ -339,7 +345,10 @@ private fun Story(report: WrappedReport, semester: String, name: String?) {
                 val limit = 140.dp.toPx()
                 detectVerticalDragGestures(
                     onDragStart = { settle.value?.cancel() },
-                    onDragEnd = { if (drag.floatValue > limit) close() else settleBack() },
+                    // Settle either way: close() can be a no-op (no hosting
+                    // activity) or be intercepted, and the story otherwise
+                    // stayed translated/scaled at the drag offset.
+                    onDragEnd = { if (drag.floatValue > limit) close(); settleBack() },
                     onDragCancel = { settleBack() },
                 ) { change, dy ->
                     change.consume()

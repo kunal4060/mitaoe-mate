@@ -110,19 +110,36 @@ internal val AttendanceCourse.reportedPercentLabel get() = erpPercentLabel(repor
  * Only whole-word legacy names are mapped; a real ERP name passes through.
  * Calendar carries its own copy (features cannot depend on each other).
  */
-internal fun examDisplayName(name: String): String = name
-    // The lookahead keeps whole-word only honest: "CAT-2A" is a longer
-    // name, not CAT-2 with a stray letter, so it passes through whole
-    // instead of reading "Exam-2A" (the \b after CAT alone matched).
-    // Calendar's displayTitle carries the same guard.
-    .replace(Regex("""\bLab\s+FAT\b(?![A-Za-z0-9]|\s*-\s*[A-Za-z0-9])""", RegexOption.IGNORE_CASE), "Lab exam")
-    .replace(Regex("""\bCAT\s*-?\s*(?:I{1,3}|IV|V|\d+)\b(?![A-Za-z0-9])|\bCAT\b(?![A-Za-z0-9]|\s*-\s*[A-Za-z0-9])""", RegexOption.IGNORE_CASE), "Exam")
-    .replace(Regex("""\bFAT\b(?![A-Za-z0-9]|\s*-\s*[A-Za-z0-9])""", RegexOption.IGNORE_CASE), "Exam")
+// Roman numerals past V (CAT-VI), en/em-dash separators (CAT–II) and a
+// numbered FAT (FAT-1, Lab FAT-2) are the same legacy names; the old
+// patterns left those reading as printed. The lookahead keeps
+// whole-word only honest: "CAT-2A" is a longer name, not CAT-2 with a
+// stray letter, so it passes through whole instead of reading
+// "Exam-2A" (the \b after CAT alone matched). Calendar's displayTitle
+// carries the same guard (its copy still needs this widening).
+private const val EXAM_NUMERAL = """(?:X{1,3}(?:IX|IV|V?I{0,3})?|IX|IV|V?I{1,3}|V|\d+)"""
+// The dot alternative keeps a dotted longer token whole ("CAT-1.5" /
+// "CAT.II" is not CAT-1/CAT with a stray suffix, so no "Exam.5"), while
+// a sentence-ending "CAT-II. Next" still maps. Slash is a separator for
+// every legacy name, not just CAT: "FAT/1", "Lab/FAT" and "Lab FAT/2"
+// are the same names as their dashed spellings.
+private const val EXAM_TAIL = """(?![A-Za-z0-9]|\s*[-–—/]\s*[A-Za-z0-9]|\.[A-Za-z0-9])"""
 
-internal val AttendanceCourse.verbatimDebar get() = rawDebarStatus.ifBlank { null }
+internal fun examDisplayName(name: String): String = name.trim()
+    .replace(Regex("""\bLab[\s\-–—/]+FAT(?:\s*[-–—/]\s*$EXAM_NUMERAL)?\b$EXAM_TAIL""", RegexOption.IGNORE_CASE), "Lab exam")
+    .replace(Regex("""\bCAT(?:\s*[-–—/]?\s*$EXAM_NUMERAL)?\b$EXAM_TAIL""", RegexOption.IGNORE_CASE), "Exam")
+    .replace(Regex("""\bFAT(?:\s*[-–—/]?\s*$EXAM_NUMERAL)?\b$EXAM_TAIL""", RegexOption.IGNORE_CASE), "Exam")
+
+// Trimmed like every other displayed ERP string: a drifted padded
+// " Debarred " must still read (and compare) as the status it is.
+internal val AttendanceCourse.verbatimDebar get() = rawDebarStatus.trim().ifBlank { null }
 
 internal fun AttendanceCourse.advice(showSkip: Boolean): String? = when {
     noClassesYet -> null
+    // Debarred outranks Safe (standing): a debarred course whose counts
+    // read safe must not be told it can skip. Below the line the
+    // attend figure still helps clear the debar, so it stays.
+    debarred && safe -> null
     // Rebuilt from the counts, never the verbatim string: a drifted
     // advice ("Attend 0" / "Can skip 5" beside canSkip 2 / "Can skip 5"
     // below the line) must not contradict the must-attend / can-skip

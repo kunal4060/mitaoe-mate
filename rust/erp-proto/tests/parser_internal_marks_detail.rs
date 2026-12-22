@@ -1,9 +1,11 @@
 //! Dedicated internal-marks-detail (component popup) parser tests.
 //!
-//! Recon contract (docs/ERP-DATA-LAYER.md): the Internal Marks tab's
-//! course-code popup prints Assessment Type, Obtained, Max — and
-//! nothing else is verified: no assessment vocabulary, no scheme or
-//! maxima, popup endpoint uncaptured. So labels are carried verbatim,
+//! Assumption disclosure: the Internal Marks tab's course-code
+//! popup was NOT captured (endpoint and columns uncaptured), and
+//! the real internal-marks pages print obtained only — no max.
+//! Assessment Type / Obtained / Max here is therefore an assumed
+//! popup shape pinned for the retained parser, not a verified
+//! layout; no assessment vocabulary, scheme or maxima is verified. So labels are carried verbatim,
 //! an absent Obtained is unposted (`None`, never 0, distinct from a
 //! posted 0), an absent Max is `None`, and no obtained-vs-max rule is
 //! invented (bonus/grace above max would print as-is). The course

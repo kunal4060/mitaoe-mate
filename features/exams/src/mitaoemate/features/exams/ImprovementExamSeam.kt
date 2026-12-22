@@ -11,8 +11,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextAlign
 import mitaoemate.ui.Space
 
 /**
@@ -186,6 +191,13 @@ fun ImprovementExamConfirmDialog(
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
 ) {
+    // One tap, latched here as well as in the caller's state: two
+    // taps landing before the caller flips submitting/alreadySubmitted
+    // (and recomposition disables the button) must not invoke
+    // onConfirm twice. Keyed by summary + alreadySubmitted so a new
+    // confirmation (or a reset after the one submit) starts unlatched;
+    // the Rust single-use token remains the hard guard.
+    var confirmClicked by remember(summary, alreadySubmitted) { mutableStateOf(false) }
     AlertDialog(
         onDismissRequest = { if (!submitting) onDismiss() },
         title = { Text("Confirm $IMPROVEMENT_EXAM_TITLE") },
@@ -194,12 +206,21 @@ fun ImprovementExamConfirmDialog(
                 summary.lines.forEach { line ->
                     Row(
                         Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(Space.md),
                     ) {
-                        Text(line.fieldLabel, style = MaterialTheme.typography.bodyMedium)
+                        // Weighted both sides: a long served label or
+                        // chosen course name wraps in its own half
+                        // instead of squeezing the other to nothing.
+                        Text(
+                            line.fieldLabel.trim().ifEmpty { "Field" },
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.weight(1f),
+                        )
                         Text(
                             line.chosen.joinToString(", ").ifEmpty { "—" },
                             style = MaterialTheme.typography.bodyMedium,
+                            textAlign = TextAlign.End,
+                            modifier = Modifier.weight(1f),
                         )
                     }
                 }
@@ -212,15 +233,22 @@ fun ImprovementExamConfirmDialog(
         },
         confirmButton = {
             Button(
-                onClick = onConfirm,
-                enabled = ImprovementExamGate.canSubmit(
+                onClick = {
+                    if (!confirmClicked) {
+                        confirmClicked = true
+                        onConfirm()
+                    }
+                },
+                enabled = !confirmClicked && ImprovementExamGate.canSubmit(
                     summaryShown = true,
                     submitting = submitting,
                     alreadySubmitted = alreadySubmitted,
                 ),
                 modifier = Modifier.testTag("exams.improvement_confirm"),
             ) {
-                Text(summary.submitLabel)
+                // A blank served label must not leave an unlabelled
+                // submit button on a real ERP write.
+                Text(summary.submitLabel.trim().ifEmpty { "Confirm registration" })
             }
         },
         dismissButton = {
@@ -239,11 +267,26 @@ fun ImprovementExamConfirmDialog(
 fun improvementExamOutcomeText(outcome: ImprovementExamOutcomeUi): String = when (outcome) {
     ImprovementExamOutcomeUi.Registered -> "Registered on the ERP."
     ImprovementExamOutcomeUi.AlreadyRegistered -> "The ERP says you are already registered."
-    is ImprovementExamOutcomeUi.PaymentRequired -> outcome.guidance
+    // Blank guidance must not strand the student on an empty line:
+    // payment is completed on the ERP portal, never in the app. When
+    // the POST already went out, say so — otherwise the student can
+    // read this as "not registered" and register a second time.
+    is ImprovementExamOutcomeUi.PaymentRequired -> outcome.guidance.trim().ifEmpty {
+        if (outcome.postSent) {
+            "Your registration was sent, but the ERP requires a fee/payment step. " +
+                "Complete it on the ERP portal — payment is never taken in the app, " +
+                "and don't submit the registration again."
+        } else {
+            "The ERP requires a fee/payment step before this can be submitted. " +
+                "Complete it on the ERP portal — payment is never taken in the app."
+        }
+    }
     ImprovementExamOutcomeUi.Rejected ->
         "The ERP rejected the registration. Reopen it to see the current form."
+    // No cause is claimed: NotSent covers any pre-send refusal, not
+    // only a network failure.
     ImprovementExamOutcomeUi.NotSent ->
-        "Nothing was sent (network). Reopen and confirm again to submit."
+        "Nothing was sent. Reopen and confirm again to submit."
     ImprovementExamOutcomeUi.OutcomeUnknown ->
         "The registration may have reached the ERP but couldn't be confirmed. " +
             "Check the ERP before trying again — it is never resent automatically."

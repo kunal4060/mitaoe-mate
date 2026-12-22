@@ -64,14 +64,18 @@ impl Semester {
         let (season, year, note) = match words.as_slice() {
             [season, kind, year, note @ ..]
                 if kind.eq_ignore_ascii_case("semester")
-                    && year.len() >= 7
+                    // "2024-25" or "2024-2025", digits only: a
+                    // "2024-2X" year read as a year here.
+                    && matches!(year.len(), 7 | 9)
                     && year.chars().take(4).all(|c| c.is_ascii_digit())
-                    && year.as_bytes().get(4) == Some(&b'-') =>
+                    && year.as_bytes().get(4) == Some(&b'-')
+                    && year[5..].chars().all(|c| c.is_ascii_digit()) =>
             {
-                let mut season = season.to_lowercase();
-                if let Some(first) = season.get_mut(0..1) {
-                    first.make_ascii_uppercase();
-                }
+                let season = season.to_lowercase();
+                let mut chars = season.chars();
+                let season = chars.next().map_or_else(String::new, |first| {
+                    first.to_uppercase().chain(chars).collect()
+                });
                 (season, year.to_string(), note.join(" "))
             }
             _ => (name.trim().to_string(), String::new(), String::new()),
@@ -440,11 +444,33 @@ pub fn ist_day(now_ms: i64) -> i32 {
 /// Structures"). Without separators the name is kept and `code` used.
 pub fn split_course_name(full: &str, code: &str) -> (String, String) {
     let parts: Vec<&str> = full.split(" - ").map(str::trim).collect();
-    match parts.as_slice() {
-        [code, name] => (code.to_string(), name.to_string()),
-        [code, name @ .., _kind] => (code.to_string(), name.join(" - ")),
-        _ => (code.trim().to_string(), full.trim().to_string()),
+    if parts.len() < 2 {
+        return (code.trim().to_string(), full.trim().to_string());
     }
+    // Empty segments are drift, not a code or a name: " - Data
+    // Structures" keeps the fallback code, "CSE2001 -  - Theory"
+    // does not read as a nameless course.
+    let name_parts: Vec<&str> = if parts.len() > 2 {
+        parts[1..parts.len() - 1].to_vec()
+    } else {
+        parts[1..].to_vec()
+    };
+    let name = name_parts
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" - ");
+    let code = if parts[0].is_empty() {
+        code.trim()
+    } else {
+        parts[0]
+    };
+    let name = if name.is_empty() {
+        code.to_string()
+    } else {
+        name
+    };
+    (code.to_string(), name)
 }
 
 /// "PRASHANTH KUMAR - SCOPE" → "Prashanth Kumar". Mixed-case names are
@@ -459,16 +485,22 @@ pub fn person_name(raw: &str) -> String {
         .and_then(|i| raw.get(..i))
         .unwrap_or(raw)
         .trim();
-    if name != name.to_uppercase() {
+    // Mixed case is kept so initials like "Md" survive; all-lowercase
+    // is not mixed case and title-cases like all-caps does.
+    let has_upper = name.chars().any(char::is_uppercase);
+    let has_lower = name.chars().any(char::is_lowercase);
+    if has_upper && has_lower {
         return name.to_string();
     }
     let word = |w: &str| match w.chars().next() {
         Some(first) if w.chars().count() > 1 && !w.contains('.') => {
             format!(
-                "{first}{}",
+                "{}{}",
+                first.to_uppercase().collect::<String>(),
                 w.get(first.len_utf8()..).unwrap_or_default().to_lowercase()
             )
         }
+        Some(first) if w.chars().count() == 1 => first.to_uppercase().collect(),
         _ => w.to_string(),
     };
     name.split_whitespace()
@@ -520,7 +552,9 @@ fn credits(raw: &str) -> Option<f64> {
 
 /// Days since 1970-01-01 for a `YYYY-MM-DD`.
 pub fn epoch_day(date: &str) -> Option<i32> {
-    dates::parse_iso_date(date).map(|day| day as i32)
+    // No wrap: a far-future/past year cast to i32 lands on a
+    // plausible-looking wrong day (as `ist_at` clamps for the same reason).
+    dates::parse_iso_date(date).and_then(|day| i32::try_from(day).ok())
 }
 
 #[cfg(test)]

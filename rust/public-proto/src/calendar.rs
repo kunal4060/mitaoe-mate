@@ -19,8 +19,8 @@ use std::collections::HashSet;
 use serde::{Deserialize, Serialize};
 
 use crate::common::{
-    SourceStamp, academic_year_start, bool_cell, check_row_width, is_iso_date, opt_cell,
-    parse_flexible_date, require_cell, source_stamp, split_feed,
+    SourceStamp, academic_year_start, bool_cell, bounded_name, check_row_width, duplicate_key,
+    is_iso_date, opt_cell, parse_flexible_date, require_cell, source_stamp, split_feed,
 };
 use crate::error::{PublicError, PublicResult};
 
@@ -44,7 +44,18 @@ impl CalendarEventKind {
     pub fn parse(raw: &str) -> Self {
         let text = raw.trim();
         let lower = text.to_ascii_lowercase();
-        if let Some(exam) = lower.strip_prefix("exam-window:") {
+        // `exam window:MSE` / `exam-window : MSE` are the same
+        // printed kind with extraction spacing; read as `Other`
+        // they were windows no timetable could supersede and
+        // `pending_exam_windows` never listed.
+        if let Some((head, exam)) = lower.split_once(':')
+            && head
+                .replace('-', " ")
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                == "exam window"
+        {
             return CalendarEventKind::ExamWindow {
                 exam: exam.trim().to_ascii_uppercase(),
             };
@@ -127,11 +138,17 @@ impl CalendarEvent {
     /// date covers nothing: string comparison against garbage
     /// (`2026-13-99`) would otherwise invent coverage.
     pub fn covers(&self, date: &str) -> bool {
+        // `is_iso_date` tolerates surrounding whitespace, but the
+        // comparison must use the trimmed dates (as the alumni
+        // sort already does): a corrupt padded ` 2026-06-01`
+        // otherwise compared below every real date and covered
+        // nothing — or, as the query, was covered by nothing.
+        let (date, start, last) = (date.trim(), self.start.trim(), self.last_day().trim());
         is_iso_date(date)
-            && is_iso_date(&self.start)
-            && is_iso_date(self.last_day())
-            && self.start.as_str() <= date
-            && date <= self.last_day()
+            && is_iso_date(start)
+            && is_iso_date(last)
+            && start <= date
+            && date <= last
     }
 }
 
@@ -157,6 +174,10 @@ impl AcademicCalendar {
     /// (an ongoing window that started earlier is included),
     /// soonest start first, superseded windows excluded.
     pub fn upcoming(&self, from: &str) -> Vec<&CalendarEvent> {
+        // Trimmed compares, as in `covers`: a padded query date
+        // (` 2026-06-01`) sorted below every real date, so every
+        // past event read as upcoming.
+        let from = from.trim();
         if !is_iso_date(from) {
             return Vec::new();
         }
@@ -170,11 +191,16 @@ impl AcademicCalendar {
                 !e.superseded
                     && is_iso_date(&e.start)
                     && is_iso_date(e.last_day())
-                    && e.start.as_str() <= e.last_day()
-                    && e.last_day() >= from
+                    && e.start.trim() <= e.last_day().trim()
+                    && e.last_day().trim() >= from
             })
             .collect();
-        events.sort_by(|a, b| a.start.cmp(&b.start).then(a.title.cmp(&b.title)));
+        events.sort_by(|a, b| {
+            a.start
+                .trim()
+                .cmp(b.start.trim())
+                .then(a.title.cmp(&b.title))
+        });
         events
     }
 
@@ -208,7 +234,10 @@ pub fn parse_calendar(text: &str, fetched_at_unix: u64) -> PublicResult<Academic
     {
         return Err(PublicError::layout(
             FEED,
-            format!("academic year {year:?} carries no start year"),
+            format!(
+                "academic year {:?} carries no start year",
+                bounded_name(year)
+            ),
         ));
     }
     if rows.is_empty() {
@@ -217,14 +246,7 @@ pub fn parse_calendar(text: &str, fetched_at_unix: u64) -> PublicResult<Academic
     let mut events = Vec::new();
     // Exact-repeat check via a set, as the clubs/fees/study parsers
     // already refuse their duplicate rows.
-    let mut seen_events: HashSet<(
-        String,
-        CalendarEventKind,
-        String,
-        String,
-        bool,
-        Option<String>,
-    )> = HashSet::new();
+    let mut seen_events: HashSet<(String, String, String, String, Option<String>)> = HashSet::new();
     for row in &rows {
         check_row_width(FEED, row, 6)?;
         let title = require_cell(FEED, row, 0, "title")?.to_string();
@@ -239,21 +261,26 @@ pub fn parse_calendar(text: &str, fetched_at_unix: u64) -> PublicResult<Academic
         }
         let start_raw = require_cell(FEED, row, 2, "start date")?;
         let start = parse_flexible_date(start_raw).ok_or_else(|| {
-            PublicError::layout(FEED, format!("start is not a date: {start_raw:?}"))
+            PublicError::layout(
+                FEED,
+                format!("start is not a date: {:?}", bounded_name(start_raw)),
+            )
         })?;
-        let end =
-            match opt_cell(row, 3) {
-                Some(raw) => Some(parse_flexible_date(&raw).ok_or_else(|| {
-                    PublicError::layout(FEED, format!("end is not a date: {raw:?}"))
-                })?),
-                None => None,
-            };
+        let end = match opt_cell(row, 3) {
+            Some(raw) => Some(parse_flexible_date(&raw).ok_or_else(|| {
+                PublicError::layout(FEED, format!("end is not a date: {:?}", bounded_name(&raw)))
+            })?),
+            None => None,
+        };
         if let Some(end_date) = &end
             && end_date < &start
         {
             return Err(PublicError::validation(
                 FEED,
-                format!("event {title:?} ends ({end_date}) before it starts ({start})"),
+                format!(
+                    "event {:?} ends ({end_date}) before it starts ({start})",
+                    bounded_name(&title)
+                ),
             ));
         }
         // Exam windows are provisional by nature unless the calendar
@@ -270,18 +297,32 @@ pub fn parse_calendar(text: &str, fetched_at_unix: u64) -> PublicResult<Academic
         // timetable superseded the other. The end is canonicalised
         // to the last day: a single-day event printed once with no
         // end and once with `end == start` is the same event, and
-        // an exact-text key let both copies through.
+        // an exact-text key let both copies through. The provisional
+        // flag is not part of the identity either: the same window
+        // printed once provisional and once not is one contradictory
+        // event, and keying on the flag let both copies through.
         if !seen_events.insert((
-            title.to_ascii_lowercase(),
-            kind.clone(),
+            duplicate_key(&title),
+            // Canonical kind key: `Other("Holiday Party")` vs
+            // `Other("holiday  party")` is one event, and keying on
+            // the raw enum let both copies through.
+            match &kind {
+                CalendarEventKind::ExamWindow { exam } => {
+                    format!("exam-window:{}", duplicate_key(exam))
+                }
+                CalendarEventKind::Other(label) => format!("other:{}", duplicate_key(label)),
+                known => format!("known:{}", duplicate_key(&known.label())),
+            },
             start.clone(),
             end.clone().unwrap_or_else(|| start.clone()),
-            provisional,
-            note.as_deref().map(str::to_ascii_lowercase),
+            note.as_deref().map(duplicate_key),
         )) {
             return Err(PublicError::validation(
                 FEED,
-                format!("duplicate calendar event: {title:?} on {start}"),
+                format!(
+                    "duplicate calendar event: {:?} on {start}",
+                    bounded_name(&title)
+                ),
             ));
         }
         events.push(CalendarEvent {
@@ -300,4 +341,64 @@ pub fn parse_calendar(text: &str, fetched_at_unix: u64) -> PublicResult<Academic
         events,
         fetched_at_unix,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exam_window_head_tolerates_extraction_spacing() {
+        for printed in ["exam-window:MSE", "exam window:MSE", "exam-window : mse"] {
+            assert_eq!(
+                CalendarEventKind::parse(printed),
+                CalendarEventKind::ExamWindow {
+                    exam: "MSE".to_string()
+                },
+                "{printed}"
+            );
+        }
+        // A colon in an ordinary label is not an exam window.
+        assert!(matches!(
+            CalendarEventKind::parse("Workshop: AI"),
+            CalendarEventKind::Other(_)
+        ));
+    }
+
+    #[test]
+    fn padded_corrupt_dates_compare_by_their_date_and_flag_flip_is_a_duplicate() {
+        // `is_iso_date` tolerates padding, so the raw compares read
+        // a padded start as before every real date and a padded
+        // query as covered by / upcoming from everything.
+        let mut calendar = parse_calendar(
+            "Source: Mock [MOCK]\nPublished: 2099-07-01\n\
+             Mock Window | exam-window:MSE | 2099-09-21 | 2099-09-28\n",
+            0,
+        )
+        .expect("mock calendar parses");
+        calendar.events[0].start = " 2099-09-21 ".to_string();
+        assert!(calendar.events[0].covers("2099-09-25"));
+        assert!(calendar.events[0].covers(" 2099-09-25 "));
+        assert_eq!(calendar.upcoming(" 2099-09-25 ").len(), 1);
+        assert!(calendar.upcoming("2099-10-01").is_empty());
+
+        // The same window printed once provisional, once not (and
+        // with extraction double-spacing) is one event, not two.
+        let duplicate = parse_calendar(
+            "Source: Mock [MOCK]\nPublished: 2099-07-01\n\
+             Mock  Window | exam-window:MSE | 2099-09-21 | 2099-09-28 | true |\n\
+             Mock Window | exam-window:MSE | 2099-09-21 | 2099-09-28 | false |\n",
+            0,
+        );
+        assert!(duplicate.is_err(), "flag-flipped duplicate refused");
+
+        // Same event, unrecognised kind in another case/spacing.
+        let duplicate = parse_calendar(
+            "Source: Mock [MOCK]\nPublished: 2099-07-01\n\
+             Mock Day | Holiday Party | 2099-09-21\n\
+             Mock Day | holiday  party | 2099-09-21\n",
+            0,
+        );
+        assert!(duplicate.is_err(), "other-kind duplicate refused");
+    }
 }

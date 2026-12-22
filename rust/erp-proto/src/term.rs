@@ -88,7 +88,14 @@ impl TermKey {
         if semester.is_empty() {
             return Err(TermKeyError::EmptySemester);
         }
-        if session.chars().any(char::is_control) || semester.chars().any(char::is_control) {
+        // Bidi overrides / zero-width format characters are not
+        // `is_control`, but a label carrying one can spoof the term
+        // it names in the UI while keying a different cache dir.
+        let spoofing = |c: char| {
+            c.is_control()
+                || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}')
+        };
+        if session.chars().any(spoofing) || semester.chars().any(spoofing) {
             return Err(TermKeyError::ControlCharacter);
         }
         if session.chars().count() > MAX_TERM_LABEL_CHARS
@@ -145,7 +152,8 @@ pub fn escape_cache_segment(raw: &str) -> String {
         let interior_dot = byte == b'.'
             && index > 0
             && bytes.get(index - 1) != Some(&b'.')
-            && index + 1 < bytes.len();
+            && index + 1 < bytes.len()
+            && bytes.get(index + 1) != Some(&b'.');
         let safe = byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_' || interior_dot;
         if safe {
             out.push(byte as char);
@@ -258,7 +266,15 @@ pub fn plan_rollover(existing: &[TermRecord], discovered: &TermKey) -> RolloverP
             .any(|earlier| earlier.key == record.key)
     });
     let discovered_record = existing.iter().find(|record| &record.key == discovered);
-    let reactivated_from_archive = matches!(discovered_record, Some(record) if !record.is_active());
+    // Duplicate records (corruption): an archived copy beside an
+    // active copy is not a return from archive — Active wins in
+    // `apply_rollover`'s merge, and the plan must say so.
+    let reactivated_from_archive = existing
+        .iter()
+        .any(|record| &record.key == discovered && !record.is_active())
+        && !existing
+            .iter()
+            .any(|record| &record.key == discovered && record.is_active());
     let unchanged = !has_duplicates
         && archive.is_empty()
         && matches!(discovered_record, Some(record) if record.is_active());
@@ -369,6 +385,10 @@ mod tests {
         );
         assert_eq!(
             TermKey::new("2026-27", "Sem\n5"),
+            Err(TermKeyError::ControlCharacter)
+        );
+        assert_eq!(
+            TermKey::new("2026-27", "Sem\u{202e}5"),
             Err(TermKeyError::ControlCharacter)
         );
         let trimmed = key(" 2026-27 ", " Sem 5 ");

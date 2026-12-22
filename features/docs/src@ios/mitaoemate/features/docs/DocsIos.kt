@@ -4,6 +4,7 @@ package mitaoemate.features.docs
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -55,24 +56,37 @@ internal actual fun DocsBackHandler(enabled: Boolean, onBack: () -> Unit) = Unit
 internal actual fun rememberDocImportPicker(onImported: (Doc) -> Unit): () -> Unit {
     val scope = rememberCoroutineScope()
     val currentOnImported by rememberUpdatedState(onImported)
-    return rememberFilePicker { url ->
+    // Claimed from the pick until the import lands: the picker is gone by
+    // then, so its presented-check no longer stopped a second pick (and a
+    // duplicate import of the same file) while the first copy ran.
+    val importing = remember { mutableStateOf(false) }
+    val openPicker = rememberFilePicker { url ->
+        importing.value = true
         scope.launch {
-            attempt {
-                flow("docs.import") { f ->
-                    if (url == null) return@flow Log.info(SRC, "import cancelled", f)
-                    val doc = savePicked(url, f)
-                    Log.info(SRC, "imported", f, mapOf("kind" to doc.kind.name, "bytes" to "${doc.size}", "count" to "${Docs.docs.size}"))
-                    currentOnImported(doc)
+            try {
+                attempt {
+                    flow("docs.import") { f ->
+                        if (url == null) return@flow Log.info(SRC, "import cancelled", f)
+                        val doc = savePicked(url, f)
+                        Log.info(SRC, "imported", f, mapOf("kind" to doc.kind.name, "bytes" to "${doc.size}", "count" to "${Docs.docs.size}"))
+                        currentOnImported(doc)
+                    }
+                }.onFailure { e ->
+                    Log.warn(SRC, "import failed: ${e::class.simpleName}")
+                    if (e is DocImportTooLargeException) {
+                        showToast("File too large", "Files up to 50 MB can be added to Docs.")
+                    } else {
+                        showToast("Couldn't add that file", "Please try another file.")
+                    }
                 }
-            }.onFailure { e ->
-                Log.warn(SRC, "import failed: ${e::class.simpleName}")
-                if (e is DocImportTooLargeException) {
-                    showToast("File too large", "Files up to 50 MB can be added to Docs.")
-                } else {
-                    showToast("Couldn't add that file", "Please try another file.")
-                }
+            } finally {
+                importing.value = false
             }
         }
+    }
+    return {
+        if (importing.value) showToast("Still adding a document", "Please wait for it to finish.")
+        else openPicker()
     }
 }
 
@@ -89,7 +103,13 @@ private suspend fun savePicked(url: NSURL, flow: String): Doc = withContext(Disp
     } finally {
         if (scoped) url.stopAccessingSecurityScopedResource()
         // Only the picker's copy, never another app's file.
-        if (path.removePrefix("/private").startsWith(NSTemporaryDirectory().removePrefix("/private"))) deleteFileIfExists(path)
+        // Whole-directory prefix, not a bare string prefix: a sibling path
+        // merely starting with the tmp dir's name is not the picker's copy.
+        val tmp = NSTemporaryDirectory().removePrefix("/private").trimEnd('/')
+        // No dot segments either: "$tmp/../Documents/x" passes a prefix
+        // check yet names a file outside the picker's copy.
+        val clean = path.removePrefix("/private")
+        if (tmp.isNotEmpty() && clean.startsWith("$tmp/") && clean.split('/').none { it == "." || it == ".." }) deleteFileIfExists(path)
     }
 }
 
@@ -109,7 +129,10 @@ private fun rememberFilePicker(onPicked: (NSURL?) -> Unit): () -> Unit {
                 presenter == null -> showToast("Couldn't open the file picker", "Please try again.")
                 // A double tap presented a second picker over the first (UIKit drops it
                 // with a warning, and the delegate could fire for a picker never seen).
-                presenter.presentedViewController != null -> Unit
+                presenter.presentedViewController is UIDocumentPickerViewController -> Unit
+                // Some other modal is up: silently doing nothing left Import
+                // looking broken with no reason given.
+                presenter.presentedViewController != null -> showToast("Couldn't open the file picker", "Please try again.")
                 else -> presenter.presentViewController(picker, animated = true, completion = null)
             }
         }
@@ -127,10 +150,10 @@ private class PickerDelegate(private val onPicked: (NSURL?) -> Unit) : NSObject(
 internal actual fun rememberDocExternalOpener(): suspend (Doc) -> Boolean = { doc -> openDocExternally(doc) }
 
 @Composable
-internal actual fun rememberSingleDocSharer(): suspend (Doc) -> Unit = { doc -> shareDocs(listOf(doc)) }
+internal actual fun rememberSingleDocSharer(): suspend (Doc) -> Boolean = { doc -> shareDocs(listOf(doc)) }
 
 @Composable
-internal actual fun rememberMultiDocSharer(): suspend (List<Doc>) -> Unit = { docs -> shareDocs(docs) }
+internal actual fun rememberMultiDocSharer(): suspend (List<Doc>) -> Boolean = { docs -> shareDocs(docs) }
 
 /** Quick Look, whose share button also reaches the apps that open the file. */
 private fun openDocExternally(doc: Doc): Boolean {
@@ -142,8 +165,8 @@ private fun openDocExternally(doc: Doc): Boolean {
     return true
 }
 
-private fun shareDocs(docs: List<Doc>) {
-    if (docs.isEmpty()) return
+private fun shareDocs(docs: List<Doc>): Boolean {
+    if (docs.isEmpty()) return false
     val paths = docs.mapNotNull(Docs::pathOf)
     val doc = docs.singleOrNull()
     val shared = when {
@@ -152,6 +175,7 @@ private fun shareDocs(docs: List<Doc>) {
         else -> Platform.actions.shareFiles(paths, "*/*", "${docs.size} documents")
     }
     if (!shared) showMissing()
+    return shared
 }
 
 private fun showMissing() = showToast("File missing", "It's no longer in your download folder.")
@@ -160,10 +184,20 @@ internal actual fun canOpenDoc(doc: Doc): Boolean = Docs.exists(doc)
 
 internal actual fun loadDocImage(doc: Doc): ImageBitmap = decodeImage(Docs.readBytes(doc)) { Docs.pathOf(doc) }
 
-/** Skia decodes most pictures; UIImage reads the rest (an iPhone's HEIC photos) and shrinks large ones. */
+/**
+ * UIImage first: it applies EXIF orientation and shrinks large ones, where
+ * the Skia-first path showed a camera JPEG at most 4096px a side sideways
+ * (only larger ones, and HEIC, ever reached UIImage). Skia remains the
+ * fallback for formats UIImage cannot read.
+ */
 internal fun decodeImage(bytes: ByteArray, path: () -> String?): ImageBitmap {
-    val image = runCatching { Image.makeFromEncoded(bytes) }.getOrNull()?.takeIf { maxOf(it.width, it.height) <= MAX_IMAGE_SIDE }
-        ?: Image.makeFromEncoded(shrunkPng(path()?.let(UIImage::imageWithContentsOfFile) ?: error("not an image")))
+    val uiImage = path()?.let(UIImage::imageWithContentsOfFile)
+    if (uiImage != null) {
+        runCatching { Image.makeFromEncoded(shrunkPng(uiImage)) }.getOrNull()?.let { return it.toComposeImageBitmap() }
+    }
+    val image = runCatching { Image.makeFromEncoded(bytes) }.getOrNull()
+        ?.takeIf { maxOf(it.width, it.height) <= MAX_IMAGE_SIDE }
+        ?: error("not an image")
     return image.toComposeImageBitmap()
 }
 

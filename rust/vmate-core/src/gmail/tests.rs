@@ -19,15 +19,31 @@ use crate::runtime::{Clock, ManualClock};
 use crate::transport::{Header, HttpRequest, HttpResponse, NetTransport, TransportError};
 
 #[derive(Default)]
-pub(crate) struct MemorySecrets(Mutex<HashMap<String, Vec<u8>>>);
+pub(crate) struct MemorySecrets(
+    Mutex<HashMap<String, Vec<u8>>>,
+    /// When set, `seal` fails (keystore unavailable).
+    pub(crate) std::sync::atomic::AtomicBool,
+    /// When set, `open` fails (keystore not yet unlocked).
+    pub(crate) std::sync::atomic::AtomicBool,
+);
 
 impl SecretBox for MemorySecrets {
     fn seal(&self, name: String, bytes: Vec<u8>) -> Result<(), SecretError> {
+        if self.1.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(SecretError::Unavailable {
+                reason: "keystore unavailable".into(),
+            });
+        }
         self.0.lock().unwrap().insert(name, bytes);
         Ok(())
     }
 
     fn open(&self, name: String) -> Result<Option<Vec<u8>>, SecretError> {
+        if self.2.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(SecretError::Unavailable {
+                reason: "keystore locked".into(),
+            });
+        }
         Ok(self.0.lock().unwrap().get(&name).cloned())
     }
 
@@ -588,6 +604,29 @@ fn parse_client_validates_google_cloud_json() {
         gmail_parse_client(br#"{"installed":{"client_id":"bad"}}"#.to_vec()),
         Err(GmailError::BadClientId { .. })
     ));
+    // Same bounds gmail_connect enforces: an over-long or
+    // whitespace-bearing id, and an over-long secret, are refused
+    // at parse time, not after the browser flow.
+    let long_id = format!("{}.apps.googleusercontent.com", "a".repeat(300));
+    assert!(matches!(
+        gmail_parse_client(
+            json!({ "installed": { "client_id": long_id } })
+                .to_string()
+                .into_bytes()
+        ),
+        Err(GmailError::BadClientId { .. })
+    ));
+    assert!(matches!(
+        gmail_parse_client(
+            json!({ "installed": {
+                "client_id": "1234567890-abcd.apps.googleusercontent.com",
+                "client_secret": "x".repeat(600),
+            } })
+            .to_string()
+            .into_bytes()
+        ),
+        Err(GmailError::BadFile { .. })
+    ));
     let ok = gmail_parse_client(
         br#"{"installed":{"client_id":"1234567890-abcd.apps.googleusercontent.com","client_secret":"sec","project_id":"my-proj"}}"#
             .to_vec(),
@@ -596,6 +635,18 @@ fn parse_client_validates_google_cloud_json() {
     assert_eq!(ok.id, "1234567890-abcd.apps.googleusercontent.com");
     assert_eq!(ok.secret.as_deref(), Some("sec"));
     assert_eq!(ok.project, "my-proj");
+    // A multibyte project name is truncated to the byte bound
+    // `gmail_connect` enforces, not 256 chars past it.
+    let ok = gmail_parse_client(
+        json!({ "installed": {
+            "client_id": "1234567890-abcd.apps.googleusercontent.com",
+            "project_id": "é".repeat(300),
+        } })
+        .to_string()
+        .into_bytes(),
+    )
+    .unwrap();
+    assert!(ok.project.len() <= 256, "{}", ok.project.len());
 }
 
 #[test]
@@ -620,4 +671,126 @@ fn unreachable_exchange_retries_until_reachable() {
     clock.advance(RETRY_BASE_MS);
     let res = futures_lite::future::block_on(fut).unwrap();
     assert_eq!(res.access_token, "ya29.ok");
+}
+
+#[tokio::test]
+async fn connect_that_cannot_be_sealed_fails_and_revokes() {
+    let (core, _clock, secrets, http, urls) = setup("seal-fails");
+    secrets
+        .1
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    *urls.on_open.lock().unwrap() = Some(Box::new(|url: &str| {
+        let query = url.split_once('?').unwrap().1;
+        let redirect = query
+            .split('&')
+            .find_map(|p| p.strip_prefix("redirect_uri="))
+            .unwrap();
+        let state = query
+            .split('&')
+            .find_map(|p| p.strip_prefix("state="))
+            .unwrap();
+        let addr = percent_decode(redirect)
+            .strip_prefix("http://")
+            .unwrap()
+            .to_owned();
+        let state = percent_decode(state);
+        std::thread::spawn(move || {
+            let mut stream = TcpStream::connect(&addr).unwrap();
+            let req =
+                format!("GET /?code=real-code&state={state} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+            stream.write_all(req.as_bytes()).unwrap();
+            let mut buf = String::new();
+            let _ = stream.read_to_string(&mut buf);
+        });
+    }));
+    // Token exchange, profile check, then the revoke of the grant
+    // that could not be saved.
+    http.push_json(
+        200,
+        json!({
+            "access_token": "access",
+            "refresh_token": "refresh",
+            "expires_in": 3600,
+            "scope": format!("openid email {SCOPE}"),
+            "id_token": fake_id_token("student.22bce0001@vitapstudent.ac.in"),
+        }),
+    );
+    http.push_json(
+        200,
+        json!({ "emailAddress": "student.22bce0001@vitapstudent.ac.in" }),
+    );
+    http.push_json(200, json!({}));
+
+    let client = GmailClient {
+        id: "1234567890-abcd.apps.googleusercontent.com".into(),
+        secret: Some("sec".into()),
+        project: "proj".into(),
+    };
+    let err = core
+        .gmail_connect("f".into(), client, "22BCE0001".into())
+        .await
+        .unwrap_err();
+    assert!(matches!(err, GmailError::Offline { .. }), "{err:?}");
+    // Not connected in memory either, Gmail not selected as the OTP
+    // source, and the unsaved grant was revoked (third call).
+    assert!(core.gmail_account("f".into()).is_none());
+    assert_eq!(core.settings().otp_source, None);
+    assert_eq!(http.seen.lock().unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn negative_since_never_searches_the_whole_mailbox() {
+    let (core, clock, secrets, http, _urls) = setup("negative-since");
+    secrets
+        .seal(
+            SECRET_NAME.into(),
+            sample_sealed_json(true, clock.now_ms() + 3_600_000),
+        )
+        .unwrap();
+    // No canned responses: any mailbox search would error, so a
+    // clean None proves nothing was searched.
+    let otp = core.gmail_find_otp("f".into(), -1, vec![]).await.unwrap();
+    assert!(otp.is_none());
+    assert!(http.seen.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_transient_secret_open_failure_is_not_cached_as_disconnected() {
+    let (core, clock, secrets, _http, _urls) = setup("open-fails-then-heals");
+    secrets
+        .seal(
+            SECRET_NAME.into(),
+            sample_sealed_json(true, clock.now_ms() + 3_600_000),
+        )
+        .unwrap();
+    // Keystore not yet unlocked at first load: no account shown,
+    // but the failure must not be cached for the whole session.
+    secrets.2.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert!(core.gmail_account("f".into()).is_none());
+    secrets.2.store(false, std::sync::atomic::Ordering::Relaxed);
+    assert!(
+        core.gmail_account("f".into()).is_some(),
+        "the next load retries the secret box instead of staying disconnected"
+    );
+}
+
+#[test]
+fn an_empty_auth_code_is_not_a_finished_sign_in() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let client = std::thread::spawn(move || {
+        let mut stream = TcpStream::connect(addr).unwrap();
+        stream
+            .write_all(b"GET /?code=&state=expected HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+            .unwrap();
+        let mut buf = String::new();
+        let _ = stream.read_to_string(&mut buf);
+    });
+    let cancelled = std::sync::atomic::AtomicBool::new(false);
+    let result = accept_redirect(listener, "expected", &cancelled);
+    client.join().unwrap();
+    assert!(
+        matches!(result, Err(GmailError::BadState { .. })),
+        "{result:?}"
+    );
 }

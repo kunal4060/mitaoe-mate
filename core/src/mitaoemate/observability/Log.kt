@@ -23,7 +23,12 @@ object Log {
             // only. It bypasses Rust's name/value redaction, so it must not
             // carry msg/fields/exception text (any may embed a secret or PII)
             // into logcat/NSLog — level, src, flow and the failure class only.
-            platformLogFallback(level, src, "${flow.orEmpty()} log pipeline unavailable: ${e::class.simpleName}")
+            // The fallback itself must never throw back into the caller —
+            // least of all into the uncaught handler below, where it would
+            // mask the original crash. A lost log line is the worst case.
+            runCatching {
+                platformLogFallback(level, src, "${flow.orEmpty()} log pipeline unavailable: ${e::class.simpleName}")
+            }
         }
     }
 
@@ -34,8 +39,12 @@ object Log {
             // (no `name=` for it to key on), and this log is shareable.
             // stackTraceToString's first/`Caused by:` lines carry that
             // text; the frame lines (`\tat …`) are the diagnostic part.
+            // Capped: a deep-recursion crash carries thousands of frames,
+            // and one unbounded log line would roll the whole log file over
+            // and wipe the history the crash report is meant to sit in.
             val frames = e.stackTraceToString().lineSequence()
                 .filter { it.startsWith("\tat ") || it.startsWith("\t...") }
+                .take(100)
                 .joinToString("\n")
             error(
                 "crash",

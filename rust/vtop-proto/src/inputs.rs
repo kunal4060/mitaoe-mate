@@ -256,9 +256,16 @@ impl OutingTime {
     }
 }
 
-/// A 10-digit mobile number.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A 10-digit mobile number. Never printed: it rides in outing
+/// applications, whose `Debug` must not carry it into a log.
+#[derive(Clone, PartialEq, Eq)]
 pub struct ContactNumber(String);
+
+impl std::fmt::Debug for ContactNumber {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("ContactNumber(<redacted>)")
+    }
+}
 
 impl ContactNumber {
     pub fn parse(raw: &str) -> VtopResult<Self> {
@@ -437,6 +444,8 @@ mod tests {
         assert!(!format!("{password:?}").contains("hunter2"));
         let otp = OtpCode::parse("123456").unwrap();
         assert!(!format!("{otp:?}").contains("123456"));
+        let contact = ContactNumber::parse("9876543210").unwrap();
+        assert!(!format!("{contact:?}").contains("9876543210"));
     }
 
     #[test]

@@ -70,8 +70,12 @@ class NavBarScrollState(private val scope: CoroutineScope) {
             // and onPostFling's offset>=limit guard would never snap it back. A snap
             // aimed at the old limit is cancelled for the same reason.
             val next = if (value.isFinite()) value.coerceAtLeast(0f) else 0f
-            val wasSnapping = snapJob?.isActive == true
-            if (next != limitState) snapJob?.cancel()
+            // Only a changed limit interrupts a snap: re-setting the same limit
+            // (a re-measure during the animation) used to re-aim it at the nearer
+            // edge, reversing a fling-decided snap back the way it came.
+            val changed = next != limitState
+            val wasSnapping = changed && snapJob?.isActive == true
+            if (changed) snapJob?.cancel()
             limitState = next
             if (offset > next) offset = next
             // Cancelling the snap alone left the bar stuck half-hidden until the
@@ -286,7 +290,10 @@ fun NavBar(
                         // Ends the scrub even when the bar leaves mid-drag (a screen pushed, the tabs
                         // edited), else the shell keeps scrubbing; then it glides back to the open tab.
                         if (isDragging) {
-                            val vxSlots = (if (rtl) -tracker.calculateVelocity().x else tracker.calculateVelocity().x) / slotWidth
+                            // A degenerate tracker (identical timestamps) can report
+                            // NaN/Infinity, and roundToInt of either throws here.
+                            val rawVx = if (rtl) -tracker.calculateVelocity().x else tracker.calculateVelocity().x
+                            val vxSlots = (rawVx / slotWidth).takeIf { it.isFinite() } ?: 0f
                             val projected = (currentDragPos + vxSlots * 0.14f).roundToInt().coerceIn(0, last)
                             if (finished && projected != lastTickIndex) haptics.tick()
                             latestScrubEnd(if (finished) projected else latestSelected)

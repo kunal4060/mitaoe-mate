@@ -27,7 +27,6 @@ import mitaoemate.ui.Tone
 import mitaoemate.ui.autoMirrored
 import mitaoemate.ui.connected
 import mitaoemate.ui.formatDay
-import mitaoemate.ui.isoWeekday
 import mitaoemate.ui.nums
 import mitaoemate.ui.rememberNow
 
@@ -133,7 +132,13 @@ private fun Tally(first: Int, byDay: Map<Int, List<ClassStatus?>>) {
 @Composable
 private fun Month(first: Int, byDay: Map<Int, List<ClassStatus?>>) {
     val scheme = MaterialTheme.colorScheme
-    val leading = isoWeekday(first) - 1
+    // firstOfMonth clamps at Int.MIN_VALUE, so `first` can sit mid-month
+    // (dom > 1) for that extreme month: the grid's day 1 is then dom - 1
+    // days before it, unrepresentable as an Int. Offset by dom - 1 in
+    // Long throughout, or every cell lands dom - 1 days late and reads
+    // another day's statuses. Normal months have dom == 1 (no offset).
+    val dom = civilFromEpochDay(first).third
+    val leading = ((first.toLong() - (dom - 1) + 3L).mod(7L)).toInt()
     val length = daysInMonth(first)
     // Class days are ERP (IST) civil dates, so "today" is the IST epoch
     // day, not the phone-local day (off by one near midnight on a phone
@@ -150,7 +155,7 @@ private fun Month(first: Int, byDay: Map<Int, List<ClassStatus?>>) {
                     // Long: first + n wraps past Int.MAX_VALUE for a
                     // corrupt extreme month, landing on a real day at
                     // the other end of the range.
-                    val day = (first.toLong() + n)
+                    val day = (first.toLong() + n - (dom - 1))
                         .takeIf { it in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong() }?.toInt()
                     val inMonth = n in 0 until length
                     val statuses = if (inMonth && day != null) byDay[day] else null

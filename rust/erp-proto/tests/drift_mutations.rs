@@ -739,8 +739,12 @@ fn registry_declares_schema_term_scope_and_empty_policy() {
             .unwrap_or_else(|| panic!("{name} in registry"))
     };
     // Recon-empty pages are legitimately empty; core pages are not.
-    // Timetable joined the legitimate-empty set at the 22 Dec 2026
-    // real check (dashboard widgets headers-only, no Time Table menu).
+    // NOTE: timetable sits in the legitimate-empty set, but the 22 Dec
+    // 2026 real check saw a filled Class Time Table widget (7 rows) and
+    // a "My Time Table" menu item — only Today's Time Table was
+    // headers-only. This pins current pagespec policy; whether the
+    // timetable page may legitimately be empty needs a product call,
+    // because LegitimatelyEmpty lets an empty parse replace good cache.
     for name in ["results", "admit_card", "timetable"] {
         assert_eq!(lookup(name).1, EmptyPolicy::LegitimatelyEmpty, "{name}");
     }
@@ -940,7 +944,13 @@ fn cross_page_fixture_consistency() {
         dashboard_data.attendance_overall_percent,
         attendance_data.summary.percent
     );
-    // Dashboard per-subject rows match the first attendance courses.
+    // Mock dashboard per-subject rows match the first mock attendance
+    // courses. (Real dashboard prints ONE combined "All Subjects" row;
+    // see parser_dashboard.rs.)
+    // Lengths first: a bare zip silently truncates, so an empty
+    // dashboard widget would pass this loop without checking a row.
+    assert_eq!(dashboard_data.attendance_by_subject.len(), 2);
+    assert_eq!(attendance_data.courses.len(), 3);
     for (row, course) in dashboard_data
         .attendance_by_subject
         .iter()
@@ -985,6 +995,15 @@ fn cross_page_fixture_consistency() {
     let exams =
         exam_schedule::parse_exam_schedule(include_str!("../fixtures/exam_schedule.html"), NOW)
             .expect("exam schedule");
+    assert_eq!(
+        exams
+            .exams
+            .iter()
+            .filter(|e| e.registration_kind == erp_proto::types::ExamRegistrationKind::Backlog)
+            .count(),
+        1,
+        "exactly one backlog exam"
+    );
     let backlog_exam = exams
         .exams
         .iter()
@@ -999,12 +1018,14 @@ fn cross_page_fixture_consistency() {
     // Dashboard holiday/placement rows appear on their own pages.
     let holidays_data =
         holidays::parse_holidays(include_str!("../fixtures/holidays.html"), NOW).expect("holidays");
+    assert_eq!(dashboard_data.holidays.len(), 1);
     assert!(holidays_data.holidays.iter().any(|h| {
         h.title == dashboard_data.holidays[0].title && h.date == dashboard_data.holidays[0].date
     }));
     let placement_data =
         placement::parse_placement(include_str!("../fixtures/placement.html"), NOW)
             .expect("placement");
+    assert_eq!(dashboard_data.placement.len(), 1);
     assert_eq!(
         placement_data.drives[0].company,
         dashboard_data.placement[0].company

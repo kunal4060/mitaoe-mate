@@ -61,7 +61,7 @@ const CALENDAR_DAYS: i32 = 14;
 /// not land in the phone calendar or be retried against the provider on
 /// every sync. Ten years is past any semester either source describes.
 const CALENDAR_HORIZON_DAYS: i32 = 3660;
-const OUTINGS_FILE: &str = "live_outings.json";
+pub(crate) const OUTINGS_FILE: &str = "live_outings.json";
 
 impl Core {
     /// What's on at `at_ms` (unix ms).
@@ -139,6 +139,14 @@ impl Core {
     /// updates off every one goes, and the look is still saved so turning them on again doesn't
     /// replay old outcomes.
     pub fn outing_updates(&self, flow: String) -> Vec<OutingUpdate> {
+        // Demo preview serves sample outings over the real student's
+        // account: showing them would post live updates for a fake trip,
+        // and saving their standings would overwrite the real student's
+        // last look, replaying or swallowing a real outcome after exit.
+        if self.is_demo_preview() {
+            info!("outing updates skipped in demo preview");
+            return Vec::new();
+        }
         // Serialised: two concurrent looks both read the same `seen`, both
         // showed a just-decided outcome, and the later write could resurrect
         // standings the earlier one had already moved past.
@@ -252,17 +260,27 @@ pub(crate) fn now_of(at_ms: i64, inputs: &Inputs) -> Now {
         .map_or(&[][..], |(_, s)| s);
     let windows = inputs.settings.mess_windows();
 
+    // A corrupt cache slot (negative start, end at/before start, end past
+    // midnight) is dropped here as `quiet`/the calendar drop it: taken
+    // literally it showed as the live class for days (end i32::MAX) or
+    // woke in the past (a negative start tomorrow).
+    let valid_slot =
+        |s: &ClassSlot| (0..DAY).contains(&s.start) && s.start < s.end && s.end <= DAY;
     let class_up = match &inputs.days {
         None => ClassUp::NoTimetable,
         Some(days) => days
             .iter()
             .find_map(|(day, slots)| {
-                let slot = slots.iter().find(|s| *day > today || s.end > minute)?;
+                let slot = slots
+                    .iter()
+                    .find(|s| valid_slot(s) && (*day > today || s.end > minute))?;
                 Some(ClassUp::Up {
                     day: *day,
                     slot: slot.clone(),
                     on_now: *day == today && slot.start <= minute,
-                    classes: slots.clone(),
+                    // The day's list as drawn: a corrupt slot dropped
+                    // above must not ride along here either.
+                    classes: slots.iter().filter(|s| valid_slot(s)).cloned().collect(),
                 })
             })
             .unwrap_or(ClassUp::NoneAhead),
@@ -290,12 +308,16 @@ pub(crate) fn now_of(at_ms: i64, inputs: &Inputs) -> Now {
                 let day = p
                     .day
                     .filter(|d| *d >= today && *d <= today.saturating_add(3660))?;
-                let start = p.start?;
+                // Bounded to the day, as `quiet`/the calendar bound it: a
+                // corrupt start (negative, or past midnight) otherwise made
+                // the paper live at the wrong time or woke days out, and a
+                // corrupt far end kept it live a full day past its start.
+                let start = p.start.filter(|s| (0..DAY).contains(s))?;
                 let end = p
                     .end
                     .filter(|end| *end > start)
                     .unwrap_or_else(|| start.saturating_add(length))
-                    .min(start.saturating_add(DAY));
+                    .min(DAY);
                 let base = (day - today) * DAY;
                 Some((
                     base.saturating_add(start),
@@ -320,14 +342,22 @@ pub(crate) fn now_of(at_ms: i64, inputs: &Inputs) -> Now {
 
     let advice =
         |slot: &ClassSlot| advice(&inputs.settings, inputs.attendance.get(&course_key(slot)));
-    let current = todays.iter().find(|s| s.start <= minute && minute < s.end);
-    let next = todays.iter().find(|s| s.start > minute);
-    let before = todays.iter().rev().find(|s| s.end <= minute);
+    let current = todays
+        .iter()
+        .find(|s| valid_slot(s) && s.start <= minute && minute < s.end);
+    let next = todays.iter().find(|s| valid_slot(s) && s.start > minute);
+    let before = todays
+        .iter()
+        .rev()
+        .find(|s| valid_slot(s) && s.end <= minute);
     let (live_class, class_wake, paper_wake) = if let Some((start, end, _)) = live_paper {
         let wake = if minute < *start { *start } else { *end };
         (None, None, Some(wake.min(minute.saturating_add(TICK))))
     } else if let Some(c) = current {
-        let then = todays.iter().find(|s| s.start >= c.end).cloned();
+        let then = todays
+            .iter()
+            .find(|s| valid_slot(s) && s.start >= c.end)
+            .cloned();
         let live = live(c, true, then, c.start, c.end, today, advice(c));
         (
             Some(live),
@@ -344,21 +374,27 @@ pub(crate) fn now_of(at_ms: i64, inputs: &Inputs) -> Now {
             None,
         )
     } else {
-        let later = days
-            .iter()
-            .find(|(d, s)| *d > today && !s.is_empty())
-            .and_then(|(d, s)| {
-                Some(
-                    d.saturating_sub(today)
-                        .saturating_mul(DAY)
-                        .saturating_add(s.first()?.start),
-                )
-            });
+        let later = days.iter().find_map(|(d, slots)| {
+            if *d <= today {
+                return None;
+            }
+            let first = slots.iter().find(|s| valid_slot(s))?;
+            Some(
+                d.saturating_sub(today)
+                    .saturating_mul(DAY)
+                    .saturating_add(first.start),
+            )
+        });
         (
             None,
-            next.map(|n| n.start)
-                .or(later)
-                .map(|m| m.saturating_sub(CLASS_LEAD)),
+            next.map(|n| n.start).or(later).map(|m| {
+                let wake = m.saturating_sub(CLASS_LEAD);
+                // Tomorrow's first class just after midnight: its lead
+                // minute is already past tonight, and a wake in the past
+                // fires at once and re-arms itself until midnight. Wake
+                // at midnight instead, when it becomes today's next class.
+                if wake <= minute { DAY } else { wake }
+            }),
             None,
         )
     };
@@ -390,10 +426,13 @@ pub(crate) fn now_of(at_ms: i64, inputs: &Inputs) -> Now {
     let quiet_wake = quiet_wake.or_else(|| {
         let roll = inputs.days.is_some()
             || inputs.exams.as_ref().is_some_and(|groups| {
-                groups
-                    .iter()
-                    .flat_map(|g| &g.papers)
-                    .any(|p| p.day.is_some_and(|d| d >= today))
+                groups.iter().flat_map(|g| &g.papers).any(|p| {
+                    // Bounded like the live papers: a corrupt far-future
+                    // day otherwise re-armed the midnight wake for good.
+                    p.day.is_some_and(|d| {
+                        (today..=today.saturating_add(CALENDAR_HORIZON_DAYS)).contains(&d)
+                    })
+                })
             });
         roll.then_some(DAY)
     });
@@ -407,8 +446,22 @@ pub(crate) fn now_of(at_ms: i64, inputs: &Inputs) -> Now {
                     // far-future day must not ride into the assistant /
                     // live update (its start_ms maths included).
                     let day = p.day.filter(|d| *d <= today.saturating_add(3660))?;
-                    let ends = p.end.or(p.start).unwrap_or(DAY);
-                    (day > today || (day == today && ends > minute)).then(|| paper(g, p, p.end))
+                    // A corrupt start/end must not ride into the assistant
+                    // as a saturated start_ms/end_ms: an invalid start
+                    // drops the paper, an invalid end reads as none.
+                    if p.start.is_some_and(|s| !(0..DAY).contains(&s)) {
+                        return None;
+                    }
+                    let end = p
+                        .end
+                        .filter(|e| *e <= DAY && p.start.is_none_or(|s| *e > s));
+                    // No usable end: the paper is on for the usual sitting
+                    // from its start (as the live paper counts it), not
+                    // over at the start minute itself.
+                    let ends = end
+                        .or_else(|| p.start.map(|s| s.saturating_add(EXAM_LENGTH).min(DAY)))
+                        .unwrap_or(DAY);
+                    (day > today || (day == today && ends > minute)).then(|| paper(g, p, end))
                 })
             })
             .collect();
@@ -522,10 +575,14 @@ fn tab_of(
         .iter()
         .flat_map(|g| &g.papers)
         .filter(|p| p.day == Some(today))
-        .any(|p| {
-            p.start.is_none_or(|s| {
-                (s.saturating_sub(EXAM_LEAD)..s.saturating_add(EXAM_TAIL)).contains(&minute)
-            })
+        .any(|p| match p.start {
+            // Untimed today: the Exams tab all day. A corrupt start past
+            // midnight is not untimed and must not claim the tab tonight.
+            None => true,
+            Some(s) => {
+                (0..DAY).contains(&s)
+                    && (s.saturating_sub(EXAM_LEAD)..s.saturating_add(EXAM_TAIL)).contains(&minute)
+            }
         });
     if exam {
         return NowTab::Exams;
@@ -664,10 +721,10 @@ fn calendar_events(
             };
             let reporting = p
                 .reporting
-                .map(|r| {
-                    let r = r.clamp(0, DAY);
-                    format!("Reporting {:02}:{:02}", r / 60, r % 60)
-                })
+                // Outside the day it is noise, not a time: clamping
+                // printed "Reporting 24:00" (or 00:00 for a negative).
+                .filter(|r| (0..DAY).contains(r))
+                .map(|r| format!("Reporting {:02}:{:02}", r / 60, r % 60))
                 .unwrap_or_default();
             let seat = p
                 .seat
@@ -720,17 +777,32 @@ fn calendar_events(
                     | CalendarMark::NoClasses
             )
     });
-    let mut by_day: BTreeMap<i32, (String, String)> = BTreeMap::new();
+    // Keyed by title too: two different marked days sharing a date (a
+    // holiday inside an exam week) are two events, not one silently
+    // dropped. Same title+date duplicates still collapse to the first.
+    let mut by_day: BTreeMap<(i32, String), String> = BTreeMap::new();
     for (day, _, title, label) in marked {
-        by_day.entry(day).or_insert((title, label));
+        by_day.entry((day, title)).or_insert(label);
+    }
+    // Runs are per title: grouping by day first interleaved two titles
+    // sharing dates (a fest inside an exam week), splitting each run at
+    // every shared day into separate calendar events.
+    let mut by_title: BTreeMap<String, Vec<(i32, String)>> = BTreeMap::new();
+    for ((day, title), label) in by_day {
+        by_title.entry(title).or_default().push((day, label));
     }
     let mut runs: Vec<(i32, i32, String, String)> = Vec::new();
-    for (day, (title, label)) in by_day {
-        match runs.last_mut() {
-            Some((_, last, t, _)) if last.checked_add(1) == Some(day) && *t == title => *last = day,
-            _ => runs.push((day, day, title, label)),
+    for (title, days) in by_title {
+        for (day, label) in days {
+            match runs.last_mut() {
+                Some((_, last, t, _)) if last.checked_add(1) == Some(day) && *t == title => {
+                    *last = day;
+                }
+                _ => runs.push((day, day, title.clone(), label)),
+            }
         }
     }
+    runs.sort_by(|a, b| (a.0, &a.2).cmp(&(b.0, &b.2)));
     events.extend(
         runs.into_iter()
             .map(|(first, last, title, label)| SyncEvent {
@@ -806,6 +878,18 @@ pub(crate) fn outing_updates(
     let was = seen.unwrap_or_default().standings;
     let mut now = SeenOutings::default();
     let mut updates = Vec::new();
+    // One update per key: a duplicated request in the cache otherwise
+    // emitted Show and Hide for the same key in one batch (the last copy
+    // is the one `now.standings` kept, so it is the one that speaks).
+    let mut seen_keys: HashSet<String> = HashSet::new();
+    let mut requests: Vec<OutingRequest> = requests
+        .into_iter()
+        .rev()
+        .filter(|request| {
+            seen_keys.insert(format!("{:?}.{}", request.kind, request.key).to_lowercase())
+        })
+        .collect();
+    requests.reverse();
     for request in requests {
         let key = format!("{:?}.{}", request.kind, request.key).to_lowercase();
         let standing = StoredStanding::from(request.standing);

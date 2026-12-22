@@ -39,8 +39,13 @@ internal fun CgpaCard(history: GradeHistory, insights: Boolean = true, modifier:
             // "NaN"/"Infinity" parse as doubles but are not a CGPA to
             // count up to, and neither is an out-of-scale drift value
             // (100, -5): those show as given, ellipsised, not animated.
-            val cgpa = history.cgpa.trim().toDoubleOrNull()?.takeIf { it.isFinite() && it in 0.0..10.0 }
-            if (cgpa == null) Text(history.cgpa.trim().ifEmpty { "—" }, style = big, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            // The count-up's final frame is fixed2, so it may only run
+            // when that is exactly what ERP printed: "9.5" must not
+            // become "9.50", and "8.755"/"9.999" must never round to a
+            // different CGPA ("8.76"/"10.00") than the printed one.
+            val printed = history.cgpa.trim()
+            val cgpa = printed.toDoubleOrNull()?.takeIf { it.isFinite() && it in 0.0..10.0 && it.fixed2() == printed }
+            if (cgpa == null) Text(printed.ifEmpty { "—" }, Modifier.testTag("grades.cgpa.value"), style = big, maxLines = 1, overflow = TextOverflow.Ellipsis)
             else CountUp(cgpa, big, Modifier.testTag("grades.cgpa.value"))
             Spacer(Modifier.height(Space.md))
             Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -67,6 +72,6 @@ internal fun CgpaCard(history: GradeHistory, insights: Boolean = true, modifier:
 private fun Stat(label: String, value: String, modifier: Modifier) {
     Column(modifier.background(MaterialTheme.colorScheme.surface.copy(alpha = 0.35f), AppTheme.shapes.tile).padding(horizontal = Space.md, vertical = 10.dp)) {
         Text(value.trim().ifEmpty { "–" }, style = MaterialTheme.typography.titleLargeEmphasized.nums(), maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text(label, style = MaterialTheme.typography.labelMediumSemiBold, color = AppTheme.tones.accentTone.onSubtle, maxLines = 1)
+        Text(label, style = MaterialTheme.typography.labelMediumSemiBold, color = AppTheme.tones.accentTone.onSubtle, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }

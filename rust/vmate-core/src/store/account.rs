@@ -66,6 +66,12 @@ struct Stored {
     sealed: Option<String>,
 }
 
+/// Whether the file names a student at all: a blank username is a torn or
+/// hand-edited file, not a signed-in account.
+fn named(stored: &Stored) -> bool {
+    !stored.username.trim().is_empty()
+}
+
 /// Whether the status is followed ([`Core::watch_account`]), and the status the shell heard
 /// last, so it hears each change once.
 #[derive(Default)]
@@ -179,34 +185,53 @@ impl Core {
     /// The saved `(username, registration_number)` without opening the password.
     #[cfg(feature = "remote-server")]
     pub(crate) fn saved_account_identity(&self) -> Option<(String, Option<String>)> {
-        let stored = self.read_stored()?;
-        Some((stored.username.clone(), stored.registration_number.clone()))
+        let stored = self.read_stored().filter(|stored| named(stored))?;
+        Some((
+            stored.username.clone(),
+            stored
+                .registration_number
+                .clone()
+                .filter(|regno| !regno.trim().is_empty()),
+        ))
     }
 
     /// The saved account's regno, without opening its password.
     pub(crate) fn saved_regno(&self) -> Option<String> {
-        self.read_stored()?.registration_number.clone()
+        self.read_stored()
+            .filter(|stored| named(stored))?
+            .registration_number
+            .clone()
+            .filter(|regno| !regno.trim().is_empty())
     }
 
     /// The regno saved for `username`; None when the saved account is another's.
     #[cfg(feature = "remote-server")]
     pub(crate) fn saved_regno_of(&self, username: &str) -> Option<String> {
         self.read_stored()
-            .filter(|stored| stored.username.eq_ignore_ascii_case(username))?
+            .filter(|stored| named(stored) && stored.username.eq_ignore_ascii_case(username))?
             .registration_number
             .clone()
+            .filter(|regno| !regno.trim().is_empty())
     }
 
     /// The saved account. It only reads: a plain-text password is sealed once, by
     /// [`Core::upgrade_account`].
     pub(crate) fn read_account(&self) -> Option<Saved> {
-        let stored = self.read_stored()?;
+        // A blank username is no account at all (a torn or hand-edited
+        // file), as an empty password or sealed text is none: it must not
+        // restore as a signed-in (or Keystore-locked) student with no name.
+        // `read_stored` still sees the file, so the upgrade seals or strips
+        // a plain password sitting in it.
+        let stored = self.read_stored().filter(|stored| named(stored))?;
         let plain = stored
             .password
             .as_deref()
             .filter(|password| !password.is_empty())
             .map(|password| SecretString::from(password.to_owned()));
-        let password = match (stored.sealed.as_deref(), &self.shared.cipher) {
+        // An empty `sealed` is no sealed text at all (a torn or hand-edited
+        // file): it must not shadow a plain password beside it.
+        let sealed = stored.sealed.as_deref().filter(|sealed| !sealed.is_empty());
+        let password = match (sealed, &self.shared.cipher) {
             (Some(sealed), Some(cipher)) => self.open_sealed(cipher.as_ref(), sealed),
             (Some(_), None) => SavedPassword::Gone,
             (None, _) => plain.map_or(SavedPassword::Gone, SavedPassword::Open),
@@ -214,7 +239,10 @@ impl Core {
         Some(Saved {
             username: stored.username.clone(),
             rejected: stored.rejected,
-            registration_number: stored.registration_number.clone(),
+            registration_number: stored
+                .registration_number
+                .clone()
+                .filter(|regno| !regno.trim().is_empty()),
             password,
         })
     }
@@ -261,6 +289,9 @@ impl Core {
             return PreparedSeal::Cipher(Some(sealed));
         }
         match cipher.seal(password.expose().to_owned()) {
+            // An empty sealed text would read back as no password at all:
+            // treat it as the Keystore failing, never write it over the file.
+            Sealing::Sealed { sealed } if sealed.is_empty() => PreparedSeal::Cipher(None),
             Sealing::Sealed { sealed } => {
                 self.shared.sealed.keep(password, &sealed);
                 PreparedSeal::Cipher(Some(sealed))
@@ -271,7 +302,9 @@ impl Core {
 
     /// The username currently saved in `account.json` without opening its sealed password.
     pub(crate) fn saved_username(&self) -> Option<String> {
-        self.read_stored().map(|stored| stored.username.clone())
+        self.read_stored()
+            .filter(|stored| named(stored))
+            .map(|stored| stored.username.clone())
     }
 
     /// Seals a password saved in plain text by an older version and writes it back; run once,
@@ -287,15 +320,21 @@ impl Core {
         // sealing path below only runs when nothing is sealed yet. Strip
         // it even if the sealed text turns out to be another phone's: the
         // student retypes, the password does not sit in plain text.
-        if self
-            .read_stored()
-            .is_some_and(|stored| stored.sealed.is_some() && stored.password.is_some())
-        {
+        if self.read_stored().is_some_and(|stored| {
+            stored
+                .sealed
+                .as_deref()
+                .is_some_and(|sealed| !sealed.is_empty())
+                && stored.password.is_some()
+        }) {
             let _file = self.lock_account();
-            if let Some(stored) = self
-                .read_stored()
-                .filter(|stored| stored.sealed.is_some() && stored.password.is_some())
-            {
+            if let Some(stored) = self.read_stored().filter(|stored| {
+                stored
+                    .sealed
+                    .as_deref()
+                    .is_some_and(|sealed| !sealed.is_empty())
+                    && stored.password.is_some()
+            }) {
                 let mut stored = (*stored).clone();
                 stored.password = None;
                 self.write(ACCOUNT, &stored);
@@ -305,7 +344,7 @@ impl Core {
         }
         let Some(plain) = self
             .read_stored()
-            .filter(|stored| stored.sealed.is_none())
+            .filter(|stored| stored.sealed.as_deref().is_none_or(str::is_empty))
             .and_then(|stored| {
                 stored
                     .password
@@ -318,6 +357,10 @@ impl Core {
         };
         // Seal outside `locks.account` so Keystore JNI never runs while holding a file lock.
         let sealed = match cipher.seal(plain.expose().to_owned()) {
+            Sealing::Sealed { sealed } if sealed.is_empty() => {
+                warn!("saved password not sealed yet: the keystore gave empty text");
+                return;
+            }
             Sealing::Sealed { sealed } => {
                 self.shared.sealed.keep(&plain, &sealed);
                 sealed
@@ -331,7 +374,12 @@ impl Core {
         let Some(stored) = self.read_stored() else {
             return;
         };
-        if stored.sealed.is_some() || stored.password.as_deref() != Some(plain.expose()) {
+        if stored
+            .sealed
+            .as_deref()
+            .is_some_and(|sealed| !sealed.is_empty())
+            || stored.password.as_deref() != Some(plain.expose())
+        {
             return;
         }
         let mut stored = (*stored).clone();
@@ -397,7 +445,8 @@ impl Core {
         if account.registration_number.is_none() {
             account.registration_number = same
                 .as_ref()
-                .and_then(|saved| saved.registration_number.clone());
+                .and_then(|saved| saved.registration_number.clone())
+                .filter(|regno| !regno.trim().is_empty());
         }
         let server_rejected = same.as_ref().is_some_and(|saved| saved.server_rejected);
         // A plain-text password from an older version, not sealed yet: kept as it is if the
@@ -481,9 +530,9 @@ impl Core {
         let Some(username) = self.student() else {
             return (None, None);
         };
-        let stored = self
-            .read_stored()
-            .filter(|stored| stored.username.eq_ignore_ascii_case(&username));
+        let stored = self.read_stored().filter(|stored| {
+            named(stored) && stored.username.eq_ignore_ascii_case(&username)
+        });
         (Some(username), stored)
     }
 

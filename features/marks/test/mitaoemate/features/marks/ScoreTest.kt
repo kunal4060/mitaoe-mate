@@ -3,6 +3,7 @@ package mitaoemate.features.marks
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class ScoreTest {
     @Test
@@ -358,11 +359,112 @@ class ScoreTest {
     }
 
     @Test
+    fun knownShareReevaluationBeatsUnknownMaxAttempt() {
+        // 15 with no usable Max may be 15%: it must not displace a
+        // known 10/20 on obtained alone and turn the percent unknown
+        // (the Rust core's better_attempt keeps the known share).
+        val unknownReeval = marksTotals(
+            listOf(
+                ComponentScore(obtained = 10.0, max = 20.0, key = "mse"),
+                ComponentScore(obtained = 15.0, max = null, key = "mse", reevaluation = true),
+            ),
+        )
+        assertEquals(10.0, unknownReeval.obtained)
+        assertEquals(50.0, unknownReeval.percent)
+        val unknownBase = marksTotals(
+            listOf(
+                ComponentScore(obtained = 15.0, max = null, key = "mse"),
+                ComponentScore(obtained = 10.0, max = 20.0, key = "mse", reevaluation = true),
+            ),
+        )
+        assertEquals(10.0, unknownBase.obtained)
+        assertEquals(50.0, unknownBase.percent)
+    }
+
+    @Test
+    fun totalsDoNotDependOnListingOrder() {
+        // Float addition is not associative: 1e16 + 1 + 1 loses both
+        // 1s, 1 + 1 + 1e16 keeps them; the same rows permuted must
+        // give the same total.
+        val rows = listOf(
+            ComponentScore(obtained = 1e16, max = 1e16, key = "a"),
+            ComponentScore(obtained = 1.0, max = 1.0, key = "b"),
+            ComponentScore(obtained = 1.0, max = 1.0, key = "c"),
+        )
+        assertEquals(
+            marksTotals(rows).obtained,
+            marksTotals(rows.reversed()).obtained,
+        )
+        assertEquals(10000000000000002.0, marksTotals(rows).obtained)
+    }
+
+    @Test
+    fun baseKeyKeepsSupplementaryPlaneLetters() {
+        // Deseret 𐐨 is a surrogate pair: per-Char folding erased it,
+        // merging distinct titles while the Rust core keeps it.
+        assertEquals("quiz 𐐨", "Quiz-𐐨".baseKey())
+        assertEquals("quiz", "Quiz".baseKey())
+        assertEquals("𐐨", "𐐨 (Re-evaluation)".baseKey())
+    }
+
+    @Test
     fun overflowingComponentPercentIsStrongNotUnposted() {
         val component = ComponentScore(obtained = 1.0, max = Double.MIN_VALUE, key = "a")
         assertEquals(
             mitaoemate.core.ScoreBand.STRONG,
             component.displayBand,
         )
+    }
+
+    @Test
+    fun baseKeyKeepsCombiningMarksAndSymbolTitles() {
+        // Matras/virama are part of the letter: dropping them keyed
+        // "परीक्षा" as "प र क ष" and merged titles differing only in a
+        // matra, so a re-evaluation could fold into the wrong base.
+        assertEquals("परीक्षा", "परीक्षा".baseKey())
+        assertTrue("परीक्षा".baseKey() != "परिक्षा".baseKey())
+        assertEquals("परीक्षा", "परीक्षा (Re-evaluation)".baseKey())
+        // A symbol-only title folded to an empty key, which never folds
+        // its re-evaluation in and double-counts the component.
+        assertEquals("★", "★".baseKey())
+        assertEquals("★", "★ (Re-evaluation)".baseKey())
+        val totals = marksTotals(
+            listOf(
+                ComponentScore(obtained = 10.0, max = 20.0, key = "★".baseKey()),
+                ComponentScore(
+                    obtained = 15.0, max = 20.0,
+                    key = "★ (Re-evaluation)".baseKey(), reevaluation = true,
+                ),
+            ),
+        )
+        assertEquals(1, totals.components)
+        assertEquals(15.0, totals.obtained)
+    }
+
+    @Test
+    fun overflowingCoursePercentIsStrongNotUnposted() {
+        // The component band already reads an overflowing ratio as
+        // STRONG; the course band read the same totals as NOT_POSTED
+        // because percent is null on overflow.
+        val ratio = marksTotals(
+            listOf(ComponentScore(obtained = 1.0, max = Double.MIN_VALUE, key = "a")),
+        )
+        assertNull(ratio.percent)
+        assertEquals(mitaoemate.core.ScoreBand.STRONG, ratio.displayBand)
+        val sum = marksTotals(
+            listOf(
+                ComponentScore(obtained = 1e308, max = 10.0, key = "a"),
+                ComponentScore(obtained = 1e308, max = 10.0, key = "b"),
+            ),
+        )
+        assertEquals(mitaoemate.core.ScoreBand.STRONG, sum.displayBand)
+        // An infinite max sum is genuinely unknown (could be 50%).
+        val unknown = marksTotals(
+            listOf(
+                ComponentScore(obtained = 1e308, max = 1e308, key = "a"),
+                ComponentScore(obtained = 0.0, max = 1e308, key = "b"),
+            ),
+        )
+        assertEquals(mitaoemate.core.ScoreBand.NOT_POSTED, unknown.displayBand)
     }
 }

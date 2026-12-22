@@ -39,3 +39,29 @@ fn remove_keeps_more_and_move_clamps() {
     );
     assert_eq!(nav_tabs_move(default.clone(), "nope".into(), 0), default);
 }
+
+#[test]
+fn edits_normalise_an_unclean_list() {
+    // Duplicates, blanks, padding and a missing "more" never survive an edit.
+    let messy = tabs(&[" timetable ", "timetable", "", "attendance"]);
+    assert_eq!(
+        nav_tabs_add(messy.clone(), " marks ".into()),
+        tabs(&["timetable", "attendance", "marks", "more"])
+    );
+    assert_eq!(
+        nav_tabs_remove(messy.clone(), " timetable ".into()),
+        tabs(&["attendance", "more"])
+    );
+    assert_eq!(
+        nav_tabs_remove(messy.clone(), "more".into()),
+        tabs(&["timetable", "attendance", "more"])
+    );
+    assert_eq!(
+        nav_tabs_move(messy, " attendance ".into(), 0),
+        tabs(&["attendance", "timetable", "more"])
+    );
+    assert_eq!(
+        nav_tabs_add(tabs(&["a", "more"]), "  ".into()),
+        tabs(&["a", "more"])
+    );
+}

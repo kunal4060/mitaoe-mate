@@ -181,6 +181,14 @@ fn registry_is_22_active_pages_without_disabled_or_payment() {
         popup_of: None,
     };
     assert!(payment.is_excluded());
+    // A payment tab/widget behind a benign menu label is excluded
+    // too: every label that can route the fetch is checked.
+    let mut payment_tab = page("fees");
+    payment_tab.nav.tab_label = Some("Pay Now");
+    assert!(payment_tab.is_excluded());
+    let mut payment_widget = page("dashboard");
+    payment_widget.nav.dashboard_widget = Some("Online Payment");
+    assert!(payment_widget.is_excluded());
     let mut hostel = page("fees");
     hostel.name = "hostel_fees";
     assert!(hostel.is_excluded());
@@ -259,21 +267,19 @@ fn planner_without_term_sweeps_globals_only() {
         ],
         "only global pages are plannable without a term"
     );
-    // 22 active pages = 7 globals planned + 13 term-scoped plain
-    // pages skipped NoTerm + 2 popups deferred (their parents are
-    // term-scoped and no course codes are known without a term).
+    // 22 active pages = 7 globals planned + 15 term-scoped pages
+    // (13 plain + 2 popups) skipped NoTerm. The popups are skipped,
+    // not deferred: without a term the executor could never expand
+    // them either, so deferring would misreport them as postponed.
     assert_eq!(
         plan.skipped
             .iter()
             .filter(|skipped| skipped.reason == SkipReason::NoTerm)
             .count(),
-        13,
+        15,
         "every term-scoped page is skipped, never guessed into a term"
     );
-    assert_eq!(
-        plan.deferred_popups,
-        ["attendance_history", "internal_marks_detail"]
-    );
+    assert!(plan.deferred_popups.is_empty());
 }
 
 #[test]
@@ -508,6 +514,10 @@ fn first_sweep_stores_every_page_and_expands_popups_after_parents() {
     assert_eq!(report.outcomes.len(), 26, "{:?}", report.outcomes);
     assert_eq!(report.stored_count(), 26, "{:?}", report.outcomes);
     assert_eq!(report.failed_count(), 0);
+    assert!(
+        report.deferred_popups.is_empty(),
+        "both popups expanded from their freshly stored parents"
+    );
     assert!(report.changes.is_empty(), "first fetch primes the inbox");
     assert_eq!(transport.calls.len(), 26);
     assert!(
@@ -799,11 +809,11 @@ fn stale_generation_sweep_cannot_roll_the_cache_back() {
     assert_eq!(envelope.stamp.fetched_at_unix, NOW);
 }
 
-/// A `SweepStore` with a persistent generation counter, standing in
-/// for the `cache_io` counter file (module docs' seam): the counter
+/// A `SweepStore` with an in-memory generation counter cell: the
 /// cell outlives the store wrapper, so building a fresh wrapper over
-/// the same cell + filesystem simulates an app restart. Reserve/
-/// observe/floor failures are injectable.
+/// the same cell + filesystem simulates an app restart, and reserve/
+/// observe/floor failures are injectable. The real counter file is
+/// exercised separately over `NamespacedCache` below.
 struct CounterStore<'a> {
     inner: NamespacedCache<'a>,
     counter: Arc<Mutex<Option<u64>>>,
@@ -1039,5 +1049,143 @@ fn core_sweep_is_identity_gated_before_any_fetch() {
         fs.read_raw("/sim/erp-sweep-signed-out/erp-pages/real/fees.json")
             .is_none(),
         "signed out: nothing written"
+    );
+}
+
+#[test]
+fn keep_existing_auth_kinds_all_abort_the_sweep() {
+    // The guard folds auth failures over a good cache into
+    // KeepExisting: SessionExpired by name, the rest as Failed(kind).
+    // Every auth kind aborts; drift/empty/network/server do not.
+    assert_eq!(
+        keep_reason_abort(KeepReason::SessionExpired),
+        Some(FailureKind::SessionExpired)
+    );
+    for kind in [
+        FailureKind::CaptchaRequired,
+        FailureKind::CaptchaWrong,
+        FailureKind::LockedOut,
+        FailureKind::InvalidCredentials,
+        FailureKind::PasswordExpired,
+    ] {
+        assert_eq!(keep_reason_abort(KeepReason::Failed(kind)), Some(kind));
+    }
+    for reason in [
+        KeepReason::Drift,
+        KeepReason::EmptyOverNonEmpty,
+        KeepReason::Failed(FailureKind::Network),
+        KeepReason::Failed(FailureKind::Server),
+        KeepReason::Failed(FailureKind::Drift),
+        KeepReason::Failed(FailureKind::Other),
+    ] {
+        assert_eq!(keep_reason_abort(reason), None, "{reason:?}");
+    }
+}
+
+#[test]
+fn real_counter_file_burns_on_abort_and_survives_restart() {
+    // The landed cache_io counter, through NamespacedCache (no fake
+    // cell): prime, abort (burns 2, stores nothing), restart with a
+    // fresh wrapper over the same filesystem, and the next sweep
+    // must derive 3 — never reuse the burned 2.
+    let fs = InMemoryFs::new();
+    let mut transport = MockTransport::default();
+    let prime = run_sweep(&cache(&fs), &mut transport, &request(NOW));
+    assert_eq!(prime.generation, SyncGeneration(1));
+    assert!(
+        fs.read_raw("/data/erp-pages/real/sweep-generation.json")
+            .is_some(),
+        "counter persisted inside the namespace root"
+    );
+
+    transport.script("dashboard", Err(ErpError::SessionExpired));
+    let aborted = run_sweep(&cache(&fs), &mut transport, &request(NOW + 8 * DAY));
+    assert_eq!(aborted.generation, SyncGeneration(2));
+    assert_eq!(aborted.stored_count(), 0);
+
+    transport.scripted.clear();
+    let restarted = run_sweep(&cache(&fs), &mut transport, &request(NOW + 8 * DAY));
+    assert_eq!(restarted.generation, SyncGeneration(3));
+    assert_eq!(restarted.stored_count(), 26);
+
+    // A supplied generation is observed into the same file.
+    let mut supplied = request(NOW + 16 * DAY);
+    supplied.generation = Some(SyncGeneration(40));
+    supplied.mode = SweepMode::ForceAll;
+    run_sweep(&cache(&fs), &mut transport, &supplied);
+    let derived = run_sweep(&cache(&fs), &mut transport, &request(NOW + 24 * DAY));
+    assert_eq!(derived.generation, SyncGeneration(41));
+}
+
+#[test]
+fn course_codes_keep_blanks_for_the_refusal_record() {
+    let payload: Value = serde_json::json!({
+        "courses": [
+            {"course_code": "MOCK301"},
+            {"course_code": ""},
+            {"course_code": "  "},
+            {"course_name": "No code"},
+            {"course_code": 42}
+        ]
+    });
+    assert_eq!(course_codes(&payload), ["MOCK301", "", "  "]);
+}
+
+#[test]
+fn inbox_diff_duplicate_course_is_one_change() {
+    let old: Value = serde_json::json!({
+        "summary": {"percent": 80.0},
+        "courses": [{"course_code": "MOCK301", "erp_percent": 80.0}]
+    });
+    let new: Value = serde_json::json!({
+        "summary": {"percent": 80.0},
+        "courses": [
+            {"course_code": "MOCK301", "erp_percent": 90.0},
+            {"course_code": "MOCK301", "erp_percent": 90.0}
+        ]
+    });
+    assert_eq!(diff_inbox("attendance", Some(&old), &new).len(), 1);
+}
+
+#[test]
+fn inbox_diff_duplicates_and_titleless_notices_do_not_suppress_changes() {
+    // Duplicated old course rows: the first row is the percent the
+    // change is measured from (matching the new side), not the last.
+    let old: Value = serde_json::json!({
+        "summary": {"percent": 80.0},
+        "courses": [
+            {"course_code": "MOCK301", "erp_percent": 80.0},
+            {"course_code": "MOCK301", "erp_percent": 90.0}
+        ]
+    });
+    let new: Value = serde_json::json!({
+        "summary": {"percent": 80.0},
+        "courses": [{"course_code": "MOCK301", "erp_percent": 90.0}]
+    });
+    assert_eq!(
+        diff_inbox("attendance", Some(&old), &new),
+        [InboxChange::AttendancePercentChanged {
+            course_code: "MOCK301".to_string(),
+            course_name: None,
+            old_percent: Some(80.0),
+            new_percent: Some(90.0),
+        }]
+    );
+    // A title-less notice row carrying an id must not consume the
+    // identity of the titled row with the same id behind it.
+    let old: Value = serde_json::json!({"notices": []});
+    let new: Value = serde_json::json!({
+        "notices": [
+            {"id": "n1", "date": "2026-12-20"},
+            {"id": "n1", "title": "Fresh", "date": "2026-12-20"}
+        ]
+    });
+    assert_eq!(
+        diff_inbox("notices", Some(&old), &new),
+        [InboxChange::NewNotice {
+            id: Some("n1".to_string()),
+            title: "Fresh".to_string(),
+            date: Some("2026-12-20".to_string()),
+        }]
     );
 }

@@ -748,6 +748,17 @@ impl Settings {
         // raising Max again restores the floor the student picked.
         if key == TunableKey::FetchLanesMin {
             value.min(self.tunable(TunableKey::FetchLanesMax))
+        } else if key == TunableKey::FetchLanes {
+            // Same honesty for the starting lanes: the queue clamps its
+            // limit into `lanes_min..=lanes_max` (the max winning when they
+            // cross), so a start of 10 under a floor of 40 — or over a
+            // ceiling of 1 — never actually runs at 10. Read the effective
+            // start here so the row shows what runs; the stored start is
+            // left as set for when the floor/ceiling move back.
+            value.clamp(
+                self.tunable(TunableKey::FetchLanesMin),
+                self.tunable(TunableKey::FetchLanesMax),
+            )
         } else {
             value
         }
@@ -765,9 +776,11 @@ impl Settings {
 
     /// The mess timings, Breakfast to Dinner.
     pub fn mess_windows(&self) -> Vec<MealWindow> {
-        self.mess_timings
-            .clone()
-            .unwrap_or_else(default_meal_windows)
+        // Validated again here, not only on set/load: the fields are
+        // public (FFI), so an in-memory empty/out-of-order list must read
+        // as the defaults, not pin the meal lookup or pass an empty list
+        // to the menu/tab code as "your timings".
+        valid_mess_timings(self.mess_timings.clone()).unwrap_or_else(default_meal_windows)
     }
 }
 
@@ -798,8 +811,22 @@ impl Settings {
                 self.avatar_path = value.filter(|v| is_avatar_name(v));
             }
             SettingChange::NavTabs { ids } => self.nav_tabs = normalize_nav_tabs(ids),
-            SettingChange::DeveloperEnabled { value } => self.developer_enabled = value,
-            SettingChange::InspectTraffic { value } => self.inspect_traffic = value,
+            SettingChange::DeveloperEnabled { value } => {
+                self.developer_enabled = value;
+                // Inspect traffic (proxy + user-CA trust) must not outlive
+                // the Developer unlock it belongs to (see ForgetStudent):
+                // turning Developer off turns it off too, rather than
+                // leaving it running with its switch hidden.
+                if !value {
+                    self.inspect_traffic = false;
+                }
+            }
+            // Likewise it cannot be turned on without the unlock: a
+            // caller (or a restored value, below) must not enable proxy /
+            // user-CA trust on a phone that never unlocked Developer.
+            SettingChange::InspectTraffic { value } => {
+                self.inspect_traffic = value && self.developer_enabled
+            }
             SettingChange::HttpEngine { value } => self.http_engine = value,
             SettingChange::BackgroundSync { value } => self.background_sync = value,
             SettingChange::LiveUpdates { value } => self.live_updates = value,
@@ -832,7 +859,7 @@ impl Settings {
                 self.mess_sheet = bounded_text(value, MAX_TEXT_BYTES)
             }
             SettingChange::DesignConfig { value } => {
-                self.design_config = bounded_text(value, MAX_DESIGN_CONFIG_BYTES);
+                self.design_config = bounded_design_text(value);
             }
             SettingChange::Notifies { kind, on } => {
                 if on {
@@ -850,7 +877,13 @@ impl Settings {
                     self.live_updates_off.sort();
                 }
             }
-            SettingChange::Switch { key, value } => *self.switch_mut(key) = value,
+            SettingChange::Switch { key, value } => {
+                if key == SwitchKey::InspectTraffic {
+                    self.inspect_traffic = value && self.developer_enabled;
+                } else {
+                    *self.switch_mut(key) = value;
+                }
+            }
             SettingChange::Tunable { key, value } => {
                 let spec = key.spec();
                 match value.map(|v| v.clamp(spec.min, spec.max)) {
@@ -1321,7 +1354,7 @@ impl From<&Settings> for StoredSettings {
             avatar_path: confined_avatar_path(s.avatar_path.clone()),
             nav_tabs: normalize_nav_tabs(s.nav_tabs.clone()),
             developer_enabled: s.developer_enabled,
-            inspect_traffic: s.inspect_traffic,
+            inspect_traffic: s.inspect_traffic && s.developer_enabled,
             http_engine: s.http_engine,
             background_sync: s.background_sync,
             live_updates: s.live_updates,
@@ -1349,7 +1382,7 @@ impl From<&Settings> for StoredSettings {
             tuned,
             mess_timings: valid_mess_timings(s.mess_timings.clone()),
             mess_sheet: bounded_text(s.mess_sheet.clone(), MAX_TEXT_BYTES),
-            design_config: bounded_text(s.design_config.clone(), MAX_DESIGN_CONFIG_BYTES),
+            design_config: bounded_design_text(s.design_config.clone()),
         }
     }
 }
@@ -1403,7 +1436,7 @@ impl From<StoredSettings> for Settings {
             avatar_path: confined_avatar_path(stored.avatar_path),
             nav_tabs: normalize_nav_tabs(stored.nav_tabs),
             developer_enabled: stored.developer_enabled,
-            inspect_traffic: stored.inspect_traffic,
+            inspect_traffic: stored.inspect_traffic && stored.developer_enabled,
             http_engine: stored.http_engine,
             background_sync: stored.background_sync,
             live_updates: stored.live_updates,
@@ -1429,7 +1462,7 @@ impl From<StoredSettings> for Settings {
             tuned,
             mess_timings: valid_mess_timings(stored.mess_timings),
             mess_sheet: bounded_text(stored.mess_sheet, MAX_TEXT_BYTES),
-            design_config: bounded_text(stored.design_config, MAX_DESIGN_CONFIG_BYTES),
+            design_config: bounded_design_text(stored.design_config),
         }
     }
 }
@@ -1458,6 +1491,7 @@ pub fn normalize_nav_tabs(ids: impl IntoIterator<Item = String>) -> Vec<String> 
         // file's one huge id would ride every snapshot and persist.
         if trimmed.is_empty()
             || trimmed.len() > NAV_TAB_ID_MAX_BYTES
+            || has_spoof_format(trimmed)
             || clean.iter().any(|existing: &String| existing == trimmed)
         {
             continue;
@@ -1524,9 +1558,47 @@ fn non_blank(value: Option<String>) -> Option<String> {
     value.filter(|v| !v.trim().is_empty())
 }
 
+/// Bidi override/isolate and directional-mark characters: not
+/// `char::is_control` (they are format characters), but they reorder how
+/// the text around them renders, so a restored/tampered value carrying
+/// one can spoof a row's text (a student id, a sheet name, a nav tab)
+/// wherever it is shown. Zero-width joiner/non-joiner stay allowed:
+/// Indic script names legitimately carry them.
+fn has_spoof_format(value: &str) -> bool {
+    value.chars().any(|c| {
+        matches!(
+            c,
+            '\u{061c}'
+                | '\u{200e}'
+                | '\u{200f}'
+                | '\u{202a}'..='\u{202e}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{feff}'
+        )
+    })
+}
+
 /// [`non_blank`], and at most `max` bytes: see [`MAX_TEXT_BYTES`].
+/// Control characters drop the value too: these are tokens, ids and a
+/// contact number, none of which legitimately carries a newline — kept,
+/// a restored/tampered value could forge log lines or spoof a row's text
+/// wherever it is shown or logged. So do bidi format characters
+/// ([`has_spoof_format`]).
 fn bounded_text(value: Option<String>, max: usize) -> Option<String> {
-    non_blank(value).filter(|v| v.len() <= max)
+    non_blank(value)
+        .filter(|v| v.len() <= max && !v.chars().any(char::is_control) && !has_spoof_format(v))
+}
+
+/// The design config: [`bounded_text`] with its own bound, except that
+/// JSON whitespace (`\n`, `\r`, `\t`) is legitimate in a pretty-printed
+/// encode; other control characters still drop it.
+fn bounded_design_text(value: Option<String>) -> Option<String> {
+    non_blank(value).filter(|v| {
+        v.len() <= MAX_DESIGN_CONFIG_BYTES
+            && !v
+                .chars()
+                .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+    })
 }
 
 /// Mess timings the meal lookup can use: 1–4 windows (a legacy file may hold
@@ -1566,13 +1638,24 @@ fn valid_download_folder(folder: DownloadFolder) -> DownloadFolder {
                 let (authority, path) = rest.split_once('/')?;
                 let document = path.strip_prefix("tree/")?;
                 (!authority.is_empty()
-                    && !authority.contains(['@', ':', '?', '#'])
-                    && !document.is_empty())
+                    && !authority.contains(['@', ':', '?', '#', '\\'])
+                    // The picker mints `tree/<document id>` with the id
+                    // percent-encoded: a leading `/` is an empty id with
+                    // extra path, and a backslash is no URI the picker
+                    // writes — neither names a folder downloads can use.
+                    && !document.is_empty()
+                    && !document.starts_with('/')
+                    && !document.contains('\\'))
                 .then_some(())
             });
             match tree {
+                // ASCII only: the picker mints an authority plus a
+                // percent-encoded document id, so a raw non-ASCII byte
+                // (a bidi override in the folder label, say) is no URI
+                // it wrote.
                 Some(())
                     if uri.len() <= MAX_DOWNLOAD_URI_BYTES
+                        && uri.is_ascii()
                         && !uri.chars().any(|c| {
                             c.is_whitespace() || c.is_control() || c == '?' || c == '#'
                         }) =>
@@ -1586,17 +1669,13 @@ fn valid_download_folder(folder: DownloadFolder) -> DownloadFolder {
     }
 }
 
-/// Sync health with a reachable miss count: two misses in a row pause sync,
-/// so an active count above one is unreachable in the app and only arrives
-/// from a tampered/restored `sync_otp_misses` — where a huge count would
-/// overflow the next `otp_misses + 1`. Clamp it to one short of pausing.
+/// Sync health with a reachable miss count: that many misses in a row
+/// pause sync, so a higher active count is unreachable in the app and
+/// only arrives from a tampered/restored `sync_otp_misses` — where a
+/// huge count would overflow the next `otp_misses + 1`. The bound lives
+/// in `sync_health` ([`SyncHealth::reachable`]), not restated here.
 fn valid_sync_health(health: SyncHealth) -> SyncHealth {
-    match health {
-        SyncHealth::Active { otp_misses } => SyncHealth::Active {
-            otp_misses: otp_misses.min(1),
-        },
-        paused => paused,
-    }
+    health.reachable()
 }
 
 fn valid_display_size(value: i32) -> i32 {
@@ -1626,7 +1705,7 @@ fn dedup_sorted(items: Vec<String>) -> Vec<String> {
             break;
         }
         let item = item.trim();
-        if !item.is_empty() && item.len() <= WRAPPED_ID_MAX_BYTES {
+        if !item.is_empty() && item.len() <= WRAPPED_ID_MAX_BYTES && !has_spoof_format(item) {
             out.insert(item.to_owned());
         }
     }

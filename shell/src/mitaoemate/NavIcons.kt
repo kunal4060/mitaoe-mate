@@ -258,8 +258,11 @@ private fun autoFilledIcon(icon: ImageVector): ImageVector {
                         pathData = node.pathData,
                         pathFillType = node.pathFillType,
                         name = node.name,
-                        fill = if (closed) node.fill ?: node.stroke ?: Black else node.fill,
-                        fillAlpha = if (closed && node.fill == null) 0.34f else node.fillAlpha,
+                        // A closed path with neither fill nor stroke renders
+                        // nothing in the source icon; inventing a black fill
+                        // would make an invisible path appear when selected.
+                        fill = if (closed) node.fill ?: node.stroke else node.fill,
+                        fillAlpha = if (closed && node.fill == null && node.stroke != null) 0.34f else node.fillAlpha,
                         stroke = node.stroke,
                         strokeAlpha = node.strokeAlpha,
                         strokeLineWidth = if (node.strokeLineWidth > 0f) node.strokeLineWidth * 1.25f else node.strokeLineWidth,

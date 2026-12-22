@@ -17,7 +17,9 @@ fun IconButton(icon: ImageVector, onPress: (() -> Unit)?, label: String, modifie
 
 @Composable
 fun IconButton(onPress: (() -> Unit)?, label: String, modifier: Modifier = Modifier, content: @Composable () -> Unit) =
-    AppTheme.design.controls.IconAction(onPress, label, modifier.focusRing().minimumInteractiveComponentSize(), IconActionKind.Outline, content)
+    // A blank label (a dynamic name that arrived empty) is a nameless
+    // TalkBack button stop in every renderer; "Button" at least says so.
+    AppTheme.design.controls.IconAction(onPress, label.ifBlank { "Button" }, modifier.focusRing().minimumInteractiveComponentSize(), IconActionKind.Outline, content)
 
 @Composable
 fun IconAction(
@@ -26,7 +28,7 @@ fun IconAction(
     label: String,
     modifier: Modifier = Modifier,
     kind: IconActionKind = IconActionKind.Plain,
-) = AppTheme.design.controls.IconAction(onPress, label, modifier.focusRing().minimumInteractiveComponentSize(), kind) { Icon(icon, null, Modifier.size(18.dp)) }
+) = IconAction(onPress, label, modifier, kind) { Icon(icon, null, Modifier.size(18.dp)) }
 
 @Composable
 fun IconAction(
@@ -35,4 +37,4 @@ fun IconAction(
     modifier: Modifier = Modifier,
     kind: IconActionKind = IconActionKind.Plain,
     content: @Composable () -> Unit,
-) = AppTheme.design.controls.IconAction(onPress, label, modifier.focusRing().minimumInteractiveComponentSize(), kind, content)
+) = AppTheme.design.controls.IconAction(onPress, label.ifBlank { "Button" }, modifier.focusRing().minimumInteractiveComponentSize(), kind, content)

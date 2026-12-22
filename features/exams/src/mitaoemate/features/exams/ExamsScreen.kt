@@ -21,6 +21,7 @@ import mitaoemate.data.demo
 import mitaoemate.data.istDay
 import mitaoemate.data.istMinute
 import mitaoemate.data.rememberPage
+import mitaoemate.data.username
 import mitaoemate.observability.Log
 import mitaoemate.observability.StateRegistry
 import mitaoemate.observability.flow
@@ -47,15 +48,22 @@ fun ExamsScreen() {
     // silently apply to a same-named group/paper in this one.
     // Selected too: viewed is "" for the default semester, so a default
     // change alone must not carry a same-named pick into the new semester.
-    var picked by rememberSaveable(viewed, SemesterChoice.selected) { mutableStateOf<String?>(null) }
-    var expanded by rememberSaveable(viewed, SemesterChoice.selected) { mutableStateOf(listOf<String>()) }
+    val account = AppStore.view.account
+    // Account in the keys too: a pick/expansion must not carry into
+    // another account's same-named group/paper.
+    var picked by rememberSaveable(viewed, SemesterChoice.selected, account.username) { mutableStateOf<String?>(null) }
+    var expanded by rememberSaveable(viewed, SemesterChoice.selected, account.username) { mutableStateOf(listOf<String>()) }
     Column(Modifier.fillMaxSize()) {
         DemoDataLabel(Modifier.padding(start = Space.sm, end = Space.sm, top = Space.xs, bottom = Space.xs))
         // Improvement Exam Registration write seam: demo disabled
         // unconditionally, and no FFI gateway is wired yet, so the
-        // entry renders disabled (ImprovementExamSeam.kt).
+        // entry renders disabled (ImprovementExamSeam.kt). Identity
+        // as well as standing, as DemoDataLabel judges it: during
+        // sign-in the account can name the demo user before its
+        // standing flips to Demo, and standing alone would enable
+        // the entry for the demo account once a gateway is wired.
         ImprovementExamEntry(
-            demo = AppStore.view.account.demo,
+            demo = account.demo || account.username.equals("DEMO2026", ignoreCase = true),
             gateway = null,
             onOpen = {},
         )
@@ -89,7 +97,12 @@ fun ExamsScreen() {
                 picked = name
                 flow("exams.filter") { id -> Log.info("ui.exams", "exam $name (swipe)", id, mapOf("exam" to name, "by" to "swipe")) }
             }
-            val lists = remember(groups.size) { List(groups.size) { LazyListState() } }
+            // Keyed by semester/account as well as size: same-sized
+            // groups in another semester (or account) must not inherit
+            // this one's scroll offsets and open mid-list.
+            val lists = remember(viewed, SemesterChoice.selected, account.username, groups.size) {
+                List(groups.size) { LazyListState() }
+            }
             ScrollToTopOnReselect(lists[pager.currentPage.coerceIn(0, groups.lastIndex)])
             val group = groups[pager.settledPage.coerceIn(0, groups.lastIndex)]
             LaunchedEffect(data, group, expanded, done) {
@@ -122,7 +135,10 @@ fun ExamsScreen() {
                         groups[pager.targetPage.coerceIn(0, groups.lastIndex)].name,
                         onSelect = { name ->
                             picked = name
-                            scope.launch { pager.animateScrollToPage(groups.indexOfFirst { it.name == name }) }
+                            // Guard -1: a refresh between composition and tap
+                            // could remove the group; animateScrollToPage(-1) throws.
+                            val index = groups.indexOfFirst { it.name == name }
+                            if (index >= 0) scope.launch { pager.animateScrollToPage(index) }
                             scope.logAction("exams.filter", "ui.exams", "exam $name", mapOf("exam" to name, "by" to "tap"))
                         },
                         tag = "exams.filter",
@@ -176,7 +192,11 @@ fun ExamsScreen() {
                                 flow("exams.$what") { f -> Log.info("ui.exams", "$what ${paper.key}", f, mapOf("exam" to g.name, "paper" to paper.key)) }
                             }
                         },
-                        Modifier.testTag("exams.list.${g.name.tagKey()}"),
+                        // Index included: distinct names can share a
+                        // tagKey ("CAT 1" / "CAT-1") and adjacent pager
+                        // pages compose together, so the tag alone
+                        // would be ambiguous.
+                        Modifier.testTag("exams.list.$i.${g.name.tagKey()}"),
                     )
                 }
             }
@@ -184,4 +204,10 @@ fun ExamsScreen() {
     }
 }
 
-internal fun String.tagKey() = lowercase().replace(' ', '-')
+/**
+ * Test-tag segment for a served group name: any whitespace run
+ * (spaces, tabs, newlines a parser can leave in a heading) becomes
+ * one hyphen and the ends are trimmed, so " CAT\t1 " and "CAT 1"
+ * tag alike instead of carrying raw whitespace into the tag.
+ */
+internal fun String.tagKey() = lowercase().trim().replace(Regex("\\s+"), "-")

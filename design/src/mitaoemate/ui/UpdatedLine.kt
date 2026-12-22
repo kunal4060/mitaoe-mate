@@ -28,7 +28,9 @@ fun UpdatedLine(updatedAt: Long, refreshing: Boolean, modifier: Modifier = Modif
         }
         Text(
             when {
-                refreshing -> busy
+                // A blank busy label (caller had no activity text) still says
+                // what the spinner means instead of showing an empty line.
+                refreshing -> busy.ifBlank { "Updating…" }
                 // Clamp before scaling, as ago() does: a corrupt seconds stamp past
                 // MAX/1000 wrapped negative and read as a date in the distant past.
                 updatedAt > 0 -> "Updated ${relativeTime(updatedAt.coerceAtMost(Long.MAX_VALUE / 1000) * 1000, now)}"

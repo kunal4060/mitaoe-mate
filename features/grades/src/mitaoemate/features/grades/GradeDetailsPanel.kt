@@ -59,18 +59,26 @@ internal fun GradeDetailsPanel(course: GradeCourse, details: GradeDetails?, load
             }
             return@Column
         }
-        if (details.cutoffs.isNotEmpty()) {
+        // A cut-off/section with nothing in it is drift: it rendered an
+        // empty chip / blank header row and suppressed the
+        // "No breakdown published yet" message below.
+        val cutoffs = details.cutoffs.filter { it.grade.isNotBlank() || it.range.isNotBlank() }
+        val sections = details.sections.filter { it.title.isNotBlank() || it.total.isNotBlank() || it.marks.isNotEmpty() }
+        if (cutoffs.isNotEmpty()) {
             Label(listOf("Grade cut-offs", course.gradingType).filter { it.isNotBlank() }.joinToString(" · "), Modifier.padding(top = Space.md, bottom = Space.sm))
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 // Normalised compare, like GradeBadge/gradeTone: a
                 // cached "a " must still highlight against course "A".
-                details.cutoffs.forEach { Cutoff(it, achieved = course.grade.trim().uppercase().takeIf { g -> g.isNotEmpty() && g != "-" } == it.grade.trim().uppercase()) }
+                cutoffs.forEach { Cutoff(it, achieved = course.grade.trim().uppercase().takeIf { g -> g.isNotEmpty() && g != "-" } == it.grade.trim().uppercase()) }
             }
         }
         val insights = Settings.current.calculatedInsights
         // With no sections the grand total is the only figure there is, so it
         // shows even with insights on; otherwise it is the non-insights total.
-        if (details.grandTotal.isNotBlank() && (details.sections.isEmpty() || (!insights && details.sections.size > 1))) {
+        // Insights replaces the grand total with weighted section totals;
+        // when every section total is blank that replacement shows
+        // nothing, so the grand total is still the only figure there is.
+        if (details.grandTotal.isNotBlank() && (sections.isEmpty() || (!insights && sections.size > 1) || (insights && sections.all { it.total.isBlank() }))) {
             Row(Modifier.fillMaxWidth().padding(top = Space.md), verticalAlignment = Alignment.CenterVertically) {
                 Label("Grand total", Modifier.weight(1f))
                 // Width-capped: a drift-length total must ellipsise
@@ -78,12 +86,12 @@ internal fun GradeDetailsPanel(course: GradeCourse, details: GradeDetails?, load
                 Text(details.grandTotal.trim(), Modifier.widthIn(max = 160.dp), style = MaterialTheme.typography.labelMediumSemiBold.nums(), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
-        details.sections.forEach { section ->
+        sections.forEach { section ->
             Row(Modifier.fillMaxWidth().padding(top = Space.lg, bottom = Space.xs), verticalAlignment = Alignment.CenterVertically) {
-                Label(section.title, Modifier.weight(1f))
+                Label(section.title.ifBlank { "Section" }, Modifier.weight(1f))
                 if (insights && section.total.isNotBlank()) {
                     Text("${section.total.trim()} weighted", Modifier.widthIn(max = 160.dp), style = MaterialTheme.typography.labelMediumSemiBold.nums(), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                } else if (!insights && details.sections.size == 1 && details.grandTotal.isNotBlank()) {
+                } else if (!insights && sections.size == 1 && details.grandTotal.isNotBlank()) {
                     Text("Total ${details.grandTotal.trim()}", Modifier.widthIn(max = 160.dp), style = MaterialTheme.typography.labelMediumSemiBold.nums(), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
@@ -92,7 +100,7 @@ internal fun GradeDetailsPanel(course: GradeCourse, details: GradeDetails?, load
                 MarkRow(mark, insights)
             }
         }
-        if (details.cutoffs.isEmpty() && details.sections.isEmpty() && details.grandTotal.isBlank()) {
+        if (cutoffs.isEmpty() && sections.isEmpty() && details.grandTotal.isBlank()) {
             Text(
                 "No breakdown published yet",
                 Modifier.padding(top = Space.md),
@@ -122,20 +130,31 @@ private fun Label(text: String, modifier: Modifier = Modifier) {
 private fun Cutoff(cutoff: GradeCutoff, achieved: Boolean) {
     val scheme = MaterialTheme.colorScheme
     val tone = gradeTone(cutoff.grade)
+    // Displayed as compared (trimmed/uppercased, bounded): a cached
+    // "a " chip read as a different grade from the "A" it highlights,
+    // and a drift-length grade/range bloated the chip's semantics.
+    val grade = cutoff.grade.trim().uppercase().take(16)
+    val range = cutoff.range.trim().take(64)
     val shape = RoundedCornerShape(AppTheme.shapes.cornerRadius(if (achieved) 15.dp else 10.dp))
     Box(
         Modifier
             .background(if (achieved) tone.subtle else Color.Transparent, shape)
             .border(BorderStroke(1.dp, if (achieved) tone.base else scheme.outlineVariant), shape)
             .padding(horizontal = 10.dp, vertical = 5.dp)
-            .testTag("grades.cutoff.${cutoff.grade}"),
+            .testTag("grades.cutoff.$grade"),
     ) {
         Text(
             buildAnnotatedString {
-                withStyle(SpanStyle(fontWeight = FontWeight.Bold, color = if (achieved) tone.onSubtle else scheme.onSurface)) { append("${cutoff.grade} ") }
-                withStyle(SpanStyle(color = if (achieved) tone.onSubtle else scheme.onSurfaceVariant)) { append(cutoff.range) }
+                if (grade.isNotEmpty()) {
+                    withStyle(SpanStyle(fontWeight = FontWeight.Bold, color = if (achieved) tone.onSubtle else scheme.onSurface)) { append("$grade ") }
+                }
+                withStyle(SpanStyle(color = if (achieved) tone.onSubtle else scheme.onSurfaceVariant)) { append(range) }
             },
             style = MaterialTheme.typography.labelMedium.nums(),
+            // A drift-length range must ellipsise inside its chip
+            // instead of wrapping the chip into a tall block.
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }

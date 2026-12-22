@@ -942,6 +942,8 @@ pub(crate) mod edge {
 }
 
 pub(crate) mod forwarding {
+    use serde_json::{Value, json};
+
     use crate::Core;
     use vmate_domain::forwarding::Forwarding;
     use vmate_domain::policy::problem::{CoreError, ForwardingOffKind};
@@ -999,8 +1001,12 @@ pub(crate) mod forwarding {
         }
 
         pub async fn turn_off_forwarding(&self, _flow: String) -> Result<(), CoreError> {
+            // The address is forgotten here and queued to leave, but this
+            // build cannot take the device off it on the server: answering
+            // Ok would claim forwarding stopped while mail still forwards.
+            self.queue_leave();
             self.forget_any_forwarding();
-            Ok(())
+            Err(off())
         }
 
         pub async fn keep_forwarding(&self, _flow: String) -> Result<(), CoreError> {
@@ -1009,7 +1015,10 @@ pub(crate) mod forwarding {
 
         pub async fn leave_old_forwarding(&self, _flow: String) -> Result<(), CoreError> {
             self.send_kept_sign_out(&_flow).await;
-            self.remove_file(LEAVE_FILE);
+            // The leave queue stays: its entries hold no credential, and
+            // dropping them would leave this device on old addresses
+            // (still receiving forwarded OTPs) with no record to leave by
+            // in a server build.
             Ok(())
         }
 
@@ -1017,7 +1026,35 @@ pub(crate) mod forwarding {
             self.events.shell.set_forwarding(Forwarding::default());
         }
 
-        pub(crate) fn queue_leave(&self) {}
+        /// Queues the saved address to leave, in the real module's
+        /// `forwarding_leave.json` shape, so a server build can still take
+        /// this device off it after a sign-out or turn-off here.
+        pub(crate) fn queue_leave(&self) {
+            let Some(mailbox) = self.read::<Value>(FILE) else {
+                return;
+            };
+            let (Some(server), Some(id)) = (
+                mailbox.get("server").and_then(Value::as_str),
+                mailbox.get("id").and_then(Value::as_str),
+            ) else {
+                return;
+            };
+            let _lock = self
+                .shared
+                .locks
+                .forwarding_leave
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut queue = self.read::<Vec<Value>>(LEAVE_FILE).unwrap_or_default();
+            let queued = queue.iter().any(|leave| {
+                leave.get("server").and_then(Value::as_str) == Some(server)
+                    && leave.get("id").and_then(Value::as_str) == Some(id)
+            });
+            if !queued {
+                queue.push(json!({ "server": server, "id": id }));
+                self.write_plain(LEAVE_FILE, &queue);
+            }
+        }
 
         #[expect(
             dead_code,
@@ -1062,20 +1099,27 @@ pub(crate) mod forwarding {
             _flow: &str,
             _everywhere: bool,
         ) -> Result<(), CoreError> {
+            self.queue_leave();
             self.forget_any_forwarding();
-            Ok(())
+            Err(off())
         }
 
-        #[expect(
-            dead_code,
-            reason = "stub mirrors the frozen remote-server API; no local-only caller"
-        )]
-        pub(crate) fn unjoin_forwarding(&self) {}
+        /// Marks a joined address as needing rejoin, as the real module
+        /// does when sharing stops, so it is not read as still joined.
+        pub(crate) fn unjoin_forwarding(&self) {
+            if let Some(mut mailbox) = self.read::<Value>(FILE)
+                && mailbox.get("joined").and_then(Value::as_bool) == Some(true)
+            {
+                mailbox["joined"] = json!(false);
+                self.write_plain(FILE, &mailbox);
+            }
+        }
 
         pub(crate) fn forget_any_forwarding(&self) {
             self.remove_file(FILE);
             self.remove_file(PROGRESS_FILE);
-            self.remove_file(LEAVE_FILE);
+            // `LEAVE_FILE` stays: queued leaves are the only record that
+            // this device is still on those addresses server-side.
             self.push_forwarding();
         }
 
@@ -1083,8 +1127,18 @@ pub(crate) mod forwarding {
             dead_code,
             reason = "stub mirrors the frozen remote-server API; no local-only caller"
         )]
-        pub(crate) fn forget_forwarding(&self, _id: &str) {
-            self.forget_any_forwarding();
+        pub(crate) fn forget_forwarding(&self, id: &str) {
+            // Only the address named: a stale id must not forget the
+            // address now saved.
+            let saved = self.read::<Value>(FILE);
+            if saved
+                .as_ref()
+                .and_then(|mailbox| mailbox.get("id"))
+                .and_then(Value::as_str)
+                == Some(id)
+            {
+                self.forget_any_forwarding();
+            }
         }
     }
 }
@@ -1136,13 +1190,16 @@ pub(crate) mod keys {
         error.into()
     }
 
-    #[expect(
+    /// Mirrors the real module's variants exactly, so a caller written
+    /// against either build compiles against both.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    #[allow(
         dead_code,
         reason = "stub mirrors the frozen remote-server API; no local-only caller"
     )]
     pub(crate) enum Delivered {
-        Sent,
-        Refused,
+        Taken,
+        Late,
     }
 
     impl Core {
@@ -1255,7 +1312,11 @@ pub(crate) mod regno {
     pub(crate) const FILE: &str = "regno_sharing.json";
 
     pub(crate) fn forget(core: &Core) {
-        core.remove_file(FILE);
+        // An empty answers file, not no file: absence means an install
+        // from before the question, whose held identity a server build
+        // would migrate to Shared without asking (mirrors the real
+        // module's `forget`).
+        core.write_plain(FILE, &serde_json::json!({ "answers": {} }));
     }
 
     impl Core {
@@ -1322,9 +1383,32 @@ pub(crate) mod regno {
         pub async fn set_regno_sharing(
             &self,
             _flow: String,
-            _answer: RegnoAnswer,
+            answer: RegnoAnswer,
         ) -> Result<RegnoSharing, CoreError> {
             // Sharing can only ever be declined in a local-only build.
+            // Stopping still sticks: the Declined answer is persisted and
+            // the identity artifacts go, so a server build cannot revive
+            // sharing from a held refresh token the student just revoked.
+            if answer == RegnoAnswer::NotNow {
+                // The file is written even when no regno is saved: leaving
+                // it absent reads as an install from before the question,
+                // whose held forwarding address a server build would
+                // migrate to Shared over this stop.
+                let mut stored = self
+                    .read::<serde_json::Value>(FILE)
+                    .filter(|value| value.get("answers").is_some_and(|a| a.is_object()))
+                    .unwrap_or_else(|| serde_json::json!({ "answers": {} }));
+                if let Some(regno) = self.saved_regno() {
+                    stored["answers"][regno.to_ascii_uppercase()] = serde_json::json!("declined");
+                }
+                self.write_plain(FILE, &stored);
+                self.forget_identity();
+                self.unjoin_forwarding();
+                // A server route chosen earlier goes back to Direct for
+                // good, as in the real module: hops must not resume
+                // through the server's proxy in a server build.
+                super::route::reset_to_direct(self);
+            }
             Ok(RegnoSharing::Declined)
         }
     }
@@ -1385,6 +1469,28 @@ pub(crate) mod route {
 
     pub(crate) fn forget(shared: &Shared) {
         shared.routes().plan.choose(Route::Direct);
+    }
+
+    /// Back to Direct for good, persisted, as the real module does when
+    /// sharing stops: a saved Proxy choice must not resume in a server
+    /// build, and the proxy's URL and cached bodies go with it.
+    pub(crate) fn reset_to_direct(core: &Core) {
+        core.write_plain(
+            FILE,
+            &Stored {
+                route: Route::Direct,
+            },
+        );
+        core.remove_file("proxy.json");
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best-effort leftover removal; the file may not exist"
+        )]
+        let _ = core
+            .shared
+            .fs
+            .remove_file(&core.cache.join("proxy_http.json"));
+        forget(&core.shared);
     }
 
     impl Core {
@@ -1522,7 +1628,10 @@ pub(crate) mod server {
         }
 
         pub async fn forget_server_password(&self, _flow: String) -> Result<(), CoreError> {
-            Ok(())
+            // Nothing can be dropped from a server this build never talks
+            // to: answering Ok would claim a saved password is gone when
+            // a server build may still hold it.
+            Err(super::unavailable())
         }
 
         /// Local sign-out always succeeds; the server identity artifacts go.
@@ -1544,8 +1653,10 @@ pub(crate) mod server {
         }
 
         pub async fn clear_server_session(&self, _flow: String) -> Result<(), CoreError> {
-            self.forget_identity();
-            Ok(())
+            // As `forget_server_password`: no false success, and no
+            // identity forgotten as a side effect of a call that did
+            // nothing on the server.
+            Err(super::unavailable())
         }
 
         pub async fn remove_forwarding_phone(
@@ -1557,8 +1668,13 @@ pub(crate) mod server {
         }
 
         pub async fn delete_forwarding_everywhere(&self, _flow: String) -> Result<(), CoreError> {
+            // The local address goes (queued to leave, so this device at
+            // least comes off it in a server build), but "everywhere"
+            // cannot happen from this build: say so instead of claiming
+            // the server deleted it.
+            self.queue_leave();
             self.forget_any_forwarding();
-            Ok(())
+            Err(super::unavailable())
         }
 
         pub async fn delete_server_device(&self, _flow: String) -> Result<bool, CoreError> {
@@ -1645,6 +1761,12 @@ pub(crate) mod vitian {
             if enabled {
                 Err(super::unavailable())
             } else {
+                // The sealed link cannot be edited here, so disabling
+                // removes it: answering Ok while leaving `enabled: true`
+                // on disk would let the backup silently resume in a
+                // server build. The shell already shows Disconnected.
+                self.remove_file(FILE);
+                self.push_vitian();
                 Ok(())
             }
         }

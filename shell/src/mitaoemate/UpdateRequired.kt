@@ -128,7 +128,9 @@ fun UpdateRequired(
                     }
                 }
                 val preview = linkedNotice?.shortMessage?.takeIf { it.isNotBlank() } ?: note
-                if (linkedNotice != null || note != null) {
+                // A linked notice with no title/message and no full note to
+                // read would render an empty "What changed" card.
+                if (preview != null || linkedNotice?.title?.isNotBlank() == true || onReadNote != null) {
                     design.surface.Container(
                         role = SurfaceRole.Card,
                         modifier = Modifier.padding(top = if (compact) 16.dp else 20.dp).fillMaxWidth(),
@@ -144,7 +146,10 @@ fun UpdateRequired(
                                 Text(it, Modifier.padding(top = Space.xs), style = MaterialTheme.typography.titleMediumEmphasized)
                             }
                             preview?.let {
-                                Text(it, Modifier.padding(top = Space.xs), style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant, maxLines = 4, overflow = TextOverflow.Ellipsis)
+                                // Truncating only makes sense with a full note to
+                                // open; without one the ellipsis hid the rest of
+                                // the only explanation with no way to read it.
+                                Text(it, Modifier.padding(top = Space.xs), style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant, maxLines = if (onReadNote != null) 4 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis)
                             }
                             if (onReadNote != null) {
                                 // Text buttons pad 12 dp at the start; pull toward the start so the
@@ -201,7 +206,7 @@ fun UpdateRequired(
                 }
             }
             // The store's name is already on the button when the label names it.
-            if (hasUpdateDestination && host.updateStoreName.isNotBlank() && !updateLabel.contains(host.updateStoreName)) {
+            if (hasUpdateDestination && host.updateStoreName.isNotBlank() && !updateLabel.contains(host.updateStoreName, ignoreCase = true)) {
                 Text(
                     "Opens ${host.updateStoreName}",
                     Modifier.fillMaxWidth().padding(top = 12.dp),
@@ -227,6 +232,9 @@ fun UpdateRequired(
  *  Only a v directly before a digit is a prefix, matching remoteVersionTitle. */
 internal fun normalizedVersion(version: String?): String? {
     val v = cleanDisplayText(version, 32) ?: return null
+    // A lone v is a prefix with no version after it, not a version named v:
+    // keeping it rendered "Download vv APK" and a "vv" version pill.
+    if (v == "v" || v == "V") return null
     return if (v.length > 1 && (v[0] == 'v' || v[0] == 'V') && v[1].isDigit()) v.substring(1) else v
 }
 
@@ -241,8 +249,9 @@ internal fun normalizedVersion(version: String?): String? {
 internal fun cleanDisplayText(raw: String?, maxLength: Int): String? =
     raw?.let { collapseDisplayText(it) }
         ?.take(maxLength)
-        ?.trimEnd()
-        ?.trimEnd { it.isHighSurrogate() }
+        // One combined trim: trimming spaces first, then a cut surrogate
+        // pair's high half, left the space before that pair in place.
+        ?.trimEnd { it.isWhitespace() || it.isHighSurrogate() }
         ?.takeIf { it.isNotEmpty() }
 
 /** "v3.2.7 → v3.2.8"; builds only when the versions alone can't tell the two apart. */

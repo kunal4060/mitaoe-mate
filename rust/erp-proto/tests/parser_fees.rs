@@ -10,7 +10,12 @@
 //! anchors on exact normalised header names only — never substring,
 //! so `Paid Date` / `Receipt …` columns cannot hijack an amount.
 //! Rupee prints convert to exact integer paise. The mock fixture
-//! format remains a fallback.
+//! format remains a fallback. Assumption disclosure: shape B's
+//! surrounding columns (Sr. No. / Academic Year / Semester / Fee
+//! Category / title row) and the instalment-schedule table
+//! (Installment / Due Date / Fine / Amount Due) were NOT captured
+//! on either real shape — tests using them pin retained parser
+//! behaviour only, never a verified ERP layout.
 //!
 //! Kunal's decision: fees are READ-ONLY DISPLAY. No
 //! payment/gateway/pay-now field is ever parsed or stored — pinned
@@ -34,9 +39,10 @@ fn assert_layout<T: std::fmt::Debug>(result: Result<T, ErpError>) {
     }
 }
 
-/// Shape B table: title row, Sr. No. column, the four verified
-/// amount columns. Invented values; Outstanding all zero, as in
-/// the earlier 22 Dec check.
+/// Shape B table: the four earlier-check amount columns, surrounded
+/// by assumed (uncaptured) title/Sr. No./year/semester/category
+/// columns. Invented values; Outstanding all zero, as in the
+/// earlier 22 Dec check.
 const REAL_PAGE: &str = r#"<html><body>
 <div class="tab-pane" id="fees"><h4>Fees Details</h4>
 <table class="table table-bordered">
@@ -408,6 +414,31 @@ fn shape_a_cancelled_yes_is_verbatim_and_void_for_money() {
     // An unknown flag value is drift, never a guessed void/live row.
     let page = SHAPE_A_PAGE.replacen("<td>NO</td>", "<td>MAYBE</td>", 1);
     assert_layout(fees::parse_fees(&page, NOW));
+}
+
+#[test]
+fn shape_a_spanned_amount_cell_is_drift_never_duplicated_money() {
+    // One merged Actual+Paid cell must not copy its amount into
+    // both money columns: the spanned-over Paid cell is blank, so
+    // the row is loud drift, never a duplicated ₹1,10,000.
+    let page = SHAPE_A_PAGE.replacen(
+        "<td>1,10,000.00</td><td>1,10,000.00</td>",
+        "<td colspan=\"2\">1,10,000.00</td>",
+        1,
+    );
+    assert_layout(fees::parse_fees(&page, NOW));
+}
+
+#[test]
+fn shape_a_all_rows_cancelled_is_unknown_never_cleared() {
+    // Cancelled rows are void for money, but a ledger with no live
+    // row at all is unknown — outstanding 0 must not read cleared.
+    let page = SHAPE_A_PAGE.replace("<td>NO</td>", "<td>YES</td>");
+    let data = fees::parse_fees(&page, NOW).expect("all-cancelled page parses");
+    assert_eq!(data.rows.len(), 6);
+    assert!(data.rows.iter().all(|r| r.is_cancelled()));
+    assert_eq!(data.outstanding_paise(), 0, "cancelled rows are void");
+    assert!(!data.is_cleared(), "no live row is unknown, never cleared");
 }
 
 #[test]

@@ -72,7 +72,10 @@ fun FocusCard(
                     Text(slotTitle(s), style = MaterialTheme.typography.headlineSmallEmphasized, maxLines = 3, overflow = TextOverflow.Ellipsis)
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        "${clock(s.start, h24)} – ${clock(s.end, h24)} · ${formatMinutes(s.end - s.start)}",
+                        // Long maths, capped at a day: extreme drift ends overflowed Int
+                        // (a negative duration) or printed a multi-week class length.
+                        "${clock(s.start, h24)} – ${clock(s.end, h24)}" +
+                            (s.end.toLong() - s.start).takeIf { it in 1L..24L * 60 }?.let { " · ${formatMinutes(it.toInt())}" }.orEmpty(),
                         style = MaterialTheme.typography.bodyMedium.nums(),
                         color = secondary,
                     )
@@ -119,8 +122,11 @@ fun FocusCard(
                 val now = rememberNow(1_000)
                 LinearWavyProgressIndicator(
                     progress = {
-                        if (s.end > s.start) {
-                            ((istSecond(now.value) / 60f - s.start) / (s.end - s.start)).coerceIn(0f, 1f)
+                        // Long duration: an extreme drift end overflowed the Int
+                        // subtraction and pinned the bar at 0 for a live class.
+                        val duration = s.end.toLong() - s.start
+                        if (duration > 0) {
+                            ((istSecond(now.value) / 60f - s.start) / duration.toFloat()).coerceIn(0f, 1f)
                         } else {
                             1f
                         }
@@ -157,12 +163,12 @@ private fun UpNext(c: DayClass, minuteNow: Int, h24: Boolean, content: Color, on
                 listOfNotNull(
                     clock(c.slot.start, h24),
                     c.slot.room.takeIf { it.isNotBlank() }?.let { "Room $it" },
-                    c.slot.block.takeIf { it.isNotBlank() },
+                    c.slot.block.takeIf { it.isNotBlank() && !it.trim().equals(c.slot.room.trim(), ignoreCase = true) },
                 ).joinToString(" · "),
                 style = MaterialTheme.typography.bodySmall.nums(), maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
         }
         Spacer(Modifier.width(8.dp))
-        Text(if (gap <= 0) "now" else "in ${compactMinutes(gap)}", style = MaterialTheme.typography.labelLargeEmphasized.nums())
+        Text(if (gap <= 0) "now" else "in ${compactMinutes(gap.coerceAtMost(24 * 60))}", style = MaterialTheme.typography.labelLargeEmphasized.nums())
     }
 }

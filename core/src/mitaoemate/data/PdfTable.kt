@@ -21,6 +21,10 @@ private const val INK_SOFT = 0xFF3F3F46.toInt()
 private const val INK_MUTED = 0xFF6A6A75.toInt()
 private const val RULE = 0xFFD0D0D6.toInt()
 
+// Controls and bidi overrides/isolates: as in Docs' file names, an RLO in ERP
+// text must not make the exported PDF display a different string than it holds.
+private val PDF_UNSAFE = Regex("[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]")
+
 internal fun PdfCanvas.draw(title: String, lines: List<String>, tables: List<PdfTable>) {
     val width = PDF_WIDTH - 2 * MARGIN
     newPage()
@@ -30,14 +34,20 @@ internal fun PdfCanvas.draw(title: String, lines: List<String>, tables: List<Pdf
         newPage()
         y = MARGIN
     }
-    fun line(s: String, size: Float, bold: Boolean, argb: Int) = text(s, MARGIN, y, width, size, bold, argb)
-    fun row(cells: List<String>, weights: List<Float>, header: Boolean) {
+    // One baseline per call: an embedded newline in ERP text must not draw a
+    // second line over the next row (the canvas ellipsizes, it does not wrap).
+    fun clean(s: String) = s.replace('\n', ' ').replace('\r', ' ').replace('\t', ' ').replace(PDF_UNSAFE, "")
+    fun line(s: String, size: Float, bold: Boolean, argb: Int) = text(clean(s), MARGIN, y, width, size, bold, argb)
+    fun row(cells: List<String>, weights: List<Float>, header: Boolean, columns: Int) {
         room(ROW)
         y += ROW
         // A missing, zero, negative or non-finite weight must not crash the
         // export (index/sum) or hand the canvas a NaN/negative column: that
-        // column falls back to an equal share.
-        val rawShares = cells.indices.map { i ->
+        // column falls back to an equal share. Shares span the table's whole
+        // column count, not this row's cell count: a ragged row (fewer cells
+        // than the header) used to stretch its cells across the full width,
+        // misaligning every column after the gap.
+        val rawShares = (0 until columns).map { i ->
             weights.getOrNull(i)?.takeIf { it.isFinite() && it > 0f } ?: 1f
         }
         // Normalise by the largest share before summing (as MarksBar
@@ -48,9 +58,13 @@ internal fun PdfCanvas.draw(title: String, lines: List<String>, tables: List<Pdf
         val shares = rawShares.map { it / largest }
         val total = shares.sum()
         var x = MARGIN
-        cells.forEachIndexed { i, cell ->
+        for (i in 0 until columns) {
             val w = width * shares[i] / total
-            text(cell, x, y, w - 8, if (header) 8.5f else 9.5f, header, if (header) INK_MUTED else INK)
+            // Many/tiny columns: w - 8 went negative, which ellipsize and
+            // CGRect both handle undefinedly; clamp to an empty cell.
+            cells.getOrNull(i)?.let { cell ->
+                text(clean(cell), x, y, (w - 8).coerceAtLeast(0f), if (header) 8.5f else 9.5f, header, if (header) INK_MUTED else INK)
+            }
             x += w
         }
         rule(MARGIN, PDF_WIDTH - MARGIN, y + 6, RULE)
@@ -71,7 +85,10 @@ internal fun PdfCanvas.draw(title: String, lines: List<String>, tables: List<Pdf
             y += 26
             line(t.title, 12f, true, INK_SOFT)
         }
-        row(t.header, t.weights, true)
-        t.rows.forEach { row(it, t.weights, false) }
+        // Weights alone create no columns: a weights list longer than every
+        // row/header only made row() allocate and walk phantom columns.
+        val columns = maxOf(t.header.size, t.rows.maxOfOrNull { it.size } ?: 0)
+        row(t.header, t.weights, true, columns)
+        t.rows.forEach { row(it, t.weights, false, columns) }
     }
 }

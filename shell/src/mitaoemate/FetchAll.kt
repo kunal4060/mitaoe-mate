@@ -54,7 +54,7 @@ object FetchAll {
         get() {
             val account = AppStore.view.account
             val user = account.username
-            return user != null && !user.equals("DEMO2026", ignoreCase = true) && !account.demo
+            return !user.isNullOrBlank() && !user.equals("DEMO2026", ignoreCase = true) && !account.demo
         }
 
     /** Set synchronously on the first tap: [running] only flips when Rust's push lands,
@@ -96,7 +96,12 @@ object FetchAll {
                     SyncOutcome.CANCELLED -> null
                     else -> "Stopped — sign in again to finish refreshing"
                 })
-                flow("store.after_fetch_all") { enforceStoreCap(it) }
+                // Owner-scoped like the status above: a sign-out/in mid-run must
+                // not run the store cap (which evicts cached files) against the
+                // next account's store for a fetch it never started.
+                if (startedBy != null && startedBy.equals(AppStore.view.account.username, ignoreCase = true)) {
+                    flow("store.after_fetch_all") { enforceStoreCap(it) }
+                }
             } finally {
                 inFlight = false
             }

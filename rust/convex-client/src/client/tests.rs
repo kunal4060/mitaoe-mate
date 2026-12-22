@@ -655,3 +655,319 @@ fn close_still_delivers_a_queued_subscribe_error() {
     assert_eq!(delivered.len(), 1, "the error reached the caller");
     assert!(delivered[0].is_err());
 }
+
+#[test]
+fn cached_result_survives_a_reconnect_transition_without_modifications() {
+    use super::super::value::ConvexValue;
+    use super::super::wire::{
+        LogLinesMessage, QueryId, StateModification, StateVersion, Timestamp,
+    };
+
+    let version = |query_set: u32, identity: u32, ts: u64| StateVersion {
+        query_set,
+        identity,
+        ts: Timestamp::try_from(ts).unwrap(),
+    };
+    let transition = |start, end, modifications| ServerMessage::Transition {
+        start_version: start,
+        end_version: end,
+        modifications,
+        client_clock_skew: None,
+        server_ts: None,
+    };
+
+    let mut base = BaseConvexClient::new();
+    let path: UdfPath = "messages:list".parse().unwrap();
+    let subscriber = base.subscribe(path.clone(), Default::default());
+    base.receive_message(transition(
+        version(0, 0, 0),
+        version(1, 0, 5),
+        vec![StateModification::QueryUpdated {
+            query_id: QueryId::new(0),
+            value: ConvexValue(serde_json::json!({ "v": 1 })),
+            log_lines: LogLinesMessage(Vec::new()),
+            journal: None,
+        }],
+    ))
+    .unwrap();
+    assert!(base.latest_results().get(&subscriber).is_some());
+
+    // Reconnect: the query set is resent, and the server's first
+    // transition carries no modifications (nothing changed since the
+    // timestamp the `Connect` claimed). The cached result is still
+    // the current one: dropping it would leave a subscriber joining
+    // the same query now waiting for a change that may never come,
+    // because joining an existing query sends nothing to the server.
+    base.resend_ongoing_queries_mutations();
+    while base.pop_next_message().is_some() {}
+    base.receive_message(transition(version(0, 0, 0), version(1, 0, 5), vec![]))
+        .unwrap();
+    let late = base.subscribe(path, Default::default());
+    assert_eq!(
+        base.latest_results().get(&late),
+        Some(&FunctionResult::Value(ConvexValue(
+            serde_json::json!({ "v": 1 })
+        ))),
+        "a late subscriber is served the cached result"
+    );
+
+    // A removal the server does send still clears the cache.
+    base.receive_message(transition(
+        version(1, 0, 5),
+        version(1, 0, 6),
+        vec![StateModification::QueryRemoved {
+            query_id: QueryId::new(0),
+        }],
+    ))
+    .unwrap();
+    assert_eq!(base.latest_results().get(&late), None);
+}
+
+#[test]
+fn unsubscribe_purges_queued_updates_for_that_subscription() {
+    struct Net;
+    struct Sock;
+    impl ConvexSocket for Sock {
+        fn send(&self, _text: String) -> bool {
+            true
+        }
+        fn disconnect(&self) {}
+    }
+    impl ConvexNetwork for Net {
+        fn open(
+            &self,
+            _url: String,
+            _listener: Arc<dyn ConvexSocketListener>,
+        ) -> Arc<dyn ConvexSocket> {
+            Arc::new(Sock)
+        }
+    }
+    let client = ConvexClient::with_clock(
+        "https://a.example",
+        Arc::new(Net),
+        Box::new(|| {}),
+        Arc::new(SystemClock(Instant::now())),
+        false,
+    );
+    let id = client.subscribe("messages:list", Value::Object(Default::default()), |_| {});
+    // An update queued behind a drainer stuck elsewhere, plus one for
+    // another subscription that must survive the purge.
+    {
+        let mut state = client.state();
+        state.draining = true;
+        let noop: Callback = Arc::new(|_| {});
+        state
+            .io
+            .push_back(Io::Update(Some(id), noop.clone(), Ok(Value::Null)));
+        state
+            .io
+            .push_back(Io::Update(Some(SubscriptionId(999)), noop, Ok(Value::Null)));
+    }
+    client.unsubscribe(id);
+    let mut state = client.state();
+    assert_eq!(
+        state.io.len(),
+        1,
+        "only the other subscription's queued update remains"
+    );
+    assert!(matches!(
+        state.io.front(),
+        Some(Io::Update(Some(SubscriptionId(999)), ..))
+    ));
+    state.io.clear();
+    state.draining = false;
+}
+
+#[test]
+fn cap_reason_strips_invisible_format_characters() {
+    // Zero-width and tag characters hide text in a log line without
+    // being control characters or bidi controls.
+    assert_eq!(
+        cap_reason("a\u{200b}b\u{200c}c\u{200d}d\u{2060}e\u{00ad}f\u{e0041}g".into()),
+        "a b c d e f g"
+    );
+    // The other invisible format characters: combining grapheme joiner,
+    // Hangul/Khmer fillers, shorthand and musical format controls.
+    assert_eq!(
+        cap_reason(
+            "a\u{034f}b\u{115f}c\u{17b4}d\u{3164}e\u{ffa0}f\u{1bca0}g\u{1d173}h".into()
+        ),
+        "a b c d e f g h"
+    );
+}
+
+#[test]
+fn close_on_a_full_queue_sheds_no_subscribe_error() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct Net;
+    struct Sock;
+    impl ConvexSocket for Sock {
+        fn send(&self, _text: String) -> bool {
+            true
+        }
+        fn disconnect(&self) {}
+    }
+    impl ConvexNetwork for Net {
+        fn open(
+            &self,
+            _url: String,
+            _listener: Arc<dyn ConvexSocketListener>,
+        ) -> Arc<dyn ConvexSocket> {
+            Arc::new(Sock)
+        }
+    }
+    let client = ConvexClient::with_clock(
+        "https://a.example",
+        Arc::new(Net),
+        Box::new(|| {}),
+        Arc::new(SystemClock(Instant::now())),
+        false,
+    );
+    // A socket exists (opening), so `close` queues its `Close` too.
+    client.tick();
+    let closed = Arc::new(AtomicUsize::new(0));
+    let closed_cb = closed.clone();
+    client.subscribe("messages:list", Value::Object(Default::default()), move |_| {
+        closed_cb.fetch_add(1, Ordering::SeqCst);
+    });
+    // A drainer stuck elsewhere and a queue full of subscribe errors:
+    // queueing the socket's `Close` must not shed one of them, or that
+    // caller hangs with no terminal answer.
+    let errors = Arc::new(AtomicUsize::new(0));
+    {
+        let mut state = client.state();
+        state.draining = true;
+        for _ in 0..MAX_IO_QUEUE {
+            let errors_cb = errors.clone();
+            state.io.push_back(Io::Update(
+                None,
+                Arc::new(move |_| {
+                    errors_cb.fetch_add(1, Ordering::SeqCst);
+                }),
+                Err(CallError::Closed),
+            ));
+        }
+    }
+    client.close();
+    client.state().draining = false;
+    client.drain();
+    assert_eq!(
+        errors.load(Ordering::SeqCst),
+        MAX_IO_QUEUE,
+        "every queued subscribe error was delivered"
+    );
+    assert_eq!(closed.load(Ordering::SeqCst), 1, "the subscriber heard Closed");
+}
+
+#[test]
+fn an_unused_client_stops_reconnecting_once_idle() {
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+
+    struct FakeClock(AtomicU64);
+    impl Clock for FakeClock {
+        fn now_ms(&self) -> u64 {
+            self.0.load(Ordering::SeqCst)
+        }
+        fn jitter(&self, ms: u64) -> u64 {
+            ms
+        }
+    }
+    struct Net(Arc<AtomicUsize>);
+    struct Sock;
+    impl ConvexSocket for Sock {
+        fn send(&self, _text: String) -> bool {
+            true
+        }
+        fn disconnect(&self) {}
+    }
+    impl ConvexNetwork for Net {
+        fn open(
+            &self,
+            _url: String,
+            _listener: Arc<dyn ConvexSocketListener>,
+        ) -> Arc<dyn ConvexSocket> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Arc::new(Sock)
+        }
+    }
+    let opens = Arc::new(AtomicUsize::new(0));
+    let clock = Arc::new(FakeClock(AtomicU64::new(0)));
+    let client = ConvexClient::with_clock(
+        "https://a.example",
+        Arc::new(Net(opens.clone())),
+        Box::new(|| {}),
+        clock.clone(),
+        false,
+    );
+    // The handshake never completes (`on_open` never fires) and nobody is
+    // using the client: past the idle grace it must go quiet instead of
+    // dropping and reopening the socket on every backoff forever.
+    client.tick();
+    assert_eq!(opens.load(Ordering::SeqCst), 1);
+    clock.0.store(IDLE_MS + 1, Ordering::SeqCst);
+    assert_eq!(client.tick(), None, "nothing is due once idle");
+    assert!(client.state().link.is_idle());
+    clock.0.store(IDLE_MS + 600_000, Ordering::SeqCst);
+    assert_eq!(client.tick(), None);
+    assert_eq!(opens.load(Ordering::SeqCst), 1, "no reconnect while idle");
+}
+
+#[test]
+fn close_drops_the_jwt_and_set_auth_after_close_stores_nothing() {
+    struct Net;
+    struct Sock;
+    impl ConvexSocket for Sock {
+        fn send(&self, _text: String) -> bool {
+            true
+        }
+        fn disconnect(&self) {}
+    }
+    impl ConvexNetwork for Net {
+        fn open(
+            &self,
+            _url: String,
+            _listener: Arc<dyn ConvexSocketListener>,
+        ) -> Arc<dyn ConvexSocket> {
+            Arc::new(Sock)
+        }
+    }
+    let client = ConvexClient::with_clock(
+        "https://a.example",
+        Arc::new(Net),
+        Box::new(|| {}),
+        Arc::new(SystemClock(Instant::now())),
+        false,
+    );
+    // Whatever a reconnect would resend must not carry a user token once
+    // the client is closed, even if `set_auth` is called again after it.
+    let resends_a_user_token = |client: &ConvexClient| {
+        let mut state = client.state();
+        state.base.resend_ongoing_queries_mutations();
+        let mut found = false;
+        while let Some(message) = state.base.pop_next_message() {
+            if matches!(
+                message,
+                ClientMessage::Authenticate {
+                    token: AuthenticationToken::User(_),
+                    ..
+                }
+            ) {
+                found = true;
+            }
+        }
+        found
+    };
+    client.set_auth(Some("jwt".into()));
+    assert!(
+        resends_a_user_token(&client),
+        "the token is held while open"
+    );
+    client.close();
+    assert!(!resends_a_user_token(&client), "close dropped the token");
+    client.set_auth(Some("jwt".into()));
+    assert!(
+        !resends_a_user_token(&client),
+        "set_auth after close stored nothing"
+    );
+}

@@ -71,6 +71,11 @@ pub fn frame(bytes: &[u8]) -> ProofResult<Framed> {
         .and_then(|s| number(s, 10, 3))
         .ok_or_else(|| err("not an HTTP/1.1 status line"))?;
     let status = u16::try_from(status).map_err(|_| err("status out of range"))?;
+    // Three digits is not enough: "099" and "600" are not HTTP status
+    // codes, and a strict framer must not hand them on as a response.
+    if !(100..=599).contains(&status) {
+        return Err(err("status out of range"));
+    }
 
     let mut headers: Vec<(String, String)> = Vec::new();
     for line in lines {

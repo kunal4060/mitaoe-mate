@@ -1,10 +1,17 @@
-//! Student Information (`profile`) parser tests. All values invented.
-//! Structure per docs/ERP-DATA-LAYER.md: Academic → Student Information,
-//! typed identity fields plus generic `extra`, columns beyond identity
-//! unverified. Payment and credential fields never reach the cache.
+//! Student profile (`profile`) parser tests. All values invented.
+//! Real structure (22 Dec 2026,
+//! docs/REAL-STRUCTURE-ANALYSIS-22DEC.md): there is **no Student
+//! Information menu item**; identity fields live on Student Complete
+//! Detail → Personal Details tab (pagespec route), whose exact
+//! field shape is uncaptured — the "Student Information" heading
+//! shape below is a guessed anchor, not a verified one, and the
+//! heading-free name+typed-fields fallback is what a real Personal
+//! Details pane would rely on. Typed identity fields plus generic
+//! `extra`, columns beyond identity unverified. Payment and
+//! credential fields never reach the cache.
 
+use erp_proto::parsers::profile::{parse_profile, PAGE};
 use erp_proto::ErpError;
-use erp_proto::parsers::profile::{PAGE, parse_profile};
 
 const NOW: u64 = 1_767_225_600;
 
@@ -258,7 +265,7 @@ fn credential_fields_in_extra_are_never_stored_or_logged() {
     let data = parse_profile(
         &page(
             r#"data-mock-name="Mock Student"
-               data-mock-fields="Category=Mock;Username=MockUser;Bank Account No=MockAcct;Password=MockPw1;UserPassword=MockPw2;OTP Code=000000;TOTP=111111;Access Token=MockTok;Client Secret=MockSec;API Key=MockApi;apiKey=MockApi2;Private Key=MockPriv;Credentials=MockCred;Passphrase=MockPhrase;PIN=000000;Secretary Name=Mock Secretary;Footpath=Mock Path""#,
+               data-mock-fields="Category=Mock;Username=MockUser;Bank Account No=MockAcct;Password=MockPw1;UserPassword=MockPw2;Change Password=MockPwChange;Old Password=MockPwOld;New Password=MockPwNew;Confirm Password=MockPwConfirm;Login Password=MockPwLogin;Pwd=MockPwdVal;Passwd=MockPasswdVal;OTP Code=MockOtpCode;TOTP=111111;Access Token=MockTok;Client Secret=MockSec;API Key=MockApi;apiKey=MockApi2;Private Key=MockPriv;Credentials=MockCred;Passphrase=MockPhrase;PIN=000000;Secretary Name=Mock Secretary;Footpath=Mock Path""#,
         ),
         NOW,
     )
@@ -275,6 +282,14 @@ fn credential_fields_in_extra_are_never_stored_or_logged() {
         "MockAcct",
         "MockPw1",
         "MockPw2",
+        "MockPwChange",
+        "MockPwOld",
+        "MockPwNew",
+        "MockPwConfirm",
+        "MockPwLogin",
+        "MockPwdVal",
+        "MockPasswdVal",
+        "MockOtpCode",
         "MockTok",
         "MockSec",
         "MockApi",
@@ -465,7 +480,9 @@ fn real_payment_and_credential_rows_never_reach_the_cache() {
           <tr><td>Password</td>
               <td><input type="password" value="MockPw1"></td>
               <td>Username</td><td>MockUser</td></tr>
-          <tr><td>OTP</td><td>000000</td>
+          <tr><td>Change Password</td><td>MockPwChangeReal</td>
+              <td>Confirm Password</td><td>MockPwConfirmReal</td></tr>
+          <tr><td>OTP</td><td>MockOtpReal</td>
               <td>Bank Account No</td><td>MockAcct</td></tr>
           <tr><td>Pay Now</td><td><a href="#">MockAction</a></td>
               <td>Feedback</td><td>MockFb</td></tr>
@@ -481,6 +498,9 @@ fn real_payment_and_credential_rows_never_reach_the_cache() {
     for stripped in [
         "MockPaid",
         "MockPw1",
+        "MockPwChangeReal",
+        "MockPwConfirmReal",
+        "MockOtpReal",
         "MockUser",
         "MockAcct",
         "MockAction",
@@ -752,12 +772,10 @@ fn photo_absent_and_mock_pages_have_no_pattern() {
         parse_profile(&mock, NOW).expect("parses").photo_pattern,
         None
     );
-    assert!(
-        photo_pattern_report(&mock)
-            .expect("report")
-            .candidates
-            .is_empty()
-    );
+    assert!(photo_pattern_report(&mock)
+        .expect("report")
+        .candidates
+        .is_empty());
     // A labelled img on a page that is not a recognised profile is
     // never a live photo source.
     let stray = "<html><body><img alt=\"Student Photo\" src=\"/x.jpg\"></body></html>";

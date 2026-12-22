@@ -74,7 +74,7 @@ fn render(answer: &str, spacing: u32, ink_holes: usize, seed: u64) -> GrayImage 
     let chars: Vec<char> = answer.chars().collect();
     let glyph_w = 5 * scale;
     let glyph_h = 7 * scale;
-    let width = pad * 2 + glyph_w * chars.len() as u32 + spacing * (chars.len() as u32 - 1);
+    let width = pad * 2 + glyph_w * chars.len() as u32 + spacing * (chars.len() as u32).saturating_sub(1);
     let height = pad * 2 + glyph_h;
     let mut pixels = vec![240u8; (width * height) as usize];
     for (i, c) in chars.iter().enumerate() {
@@ -96,7 +96,9 @@ fn render(answer: &str, spacing: u32, ink_holes: usize, seed: u64) -> GrayImage 
     // Deterministic LCG noise: punch holes in ink only.
     let mut state = seed.wrapping_add(1);
     let mut punched = 0;
-    while punched < ink_holes {
+    let mut guard = 0;
+    while punched < ink_holes && guard < ink_holes * 100 + 100 {
+        guard += 1;
         state = state
             .wrapping_mul(6364136223846793005)
             .wrapping_add(1442695040888963407);
@@ -106,6 +108,7 @@ fn render(answer: &str, spacing: u32, ink_holes: usize, seed: u64) -> GrayImage 
             punched += 1;
         }
     }
+    assert_eq!(punched, ink_holes, "not enough ink pixels to punch");
     GrayImage::new(pixels, width, height).expect("synthetic image shape")
 }
 
@@ -393,8 +396,8 @@ fn enable_bar_boundaries_are_exact() {
     let base = EvalReport {
         total: 200,
         exact_match: 190, // exactly 95%
-        per_char_correct: 0,
-        per_char_total: 0,
+        per_char_correct: 760,
+        per_char_total: 800,
         submitted: 100,
         submitted_exact: 99, // exactly 99%
     };

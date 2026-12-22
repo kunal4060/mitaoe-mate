@@ -40,6 +40,10 @@ internal fun DemoDataLabel(modifier: Modifier = Modifier) {
         Icon(Lucide.Info, null, Modifier.size(18.dp), tint = tone.onSubtle)
         Text(
             "Demo data — not your ERP data. ERP sync isn't wired yet, so these classes are fictional.",
+            // Weighted so the long label wraps in the space left by the
+            // icon instead of measuring at full row width and clipping
+            // its ending (the "fictional" part) off the card.
+            modifier = Modifier.weight(1f),
             style = MaterialTheme.typography.bodySmall,
             color = tone.onSubtle,
         )

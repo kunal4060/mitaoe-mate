@@ -748,6 +748,46 @@ fn a_sign_out_while_linking_wins() {
     assert!(phone.core.shared.vitian().link.is_none());
 }
 
+/// A code accepted after the student cancelled the sign-in links nobody.
+#[test]
+fn a_cancel_while_linking_wins() {
+    let phone = Phone::signed_in(USER, REGNO);
+    phone.run(|core| async move { core.vitian_connect("f".into()).await.unwrap() });
+    let (open, hold) = async_channel::bounded::<()>(1);
+    phone.net.set(|net| net.hold = Some(hold));
+    let core = phone.core.clone();
+    let linking = phone.runtime.spawn("link", async move {
+        core.vitian_submit_otp("f".into(), "123456".into()).await
+    });
+    phone.runtime.step_all();
+    phone.core.vitian_cancel_otp("f".into());
+    drop(open);
+    assert!(matches!(
+        phone.run(|_| linking),
+        Err(CoreError::Other { .. })
+    ));
+    assert!(!phone.has(FILE));
+    assert!(phone.core.shared.vitian().link.is_none());
+    assert_eq!(phone.backup().status, VitianStatus::Disconnected);
+}
+
+/// A saved account that isn't the signed-in student's is never tried.
+#[test]
+fn connect_never_tries_another_students_saved_password() {
+    let phone = Phone::signed_in(USER, REGNO);
+    phone.core.write_account(
+        &Account {
+            username: "MEERAP".into(),
+            password: "pw".into(),
+            registration_number: Some("23BCE0002".into()),
+        },
+        false,
+    );
+    let refused = phone.run(|core| async move { core.vitian_connect("f".into()).await });
+    assert!(matches!(refused, Err(CoreError::Other { .. })));
+    assert!(phone.net.vitian().is_empty());
+}
+
 /// A link left on disk by another student (a removal that failed) is not used.
 #[test]
 fn another_students_link_is_not_used() {

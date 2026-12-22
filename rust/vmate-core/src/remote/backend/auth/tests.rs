@@ -52,9 +52,10 @@ fn ready_jwt_is_reused_until_renew_ahead_then_cleared_before_refresh() {
     let (step, effects) =
         machine.next_step(&input(Some(&refresh), true, 1_000_000 - RENEW_AHEAD_MS));
     assert!(matches!(step, Step::FetchToken(Grant::Refresh(r)) if r.token.expose() == "vrt_1"));
+    // Epoch-guarded clears: delayed, they must not land on a newer identity.
     assert_eq!(
         effects,
-        vec![Effect::SetSocketAuth(None), Effect::SaveJwt(None)]
+        vec![Effect::ClearSocketAuth(2), Effect::ClearSavedJwt(2)]
     );
     assert_eq!(machine.socket_jwt(), None);
 }
@@ -99,6 +100,17 @@ fn a_saved_jwt_is_taken_up_after_a_restart_only_while_fresh_and_for_its_student(
         assert!(!matches!(step, Step::Ready(_)));
         assert_eq!(machine.socket_jwt(), None);
     }
+
+    // Whitespace inside a saved token is corruption, never a JWT: renewed
+    // instead of restored as socket auth.
+    let corrupted = Jwt {
+        token: "jwt saved".into(),
+        ..saved.clone()
+    };
+    let mut machine = AuthMachine::new();
+    let (step, _) = machine.next_step(&with(&corrupted, &refresh, REGNO, 900_000));
+    assert!(!matches!(step, Step::Ready(_)));
+    assert_eq!(machine.socket_jwt(), None);
 }
 
 #[test]
@@ -172,6 +184,38 @@ fn normalize_server_never_eats_the_scheme_slashes() {
         "https://example.invalid"
     ));
     assert!(same_server("https://[::1]:443", "https://[::1]"));
+    // Leading-zero ports and a root dot after the port are the same host too.
+    assert!(same_server(
+        "https://example.invalid:0443",
+        "https://example.invalid"
+    ));
+    assert!(same_server(
+        "https://example.invalid:08443",
+        "https://example.invalid:8443"
+    ));
+    assert!(same_server(
+        "https://example.invalid:443.",
+        "https://example.invalid"
+    ));
+    assert!(!same_server(
+        "https://example.invalid:08443",
+        "https://example.invalid"
+    ));
+    // A port too long to parse still canonicalises its leading zeros.
+    assert!(same_server(
+        "https://example.invalid:09999999999",
+        "https://example.invalid:99999999999"
+    ));
+    // A slash ending a query or fragment is part of that value, not a
+    // path slash: eating it would merge two different server values.
+    assert!(!same_server(
+        "https://example.invalid/?a=/",
+        "https://example.invalid/?a="
+    ));
+    assert!(!same_server(
+        "https://example.invalid/#/",
+        "https://example.invalid/#"
+    ));
 }
 
 #[test]
@@ -217,9 +261,13 @@ fn stale_device_removed_never_wipes_a_newer_generation() {
     assert_eq!(refreshed.generation, new_stamp.generation);
     let (applied, effects) = machine.on_device_removed(new_stamp.generation);
     assert!(applied);
-    assert!(effects.contains(&Effect::SaveRefresh(None)));
-    assert!(effects.contains(&Effect::ForgetForwarding));
-    assert!(effects.contains(&Effect::SetSocketAuth(None)));
+    assert!(effects.contains(&Effect::ClearSavedIdentity(4)));
+    assert!(
+        effects
+            .iter()
+            .any(|e| matches!(e, Effect::ForgetForwarding(4)))
+    );
+    assert!(effects.contains(&Effect::ClearSocketAuth(4)));
 }
 
 #[test]
@@ -253,7 +301,7 @@ fn stale_jwt_rejected_does_not_invalidate_a_newer_jwt() {
     assert!(changed);
     assert_eq!(
         effects,
-        vec![Effect::SetSocketAuth(None), Effect::SaveJwt(None)]
+        vec![Effect::ClearSocketAuth(3), Effect::ClearSavedJwt(3)]
     );
     assert_eq!(machine.socket_jwt(), None);
 }
@@ -273,14 +321,22 @@ fn transient_token_error_keeps_refresh_while_refused_drops_it() {
     let (retry, effects) =
         machine.on_token_refused(GrantKind::Refresh, &refused(ServerCode::RefreshReused));
     assert!(retry);
-    assert!(effects.contains(&Effect::SaveRefresh(None)));
-    assert!(!effects.contains(&Effect::ForgetForwarding));
+    assert!(effects.contains(&Effect::ClearSavedIdentity(1)));
+    assert!(
+        !effects
+            .iter()
+            .any(|e| matches!(e, Effect::ForgetForwarding(_)))
+    );
 
     let (retry, effects) =
         machine.on_token_refused(GrantKind::Refresh, &refused(ServerCode::DeviceRemoved));
     assert!(retry);
-    assert!(effects.contains(&Effect::SaveRefresh(None)));
-    assert!(effects.contains(&Effect::ForgetForwarding));
+    assert!(effects.contains(&Effect::ClearSavedIdentity(2)));
+    assert!(
+        effects
+            .iter()
+            .any(|e| matches!(e, Effect::ForgetForwarding(_)))
+    );
 
     // Proof refusal never retries in a loop.
     let (retry, effects) =
@@ -419,7 +475,11 @@ fn device_removed_on_refresh_is_reported_only_for_generations_before_it() {
     };
     let (retry, effects) = machine.on_token_refused(GrantKind::Refresh, &refused);
     assert!(retry);
-    assert!(effects.contains(&Effect::ForgetForwarding));
+    assert!(
+        effects
+            .iter()
+            .any(|e| matches!(e, Effect::ForgetForwarding(_)))
+    );
     assert_eq!(
         machine.removed_since(before).as_deref(),
         Some("Removed on another phone.")
@@ -519,4 +579,118 @@ fn a_rejected_saved_jwt_is_never_restored_in_the_same_run() {
         Step::FetchToken(Grant::Refresh(_))
     ));
     assert_eq!(machine.socket_jwt(), None);
+}
+
+#[test]
+fn a_refused_refresh_keeps_a_proved_ticket_for_the_next_step() {
+    let mut machine = AuthMachine::new();
+    machine.on_proved(SERVER, REGNO, "t1".into(), 0);
+    let refused = EdgeError::Status {
+        code: ServerCode::RefreshReused,
+        message: String::new(),
+    };
+    let (retry, _) = machine.on_token_refused(GrantKind::Refresh, &refused);
+    assert!(retry);
+    // The ticket is traded in next; no second proof (and VTOP burn).
+    assert!(matches!(
+        machine.next_step(&input(None, true, 1)).0,
+        Step::FetchToken(Grant::Ticket(ticket)) if ticket.expose() == "t1"
+    ));
+}
+
+#[test]
+fn a_ticket_refused_as_device_removed_clears_the_whole_identity() {
+    let mut machine = AuthMachine::new();
+    let before = machine.stamp().generation;
+    machine.on_issued(
+        GrantKind::Refresh,
+        SERVER,
+        REGNO,
+        "jwt-1".into(),
+        1_000_000,
+        Some("vrt_1".into()),
+    );
+    machine.on_proved(SERVER, REGNO, "t1".into(), 0);
+    let removed = EdgeError::Status {
+        code: ServerCode::DeviceRemoved,
+        message: "Removed on another phone.".into(),
+    };
+    let (retry, effects) = machine.on_token_refused(GrantKind::Ticket, &removed);
+    assert!(!retry);
+    assert!(effects.contains(&Effect::ClearSavedIdentity(2)));
+    assert!(
+        effects
+            .iter()
+            .any(|e| matches!(e, Effect::ForgetForwarding(_)))
+    );
+    assert_eq!(machine.socket_jwt(), None);
+    assert_eq!(
+        machine.removed_since(before).as_deref(),
+        Some("Removed on another phone.")
+    );
+    assert!(!machine.has_usable_identity(SERVER, Some(REGNO), None, 1));
+}
+
+#[test]
+fn kept_sign_out_and_forget_forwarding_carry_the_epoch_they_left() {
+    // The effect runner drops either effect once the epoch has moved on,
+    // so a delayed one cannot overwrite/delete a newer student's state.
+    // The epoch, not the generation: a routine refresh keeps the
+    // generation, so a generation guard would let a delayed effect land
+    // on the identity that refresh issued.
+    let mut machine = AuthMachine::new();
+    let effects = machine.on_set_aside(Some(kept("vrt_1")), true);
+    let epoch = machine.stamp().jwt_epoch;
+    assert!(effects.iter().any(|effect| matches!(
+        effect,
+        Effect::KeepSignOut(kept, at)
+            if *at == epoch && kept.everywhere && kept.refresh.regno == REGNO
+    )));
+
+    let (retry, effects) = machine.on_token_refused(
+        GrantKind::Refresh,
+        &EdgeError::Status {
+            code: ServerCode::DeviceRemoved,
+            message: String::new(),
+        },
+    );
+    assert!(retry);
+    assert!(
+        effects.contains(&Effect::ForgetForwarding(machine.stamp().jwt_epoch)),
+        "{effects:?}"
+    );
+}
+
+#[test]
+fn a_refused_demo_grant_clears_the_identity_without_retrying() {
+    // The demo grant is chosen again from the username on every step, so
+    // a retry would loop `auth:token` until the driver's attempts ran
+    // out and report a generic failure instead of the refusal.
+    let mut machine = AuthMachine::new();
+    machine.on_issued(
+        GrantKind::Demo,
+        SERVER,
+        REGNO,
+        "jwt-demo".into(),
+        1_000_000,
+        None,
+    );
+    let before = machine.stamp().generation;
+    let removed = EdgeError::Status {
+        code: ServerCode::DeviceRemoved,
+        message: "Removed on another phone.".into(),
+    };
+    let (retry, effects) = machine.on_token_refused(GrantKind::Demo, &removed);
+    assert!(!retry);
+    assert!(effects.contains(&Effect::ClearSavedIdentity(2)));
+    assert!(
+        effects
+            .iter()
+            .any(|e| matches!(e, Effect::ForgetForwarding(2)))
+    );
+    assert_eq!(machine.socket_jwt(), None);
+    assert_eq!(
+        machine.removed_since(before).as_deref(),
+        Some("Removed on another phone.")
+    );
 }

@@ -53,11 +53,16 @@ private class AndroidPdfDocument(fd: ParcelFileDescriptor) : PdfDocument {
         val width = widthPx.coerceIn(1, 4096)
         val height = (width / ratio).toInt().coerceIn(1, 4096)
         val bitmap = cache.get(index)?.takeIf { it.width >= width } ?: withContext(thread) {
+            // Queued behind close()'s renderer.close() on this thread (or the
+            // flag set while queued): opening a page then threw from the
+            // closed renderer, and caching it kept up to 16 MB of pages alive
+            // in a document nothing will show again.
+            if (closed.get()) error("document closed")
             renderer.openPage(index).use { page ->
                 val rendered = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
                 rendered.eraseColor(Color.WHITE)
                 page.render(rendered, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                rendered.also { cache.put(index, it) }
+                rendered.also { if (!closed.get()) cache.put(index, it) }
             }
         }
         return bitmap.asImageBitmap()

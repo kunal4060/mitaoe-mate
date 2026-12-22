@@ -3,13 +3,29 @@ use std::time::Duration;
 pub const DEFAULT_BASE_URL: &str = vtop_proto::VTOP_ORIGIN;
 
 /// Where the client talks to and how patient it is.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct VtopConfig {
     /// VTOP origin, without a trailing slash.
     pub base_url: String,
     /// Upper bound for a single HTTP request to VTOP, redirects included.
     pub request_timeout: Duration,
     pub connect_timeout: Duration,
+}
+
+impl std::fmt::Debug for VtopConfig {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Scheme and host only: a not-yet-validated `base_url` may carry
+        // userinfo or a query token, and configs get logged.
+        let origin = vtop_proto::http::url_parts(&self.base_url)
+            .map(|(scheme, host, _)| format!("{scheme}://{host}"))
+            .unwrap_or_else(|| "<invalid>".to_string());
+        formatter
+            .debug_struct("VtopConfig")
+            .field("base_url", &origin)
+            .field("request_timeout", &self.request_timeout)
+            .field("connect_timeout", &self.connect_timeout)
+            .finish()
+    }
 }
 
 impl Default for VtopConfig {
@@ -33,8 +49,11 @@ impl VtopConfig {
     /// immediate failure (reqwest) rather than "no timeout".
     pub(crate) fn validated(mut self) -> Result<Self, String> {
         self.base_url = self.base_url.trim().trim_end_matches('/').to_string();
+        // The error never echoes the URL: a rejected one may carry
+        // userinfo (`https://user:pass@host`) or a query token, and
+        // callers log configuration errors.
         let (scheme, host, path) = vtop_proto::http::url_parts(&self.base_url)
-            .ok_or_else(|| format!("invalid base URL: {}", self.base_url))?;
+            .ok_or_else(|| "invalid base URL".to_string())?;
         // `url_parts` alone accepts authorities no HTTP stack will dial
         // (`host:99999`, `host:abc`, a space or backslash in the host):
         // fail at build time instead of on every request, and never let a
@@ -56,20 +75,31 @@ impl VtopConfig {
             },
         };
         let host_ok = if authority.starts_with('[') {
-            !host.is_empty()
-                && host
-                    .bytes()
-                    .all(|byte| byte.is_ascii_hexdigit() || matches!(byte, b':' | b'.'))
+            // Bracketed means an IPv6 literal: `[12345::]` or nine groups
+            // pass a hex/colon/dot character check and only fail when the
+            // transport parses the URL, on every request.
+            host.parse::<std::net::Ipv6Addr>().is_ok()
         } else {
             // A numeric host must be a canonical dotted quad: a WHATWG
             // transport reads `2130706433`, `0177.0.0.1` (octal) and
             // `0x7f000001` as 127.0.0.1, so the origin string compared
             // against redirect/response URLs would never match the host
             // actually dialled; `999.1.1.1` dials nothing at all.
+            // A host *ending* in a number (`portal.123`, `a.0x7f`) is an
+            // IPv4 attempt to a WHATWG transport too, and one that fails
+            // to parse there however dialable it looks here.
+            let last_label = host.rsplit('.').next().unwrap_or_default();
+            let ends_in_number = (!last_label.is_empty()
+                && last_label.bytes().all(|byte| byte.is_ascii_digit()))
+                || last_label
+                    .strip_prefix("0x")
+                    .or_else(|| last_label.strip_prefix("0X"))
+                    .is_some_and(|digits| digits.bytes().all(|byte| byte.is_ascii_hexdigit()));
             let numeric = host
                 .bytes()
                 .all(|byte| byte.is_ascii_digit() || byte == b'.')
-                || host.to_ascii_lowercase().starts_with("0x");
+                || host.to_ascii_lowercase().starts_with("0x")
+                || ends_in_number;
             let canonical_quad = {
                 let parts: Vec<&str> = host.split('.').collect();
                 parts.len() == 4
@@ -85,7 +115,12 @@ impl VtopConfig {
                 && !host.ends_with(['.', '-'])
                 && !host.contains("..")
                 && host.len() <= 253
-                && host.split('.').all(|label| label.len() <= 63)
+                && host.split('.').all(|label| {
+                    !label.is_empty()
+                        && label.len() <= 63
+                        && !label.starts_with('-')
+                        && !label.ends_with('-')
+                })
                 && (!numeric || canonical_quad)
                 && host
                     .bytes()
@@ -95,13 +130,14 @@ impl VtopConfig {
         // the password, OTP and session cookies, so a non-loopback
         // `http://` base would send all three in cleartext.
         let host_lower = host.to_ascii_lowercase();
-        // `127.` alone is not loopback: `127.evil.example` is a DNS name.
-        let loopback = matches!(host_lower.as_str(), "localhost" | "::1")
-            || (host_lower.starts_with("127.")
-                && host_lower.split('.').count() == 4
-                && host_lower
-                    .bytes()
-                    .all(|byte| byte.is_ascii_digit() || byte == b'.'));
+        // `127.` alone is not loopback: `127.evil.example` is a DNS name,
+        // so only a parsed address counts (`host_ok` has already refused
+        // non-canonical numeric spellings). Parsing also admits the
+        // expanded IPv6 loopback (`0:0:0:0:0:0:0:1`), not just `::1`.
+        let loopback = host_lower == "localhost"
+            || host_lower
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback());
         if !matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https")
             || (scheme.eq_ignore_ascii_case("http") && !loopback)
             || host.is_empty()
@@ -114,7 +150,7 @@ impl VtopConfig {
                 .bytes()
                 .any(|byte| byte <= b' ' || byte == 0x7f)
         {
-            return Err(format!("invalid base URL: {}", self.base_url));
+            return Err("invalid base URL".to_string());
         }
         if self.request_timeout.is_zero() || self.connect_timeout.is_zero() {
             return Err("request and connect timeouts must not be zero".to_string());
@@ -124,9 +160,14 @@ impl VtopConfig {
 }
 
 fn valid_port(port: &str) -> bool {
-    !port.is_empty()
+    // Leading zeros carry no value (`:000443` is port 443 to the URL
+    // parser); parsing them as `u32` overflowed on a long run of zeros
+    // and refused a usable origin at build time.
+    let significant = port.trim_start_matches('0');
+    !significant.is_empty()
+        && significant.len() <= 5
         && port.bytes().all(|byte| byte.is_ascii_digit())
-        && port
+        && significant
             .parse::<u32>()
             .is_ok_and(|port| (1..=65_535).contains(&port))
 }
@@ -149,7 +190,9 @@ mod tests {
             "https://portal.example",
             "https://portal.example/",
             "http://127.0.0.1:8080",
+            "http://[0:0:0:0:0:0:0:1]:8080",
             "https://[::1]:8443",
+            "https://portal.example:000000000000443",
         ] {
             assert!(validated(ok).is_ok(), "{ok}");
         }
@@ -168,8 +211,25 @@ mod tests {
             "http://0177.0.0.1",
             "http://2130706433",
             "http://0x7f000001",
+            "https://portal.123",
+            "https://a.0x7f",
+            "https://[12345::]",
+            "https://[1:2:3:4:5:6:7:8:9]",
+            "https://a.-b.example",
+            "https://a.b-.example",
         ] {
             assert!(validated(bad).is_err(), "{bad}");
         }
+        // A rejected URL is not echoed: it may carry a password.
+        let error = validated("https://user:secret@portal.example").unwrap_err();
+        assert!(!error.contains("secret"), "{error}");
+        let shown = format!(
+            "{:?}",
+            VtopConfig {
+                base_url: "https://user:secret@portal.example/?token=secret".to_string(),
+                ..VtopConfig::default()
+            }
+        );
+        assert!(!shown.contains("secret"), "{shown}");
     }
 }

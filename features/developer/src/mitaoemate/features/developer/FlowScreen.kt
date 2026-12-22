@@ -125,7 +125,7 @@ private fun FlowScreenContent(flow: String) {
                 item(key = "none", contentType = "none") {
                     Column(Modifier.fillMaxWidth().padding(vertical = 32.dp, horizontal = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         Text("No lines match", style = MaterialTheme.typography.titleMedium)
-                        Text("Try All levels or both sources.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+                        Text("Try another search, All levels or both sources.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
                     }
                 }
             }

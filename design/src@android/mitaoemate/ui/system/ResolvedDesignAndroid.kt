@@ -19,7 +19,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 @Composable
 internal actual fun rememberSystemReducedMotion(): Boolean {
     val context = LocalContext.current
-    var reduced by remember(context) { mutableStateOf(animatorScale(context) == 0f) }
+    var reduced by remember(context) { mutableStateOf(isReducedMotion(context)) }
     // Re-read on resume: the animator scale is changed in system Settings while
     // this app is backgrounded, and a plain remember(context) kept the stale
     // value until the process died — reduced motion appeared to do nothing.
@@ -28,12 +28,12 @@ internal actual fun rememberSystemReducedMotion(): Boolean {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     DisposableEffect(lifecycle, context) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) reduced = animatorScale(context) == 0f
+            if (event == Lifecycle.Event.ON_RESUME) reduced = isReducedMotion(context)
         }
         lifecycle.addObserver(observer)
         val settingObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
             override fun onChange(selfChange: Boolean) {
-                reduced = animatorScale(context) == 0f
+                reduced = isReducedMotion(context)
             }
         }
         val uri = AndroidSettings.Global.getUriFor(AndroidSettings.Global.ANIMATOR_DURATION_SCALE)
@@ -42,11 +42,17 @@ internal actual fun rememberSystemReducedMotion(): Boolean {
         }.isSuccess
         onDispose {
             lifecycle.removeObserver(observer)
-            if (registered) context.contentResolver.unregisterContentObserver(settingObserver)
+            // Unregistering can itself throw if the resolver already dropped
+            // the observer; that must not crash composition disposal.
+            if (registered) runCatching { context.contentResolver.unregisterContentObserver(settingObserver) }
         }
     }
     return reduced
 }
+
+// Not == 0f: a NaN or negative scale (a corrupted/adb-written setting) also
+// leaves animations effectively off, and == 0f read both as full motion.
+private fun isReducedMotion(context: Context): Boolean = !(animatorScale(context) > 0f)
 
 private fun animatorScale(context: Context): Float = runCatching {
     AndroidSettings.Global.getFloat(context.contentResolver, AndroidSettings.Global.ANIMATOR_DURATION_SCALE, 1f)

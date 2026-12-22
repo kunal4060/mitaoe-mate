@@ -35,7 +35,7 @@ impl VtopClient {
         gmail: Option<&GmailAccess>,
         wait: Duration,
     ) -> EmailOtpLogin {
-        let (message, issued_at) = match self.login().await {
+        let (message, mut issued_at) = match self.login().await {
             Err(VtopError::OTPRequired(message, issued_at)) => (message, issued_at),
             other => {
                 return EmailOtpLogin {
@@ -44,16 +44,18 @@ impl VtopClient {
                 };
             }
         };
-        let otp_required = || Err(VtopError::OTPRequired(message.clone(), issued_at));
+        let otp_required = |issued_at| Err(VtopError::OTPRequired(message.clone(), issued_at));
         let Some(gmail) = gmail else {
             return EmailOtpLogin {
-                result: otp_required(),
+                result: otp_required(issued_at),
                 gmail_error: None,
             };
         };
 
         let deadline = Instant::now().checked_add(wait);
         let mut tried = HashSet::new();
+        let mut tried_codes = HashSet::new();
+        let mut submissions = 0usize;
         loop {
             let remaining =
                 deadline.map_or(wait, |end| end.saturating_duration_since(Instant::now()));
@@ -61,7 +63,7 @@ impl VtopClient {
             // or submitted once the deadline has passed.
             if remaining.is_zero() && !tried.is_empty() {
                 return EmailOtpLogin {
-                    result: otp_required(),
+                    result: otp_required(issued_at),
                     gmail_error: None,
                 };
             }
@@ -74,11 +76,32 @@ impl VtopClient {
                         format!("no OTP from Gmail: {}", error.code()),
                     );
                     return EmailOtpLogin {
-                        result: otp_required(),
+                        result: otp_required(issued_at),
                         gmail_error: Some(error),
                     };
                 }
             };
+            let remaining =
+                deadline.map_or(wait, |end| end.saturating_duration_since(Instant::now()));
+            if remaining.is_zero() && !(wait.is_zero() && tried.is_empty()) {
+                return EmailOtpLogin {
+                    result: otp_required(issued_at),
+                    gmail_error: None,
+                };
+            }
+            // The same rejected code in another email must not be
+            // submitted again: each rejection may count against the
+            // challenge. Skip to the next message instead.
+            if tried_codes.contains(&found.code) {
+                if tried.len() >= 10 || !tried.insert(found.message_id) {
+                    return EmailOtpLogin {
+                        result: otp_required(issued_at),
+                        gmail_error: None,
+                    };
+                }
+                continue;
+            }
+            submissions += 1;
             match self.submit_security_otp(&found.code).await {
                 Ok(()) => {
                     gmail::tidy_up(gmail, &found.message_id).await;
@@ -90,8 +113,24 @@ impl VtopClient {
                 }
                 // An older email's code: VTOP rejects it and the challenge
                 // stays open, so look for a newer one.
-                Err(VtopError::AuthenticationFailed(_)) if tried.len() < 10 => {
-                    tried.insert(found.message_id);
+                Err(VtopError::AuthenticationFailed(_)) => {
+                    // VTOP may have re-issued the code on the rejected
+                    // submit; search from the new issue time, not the old.
+                    if let Some(updated) = self.otp_issued_at() {
+                        issued_at = updated;
+                    }
+                    tried_codes.insert(found.code);
+                    // At the cap (or if Gmail hands back a message already
+                    // rejected) the challenge is still open for a code
+                    // entered by hand, so say so rather than reporting a
+                    // failed login, and never spin on the same message.
+                    // The cap counts submissions, so it is 10, not 11.
+                    if submissions >= 10 || !tried.insert(found.message_id) {
+                        return EmailOtpLogin {
+                            result: otp_required(issued_at),
+                            gmail_error: None,
+                        };
+                    }
                 }
                 Err(error) => {
                     return EmailOtpLogin {
@@ -119,7 +158,7 @@ impl VtopClient {
         F: FnMut(u64, Duration, Vec<String>) -> Fut,
         Fut: Future<Output = Option<String>>,
     {
-        let (message, issued_at) = match self.login().await {
+        let (message, mut issued_at) = match self.login().await {
             Err(VtopError::OTPRequired(message, issued_at)) => (message, issued_at),
             other => return other,
         };
@@ -135,6 +174,20 @@ impl VtopClient {
                 self.auth_log(Level::Info, "otp.forwarded", "no OTP arrived in time");
                 return Err(VtopError::OTPRequired(message, issued_at));
             };
+            // The submit trims the code, so the duplicate check must too:
+            // " 123456 " after "123456" is the same rejected code, and
+            // resubmitting it may count against the challenge.
+            let code = code.trim().to_string();
+            // A code VTOP already rejected must not be submitted again:
+            // each rejection may count against the challenge. (The Gmail
+            // path above skips duplicates the same way.)
+            if tried.contains(&code) {
+                return Err(VtopError::OTPRequired(message, issued_at));
+            }
+            if deadline.is_some_and(|end| Instant::now() >= end) {
+                self.auth_log(Level::Info, "otp.forwarded", "OTP arrived after the wait");
+                return Err(VtopError::OTPRequired(message, issued_at));
+            }
             match self.submit_security_otp(&code).await {
                 Ok(()) => {
                     self.auth_log(Level::Info, "otp.forwarded", "forwarded OTP accepted");
@@ -145,6 +198,9 @@ impl VtopClient {
                 // before any request) must not spin this loop until the
                 // deadline, growing `tried` without bound.
                 Err(VtopError::AuthenticationFailed(_)) => {
+                    if let Some(updated) = self.otp_issued_at() {
+                        issued_at = updated;
+                    }
                     if !tried.contains(&code) {
                         tried.push(code);
                     } else {

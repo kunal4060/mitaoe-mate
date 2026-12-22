@@ -55,14 +55,35 @@ impl GeneralOuting {
         let back = window(&rules.in_hours);
         let mut facts = vec![fact(
             "Apply",
-            if shared.notice_minutes() > 0 {
-                format!("24 h – {} days ahead", rules.max_days_ahead)
+            if shared.notice_minutes() > 0 && rules.max_days_ahead == 0 {
+                "24 h notice".to_string()
+            } else if shared.notice_minutes() > 0 {
+                format!(
+                    "24 h – {} {} ahead",
+                    rules.max_days_ahead,
+                    if rules.max_days_ahead == 1 {
+                        "day"
+                    } else {
+                        "days"
+                    }
+                )
             } else {
                 "From today, no notice".to_string()
             },
         )];
         if rules.max_days_away > 0 {
-            facts.push(fact("Stay", format!("Up to {} days", rules.max_days_away)));
+            facts.push(fact(
+                "Stay",
+                format!(
+                    "Up to {} {}",
+                    rules.max_days_away,
+                    if rules.max_days_away == 1 {
+                        "day"
+                    } else {
+                        "days"
+                    }
+                ),
+            ));
         }
         if let Some((earliest, latest)) = out {
             facts.push(fact(
@@ -81,17 +102,19 @@ impl GeneralOuting {
         requests.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
         unique_keys(&mut requests);
         Self {
-            updated_at: data.update_time as i64,
+            updated_at: i64::try_from(data.update_time).unwrap_or(0),
             open: data.student.is_some(),
             notice: data.notice.trim().to_string(),
-            hostel: data.student.as_ref().map(hostel),
+            hostel: data.student.as_ref().and_then(hostel),
             facts,
             out_window: out.map(|(a, b)| format!("{} – {}", clock(a), clock(b))),
             in_window: back.map(|(a, b)| format!("{} – {}", clock(a), clock(b))),
             first_day: today,
             last_day: shared
                 .last_leaving_day(i64::from(today))
-                .map_or(today.saturating_add(OPEN_PICKER_DAYS), |day| day as i32),
+                .map_or(today.saturating_add(OPEN_PICKER_DAYS), |day| {
+                    day.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
+                }),
             rules,
             requests: requests.into_iter().map(|(_, r)| r).collect(),
         }
@@ -113,7 +136,7 @@ impl WeekendOuting {
         unique_keys(&mut requests);
         let days = outing::weekend_days(&rules.weekdays, i64::from(today));
         Self {
-            updated_at: data.update_time as i64,
+            updated_at: i64::try_from(data.update_time).unwrap_or(0),
             open: taking && !dates.is_empty(),
             notice: if !taking {
                 data.notice.trim().to_string()
@@ -122,12 +145,17 @@ impl WeekendOuting {
             } else {
                 String::new()
             },
-            hostel: data.student.as_ref().map(hostel),
+            hostel: data.student.as_ref().and_then(hostel),
             parent_contact: data
                 .student
                 .as_ref()
                 .map(|s| s.parent_contact_number.trim().to_string())
-                .filter(|n| !n.is_empty()),
+                .filter(|n| {
+                    !matches!(
+                        n.to_uppercase().as_str(),
+                        "" | "-" | "NA" | "N/A" | "NULL" | "NONE" | "NIL" | "0"
+                    )
+                }),
             facts: vec![
                 fact("Outing days", list_days(&days, "&", true)),
                 fact(
@@ -170,19 +198,31 @@ fn fact(label: &str, value: String) -> OutingFact {
     }
 }
 
-fn hostel(student: &OutingStudent) -> String {
-    format!(
-        "{} · Room {}",
-        student.hostel_block.trim(),
-        student.room_number.trim()
-    )
+fn hostel(student: &OutingStudent) -> Option<String> {
+    // Blank fields are no hostel line, not " · Room ".
+    let block = student.hostel_block.trim();
+    let room = student.room_number.trim();
+    let parts: Vec<String> = [
+        (!block.is_empty()).then(|| block.to_string()),
+        (!room.is_empty()).then(|| format!("Room {room}")),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
 /// A request's key from what it asks for, never its row: VTOP may list the rows in another
 /// order on the next fetch, and a key that moved to another request swapped cards on screen.
 /// The status stays out, so a request keeps its key once approved.
 fn content_key(kind: &str, parts: &[&str]) -> String {
-    let parts: Vec<&str> = parts.iter().map(|part| part.trim()).collect();
+    // Escape the separator: place "a|b" + purpose "c" and place "a" +
+    // purpose "b|c" are different requests and must not share a key
+    // (the dedup suffix then depended on row order).
+    let parts: Vec<String> = parts
+        .iter()
+        .map(|part| part.trim().replace('\\', "\\\\").replace('|', "\\|"))
+        .collect();
     format!("{kind}.{}", parts.join("|"))
 }
 
@@ -211,7 +251,13 @@ fn unique_keys(requests: &mut [(i64, OutingRequest)]) {
 
 fn non_empty(raw: &str) -> Option<String> {
     let raw = raw.trim();
-    (!raw.is_empty()).then(|| raw.to_string())
+    // A placeholder is no pass and no cancel id: "-" offered a cancel
+    // action carrying the id "-".
+    (!matches!(
+        raw.to_uppercase().as_str(),
+        "" | "-" | "NA" | "N/A" | "NULL" | "NONE" | "NIL"
+    ))
+    .then(|| raw.to_string())
 }
 
 /// The request and its start (minutes since 1970 in India; 0 when undated)
@@ -234,7 +280,13 @@ pub fn general_request(
                     String::new()
                 }
             };
-            let away = away_label(start, end, has_back_time).map(|text| OutingWhen {
+            let away = away_label(
+                start,
+                end,
+                records::minutes(&record.from_time).is_some(),
+                has_back_time,
+            )
+            .map(|text| OutingWhen {
                 label: Some("Away".into()),
                 text,
             });
@@ -278,16 +330,24 @@ pub fn general_request(
                 .collect()
             }
         }
-        _ => vec![
-            OutingWhen {
-                label: Some("Out".into()),
-                text: format!("{} {}", record.from_date.trim(), record.from_time.trim()),
-            },
-            OutingWhen {
-                label: Some("Back".into()),
-                text: format!("{} {}", record.to_date.trim(), record.to_time.trim()),
-            },
-        ],
+        // Blank sides are no line at all, not an empty "Out"/"Back" row.
+        _ => [
+            ("Out", &record.from_date, &record.from_time),
+            ("Back", &record.to_date, &record.to_time),
+        ]
+        .into_iter()
+        .filter_map(|(label, date, time)| {
+            let text = [date.trim(), time.trim()]
+                .into_iter()
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ");
+            (!text.is_empty()).then_some(OutingWhen {
+                label: Some(label.into()),
+                text,
+            })
+        })
+        .collect(),
     };
     let highlight = match (start, end) {
         (Some(start), Some(end)) if standing != OutingStanding::Rejected => {
@@ -337,10 +397,20 @@ fn weekend_request(record: &WeekendOutingRecord, now: (i32, i32)) -> (i64, Outin
     let highlight = match (day, time_slot(&record.time_slot)) {
         (Some(day), Some((start, end))) if standing != OutingStanding::Rejected => {
             let base = i64::from(day) * 1440;
+            // A slot across midnight (9 PM – 1 AM) ends the next day;
+            // same-day end read as already over before it started.
+            let end = if end < start { end + 1440 } else { end };
             upcoming(base + i64::from(start), base + i64::from(end), now)
         }
         _ => None,
     };
+    // No dangling separator (or blank line) when VTOP left the date
+    // or the slot empty.
+    let when_text = [date, slot_label(&record.time_slot)]
+        .into_iter()
+        .filter(|part| !part.trim().is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ");
     let request = OutingRequest {
         key: content_key(
             "weekend",
@@ -357,10 +427,13 @@ fn weekend_request(record: &WeekendOutingRecord, now: (i32, i32)) -> (i64, Outin
         status: record.status.trim().to_string(),
         status_label: status_label(standing, &record.status),
         standing,
-        when: vec![OutingWhen {
-            label: None,
-            text: format!("{date} · {}", slot_label(&record.time_slot)),
-        }],
+        when: (!when_text.is_empty())
+            .then_some(OutingWhen {
+                label: None,
+                text: when_text,
+            })
+            .into_iter()
+            .collect(),
         highlight,
         pass_id: non_empty(&record.pass_id),
         cancel_id: non_empty(&record.cancel_id),
@@ -369,7 +442,27 @@ fn weekend_request(record: &WeekendOutingRecord, now: (i32, i32)) -> (i64, Outin
 }
 
 pub fn standing(status: &str) -> OutingStanding {
-    let t = status.to_lowercase();
+    let t = status.to_lowercase().replace('-', " ");
+    // A negated terminal word is not terminal ("Not Cancelled", and a
+    // cancellation that was itself rejected leaves the trip standing):
+    // strip those phrases before the terminal check below, which
+    // otherwise read them as the rejection they deny.
+    let mut cleaned = t.clone();
+    for phrase in [
+        "not cancelled",
+        "not canceled",
+        "not rejected",
+        "not denied",
+        "not withdrawn",
+        "never cancelled",
+        "never rejected",
+        "cancellation rejected",
+        "cancellation denied",
+        "cancellation request rejected",
+        "withdrawal rejected",
+    ] {
+        cleaned = cleaned.replace(phrase, " ");
+    }
     // "Not Approved" / "Not Accepted" contain the approved words negated,
     // as do "Unapproved", "Disapproved" and "Not yet approved": none of
     // them is an approval (a wrapped leave counted one as approved).
@@ -390,12 +483,20 @@ pub fn standing(status: &str) -> OutingStanding {
     ]
     .iter()
     .any(|phrase| t.contains(phrase));
-    if !negated && (t.contains("accepted") || t.contains("approved")) {
+    // A terminal negative wins over an earlier approval in the same
+    // status ("Approved, then Cancelled" is not an approval, and a
+    // denied/withdrawn trip must not keep its upcoming highlight).
+    if cleaned.contains("reject")
+        || cleaned.contains("declin")
+        || cleaned.contains("cancel")
+        || cleaned.contains("denied")
+        || cleaned.contains("withdrawn")
+    {
+        OutingStanding::Rejected
+    } else if !negated && (t.contains("accepted") || t.contains("approved")) {
         OutingStanding::Approved
     } else if t.contains("waiting") || t.contains("pending") {
         OutingStanding::Pending
-    } else if t.contains("reject") || t.contains("declin") || t.contains("cancel") {
-        OutingStanding::Rejected
     } else {
         OutingStanding::Other
     }
@@ -429,7 +530,20 @@ pub fn upcoming(start: i64, end: i64, (today, minute): (i32, i32)) -> Option<Str
 
 /// "4 days" for a trip across days, "8 h 30 min" for one inside a day;
 /// none for a same-day trip without a return time.
-fn away_label(start: i64, end: i64, has_back_time: bool) -> Option<String> {
+fn away_label(start: i64, end: i64, has_out_time: bool, has_back_time: bool) -> Option<String> {
+    // Across midnight but under a day (out 11 PM, back 1 AM) is hours
+    // away, not "1 day".
+    if has_out_time && has_back_time && end > start && end - start < 1440 {
+        let span = end - start;
+        let parts: Vec<String> = [
+            (span / 60 > 0).then(|| format!("{} h", span / 60)),
+            (span % 60 > 0).then(|| format!("{} min", span % 60)),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        return Some(parts.join(" "));
+    }
     let days = day_of(end) - day_of(start);
     if days > 0 {
         return Some(if days == 1 {
@@ -438,7 +552,10 @@ fn away_label(start: i64, end: i64, has_back_time: bool) -> Option<String> {
             format!("{days} days")
         });
     }
-    if !has_back_time || end <= start {
+    // Same day with an unknown leaving time: `start` is the midnight
+    // placeholder, so a span from it ("18 h" for back at 6 PM) is
+    // invented, not the trip's length.
+    if !has_out_time || !has_back_time || end <= start {
         return None;
     }
     let span = end - start;

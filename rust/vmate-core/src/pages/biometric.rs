@@ -29,7 +29,7 @@ impl Core {
     pub fn biometric_refetch(&self, flow: String, day: i32) -> bool {
         let now = self.shared.runtime.clock().now_ms() / 1000;
         self.cached_biometric(flow, day)
-            .is_some_and(|d| !d.complete && now - d.updated_at >= 60)
+            .is_some_and(|d| !d.complete && now.saturating_sub(d.updated_at) >= 60)
     }
 
     /// Fetches `day`'s punches and caches them.

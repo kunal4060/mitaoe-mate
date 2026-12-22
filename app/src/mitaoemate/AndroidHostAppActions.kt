@@ -52,11 +52,14 @@ class AndroidHostAppActions(private val activity: Activity) : HostAppActions {
             PlayUpdate.pill?.let { return it }
             val config = AppStore.view.clientConfig
             val update = config.update ?: return null
-            val buildKey = update.latestBuild ?: 1uL
+            // Dismissal identity is the whole offer, not latestBuild alone:
+            // a null latestBuild keyed as 1uL also suppressed a later real
+            // build-1 offer (and any later null-build offer) never dismissed.
+            val buildKey = Triple(update.latestBuild, update.latestVersion, update.updateUrl)
             // No pill without somewhere for its button to go.
             if (!update.updateAvailable || update.forceUpdate ||
                 !isTrustedUpdateUrl(update.updateUrl, config.installChannel) ||
-                remoteUpdateDismissedForBuild == buildKey
+                remoteUpdateDismissed == buildKey
             ) {
                 return null
             }
@@ -101,7 +104,7 @@ class AndroidHostAppActions(private val activity: Activity) : HostAppActions {
     }
 
     override fun previewConfig(kind: ConfigPreviewKind) {
-        remoteUpdateDismissedForBuild = null
+        remoteUpdateDismissed = null
         super.previewConfig(kind)
     }
 
@@ -120,11 +123,13 @@ class AndroidHostAppActions(private val activity: Activity) : HostAppActions {
     }
 
     override fun dismissUpdate() {
-        if (PlayUpdate.pill != null) {
-            PlayUpdate.dismiss()
-        } else {
-            remoteUpdateDismissedForBuild = AppStore.view.clientConfig.update?.latestBuild ?: 1uL
-        }
+        // Both offers: updatePill prefers Play's, so dismissing only that one
+        // let a remote-config pill for the same update appear in its place
+        // the moment the student dismissed it.
+        if (PlayUpdate.pill != null) PlayUpdate.dismiss()
+        // Only when an offer exists: clearing a recorded dismissal because the
+        // config momentarily carries none would resurrect that offer later.
+        AppStore.view.clientConfig.update?.let { remoteUpdateDismissed = Triple(it.latestBuild, it.latestVersion, it.updateUrl) }
     }
 
     override fun openUpdateUrl(url: String) {
@@ -167,10 +172,11 @@ class AndroidHostAppActions(private val activity: Activity) : HostAppActions {
         applySync = { BackgroundSync.apply(appContext) },
         refreshWidgets = { Widgets.refresh(appContext) },
         onInsightsChanged = {
-            // ClassMode first, on AppScope: this chain runs in the settings screen's
-            // scope, so leaving mid-chain cancelled it before the refresh was ever
-            // entered — NonCancellable inside refresh can't help a call never made.
-            // Parallel with LiveUpdates below is already the onStop pattern, and the
+            // ClassMode first, on AppScope, in parallel: the caller already runs
+            // this chain on AppScope, so nothing here is screen-cancellable, but
+            // queued behind the sequential widget/live/calendar refreshes below
+            // the DND rule could lag a whole chain behind the toggle. Parallel
+            // with LiveUpdates is already the onStop pattern, and the
             // schedule/retry alarms are separate PendingIntents for exactly that.
             AppScope.launch { ClassMode.refresh(appContext, "classmode.insights") }
             Widgets.refresh(appContext)
@@ -209,7 +215,7 @@ class AndroidHostAppActions(private val activity: Activity) : HostAppActions {
     }
 
     private companion object {
-        var remoteUpdateDismissedForBuild by mutableStateOf<ULong?>(null)
+        var remoteUpdateDismissed by mutableStateOf<Triple<ULong?, String?, String>?>(null)
     }
 }
 

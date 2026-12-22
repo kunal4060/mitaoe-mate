@@ -234,7 +234,7 @@ fn discovery_refuses_ambiguous_or_unsafe_forms_loudly() {
             "<input type=\"submit\"",
             "<input type=\"file\" name=\"f\"><input type=\"submit\"",
         ),
-        "file input",
+        "cannot collect",
     );
     // Unnamed answerable control cannot be mapped.
     refuse(&form_html().replace("name=\"q1\"", ""), "no field name");
@@ -251,8 +251,8 @@ fn discovery_refuses_ambiguous_or_unsafe_forms_loudly() {
     );
 }
 
-#[test]
-fn draft_and_submit_buttons_pick_only_the_printed_submit() {
+#[tokio::test]
+async fn draft_and_submit_buttons_pick_only_the_printed_submit() {
     let html = form_html().replace(
         "<input type=\"submit\" name=\"btnSubmit\" value=\"Submit Feedback\">",
         "<input type=\"submit\" name=\"btnDraft\" value=\"Save Draft\">\
@@ -267,6 +267,17 @@ fn draft_and_submit_buttons_pick_only_the_printed_submit() {
     assert_eq!(summary[0].display.as_deref(), Some("CS301 Mock Systems"));
     assert_eq!(summary[2].display.as_deref(), Some("Mostly clear"));
     assert_eq!(summary[4].display, None, "optional remarks left blank");
+    // The POST carries the printed submit pair, never the draft's.
+    let transport = Arc::new(ScriptedTransport::new());
+    transport.push_html("<p>Your feedback has been submitted successfully.</p>");
+    prepared
+        .submit(&transport, Vec::new())
+        .await
+        .expect("submit");
+    let requests = transport.requests();
+    let body = String::from_utf8_lossy(&requests[0].body);
+    assert!(body.contains("btnSubmit=Submit+Feedback"), "{body}");
+    assert!(!body.contains("btnDraft"), "{body}");
 }
 
 #[test]

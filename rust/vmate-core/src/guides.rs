@@ -37,6 +37,10 @@ const MAX_GUIDE_BYTES: usize = 2 * 1024 * 1024;
 /// characters, which would splice into the `If-None-Match` header) is not
 /// kept or sent.
 const MAX_ETAG_BYTES: usize = 1024;
+/// A guide/image path is a short server-relative name; anything
+/// longer is refused before it is cloned into the lock map, spliced
+/// into the request URL, or handed to the filesystem.
+const MAX_GUIDE_PATH_BYTES: usize = 512;
 
 fn usable_etag(etag: &str) -> bool {
     !etag.is_empty() && etag.len() <= MAX_ETAG_BYTES && !etag.chars().any(|c| c.is_control())
@@ -67,6 +71,21 @@ fn guide_unlock(path: &str, lock: &Arc<futures::lock::Mutex<()>>) {
     // Map + caller = 2: nobody else is waiting on this lock.
     if Arc::strong_count(lock) == 2 && map.get(path).is_some_and(|held| Arc::ptr_eq(held, lock)) {
         map.remove(path);
+    }
+}
+
+/// Owns one refresh's lock entry and removes it on drop, so a
+/// refresh cancelled while waiting for or holding the lock does not
+/// leak its path into the map until some later refresh of the same
+/// path happens to clean it up.
+struct GuideLockGuard {
+    path: String,
+    lock: Arc<futures::lock::Mutex<()>>,
+}
+
+impl Drop for GuideLockGuard {
+    fn drop(&mut self) {
+        guide_unlock(&self.path, &self.lock);
     }
 }
 
@@ -122,7 +141,14 @@ fn updates(json: Value, code: i64) -> Result<UpdatesGuide, GuideError> {
                     .filter_map(|item| match item {
                         Value::String(text) => Some(text),
                         item => {
-                            let since = item.get("since").and_then(Value::as_i64).unwrap_or(0);
+                            // A present-but-unreadable `since` must not
+                            // default to 0: that would show a gated
+                            // feature to every app version. Absent
+                            // means ungated; malformed means skip.
+                            let since = match item.get("since") {
+                                None => 0,
+                                Some(value) => value.as_i64()?,
+                            };
                             let text = item.get("text").and_then(Value::as_str)?;
                             (since <= code).then(|| text.to_owned())
                         }
@@ -180,6 +206,12 @@ struct WireBlocks {
 /// or change the request URL's meaning (`?`, `#`, `%`-escapes, backslashes).
 fn safe(path: &str) -> Option<&str> {
     let bad = path.is_empty()
+        || path.len() > MAX_GUIDE_PATH_BYTES
+        // A guide/image path may never name an ETag sidecar file:
+        // writing `updates.json.etag` as if it were content would
+        // poison the conditional request into answering 304 for a
+        // stale guide forever.
+        || path.ends_with(".etag")
         || path.starts_with('/')
         || path
             .chars()
@@ -237,11 +269,22 @@ impl Core {
     }
 
     /// Where the kept image at `path` (beside a guide) is, or None.
+    /// The guide documents themselves are not images: fetching one
+    /// through the image path would overwrite the kept JSON (and
+    /// its ETag) with whatever the image route answers.
     pub fn cached_guide_image(&self, path: String) -> Option<String> {
+        if path == UPDATES || path == FORWARDING {
+            return None;
+        }
         let file = self.guide_file(&path)?;
+        // An empty kept file (external clear, torn restore) is no
+        // image: handing its path to the UI shows a broken shot
+        // instead of the placeholder a missing file gets — the same
+        // rule `refresh_guide` applies before revalidating.
         self.shared
             .fs
-            .exists(&file)
+            .stat(&file)
+            .is_ok_and(|meta| meta.len > 0)
             .then(|| file.to_string_lossy().into_owned())
     }
 
@@ -251,6 +294,9 @@ impl Core {
         flow: String,
         path: String,
     ) -> Result<String, GuideError> {
+        if path == UPDATES || path == FORWARDING {
+            return Err(GuideError::Unreachable);
+        }
         let file = self.refresh_guide(&flow, &path).await?;
         Ok(file.to_string_lossy().into_owned())
     }
@@ -291,8 +337,11 @@ impl Core {
             return Err(GuideError::Unreachable);
         }
         let span = span("fetch_guide", flow);
-        let lock = guide_lock(path);
-        let _held = lock.lock().await;
+        let guard = GuideLockGuard {
+            path: path.to_owned(),
+            lock: guide_lock(path),
+        };
+        let _held = guard.lock.lock().await;
         let result = async {
             let file = self.guide_file(path).ok_or(GuideError::Unreachable)?;
             let mut tag_name = file.clone().into_os_string();
@@ -300,6 +349,7 @@ impl Core {
             let tag = PathBuf::from(tag_name);
             let transport = self.shared.http.clone().ok_or(GuideError::Unreachable)?;
             let mut headers = vec![("x-request-id".to_owned(), flow.to_owned())];
+            let mut conditional = false;
             // A kept copy truncated to empty (external clear, torn
             // restore) must not revalidate: its ETag would answer 304
             // and the empty file would be served forever.
@@ -310,6 +360,7 @@ impl Core {
                 && usable_etag(&etag)
             {
                 headers.push(("If-None-Match".to_owned(), etag));
+                conditional = true;
             }
             let server = self.configured_server().ok_or(GuideError::Unreachable)?;
             let started = self.shared.runtime.clock().now_ms();
@@ -327,10 +378,16 @@ impl Core {
                 GuideError::Unreachable
             })?;
             let status = response.status;
-            let ms = self.shared.runtime.clock().now_ms() - started;
+            let ms = self.shared.runtime.clock().now_ms().saturating_sub(started);
             info!(path, status, ms, "guide");
             match status {
-                304 if self.shared.fs.stat(&file).is_ok_and(|meta| meta.len > 0) => Ok(file),
+                // A 304 only means "unchanged" as the answer to a
+                // conditional request we actually sent; an
+                // unconditional 304 (broken proxy/deploy) must not
+                // pin the kept copy as fresh forever.
+                304 if conditional && self.shared.fs.stat(&file).is_ok_and(|meta| meta.len > 0) => {
+                    Ok(file)
+                }
                 200 => {
                     let etag = response
                         .header("ETag")
@@ -356,12 +413,32 @@ impl Core {
                         }
                         bytes.extend_from_slice(&chunk);
                     }
+                    // A 200 that is empty, or (for a guide document)
+                    // not JSON at all, is a broken deploy/proxy page,
+                    // not a new guide: keeping it would overwrite the
+                    // good kept copy (and its ETag) with unreadable
+                    // bytes, so the offline copy is lost until the
+                    // server changes again. Syntactic JSON only — a
+                    // newer `schema` is still kept, so `parse` can
+                    // surface `NeedsUpdate` instead of the stale copy.
+                    if bytes.is_empty()
+                        || (path.ends_with(".json")
+                            && serde_json::from_slice::<Value>(&bytes).is_err())
+                    {
+                        warn!(path, "guide response is empty or not JSON");
+                        return Err(GuideError::Unreachable);
+                    }
                     let keep = || -> std::io::Result<()> {
                         if let Some(parent) = file.parent() {
                             self.shared.fs.create_dir_all(parent)?;
                         }
                         self.shared.fs.write_atomic(&file, &bytes)?;
-                        match &etag {
+                        // The ETag sidecar is best-effort once the
+                        // content is kept: a stale/absent tag only
+                        // costs a full 200 next refresh, while
+                        // failing here would report a guide that was
+                        // in fact downloaded and stored as unreachable.
+                        let tag_result = match &etag {
                             Some(etag) => self.shared.fs.write_atomic(&tag, etag.as_bytes()),
                             None => self.shared.fs.remove_file(&tag).or_else(|e| {
                                 if e.kind() == std::io::ErrorKind::NotFound {
@@ -370,7 +447,11 @@ impl Core {
                                     Err(e)
                                 }
                             }),
+                        };
+                        if let Err(error) = tag_result {
+                            warn!(path, %error, "guide etag not kept");
                         }
+                        Ok(())
                     };
                     keep().map_err(|error| {
                         warn!(path, %error, "guide not kept");
@@ -384,7 +465,7 @@ impl Core {
         .instrument(span)
         .await;
         drop(_held);
-        guide_unlock(path, &lock);
+        drop(guard);
         result
     }
 }

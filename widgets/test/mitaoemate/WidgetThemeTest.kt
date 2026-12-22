@@ -93,6 +93,12 @@ class WidgetThemeTest {
         val onSurface = assertIs<DayNightColorProvider>(resolved.onSurface)
         assertEquals(dayOnSurface, onSurface.day)
         assertEquals(Color.White, onSurface.night)
+
+        // Text on the pure-black background gets the same white night
+        // override as text on the surface; the day colour is untouched.
+        val onBackground = assertIs<DayNightColorProvider>(resolved.onBackground)
+        assertEquals(dayOnSurface, onBackground.day)
+        assertEquals(Color.White, onBackground.night)
     }
 
     @Test
@@ -101,9 +107,11 @@ class WidgetThemeTest {
             val resolved = resolveWidgetColors(base, ThemeMode.LIGHT, pureBlack = pureBlack, ::dayOf, ::nightOf)
             assertEquals(dayPrimary, assertIs<FixedColorProvider>(resolved.primary).color)
             assertEquals(dayWidgetBg, assertIs<FixedColorProvider>(resolved.widgetBackground).color)
+            assertEquals(daySurface, assertIs<FixedColorProvider>(resolved.background).color)
             assertEquals(daySurface, assertIs<FixedColorProvider>(resolved.surface).color)
             assertEquals(daySurfaceVariant, assertIs<FixedColorProvider>(resolved.surfaceVariant).color)
             assertEquals(dayOnSurface, assertIs<FixedColorProvider>(resolved.onSurface).color)
+            assertEquals(dayOnSurface, assertIs<FixedColorProvider>(resolved.onBackground).color)
         }
     }
 
@@ -113,9 +121,11 @@ class WidgetThemeTest {
         assertEquals(nightPrimary, assertIs<FixedColorProvider>(resolved.primary).color)
         assertEquals(nightError, assertIs<FixedColorProvider>(resolved.error).color)
         assertEquals(nightWidgetBg, assertIs<FixedColorProvider>(resolved.widgetBackground).color)
+        assertEquals(nightSurface, assertIs<FixedColorProvider>(resolved.background).color)
         assertEquals(nightSurface, assertIs<FixedColorProvider>(resolved.surface).color)
         assertEquals(nightSurfaceVariant, assertIs<FixedColorProvider>(resolved.surfaceVariant).color)
         assertEquals(nightOnSurface, assertIs<FixedColorProvider>(resolved.onSurface).color)
+        assertEquals(nightOnSurface, assertIs<FixedColorProvider>(resolved.onBackground).color)
     }
 
     @Test

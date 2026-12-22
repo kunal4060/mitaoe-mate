@@ -63,11 +63,20 @@ internal fun registrationTone(status: String): RegistrationTone {
     // REGISTERED" must not render green); a NOT after it ("REGISTERED,
     // NOT BACKLOG") does not.
     val successIndex = words.indexOfFirst { it in setOf("REGISTERED", "CONFIRMED", "APPROVED") }
-    val negated = successIndex > 0 && words.take(successIndex).contains("NOT")
+    // NEVER negates at any distance too: "NEVER BEEN REGISTERED" has no
+    // adjacent "NEVER REGISTERED" phrase but must not render green.
+    val negated = successIndex > 0 &&
+        words.take(successIndex).any { it == "NOT" || it == "NEVER" }
     return when {
         negated || phrase(
             "NOT REGISTERED", "NON REGISTERED", "DE REGISTERED",
             "NOT APPROVED", "NOT CONFIRMED", "NON CONFIRMED",
+            // Separated spellings of the fused negations below:
+            // "NON-APPROVED" / "UN-REGISTERED" split into two words and
+            // previously fell through to the success match.
+            "NON APPROVED", "UN REGISTERED", "UN APPROVED", "UN CONFIRMED",
+            "DE APPROVED", "DE CONFIRMED",
+            "DIS REGISTERED", "DIS APPROVED", "DIS CONFIRMED",
             "NOT ELIGIBLE", "NOT YET", "YET TO BE",
             "TO BE REGISTERED", "TO BE APPROVED", "TO BE CONFIRMED",
             "NO LONGER REGISTERED", "NO LONGER APPROVED", "NO LONGER CONFIRMED",
@@ -80,10 +89,18 @@ internal fun registrationTone(status: String): RegistrationTone {
             "ERROR", "ERRORS", "CANCELLED", "CANCELED", "DEBARRED",
             "REVOKED", "WITHHELD", "SUSPENDED", "DETAINED",
             "WITHDRAWN", "EXPIRED",
+            // A success word beside one of these is not a live
+            // registration: "REGISTERED - VOID" / "APPROVED BUT
+            // DISQUALIFIED" must not render green.
+            "VOID", "INVALID", "LAPSED", "DISQUALIFIED", "BARRED",
+            "ANNULLED", "TERMINATED",
         ) -> RegistrationTone.Danger
         phrase(
             "IN PROGRESS", "UNDER REVIEW", "UNDER PROCESS", "PRE REGISTERED",
             "PRE APPROVED", "PRE CONFIRMED", "SUBJECT TO",
+            // "APPROVED WITH CONDITIONS" / "REGISTERED, ON HOLD" are
+            // qualified, not final success.
+            "WITH CONDITIONS", "WITH CONDITION", "ON HOLD",
         ) ||
             word(
                 "PENDING", "AWAITING", "AWAITED", "PROCESSING",
@@ -91,6 +108,10 @@ internal fun registrationTone(status: String): RegistrationTone {
                 // Qualified success is not final success: a conditional,
                 // provisional or temporary approval must not render green.
                 "CONDITIONALLY", "PROVISIONALLY", "TEMPORARILY",
+                // Adjective spellings qualify just as much:
+                // "TEMPORARY REGISTERED" is not final success.
+                "CONDITIONAL", "PROVISIONAL", "TEMPORARY",
+                "TENTATIVE", "PRELIMINARY", "INTERIM",
             ) -> RegistrationTone.Warning
         word("REGISTERED", "CONFIRMED", "APPROVED") -> RegistrationTone.Success
         else -> RegistrationTone.Neutral
@@ -138,31 +159,64 @@ private fun admitDaysInMonth(year: Int, month: Int): Int = when (month) {
 }
 
 /**
- * Sortable key for a "d MMM yyyy" paper date (any month spelling or case,
- * ordinal suffix allowed) or ISO "yyyy-MM-dd"; unparseable sorts last.
+ * Sortable key for a paper date in any unambiguous spelling ERP might
+ * print: "d MMM yyyy" / "MMM d, yyyy" (any month spelling or case,
+ * ordinal suffix and commas allowed), hyphenated "d-MMM-yyyy" /
+ * "yyyy-MMM-d", or ISO "yyyy-MM-dd"; unparseable sorts last. Numeric
+ * day/month orders ("05/01/2027") stay unparseable rather than guessed.
  * Impossible dates ("31 Feb 2027", "29 Feb 2027") are unparseable too —
  * accepting them would sort a non-existent paper day into the timeline
  * as if ERP had printed a real one (same rule as OD's odDateKey).
  */
 internal fun admitDateKey(date: String): Int {
-    val text = date.trim()
-    val iso = text.split("-")
-    val (day, month, year) = if (iso.size == 3 && iso[0].length == 4) {
-        Triple(
-            iso[2].toIntOrNull() ?: return Int.MIN_VALUE,
-            iso[1].toIntOrNull() ?: return Int.MIN_VALUE,
-            iso[0].toIntOrNull() ?: return Int.MIN_VALUE,
-        )
+    // Commas are punctuation, not fields: "5 Jan, 2027" and
+    // "Jan 5, 2027" are the same day as their comma-free spellings.
+    val text = date.trim().replace(",", " ")
+    fun dayOf(token: String): Int? = token.lowercase()
+        .removeSuffix("st").removeSuffix("nd")
+        .removeSuffix("rd").removeSuffix("th").toIntOrNull()
+    fun monthOf(token: String): Int? =
+        token.toIntOrNull() ?: ADMIT_MONTHS[token.trimEnd('.').lowercase()]
+    val hyphen = text.split("-").map { it.trim() }
+    val (day, month, year) = if (hyphen.size == 3) {
+        // Year first ("2027-01-05", "2027-Jan-05") or year last with a
+        // named month ("5-Jan-2027"); a numeric year-last hyphen date
+        // would be a guessed day/month order, so it stays unparseable.
+        if (hyphen[0].length == 4) {
+            Triple(
+                dayOf(hyphen[2]) ?: return Int.MIN_VALUE,
+                monthOf(hyphen[1]) ?: return Int.MIN_VALUE,
+                hyphen[0].toIntOrNull() ?: return Int.MIN_VALUE,
+            )
+        } else if (hyphen[2].length == 4 &&
+            ADMIT_MONTHS.containsKey(hyphen[1].trimEnd('.').lowercase())
+        ) {
+            Triple(
+                dayOf(hyphen[0]) ?: return Int.MIN_VALUE,
+                monthOf(hyphen[1]) ?: return Int.MIN_VALUE,
+                hyphen[2].toIntOrNull() ?: return Int.MIN_VALUE,
+            )
+        } else {
+            return Int.MIN_VALUE
+        }
     } else {
         val parts = text.split(Regex("\\s+")).filter { it.isNotEmpty() }
         if (parts.size != 3) return Int.MIN_VALUE
-        Triple(
-            parts[0].lowercase().removeSuffix("st").removeSuffix("nd")
-                .removeSuffix("rd").removeSuffix("th").toIntOrNull()
-                ?: return Int.MIN_VALUE,
-            ADMIT_MONTHS[parts[1].trimEnd('.').lowercase()] ?: return Int.MIN_VALUE,
-            parts[2].toIntOrNull() ?: return Int.MIN_VALUE,
-        )
+        val firstMonth = ADMIT_MONTHS[parts[0].trimEnd('.').lowercase()]
+        if (firstMonth != null) {
+            Triple(
+                dayOf(parts[1]) ?: return Int.MIN_VALUE,
+                firstMonth,
+                parts[2].toIntOrNull() ?: return Int.MIN_VALUE,
+            )
+        } else {
+            Triple(
+                dayOf(parts[0]) ?: return Int.MIN_VALUE,
+                ADMIT_MONTHS[parts[1].trimEnd('.').lowercase()]
+                    ?: return Int.MIN_VALUE,
+                parts[2].toIntOrNull() ?: return Int.MIN_VALUE,
+            )
+        }
     }
     if (year !in 1970..2100 || month !in 1..12 || day !in 1..admitDaysInMonth(year, month)) {
         return Int.MIN_VALUE
@@ -186,6 +240,10 @@ private fun admitSlotOrder(slot: String): Pair<Int, Int> {
     // slot. Earliest period word wins, as before.
     val keywordMatch = listOf(
         "morning" to 0, "afternoon" to 1, "evening" to 2, "noon" to 1, "midnight" to 0,
+        // "forenoon"/"pre-noon" are morning; the bare "noon" inside
+        // "pre-noon" would otherwise rank it afternoon. Earliest match
+        // wins, so the longer word at position 0 beats "noon" inside it.
+        "forenoon" to 0, "pre-noon" to 0, "post-noon" to 1,
     ).mapNotNull { (word, period) ->
         Regex("\\b$word\\b").find(text)?.range?.first?.let { it to (word to period) }
     }.minByOrNull { it.first }?.second
@@ -204,12 +262,40 @@ private fun admitSlotOrder(slot: String): Pair<Int, Int> {
     // Dot-separated clock times ("9.00 AM", "9.00-11.00 AM") are the
     // same start as their colon spelling; without the dot alternative
     // they matched as two bare label hours and sorted as unrecognised.
-    val matches = Regex("(\\d{1,2})(?:[:.](\\d{2}))?\\s*(am|pm)?").findAll(text).toList()
+    // Colon minutes may be one digit ("9:5 AM"), dot minutes stay two
+    // ("9.00 AM"); optional seconds ("2:00:00 PM") and dotted meridiems
+    // ("2:00 p.m.") are the same start as their plain spelling — without
+    // them the meridiem detached and an afternoon paper sorted as 02:00.
+    val matches = Regex(
+        "(\\d{1,2})(?:(?::(\\d{1,2}))|(?:\\.(\\d{2})))?(?::\\d{2})?\\s*(a\\.?m\\.?|p\\.?m\\.?)?",
+    ).findAll(text).toList()
+    fun meridiemOf(match: MatchResult): String = when {
+        match.groupValues[4].startsWith("p") -> "pm"
+        match.groupValues[4].startsWith("a") -> "am"
+        else -> ""
+    }
+    fun minuteTextOf(match: MatchResult): String =
+        match.groupValues[2].ifEmpty { match.groupValues[3] }
     for ((index, match) in matches.withIndex()) {
         val hour = match.groupValues[1].toInt()
-        val minute = match.groupValues[2].toIntOrNull() ?: 0
+        val minuteText = minuteTextOf(match)
+        val hasMinutes = minuteText.isNotEmpty()
+        val minute = minuteText.toIntOrNull() ?: 0
         if (minute !in 0..59) continue
-        val meridiem = match.groupValues[3]
+        val meridiem = meridiemOf(match)
+        // A bare number right after a label word is the label's id, not
+        // a start time: "Slot 2 - 9 AM" starts at 9, and reading the 2
+        // as a range start sorted it at 2 AM. The id may be glued or
+        // hyphen/hash-joined ("Slot2", "Slot-2", "Slot #2") — those
+        // spellings previously read the id as a 2 AM range start.
+        // ("Slot: 9-11 AM" keeps its range start — the colon separates
+        // label from time.)
+        if (!hasMinutes && meridiem.isEmpty() &&
+            Regex(
+                "\\b(slot|session|shift|batch|group|section|period|sitting|round)" +
+                    "(?:\\s+|\\s*[-#]\\s*)?(#\\s*)?$",
+            ).containsMatchIn(text.substring(0, match.range.first))
+        ) continue
         if (meridiem.isNotEmpty()) {
             if (hour !in 1..12) continue
             // An explicit meridiem is precise; it beats a period word
@@ -218,8 +304,8 @@ private fun admitSlotOrder(slot: String): Pair<Int, Int> {
             val minutes = meridiemMinutes(hour, minute, meridiem)
             return periodOf(minutes) to minutes
         }
-        if (match.groupValues[2].isEmpty() && hour !in 1..12) continue
-        if (match.groupValues[2].isNotEmpty() && hour !in 0..23) continue
+        if (!hasMinutes && hour !in 1..12) continue
+        if (hasMinutes && hour !in 0..23) continue
         // Range end carrying the meridiem the start omits
         // ("1:00-3:00 PM" starts at 13:00, not 01:00 — reading the
         // start bare sorted it before the 9 AM paper). The start
@@ -227,12 +313,12 @@ private fun admitSlotOrder(slot: String): Pair<Int, Int> {
         // before the end: "11:00-1:00 PM" crosses noon, so its
         // start stays AM.
         val rangeEnd = matches.drop(index + 1).firstOrNull { later ->
-            later.groupValues[3].isNotEmpty() &&
+            meridiemOf(later).isNotEmpty() &&
                 later.groupValues[1].toInt() in 1..12 &&
-                // A bare-hour start ranges only to a bare-hour end
-                // ("9-11 AM"); "Slot 2 - 9:00 AM" is a label plus a
-                // start time, not a 2 AM range start.
-                (match.groupValues[2].isNotEmpty() || later.groupValues[2].isEmpty()) &&
+                // Any start spelling ranges to the meridiem end
+                // ("9-11 AM", "9-11:00 AM", "9:00-11 AM"); labelled
+                // ids ("Slot 2 - 9:00 AM") are skipped above, so they
+                // cannot be misread as a range start here.
                 text.substring(match.range.last + 1, later.range.first)
                     .let { between ->
                         '-' in between || '–' in between ||
@@ -240,21 +326,22 @@ private fun admitSlotOrder(slot: String): Pair<Int, Int> {
                     }
         }
         if (rangeEnd != null && hour in 1..12) {
+            val endMeridiem = meridiemOf(rangeEnd)
             val end = meridiemMinutes(
                 rangeEnd.groupValues[1].toInt(),
-                rangeEnd.groupValues[2].toIntOrNull() ?: 0,
-                rangeEnd.groupValues[3],
+                minuteTextOf(rangeEnd).toIntOrNull() ?: 0,
+                endMeridiem,
             )
-            val preferred = meridiemMinutes(hour, minute, rangeEnd.groupValues[3])
+            val preferred = meridiemMinutes(hour, minute, endMeridiem)
             val other = meridiemMinutes(
                 hour,
                 minute,
-                if (rangeEnd.groupValues[3] == "pm") "am" else "pm",
+                if (endMeridiem == "pm") "am" else "pm",
             )
             val minutes = if (preferred < end) preferred else other
             return periodOf(minutes) to minutes
         }
-        if (match.groupValues[2].isEmpty()) continue // bare label hour
+        if (!hasMinutes) continue // bare label hour
         if (keyword != null && hour in 1..12) {
             // The period word disambiguates a bare 12-hour time:
             // "Afternoon 2:00" is 14:00 — keeping 02:00 as its minutes

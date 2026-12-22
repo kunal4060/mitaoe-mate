@@ -2,8 +2,11 @@
 //! side only; filing a grievance is a write and is never parsed or
 //! submitted here).
 //!
-//! Recon (docs/ERP-DATA-LAYER.md): form+history exist, exact columns
-//! beyond status unverified, so rows are generic label/value pairs
+//! The Administration > Grievance Redressal > Transaction menu
+//! exists (22 Dec 2026 capture) but no history table shape was
+//! captured: the generic header anchor below is an assumption,
+//! exact columns beyond status unverified, so rows are generic
+//! label/value pairs
 //! with `Status` lifted out. These tests pin that contract on both
 //! extraction paths: the real HTML table anchored on its header text
 //! (status column + a grievance-ish companion; every printed column

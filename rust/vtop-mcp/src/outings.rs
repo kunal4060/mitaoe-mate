@@ -121,7 +121,14 @@ fn outing_time(raw: &str) -> VtopResult<OutingTime> {
     let (hour, minute) = raw
         .trim()
         .split_once(':')
-        .filter(|(hour, minute)| hour.len() <= 2 && minute.len() == 2)
+        // Digits only: integer parsing alone would accept "+9:+5".
+        .filter(|(hour, minute)| {
+            (1..=2).contains(&hour.len())
+                && minute.len() == 2
+                && [hour, minute]
+                    .iter()
+                    .all(|part| part.bytes().all(|byte| byte.is_ascii_digit()))
+        })
         .and_then(|(hour, minute)| Some((hour.parse().ok()?, minute.parse().ok()?)))
         .ok_or_else(|| invalid("time must be 24-hour HH:MM, e.g. 09:30"))?;
     OutingTime::new(hour, minute)
@@ -302,6 +309,20 @@ fn dead_status(status: &str) -> bool {
     if status.contains("pending") && status.contains("cancel")
         || status.contains("cancel requested")
         || status.contains("cancellation requested")
+        // A refused cancellation leaves the outing itself live:
+        // "Cancellation rejected" is not a rejected outing.
+        || status.contains("cancellation rejected")
+        || status.contains("cancel request rejected")
+        || status.contains("cancellation request rejected")
+        || status.contains("cancellation denied")
+        || status.contains("cancel request denied")
+        || status.contains("cancellation request denied")
+        || status.contains("cancellation refused")
+        || status.contains("cancel request refused")
+        || status.contains("cancellation request refused")
+        || status.contains("cancellation declined")
+        || status.contains("cancel request declined")
+        || status.contains("cancellation request declined")
     {
         return false;
     }
@@ -319,16 +340,25 @@ fn spoofing_format(text: &str) -> bool {
     text.chars().any(|c| {
         matches!(
             c,
-            '\u{200e}'
+            // Directional marks/overrides/isolates and the Arabic letter
+            // mark reorder what is read; word joiner/invisible operators
+            // and tag characters are invisible in the preview but would
+            // still be sent to VTOP.
+            '\u{061c}'
+                | '\u{200e}'
                 | '\u{200f}'
                 | '\u{202a}'..='\u{202e}'
+                | '\u{2060}'..='\u{2064}'
                 | '\u{2066}'..='\u{2069}'
                 | '\u{feff}'
+                | '\u{e0001}'
+                | '\u{e0020}'..='\u{e007f}'
         )
     })
 }
 
 /// `hh:mm AM`, the form VTOP's outing records show times in.
+#[cfg(test)]
 fn record_time(time: OutingTime) -> String {
     let (hour, suffix) = match time.hour() {
         0 => (12, "AM"),
@@ -337,6 +367,47 @@ fn record_time(time: OutingTime) -> String {
         hour => (hour - 12, "PM"),
     };
     format!("{hour:02}:{:02} {suffix}", time.minute())
+}
+
+/// Whether a record's shown time is `time`, tolerating VTOP's spelling
+/// variants (`9:00 AM`, `09:00AM`, `09:00:00 AM`): a spelling difference
+/// must not defeat the duplicate check and file the request twice.
+fn record_time_matches(shown: &str, time: OutingTime) -> bool {
+    let shown = shown.trim().to_ascii_uppercase();
+    let Some((clock, suffix)) = shown
+        .strip_suffix("AM")
+        .map(|clock| (clock, "AM"))
+        .or_else(|| shown.strip_suffix("PM").map(|clock| (clock, "PM")))
+    else {
+        return false;
+    };
+    let mut parts = clock.trim().split(':');
+    let (Some(hour), Some(minute)) = (parts.next(), parts.next()) else {
+        return false;
+    };
+    // Optional seconds, only `:00` is the same minute.
+    if let Some(seconds) = parts.next()
+        && (seconds != "00" || parts.next().is_some())
+    {
+        return false;
+    }
+    let digits = |part: &str| {
+        (1..=2).contains(&part.len()) && part.bytes().all(|byte| byte.is_ascii_digit())
+    };
+    if !digits(hour) || !digits(minute) {
+        return false;
+    }
+    let (Ok(hour), Ok(minute)) = (hour.parse::<u8>(), minute.parse::<u8>()) else {
+        return false;
+    };
+    let hour24 = match (hour, suffix) {
+        (12, "AM") => 0,
+        (12, "PM") => 12,
+        (1..=11, "AM") => hour,
+        (1..=11, "PM") => hour + 12,
+        _ => return false,
+    };
+    hour24 == time.hour() && minute == time.minute()
 }
 
 /// What an agent is told when the key may not act on outings.
@@ -482,16 +553,12 @@ impl VtopTools {
                         && record.to_date == in_iso
                         && tidy(&record.place).eq_ignore_ascii_case(&application.place)
                         && tidy(&record.purpose).eq_ignore_ascii_case(&application.purpose)
-                        && (record.from_time.is_empty()
-                            || record
-                                .from_time
-                                .eq_ignore_ascii_case(&record_time(application.out_time)))
+                        && (record.from_time.trim().is_empty()
+                            || record_time_matches(&record.from_time, application.out_time))
                         // The return time is part of the exact request:
                         // same trip back at a different hour is not it.
-                        && (record.to_time.is_empty()
-                            || record
-                                .to_time
-                                .eq_ignore_ascii_case(&record_time(application.in_time)))
+                        && (record.to_time.trim().is_empty()
+                            || record_time_matches(&record.to_time, application.in_time))
                 }) {
                     return Err(invalid(format!(
                         "this exact request is already on VTOP; see {list_tool}",
@@ -734,6 +801,10 @@ impl VtopTools {
             let found = with_retry(self.source.as_ref(), &caller, |client| {
                 let id = id.clone();
                 async move {
+                    // A record that will not serialize must not become a
+                    // null preview with a live confirmation code: the
+                    // student would be confirming a request nobody saw.
+                    let preview = |record: serde_json::Value| (!record.is_null()).then_some(record);
                     Ok(match kind {
                         OutingKind::General | OutingKind::Vacation => client
                             .fetch(
@@ -748,14 +819,18 @@ impl VtopTools {
                             .records
                             .into_iter()
                             .find(|record| record.cancel_id == id.as_str())
-                            .map(|record| serde_json::to_value(record).unwrap_or_default()),
+                            .and_then(|record| {
+                                preview(serde_json::to_value(record).unwrap_or_default())
+                            }),
                         OutingKind::Weekend => client
                             .fetch(&spec::WEEKEND_OUTING, &Query::NONE)
                             .await?
                             .records
                             .into_iter()
                             .find(|record| record.cancel_id == id.as_str())
-                            .map(|record| serde_json::to_value(record).unwrap_or_default()),
+                            .and_then(|record| {
+                                preview(serde_json::to_value(record).unwrap_or_default())
+                            }),
                     })
                 }
             })
@@ -1009,10 +1084,41 @@ mod tests {
         assert!(!dead_status("Cancellation pending"));
         assert!(!dead_status("Cancel requested"));
         assert!(!dead_status("Waiting for approval"));
+        assert!(!dead_status("Cancellation rejected"));
+        assert!(!dead_status("Cancel request rejected"));
+        assert!(!dead_status("Cancellation denied"));
+        assert!(!dead_status("Cancel request refused"));
+        assert!(!dead_status("Cancellation request declined"));
+        assert!(record_time_matches(
+            "9:00 AM",
+            outing_time("09:00").unwrap()
+        ));
+        assert!(record_time_matches(
+            "09:00AM",
+            outing_time("09:00").unwrap()
+        ));
+        assert!(record_time_matches(
+            "06:00:00 pm",
+            outing_time("18:00").unwrap()
+        ));
+        assert!(!record_time_matches(
+            "9:00 PM",
+            outing_time("09:00").unwrap()
+        ));
+        assert!(!record_time_matches(
+            "13:00 PM",
+            outing_time("13:00").unwrap()
+        ));
         assert!(spoofing_format("Home\u{202e}evil"));
+        assert!(spoofing_format("Home\u{61c}evil"));
+        assert!(spoofing_format("Home\u{2060}evil"));
+        assert!(spoofing_format("Home\u{e0041}evil"));
         assert!(!spoofing_format("Pimpalgaon Baswant"));
         assert_eq!(record_time(outing_time("00:05").unwrap()), "12:05 AM");
         assert_eq!(record_time(outing_time("13:05").unwrap()), "01:05 PM");
+        assert!(outing_time("+9:30").is_err());
+        assert!(outing_time("09:+5").is_err());
+        assert!(outing_time("9:30").is_ok());
     }
 
     #[test]

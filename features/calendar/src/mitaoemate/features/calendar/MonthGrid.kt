@@ -41,8 +41,11 @@ fun weeksIn(month: CalendarMonth): Int {
     // (Int.MIN_VALUE..Int.MAX_VALUE) overflowed the Int span negative —
     // repeat(negative) crashes — and an uncapped span would try to
     // compose millions of week rows from one bad cache entry.
-    val first = month.days.minOf { it.day }
-    val span = month.days.maxOf { it.day }.toLong() - first.toLong() + 1L
+    // Whole calendar month, not the listed span: a partial parse missing
+    // the head or tail shrank the grid so the month looked like it began
+    // or ended mid-month; the missing days now pad as blank cells.
+    val first = fullMonthRange(month.days.minOf { it.day }).first
+    val span = fullMonthRange(month.days.maxOf { it.day }).last.toLong() - first.toLong() + 1L
     return ((sundayIndex(first) + span + 6L) / 7L).coerceIn(1L, 6L).toInt()
 }
 
@@ -71,7 +74,9 @@ fun MonthGrid(month: CalendarMonth, today: Int, selected: Int?, onDay: (Calendar
     // Place by epoch day, not list position: missing or duplicated days in a
     // partial parse leave a blank cell instead of shifting the month.
     val byDay = remember(month) { month.days.associateBy { it.day } }
-    val first = remember(month) { month.days.minOf { it.day } }
+    // From the 1st even when a partial parse dropped the head of the
+    // month (weeksIn pads the same way); missing days stay blank.
+    val first = remember(month) { fullMonthRange(month.days.minOf { it.day }).first }
     val lead = sundayIndex(first)
     val todayShape = MaterialShapes.Cookie9Sided.toShape()
     Column(modifier.fillMaxWidth()) {
@@ -122,10 +127,13 @@ private fun DayCell(
     val filled = mark != null && tone != null && !hollow(mark)
     val off = day.mark == CalendarMark.HOLIDAY || day.mark == CalendarMark.NO_CLASSES
     val pastAlpha = if (past) 0.55f else 1f
-    val label = remember(day.day, day.title, day.mark, isToday) {
+    val label = remember(day.day, day.title, day.label, day.mark, isToday) {
         // Screen readers get the mark too: a coloured holiday/exam cell with a blank
-        // printed title must not read as an ordinary day.
+        // printed title must not read as an ordinary day. The full label
+        // (what DayLine shows) comes before the bare mark name, so a day
+        // whose title drifted blank still says what it is.
         val said = day.title.takeIf { it.isNotBlank() }?.let { displayTitle(it) }
+            ?: day.label.takeIf { it.isNotBlank() }?.let { displayTitle(it) }
             ?: day.mark?.takeUnless { it == CalendarMark.CLASSES }?.let { markLabel(it) }
         // No "selected" here: the semantics property below already
         // announces it, and naming it in the description too made

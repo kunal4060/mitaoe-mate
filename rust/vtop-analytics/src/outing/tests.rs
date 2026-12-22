@@ -199,7 +199,7 @@ fn trips_under_way_and_odd_dates() {
     assert_eq!(odd.status_label, "SOMETHING");
     assert_eq!(
         when(&odd.when),
-        [(Some("Out"), "soon x"), (Some("Back"), "later ")]
+        [(Some("Out"), "soon x"), (Some("Back"), "later")]
     );
     assert_eq!(
         upcoming(
@@ -505,4 +505,212 @@ fn negated_statuses_and_single_digit_minutes() {
     // "9:5 AM" is 9:05, not 5 AM; three minute digits are not a time.
     assert_eq!(time_slot("9:5 AM - 3:30 PM"), Some((545, 930)));
     assert_eq!(time_slot("9:300 AM - 3:30 PM"), None);
+}
+
+#[test]
+fn shard82_regressions() {
+    // Unsorted/gapped offered hours: the window is min/max (as
+    // `offered` reads it) and the form starts at an offered hour,
+    // never in a gap the check would then reject.
+    let gapped = GeneralOutingRules {
+        out_hours: vec![22, 6],
+        in_hours: vec![20, 6],
+        ..rules()
+    };
+    let today = day("2026-11-06");
+    // Just over a day ahead lands at 10:30, in the gap: next offered
+    // hour is 22:00 the same day; the return window's latest is 20:00.
+    let leaving = earliest_leaving(&gapped, (today, 600));
+    assert_eq!(
+        leaving,
+        OutingMoment {
+            day: today + 1,
+            minute: 22 * 60
+        }
+    );
+    assert!(offered(&gapped.out_hours, leaving.minute));
+    assert_eq!(
+        default_return(
+            &gapped,
+            OutingMoment {
+                day: today + 1,
+                minute: 600
+            }
+        )
+        .minute,
+        20 * 60
+    );
+
+    // A terminal negative wins over an earlier approval; denied and
+    // withdrawn are rejections (no upcoming highlight).
+    assert_eq!(
+        view::standing("Approved, then Cancelled"),
+        OutingStanding::Rejected
+    );
+    assert_eq!(view::standing("Request Denied"), OutingStanding::Rejected);
+    assert_eq!(view::standing("Withdrawn"), OutingStanding::Rejected);
+    assert_eq!(
+        view::standing("Leave Request Accepted"),
+        OutingStanding::Approved
+    );
+
+    // Blank hostel fields and a placeholder parent contact are absent,
+    // not " · Room " and "-".
+    let mut data = weekend_data(vec![0, 1]);
+    data.student.as_mut().unwrap().parent_contact_number = "-".into();
+    let outing = WeekendOuting::new(data, (today, 600));
+    assert_eq!(outing.parent_contact, None);
+    assert_eq!(outing.hostel, None);
+}
+
+#[test]
+fn shard82_round2_regressions() {
+    let today = day("2026-11-06");
+    // Placeholder pass/cancel ids are absent, not a cancel action
+    // carrying "-"; a negated terminal status is not a rejection.
+    let (_, request) = general_request(
+        OutingKind::General,
+        &general_record(
+            ("2026-11-07", "09:00 AM"),
+            ("2026-11-07", "06:00 PM"),
+            "Approved",
+            "-",
+            "NA",
+        ),
+        (today, 600),
+    );
+    assert_eq!((request.pass_id, request.cancel_id), (None, None));
+    assert_eq!(
+        view::standing("Not Cancelled - Approved"),
+        OutingStanding::Approved
+    );
+    assert_eq!(
+        view::standing("Cancellation Rejected - Approved"),
+        OutingStanding::Approved
+    );
+    assert_eq!(
+        view::standing("Approved, then Cancelled"),
+        OutingStanding::Rejected
+    );
+
+    // Across midnight under a day is hours away, not "1 day"; an
+    // undated fallback line has no trailing space.
+    let (_, overnight) = general_request(
+        OutingKind::General,
+        &general_record(
+            ("2026-11-07", "11:00 PM"),
+            ("2026-11-08", "01:00 AM"),
+            "Accepted",
+            "",
+            "",
+        ),
+        (today, 600),
+    );
+    assert!(when(&overnight.when).contains(&(Some("Away"), "2 h")));
+    let (_, odd) = general_request(
+        OutingKind::General,
+        &general_record(("soon", ""), ("later", ""), "Something", "", ""),
+        (today, 600),
+    );
+    assert_eq!(
+        when(&odd.when),
+        [(Some("Out"), "soon"), (Some("Back"), "later")]
+    );
+
+    // Drifted offered hours past 23 never start the form at minute
+    // 1440+, and the outside-hours problem never vanishes.
+    let drifted = GeneralOutingRules {
+        out_hours: vec![6, 24],
+        in_hours: vec![6, 24],
+        ..rules()
+    };
+    let leaving = earliest_leaving(&drifted, (today, 600));
+    assert!(leaving.minute < 24 * 60, "{leaving:?}");
+    assert!(default_return(&drifted, leaving).minute < 24 * 60);
+    let no_valid = GeneralOutingRules {
+        out_hours: vec![24],
+        in_hours: vec![25],
+        ..rules()
+    };
+    let check = general_check(
+        &no_valid,
+        "Home",
+        "Visit",
+        OutingMoment {
+            day: today + 2,
+            minute: 600,
+        },
+        OutingMoment {
+            day: today + 2,
+            minute: 700,
+        },
+        (today, 600),
+    );
+    assert!(
+        check.leaving.is_some() && check.returning.is_some(),
+        "{check:?}"
+    );
+
+    // A non-breaking space before AM/PM still parses; duplicate days
+    // are listed once.
+    assert_eq!(time_slot("9:30\u{a0}AM - 3:30\u{a0}PM"), Some((570, 930)));
+    assert_eq!(list_days(&[0, 0, 1], "and", false), "Sundays and Mondays");
+
+    // Facts stay grammatical at the edges.
+    let mut data = general_data(Vec::new());
+    data.max_days_ahead = 1;
+    data.max_days_away = 1;
+    let outing = GeneralOuting::new(OutingKind::General, data, (today, 600));
+    assert_eq!(outing.facts[0].value, "24 h – 1 day ahead");
+    assert_eq!(outing.facts[1].value, "Up to 1 day");
+}
+
+#[test]
+fn shard82_round3_regressions() {
+    let today = day("2026-11-06");
+    // An unknown leaving time is not midnight: no invented "18 h" away
+    // for a same-day return at 6 PM.
+    let (_, request) = general_request(
+        OutingKind::General,
+        &general_record(
+            ("2026-11-07", ""),
+            ("2026-11-07", "06:00 PM"),
+            "Accepted",
+            "",
+            "",
+        ),
+        (today, 600),
+    );
+    assert!(
+        !when(&request.when)
+            .iter()
+            .any(|(label, _)| *label == Some("Away")),
+        "{:?}",
+        request.when
+    );
+    // Minutes past a day are part of the trip length.
+    assert_eq!(trip_length(1440 + 30), "1 d 30 min");
+    assert_eq!(trip_length(1440 + 180 + 30), "1 d 3 h 30 min");
+
+    // An overnight weekend slot today is still upcoming / out now, and
+    // empty date/slot fields leave no dangling separator or blank line.
+    let mut data = weekend_data(vec![0, 1]);
+    data.records[0].date = "2026-11-06".into();
+    data.records[0].time_slot = "9:00 PM- 1:00 AM".into();
+    let outing = WeekendOuting::new(data, (today, 600));
+    assert_eq!(outing.requests[0].highlight.as_deref(), Some("TODAY"));
+    let mut blank = weekend_data(vec![0, 1]);
+    blank.records[0].date = String::new();
+    blank.records[0].time_slot = String::new();
+    assert!(
+        WeekendOuting::new(blank, (today, 600)).requests[0]
+            .when
+            .is_empty()
+    );
+    let (_, odd) = general_request(
+        OutingKind::General,
+        &general_record(("", ""), ("", ""), "Something", "", ""),
+        (today, 600),
+    );
+    assert!(odd.when.is_empty());
 }

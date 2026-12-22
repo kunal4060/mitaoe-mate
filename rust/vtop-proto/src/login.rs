@@ -134,15 +134,16 @@ impl Login {
                 if let Some(csrf) = page::extract_csrf_token(&text) {
                     self.csrf = csrf;
                 }
-                if !text.contains("base64,") {
+                // No readable CAPTCHA is a reload, whatever else the page
+                // carries: an unrelated `base64,` (a logo, a script) must
+                // not turn a transient omission into a failed sign-in.
+                let Some(captcha) = page::extract_captcha_data(&text) else {
                     self.reloads += 1;
                     if self.reloads >= MAX_PRELOGIN_RELOADS {
                         return Err(VtopError::CaptchaRequired);
                     }
                     return Ok(self.prelogin());
-                }
-                let captcha =
-                    page::extract_captcha_data(&text).ok_or(VtopError::CaptchaRequired)?;
+                };
                 let answer = (self.solve)(&captcha).map_err(VtopError::ConfigurationError)?;
                 self.stage = Stage::Credentials;
                 self.attempts += 1;
@@ -162,9 +163,15 @@ impl Login {
             }
             Stage::Credentials => {
                 // A gateway outage is not a verdict on the credentials,
-                // whatever its error page happens to contain.
+                // whatever its error page happens to contain. Neither is
+                // being rate-limited.
                 if let Some(error) = vtop_outage_error(response.status) {
                     return Err(error);
+                }
+                if response.status == 429 {
+                    return Err(VtopError::VtopUnavailable(
+                        "VTOP is busy right now. Please try again in a bit.".into(),
+                    ));
                 }
                 let text = response.text();
                 // Success is a 2xx answer that is not the error page. A
@@ -177,7 +184,14 @@ impl Login {
                     .map(|(_, _, path)| path.to_string())
                     .unwrap_or_else(|| response.url.clone())
                     .split('/')
-                    .any(|segment| segment.eq_ignore_ascii_case("error"));
+                    // A segment may carry `;jsessionid=…`; the name is
+                    // what counts.
+                    .any(|segment| {
+                        segment
+                            .split(';')
+                            .next()
+                            .is_some_and(|name| name.eq_ignore_ascii_case("error"))
+                    });
                 if (200..=299).contains(&response.status) && !error_page {
                     let (csrf, registration_number) = page::extract_session_fields(&text);
                     let csrf = csrf.ok_or_else(|| {
@@ -250,6 +264,11 @@ impl Machine for Login {
 fn check_status(response: &Response, detail: &str) -> VtopResult<()> {
     if (200..=299).contains(&response.status) {
         return Ok(());
+    }
+    if response.status == 429 {
+        return Err(VtopError::VtopUnavailable(
+            "VTOP is busy right now. Please try again in a bit.".into(),
+        ));
     }
     if let Some(error) = vtop_outage_error(response.status) {
         return Err(error);
@@ -432,6 +451,19 @@ mod tests {
             machine.feed(answer("https://vtop.example/vtop/login/ERROR", wrong)),
             Step::Done(Err(VtopError::InvalidCredentials))
         ));
+    }
+
+    #[test]
+    fn an_error_page_carrying_a_jsessionid_still_retries_the_captcha() {
+        let mut machine = login();
+        machine.start();
+        machine.feed(answer("https://vtop.example/vtop/open/page", LANDING));
+        machine.feed(answer("https://vtop.example/vtop/prelogin/setup", CAPTCHA));
+        let step = machine.feed(answer(
+            "https://vtop.example/vtop/login/error;jsessionid=abc",
+            "Invalid Captcha",
+        ));
+        assert_eq!(body(&step), "_csrf=csrf-1&flag=VTOP");
     }
 
     #[test]

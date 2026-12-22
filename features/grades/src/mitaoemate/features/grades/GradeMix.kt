@@ -25,7 +25,15 @@ internal fun GradeMix(counts: List<GradeCount>, modifier: Modifier = Modifier) {
     // Only positive counts can be drawn: a zero/negative count (the history
     // mix keeps any non-zero parse) would make the total zero or negative
     // and every segment width NaN or backwards.
-    val positive = counts.filter { it.count > 0 }
+    // Blank/"-" is no grade (counts() in Rust leaves both out): a
+    // cached one would draw an unlabelled segment and a blank legend.
+    // Normalised duplicates ("a" beside "A", or a repeated entry) are one
+    // grade: unmerged they drew two segments and two legend entries for
+    // it. The grade is bounded too, so a drift-length label cannot wrap
+    // the legend (or, in the mix, be measured whole on every draw).
+    val positive = counts.filter { it.count > 0 && it.grade.trim().let { g -> g.isNotEmpty() && g != "-" } }
+        .groupBy { it.grade.trim().uppercase().take(16) }
+        .map { (grade, entries) -> GradeCount(grade, entries.sumOf { it.count.toLong() }.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()) }
     if (positive.isEmpty()) return
     val tones = positive.map { gradeTone(it.grade).base }
     val letter = MaterialTheme.typography.labelLargeEmphasized.copy(color = AppTheme.colors.background)
@@ -43,7 +51,7 @@ internal fun GradeMix(counts: List<GradeCount>, modifier: Modifier = Modifier) {
         // Merged: one TalkBack stop reading the mix, instead of the legend's
         // fragments with the bar itself silent.
         modifier.fillMaxWidth().testTag("grades.mix").semantics(mergeDescendants = true) {
-            contentDescription = positive.joinToString(", ") { "${it.grade} ${it.count}" }
+            contentDescription = positive.joinToString(", ") { "${it.grade.trim().uppercase()} ${it.count}" }
         },
     ) {
         Canvas(Modifier.fillMaxWidth().height(30.dp)) {
@@ -67,7 +75,7 @@ internal fun GradeMix(counts: List<GradeCount>, modifier: Modifier = Modifier) {
                 val tl = if (rtl) end else start
                 val tr = if (rtl) start else end
                 drawPath(Path().apply { addRoundRect(RoundRect(left, 0f, left + w, size.height, tl, tr, tr, tl)) }, tones[i])
-                val text = measurer.measure(count.grade, letter)
+                val text = measurer.measure(count.grade.trim().uppercase(), letter)
                 if (text.size.width + 8.dp.toPx() <= w) {
                     drawText(text, topLeft = Offset(left + (w - text.size.width) / 2f, (size.height - text.size.height) / 2f))
                 }

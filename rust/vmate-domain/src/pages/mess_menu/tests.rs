@@ -238,6 +238,126 @@ fn weekday_decides_conflicting_dates_and_fills_the_fortnight() {
     assert_eq!(item_names(&raw, 26, Meal::Breakfast), vec!["Vada"]);
 }
 
+#[test]
+fn diet_tags_follow_their_variant_and_day_cells_are_real_weekdays() {
+    // The non-veg tag sits with the egg variant only.
+    assert_eq!(
+        resolve_mess_item(
+            "Egg Curry (Non-Veg) (1), Paneer (15)".into(),
+            15,
+            vec![1, 15, 29]
+        ),
+        Some(item("Paneer"))
+    );
+    assert_eq!(
+        resolve_mess_item(
+            "Egg Curry (1) (Non-Veg), Paneer (15)".into(),
+            15,
+            vec![1, 15, 29]
+        ),
+        Some(item("Paneer"))
+    );
+    assert_eq!(
+        resolve_mess_item(
+            "Paneer (1), Egg Curry (15) (Non-Veg)".into(),
+            1,
+            vec![1, 15, 29]
+        ),
+        Some(item("Paneer"))
+    );
+    assert_eq!(
+        resolve_mess_item(
+            "Paneer (1), Egg Curry (15) (Non-Veg)".into(),
+            15,
+            vec![1, 15, 29]
+        ),
+        Some(non_veg_item("Egg Curry"))
+    );
+    // The Special sheet's diet tags count too.
+    assert_eq!(
+        resolve_mess_item("Egg Curry (Special Non-Veg)".into(), 1, vec![1]),
+        Some(non_veg_item("Egg Curry"))
+    );
+    assert_eq!(
+        resolve_mess_item("Paneer Bhurji (Special Veg)".into(), 1, vec![1]),
+        Some(item("Paneer Bhurji"))
+    );
+    // Spaced date lists still resolve as variants.
+    assert_eq!(
+        resolve_mess_item(
+            "Aloo ( 1 ), Chickpea ( 15, 29 )".into(),
+            29,
+            vec![1, 15, 29]
+        ),
+        Some(item("Chickpea"))
+    );
+    // A dish cell or a year is not a day block; an ordinal date list is.
+    assert_eq!(parse_day_cell("Sundae 2"), None);
+    assert_eq!(parse_day_cell("Satay 1"), None);
+    assert_eq!(parse_day_cell("Thu 2026"), None);
+    assert_eq!(parse_day_cell("Thu 32"), None);
+    assert_eq!(parse_day_cell("Thursday 1st, 15th"), Some((4, vec![1, 15])));
+    // The first month named in the title wins, as a whole word.
+    assert_eq!(
+        menu_month_in_cell("mess menu for october (november menu follows)"),
+        Some(10)
+    );
+    assert_eq!(menu_month_in_cell("octoberfest menu"), None);
+    // Three copies of one meal are not a header.
+    assert_eq!(
+        distinct_meals(&find_meal_columns(&[
+            "Breakfast".into(),
+            "Breakfast".into(),
+            "Breakfast".into()
+        ])),
+        1
+    );
+    // A filename year after underscores still counts.
+    assert_eq!(
+        mess_menu_year(Some(10), "mess_menu_oct_2025.xlsx", 2026, 11),
+        2025
+    );
+    // A dish mentioning instructions does not end the menu, and a heading
+    // row's own first instruction is kept.
+    let rows = vec![
+        vec!["MESS MENU FOR THE MONTH OF OCTOBER".into()],
+        vec![
+            "Day".into(),
+            "Breakfast".into(),
+            "Lunch".into(),
+            "Snacks".into(),
+            "Dinner".into(),
+        ],
+        vec![
+            "Thu 1".into(),
+            "Instruction special thali".into(),
+            "".into(),
+            "".into(),
+            "".into(),
+        ],
+        vec![
+            "Fri 2".into(),
+            "Dosa".into(),
+            "".into(),
+            "".into(),
+            "".into(),
+        ],
+        vec!["Instructions: Carry your ID card".into()],
+        vec!["1.5 litre bottles only".into()],
+    ];
+    let sheet = parse_mess_menu(vec![table("M", rows)], None)
+        .unwrap()
+        .sheets
+        .into_iter()
+        .next()
+        .unwrap();
+    assert_eq!(item_names(&sheet, 2, Meal::Breakfast), vec!["Dosa"]);
+    assert_eq!(
+        sheet.instructions,
+        vec!["Carry your ID card", "1.5 litre bottles only"]
+    );
+}
+
 #[derive(serde::Deserialize)]
 struct RawTable {
     name: String,
@@ -307,3 +427,63 @@ fn reads_the_november_2026_menu() {
 
 /// The November 2026 menu as Kotlin decodes it, also read by the app crate's mess tests.
 const NOV_2026_TABLES: &str = include_str!("nov_2026.json");
+
+#[test]
+fn late_anchor_fills_the_earlier_fortnight_and_only_a_menu_sheet_names_the_month() {
+    // October 2026 starts on a Thursday (1, 15, 29): a block listing only
+    // the 29th fills 15 and then 1, not just the nearer fortnight.
+    let rows = vec![
+        vec!["MESS MENU FOR THE MONTH OF OCTOBER".into()],
+        vec![
+            "Day".into(),
+            "Breakfast".into(),
+            "Lunch".into(),
+            "Snacks".into(),
+            "Dinner".into(),
+        ],
+        vec!["Thu 29".into(), "Dosa".into(), "".into(), "".into(), "".into()],
+    ];
+    let sheet = parse_mess_menu(vec![table("M", rows)], Some(2026))
+        .unwrap()
+        .sheets
+        .into_iter()
+        .next()
+        .unwrap();
+    assert_eq!(block_of(&sheet, 1), Some(vec![1, 15, 29]));
+    assert_eq!(item_names(&sheet, 1, Meal::Breakfast), vec!["Dosa"]);
+    assert_eq!(item_names(&sheet, 15, Meal::Breakfast), vec!["Dosa"]);
+
+    // A cover sheet with a meal header but no day block does not name the
+    // month (and so the year) for the real menu behind it.
+    let cover = vec![
+        vec!["MESS MENU FOR THE MONTH OF NOVEMBER".into()],
+        vec![
+            "Day".into(),
+            "Breakfast".into(),
+            "Lunch".into(),
+            "Snacks".into(),
+            "Dinner".into(),
+        ],
+        vec!["Notes".into(), "x".into(), "".into(), "".into(), "".into()],
+    ];
+    assert_eq!(
+        detect_mess_menu_month(&[table("Cover", cover), table("M", sample_rows())]),
+        Some(10)
+    );
+
+    // "and" joins dates as a word; a dish word made of a/n/d letters does not.
+    assert_eq!(parse_day_cell("Thu 1 and 15"), Some((4, vec![1, 15])));
+    assert_eq!(parse_day_cell("Thu 1 anda 15"), None);
+
+    // A partial custom window set mixes with the defaults: the sooner meal
+    // wins even when it is later in meal order.
+    let partial = vec![MealWindow {
+        start: 18 * 60,
+        end: 19 * 60,
+    }];
+    assert_eq!(current_or_next_meal(10 * 60, partial.clone()), Some(Meal::Lunch));
+    assert_eq!(
+        current_or_next_meal(18 * 60 + 30, partial),
+        Some(Meal::Breakfast)
+    );
+}

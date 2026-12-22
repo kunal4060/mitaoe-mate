@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -29,6 +30,7 @@ import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
@@ -249,6 +251,21 @@ fun GlassLensBackdrop(
 
     var myRootPos by remember { mutableStateOf(Offset.Zero) }
     var boxSize by remember { mutableStateOf(IntSize.Zero) }
+    // Last layout coordinates, kept without snapshot state so recording them
+    // never recomposes. Position state below is only written while a backdrop
+    // is live (scroll-frame recompositions otherwise); when a backdrop appears
+    // (theme switch into glass) placement may not change, so onGloballyPositioned
+    // may not refire and myRootPos would stay at its stale/zero value, sampling
+    // the backdrop at the wrong offset until the surface next moves.
+    val lastCoords = remember { object { var coords: LayoutCoordinates? = null } }
+    LaunchedEffect(backdrop, rootPositionOverride) {
+        if (backdrop != null && rootPositionOverride == null) {
+            lastCoords.coords?.takeIf { it.isAttached }?.let { coords ->
+                val nextPos = coords.positionInRoot()
+                if (nextPos != myRootPos) myRootPos = nextPos
+            }
+        }
+    }
 
     val hasValidSize = boxSize.width > 2 && boxSize.height > 2
     val useLiveBackdrop = backdrop != null && backdrop.ready && hasValidSize && supportsLiveGlassBackdrop()
@@ -291,6 +308,7 @@ fun GlassLensBackdrop(
         modifier = modifier
             .clip(shape)
             .onGloballyPositioned { coords ->
+                lastCoords.coords = coords
                 // Position only matters when sampling a live backdrop. Tracking it
                 // unconditionally wrote state on every scroll frame for every glass
                 // surface in the content tree, recomposing each one per frame.

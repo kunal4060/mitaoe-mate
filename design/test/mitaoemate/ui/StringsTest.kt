@@ -54,8 +54,15 @@ class StringsTest {
         assertEquals("3 new changes", en.format(en.newChanges, 3))
         assertEquals("Version 1.2 · What's new and credits", en.format(en.versionWhatsNew, "1.2"))
         assertEquals("100%", en.format("100%%"))
+        // The %% escape wins over the placeholder it prefixes: "%%1$s" is the
+        // literal text "%1$s", never argument 1 with a stray "%".
+        assertEquals("%1\$s", en.format("%%1\$s", "x"))
         // Out-of-range and Int-overflowing indices stay literal, not a bare "%".
         assertEquals("%2\$s", en.format("%2\$s", "only"))
+        assertEquals("%0\$s", en.format("%0\$s", "only"))
         assertEquals("%9999999999\$s", en.format("%9999999999\$s", "only"))
+        // Single pass: an argument that itself looks like a placeholder (a
+        // version string, a name) stays literal, never substituted again.
+        assertEquals("%2\$s", en.format("%1\$s", "%2\$s", "x"))
     }
 }

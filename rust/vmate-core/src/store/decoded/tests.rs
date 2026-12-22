@@ -56,3 +56,42 @@ fn in_memory_fs_stamp_invalidates_cached_copy_on_external_overwrite() {
     decoded.clear();
     assert_eq!(decoded.kept(&path), 0, "clear evicts all decoded entries");
 }
+
+#[test]
+fn a_file_that_no_longer_decodes_evicts_the_kept_copy() {
+    let mem = InMemoryFs::new();
+    let path = PathBuf::from("/mem/account.json");
+    mem.write_raw(&path, b"v1");
+    let decoded = Decoded::default();
+    assert!(
+        decoded
+            .read_arc(&mem, &path, |bytes| Some(bytes.to_vec()))
+            .is_some()
+    );
+    assert_eq!(decoded.kept(&path), 1);
+    // The file is replaced by a form the loader refuses: the old copy
+    // must not stay kept in memory.
+    mem.corrupt_file(&path, b"plain");
+    assert!(decoded.read_arc(&mem, &path, |_| None::<Vec<u8>>).is_none());
+    assert_eq!(decoded.kept(&path), 0);
+}
+
+#[test]
+fn forgetting_an_empty_path_drops_nothing_else() {
+    let mem = InMemoryFs::new();
+    let path = PathBuf::from("/mem/pages/AP1/attendance.json");
+    mem.write_raw(&path, b"v1");
+    let decoded = Decoded::default();
+    assert!(
+        decoded
+            .read_arc(&mem, &path, |bytes| Some(bytes.to_vec()))
+            .is_some()
+    );
+    assert_eq!(decoded.kept(&path), 1);
+    // Every path starts with "", but "" is no folder: the kept copy and
+    // reads in flight survive forgetting it.
+    decoded.forget(Path::new(""));
+    assert_eq!(decoded.kept(&path), 1);
+    decoded.forget(&path);
+    assert_eq!(decoded.kept(&path), 0);
+}

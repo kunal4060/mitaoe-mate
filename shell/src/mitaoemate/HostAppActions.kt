@@ -20,6 +20,8 @@ import mitaoemate.features.settings.SettingsEnv
 import mitaoemate.observability.Log
 import mitaoemate.platform.Platform
 import mitaoemate.platform.isTrustedRemoteConfigUrl
+import mitaoemate.ui.ToastTone
+import mitaoemate.ui.showToast
 
 /** In-app update banner state surfaced by the host store (Google Play on Android) or remote client config. */
 sealed interface UpdatePill {
@@ -69,11 +71,17 @@ interface HostAppActions {
     fun completeUpdate() = Unit
     fun dismissUpdate() = Unit
     fun openUpdateUrl(url: String) {
+        // The student tapped Update and the sheet/pill that offered it may
+        // already be gone: a refusal logged only is a dead tap, so say so.
         if (!isTrustedRemoteConfigUrl(url, AppStore.view.clientConfig.installChannel)) {
             Log.warn("update", "refused untrusted update url")
+            showToast("Couldn't open the update", "That update link isn't trusted. Try again later.", tone = ToastTone.Error)
             return
         }
-        if (!Platform.actions.openUrl(url.trim())) Log.warn("update", "open update url failed")
+        if (!Platform.actions.openUrl(url.trim())) {
+            Log.warn("update", "open update url failed")
+            showToast("Couldn't open the update", "No browser could open it. Try again.", tone = ToastTone.Error)
+        }
     }
     suspend fun openStoreForUpdate() = Unit
 

@@ -74,5 +74,12 @@ class OdMathsTest {
         assertNull(odHeroSemester(null, showingDemo = false, gatedDemo = false))
         // Real account once ERP sync supplies the semester: hero scoped to it.
         assertEquals("Semester 5", odHeroSemester("Semester 5", showingDemo = false, gatedDemo = false))
+        // Demo records on screen: the mock semester wins even when a
+        // current semester is also passed, so demo approvals are not
+        // counted against a semester they do not belong to.
+        assertEquals(
+            MOCK_OD_SEMESTER,
+            odHeroSemester("Semester 5", showingDemo = true, gatedDemo = false),
+        )
     }
 }

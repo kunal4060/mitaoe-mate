@@ -70,13 +70,32 @@ fn sanitize_panic_reason(raw: &str) -> String {
     fn is_format(c: char) -> bool {
         matches!(
             c,
-            '\u{061c}'
-                | '\u{180e}'
+            '\u{00ad}'
+                | '\u{034f}'
+                | '\u{061c}'
+                // Khmer inherent vowels: invisible marks.
+                | '\u{17b4}'..='\u{17b5}'
+                | '\u{180b}'..='\u{180f}'
                 | '\u{200b}'..='\u{200f}'
+                // Line/paragraph separators: not `is_control` (not Cc),
+                // but log viewers break lines on them just like `\n`.
+                | '\u{2028}'..='\u{2029}'
                 | '\u{202a}'..='\u{202e}'
                 | '\u{2060}'..='\u{2064}'
                 | '\u{2066}'..='\u{206f}'
+                // Variation selectors: invisible, hide/reorder glyphs.
+                | '\u{fe00}'..='\u{fe0f}'
                 | '\u{feff}'
+                | '\u{fff0}'..='\u{fffb}'
+                | '\u{e0100}'..='\u{e01ef}'
+                // Shorthand and musical format controls (Cf, like the
+                // bidi controls above, but outside the BMP ranges).
+                | '\u{1bca0}'..='\u{1bca3}'
+                | '\u{1d173}'..='\u{1d182}'
+                // Tag characters: fully invisible, can hide a second
+                // message inside the visible one.
+                | '\u{e0001}'
+                | '\u{e0020}'..='\u{e007f}'
         )
     }
     let cleaned: String = raw
@@ -635,6 +654,19 @@ mod tests {
         assert_eq!(
             sanitize_panic_reason("boom\u{202e}desrever\u{200b}line"),
             "boom desrever line"
+        );
+        // Invisible tag characters flatten too.
+        assert_eq!(sanitize_panic_reason("boom\u{e0041}line"), "boom line");
+        // Line/paragraph separators and variation selectors flatten too:
+        // neither is `is_control`, both forge or hide log text.
+        assert_eq!(
+            sanitize_panic_reason("boom\u{2028}forged\u{2029}line\u{fe0f}"),
+            "boom forged line "
+        );
+        // Invisible marks and non-BMP format controls flatten too.
+        assert_eq!(
+            sanitize_panic_reason("boom\u{17b4}\u{180f}\u{1bca0}\u{1d173}line"),
+            "boom    line"
         );
         assert_eq!(sanitize_panic_reason(""), "panic across FFI");
         assert_eq!(sanitize_panic_reason(" \n "), "panic across FFI");

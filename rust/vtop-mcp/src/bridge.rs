@@ -63,11 +63,16 @@ fn capped(text: &str, max_chars: usize) -> String {
             !c.is_control()
                 && !matches!(
                     c,
-                    '\u{200e}'
+                    '\u{061c}'
+                        | '\u{200b}'
+                        | '\u{200e}'
                         | '\u{200f}'
                         | '\u{202a}'..='\u{202e}'
+                        | '\u{2060}'..='\u{2064}'
                         | '\u{2066}'..='\u{2069}'
                         | '\u{feff}'
+                        | '\u{e0001}'
+                        | '\u{e0020}'..='\u{e007f}'
                 )
         })
         .collect();
@@ -149,7 +154,10 @@ fn error_text(body: &Value, fallback: &str) -> String {
 fn session_of(body: &Value) -> Result<SessionState, String> {
     body.get("session")
         .cloned()
-        .and_then(|session| serde_json::from_value(session).ok())
+        .and_then(|session| serde_json::from_value::<SessionState>(session).ok())
+        // A session with no cookies is a broken bridge reply, not a
+        // signed-in session worth caching and handing to tools.
+        .filter(|session| !session.cookies.trim().is_empty())
         .ok_or_else(|| "bridge: unreadable session reply".to_string())
 }
 
@@ -160,12 +168,22 @@ impl BridgeClient {
         // `same_origin` can only refuse the reply after a redirect target
         // has already been sent that header. A built client's policy
         // cannot be changed, so the bridge gets its own no-redirect
-        // client (the same bundled roots the engine builds with); the
-        // passed client is only a fallback if that build fails, where
-        // `same_origin` still refuses a cross-origin reply.
+        // client (the same bundled roots the engine builds with). If
+        // that build fails, a plain no-redirect client is next; the
+        // passed client (which may follow redirects) is only the last
+        // resort, where `same_origin` still refuses a cross-origin reply.
         let http = vtop_client::client::https_client(&[])
+            // The rebuilt client must keep a connect bound too; the
+            // passed client's was the only one.
+            .connect_timeout(Duration::from_secs(10))
             .redirect(reqwest::redirect::Policy::none())
             .build()
+            .or_else(|_| {
+                reqwest::Client::builder()
+                    .connect_timeout(Duration::from_secs(10))
+                    .redirect(reqwest::redirect::Policy::none())
+                    .build()
+            })
             .unwrap_or(http);
         Self {
             http,
@@ -312,7 +330,7 @@ impl SessionSource for BridgeClient {
             StatusCode::OK => Ok(body.get("registrationNumber").and_then(Value::as_str).map(
                 |registration_number| Identity {
                     // Capped like error text: these reach tool results.
-                    registration_number: capped(registration_number, 64),
+                    registration_number: capped(registration_number.trim(), 64),
                     key_label: body
                         .get("keyLabel")
                         .and_then(Value::as_str)
@@ -638,6 +656,7 @@ mod tests {
         }
         assert_eq!(capped("a\nb\u{7}c", 10), "abc");
         assert_eq!(capped("a\u{202e}b\u{2066}c", 10), "abc");
+        assert_eq!(capped("a\u{61c}b\u{2060}c\u{e0041}d", 10), "abcd");
         let url = |raw: &str| reqwest::Url::parse(raw).unwrap();
         assert!(same_origin(
             "https://convex.example",

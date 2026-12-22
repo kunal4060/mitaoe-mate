@@ -295,6 +295,7 @@ class IosHostPortsTest {
         IosCookiePort.setCookies(ERP, listOf("JSESSIONID=SEALED-VALUE; Path=/vtop; Secure; HttpOnly"))
         IosCookiePort.flush()
         val bytes = jarFileBytes()
+        assertTrue(bytes.size >= 3, "jar shrank to ${bytes.size} bytes")
         assertEquals("v2\n", bytes.copyOfRange(0, 3).decodeToString())
         assertFalse(bytes.containsText("SEALED-VALUE"))
         assertFalse(bytes.containsText("JSESSIONID"))
@@ -315,6 +316,7 @@ class IosHostPortsTest {
         relaunch()
         assertEquals("JSESSIONID=LEGACY-VALUE", IosCookiePort.cookie(ERP))
         val bytes = jarFileBytes()
+        assertTrue(bytes.size >= 3, "jar shrank to ${bytes.size} bytes")
         assertEquals("v2\n", bytes.copyOfRange(0, 3).decodeToString())
         assertFalse(bytes.containsText("LEGACY-VALUE"))
     }
@@ -635,11 +637,11 @@ class IosHostPortsTest {
                 try {
                     core.close()
                 } finally {
-                    deleteFileIfExists(dir)
+                    NSFileManager.defaultManager.removeItemAtPath(dir, null) // deleteFileIfExists refuses directory trees
                 }
             }
         } finally {
-            deleteFileIfExists(dir)
+            NSFileManager.defaultManager.removeItemAtPath(dir, null) // deleteFileIfExists refuses directory trees
         }
     }
 }
@@ -695,10 +697,16 @@ private class TestServer {
                     break
                 }
                 launch {
-                    serve(fd)
-                    lock.withLock {
-                        open -= fd
-                        close(fd)
+                    // Finally, not after: a serve() throw (malformed request
+                    // line, oversized length) must not leak the fd or leave
+                    // it in `open` for stop() to shutdown after reuse.
+                    try {
+                        serve(fd)
+                    } finally {
+                        lock.withLock {
+                            open -= fd
+                            close(fd)
+                        }
                     }
                 }
             }
@@ -722,12 +730,20 @@ private class TestServer {
     private fun serve(fd: Int) {
         while (true) {
             var got = ByteArray(0)
-            while ("\r\n\r\n" !in got.decodeToString()) got += read(fd) ?: return
+            // Bounded head/body: an endless header or a huge Content-Length
+            // (toInt() on >2^31 digits threw) must end the connection, not
+            // grow `got` until the test process OOMs.
+            while ("\r\n\r\n" !in got.decodeToString()) {
+                if (got.size > 1024 * 1024) return
+                got += read(fd) ?: return
+            }
             val head = got.decodeToString().substringBefore("\r\n\r\n")
-            val length = Regex("content-length: (\\d+)", RegexOption.IGNORE_CASE).find(head)?.groupValues?.get(1)?.toInt() ?: 0
+            val lengthHeader = Regex("content-length: (\\d+)", RegexOption.IGNORE_CASE).find(head)?.groupValues?.get(1)
+            val length = if (lengthHeader == null) 0 else lengthHeader.toIntOrNull() ?: return
+            if (length > 16 * 1024 * 1024) return
             while (got.size < head.encodeToByteArray().size + 4 + length) got += read(fd) ?: return
             lock.withLock { heard += got.decodeToString() }
-            val path = head.split(' ')[1]
+            val path = head.split(' ').getOrNull(1) ?: return
             val key = Regex("sec-websocket-key: (\\S+)", RegexOption.IGNORE_CASE).find(head)?.groupValues?.get(1)
             when {
                 path == "/die" -> return
@@ -769,10 +785,16 @@ private class TestServer {
             val (first, second) = take(2) ?: return
             val short = second.toInt() and 0x7f
             val extended = when (short) { 126 -> take(2); 127 -> take(8); else -> ByteArray(0) } ?: return
-            val length = if (short < 126) short else extended.fold(0) { n, b -> (n shl 8) or (b.toInt() and 0xff) }
+            // Long fold: a 127-length past 2^31 wrapped Int negative and
+            // take(negative) threw. Oversized frames end the connection.
+            val length = if (short < 126) short.toLong()
+                else extended.fold(0L) { n, b -> (n shl 8) or (b.toInt() and 0xff).toLong() }
+            // A 127-length with the top bit set folds negative, not merely
+            // oversized: both end the connection, neither reaches take().
+            if (length < 0 || length > 16 * 1024 * 1024) return
             val mask = take(4) ?: return
-            val payload = take(length) ?: return
-            val plain = ByteArray(length) { (payload[it].toInt() xor mask[it % 4].toInt()).toByte() }
+            val payload = take(length.toInt()) ?: return
+            val plain = ByteArray(length.toInt()) { (payload[it].toInt() xor mask[it % 4].toInt()).toByte() }
             write(fd, byteArrayOf(first, short.toByte()) + extended + plain)
             if (first.toInt() and 0x0f == 8) return
         }

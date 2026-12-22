@@ -146,8 +146,10 @@ impl std::fmt::Debug for VtopClientBuilder {
         formatter
             .debug_struct("VtopClientBuilder")
             .field("config", &self.config)
-            .field("transport", &self.transport)
-            .field("cookies", &self.cookies)
+            // Presence only: a transport's or cookie store's own `Debug`
+            // may print the live session cookies it holds.
+            .field("transport", &self.transport.is_some())
+            .field("cookies", &self.cookies.is_some())
             .field("custom_clock", &self.clock.is_some())
             .finish()
     }
@@ -268,13 +270,15 @@ impl VtopClient {
     }
 
     fn auth_log(&self, level: log::Level, stage: &str, message: impl AsRef<str>) {
+        // Messages can carry a server-supplied error text: a control
+        // character in it must not forge a log line.
         log::log!(
             target: AUTH,
             level,
             "auth.flow#{} {} {}",
             self.auth_flow_id,
             stage,
-            message.as_ref()
+            log_safe(message.as_ref())
         );
     }
 
@@ -290,7 +294,9 @@ impl VtopClient {
         let names = self.cookie_header().map_or_default(|header| {
             parse_cookie_pairs(&header)
                 .into_iter()
-                .map(|(name, _)| name)
+                // A custom store's header is not token-checked here: a
+                // control character in a name must not forge a log line.
+                .map(|(name, _)| log_safe(&name))
                 .collect::<Vec<_>>()
                 .join(",")
         });
@@ -378,8 +384,9 @@ impl VtopClient {
         }
     }
 
-    /// What a signed-in request needs, signing in first when the session
-    /// is not.
+    /// What a signed-in request needs, validating a restored session
+    /// first when it has not been checked yet. This never runs a
+    /// password login; that is [`VtopClient::login`]'s job.
     async fn signed(&self, context: &str) -> VtopResult<Signed> {
         let auth = self.authorize(context).await?;
         Ok(Signed {
@@ -418,6 +425,12 @@ impl VtopClient {
         current_ym: (u32, u32),
     ) -> VtopResult<vtop_proto::types::AcademicCalendarData> {
         let semester = vtop_proto::inputs::SemesterId::parse(semester)?;
+        if !(1..=12).contains(&current_ym.1) {
+            return Err(VtopError::ConfigurationError(format!(
+                "current month must be 1-12, got {}",
+                current_ym.1
+            )));
+        }
         let signed = self
             .signed(vtop_proto::spec::ACADEMIC_CALENDAR.name)
             .await?;
@@ -517,9 +530,7 @@ impl VtopClient {
         request: Request,
     ) -> Result<HopResponse, TransportError> {
         let started = std::time::Instant::now();
-        let place = |url: &str| {
-            url_parts(url).map_or_else(String::new, |(_, host, path)| format!("{host}{path}"))
-        };
+        let place = log_place;
         let method = match request.method {
             Method::Get => "GET",
             Method::Post => "POST",
@@ -538,7 +549,7 @@ impl VtopClient {
         {
             headers.push(("cookie".to_string(), cookies));
         }
-        let hop = self.hop(method, url.clone(), headers, body);
+        let hop = self.hop(method, url.clone(), headers, body)?;
         let response = match self.transport.send(hop).await {
             Ok(response) => response,
             Err(error) => {
@@ -579,9 +590,7 @@ impl VtopClient {
         download_to: Option<&std::path::Path>,
     ) -> Result<HopResponse, TransportError> {
         let started = std::time::Instant::now();
-        let place = |url: &str| {
-            url_parts(url).map_or_else(String::new, |(_, host, path)| format!("{host}{path}"))
-        };
+        let place = log_place;
         let mut method = match request.method {
             Method::Get => "GET",
             Method::Post => "POST",
@@ -614,7 +623,7 @@ impl VtopClient {
                     headers.push(("cookie".to_string(), cookies));
                 }
             }
-            let mut hop = self.hop(method, url.clone(), headers, body);
+            let mut hop = self.hop(method, url.clone(), headers, body)?;
             hop.download_to = download_to.map(std::path::Path::to_path_buf);
             let response = match self.transport.send(hop).await {
                 Ok(response) => response,
@@ -688,7 +697,13 @@ impl VtopClient {
 
     /// One [`Hop`]: `headers` (names in lower case), then the default
     /// headers they lack.
-    fn hop(&self, method: &str, url: String, headers: Vec<(String, String)>, body: Vec<u8>) -> Hop {
+    fn hop(
+        &self,
+        method: &str,
+        url: String,
+        headers: Vec<(String, String)>,
+        body: Vec<u8>,
+    ) -> Result<Hop, TransportError> {
         // First value per name wins, and framing/host headers never come
         // from a request: a stray `Host` or `Content-Length` (a machine
         // echoing a server-supplied value, say) would desync the shared
@@ -697,6 +712,38 @@ impl VtopClient {
         let mut kept: Vec<(String, String)> = Vec::new();
         for (name, value) in headers {
             let name = name.to_ascii_lowercase();
+            // A name that is not a token, or a value carrying controls,
+            // would inject whole new headers into a transport that
+            // concatenates them (reqwest refuses; the app's may not).
+            // Fail closed instead of handing it on or dropping it
+            // silently (a dropped Cookie is a mystery logout).
+            let name_ok = !name.is_empty()
+                && name.bytes().all(|byte| {
+                    byte.is_ascii_alphanumeric()
+                        || matches!(
+                            byte,
+                            b'!' | b'#'
+                                | b'$'
+                                | b'%'
+                                | b'&'
+                                | b'\''
+                                | b'*'
+                                | b'+'
+                                | b'-'
+                                | b'.'
+                                | b'^'
+                                | b'_'
+                                | b'`'
+                                | b'|'
+                                | b'~'
+                        )
+                });
+            let value_ok = value
+                .bytes()
+                .all(|byte| byte == b'\t' || (byte >= b' ' && byte != 0x7f));
+            if !name_ok || !value_ok {
+                return Err(TransportError::Other("bad header".to_string()));
+            }
             if matches!(
                 name.as_str(),
                 "host" | "content-length" | "transfer-encoding" | "connection"
@@ -711,7 +758,7 @@ impl VtopClient {
                 kept.push((name.to_string(), value.to_string()));
             }
         }
-        Hop {
+        Ok(Hop {
             method: method.to_string(),
             url,
             headers: kept,
@@ -719,7 +766,7 @@ impl VtopClient {
             timeout: self.config.request_timeout,
             connect_timeout: self.config.connect_timeout,
             download_to: None,
-        }
+        })
     }
 
     /// Sends `request` (redirects followed, no retry) with its body going
@@ -754,7 +801,21 @@ impl VtopClient {
                 Some(size) => {
                     // The transport's word is checked against the file: a
                     // short/missing/oversized file is not the download.
-                    let actual = std::fs::metadata(to).map(|meta| meta.len()).ok();
+                    // Nor is a symlink swapped in after the check above:
+                    // its target is not the path the caller chose, and
+                    // `metadata`/`first_bytes` would follow it.
+                    if std::fs::symlink_metadata(to)
+                        .is_ok_and(|meta| meta.file_type().is_symlink())
+                    {
+                        Err::<(), _>(unavailable(
+                            context,
+                            "downloaded file is a symlink",
+                        ))?;
+                    }
+                    let actual = std::fs::metadata(to)
+                        .ok()
+                        .filter(|meta| meta.is_file())
+                        .map(|meta| meta.len());
                     if size > MAX_DOWNLOAD_BYTES || actual != Some(size) {
                         Err::<(), _>(unavailable(
                             context,
@@ -788,12 +849,14 @@ impl VtopClient {
             Ok((head, size))
         }
         .await;
-        if result.is_err() {
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "the download's error is the one returned; the file may not exist"
-            )]
-            let _ = std::fs::remove_file(to);
+        if result.is_err()
+            && let Err(error) = std::fs::remove_file(to)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            // The doc above promises nothing stays at `to`; if the
+            // removal itself fails, say so instead of leaving a partial
+            // download behind silently.
+            warn!(target: NETWORK, "{context}: could not remove failed download: {error}");
         }
         result
     }
@@ -801,7 +864,8 @@ impl VtopClient {
     // ---- session import / export ----------------------------------------
 
     /// Adds cookies from outside the client (saved session, WebView bridge,
-    /// server request) and marks the session as needing validation.
+    /// server request) and marks the session as needing validation. An
+    /// empty header adds nothing and leaves the session as it is.
     pub fn import_cookie_header(&self, cookie: &str) -> VtopResult<()> {
         if cookie.trim().is_empty() {
             return Ok(());
@@ -836,6 +900,25 @@ impl VtopClient {
     /// validated on first use. A snapshot without cookies keeps the ones in
     /// the cookie store (one that outlives the client, as the app's).
     pub fn restore_persisted_session(&self, session: &PersistedVtopSession) -> VtopResult<()> {
+        // A saved session for another username must not be relabelled as
+        // this client's on the next export. An empty username is a legacy
+        // snapshot with no identity to check.
+        if let Some(credentials) = &self.credentials
+            && !session.username.trim().is_empty()
+            && !session
+                .username
+                .trim()
+                .eq_ignore_ascii_case(credentials.username.as_str())
+        {
+            self.auth_log(
+                log::Level::Warn,
+                "session.restore",
+                "saved session belongs to a different username",
+            );
+            return Err(VtopError::ConfigurationError(
+                "saved session belongs to a different username".into(),
+            ));
+        }
         self.auth_log(
             log::Level::Info,
             "session.restore",
@@ -917,13 +1000,16 @@ impl VtopClient {
             self.reset_session_state();
             self.import_cookie_header(&snapshot.cookies)?;
         }
+        // Read before the state lock: whether any cookie would actually
+        // be sent to VTOP for this snapshot.
+        let has_cookies = self.cookie_header().is_some();
         let mut state = self.state();
         state.logged_in_at = snapshot.logged_in_at;
         let csrf = snapshot
             .csrf_token
             .clone()
             .filter(|token| !token.trim().is_empty());
-        if let Some(csrf) = csrf.clone() {
+        if let Some(csrf) = csrf {
             state.session.set_csrf_token(csrf);
         }
         if let Some(registration_number) = registration_number {
@@ -934,10 +1020,23 @@ impl VtopClient {
             state.auth_stage = AuthStage::AwaitingOtp {
                 issued_at_unix_seconds,
             };
-        } else if csrf.is_some() && state.session.registration_number().is_some() {
-            // Without a CSRF token the cookies are checked with VTOP before
-            // use; the regno stays known either way.
+        } else if has_cookies
+            && state.session.csrf_token().is_some()
+            && state.session.registration_number().is_some()
+        {
+            // The snapshot's token as stored, not as written: a token the
+            // session manager refused (whitespace/controls inside it)
+            // proves nothing, and neither does a token with no cookie to
+            // send it with — claiming signed-in then would only fail (and
+            // wipe the session) on the first fetch.
             state.session.set_authenticated(true);
+        } else if has_cookies {
+            // Cookies nothing has proved yet (a bare cookie, a refused
+            // token, or the store's own under `keep_cookies`): mark them
+            // restored so the first use validates them with VTOP instead
+            // of reporting the session expired without ever asking. The
+            // regno stays known either way.
+            state.session.set_cookie_external(true);
         }
         Ok(())
     }
@@ -978,7 +1077,13 @@ impl VtopClient {
         if check && !self.is_authenticated() {
             return Err(VtopError::SessionExpired);
         }
-        Ok(self.cookie_header().map_or_default(String::into_bytes))
+        let header = self.cookie_header().unwrap_or_default();
+        if check && header.is_empty() {
+            // Signed in on paper but with no cookie to send is not a
+            // usable session; an empty header must not pass the check.
+            return Err(VtopError::SessionExpired);
+        }
+        Ok(header.into_bytes())
     }
 
     #[cfg(all(test, feature = "reqwest"))]
@@ -1053,14 +1158,29 @@ fn merge_cookie_headers(explicit: Option<&str>, jar: Option<&str>) -> Option<Str
     let Some(explicit) = explicit else {
         return jar.map(str::to_string);
     };
+    // A repeated explicit name keeps its last value, as `cookie_lines`
+    // does: sending both would let the server read the stale first one.
+    let mut seen = std::collections::HashSet::new();
+    let mut pairs: Vec<(String, String)> = parse_cookie_pairs(explicit)
+        .into_iter()
+        .rev()
+        .filter(|(name, _)| seen.insert(name.clone()))
+        .collect();
+    pairs.reverse();
     let Some(jar) = jar else {
-        return Some(explicit.to_string());
+        return (!pairs.is_empty()).then(|| {
+            pairs
+                .into_iter()
+                .map(|(name, value)| format!("{name}={value}"))
+                .collect::<Vec<_>>()
+                .join("; ")
+        });
     };
     let jar_names: Vec<String> = parse_cookie_pairs(jar)
         .into_iter()
         .map(|(name, _)| name)
         .collect();
-    let kept: Vec<String> = parse_cookie_pairs(explicit)
+    let kept: Vec<String> = pairs
         .into_iter()
         .filter(|(name, _)| !jar_names.contains(name))
         .map(|(name, value)| format!("{name}={value}"))
@@ -1097,12 +1217,20 @@ fn explicit_after_set_cookies(
     (!kept.is_empty()).then(|| kept.join("; "))
 }
 
+/// `text` with control characters replaced, for logs: server- or
+/// transport-supplied text must not forge a log line.
+fn log_safe(text: &str) -> String {
+    text.chars()
+        .map(|c| if c.is_control() { '\u{fffd}' } else { c })
+        .collect()
+}
+
 /// `url` without its userinfo, query or fragment (download URLs carry the
 /// CSRF token in the query; a redirect target could carry one in the
 /// fragment, or a password in the userinfo), for logs and `Debug`.
 pub(super) fn strip_query(url: &str) -> String {
     let bare = url.split(['?', '#']).next().unwrap_or(url);
-    match bare.split_once("://") {
+    let stripped = match bare.split_once("://") {
         Some((scheme, rest)) => match rest.split_once('/') {
             Some((authority, path)) => {
                 let host = authority
@@ -1115,8 +1243,35 @@ pub(super) fn strip_query(url: &str) -> String {
                 format!("{scheme}://{host}")
             }
         },
-        None => bare.to_string(),
-    }
+        // A scheme-relative URL still carries userinfo in its authority.
+        None => match bare.strip_prefix("//") {
+            Some(rest) => match rest.split_once('/') {
+                Some((authority, path)) => {
+                    let host = authority
+                        .rsplit_once('@')
+                        .map_or(authority, |(_, host)| host);
+                    format!("//{host}/{path}")
+                }
+                None => {
+                    let host = rest.rsplit_once('@').map_or(rest, |(_, host)| host);
+                    format!("//{host}")
+                }
+            },
+            None => bare.to_string(),
+        },
+    };
+    // This lands in logs and `Debug`: a control character in a
+    // transport-supplied URL must not forge a log line.
+    log_safe(&stripped)
+}
+
+/// `host` + path of `url` for logs: no query, fragment or userinfo, and
+/// no control characters a transport-supplied URL could forge a log line
+/// with.
+fn log_place(url: &str) -> String {
+    log_safe(
+        &url_parts(url).map_or_else(String::new, |(_, host, path)| format!("{host}{path}")),
+    )
 }
 
 /// The origin of `url` as `(scheme, authority)`, default ports removed.
@@ -1439,6 +1594,11 @@ mod clock_tests {
             merge_cookie_headers(Some("A=1"), None).as_deref(),
             Some("A=1")
         );
+        // A repeated explicit name keeps only its last value.
+        assert_eq!(
+            merge_cookie_headers(Some("JSESSIONID=stale; JSESSIONID=fresh"), None).as_deref(),
+            Some("JSESSIONID=fresh")
+        );
         assert_eq!(
             merge_cookie_headers(None, Some("A=1")).as_deref(),
             Some("A=1")
@@ -1456,6 +1616,7 @@ mod clock_tests {
             strip_query("https://user:pw@portal.example/vtop/x?a=1"),
             "https://portal.example/vtop/x"
         );
+        assert!(!strip_query("https://portal.example/vtop/x\nforged").contains('\n'));
     }
 
     #[test]
@@ -1594,6 +1755,43 @@ mod clock_tests {
         );
     }
 
+    #[test]
+    fn resume_never_claims_signed_in_without_a_usable_token_and_cookie() {
+        let client = VtopClient::builder()
+            .config(VtopConfig {
+                base_url: "https://portal.example".into(),
+                ..VtopConfig::default()
+            })
+            .transport(QueueTransport::new(Vec::new()))
+            .with_session(&SessionState {
+                cookies: String::new(),
+                csrf_token: Some("csrf-1".into()),
+                registration_number: Some("22BCE0001".into()),
+                otp_issued_at: None,
+                logged_in_at: None,
+            })
+            .unwrap();
+        // A token and regno with no cookie to send them with is not a
+        // signed-in session, and there is nothing to validate either.
+        assert!(!client.is_authenticated());
+        assert!(!client.state().session.is_cookie_external());
+
+        // A token the session manager refuses leaves the cookies to be
+        // validated on first use, not a dead session.
+        client
+            .resume_session(&SessionState {
+                cookies: "JSESSIONID=abc".into(),
+                csrf_token: Some("not a token".into()),
+                registration_number: Some("22BCE0001".into()),
+                otp_issued_at: None,
+                logged_in_at: None,
+            })
+            .unwrap();
+        assert!(!client.is_authenticated());
+        assert!(client.state().session.is_cookie_external());
+        assert_eq!(client.cookie_header().as_deref(), Some("JSESSIONID=abc"));
+    }
+
     #[tokio::test]
     async fn fake_clock_drives_logged_in_at_and_otp_resend_fallback() {
         let clock = FakeClock::new(1_850_000_000);
@@ -1638,5 +1836,88 @@ mod clock_tests {
         clock.advance_secs(15);
         client.submit_security_otp("123456").await.unwrap();
         assert_eq!(client.logged_in_at(), Some(1_850_000_015));
+    }
+
+    #[test]
+    fn restore_without_cookies_or_csrf_validates_the_store_on_first_use() {
+        // A snapshot with no cookies of its own and no CSRF/regno trio:
+        // the store's cookies are the session, so they must be marked
+        // restored (validated on first use), not reported expired unseen.
+        let store = Arc::new(ResettableJar::default());
+        store.add_cookie_str("JSESSIONID=live; Path=/vtop", "https://portal.example/vtop");
+        let client = VtopClient::builder()
+            .config(VtopConfig {
+                base_url: "https://portal.example".into(),
+                ..VtopConfig::default()
+            })
+            .transport(QueueTransport::new(Vec::new()))
+            .cookie_store(store)
+            .with_credentials(
+                Username::parse("22bce0001").unwrap(),
+                Password::parse("secret").unwrap(),
+            )
+            .unwrap();
+        client
+            .restore_persisted_session(&PersistedVtopSession {
+                username: "22BCE0001".into(),
+                saved_at_epoch_ms: 0,
+                cookies: None,
+                csrf_token: None,
+                registration_number: None,
+                logged_in_at: None,
+            })
+            .unwrap();
+        assert!(!client.is_authenticated());
+        assert!(client.state().session.is_cookie_external());
+        assert_eq!(client.cookie_header().as_deref(), Some("JSESSIONID=live"));
+    }
+
+    #[test]
+    fn restore_rejects_another_usernames_saved_session() {
+        let client = VtopClient::builder()
+            .config(VtopConfig {
+                base_url: "https://portal.example".into(),
+                ..VtopConfig::default()
+            })
+            .transport(QueueTransport::new(Vec::new()))
+            .with_credentials(
+                Username::parse("22bce0001").unwrap(),
+                Password::parse("secret").unwrap(),
+            )
+            .unwrap();
+        let result = client.restore_persisted_session(&PersistedVtopSession {
+            username: "21BCE9999".into(),
+            saved_at_epoch_ms: 0,
+            cookies: Some("JSESSIONID=other".into()),
+            csrf_token: Some("csrf-1".into()),
+            registration_number: Some("21BCE9999".into()),
+            logged_in_at: None,
+        });
+        assert!(matches!(result, Err(VtopError::ConfigurationError(_))));
+        // Nothing was imported or relabelled.
+        assert_eq!(client.cookie_header(), None);
+        assert!(!client.is_authenticated());
+    }
+
+    #[tokio::test]
+    async fn incremental_calendar_rejects_a_month_outside_1_to_12() {
+        let client = VtopClient::builder()
+            .config(VtopConfig {
+                base_url: "https://portal.example".into(),
+                ..VtopConfig::default()
+            })
+            .transport(QueueTransport::new(Vec::new()))
+            .with_session(&SessionState {
+                cookies: "JSESSIONID=abc".into(),
+                csrf_token: Some("csrf-1".into()),
+                registration_number: Some("22BCE0001".into()),
+                otp_issued_at: None,
+                logged_in_at: None,
+            })
+            .unwrap();
+        let result = client
+            .fetch_academic_calendar_incremental("AP2026", Vec::new(), (2026, 13))
+            .await;
+        assert!(matches!(result, Err(VtopError::ConfigurationError(_))));
     }
 }

@@ -194,14 +194,22 @@ fn drift_is_typed_error_never_panic() {
     ] {
         assert_layout(hostel_fees::parse_hostel_fees(&html, NOW));
     }
-    // Garbage around a valid marker does not panic.
+    // Garbage around a valid marker does not panic, and each shape's
+    // verdict is pinned: stray text/symbols are the recognised empty
+    // payload, but an unterminated fee-row tag is drift — accepting
+    // it as empty would silently drop a printed ledger row.
     for html in [
         format!("{MARKER}\u{0}\u{fffd}<tr data-mock-row="),
-        format!("{MARKER}<tr data-mock-row=\"fee-row\" data-year=\"2026-27\""),
         format!("{MARKER}<<<<>>>>\"\"\""),
     ] {
-        drop(hostel_fees::parse_hostel_fees(&html, NOW)); // Ok(empty) or Err, never panic
+        let data = hostel_fees::parse_hostel_fees(&html, NOW).expect("garbage parses empty");
+        assert!(data.rows.is_empty() && data.installments.is_empty());
+        assert!(!data.is_cleared());
     }
+    assert_layout(hostel_fees::parse_hostel_fees(
+        &format!("{MARKER}<tr data-mock-row=\"fee-row\" data-year=\"2026-27\""),
+        NOW,
+    ));
 }
 
 #[test]

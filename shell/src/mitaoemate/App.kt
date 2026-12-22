@@ -47,6 +47,8 @@ import mitaoemate.ui.PageHost
 import mitaoemate.ui.PausedStatusSheet
 import mitaoemate.ui.Route
 import mitaoemate.ui.ToastHost
+import mitaoemate.ui.ToastTone
+import mitaoemate.ui.showToast
 import mitaoemate.ui.dismissNoticeOnce
 import mitaoemate.ui.noticeById
 import mitaoemate.ui.pausedFor
@@ -117,7 +119,25 @@ fun App() {
             openNotice = notice
         }
     }
-    val openVtop = { Platform.actions.openUrl("https://mitaoe.mastersofterp.in") }
+    // Remembered like showNotice above: these two feed static composition locals, so a
+    // fresh lambda on every App recomposition (every Rust push) invalidated the whole
+    // subtree under the provider instead of only the screens reading the changed state.
+    val showPaused: (PausedScope) -> Unit = remember {
+        { paused ->
+            openNotice = null
+            openPaused = paused
+        }
+    }
+    val openUpdateUrl: (String) -> Unit = remember(host) {
+        { url -> host.openUpdateUrl(url) }
+    }
+    // A refused open (no browser) must say so: the sheet that offered this
+    // has already closed, so a silent false reads as a dead tap.
+    val openVtop = {
+        if (!Platform.actions.openUrl("https://mitaoe.mastersofterp.in")) {
+            showToast("Couldn't open the ERP site", "No browser could open it. Try again.", tone = ToastTone.Error)
+        }
+    }
     // "Browse saved offline data" is consent to bypass one specific forced update, not
     // forced updates in general, so key the override on that update's identity (build
     // floor, target build/version, update URL) and the terms it was offered under (still
@@ -155,11 +175,8 @@ fun App() {
         LocalSignIn provides signIn,
         LocalOpenInsights provides openInsights,
         LocalOpenNotice provides showNotice,
-        LocalOpenPaused provides { paused ->
-            openNotice = null
-            openPaused = paused
-        },
-        LocalOpenUpdateUrl provides { url -> host.openUpdateUrl(url) },
+        LocalOpenPaused provides showPaused,
+        LocalOpenUpdateUrl provides openUpdateUrl,
         LocalUser provides user,
     ) {
         Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).tagsAsResourceIds()) {
@@ -214,8 +231,17 @@ fun App() {
                             FlowScreen(it.flow)
                         }
                     }
-                    is AppPhase.Onboarding -> Onboarding {
-                        AppScope.launch { attempt { coreFlow("onboarding.done") { core, f -> core.onboardingDone(f) } } }
+                    is AppPhase.Onboarding -> {
+                        Onboarding {
+                            AppScope.launch { attempt { coreFlow("onboarding.done") { core, f -> core.onboardingDone(f) } } }
+                        }
+                        // As in SignedOut/PickingSemester: a FlowLog on top of the
+                        // restored stack must render (and back must pop it), not
+                        // sit invisible over onboarding with back exiting the app.
+                        (nav.top as? Route.FlowLog)?.let {
+                            host.HostBackHandler { nav.pop() }
+                            FlowScreen(it.flow)
+                        }
                     }
                     is AppPhase.Ready -> Shell(nav)
                 }

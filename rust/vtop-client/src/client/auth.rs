@@ -123,7 +123,8 @@ impl VtopClient {
                 csrf,
                 registration_number,
             } => {
-                if csrf.trim().is_empty() || csrf.bytes().any(|byte| byte <= b' ' || byte == 0x7f) {
+                let csrf = csrf.trim().to_string();
+                if csrf.is_empty() || csrf.bytes().any(|byte| byte <= b' ' || byte == 0x7f) {
                     // No usable token: finishing would either report Ok
                     // unauthenticated or authenticate on a stale token
                     // left from the previous session.
@@ -143,6 +144,11 @@ impl VtopClient {
                 if let Some(csrf) = csrf {
                     state.session.set_csrf_token(csrf);
                 }
+                // A re-login that now wants the OTP is not signed in, even
+                // if the session it replaced was: leaving it Authenticated
+                // would let a fetch use (and, on the login bounce, clear)
+                // the very challenge waiting for its code.
+                state.session.set_authenticated(false);
                 state.auth_stage = AuthStage::AwaitingOtp {
                     issued_at_unix_seconds: issued_at,
                 };
@@ -178,7 +184,7 @@ impl VtopClient {
     pub async fn logout_session(&mut self, session_id: &str) -> VtopResult<()> {
         let cookie = session_cookie_header(session_id)?;
         let own = self.is_own_session(session_id);
-        self.logout_with_cookie(&cookie, own).await
+        self.logout_with_cookie(&cookie, own, own).await
     }
 
     /// Probes `GET /vtop/content` with the explicit `Cookie: JSESSIONID=<session_id>` header
@@ -215,7 +221,13 @@ impl VtopClient {
             self.reset_auth_state();
             return Ok(());
         };
-        self.logout_with_cookie(&cookie, true).await
+        // An imported (external) cookie may belong to a different session
+        // than the CSRF/regno still held from before the import: those
+        // must not be posted with it. Fetch the token for this cookie
+        // instead; the state cleared on success is still this client's.
+        let trust_known_csrf = !self.state().session.is_cookie_external();
+        self.logout_with_cookie(&cookie, true, trust_known_csrf)
+            .await
     }
 
     /// Probes `GET /vtop/content` with the current session cookies in a single raw hop
@@ -243,7 +255,12 @@ impl VtopClient {
         external.or_else(|| self.cookie_header())
     }
 
-    async fn logout_with_cookie(&self, cookie: &str, own: bool) -> VtopResult<()> {
+    async fn logout_with_cookie(
+        &self,
+        cookie: &str,
+        own: bool,
+        trust_known_csrf: bool,
+    ) -> VtopResult<()> {
         let (mut csrf, mut regno) = if own {
             let state = self.state();
             (
@@ -256,7 +273,7 @@ impl VtopClient {
         } else {
             (None, None)
         };
-        if csrf.is_none() {
+        if csrf.is_none() || !trust_known_csrf {
             // Probe /vtop/content with the explicit cookie in a single hop without mutating
             // `self.jar`: a transient 5xx MUST fail closed and keep `self.jar` intact.
             match self.fetch_logout_csrf_single_hop(cookie).await? {
@@ -265,13 +282,23 @@ impl VtopClient {
                     regno: found_regno,
                 } => {
                     csrf = Some(found_csrf);
-                    if found_regno.is_some() {
+                    // The probed page's regno replaces any held one: an
+                    // untrusted held regno must not ride along just
+                    // because the page did not repeat it.
+                    if trust_known_csrf {
+                        if found_regno.is_some() {
+                            regno = found_regno;
+                        }
+                    } else {
                         regno = found_regno;
                     }
                 }
                 LogoutCsrf::AlreadyLoggedOut => {
                     if own {
-                        self.state().session.set_authenticated(false);
+                        let mut state = self.state();
+                        state.session.set_authenticated(false);
+                        state.auth_stage = AuthStage::Idle;
+                        state.logged_in_at = None;
                     }
                     return Ok(());
                 }
@@ -299,8 +326,26 @@ impl VtopClient {
             // pages; any other 3xx (304, a bounce elsewhere) proves
             // nothing about the session having ended.
             200..=299 => {
+                // A 2xx alone proves nothing: a rejected CSRF can answer
+                // 200 with the signed-in page, and marking the session
+                // unauthenticated then would report a logout VTOP never
+                // did. Only a body with no signed-in markers counts.
+                let response = response
+                    .read_limited(MAX_PAGE_BYTES)
+                    .await
+                    .map_err(|error| send_error("logout.body", error))?;
+                let text = response.text();
+                let (_, regno) = vtop_proto::parser::page::extract_session_fields(&text);
+                if regno.is_some() || text.contains("authorizedIDX") {
+                    return Err(VtopError::VtopServerError(
+                        "VTOP still serves the signed-in page on logout".to_string(),
+                    ));
+                }
                 if own {
-                    self.state().session.set_authenticated(false);
+                    let mut state = self.state();
+                    state.session.set_authenticated(false);
+                    state.auth_stage = AuthStage::Idle;
+                    state.logged_in_at = None;
                 }
                 Ok(())
             }
@@ -310,7 +355,10 @@ impl VtopClient {
                 }) =>
             {
                 if own {
-                    self.state().session.set_authenticated(false);
+                    let mut state = self.state();
+                    state.session.set_authenticated(false);
+                    state.auth_stage = AuthStage::Idle;
+                    state.logged_in_at = None;
                 }
                 Ok(())
             }
@@ -482,10 +530,24 @@ impl VtopClient {
             );
             return Ok(false);
         };
+        let csrf = csrf.trim().to_string();
+        if csrf.is_empty() || csrf.bytes().any(|byte| byte <= b' ' || byte == 0x7f) {
+            // The page was served but its token is unusable: reporting
+            // `true` would leave the session unauthenticated (or on a
+            // stale token) while callers believe it validated.
+            return Err(VtopError::ParseError(
+                "VTOP didn't respond as expected. Please try again.".into(),
+            ));
+        }
         let mut state = self.state();
         state.session.set_csrf_token(csrf);
         state.session.set_registration_number(registration_number);
         state.session.set_authenticated(true);
+        if matches!(state.auth_stage, AuthStage::AwaitingOtp { .. }) {
+            // VTOP served the signed-in page, so no OTP is outstanding;
+            // a snapshot must not resurrect the challenge.
+            state.auth_stage = AuthStage::Idle;
+        }
         Ok(true)
     }
 
@@ -612,10 +674,28 @@ fn is_logged_out_redirect(base_url: &str, location: &str) -> bool {
 /// must never be misclassified as a confirmed logout.
 fn looks_like_login_html(html: &str) -> bool {
     let lower = html.to_ascii_lowercase();
-    lower.contains("vtoploginform")
-        || lower.contains("/vtop/prelogin/setup")
-        || lower.contains("action=\"/vtop/login")
-        || lower.contains("action='/vtop/login")
+    // Each marker must end on a boundary: `/vtop/loginXYZ`,
+    // `/vtop/prelogin/setupXYZ` and `vtopLoginFormXYZ` are other pages,
+    // and counting them would confirm a logout that never happened.
+    let bounded = |marker: &str| {
+        lower.match_indices(marker).any(|(at, _)| {
+            matches!(
+                lower[at + marker.len()..].chars().next(),
+                None | Some('"' | '\'' | '?' | '#' | '/' | '>' | ' ' | '\t' | '\r' | '\n')
+            )
+        })
+    };
+    let form_id = lower.match_indices("vtoploginform").any(|(at, _)| {
+        let before_ok = lower[..at]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-')));
+        before_ok && bounded("vtoploginform")
+    });
+    form_id
+        || bounded("/vtop/prelogin/setup")
+        || bounded("action=\"/vtop/login")
+        || bounded("action='/vtop/login")
 }
 
 #[cfg(test)]
@@ -871,6 +951,47 @@ mod tests {
         assert!(!looks_like_login_html(
             r#"<html><body>Session timed out error</body></html>"#
         ));
+        // Prefixes of other pages are not the login form.
+        assert!(!looks_like_login_html(
+            r#"<form action="/vtop/loginHelp">Help</form>"#
+        ));
+        assert!(!looks_like_login_html(
+            r#"<form action="/vtop/prelogin/setupHelp"></form>"#
+        ));
+        assert!(!looks_like_login_html(
+            r#"<form id="notvtoploginformx"></form>"#
+        ));
+        assert!(looks_like_login_html(
+            r#"<form action="/vtop/login?next=/vtop/content">Sign in</form>"#
+        ));
+    }
+
+    #[tokio::test]
+    async fn logout_200_with_signed_in_page_is_not_a_logout() {
+        let content_html = br#"<html><input name="_csrf" value="csrf-2"><input type="hidden" name="authorizedIDX" value="22BCE0001"></html>"#;
+        let transport = ScriptedTransport::new(vec![HopResponse::whole(
+            200,
+            vec![("Content-Type".into(), "text/html".into())],
+            "https://portal.example/vtop/logout".into(),
+            content_html.to_vec(),
+        )]);
+        let client = VtopClient::builder()
+            .config(VtopConfig {
+                base_url: "https://portal.example".into(),
+                ..VtopConfig::default()
+            })
+            .transport(transport)
+            .with_session(&SessionState {
+                cookies: "JSESSIONID=abc".into(),
+                csrf_token: Some("csrf-1".into()),
+                registration_number: Some("22BCE0001".into()),
+                otp_issued_at: None,
+                logged_in_at: None,
+            })
+            .unwrap();
+        assert!(client.logout().await.is_err());
+        assert!(client.is_authenticated());
+        assert_eq!(client.cookie_header().as_deref(), Some("JSESSIONID=abc"));
     }
 
     #[tokio::test]

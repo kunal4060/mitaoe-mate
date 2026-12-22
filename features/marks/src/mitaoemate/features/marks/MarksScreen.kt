@@ -45,17 +45,34 @@ private fun List<MarksCourse>.of(kind: Kind) = when (kind) {
 
 @Composable
 fun MarksScreen() {
-    var viewed by remember(SemesterChoice.selected) { mutableStateOf("") }
-    val page = rememberPage<Marks>(PageId.Marks, item = viewed)
-    val scope = rememberCoroutineScope()
     // Saveable state is keyed to the account (the saveable-state holder
     // outlives sign-out, so unkeyed state would restore the previous
-    // account's filter/expanded course keys under the next sign-in, as
-    // GradesScreen already guards), and expansion also to the semester
-    // being viewed: a same-keyed course in another semester must not
-    // arrive pre-expanded (as ExamsScreen already guards).
+    // account's viewed semester/filter/expanded course keys under the
+    // next sign-in, as GradesScreen already guards), and expansion also
+    // to the semester being viewed: a same-keyed course in another
+    // semester must not arrive pre-expanded (as ExamsScreen guards).
+    // The viewed semester is saveable like the filter/expansion: plain
+    // remember silently jumped back to the selected semester on
+    // rotation while those two survived it.
     val account = AppStore.view.account.username
-    val semester = viewed.ifEmpty { SemesterChoice.selected.orEmpty() }
+    var viewed by rememberSaveable(account, SemesterChoice.selected) { mutableStateOf("") }
+    // A restored viewed semester can name one the current list no longer
+    // has (ERP drift): SemesterPicker hides itself for an unknown id, so
+    // fetching it would strand the screen on a stale semester with no
+    // picker to get back. Fall back to the selected semester once the
+    // list is known (while it loads, the pick is kept), and clear the
+    // stale id so its reappearing later does not hijack the screen.
+    // Blank ids are not pickable semesters (ChooseSemester filters them
+    // the same way): a restored blank-but-present id (" ") passed the
+    // membership test, fetched a blank semester, and hid the picker.
+    val semesterIds = SemesterChoice.semesters?.items.orEmpty().map { it.id }.filter { it.isNotBlank() }
+    val activeViewed = viewed.takeIf { it.isNotBlank() && (semesterIds.isEmpty() || it in semesterIds) }.orEmpty()
+    LaunchedEffect(account, semesterIds, viewed) {
+        if (viewed.isNotBlank() && semesterIds.isNotEmpty() && viewed !in semesterIds) viewed = ""
+    }
+    val page = rememberPage<Marks>(PageId.Marks, item = activeViewed)
+    val scope = rememberCoroutineScope()
+    val semester = activeViewed.ifEmpty { SemesterChoice.selected?.takeIf { it.isNotBlank() }.orEmpty() }
     var filter by rememberSaveable(account) { mutableStateOf(Kind.All) }
     var expanded by rememberSaveable(account, semester) { mutableStateOf(listOf<String>()) }
     Column(Modifier.fillMaxSize()) {
@@ -155,7 +172,17 @@ private fun CourseList(courses: List<MarksCourse>, state: LazyListState, expande
         ),
         verticalArrangement = Arrangement.spacedBy(Space.md),
     ) {
-        items(courses, key = { it.key }) { course ->
+        // Occurrence-suffixed keys: the ERP can list one course code
+        // twice (theory + practical), and duplicate LazyColumn keys
+        // crash the list outright. Unique keys keep their identity;
+        // repeats are told apart by listing order.
+        val seen = mutableMapOf<String, Int>()
+        val keys = courses.map { course ->
+            val occurrence = seen[course.key] ?: 0
+            seen[course.key] = occurrence + 1
+            if (occurrence == 0) course.key else "${course.key}#$occurrence"
+        }
+        itemsIndexed(courses, key = { i, _ -> keys[i] }) { _, course ->
             MarksCard(course, course.key in expanded, onToggle = { onToggle(course) }, Modifier.animateItem())
         }
         if (!Settings.current.calculatedInsights) item("insights.hint") { InsightsHint(Modifier.animateItem()) }

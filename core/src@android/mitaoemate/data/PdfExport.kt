@@ -24,6 +24,7 @@ import androidx.core.content.FileProvider
 import java.io.File
 import java.io.FileOutputStream
 import mitaoemate.observability.Log
+import mitaoemate.platform.isSafeStagedFileName
 import mitaoemate.platform.isShareableStagedPath
 
 object PdfExport {
@@ -57,23 +58,35 @@ object PdfExport {
     }
 
     fun write(context: Context, name: String, title: String, lines: List<String>, tables: List<PdfTable>): File {
+        // The sink enforces the same rule as the platform caller, not a
+        // weaker one: a separator would write outside cache/share, a
+        // leading-dot/sensitive-store name would stage a lookalike beside
+        // the private stores, and an over-long name would crash on open.
+        require(isSafeStagedFileName(name)) { "not a staged pdf name" }
         val doc = PdfDocument()
-        Canvas(doc).apply { draw(title, lines, tables) }.finish()
-        val file = File(context.cacheDir, "share").apply { mkdirs() }.resolve("$name.pdf")
-        FileOutputStream(file).use(doc::writeTo)
-        doc.close()
-        return file
+        try {
+            Canvas(doc).apply { draw(title, lines, tables) }.finish()
+            val file = File(context.cacheDir, "share").apply { mkdirs() }.resolve("$name.pdf")
+            FileOutputStream(file).use(doc::writeTo)
+            return file
+        } finally {
+            doc.close()
+        }
+    }
+
+    /** Only the staged export write() produced under cache/share — never an
+     * arbitrary private file handed in as a path (share and print alike). */
+    private fun staged(context: Context, file: File): File? {
+        val root = File(context.cacheDir, "share").canonicalFile
+        val staged = runCatching { file.canonicalFile }.getOrNull() ?: return null
+        return staged.takeIf {
+            it.isFile && isShareableStagedPath(it.path, listOf(root.path)) &&
+                it.path.startsWith(root.path + File.separator)
+        }
     }
 
     fun share(context: Context, file: File) {
-        // Only the staged export write() produced under cache/share — never an
-        // arbitrary private file handed in as a path.
-        val root = File(context.cacheDir, "share").canonicalFile
-        val staged = runCatching { file.canonicalFile }.getOrNull()
-        if (staged == null || !staged.isFile ||
-            !isShareableStagedPath(staged.path, listOf(root.path)) ||
-            !staged.path.startsWith(root.path + File.separator)
-        ) {
+        val staged = staged(context, file) ?: run {
             Log.warn("share_pdf", "refused unstaged pdf")
             return
         }
@@ -86,6 +99,10 @@ object PdfExport {
     }
 
     fun print(context: Context, file: File) {
+        val file = staged(context, file) ?: run {
+            Log.warn("print_pdf", "refused unstaged pdf")
+            return
+        }
         context.getSystemService(PrintManager::class.java)?.print(
             file.nameWithoutExtension,
             object : PrintDocumentAdapter() {

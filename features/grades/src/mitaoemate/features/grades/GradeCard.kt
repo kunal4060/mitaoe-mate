@@ -39,9 +39,10 @@ internal fun GradeCard(
     val scheme = MaterialTheme.colorScheme
     val motion = MaterialTheme.motionScheme
     val chevron by animateFloatAsState(if (expanded) 180f else 0f, motion.defaultSpatialSpec())
-    val title = course.title.ifBlank { course.code }.ifBlank { "Course" }
+    val title = course.title.trim().ifBlank { course.code.trim() }.ifBlank { "Course" }
     val gradeLabel = course.grade.trim().takeIf { it.isNotEmpty() && it != "-" } ?: "none"
-    val subtitle = listOf(course.code, course.courseType).map { it.trim() }.filter { it.isNotEmpty() }.joinToString(" · ")
+    // The code is not repeated under a title that already fell back to it.
+    val subtitle = listOf(course.code, course.courseType).map { it.trim() }.filter { it.isNotEmpty() && it != title }.distinct().joinToString(" · ")
     SectionCard(
         modifier.fillMaxWidth()
             .tappable(onToggle, title, Role.Button, pressedScale = 0.99f)

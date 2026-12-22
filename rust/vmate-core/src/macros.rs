@@ -30,13 +30,25 @@ macro_rules! signed_in {
                 // Boxed so relogin's auth state machine does not bloat every signed_in! future on the stack.
                 Box::pin(core.relogin(&slot, seen)).await?;
                 let session = slot.read().await;
-                let $client = &session.client;
-                $call.await.map_err(|error| match error {
-                    VtopError::SessionExpired => CoreError::Other {
-                        reason: "VTOP ended the session right after signing in".to_string(),
-                    },
-                    error => core.vtop_error(error),
-                })?
+                // `relogin` returning Ok only means another call signed in
+                // again (or the OTP was answered): a later expiry may have
+                // opened a fresh challenge since, and calling VTOP now
+                // would bounce to the login page and wipe it, exactly as
+                // the first call's guard above prevents.
+                if let Some((message, sent_at)) = session.otp_challenge() {
+                    Err(CoreError::OtpRequired {
+                        reason: message.to_owned(),
+                        issued_at: Some(sent_at),
+                    })
+                } else {
+                    let $client = &session.client;
+                    $call.await.map_err(|error| match error {
+                        VtopError::SessionExpired => CoreError::Other {
+                            reason: "VTOP ended the session right after signing in".to_string(),
+                        },
+                        error => core.vtop_error(error),
+                    })
+                }?
             }
         };
         if core.is_current(&slot) {

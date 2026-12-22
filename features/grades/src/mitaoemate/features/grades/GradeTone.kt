@@ -20,6 +20,9 @@ internal fun gradeTone(grade: String): Tone = AppTheme.tones.let {
 
 internal fun Double.fixed(decimals: Int): String {
     if (!isFinite()) return toString()
+    // Out-of-range decimals crashed ("0".repeat(-1)) or allocated a
+    // megabyte of zeros; callers use 2-3, so clamp to a sane scale.
+    if (decimals !in 0..32) return fixed(decimals.coerceIn(0, 32))
     val zero = if (decimals == 0) "0" else "0." + "0".repeat(decimals)
     val raw = toString()
     val negative = raw.startsWith('-')

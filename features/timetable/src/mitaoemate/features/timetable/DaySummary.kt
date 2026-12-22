@@ -80,7 +80,7 @@ fun DaySummary(classes: List<DayClass>, labFats: Set<DayClass>, isToday: Boolean
                 Row(
                     Modifier.fillMaxWidth().clearAndSetSemantics {
                         contentDescription = classes.joinToString("; ") { c ->
-                            "${slotTitle(c.slot)}, ${if (c in labFats) "Lab FAT" else c.posted?.name?.lowercase()?.replace('_', ' ') ?: "not posted"}"
+                            "${slotTitle(c.slot)}, ${if (c in labFats) "Lab FAT" else when (val p = c.posted) { null -> "not posted"; ClassStatus.OTHER -> "marked"; else -> p.name.lowercase().replace('_', ' ') }}"
                         }
                     },
                     horizontalArrangement = Arrangement.spacedBy(gap),

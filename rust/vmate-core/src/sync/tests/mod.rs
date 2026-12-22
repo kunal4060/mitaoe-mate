@@ -74,6 +74,11 @@ fn next_after_takes_courses_in_turn() {
     assert_eq!(Some("b".into()), next_after(&dup, Some("a")));
     assert_eq!(Some("c".into()), next_after(&dup, Some("b")));
     assert_eq!(Some("a".into()), next_after(&dup, Some("c")));
+    // A non-adjacent duplicate must not starve the ids after it.
+    let spread: Vec<String> = ["a", "b", "a", "c"].map(String::from).into();
+    assert_eq!(Some("b".into()), next_after(&spread, Some("a")));
+    assert_eq!(Some("c".into()), next_after(&spread, Some("b")));
+    assert_eq!(Some("a".into()), next_after(&spread, Some("c")));
     let same: Vec<String> = ["a", "a"].map(String::from).into();
     assert_eq!(Some("a".into()), next_after(&same, Some("a")));
 }
@@ -690,4 +695,113 @@ fn fetch_all_over_the_core_runs_on_one_lane() {
     assert!(asked.iter().any(|a| a.starts_with("full_attendance:")));
     // Pages without a snapshot fail alone; the rest arrived.
     assert!(result.fetched >= 6 && result.failed > 0, "{result:?}");
+}
+
+#[test]
+fn histories_joining_a_dropped_run_fetch_their_own() {
+    struct FakeHistoryFetcher {
+        schedule: Schedule,
+        calls: AtomicU32,
+    }
+    impl PageFetcher for FakeHistoryFetcher {
+        fn schedule(&self) -> &Schedule {
+            &self.schedule
+        }
+        fn settings(&self) -> Settings {
+            Settings::default()
+        }
+        fn selected_semester(&self) -> Option<String> {
+            Some("AP1".into())
+        }
+        fn on_screen(&self) -> bool {
+            false
+        }
+        fn resumed(&self) -> async_channel::Receiver<()> {
+            async_channel::bounded(1).1
+        }
+        fn mark_unattended(&self, _flow: &str, _on: bool) {}
+        fn report_background_problem(&self, _problem: Problem) {}
+        fn cached_page(&self, _page: &PageId, _item: &str, _flow: &str) -> Option<PageData> {
+            None
+        }
+        fn fetch_page(
+            self: Arc<Self>,
+            _page: PageId,
+            _item: &str,
+            _flow: String,
+        ) -> BoxFuture<'static, Result<PageData, CoreError>> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            futures::future::ready(Ok(PageData {
+                updated_at: 1,
+                count: None,
+            }))
+            .boxed()
+        }
+    }
+
+    let clock = ManualClock::default();
+    let runtime = Arc::new(Runtime::new(Arc::new(clock.clone())));
+    // One lane: the blocker holds it while the droppable run waits.
+    let mut settings = Settings::default();
+    settings.apply(SettingChange::Tunable {
+        key: TunableKey::FetchLanesMax,
+        value: Some(1),
+    });
+    let fake = Arc::new(FakeHistoryFetcher {
+        schedule: Schedule::with_settings(
+            runtime,
+            Arc::new(|_| {}),
+            Arc::new(move || settings.clone()),
+        ),
+        calls: AtomicU32::new(0),
+    });
+    let fetcher: Arc<dyn PageFetcher> = fake.clone();
+    let (release, hold) = async_channel::bounded::<()>(1);
+    let blocker = fake.schedule.flight.start(
+        ap1(PageId::Profile),
+        "f.hold",
+        crate::sync::RunOpts::default(),
+        async move {
+            let _ = hold.recv().await;
+            Ok(())
+        },
+    );
+    // An automatic cached history refresh waiting off screen: droppable.
+    let history_key = fetcher.run_key(PageId::AttendanceDetail, "CSE1001.theory");
+    let droppable = fake.schedule.flight.start(
+        history_key.clone(),
+        "f.auto",
+        crate::sync::RunOpts {
+            source: vmate_domain::policy::queue::RunSource::Screen,
+            user: false,
+            has_cache: true,
+            priority: None,
+        },
+        async { Ok(()) },
+    );
+    let joined = fake.schedule.flight.watch_joined(&history_key);
+    let histories = std::thread::spawn({
+        let fetcher = fetcher.clone();
+        move || {
+            block_on(histories_refresh_on(
+                &fetcher,
+                "f.histories".into(),
+                "attendance".into(),
+                Some("AP1".into()),
+                vec!["CSE1001.theory".into()],
+            ))
+        }
+    });
+    block_on(joined.recv()).unwrap();
+    clock.advance(60_001);
+    release.close();
+    block_on(blocker.result).unwrap();
+    assert_eq!(
+        block_on(droppable.result),
+        Err(crate::sync::FlightError::Dropped)
+    );
+    // The joined drop fetched nothing: histories queue their own run
+    // (has_cache: false, never dropped) instead of reporting not arrived.
+    assert_eq!(histories.join().unwrap(), vec!["CSE1001.theory"]);
+    assert_eq!(fake.calls.load(Ordering::SeqCst), 1);
 }

@@ -33,7 +33,10 @@ const STUDENT: [Field; 10] = [
             "registration n",
         ],
     ),
-    (&["name", "student name"], &["student name", "name of"]),
+    (
+        &["name", "student name", "student's name", "name of the student"],
+        &["student name", "name of"],
+    ),
     (
         &[
             "programme / branch",
@@ -66,7 +69,7 @@ const RESULT: Field = (&["result declared", "result declared on"], &["result"]);
 
 const COURSE: [Field; 9] = [
     (
-        &["sl.no", "sl. no", "sl no", "s.no", "s. no", "s no", "#"],
+        &["sl.no", "sl. no", "sl no", "s.no", "s. no", "s no", "sno", "sr.no", "sr. no", "sr no", "#"],
         &["serial", "sl.no", "sl. no"],
     ),
     CODE,
@@ -240,7 +243,9 @@ impl Page {
             }
             Layout::Courses(columns) => self.records.extend(
                 read_fields(cells, columns)
-                    .filter(|[serial, code, ..]| serial.parse::<u32>().is_ok() && has_letter(code))
+                    .filter(|[serial, code, ..]| {
+                        serial.trim_end_matches('.').parse::<u32>().is_ok() && has_letter(code)
+                    })
                     .map(course_record),
             ),
             Layout::Cgpa(columns) if self.cgpa.is_none() => {
@@ -257,12 +262,14 @@ impl Page {
     }
 
     fn add_attempts(&mut self, code: &str, attempts: Vec<GradeHistoryAttempt>) {
+        // Extend, not replace: a course whose attempts arrive in two
+        // details rows keeps both halves.
         if let Some(last) = self.records.last_mut()
             && last.course_code == code
         {
-            last.attempts = attempts;
+            last.attempts.extend(attempts);
         } else if let Some(entry) = self.detached_attempts.iter_mut().find(|(c, _)| c == code) {
-            entry.1 = attempts;
+            entry.1.extend(attempts);
         } else {
             self.detached_attempts.push((code.to_owned(), attempts));
         }
@@ -452,7 +459,7 @@ pub fn parse_grade_history(html: &str, now_unix: u64) -> GradeHistoryData {
             .iter()
             .position(|(code, _)| *code == record.course_code)
         {
-            record.attempts = detached_attempts.swap_remove(pos).1;
+            record.attempts.extend(detached_attempts.swap_remove(pos).1);
         }
     }
 

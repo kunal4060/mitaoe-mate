@@ -83,7 +83,7 @@ fn setup(
     fs::create_dir_all(dir.join(PAGES).join(vtop_client::spec::BIOMETRIC.file)).unwrap();
 
     let clock = ManualClock::default();
-    // Set clock to 2026-07-20 12:00 IST (well after July 10..15).
+    // Set clock to 2026-07-20 00:00 UTC = 05:30 IST (well after July 10..15).
     let now_s = i64::from(DAY0 + 10) * 86_400;
     clock.advance((now_s * 1000) as u64);
 
@@ -193,6 +193,14 @@ async fn drive<F: Future>(clock: &ManualClock, future: F) -> F::Output {
         clock.advance(500);
         tokio::task::yield_now().await;
     }
+}
+
+#[tokio::test]
+async fn a_zero_budget_fetches_nothing() {
+    let (core, _clock, http) = setup("zero-budget", &[10, 11], vec![Ok(bio_html())]);
+    let step = core.biometric_step("f".into(), SEM.into(), 0).await;
+    assert_eq!(step, BiometricStep::More { fetched: 0 });
+    assert!(http.calls.lock().unwrap().is_empty());
 }
 
 #[tokio::test]

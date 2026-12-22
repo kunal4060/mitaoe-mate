@@ -134,14 +134,18 @@ impl crate::verify::SessionVerifier for FakeVerifier {
         session: &SessionState,
     ) -> Result<String, crate::verify::VerifyError> {
         use crate::verify::VerifyError;
-        if session.cookies.contains("down") {
+        // The marker is a whole cookie part: a value merely containing
+        // "down" (`JSESSIONID=downtown`) is a live session, not an
+        // outage, and an empty `REG=` names nobody.
+        if session.cookies.split(';').any(|part| part.trim() == "down") {
             return Err(VerifyError::Unavailable("VTOP unreachable".into()));
         }
         session
             .cookies
             .split(';')
             .find_map(|part| part.trim().strip_prefix("REG="))
-            .map(str::to_uppercase)
+            .filter(|reg| !reg.trim().is_empty())
+            .map(|reg| reg.trim().to_uppercase())
             .ok_or(VerifyError::Expired)
     }
 }

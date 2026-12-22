@@ -54,7 +54,7 @@ fn a_typed_code_accepted_while_forwarding_is_noted_but_not_a_filled_one() {
                 code: "123456".into(),
             },
             Event::Accepted {
-                gmail_picked: false,
+                forwarding_in_use: true,
             },
         ],
     );
@@ -72,7 +72,7 @@ fn a_typed_code_accepted_while_forwarding_is_noted_but_not_a_filled_one() {
                 code: "123456".into(),
             },
             Event::Accepted {
-                gmail_picked: false,
+                forwarding_in_use: true,
             },
         ],
     );
@@ -87,7 +87,7 @@ fn a_typed_code_accepted_while_forwarding_is_noted_but_not_a_filled_one() {
             Event::Submit {
                 code: "123456".into(),
             },
-            Event::Accepted { gmail_picked: true },
+            Event::Accepted { forwarding_in_use: false },
         ],
     );
     assert_eq!(gmail.1[1], Effect::None);
@@ -236,7 +236,9 @@ async fn gmail_refusing_ends_autofill_and_has_settings_read_again() {
     let (entry, steps, _) = sheet(&lab);
     autofill(&lab, &entry);
     assert_eq!(steps.recv().await, Ok(AutofillStep::Watching));
-    assert!(matches!(steps.recv().await, Ok(AutofillStep::Ended { .. })));
+    // A refusal ends watching for good: the sheet opens now, not after
+    // another refused round.
+    assert_eq!(steps.recv().await, Ok(AutofillStep::Ended { open: true }));
     assert!(entry.view().error.is_some());
     assert_eq!(lab.cleanups(), [PlatformCleanup::MailSourcesChanged]);
 }
@@ -282,7 +284,7 @@ async fn autofill_ending_after_the_code_was_accepted_does_not_reopen() {
     autofill(&lab, &entry);
     assert_eq!(steps.recv().await, Ok(AutofillStep::Watching));
     lab.clock.wait_for_sleepers(1);
-    entry.apply(Event::Accepted { gmail_picked: true });
+    entry.apply(Event::Accepted { forwarding_in_use: false });
     lab.clock.advance(every);
     assert_eq!(steps.recv().await, Ok(AutofillStep::Ended { open: false }));
     entry.stop();
@@ -339,7 +341,7 @@ fn concurrent_and_reentrant_apply_delivers_views_in_strict_transition_order() {
             if view.remaining == LIFETIME_S - 1
                 && let Some(entry) = self.entry.lock().unwrap().as_ref().cloned()
             {
-                entry.apply(Event::Accepted { gmail_picked: true });
+                entry.apply(Event::Accepted { forwarding_in_use: false });
             }
         }
         fn on_autofill(&self, _step: AutofillStep) {}
@@ -438,7 +440,7 @@ fn late_answers_never_resurrect_or_reset_an_entry() {
             Event::Submit {
                 code: "123456".into(),
             },
-            Event::Accepted { gmail_picked: true },
+            Event::Accepted { forwarding_in_use: false },
             Event::Rejected {
                 reason: "late".into(),
                 expired: true,
@@ -492,6 +494,28 @@ fn late_answers_never_resurrect_or_reset_an_entry() {
         }],
     );
     assert_eq!(effect, vec![Effect::Fill]);
+}
+
+#[test]
+fn a_resend_that_mailed_no_code_is_done_not_a_fresh_round() {
+    // Expired, resend asked, but VTOP needed no new code (already signed
+    // in): no "new code sent" round with a countdown Sync would kill.
+    let (entry, _) = run(Entry::new("x", 5), ticks(LIFETIME_S));
+    let (entry, _) = run(entry, [Event::Resend, Event::Resent { sent_at: None }]);
+    let view = entry.view();
+    assert!(view.done);
+    assert!(!view.can_resend && !view.takes_code);
+    assert_eq!(view.round, 0);
+    // A watch starting after acceptance puts no "Watching…" back up.
+    let (entry, _) = run(
+        entry,
+        [Event::Autofill {
+            source: Some(OtpSource::Gmail),
+            gmail_reconnect: false,
+        }],
+    );
+    assert_eq!(entry.view().source, None);
+    assert!(entry.view().done);
 }
 
 #[test]

@@ -28,13 +28,15 @@
 //! fixture format (fallback for the fixture suite).
 
 use crate::error::{ErpError, ErpResult};
-use crate::parsers::mock_html::{MAX_BODY_BYTES, MAX_ROWS, PageBudget, mock_rows, short};
+use crate::parsers::mock_html::{
+    MAX_BODY_BYTES, MAX_ROWS, MAX_TOTAL_FIELDS, PageBudget, mock_rows,
+};
 use crate::types::{LabelValue, OdRecord, OdRecordsData};
 
 pub const PAGE: &str = "od_records";
 
 pub fn parse_od_records(html: &str, fetched_at_unix: u64) -> ErpResult<OdRecordsData> {
-    if html.contains("MOCK FIXTURE") {
+    if crate::parsers::mock_html::has_mock_marker(html) {
         parse_mock_od_records(html, fetched_at_unix)
     } else {
         parse_real_od_records(html, fetched_at_unix)
@@ -111,7 +113,20 @@ fn find_col(norms: &[String], taken: &[usize], pred: impl Fn(&str) -> bool) -> O
 }
 
 fn is_status(norm: &str) -> bool {
-    norm.contains("status") || norm == "approval" || norm == "state"
+    // Exact spellings: "Status Code"/"Transaction Status" grids are
+    // not OD records and must drift loudly, not anchor here.
+    matches!(
+        norm,
+        "status"
+            | "odstatus"
+            | "approvalstatus"
+            | "currentstatus"
+            | "applicationstatus"
+            | "leavestatus"
+            | "requeststatus"
+            | "approval"
+            | "state"
+    )
 }
 
 fn is_from(norm: &str) -> bool {
@@ -188,7 +203,12 @@ fn is_furniture(norm: &str) -> bool {
             | "operations"
             | "pay"
             | "paynow"
-    ) || norm.contains("action")
+    ) || matches!(
+        norm,
+        // Exact only: "Transaction"/"Satisfaction" contain
+        // "action" but are data columns, never furniture.
+        "actiontaken" | "actionrequired" | "takeaction"
+    )
 }
 
 /// A header row anchors the OD record table only when it names a
@@ -196,6 +216,13 @@ fn is_furniture(norm: &str) -> bool {
 /// indices. A lone Status header (some other grid) never anchors.
 fn od_columns(cells: &[String]) -> Option<OdColumns> {
     let norms: Vec<String> = cells.iter().map(|c| norm_header(c)).collect();
+    // Duplicate typed columns are ambiguous, never first-wins:
+    // refusing to anchor makes the header drift loudly instead.
+    for pred in [is_status, is_from, is_to, is_reason, is_id] {
+        if norms.iter().filter(|norm| pred(norm)).count() > 1 {
+            return None;
+        }
+    }
     let status = find_col(&norms, &[], is_status)?;
     let mut taken = vec![status];
     let from_date = find_col(&norms, &taken, is_from);
@@ -260,6 +287,7 @@ fn parse_real_od_records(html: &str, fetched_at_unix: u64) -> ErpResult<OdRecord
     let mut anchored = false;
     let mut unanchored_header = false;
     let mut records: Vec<OdRecord> = Vec::new();
+    let mut extra_total = 0usize;
     for event in table_events(html)? {
         match event {
             TableEvent::TableStart => columns = None,
@@ -287,13 +315,22 @@ fn parse_real_od_records(html: &str, fetched_at_unix: u64) -> ErpResult<OdRecord
                         ));
                     }
                     if let Some(record) = parse_od_row(&cells, cols)? {
+                        extra_total += record.extra.len();
+                        if extra_total > MAX_TOTAL_FIELDS {
+                            return Err(ErpError::layout(
+                                PAGE,
+                                format!(
+                                    "more than {MAX_TOTAL_FIELDS} generic fields on one page — refusing unbounded parse"
+                                ),
+                            ));
+                        }
                         records.push(record);
                     }
                 }
             }
         }
     }
-    if anchored {
+    if anchored && !unanchored_header {
         return Ok(OdRecordsData {
             records,
             fetched_at_unix,
@@ -327,28 +364,94 @@ fn parse_real_od_records(html: &str, fetched_at_unix: u64) -> ErpResult<OdRecord
 /// printed, not just the nav entry.
 fn is_od_apply_form(html: &str) -> bool {
     let lower = html.to_ascii_lowercase();
+    // Whitespace-compacted so `type = "password"` cannot slip past.
+    let compact: String = lower.chars().filter(|c| !c.is_whitespace()).collect();
     if !lower.contains("<form")
-        || lower.contains("type=\"password\"")
-        || lower.contains("type='password'")
-        || lower.contains("type=password")
+        || compact.contains("type=\"password\"")
+        || compact.contains("type='password'")
+        || compact.contains("type=password")
         || lower.contains("captcha")
     {
         return false;
     }
-    let visible = norm_header(&cell_text(html));
-    let title = visible.contains("odapply")
-        || visible.contains("ondutyapply")
-        || visible.contains("applyforod")
-        || visible.contains("applyod");
-    let from = ["fromdate", "datefrom", "startdate", "leavefrom", "odfrom"]
-        .iter()
-        .any(|label| visible.contains(label));
-    let to = ["todate", "dateto", "enddate", "leaveto", "odto"]
-        .iter()
-        .any(|label| visible.contains(label));
-    let reason = ["reason", "purpose", "remarks"]
-        .iter()
-        .any(|label| visible.contains(label));
+    // Visible words only: script/style/comment text is not printed
+    // labels, and word boundaries matter — "method apply" must not
+    // read as "OD Apply" through alphanumeric concatenation.
+    let mut visible_src = lower.as_str();
+    let mut cleaned = String::with_capacity(lower.len());
+    loop {
+        let mut cut: Option<(usize, usize)> = None;
+        for (open, close) in [
+            ("<!--", "-->"),
+            ("<script", "</script"),
+            ("<style", "</style"),
+            ("<textarea", "</textarea"),
+            ("<title", "</title"),
+        ] {
+            if let Some(at) = visible_src.find(open) {
+                // Delimited opens/closes only: `<scriptx>` is a
+                // custom element and `</scriptx>` is still script
+                // text — neither may expose script labels as the
+                // form's printed fields.
+                let delimited_open = open == "<!--"
+                    || visible_src
+                        .get(at + open.len()..)
+                        .is_none_or(|rest| rest.starts_with([' ', '\t', '\n', '\r', '/', '>']));
+                if !delimited_open {
+                    continue;
+                }
+                let end = if open == "<!--" {
+                    comment_end(visible_src, at).unwrap_or(visible_src.len())
+                } else {
+                    raw_text_close(visible_src, close.trim_start_matches("</"), at)
+                        .and_then(|close_at| {
+                            visible_src
+                                .get(close_at..)
+                                .and_then(|tail| tail.find('>'))
+                                .map(|gt| close_at + gt + 1)
+                        })
+                        .unwrap_or(visible_src.len())
+                };
+                if cut.is_none_or(|(best, _)| at < best) {
+                    cut = Some((at, end));
+                }
+            }
+        }
+        match cut {
+            Some((at, end)) => {
+                cleaned.push_str(visible_src.get(..at).unwrap_or_default());
+                cleaned.push(' ');
+                visible_src = visible_src.get(end..).unwrap_or_default();
+            }
+            None => {
+                cleaned.push_str(visible_src);
+                break;
+            }
+        }
+    }
+    let words = cell_text(&cleaned)
+        .chars()
+        .map(|c| if c.is_alphanumeric() { c } else { ' ' })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let padded = format!(" {words} ");
+    let has = |phrases: &[&str]| {
+        phrases
+            .iter()
+            .any(|phrase| padded.contains(&format!(" {phrase} ")))
+    };
+    let title = has(&["od apply", "on duty apply", "apply for od", "apply od"]);
+    let from = has(&[
+        "from date",
+        "date from",
+        "start date",
+        "leave from",
+        "od from",
+    ]);
+    let to = has(&["to date", "date to", "end date", "leave to", "od to"]);
+    let reason = has(&["reason", "purpose", "remarks"]);
     title && from && to && reason
 }
 
@@ -366,10 +469,9 @@ fn parse_od_row(cells: &[String], cols: &OdColumns) -> ErpResult<Option<OdRecord
         return Err(ErpError::layout(
             PAGE,
             format!(
-                "OD row has {} cells, header needs {}: {:?}",
+                "OD row has {} cells, header needs {}",
                 cells.len(),
-                cols.headers.len(),
-                short(&cells.join(" | "))
+                cols.headers.len()
             ),
         ));
     }
@@ -382,9 +484,8 @@ fn parse_od_row(cells: &[String], cols: &OdColumns) -> ErpResult<Option<OdRecord
         return Err(ErpError::layout(
             PAGE,
             format!(
-                "OD row has cells beyond the {}-column header: {:?}",
-                cols.headers.len(),
-                short(&cells.join(" | "))
+                "OD row has cells beyond the {}-column header",
+                cols.headers.len()
             ),
         ));
     }
@@ -420,6 +521,24 @@ fn parse_od_row(cells: &[String], cols: &OdColumns) -> ErpResult<Option<OdRecord
         status: text(Some(cols.status)),
         extra,
     };
+    let fields = [
+        record.id.as_deref(),
+        record.from_date.as_deref(),
+        record.to_date.as_deref(),
+        record.reason.as_deref(),
+        record.status.as_deref(),
+    ];
+    if fields
+        .into_iter()
+        .flatten()
+        .chain(record.extra.iter().map(|field| field.value.as_str()))
+        .any(|value| value.chars().any(char::is_control))
+    {
+        return Err(ErpError::layout(
+            PAGE,
+            "OD record cell contains control characters",
+        ));
+    }
     if record.id.is_none()
         && record.from_date.is_none()
         && record.to_date.is_none()
@@ -438,7 +557,11 @@ fn parse_od_row(cells: &[String], cols: &OdColumns) -> ErpResult<Option<OdRecord
 /// repeated-cell rows are table furniture, not records.
 fn is_filler_row(cells: &[String]) -> bool {
     let distinct: Vec<&String> = cells.iter().filter(|c| !c.is_empty()).collect();
-    if distinct.len() <= 1
+    // A single printed value in a full-width row is a sparse record
+    // (every typed column is optional), not filler — only a
+    // one-cell row, a blank row, or a merged repeated-cell row is.
+    if cells.len() <= 1
+        || distinct.is_empty()
         || distinct
             .first()
             .is_some_and(|first| distinct.iter().all(|c| c == first))
@@ -459,15 +582,34 @@ fn is_filler_row(cells: &[String]) -> bool {
 fn normalise_date(raw: &str) -> String {
     let parts: Vec<&str> = raw.split(['-', '/']).collect();
     if parts.len() == 3 {
-        let nums: Option<Vec<u32>> = parts.iter().map(|p| p.trim().parse().ok()).collect();
+        // Plain digits only: `+2026` / a five-digit year is not a
+        // printed date to normalise.
+        let nums: Option<Vec<u32>> = parts
+            .iter()
+            .map(|p| {
+                let p = p.trim();
+                (!p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+                    .then(|| p.parse().ok())
+                    .flatten()
+            })
+            .collect();
         if let Some(nums) = nums
             && let [a, b, c] = nums.as_slice()
         {
             let (a, b, c) = (*a, *b, *c);
-            if a >= 1970 && (1..=12).contains(&b) && (1..=31).contains(&c) {
+            // Real calendar dates only: 31-02-2026 must stay raw
+            // ERP text, never become the invented ISO 2026-02-31.
+            let days = |year: u32, month: u32| match month {
+                1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+                4 | 6 | 9 | 11 => 30,
+                2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
+                2 => 28,
+                _ => 0,
+            };
+            if (1970..=9999).contains(&a) && c >= 1 && c <= days(a, b) {
                 return format!("{a:04}-{b:02}-{c:02}");
             }
-            if c >= 1970 && (1..=12).contains(&b) && (1..=31).contains(&a) {
+            if (1970..=9999).contains(&c) && a >= 1 && a <= days(c, b) {
                 return format!("{c:04}-{b:02}-{a:02}");
             }
         }
@@ -502,22 +644,15 @@ fn table_events(html: &str) -> ErpResult<Vec<TableEvent>> {
         };
         let start = i + rel;
         if lower.get(start..).unwrap_or_default().starts_with("<!--") {
-            i = lower
-                .get(start + 4..)
-                .unwrap_or_default()
-                .find("-->")
-                .map_or(bytes.len(), |end| start + 4 + end + 3);
+            i = comment_end(&lower, start).unwrap_or(bytes.len());
             continue;
         }
         let (name, closing) = tag_name(&lower, start);
         match (name, closing) {
-            ("script" | "style", false) => {
-                let close = format!("</{name}");
-                i = lower
-                    .get(start..)
-                    .unwrap_or_default()
-                    .find(&close)
-                    .map_or(bytes.len(), |end| start + end);
+            ("script" | "style" | "textarea" | "title", false) => {
+                // Delimited close only: `</scriptx>` is still script
+                // text, never a row source.
+                i = raw_text_close(&lower, name, start).unwrap_or(bytes.len());
             }
             ("table", false) => {
                 events.push(TableEvent::TableStart);
@@ -550,7 +685,7 @@ fn table_events(html: &str) -> ErpResult<Vec<TableEvent>> {
                 events.push(TableEvent::Row(row_cells(
                     html.get(body_start..body_end).unwrap_or_default(),
                     lower.get(body_start..body_end).unwrap_or_default(),
-                )));
+                )?));
                 i = body_end;
             }
             _ => {
@@ -592,11 +727,11 @@ fn tag_end(html: &str, start: usize) -> Option<usize> {
 /// Cell texts of one row body; `colspan` repeats the cell so column
 /// indices stay aligned with the header. Capped: a row wider than
 /// any real record table is drift the caller rejects via its length.
-fn row_cells(body: &str, lower: &str) -> Vec<String> {
+fn row_cells(body: &str, lower: &str) -> ErpResult<Vec<String>> {
     const MAX_CELLS: usize = 64;
     let mut cells = Vec::new();
     let mut i = 0;
-    while i < lower.len() && cells.len() < MAX_CELLS {
+    while i < lower.len() {
         let Some(rel) = lower.get(i..).unwrap_or_default().find('<') else {
             break;
         };
@@ -629,16 +764,46 @@ fn row_cells(body: &str, lower: &str) -> Vec<String> {
             j = tag_at + 1;
         }
         let text = cell_text(body.get(cell_start..cell_end).unwrap_or_default());
-        for _ in 0..span.min(MAX_CELLS - cells.len()) {
+        // Caps before cloning: a wide row, an oversized cell, or a
+        // colspan repeating a large cell must not silently truncate
+        // columns or amplify one cell into unbounded copies.
+        if cells.len() + span > MAX_CELLS || text.len() > 64 * 1024 {
+            return Err(ErpError::layout(
+                PAGE,
+                "OD table row exceeds parser size cap",
+            ));
+        }
+        for _ in 0..span {
             cells.push(text.clone());
         }
         i = cell_end;
     }
-    cells
+    Ok(cells)
 }
 
 fn colspan(tag_lower: &str) -> usize {
-    let Some(pos) = tag_lower.find("colspan") else {
+    // Attribute position only: `data-colspan=` / quoted
+    // `title=" colspan=5"` must not shift the columns.
+    let bytes = tag_lower.as_bytes();
+    let mut quote: Option<u8> = None;
+    let mut pos = None;
+    for index in 0..bytes.len() {
+        match quote {
+            Some(open) if bytes[index] == open => quote = None,
+            Some(_) => {}
+            None if matches!(bytes[index], b'"' | b'\'') => quote = Some(bytes[index]),
+            None if tag_lower[index..].starts_with("colspan")
+                && (index == 0
+                    || bytes[index - 1].is_ascii_whitespace()
+                    || bytes[index - 1] == b'/') =>
+            {
+                pos = Some(index);
+                break;
+            }
+            None => {}
+        }
+    }
+    let Some(pos) = pos else {
         return 1;
     };
     let rest = tag_lower
@@ -653,15 +818,75 @@ fn colspan(tag_lower: &str) -> usize {
     digits.parse::<usize>().unwrap_or(1).clamp(1, 64)
 }
 
+/// Index just past a comment starting at `start` (`<!--`), honouring
+/// abrupt and bang closes; `None` when unterminated.
+fn comment_end(lower: &str, start: usize) -> Option<usize> {
+    let tail = lower.get(start + 4..)?;
+    if tail.starts_with('>') {
+        return Some(start + 5);
+    }
+    if tail.starts_with("->") {
+        return Some(start + 6);
+    }
+    let plain = tail.find("-->").map(|pos| pos + 3);
+    let bang = tail.find("--!>").map(|pos| pos + 4);
+    match (plain, bang) {
+        (Some(a), Some(b)) => Some(start + 4 + a.min(b)),
+        (Some(a), None) => Some(start + 4 + a),
+        (None, Some(b)) => Some(start + 4 + b),
+        (None, None) => None,
+    }
+}
+
+/// Offset of a raw-text element's delimited closing tag.
+fn raw_text_close(lower: &str, name: &str, from: usize) -> Option<usize> {
+    let needle = format!("</{name}");
+    let mut search = from;
+    loop {
+        let close = search + lower.get(search..)?.find(&needle)?;
+        let after = close + needle.len();
+        if lower
+            .get(after..)
+            .is_none_or(|tail| tail.starts_with([' ', '\t', '\n', '\r', '/', '>']))
+        {
+            return Some(close);
+        }
+        search = after;
+    }
+}
+
 /// Visible text of a fragment: tags stripped, entities decoded,
 /// whitespace (including `&nbsp;`) collapsed to single spaces.
 fn cell_text(html: &str) -> String {
+    let lower = html.to_ascii_lowercase();
     let mut out = String::with_capacity(html.len());
     let mut i = 0;
     while i < html.len() {
         match html.get(i..).unwrap_or_default().chars().next() {
             Some('<') => {
-                i = tag_end(html, i).map_or(html.len(), |end| end + 1);
+                // Raw-text/comment content inside a cell is not
+                // printed record data (a script string or a
+                // textarea's prefilled value must never leak into
+                // the record); skip it whole, delimited closes only.
+                let tail = lower.get(i..).unwrap_or_default();
+                if tail.starts_with("<!--") {
+                    i = comment_end(&lower, i).unwrap_or(html.len());
+                } else if let Some(name) = ["script", "style", "textarea", "title"]
+                    .iter()
+                    .copied()
+                    .find(|name| {
+                        tail.starts_with(&format!("<{name}"))
+                            && tail.get(name.len() + 1..).is_none_or(|rest| {
+                                rest.starts_with([' ', '\t', '\n', '\r', '/', '>'])
+                            })
+                    })
+                {
+                    i = raw_text_close(&lower, name, i)
+                        .and_then(|close| tag_end(html, close))
+                        .map_or(html.len(), |end| end + 1);
+                } else {
+                    i = tag_end(html, i).map_or(html.len(), |end| end + 1);
+                }
                 out.push(' ');
             }
             Some('&') => {

@@ -40,21 +40,32 @@ internal class WidgetPaper(
     val startMinute: Int?,
     val endMinute: Int?,
 ) {
+    /** A start inside the day; a corrupt one reads as untimed, as in the core. */
+    val validStartMinute: Int?
+        get() = startMinute?.takeIf { it in 0..1440 }
+
     /**
      * When the paper stops being "next": its end, else its start, else day's
      * end (the core's rule). An end at or before the start is ERP noise, not
      * a sitting that finishes before it begins: it falls back to the start,
-     * so the paper is never dropped before it starts.
+     * so the paper is never dropped before it starts. The same goes for an
+     * end outside the day with no start to compare against: a corrupt
+     * end of 0 or less (which the core's end filter lets through for an
+     * untimed paper) dropped the paper for its whole exam day, and an end
+     * past midnight kept it "next" long after the sitting.
      */
     val effectiveEndMinute: Int
-        get() = endMinute?.takeIf { startMinute == null || it > startMinute } ?: startMinute ?: 1440
+        get() {
+            val start = validStartMinute
+            return endMinute?.takeIf { it in 1..1440 && (start == null || it > start) } ?: start ?: 1440
+        }
 }
 
 /** Papers still ahead at render time, soonest first; untimed papers sort after timed ones that day. */
 internal fun papersAheadAt(papers: List<WidgetPaper>, renderDay: Int, renderMinute: Int): List<WidgetPaper> =
     papers
         .filter { it.day > renderDay || (it.day == renderDay && it.effectiveEndMinute > renderMinute) }
-        .sortedWith(compareBy({ it.day }, { it.startMinute == null }, { it.startMinute ?: Int.MAX_VALUE }, { it.effectiveEndMinute }))
+        .sortedWith(compareBy({ it.day }, { it.validStartMinute == null }, { it.validStartMinute ?: Int.MAX_VALUE }, { it.effectiveEndMinute }))
 
 /**
  * Milliseconds until the exams snapshot flips: the earliest of today's

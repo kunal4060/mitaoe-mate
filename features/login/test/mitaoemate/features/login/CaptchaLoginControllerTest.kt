@@ -140,13 +140,92 @@ class CaptchaLoginControllerTest {
     @Test
     fun gatewayFailureFallsBackToManualAndAllowsFreshRetry() {
         val controller = CaptchaLoginController(enabled = true, calibrated = true)
+        controller.onChallenge(1L, manual())
+        controller.onAnswerChange("stale")
         controller.onChecking()
         assertEquals(CaptchaAutoStatus.Checking, controller.snapshot().autoStatus)
         val failed = controller.onGatewayFailed()
+        assertEquals("", failed.answer)
         assertEquals(CaptchaAutoStatus.ManualRequired, failed.autoStatus)
         assertEquals(null, failed.challengeId)
         // Retry fetches a fresh challenge; pre-fill policy applies normally.
         assertEquals("Ab3d", controller.onChallenge(9L, auto()).answer)
+    }
+
+    @Test
+    fun blankOrOverlongAutoOutcomeFallsBackToManualWhole() {
+        val controller = CaptchaLoginController(enabled = true, calibrated = true)
+        assertEquals(CaptchaAutoStatus.ManualRequired, controller.onChallenge(1L, auto("   ")).autoStatus)
+        // Never truncated into a wrong pre-fill that spends the one auto try.
+        val state = controller.onChallenge(2L, auto("x".repeat(MAX_CAPTCHA_ANSWER_LENGTH + 1)))
+        assertEquals("", state.answer)
+        assertEquals(CaptchaAutoStatus.ManualRequired, state.autoStatus)
+        assertFalse(controller.recordSubmitTap())
+    }
+
+    @Test
+    fun editingBackToPrefillRestoresAutoStatus() {
+        val controller = CaptchaLoginController(enabled = true, calibrated = true)
+        controller.onChallenge(1L, auto())
+        assertEquals(CaptchaAutoStatus.Edited, controller.onAnswerChange("Ab3e").autoStatus)
+        assertEquals(CaptchaAutoStatus.AutoFilled, controller.onAnswerChange("Ab3d").autoStatus)
+        assertTrue(controller.recordSubmitTap())
+    }
+
+    @Test
+    fun sameChallengeAfterCheckingRestoresPriorStatus() {
+        val controller = CaptchaLoginController(enabled = true, calibrated = true)
+        controller.onChallenge(1L, manual())
+        controller.onAnswerChange("typed")
+        controller.onChecking()
+        val state = controller.onChallenge(1L, auto())
+        assertEquals("typed", state.answer)
+        assertEquals(CaptchaAutoStatus.ManualRequired, state.autoStatus)
+    }
+
+    @Test
+    fun lowOrOutOfRangeConfidenceNeverPrefills() {
+        val controller = CaptchaLoginController(enabled = true, calibrated = true)
+        // Below Rust's MIN_CONFIDENCE_MILLI gate, whatever the gateway
+        // labelled it: manual, and no auto budget spent.
+        val low = CaptchaChallengeOutcome.AutoFilled("Ab3d", confidenceMilli = MIN_CAPTCHA_CONFIDENCE_MILLI - 1)
+        assertEquals(CaptchaAutoStatus.ManualRequired, controller.onChallenge(1L, low).autoStatus)
+        assertEquals("", controller.snapshot().answer)
+        val bogus = CaptchaChallengeOutcome.AutoFilled("Ab3d", confidenceMilli = 1001)
+        assertEquals(CaptchaAutoStatus.ManualRequired, controller.onChallenge(2L, bogus).autoStatus)
+        assertFalse(controller.recordSubmitTap())
+        assertEquals(0, controller.snapshot().autoAttemptsUsed)
+        // At the gate it pre-fills as before.
+        val atGate = CaptchaChallengeOutcome.AutoFilled("Ab3d", confidenceMilli = MIN_CAPTCHA_CONFIDENCE_MILLI)
+        assertEquals("Ab3d", controller.onChallenge(3L, atGate).answer)
+    }
+
+    @Test
+    fun whitespaceInAutoAnswerFallsBackToManualWhole() {
+        val controller = CaptchaLoginController(enabled = true, calibrated = true)
+        val state = controller.onChallenge(1L, auto("Ab 3d"))
+        assertEquals("", state.answer)
+        assertEquals(CaptchaAutoStatus.ManualRequired, state.autoStatus)
+        assertFalse(controller.recordSubmitTap())
+    }
+
+    @Test
+    fun wrongCaptchaClearsAutoFilledStatus() {
+        val controller = CaptchaLoginController(enabled = true, calibrated = true)
+        controller.onChallenge(1L, auto())
+        controller.onWrongCaptcha(controller.recordSubmitTap())
+        // Known-wrong answer must not keep the "auto-filled" status
+        // while the fresh challenge is still on its way.
+        assertEquals(CaptchaAutoStatus.ManualRequired, controller.snapshot().autoStatus)
+    }
+
+    @Test
+    fun answerCapDoesNotSplitSurrogatePair() {
+        val controller = CaptchaLoginController(enabled = true, calibrated = true)
+        controller.onChallenge(1L, manual())
+        // 15 ASCII + one astral character: the cap lands mid-pair.
+        val typed = "x".repeat(MAX_CAPTCHA_ANSWER_LENGTH - 1) + "\uD83D\uDE00"
+        assertEquals("x".repeat(MAX_CAPTCHA_ANSWER_LENGTH - 1), controller.onAnswerChange(typed).answer)
     }
 
     @Test

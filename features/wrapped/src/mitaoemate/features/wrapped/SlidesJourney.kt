@@ -17,17 +17,30 @@ import mitaoemate.core.WrappedScoreSource
 import mitaoemate.ui.AppTheme
 
 private fun initials(name: String): String {
-    val words = titled(name).split(' ').filter { it.isNotBlank() && it.lowercase() !in setOf("and", "of", "the", "to", "for", "in", "&") }
-    if (words.size <= 1) return words.firstOrNull()?.take(8).orEmpty()
-    if (words.last() == "Lab") return initials(words.dropLast(1).joinToString(" ")) + " Lab"
-    return words.joinToString("") { it.take(1).uppercase() }.take(5)
+    var words = titled(name).split(' ').filter { it.isNotBlank() && it.lowercase() !in setOf("and", "of", "the", "to", "for", "in", "&") }
+    // Iterative, not recursive: a name ending in many "Lab"s recursed once
+    // per word and could overflow the stack on a drifted course name.
+    var labs = 0
+    while (words.size > 1 && words.last() == "Lab") {
+        labs++
+        words = words.dropLast(1)
+    }
+    val base = if (words.size <= 1) words.firstOrNull()?.take(8).orEmpty()
+        else words.joinToString("") { it.take(1).uppercase() }.take(5)
+    return base + " Lab".repeat(labs)
 }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 internal fun roiSlide(r: WrappedReport): Slide? {
     val roi = r.roi?.takeIf { it.points.size >= 3 } ?: return null
-    val best = roi.points.getOrNull(roi.best) ?: return null
-    val grind = roi.grind?.let { roi.points.getOrNull(it) }
+    // Callout figures print raw in the tile and mini row: outside 0..100 is
+    // drift, not a score (the dots already clamp their position).
+    val best = roi.points.getOrNull(roi.best)
+        ?.takeIf { it.course.isNotBlank() && it.attendance in 0..100 && it.score in 0..100 } ?: return null
+    // The same point cannot be both callouts: drawn twice, the tags
+    // overlapped and the summary listed one course as best and hardest.
+    val grind = roi.grind?.takeIf { it != roi.best }?.let { roi.points.getOrNull(it) }
+        ?.takeIf { it.course.isNotBlank() && it.attendance in 0..100 && it.score in 0..100 }
     val scoreAxis = if (roi.source == WrappedScoreSource.TOTAL) "score ↑" else "marks ↑"
     val tile = Tile(Ink.Lab, titled(best.course), "best ROI, ${best.attendance}% → ${best.score}", span = 3, small = true, grades = true)
     return Slide("roi", Ink.Lab, grades = true, shareable = { !it.grades }, tiles = listOf(tile), fixed = false) {
@@ -135,16 +148,25 @@ internal fun degreeSlide(r: WrappedReport): Slide? {
     val d = r.degree?.takeIf { it.semesters.size >= 2 } ?: return null
     val now = d.semesters.firstOrNull { it.current } ?: return null
     val n = d.semesters.size
+    // Rank outside the field, two currents, a non-finite GPA or negative
+    // credits are drift, not a degree story: the chart maths below would
+    // print them (and roundToLong throws on a NaN CGPA change).
+    if (d.rank !in 1..n || d.semesters.count { it.current } != 1 ||
+        d.semesters.any { !it.gpa.isFinite() || it.gpa !in 0.0..10.0 } || !d.credits.isFinite() || d.credits < 0.0
+    ) return null
     val tile = Tile(Ink.Accent, "#${d.rank}", (if (d.rank == 1) "best GPA yet" else "GPA of $n") + ", ${credits(d.credits)} credits", grades = true, span = 3)
-    val cgpa = r.cgpa?.let { c ->
-        val change = c.before?.let { (c.after * 100).roundToLong() - (it * 100).roundToLong() }
+    // A non-finite/out-of-scale CGPA printed as "CGPA —" (or a drifted 99.00)
+    // beside real figures; omit the line instead.
+    val cgpa = r.cgpa?.takeIf { it.after.isFinite() && it.after in 0.0..10.0 }?.let { c ->
+        val change = c.before?.takeIf { it.isFinite() && it in 0.0..10.0 }
+            ?.let { (c.after * 100).roundToLong() - (it * 100).roundToLong() }
         "CGPA ${gpa(c.after)}" + when {
             change == null -> ""
             change > 0 -> ", up ${gpa(change / 100.0)}"
             change < 0 -> ", down ${gpa(-change / 100.0)}"
             else -> ", holding steady"
         }
-    } ?: d.cgpa?.let { "CGPA ${gpa(it)}" }
+    } ?: d.cgpa?.takeIf { it.isFinite() && it in 0.0..10.0 }?.let { "CGPA ${gpa(it)}" }
     return Slide("degree", Ink.Accent, grades = true, shareable = { !it.grades }, tiles = listOf(tile), fixed = false) {
         val ink = LocalInks.current
         val measurer = rememberTextMeasurer()
@@ -207,7 +229,7 @@ internal fun degreeSlide(r: WrappedReport): Slide? {
                 ) { Text(gpa(now.gpa), color = ink.onShape, style = type(13f, 800, -0.04f, 1f)) }
             }
             BigBeside(credits(d.credits), fits(64f, 52f), "credits\nearned", headingSize = 22f)
-            val parts = d.byDistribution.take(4)
+            val parts = d.byDistribution.filter { it.label.isNotBlank() && it.credits.isFinite() && it.credits > 0.0 }.take(4)
             // Wide enough for its label however few credits it holds.
             val least = (parts.sumOf { it.credits } * 0.26).toFloat()
             if (parts.isNotEmpty()) Box(Modifier.padding(top = 10.dp)) {

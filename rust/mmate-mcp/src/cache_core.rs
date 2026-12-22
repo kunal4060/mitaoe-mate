@@ -73,7 +73,7 @@
 //! stdio. Any hosted/remote variant is decision gate D3, undecided
 //! and not built here.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -114,6 +114,20 @@ const MAX_ENVELOPE_BYTES: u64 = 32 << 20;
 /// course set; refusing beats silently truncating history.
 const MAX_POPUP_FILES: usize = 512;
 
+/// Aggregate byte budget across every popup envelope one call
+/// aggregates (attendance-history popups, internal-marks detail
+/// popups). The per-file cap alone allowed 512 popups x 32 MiB =
+/// 16 GiB of reads/decodes in one tool call from a restored or
+/// tampered cache; the aggregate is the budget that actually
+/// bounds memory. Two maximal envelopes' worth is far past any
+/// real course set's popups.
+const MAX_POPUP_AGGREGATE_BYTES: u64 = 64 << 20;
+
+/// Cap on history entries one `attendance_history` call aggregates
+/// before sorting/`limit`: byte budget alone still lets millions
+/// of tiny entries expand into the response `Value` tree.
+const MAX_HISTORY_ENTRIES: usize = 100_000;
+
 /// IST offset from UTC in seconds (no DST). The ERP, its timetable
 /// weekdays and "today" are IST concepts; the student's machine clock
 /// timezone is not consulted.
@@ -150,7 +164,7 @@ impl CacheNamespace {
 /// One stored envelope, decoded. The wire shape is the bridge's
 /// `ErpCacheEnvelope<T>`; unknown fields are ignored on decode and
 /// never re-emitted (output is whitelist-built per tool).
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 struct Envelope<T> {
     page: String,
     stamp: PageStamp,
@@ -178,12 +192,25 @@ fn system_now_unix() -> u64 {
 /// current one, and picking whichever envelope is newest would
 /// silently serve an archived term as current whenever the current
 /// term has not synced yet.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct CacheCore {
     data_dir: PathBuf,
     namespace: CacheNamespace,
     term: Option<TermKey>,
     clock: fn() -> u64,
+}
+
+/// Redacted: `data_dir` can carry the student's username and the
+/// term labels their session; a stray `{:?}` in a log must show
+/// neither (the binary's launch log prints mode/counts only).
+impl std::fmt::Debug for CacheCore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CacheCore")
+            .field("data_dir", &"<redacted>")
+            .field("namespace", &self.namespace)
+            .field("term_configured", &self.term.is_some())
+            .finish()
+    }
 }
 
 impl CacheCore {
@@ -232,6 +259,11 @@ impl CacheCore {
     /// even though the spec escapes them: this is the last point
     /// before a path reaches the disk, and a future spec change must
     /// not be able to aim a read outside the namespace root.
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "symlink_metadata only refuses symlinked components below the \
+                  data dir; it reads no file content and opens nothing"
+    )]
     fn path_for<T>(&self, spec: &PageSpec<T>, query: &Query<'_>) -> Result<PathBuf, CoreError> {
         if spec.term_scoped && self.term.is_none() {
             return Err(unavailable(
@@ -267,6 +299,32 @@ impl CacheCore {
         let mut path = self.namespace_root();
         for segment in below.split('/') {
             path.push(segment);
+        }
+        // No symlink components below the data directory the
+        // student pointed at (the data dir itself may legitimately
+        // be a symlink): `erp-pages/real` linked at the demo tree
+        // would serve demo envelopes as real, and a linked term or
+        // popup directory would read outside the namespace root
+        // this path was just validated under. The final file is
+        // checked the same way in `read_at`. (A local attacker who
+        // can swap components mid-call is out of scope; this stops
+        // a restored/tampered cache tree from redirecting reads.)
+        let mut component = self.data_dir.clone();
+        let mut components = vec![ERP_CACHE_ROOT, self.namespace.segment()];
+        components.extend(below.split('/'));
+        for (index, segment) in components.iter().enumerate() {
+            component.push(segment);
+            let is_final = index + 1 == components.len();
+            if !is_final
+                && std::fs::symlink_metadata(&component)
+                    .is_ok_and(|meta| meta.file_type().is_symlink())
+            {
+                return Err(unavailable(
+                    spec.name,
+                     "the cached envelope path crosses a symbolic link and \
+                     cannot be trusted; sync again in MITAOE Mate",
+                ));
+            }
         }
         Ok(path)
     }
@@ -333,6 +391,46 @@ impl CacheCore {
         spec: &PageSpec<T>,
         path: &Path,
     ) -> Result<Option<Envelope<T>>, CoreError> {
+        Ok(self
+            .read_at_capped(spec, path, MAX_ENVELOPE_BYTES)?
+            .map(|(envelope, _bytes)| envelope))
+    }
+
+    /// [`CacheCore::read_at`] with a caller byte cap (the aggregate
+    /// popup budget), returning the bytes consumed. Only a regular
+    /// file is read: a symlink could aim the read at the demo tree
+    /// or another student's backup, and a FIFO/device would block
+    /// `File::open`/read forever, hanging the session on one
+    /// tampered cache entry.
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "symlink_metadata only refuses symlink/FIFO/device envelopes \
+                  before the capped File::open; it reads no file content"
+    )]
+    fn read_at_capped<T: DeserializeOwned>(
+        &self,
+        spec: &PageSpec<T>,
+        path: &Path,
+        cap: u64,
+    ) -> Result<Option<(Envelope<T>, u64)>, CoreError> {
+        match std::fs::symlink_metadata(path) {
+            Ok(meta) if meta.file_type().is_file() => {}
+            Ok(_) => {
+                return Err(unavailable(
+                    spec.name,
+                    "the cached envelope is not a regular file and cannot be \
+                     trusted; sync again in MITAOE Mate",
+                ));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(_) => {
+                return Err(unavailable(
+                    spec.name,
+                    "the cached envelope could not be read; check the cache \
+                     directory this server was started with",
+                ));
+            }
+        }
         let file = match File::open(path) {
             Ok(file) => file,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -344,10 +442,11 @@ impl CacheCore {
                 ));
             }
         };
+        let cap = cap.min(MAX_ENVELOPE_BYTES);
         let mut bytes = Vec::new();
         // Capped read: one byte past the cap proves oversize without
         // ever allocating the whole tampered file.
-        let read_result = file.take(MAX_ENVELOPE_BYTES + 1).read_to_end(&mut bytes);
+        let read_result = file.take(cap + 1).read_to_end(&mut bytes);
         if read_result.is_err() {
             return Err(unavailable(
                 spec.name,
@@ -355,13 +454,19 @@ impl CacheCore {
                  directory this server was started with",
             ));
         }
-        if bytes.len() as u64 > MAX_ENVELOPE_BYTES {
+        if bytes.len() as u64 > cap {
             return Err(unavailable(
                 spec.name,
-                "the cached envelope is oversize and cannot be trusted; sync \
-                 again in MITAOE Mate",
+                if cap < MAX_ENVELOPE_BYTES {
+                    "the cached popups together exceed the aggregate size \
+                     budget and cannot be trusted; sync again in MITAOE Mate"
+                } else {
+                    "the cached envelope is oversize and cannot be trusted; sync \
+                     again in MITAOE Mate"
+                },
             ));
         }
+        let consumed = bytes.len() as u64;
         let json_text = String::from_utf8(bytes).map_err(|_| {
             unavailable(
                 spec.name,
@@ -369,7 +474,8 @@ impl CacheCore {
                  MITAOE Mate",
             )
         })?;
-        self.decode(spec, &json_text).map(Some)
+        self.decode(spec, &json_text)
+            .map(|envelope| Some((envelope, consumed)))
     }
 
     /// The envelope for `spec` under `query`, or `Ok(None)` when
@@ -419,20 +525,43 @@ impl CacheCore {
     /// `source: mock` so the server's demo warning fires.
     fn freshness(&self, parts: &[(&PageStamp, u64)]) -> Freshness {
         let now = (self.clock)();
+        let source = if self.namespace.is_demo() {
+            DataSource::Mock
+        } else {
+            DataSource::Cache
+        };
+        if parts.is_empty() {
+            // No input envelope: freshness is unknown, never a
+            // fabricated "fetched now, age zero" stamp.
+            return Freshness {
+                source,
+                fetched_at_unix: None,
+                age_seconds: None,
+                stale: true,
+            };
+        }
         let fetched_at = parts
             .iter()
             .map(|(stamp, _)| stamp.fetched_at_unix)
             .min()
             .unwrap_or(now);
-        let stale = parts
+        // Mixed sync generations are a partial sync (erp-proto
+        // `mixed_generation`): the merged answer is not one
+        // coherent "now", so it flags stale even inside every TTL
+        // instead of presenting two sweeps as one. A fetch stamp
+        // in the future (past the server's 300 s clock-skew
+        // tolerance) likewise cannot read as fresh until that
+        // future arrives.
+        let mixed_generation = parts
             .iter()
-            .any(|(stamp, ttl)| now.saturating_sub(stamp.fetched_at_unix) >= *ttl);
+            .any(|(stamp, _)| stamp.generation != parts[0].0.generation);
+        let stale = mixed_generation
+            || parts.iter().any(|(stamp, ttl)| {
+                stamp.fetched_at_unix > now.saturating_add(300)
+                    || now.saturating_sub(stamp.fetched_at_unix) >= *ttl
+            });
         Freshness {
-            source: if self.namespace.is_demo() {
-                DataSource::Mock
-            } else {
-                DataSource::Cache
-            },
+            source,
             fetched_at_unix: Some(i64::try_from(fetched_at).unwrap_or(i64::MAX)),
             age_seconds: Some(now.saturating_sub(fetched_at)),
             stale,
@@ -452,16 +581,22 @@ impl CacheCore {
     }
 
     /// Course code → name from Course Registered, for the timetable
-    /// joins. Empty when that page has not synced (names stay null,
-    /// never invented).
-    fn course_names(&self) -> HashMap<String, String> {
+    /// joins, with that envelope's stamp. Empty when that page has
+    /// not synced (names stay null, never invented). Callers that
+    /// actually join a name must fold the stamp into the snapshot
+    /// freshness: a merged answer is only as fresh as its stalest
+    /// input, and a name joined from a week-old Course Registered
+    /// envelope must not ride under the timetable's fresh stamp.
+    fn course_names(&self) -> (HashMap<String, String>, Option<PageStamp>) {
         let mut names = HashMap::new();
+        let mut stamp = None;
         if let Some(envelope) = self.read_optional(&COURSE_REGISTERED, &self.query()) {
+            stamp = Some(envelope.stamp.clone());
             for course in envelope.payload.courses {
                 names.insert(course.course_code, course.course_name);
             }
         }
-        names
+        (names, stamp)
     }
 }
 
@@ -559,27 +694,106 @@ fn history_entry_json(course_code: &str, entry: &AttendanceEntry) -> Value {
     })
 }
 
-/// Sort key for newest-first history: ISO dates order
-/// lexicographically; a raw non-ISO ERP date string still orders
-/// deterministically among its peers. Later slot first within a day.
-fn history_sort_key(entry: &Value) -> (String, String) {
-    (
-        entry["date"].as_str().unwrap_or_default().to_string(),
-        entry["slot"].as_str().unwrap_or_default().to_string(),
-    )
+/// Start minute of a slot label (`9:00-10:00`, `09:00 AM-…`), for
+/// ordering within a day. Lexicographic slot order put `9:00` after
+/// `10:00`, so `limit` kept the earlier class as the "newest".
+/// `None` when the label carries no readable start time.
+fn slot_start_minutes(slot: Option<&str>) -> Option<u32> {
+    let slot = slot?.trim();
+    let head = slot.split('-').next().unwrap_or(slot);
+    let (hour_text, rest) = head.split_once(':')?;
+    let hour: u32 = hour_text.trim().parse().ok()?;
+    let minute_text: String = rest
+        .trim_start()
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    let minute: u32 = minute_text.parse().ok()?;
+    if minute >= 60 {
+        return None;
+    }
+    let upper = head.to_uppercase();
+    let hour = if upper.contains("PM") && hour < 12 {
+        hour + 12
+    } else if upper.contains("AM") && hour == 12 {
+        0
+    } else {
+        hour
+    };
+    if hour >= 24 {
+        return None;
+    }
+    Some(hour * 60 + minute)
 }
 
-/// True for a plain `YYYY-MM-DD` shape (sorting only; calendar
-/// validity is the parser's job, already done before caching).
+/// Effective start minute of a timetable slot: the parser's
+/// `start_min` when printed, else the slot label's own start time.
+/// Ordering by label alone put a `9:00` slot after `10:00` whenever
+/// `start_min` was absent — the same lexicographic trap
+/// `slot_start_minutes` exists for in history.
+fn slot_effective_start(slot: &erp_proto::types::TimetableSlot) -> u32 {
+    slot.start_min
+        .map(u32::from)
+        .or_else(|| slot_start_minutes(Some(&slot.slot_label)))
+        .unwrap_or(u32::MAX)
+}
+
+/// Newest-first history order. ISO dates order lexicographically
+/// and by slot start within a day; a raw non-ISO ERP date (the
+/// parser keeps unparseable dates verbatim) has no known position,
+/// so it keeps its ERP order after the dated entries — the same
+/// rule `notices` uses — instead of sorting as a fake year and
+/// jumping ahead of (or behind) real dates under `limit`.
+fn history_entry_order(a: &Value, b: &Value) -> std::cmp::Ordering {
+    let a_date = a["date"].as_str().filter(|date| is_iso_date_shape(date));
+    let b_date = b["date"].as_str().filter(|date| is_iso_date_shape(date));
+    match (a_date, b_date) {
+        (Some(a_date), Some(b_date)) => b_date
+            .cmp(a_date)
+            .then_with(|| {
+                slot_start_minutes(b["slot"].as_str())
+                    .cmp(&slot_start_minutes(a["slot"].as_str()))
+            })
+            .then_with(|| b["slot"].as_str().cmp(&a["slot"].as_str())),
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => std::cmp::Ordering::Equal,
+    }
+}
+
+/// True for a real `YYYY-MM-DD` calendar date (sorting only).
+/// Shape alone let `2026-99-99` sort as the newest notice/history
+/// entry; month/day ranges (including leap years) are checked so
+/// an impossible date is treated as raw/undated, never as newest.
 fn is_iso_date_shape(text: &str) -> bool {
     let bytes = text.as_bytes();
-    bytes.len() == 10
-        && bytes.get(4) == Some(&b'-')
-        && bytes.get(7) == Some(&b'-')
-        && bytes
+    if bytes.len() != 10
+        || bytes.get(4) != Some(&b'-')
+        || bytes.get(7) != Some(&b'-')
+        || !bytes
             .iter()
             .enumerate()
             .all(|(i, b)| i == 4 || i == 7 || b.is_ascii_digit())
+    {
+        return false;
+    }
+    // All-ASCII digits and dashes, so these slices are char-safe.
+    let (Ok(year), Ok(month), Ok(day)) = (
+        text[0..4].parse::<u32>(),
+        text[5..7].parse::<u32>(),
+        text[8..10].parse::<u32>(),
+    ) else {
+        return false;
+    };
+    let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    let days_in_month = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return false,
+    };
+    (1..=days_in_month).contains(&day)
 }
 
 /// Exam-registration `extra` columns ride through verbatim except
@@ -587,8 +801,16 @@ fn is_iso_date_shape(text: &str) -> bool {
 /// never leave through MCP, whatever a tampered cache claims the ERP
 /// printed. (Admit-card and profile `extra` are dropped wholesale.)
 fn extra_json(extra: &[LabelValue]) -> Value {
-    const BANNED_LABEL_PARTS: [&str; 10] = [
+    // Matched against the label with every non-alphanumeric removed,
+    // so spacing/punctuation variants cannot slip past: `Pay URL`,
+    // `pay-url` and `pay_url` all normalise to `payurl`. The old
+    // raw-substring list let `Pay URL`, `Pay Link`, `OTP`,
+    // `Session ID` and `API Key` through, and any URL-shaped value
+    // under an innocent label (`Status: https://…/pay`) rode out
+    // verbatim — a payment link leaving through MCP.
+    const BANNED_LABEL_PARTS: [&str; 36] = [
         "password",
+        "passwd",
         "token",
         "cookie",
         "secret",
@@ -596,15 +818,109 @@ fn extra_json(extra: &[LabelValue]) -> Value {
         "upi",
         "gateway",
         "payment",
-        "pay_url",
+        "payurl",
+        "paylink",
+        "paynow",
         "checkout",
+        "apikey",
+        "privatekey",
+        "bearer",
+        "href",
+        // Compound spellings the whole-word list below cannot see:
+        // `Authorization` is not the word `auth`, and camel-case
+        // `SessionID`/`OTPCode`/`PINCode` split into one word.
+        "authorization",
+        "accesskey",
+        "sessionid",
+        "otpcode",
+        "pincode",
+        "cvvcode",
+        "authcode",
+        // Compound spellings of the short words below, and the
+        // other names a credential column goes by.
+        "authkey",
+        "sessionkey",
+        "otpvalue",
+        "otpnumber",
+        "pinnumber",
+        "cvvnumber",
+        "passcode",
+        "passphrase",
+        "private",
+        // Personal identifiers are withheld everywhere else in
+        // this crate (profile redaction); an extra column must
+        // not reintroduce them.
+        "email",
+        "phone",
+        "prn",
+    ];
+    // Short words matched whole-word only, so `Shipping`/`Author`
+    // are not dropped for containing `pin`/`auth`.
+    const BANNED_LABEL_WORDS: [&str; 8] = [
+        "otp", "pin", "cvv", "auth", "session", "url", "pay", "key",
     ];
     Value::Array(
         extra
             .iter()
             .filter(|field| {
                 let label = field.label.to_lowercase();
-                !BANNED_LABEL_PARTS.iter().any(|part| label.contains(part))
+                let normalised: String =
+                    label.chars().filter(|c| c.is_alphanumeric()).collect();
+                let words: Vec<&str> = label
+                    .split(|c: char| !c.is_alphanumeric())
+                    .filter(|word| !word.is_empty())
+                    .collect();
+                let value = field.value.trim().to_lowercase();
+                // Scheme-less links (`pay.example.invalid/now`) and
+                // bearer credentials under an innocent label rode
+                // out verbatim: only `://`/`www.` values were
+                // treated as URL-shaped, and the value itself was
+                // never checked for credential shape.
+                let url_shaped = value.contains("://")
+                    || value.starts_with("www.")
+                    || (!value.chars().any(char::is_whitespace)
+                        && value.contains('.')
+                        && value.contains('/'));
+                let credential_shaped =
+                    value == "bearer" || value.starts_with("bearer ");
+                // An email address, a JWT, or a bare host name
+                // under an innocent label is personal/credential/
+                // payment-shaped whatever the label claims. (A
+                // dotted non-host value like `B.Tech` stays: its
+                // last label is not a known TLD.)
+                let email_shaped = value.contains('@')
+                    && value
+                        .rsplit('@')
+                        .next()
+                        .is_some_and(|host| host.contains('.'));
+                let jwt_shaped = value.starts_with("eyj") && value.matches('.').count() >= 2;
+                let host_shaped = !value.chars().any(char::is_whitespace)
+                    && value.rsplit('.').next().is_some_and(|tld| {
+                        matches!(
+                            tld,
+                            "com" | "in" | "org" | "net" | "io" | "co" | "app" | "site"
+                                | "online" | "invalid"
+                        )
+                    })
+                    && value.contains('.');
+                // A non-ASCII label can homoglyph-spoof a banned
+                // English label (`Pаyment` with a Cyrillic а
+                // normalised past every substring above); ERP
+                // extra-column labels are English, so a non-ASCII
+                // alphabetic label drops the entry.
+                let label_spoof_shaped =
+                    field.label.chars().any(|c| c.is_alphabetic() && !c.is_ascii());
+                !url_shaped
+                    && !credential_shaped
+                    && !email_shaped
+                    && !jwt_shaped
+                    && !host_shaped
+                    && !label_spoof_shaped
+                    && !BANNED_LABEL_PARTS
+                        .iter()
+                        .any(|part| normalised.contains(part))
+                    && !BANNED_LABEL_WORDS.iter().any(|word| words.contains(word))
+                    && !normalised.contains("link")
             })
             .map(|field| json!({"label": field.label, "value": field.value}))
             .collect(),
@@ -748,7 +1064,21 @@ impl CoreData for CacheCore {
                 }
             };
             let mut files: Vec<PathBuf> = Vec::new();
+            // Caps are enforced while listing, not after: collecting
+            // every name first let a directory with millions of
+            // entries force an unbounded allocation before the
+            // MAX_POPUP_FILES check ever ran.
+            const MAX_POPUP_DIR_ENTRIES: usize = 8_192;
+            let mut scanned = 0_usize;
             for entry in listing {
+                scanned += 1;
+                if scanned > MAX_POPUP_DIR_ENTRIES {
+                    return Err(unavailable(
+                        ATTENDANCE_HISTORY.name,
+                        "the cached attendance history holds implausibly many \
+                         files and cannot be trusted; sync again in MITAOE Mate",
+                    ));
+                }
                 let Ok(entry) = entry else {
                     return Err(unavailable(
                         ATTENDANCE_HISTORY.name,
@@ -762,6 +1092,14 @@ impl CoreData for CacheCore {
                 // anything else in the directory are not popups.
                 if name.ends_with(".json") && !name.starts_with('.') {
                     files.push(entry.path());
+                    if files.len() > MAX_POPUP_FILES {
+                        return Err(unavailable(
+                            ATTENDANCE_HISTORY.name,
+                            "the cached attendance history holds implausibly \
+                             many course files and cannot be trusted; sync \
+                             again in MITAOE Mate",
+                        ));
+                    }
                 }
             }
             if files.is_empty() {
@@ -771,19 +1109,33 @@ impl CoreData for CacheCore {
                      sync, then retry",
                 ));
             }
-            if files.len() > MAX_POPUP_FILES {
-                return Err(unavailable(
-                    ATTENDANCE_HISTORY.name,
-                    "the cached attendance history holds implausibly many course \
-                     files and cannot be trusted; sync again in MITAOE Mate",
-                ));
-            }
             files.sort();
+            // Aggregate budget across popups (see
+            // MAX_POPUP_AGGREGATE_BYTES): per-file caps alone let
+            // 512 maximal popups force 16 GiB of reads in one call.
+            let mut popup_budget = MAX_POPUP_AGGREGATE_BYTES;
+            // One popup per course: two files claiming the same
+            // course (or a popup claiming no course) is a corrupt
+            // cache, and aggregating both would double-count that
+            // course's history under `limit` and in full.
+            let mut seen_courses: HashSet<String> = HashSet::new();
             for path in &files {
                 // A present-but-corrupt popup fails the whole call:
                 // silently omitting one course would present partial
                 // history as complete.
-                if let Some(envelope) = self.read_at(&ATTENDANCE_HISTORY, path)? {
+                if let Some((envelope, consumed)) =
+                    self.read_at_capped(&ATTENDANCE_HISTORY, path, popup_budget)?
+                {
+                    popup_budget = popup_budget.saturating_sub(consumed);
+                    let course_code = envelope.payload.course_code.trim().to_string();
+                    if course_code.is_empty() || !seen_courses.insert(course_code) {
+                        return Err(unavailable(
+                            ATTENDANCE_HISTORY.name,
+                            "the cached attendance history holds duplicate or \
+                             unnamed course popups and cannot be trusted; sync \
+                             again in MITAOE Mate",
+                        ));
+                    }
                     envelopes.push(envelope);
                 }
             }
@@ -795,6 +1147,17 @@ impl CoreData for CacheCore {
                 ));
             }
         }
+        let total_entries: usize = envelopes
+            .iter()
+            .map(|envelope| envelope.payload.entries.len())
+            .sum();
+        if total_entries > MAX_HISTORY_ENTRIES {
+            return Err(unavailable(
+                ATTENDANCE_HISTORY.name,
+                 "the cached attendance history holds implausibly many \
+                 entries and cannot be trusted; sync again in MITAOE Mate",
+            ));
+        }
         let mut entries: Vec<Value> = Vec::new();
         for envelope in &envelopes {
             for entry in &envelope.payload.entries {
@@ -802,7 +1165,9 @@ impl CoreData for CacheCore {
             }
         }
         // Tool contract is newest first; limit then keeps the newest.
-        entries.sort_by_key(|entry| std::cmp::Reverse(history_sort_key(entry)));
+        // Stable sort: raw-dated entries keep ERP order (see
+        // `history_entry_order`).
+        entries.sort_by(history_entry_order);
         if let Some(limit) = args.limit {
             entries.truncate(limit as usize);
         }
@@ -815,15 +1180,14 @@ impl CoreData for CacheCore {
 
     fn timetable(&self) -> Result<Snapshot, CoreError> {
         let envelope = self.read_required(&TIMETABLE, &self.query())?;
-        let names = self.course_names();
+        let (names, names_stamp) = self.course_names();
         let mut slots: Vec<&erp_proto::types::TimetableSlot> =
             envelope.payload.slots.iter().collect();
-        slots.sort_by_key(|slot| {
-            (
-                weekday_index(slot.weekday),
-                slot.start_min.unwrap_or(u16::MAX),
-                slot.slot_label.clone(),
-            )
+        slots.sort_by(|a, b| {
+            weekday_index(a.weekday)
+                .cmp(&weekday_index(b.weekday))
+                .then_with(|| slot_effective_start(a).cmp(&slot_effective_start(b)))
+                .then_with(|| a.slot_label.cmp(&b.slot_label))
         });
         let data = json!({
             "semester": envelope.payload.semester,
@@ -843,20 +1207,34 @@ impl CoreData for CacheCore {
                 "room": Value::Null,
             })).collect::<Vec<_>>(),
         });
-        Ok(self.snapshot(data, &[(&envelope.stamp, TIMETABLE.freshness_ttl_secs)]))
+        // A joined name is merged data: its envelope's stamp folds
+        // into freshness (see `course_names`).
+        let joined_name = slots.iter().any(|slot| {
+            slot.course_name.is_none() && names.contains_key(&slot.course_code)
+        });
+        let mut parts: Vec<(&PageStamp, u64)> =
+            vec![(&envelope.stamp, TIMETABLE.freshness_ttl_secs)];
+        if joined_name
+            && let Some(names_stamp) = &names_stamp
+        {
+            parts.push((names_stamp, COURSE_REGISTERED.freshness_ttl_secs));
+        }
+        Ok(self.snapshot(data, &parts))
     }
 
     fn today_classes(&self) -> Result<Snapshot, CoreError> {
         let now = (self.clock)();
-        let names = self.course_names();
+        let (names, names_stamp) = self.course_names();
         // The dashboard's Today's Time Table widget is the ERP's own
         // answer for the day it was fetched — including a holiday's
         // honest empty list, which the weekly grid cannot know. It
-        // is only "today" when fetched today (IST); an older
+        // is only "today" when fetched today (IST) and not stamped
+        // in the future (past clock-skew tolerance); an older
         // dashboard must not present yesterday's classes as today's,
         // so then the answer derives from the weekly timetable for
         // today's weekday (IST), labelled as derived.
         if let Some(dashboard) = self.read_optional(&DASHBOARD, &self.query())
+            && dashboard.stamp.fetched_at_unix <= now.saturating_add(300)
             && ist_day_number(dashboard.stamp.fetched_at_unix) == ist_day_number(now)
         {
             let data = json!({
@@ -868,7 +1246,19 @@ impl CoreData for CacheCore {
                     "course_name": names.get(&entry.course_code),
                 })).collect::<Vec<_>>(),
             });
-            return Ok(self.snapshot(data, &[(&dashboard.stamp, DASHBOARD.freshness_ttl_secs)]));
+            let joined_name = dashboard
+                .payload
+                .today_timetable
+                .iter()
+                .any(|entry| names.contains_key(&entry.course_code));
+            let mut parts: Vec<(&PageStamp, u64)> =
+                vec![(&dashboard.stamp, DASHBOARD.freshness_ttl_secs)];
+            if joined_name
+                && let Some(names_stamp) = &names_stamp
+            {
+                parts.push((names_stamp, COURSE_REGISTERED.freshness_ttl_secs));
+            }
+            return Ok(self.snapshot(data, &parts));
         }
         let envelope = self.read_required(&TIMETABLE, &self.query())?;
         let today = ist_weekday_index(now);
@@ -878,7 +1268,11 @@ impl CoreData for CacheCore {
             .iter()
             .filter(|slot| weekday_index(slot.weekday) == today)
             .collect();
-        slots.sort_by_key(|slot| (slot.start_min.unwrap_or(u16::MAX), slot.slot_label.clone()));
+        slots.sort_by(|a, b| {
+            slot_effective_start(a)
+                .cmp(&slot_effective_start(b))
+                .then_with(|| a.slot_label.cmp(&b.slot_label))
+        });
         let data = json!({
             "note": "derived from the weekly timetable for today (IST); a \
                      holiday or schedule change today is not reflected. \
@@ -890,7 +1284,17 @@ impl CoreData for CacheCore {
                     .or_else(|| names.get(&slot.course_code).cloned()),
             })).collect::<Vec<_>>(),
         });
-        Ok(self.snapshot(data, &[(&envelope.stamp, TIMETABLE.freshness_ttl_secs)]))
+        let joined_name = slots.iter().any(|slot| {
+            slot.course_name.is_none() && names.contains_key(&slot.course_code)
+        });
+        let mut parts: Vec<(&PageStamp, u64)> =
+            vec![(&envelope.stamp, TIMETABLE.freshness_ttl_secs)];
+        if joined_name
+            && let Some(names_stamp) = &names_stamp
+        {
+            parts.push((names_stamp, COURSE_REGISTERED.freshness_ttl_secs));
+        }
+        Ok(self.snapshot(data, &parts))
     }
 
     fn internal_marks(&self) -> Result<Snapshot, CoreError> {
@@ -903,6 +1307,12 @@ impl CoreData for CacheCore {
         // fails the call rather than presenting "no components".
         let mut detail_envelopes = Vec::new();
         let mut courses = Vec::new();
+        // Same aggregate budget as attendance-history popups, plus
+        // a read count: a marks envelope listing implausibly many
+        // courses (or one course repeated) must not turn one tool
+        // call into unbounded popup reads.
+        let mut detail_budget = MAX_POPUP_AGGREGATE_BYTES;
+        let mut detail_reads = 0_usize;
         for course in &envelope.payload.courses {
             let query = Query {
                 term: self.term.as_ref(),
@@ -912,11 +1322,33 @@ impl CoreData for CacheCore {
             // An ERP-printed code that cannot address a cache file
             // (absurd length) degrades to the tab row; it must not
             // fail the whole marks answer.
+            detail_reads += 1;
+            if detail_reads > MAX_POPUP_FILES {
+                return Err(unavailable(
+                    INTERNAL_MARKS_DETAIL.name,
+                     "the cached internal marks hold implausibly many \
+                     courses and cannot be trusted; sync again in MITAOE Mate",
+                ));
+            }
             let detail = match self.path_for(&INTERNAL_MARKS_DETAIL, &query) {
-                Ok(path) => self.read_at(&INTERNAL_MARKS_DETAIL, &path)?,
+                Ok(path) => match self.read_at_capped(
+                    &INTERNAL_MARKS_DETAIL,
+                    &path,
+                    detail_budget,
+                )? {
+                    Some((detail, consumed)) => {
+                        detail_budget = detail_budget.saturating_sub(consumed);
+                        Some(detail)
+                    }
+                    None => None,
+                },
                 Err(_) => None,
             };
-            let components = match &detail {
+            // `detail_used`: only a popup whose components actually
+            // answer folds its stamp into freshness. An empty popup
+            // contributed nothing, yet its (possibly ancient) stamp
+            // used to flag the whole marks answer stale.
+            let (components, detail_used) = match &detail {
                 Some(detail) if detail.payload.course_code.trim() != course.course_code.trim() => {
                     return Err(unavailable(
                         INTERNAL_MARKS_DETAIL.name,
@@ -924,8 +1356,10 @@ impl CoreData for CacheCore {
                          sync again in MITAOE Mate",
                     ));
                 }
-                Some(detail) if !detail.payload.components.is_empty() => &detail.payload.components,
-                _ => &course.components,
+                Some(detail) if !detail.payload.components.is_empty() => {
+                    (&detail.payload.components, true)
+                }
+                _ => (&course.components, false),
             };
             courses.push(json!({
                 "course_code": course.course_code,
@@ -937,7 +1371,7 @@ impl CoreData for CacheCore {
                     "max": f32_json(component.max),
                 })).collect::<Vec<_>>(),
             }));
-            if let Some(detail) = detail {
+            if detail_used && let Some(detail) = detail {
                 detail_envelopes.push(detail);
             }
         }
@@ -1053,15 +1487,19 @@ impl CoreData for CacheCore {
         // notices order by date; undated/raw-dated ones keep ERP
         // order after them rather than sorting as year zero or
         // jumping the queue on a raw string.
-        items.sort_by(|a, b| {
-            let key = |notice: &erp_proto::types::Notice| {
+        // Cached key: the comparator form re-cloned both date
+        // strings on every comparison, so a large notices envelope
+        // paid millions of allocations to sort. `Reverse` keeps
+        // newest first and undated (None) last; the sort is stable,
+        // so same-date/undated notices keep ERP order.
+        items.sort_by_cached_key(|notice| {
+            std::cmp::Reverse(
                 notice
                     .date
                     .as_deref()
                     .filter(|date| is_iso_date_shape(date))
-                    .map(str::to_string)
-            };
-            key(b).cmp(&key(a))
+                    .map(str::to_string),
+            )
         });
         if let Some(limit) = args.limit {
             items.truncate(limit as usize);
@@ -1321,6 +1759,20 @@ mod tests {
         assert_eq!(merged.fetched_at_unix, Some((NOW - 6 * 3_600) as i64));
         assert_eq!(merged.age_seconds, Some(6 * 3_600));
         assert!(merged.stale);
+
+        // Mixed sync generations (partial sync) flag stale even
+        // when every part is inside its TTL: two sweeps are not
+        // one coherent "now".
+        let mut other_sweep = stamp(NOW - 3_600);
+        other_sweep.generation = SyncGeneration(2);
+        assert!(core.freshness(&[(&fresh, ttl), (&other_sweep, ttl)]).stale);
+        // A future fetch stamp cannot read as fresh, and no parts
+        // is unknown freshness, never fabricated age zero.
+        assert!(core.freshness(&[(&stamp(NOW + 3_600), ttl)]).stale);
+        let unknown = core.freshness(&[]);
+        assert_eq!(unknown.fetched_at_unix, None);
+        assert_eq!(unknown.age_seconds, None);
+        assert!(unknown.stale);
     }
 
     #[test]
@@ -1387,6 +1839,90 @@ mod tests {
             LabelValue {
                 label: "UPI ID".to_string(),
                 value: "must-not-leave".to_string(),
+            },
+            // Spacing variants and short credential words slipped
+            // past the old raw-substring list, as did a URL value
+            // under an innocent label.
+            LabelValue {
+                label: "Pay URL".to_string(),
+                value: "must-not-leave".to_string(),
+            },
+            LabelValue {
+                label: "Pay Link".to_string(),
+                value: "must-not-leave".to_string(),
+            },
+            LabelValue {
+                label: "OTP".to_string(),
+                value: "must-not-leave".to_string(),
+            },
+            LabelValue {
+                label: "Session ID".to_string(),
+                value: "must-not-leave".to_string(),
+            },
+            LabelValue {
+                label: "API Key".to_string(),
+                value: "must-not-leave".to_string(),
+            },
+            LabelValue {
+                label: "Status".to_string(),
+                value: "https://pay.example.invalid/now".to_string(),
+            },
+            // Compound/camel-case credential labels, personal
+            // identifiers, a bearer value and a scheme-less payment
+            // link under innocent labels.
+            LabelValue {
+                label: "Authorization".to_string(),
+                value: "must-not-leave".to_string(),
+            },
+            LabelValue {
+                label: "SessionID".to_string(),
+                value: "must-not-leave".to_string(),
+            },
+            LabelValue {
+                label: "OTPCode".to_string(),
+                value: "must-not-leave".to_string(),
+            },
+            LabelValue {
+                label: "Student Email".to_string(),
+                value: "must-not-leave".to_string(),
+            },
+            LabelValue {
+                label: "Status".to_string(),
+                value: "Bearer must-not-leave".to_string(),
+            },
+            LabelValue {
+                label: "Status".to_string(),
+                value: "pay.example.invalid/now".to_string(),
+            },
+            // Homoglyph label, compound credential labels, and
+            // email/JWT/bare-host values under innocent labels.
+            LabelValue {
+                label: "P\u{430}yment".to_string(),
+                value: "must-not-leave".to_string(),
+            },
+            LabelValue {
+                label: "Passcode".to_string(),
+                value: "must-not-leave".to_string(),
+            },
+            LabelValue {
+                label: "AuthKey".to_string(),
+                value: "must-not-leave".to_string(),
+            },
+            LabelValue {
+                label: "Pay".to_string(),
+                value: "must-not-leave".to_string(),
+            },
+            LabelValue {
+                label: "Status".to_string(),
+                value: "must-not-leave@example.invalid".to_string(),
+            },
+            LabelValue {
+                label: "Status".to_string(),
+                value: "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.signature".to_string(),
+            },
+            LabelValue {
+                label: "Status".to_string(),
+                value: "pay.example.com".to_string(),
             },
         ];
         let emitted = extra_json(&extra);

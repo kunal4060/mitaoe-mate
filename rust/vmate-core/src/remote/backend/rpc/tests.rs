@@ -88,3 +88,37 @@ fn engine_backed_convex_paths_get_engine_timeout() {
         assert!(!is_engine_path(path), "{path}");
     }
 }
+
+#[test]
+fn convex_error_text_is_bounded_and_never_blank() {
+    let long = "x".repeat(2_000);
+    let error = CallError::Convex {
+        message: "Uncaught ConvexError".into(),
+        data: json!({ "code": "key_limit", "error": long }),
+    };
+    match edge_error("keys:create", error) {
+        EdgeError::Status { message, .. } => assert_eq!(message.chars().count(), 500),
+        EdgeError::Offline => panic!("offline"),
+    }
+    // No contract `error` text: the raw Convex message (which can quote
+    // the arguments) is never shown as the fallback.
+    let error = CallError::Convex {
+        message: "Uncaught ConvexError: hunter2".into(),
+        data: json!({ "code": "key_limit" }),
+    };
+    match edge_error("account:saveCredentials", error) {
+        EdgeError::Status { message, .. } => {
+            assert!(!message.contains("hunter2"), "{message}");
+            assert!(!message.trim().is_empty());
+        }
+        EdgeError::Offline => panic!("offline"),
+    }
+    let error = CallError::Convex {
+        message: String::new(),
+        data: json!({ "code": "key_limit", "error": "   " }),
+    };
+    match edge_error("keys:create", error) {
+        EdgeError::Status { message, .. } => assert!(!message.trim().is_empty()),
+        EdgeError::Offline => panic!("offline"),
+    }
+}

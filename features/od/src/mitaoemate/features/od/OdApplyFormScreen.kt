@@ -17,6 +17,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -68,9 +69,22 @@ fun OdApplyFormScreen(
     val tones = AppTheme.tones
     var values by remember(schema.formId) {
         mutableStateOf(
-            schema.fields.mapNotNull { field ->
-                field.prefilled?.let { field.name to it }
-            }.toMap(),
+            // Only kinds carried in the values map are seeded: a
+            // checkbox's state lives in `checked`, multi-choice in
+            // prefilledChoices, and file/unsupported fields must never
+            // reach onSubmit as typed text (the Rust submit path
+            // refuses a student value mapped onto those kinds).
+            schema.fields
+                .filter {
+                    it.kind in setOf(
+                        OdFieldKind.Text, OdFieldKind.Date, OdFieldKind.Time,
+                        OdFieldKind.DateTimeLocal, OdFieldKind.Number,
+                        OdFieldKind.Email, OdFieldKind.Tel, OdFieldKind.Url,
+                        OdFieldKind.TextArea, OdFieldKind.Select, OdFieldKind.Radio,
+                    )
+                }
+                .mapNotNull { field -> field.prefilled?.let { field.name to it } }
+                .toMap(),
         )
     }
     var checked by remember(schema.formId) {
@@ -81,15 +95,32 @@ fun OdApplyFormScreen(
         )
     }
     var reviewing by remember(schema.formId) { mutableStateOf(false) }
+    // One confirmation per fetched form: a second tap before the host
+    // flips `submitting` must not call onSubmit again. A retry after a
+    // failed submit needs a refetched form (new formId), which is also
+    // what rebinds the confirmation in the Rust gate. Saveable, so a
+    // rotation or process death after Confirm cannot reset the guard
+    // and offer a second confirmation for the same fetched form.
+    var confirmSent by rememberSaveable(schema.formId) { mutableStateOf(false) }
+    // A blank picked name is no pick: it must not satisfy a required
+    // document field or show as an attachment in review.
+    val pickedAttachments = pickedAttachmentNames(attachmentNames)
     val state = odApplySubmitState(
         schema = schema,
         values = values,
         checked = checked,
-        attachments = attachmentNames.keys,
+        attachments = pickedAttachments.keys,
         demoMode = demoMode,
         submitting = submitting,
     )
-    val editable = !demoMode && !submitting && !reviewing
+    // Review only holds while the form is still Ready. If the state
+    // leaves Ready mid-review (host clears an attachment, schema
+    // changes under the same formId), locking the fields with no Back
+    // button would strand the student on a dead screen; falling back
+    // to editing lets them fix what is named, and review reopens with
+    // the updated values once Ready again.
+    val showReview = reviewing && state == OdApplySubmitState.Ready
+    val editable = !demoMode && !submitting && !showReview && !confirmSent
 
     LazyColumn(
         Modifier.fillMaxSize().testTag("od.apply.form"),
@@ -100,6 +131,8 @@ fun OdApplyFormScreen(
         if (demoMode) item("od.apply.demo_label") {
             DemoDataLabel(
                 Modifier.padding(start = Space.lg, end = Space.lg, top = Space.xs, bottom = Space.xs),
+                text = "Demo mode — you can look at this form, but nothing can be " +
+                    "submitted from the demo account.",
             )
         }
         val unknown = schema.unknownRequiredFields
@@ -125,7 +158,7 @@ fun OdApplyFormScreen(
                         field = field,
                         value = values[field.name] ?: "",
                         checked = checked[field.name] == true,
-                        attachmentName = attachmentNames[field.name],
+                        attachmentName = pickedAttachments[field.name],
                         editable = editable && !field.readOnly,
                         onValueChange = { next ->
                             values = values + (field.name to next)
@@ -138,20 +171,22 @@ fun OdApplyFormScreen(
                 }
             }
         }
-        if (reviewing) item("od.apply.review") {
+        if (showReview) item("od.apply.review") {
             ListGroup(
                 "Review before submitting",
                 footer = "This is sent to the ERP exactly as shown, once. " +
                     "If the result can't be confirmed, check your OD records " +
                     "in the ERP before submitting again.",
             ) {
+                // Unsupported fields are listed too: their served value
+                // is submitted as-is, so hiding them would make the
+                // "sent exactly as shown" footer false.
                 schema.fields
-                    .filter { it.kind != OdFieldKind.Unsupported }
                     .forEach { field ->
                         GroupItem(
                             field.displayLabel,
                             "od.apply.review.${field.name}",
-                            supporting = reviewValue(field, values, checked, attachmentNames),
+                            supporting = reviewValue(field, values, checked, pickedAttachments),
                         )
                     }
             }
@@ -186,13 +221,33 @@ fun OdApplyFormScreen(
                             modifier = Modifier.fillMaxWidth().testTag("od.apply.submit"),
                         ) { Text(schema.submitLabel ?: "Submit") }
                     }
-                    OdApplySubmitState.Ready -> if (reviewing) {
+                    OdApplySubmitState.Ready -> if (showReview) {
                         Button(
-                            onPress = { onSubmit(values, checked) },
+                            onPress = if (confirmSent) {
+                                null
+                            } else {
+                                {
+                                    confirmSent = true
+                                    onSubmit(values, checked)
+                                }
+                            },
                             modifier = Modifier.fillMaxWidth().testTag("od.apply.confirm"),
-                        ) { Text("Confirm and submit") }
+                        ) {
+                            Text(
+                                // After the one confirmation the outcome
+                                // may be unknown; never keep claiming
+                                // "Submitting…" once nothing is in
+                                // flight. Terminal: check ERP records,
+                                // no auto-retry from this form.
+                                if (confirmSent) {
+                                    "Sent once — check your OD records in ERP"
+                                } else {
+                                    "Confirm and submit"
+                                },
+                            )
+                        }
                         Button(
-                            onPress = { reviewing = false },
+                            onPress = if (confirmSent) null else ({ reviewing = false }),
                             modifier = Modifier.fillMaxWidth().testTag("od.apply.back"),
                         ) { Text("Back to editing") }
                     } else {
@@ -215,6 +270,17 @@ private fun reviewValue(
 ): String = when (field.kind) {
     OdFieldKind.Checkbox -> if (checked[field.name] == true) "Yes" else "No"
     OdFieldKind.File -> attachmentNames[field.name] ?: "No attachment"
+    OdFieldKind.Unsupported -> "As served by ERP — not editable in the app"
+    OdFieldKind.MultiSelect, OdFieldKind.CheckboxGroup -> {
+        val choices = if (field.name in values) {
+            listOfNotNull(values[field.name]?.takeIf { it.isNotBlank() })
+        } else {
+            field.prefilledChoices
+        }
+        choices.map { choice ->
+            field.options.firstOrNull { it.value == choice }?.label ?: choice
+        }.joinToString(", ").ifBlank { "Not chosen" }
+    }
     OdFieldKind.Select, OdFieldKind.Radio -> {
         val chosen = values[field.name] ?: field.prefilled
         field.options.firstOrNull { it.value == chosen }?.label
@@ -282,6 +348,17 @@ private fun OdApplyFieldRow(
                 verticalArrangement = Arrangement.spacedBy(Space.xs),
             ) {
                 Text(label, style = MaterialTheme.typography.bodyMedium)
+                // No usable options (e.g. OD Event served empty): say
+                // so under the label instead of a bare label with
+                // nothing to tap. A required field like this also
+                // blocks submit via the unknown-required callout.
+                if (field.options.none { it.value.isNotEmpty() }) {
+                    Text(
+                        "No options served by ERP for this field",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = AppTheme.tones.warning.onSubtle,
+                    )
+                }
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(Space.xs),
                     verticalArrangement = Arrangement.spacedBy(Space.xs),
@@ -307,7 +384,7 @@ private fun OdApplyFieldRow(
                 onValueChange = { next ->
                     if (editable) {
                         onValueChange(
-                            field.maxLength?.let { next.take(it) } ?: next,
+                            field.maxLength?.let { next.take(it.coerceAtLeast(0)) } ?: next,
                         )
                     }
                 },

@@ -1178,6 +1178,9 @@ fn cached_username_verdict_survives_offline_after_regno_resolves_and_does_not_by
         core.current_phase(),
         AppPhase::InviteGate { .. } | AppPhase::LoadingAccount { .. }
     ));
+    // The username-cached verdict carries its server features offline too,
+    // not just admission.
+    assert_eq!(core.feature_flags(), FeatureFlags::all_enabled());
 
     // Once real regno is explicitly denied, it stays denied offline.
     seed_access(
@@ -1336,4 +1339,220 @@ fn rerun_access_gate_never_leaves_loading_account_stuck_when_already_admitted() 
         core.current_phase(),
         AppPhase::LoadingAccount { .. } | AppPhase::InviteGate { .. }
     ));
+}
+
+#[test]
+fn legacy_invite_exempt_does_not_cross_to_another_server() {
+    // Pure legacy file (no server recorded): still honored offline.
+    let legacy = super::StoredAccess {
+        invite_exempt: true,
+        ..Default::default()
+    };
+    assert!(legacy.is_globally_admitted(TEST_SERVER, "22BCE0001"));
+
+    // Once another server has claimed the file, the exemption is not
+    // honored for a different server, but still is for that server.
+    let claimed = super::StoredAccess {
+        invite_exempt: true,
+        flags_server: Some(TEST_SERVER.to_owned()),
+        ..Default::default()
+    };
+    assert!(claimed.is_globally_admitted(TEST_SERVER, "22BCE0001"));
+    assert!(!claimed.is_globally_admitted("https://other.example.com", "22BCE0001"));
+}
+
+#[test]
+fn server_gate_without_a_server_verdict_grants_no_server_features() {
+    // Global gate off, explicit server gate on, but no `serverAllowed`:
+    // `allowed: true` is only global admission, not an invite.
+    let fs = Arc::new(InMemoryFs::new());
+    let clock = Arc::new(ManualClock::at(1_700_000_000_000));
+    seed_account(&fs, "john.doe", "22BCE0001");
+    fs.write_raw(
+        std::path::PathBuf::from("data").join(crate::remote::edge::SERVER_FILE),
+        format!("{TEST_SERVER}\n").as_bytes(),
+    );
+    let runtime = Arc::new(Runtime::simulated(clock));
+    let shared = Shared::for_sim(fs.clone(), runtime.clone());
+    shared
+        .backend
+        .lock()
+        .unwrap()
+        .set_backend_for_sim(FailingAccessBackend::new(Ok(json!({
+            "inviteOnly": false,
+            "allowed": true,
+            "serverInviteOnly": true,
+            "flags": {}
+        }))));
+    let core =
+        Core::open_with_fs_and_runtime("data", "cache", fs, runtime.clone(), shared).unwrap();
+    core.step_phase(SessionEvent::Account {
+        user: Some("john.doe".into()),
+    });
+    core.app_shown("f".into(), true);
+    futures_lite::future::block_on(core.clone().run_access_gate("john.doe".into()));
+    runtime.step_all();
+    // Admitted to the app, but no server features.
+    assert!(!matches!(core.current_phase(), AppPhase::InviteGate { .. }));
+    assert_eq!(core.feature_flags(), FeatureFlags::server_only());
+    assert_eq!(core.read_access().global_allowed, Some(true));
+    assert!(!core.read_access().allowed);
+}
+
+#[test]
+fn cached_invite_message_is_only_shown_to_its_own_regno() {
+    let stored = super::StoredAccess {
+        flags_server: Some(TEST_SERVER.to_owned()),
+        allowed_regno: Some("22BCE0001".to_owned()),
+        global_allowed: Some(true),
+        allowed: false,
+        invite_message: Some("Ask in Discord.".to_owned()),
+        ..Default::default()
+    };
+    let (_, own) = stored.effective_state(Some(TEST_SERVER), Some("22BCE0001"), None);
+    assert_eq!(own.as_deref(), Some("Ask in Discord."));
+    let (_, other) = stored.effective_state(Some(TEST_SERVER), Some("22BCE9999"), Some("bob"));
+    assert_eq!(other, None);
+    let (_, unknown) = stored.effective_state(Some(TEST_SERVER), None, None);
+    assert_eq!(unknown, None);
+}
+
+#[test]
+fn demo_flag_sync_neither_shows_nor_clobbers_the_invite_message() {
+    let fs = Arc::new(InMemoryFs::new());
+    let clock = Arc::new(ManualClock::at(1_700_000_000_000));
+    seed_account(&fs, "john.doe", "22BCE0001");
+    seed_access(
+        &fs,
+        json!({
+            "flags_server": TEST_SERVER,
+            "allowed_regno": "22BCE0001",
+            "global_allowed": true,
+            "allowed": false,
+            "invite_message": "Ask in Discord."
+        }),
+    );
+    let backend = FlagBackend::new(true, true, None);
+    backend.set_message(Some("Demo sync message."));
+    let (core, runtime) = sim_core(fs, clock, Some(backend), Some(TEST_SERVER));
+    core.step_phase(SessionEvent::Account {
+        user: Some(crate::demo::USERNAME.into()),
+    });
+    core.app_shown("f".into(), true);
+    futures_lite::future::block_on(core.clone().run_access_gate(crate::demo::USERNAME.into()));
+    runtime.step_all();
+    assert_eq!(core.events.shell.view().invite_message, None);
+    // The real student's cached message survives the demo sync.
+    assert_eq!(
+        core.read_access().invite_message.as_deref(),
+        Some("Ask in Discord.")
+    );
+}
+
+#[test]
+fn a_queued_gate_run_never_reruns_for_a_signed_out_student() {
+    let fs = Arc::new(InMemoryFs::new());
+    let clock = Arc::new(ManualClock::at(1_700_000_000_000));
+    // No registration_number yet: the gate tracks the username.
+    fs.write_raw(
+        std::path::PathBuf::from("data").join(ACCOUNT),
+        serde_json::to_vec(&json!({
+            "username": "john.doe",
+            "password": "pw",
+            "rejected": false,
+            "server_rejected": false,
+        }))
+        .unwrap()
+        .as_slice(),
+    );
+    let backend = FlagBackend::new(false, false, None);
+    let (core, runtime) = sim_core(fs, clock, Some(backend.clone()), Some(TEST_SERVER));
+    core.step_phase(SessionEvent::Account {
+        user: Some("john.doe".into()),
+    });
+    core.app_shown("f".into(), true);
+    futures_lite::future::block_on(core.clone().run_access_gate("john.doe".into()));
+    runtime.step_all();
+    assert_eq!(backend.active_watches(), 1);
+
+    // VTOP reveals the regno (queues a gate re-run), then the student
+    // signs out before the queued task runs: it must not re-run the gate
+    // or resubscribe the watch for the old student.
+    core.on_access_regno_updated("22BCE0001");
+    core.stop_access_watch();
+    runtime.step_all();
+    assert_eq!(backend.active_watches(), 0);
+}
+
+#[test]
+fn discord_url_must_be_on_a_discord_host() {
+    for ok in [
+        "https://discord.gg/abc123",
+        "https://discord.com/invite/abc123",
+        "https://www.discord.com/invite/abc123",
+        "https://discordapp.com/invite/abc123",
+        super::DEFAULT_DISCORD_INVITE_URL,
+    ] {
+        assert!(super::usable_discord_url(ok), "{ok}");
+    }
+    for bad in [
+        "https://evil.example/invite/abc123",
+        "https://discord.gg.evil.example/abc123",
+        "https://discord.com@evil.example/abc123",
+        "https://discord.gg:443@evil.example/abc123",
+        "https://evil.example#@discord.gg/abc123",
+        "http://discord.gg/abc123",
+    ] {
+        assert!(!super::usable_discord_url(bad), "{bad}");
+    }
+}
+
+#[test]
+fn a_stale_one_shot_fetch_never_overwrites_the_live_watch_verdict() {
+    let fs = Arc::new(InMemoryFs::new());
+    let clock = Arc::new(ManualClock::at(1_700_000_000_000));
+    seed_account(&fs, "john.doe", "22BCE0001");
+    let backend = FlagBackend::new(false, false, None);
+    let (core, runtime) = sim_core(fs, clock, Some(backend), Some(TEST_SERVER));
+    core.step_phase(SessionEvent::Account {
+        user: Some("john.doe".into()),
+    });
+    core.app_shown("f".into(), true);
+    futures_lite::future::block_on(core.clone().run_access_gate("john.doe".into()));
+    runtime.step_all();
+    assert_eq!(core.feature_flags(), FeatureFlags::all_enabled());
+
+    // The watch has applied for this generation; a one-shot snapshot taken
+    // before an invite change (here: a denial) arriving late is dropped.
+    let generation = core.shared.access.lock().unwrap().generation;
+    let denial = super::AccessAnswer {
+        invite_only: true,
+        allowed: false,
+        message: Some("Not invited.".into()),
+        discord_url: None,
+        server_invite_only: Some(true),
+        server_allowed: Some(false),
+        server_message: Some("Not invited.".into()),
+        flags: BTreeMap::new(),
+    };
+    core.apply_access_answer(
+        generation,
+        TEST_SERVER,
+        Some("22BCE0001"),
+        denial.clone(),
+        false,
+    );
+    assert!(!matches!(core.current_phase(), AppPhase::InviteGate { .. }));
+    assert_eq!(core.feature_flags(), FeatureFlags::all_enabled());
+
+    // The same denial from the live watch is authoritative and gates.
+    core.apply_access_answer(generation, TEST_SERVER, Some("22BCE0001"), denial, true);
+    assert!(matches!(
+        core.current_phase(),
+        AppPhase::InviteGate {
+            status: InviteStatus::NotInvited { .. },
+            ..
+        }
+    ));
+    assert_eq!(core.feature_flags(), FeatureFlags::server_only());
 }

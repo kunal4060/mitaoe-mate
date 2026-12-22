@@ -130,7 +130,9 @@ import kotlin.math.sin
  * applies, re-applied at the point of use (as ResolvedDesign.dp already does).
  */
 private fun Float.scaleOr(fallback: Float, min: Float, max: Float): Float =
-    if (isFinite()) coerceIn(min, max) else fallback
+    // NaN falls back; ±∞ clamps to the bound, exactly as normalized() treats
+    // these scales (isFinite() here sent both infinities to the fallback).
+    if (isNaN()) fallback else coerceIn(min, max)
 
 const val HAIRLINE_SURFACE_ID = "hairline_flat"
 const val AURORA_ATMOSPHERE_ID = "aurora_glow"
@@ -353,7 +355,7 @@ object HairlineFlatSurfaceRenderer : SurfaceRenderer {
         val scheme = MaterialTheme.colorScheme
         val design = LocalDesign.current
         val stroke = borderColor ?: scheme.outlineVariant
-        val width = (1f * design.config.borderScale.scaleOr(1f, 0.5f, 2.5f)).dp
+        val width = (1f * design.config.borderScale.scaleOr(1f, 0.5f, 2f)).dp
         val flatFill = when (role) {
             // Chip keeps its fill like TilePrimary: a solid status chip pairs
             // surface-coloured text with tone.base, and flattening that fill
@@ -541,7 +543,9 @@ object ExpressiveControlRenderer : ControlRenderer {
         val rawHi = maxOf(valueRange.start, valueRange.endInclusive)
         val usable = rawLo.isFinite() && rawHi.isFinite() && rawHi > rawLo && (rawHi - rawLo).isFinite()
         val range = if (usable) rawLo..rawHi else 0f..1f
-        val coerced = if (usable && value.isFinite()) value.coerceIn(range.start, range.endInclusive) else range.start
+        // NaN value falls to the start; ±∞ clamps to the bound it points at
+        // (isFinite() here parked a +∞ value at the start of the track).
+        val coerced = if (usable && !value.isNaN()) value.coerceIn(range.start, range.endInclusive) else range.start
         val state = remember(range) { SliderState(value = coerced, trackRange = range) }
         SideEffect { if (state.value != coerced) state.value = coerced }
         M3Slider(
@@ -1027,6 +1031,9 @@ object StarfieldAtmosphere : AtmosphereRenderer {
         }
         // NaN intensity: roundToInt() throws, and alpha copy would be NaN.
         val safeIntensity = if (intensity.isFinite()) intensity.coerceIn(0f, 1f) else 0f
+        // Intensity 0 is off: the base alpha below otherwise still drew 18
+        // stars at up to 0.14 alpha for a direct Overlay(0f) call.
+        if (safeIntensity <= 0f) return
         val count = (18 + (safeIntensity * 24).roundToInt()).coerceIn(10, 42)
         Canvas(modifier) {
             for (i in 0 until count) {

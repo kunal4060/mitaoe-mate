@@ -354,6 +354,16 @@ fn forwarding_server_url_validation() {
     assert!(!valid_server_url("https://[::1]junk:8787"));
     assert!(!valid_server_url("https://server.example.com:80:90"));
     assert!(!valid_server_url("https://server.example.com:0"));
+    // Host labels no resolver/certificate could match; a trailing dot
+    // is a valid fully-qualified spelling and stays allowed.
+    assert!(!valid_server_url("https://a..b.example"));
+    assert!(!valid_server_url("https://-a.example"));
+    assert!(!valid_server_url("https://a-.example"));
+    assert!(!valid_server_url("https://exa%6dple.example"));
+    assert!(!valid_server_url("https://999.1.1.1"));
+    assert!(!valid_server_url("https://1.2.3.4.5"));
+    assert!(valid_server_url("https://server.example.com."));
+    assert!(valid_server_url("https://192.168.1.10:8787"));
     assert!(is_loopback_url("http://127.0.0.1:8787"));
     assert!(is_loopback_url("http://localhost"));
     assert!(!is_loopback_url("http://127.0.0.1.evil.example"));

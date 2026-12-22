@@ -101,9 +101,18 @@ class OpenRequestTest {
         // A wall-clock step must neither keep a stale request alive nor drop a
         // fresh one: the stored expiry is monotonic-now plus the TTL.
         val open = OpenRequest()
+        // Bracket the request: the expiry is monotonic-now plus the TTL, so it lies
+        // between the two readings plus the TTL however long the test process stalls
+        // between them (a fixed slack window flaked on a >5s stall, and a wall-clock
+        // expiry would land nowhere near either bound).
+        val before = monotonicMs()
         open.request("inbox")
-        val remaining = (open.pending?.expiresAtMs ?: 0L) - monotonicMs()
-        assertTrue(remaining in (OpenRequest.EXTERNAL_TTL_MS - 5_000)..OpenRequest.EXTERNAL_TTL_MS, "$remaining")
+        val after = monotonicMs()
+        val expires = open.pending?.expiresAtMs ?: 0L
+        assertTrue(
+            expires in (before + OpenRequest.EXTERNAL_TTL_MS)..(after + OpenRequest.EXTERNAL_TTL_MS),
+            "$expires not in ${before + OpenRequest.EXTERNAL_TTL_MS}..${after + OpenRequest.EXTERNAL_TTL_MS}",
+        )
     }
 
     @Test

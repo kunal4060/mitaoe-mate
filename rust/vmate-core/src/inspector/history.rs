@@ -203,6 +203,12 @@ pub(super) fn load(cache: &Path) -> Vec<Run> {
 /// Saves the finished runs in `<cache_dir>/logs` that aren't saved yet, oldest first. `since`
 /// is when this process started (flows before it without an end were cut off). Blocking.
 pub fn activity_save(cache_dir: String, since: i64) {
+    // No cache dir (a caller before attach): `activity.jsonl` relative to
+    // the process cwd is not the app's history — touch nothing, as
+    // `LogView::poll` already refuses the same blank cache.
+    if cache_dir.is_empty() {
+        return;
+    }
     let cache = Path::new(&cache_dir);
     let view = LogView::open(cache, MAX_SAVE_LOG_LINES);
     view.poll();
@@ -261,11 +267,18 @@ pub fn activity_save(cache_dir: String, since: i64) {
 
 /// How big the saved history is.
 pub(crate) fn activity_bytes(cache_dir: String) -> u64 {
+    if cache_dir.is_empty() {
+        return 0;
+    }
     fs::metadata(path(Path::new(&cache_dir))).map_or(0, |meta| meta.len())
 }
 
 /// Drops the oldest saved runs until the file is at most `max` bytes. Blocking.
 pub(crate) fn activity_trim(cache_dir: String, max: u64) {
+    // Blank cache: never trim a cwd-relative `activity.jsonl`.
+    if cache_dir.is_empty() {
+        return;
+    }
     let path = path(Path::new(&cache_dir));
     let _lock = locked(&LOCK);
     // Bytes, not read_to_string: a torn append's invalid UTF-8 must not

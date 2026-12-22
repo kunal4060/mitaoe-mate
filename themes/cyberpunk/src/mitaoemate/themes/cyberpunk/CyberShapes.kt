@@ -4,8 +4,8 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.geometry.toRect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Outline
@@ -40,7 +40,7 @@ internal fun majorCut(width: Float, height: Float, cutPx: Float): Float {
 }
 
 internal fun minorCut(major: Float, asymmetric: Boolean): Float =
-    if (!major.isFinite()) 0f else if (asymmetric) major * ASYM_MINOR else major
+    if (!major.isFinite() || major <= 0f) 0f else if (asymmetric) major * ASYM_MINOR else major
 
 /**
  * Eight-point 45° chamfered rectangle. Asymmetric frames cut the top-right and bottom-left corners
@@ -60,8 +60,20 @@ fun cyberChamferPath(
     val minor = minorCut(major, asymmetric)
     // An inset past half the short side would invert the path (r < l); clamp it.
     val safeInset = if (inset.isFinite()) inset.coerceIn(0f, minOf(w, h) * 0.5f) else 0f
-    val big = (major - safeInset * CHAMFER_INSET).coerceAtLeast(0f)
-    val small = (minor - safeInset * CHAMFER_INSET).coerceAtLeast(0f)
+    var big = (major - safeInset * CHAMFER_INSET).coerceAtLeast(0f)
+    var small = (minor - safeInset * CHAMFER_INSET).coerceAtLeast(0f)
+    // The inner box shrinks by 2*inset per side while each cut shrinks by only
+    // CHAMFER_INSET*inset, so past a modest inset big + small outgrows the inner
+    // width/height and the edge segments reverse (the progress bar's clip at the
+    // default bevel: cut = barH/2, inset = 2.5dp on a 10dp bar). Scale both cuts
+    // down together — keeping the asymmetry ratio — so every point stays inside
+    // the inset box and no segment runs backwards.
+    val inner = minOf(w, h) - safeInset * 2f
+    if (big + small > inner) {
+        val scale = if (inner > 0f) inner / (big + small) else 0f
+        big *= scale
+        small *= scale
+    }
     val l = safeInset
     val t = safeInset
     val r = w - safeInset
@@ -80,20 +92,37 @@ fun cyberChamferPath(
 }
 
 /** Parallelogram leaning right by [skew]: bottom edge starts at [x], top edge at `x + skew`. */
-internal fun parallelogram(x: Float, y: Float, width: Float, height: Float, skew: Float): Path = Path().apply {
-    moveTo(x + skew, y)
-    lineTo(x + skew + width, y)
-    lineTo(x + width, y + height)
-    lineTo(x, y + height)
-    close()
+internal fun parallelogram(x: Float, y: Float, width: Float, height: Float, skew: Float): Path {
+    // A non-finite coordinate would hand the canvas a NaN path; draw nothing instead.
+    // Finite inputs can still overflow to an infinite corner (x + skew + width), and
+    // a negative extent (a bar cell computed from a too-small size) painted a reversed
+    // bar over its neighbour instead of nothing.
+    if (!x.isFinite() || !y.isFinite() || !width.isFinite() || !height.isFinite() || !skew.isFinite()) return Path()
+    if (width <= 0f || height <= 0f) return Path()
+    if (!(x + skew).isFinite() || !(x + skew + width).isFinite() ||
+        !(x + width).isFinite() || !(y + height).isFinite()
+    ) return Path()
+    return Path().apply {
+        moveTo(x + skew, y)
+        lineTo(x + skew + width, y)
+        lineTo(x + width, y + height)
+        lineTo(x, y + height)
+        close()
+    }
 }
 
-internal fun diamondPath(cx: Float, cy: Float, r: Float): Path = Path().apply {
-    moveTo(cx, cy - r)
-    lineTo(cx + r, cy)
-    lineTo(cx, cy + r)
-    lineTo(cx - r, cy)
-    close()
+internal fun diamondPath(cx: Float, cy: Float, r: Float): Path {
+    // As parallelogram: finite inputs can overflow to an infinite corner, and a
+    // negative radius drew the same diamond as its absolute value instead of nothing.
+    if (!cx.isFinite() || !cy.isFinite() || !r.isFinite() || r <= 0f) return Path()
+    if (!(cx + r).isFinite() || !(cx - r).isFinite() || !(cy + r).isFinite() || !(cy - r).isFinite()) return Path()
+    return Path().apply {
+        moveTo(cx, cy - r)
+        lineTo(cx + r, cy)
+        lineTo(cx, cy + r)
+        lineTo(cx - r, cy)
+        close()
+    }
 }
 
 /** Compose [Shape] backed by [cyberChamferPath]; used for HUD panels, buttons and icon badges. */
@@ -101,7 +130,8 @@ internal fun diamondPath(cx: Float, cy: Float, r: Float): Path = Path().apply {
 data class CyberChamferShape(val bevelDp: Dp, val asymmetric: Boolean = false) : Shape {
     override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline {
         val cut = with(density) { bevelDp.toPx() }
-        if (cut < 0.5f) return Outline.Rectangle(size.toRect())
+        // NaN fails `cut < 0.5f`, so a non-finite bevel must fall back explicitly.
+        if (!cut.isFinite() || cut < 0.5f) return Outline.Rectangle(sanitizedRect(size))
         return Outline.Generic(cyberChamferPath(size.width, size.height, cut, asymmetric))
     }
 }
@@ -110,11 +140,21 @@ data class CyberChamferShape(val bevelDp: Dp, val asymmetric: Boolean = false) :
 @Immutable
 data class CyberOctagonShape(val cutFraction: Float = 0.3f) : Shape {
     override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline {
-        val cut = minOf(size.width, size.height) * cutFraction.coerceIn(0f, 0.5f)
-        if (cut < 0.5f) return Outline.Rectangle(size.toRect())
+        // coerceIn passes NaN through; a NaN fraction is no cut, not a NaN path.
+        val fraction = if (cutFraction.isFinite()) cutFraction.coerceIn(0f, 0.5f) else 0f
+        val cut = minOf(size.width, size.height) * fraction
+        if (!cut.isFinite() || cut < 0.5f) return Outline.Rectangle(sanitizedRect(size))
         return Outline.Generic(cyberChamferPath(size.width, size.height, cut))
     }
 }
+
+/** [size] as a rect with non-finite/negative extents floored to empty. */
+private fun sanitizedRect(size: Size): Rect = Rect(
+    0f,
+    0f,
+    if (size.width.isFinite()) size.width.coerceAtLeast(0f) else 0f,
+    if (size.height.isFinite()) size.height.coerceAtLeast(0f) else 0f,
+)
 
 internal fun cyberBadgeShape(role: BadgeRole, t: CyberTuning): Shape = when (role) {
     BadgeRole.Icon -> CyberChamferShape(t.cut(5f), asymmetric = true)
@@ -122,14 +162,23 @@ internal fun cyberBadgeShape(role: BadgeRole, t: CyberTuning): Shape = when (rol
 }
 
 /** Cut in px matching [cyberBadgeShape] so rims and reticles trace the clip exactly. */
-internal fun DrawScope.badgeCutPx(role: BadgeRole, t: CyberTuning): Float =
-    if (role == BadgeRole.Icon) t.cut(5f).toPx() else size.minDimension * octFraction(t.bevel)
+internal fun DrawScope.badgeCutPx(role: BadgeRole, t: CyberTuning): Float {
+    val raw = if (role == BadgeRole.Icon) t.cut(5f).toPx() else size.minDimension * octFraction(t.bevel)
+    // The clip shape clamps its cut to half the short side (majorCut); an unclamped
+    // rim cut on a badge smaller than twice the cut traced a deeper chamfer than
+    // the clip it was meant to match.
+    return majorCut(size.width, size.height, raw)
+}
 
 /** Two soft wide strokes under a frame edge: a cheap neon bloom without blur. */
 internal fun DrawScope.drawNeonHalo(path: Path, color: Color, rimPx: Float, glow: Float) {
-    if (glow <= 0.01f || color.alpha <= ALPHA_EPS || rimPx <= 0f) return
-    drawPath(path, color.copy(alpha = color.alpha * 0.10f * glow), style = Stroke(width = rimPx * 7f, join = StrokeJoin.Miter))
-    drawPath(path, color.copy(alpha = color.alpha * 0.22f * glow), style = Stroke(width = rimPx * 3.2f, join = StrokeJoin.Miter))
+    // NaN fails every <= comparison, so non-finite glow/rim must bail explicitly
+    // rather than reach Stroke/Color as NaN; a hot-press glow over 1 clamps alpha.
+    // The alpha test is negated for the same reason: a NaN alpha passed
+    // `alpha <= ALPHA_EPS` as false and reached drawPath as a NaN-alpha stroke.
+    if (!glow.isFinite() || glow <= 0.01f || !(color.alpha > ALPHA_EPS) || !rimPx.isFinite() || rimPx <= 0f) return
+    drawPath(path, color.copy(alpha = (color.alpha * 0.10f * glow).coerceIn(0f, 1f)), style = Stroke(width = rimPx * 7f, join = StrokeJoin.Miter))
+    drawPath(path, color.copy(alpha = (color.alpha * 0.22f * glow).coerceIn(0f, 1f)), style = Stroke(width = rimPx * 3.2f, join = StrokeJoin.Miter))
 }
 
 /**
@@ -150,23 +199,25 @@ internal fun DrawScope.drawHudFrame(
     tickLenPx: Float = 0f,
     sheen: Color = Color.Transparent,
 ) {
-    if (w < 1f || h < 1f) return
+    // NaN fails `w < 1f`; a non-finite extent must draw nothing, not a NaN gradient.
+    if (!w.isFinite() || !h.isFinite() || w < 1f || h < 1f) return
+    val safeRimPx = if (rimPx.isFinite()) rimPx.coerceAtLeast(0f) else 0f
     val body = cyberChamferPath(w, h, cutPx, asymmetric)
     // Bloom first so an opaque body hides its inner half and the glow only spills outward.
-    drawNeonHalo(body, rim, rimPx, glow)
+    drawNeonHalo(body, rim, safeRimPx, glow)
     if (fill.alpha > ALPHA_EPS) drawPath(body, fill)
     if (sheen.alpha > ALPHA_EPS) {
         drawPath(body, Brush.verticalGradient(listOf(sheen, Color.Transparent), startY = 0f, endY = h * 0.65f))
     }
-    if (rim.alpha > ALPHA_EPS && rimPx > 0f) {
+    if (rim.alpha > ALPHA_EPS && safeRimPx > 0f) {
         drawPath(
-            cyberChamferPath(w, h, cutPx, asymmetric, rimPx / 2f),
+            cyberChamferPath(w, h, cutPx, asymmetric, safeRimPx / 2f),
             rim,
-            style = Stroke(width = rimPx, join = StrokeJoin.Miter),
+            style = Stroke(width = safeRimPx, join = StrokeJoin.Miter),
         )
     }
-    if (tickLenPx > 0f) {
-        drawHudTicks(w, h, cutPx, asymmetric, tickLenPx, maxOf(rimPx, 1f) * 2f, tickA, tickB, glow)
+    if (tickLenPx.isFinite() && tickLenPx > 0f) {
+        drawHudTicks(w, h, cutPx, asymmetric, tickLenPx, maxOf(safeRimPx, 1f) * 2f, tickA, tickB, glow)
     }
 }
 
@@ -182,10 +233,13 @@ internal fun DrawScope.drawHudTicks(
     bottomRight: Color,
     glow: Float,
 ) {
+    if (!w.isFinite() || !h.isFinite() || !lenPx.isFinite() || !widthPx.isFinite() || widthPx <= 0f) return
     val minor = minorCut(majorCut(w, h, cutPx), asymmetric)
     val i = widthPx / 2f
     val c = (minor - i * CHAMFER_INSET).coerceAtLeast(0f)
-    val len = lenPx.coerceAtMost(minOf(w, h) * 0.4f)
+    // Also fit inside the frame: i + c + len past the far edge drew the bracket
+    // outside the element on a small frame with a wide tick stroke.
+    val len = lenPx.coerceAtMost(minOf(minOf(w, h) * 0.4f, (minOf(w, h) - i - c).coerceAtLeast(0f)))
     if (len <= 0f) return
     if (topLeft.alpha > ALPHA_EPS) {
         val p = Path().apply {
@@ -208,10 +262,10 @@ internal fun DrawScope.drawHudTicks(
 }
 
 private fun DrawScope.drawTick(path: Path, color: Color, widthPx: Float, glow: Float) {
-    if (glow > 0.01f) {
+    if (glow.isFinite() && glow > 0.01f) {
         drawPath(
             path,
-            color.copy(alpha = color.alpha * 0.28f * glow),
+            color.copy(alpha = (color.alpha * 0.28f * glow).coerceIn(0f, 1f)),
             style = Stroke(width = widthPx * 3.2f, cap = StrokeCap.Butt, join = StrokeJoin.Miter),
         )
     }
@@ -231,13 +285,24 @@ internal fun DrawScope.drawChamferReticles(
     second: Color,
     widthPx: Float,
 ) {
-    if (cut < 6f) return
-    val len = cut * 0.55f
+    if (!w.isFinite() || !h.isFinite() || !widthPx.isFinite() || widthPx <= 0f) return
+    // Clamp to the chamfer the clip actually has (half the short side, as
+    // majorCut): an over-large cut put the reticle centres past the middle and
+    // across the opposite corners; a NaN cut fails `cut < 6f` and drew NaN lines.
+    val safeCut = majorCut(w, h, cut)
+    if (safeCut < 6f) return
+    // Gap/width were only floored: a gap past the cut put the reticle centre past
+    // the middle (painting over the opposite corners or outside the element,
+    // which drawBehind does not clip), and a stroke wider than the chamfer
+    // painted past its corners. Both clamp to the chamfer they annotate.
+    val safeGap = if (gap.isFinite()) gap.coerceIn(0f, safeCut) else 0f
+    val safeWidth = widthPx.coerceAtMost(safeCut)
+    val len = safeCut * 0.55f
     val faint = first.copy(alpha = first.alpha * 0.35f)
-    reticle(0f, 0f, 1f, 1f, cut, gap, len, first, widthPx)
-    reticle(w, h, -1f, -1f, cut, gap, len, second, widthPx)
-    reticle(w, 0f, -1f, 1f, cut, gap, len, faint, widthPx)
-    reticle(0f, h, 1f, -1f, cut, gap, len, faint, widthPx)
+    reticle(0f, 0f, 1f, 1f, safeCut, safeGap, len, first, safeWidth)
+    reticle(w, h, -1f, -1f, safeCut, safeGap, len, second, safeWidth)
+    reticle(w, 0f, -1f, 1f, safeCut, safeGap, len, faint, safeWidth)
+    reticle(0f, h, 1f, -1f, safeCut, safeGap, len, faint, safeWidth)
 }
 
 private fun DrawScope.reticle(
@@ -251,7 +316,9 @@ private fun DrawScope.reticle(
     color: Color,
     widthPx: Float,
 ) {
-    if (color.alpha <= ALPHA_EPS) return
+    // Negated: a NaN alpha passed `alpha <= ALPHA_EPS` as false and drew a
+    // NaN-alpha line (the faint copy inherits a NaN first alpha the same way).
+    if (!(color.alpha > ALPHA_EPS)) return
     val mx = cornerX + sx * (cut / 2f + gap * DIAG)
     val my = cornerY + sy * (cut / 2f + gap * DIAG)
     val dx = sx * DIAG * len / 2f

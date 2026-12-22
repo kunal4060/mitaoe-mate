@@ -34,8 +34,11 @@ class MitaoemateApp : Application(), Configuration.Provider {
         val runningPressure = level in ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW..ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
         val background = level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND
         if (runningPressure || background) {
-            AppCore.trimMemory(background)
-            if (background) AvatarPhoto.clearCache()
+            // Contained: this runs under memory pressure, where a throw
+            // from a cache clear must neither crash the process nor skip
+            // the other clear.
+            runCatching { AppCore.trimMemory(background) }
+            if (background) runCatching { AvatarPhoto.clearCache() }
         }
     }
 }

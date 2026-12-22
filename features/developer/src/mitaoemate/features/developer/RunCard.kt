@@ -111,8 +111,9 @@ private fun lookOf(run: Run): Look {
     return when {
         run.failed -> Look(Lucide.X, tones.danger, cookie = true)
         run.waiting -> Look(Lucide.Mail, tones.accentTone, cookie = true)
-        run.steps.all { it.state == StepState.SKIPPED } -> Look(Lucide.CircleMinus, neutralTone, cookie = false)
-        run.steps.all { it.state == StepState.CACHED } -> Look(Lucide.History.autoMirrored(), neutralTone, cookie = false)
+        // isNotEmpty: all{} is vacuously true, so a step-less run read as skipped.
+        run.steps.isNotEmpty() && run.steps.all { it.state == StepState.SKIPPED } -> Look(Lucide.CircleMinus, neutralTone, cookie = false)
+        run.steps.isNotEmpty() && run.steps.all { it.state == StepState.CACHED } -> Look(Lucide.History.autoMirrored(), neutralTone, cookie = false)
         run.quiet -> Look(Lucide.Check, neutralTone, cookie = false)
         else -> Look(Lucide.Check, tones.success, cookie = true)
     }
@@ -245,7 +246,8 @@ internal fun triggerText(trigger: RunTrigger) = when (trigger) {
     RunTrigger.RETURNED -> "Resumed"
     RunTrigger.SIGNED_IN -> "Signed in"
     RunTrigger.TAPPED -> "Tapped"
-    else -> "After sign-in"
+    // The one unlisted variant is AfterOtp: an OTP wait ending is not a sign-in.
+    else -> "After OTP"
 }
 
 @Composable

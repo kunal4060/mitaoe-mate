@@ -19,7 +19,6 @@ import mitaoemate.core.FolderFile
 import mitaoemate.platform.PlatformLock
 import mitaoemate.platform.absolutePath
 import mitaoemate.platform.deleteFileIfExists
-import mitaoemate.platform.fileExists
 import mitaoemate.platform.makeFolder
 import mitaoemate.platform.withPlatformLock
 
@@ -105,9 +104,14 @@ actual object Downloads {
 
     /** Moves the finished download at [path] in as [name]. */
     internal fun adopt(path: String, name: String): String = withPlatformLock(lock) {
-        requireRegularFile(path)
+        // One spelling for both steps: requireRegularFile judged [path] as
+        // given (cwd-relative) while claim moved absolutePath(path)
+        // (Documents-relative), so a relative path was checked against one
+        // file and claimed another.
+        val source = absolutePath(path)
+        requireRegularFile(source)
         makeFolder(absolutePath(SUBDIR))
-        claim(path, name)
+        claim(source, name)
     }
 
     /**
@@ -156,7 +160,12 @@ actual object Downloads {
             // Lost a race for this name: try the next suffix. Any other
             // failure (source gone, volume full) is not a collision — fail
             // now instead of retrying it a thousand times.
-            if (!fileExists("$SUBDIR/$candidate")) error("can't save the file")
+            // Attributes, not fileExists: a broken symlink raced into the
+            // name is still a collision to suffix past, but fileExists
+            // follows it and reports the name free, aborting the save.
+            if (NSFileManager.defaultManager.attributesOfItemAtPath(dest, error = null) == null) {
+                error("can't save the file")
+            }
             taken += candidate.lowercase()
         }
         error("can't save the file: too many files with this name")

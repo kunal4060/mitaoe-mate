@@ -135,7 +135,9 @@ fun AccountButton(feature: Feature?, onClick: () -> Unit) {
     val tones = AppTheme.tones
     val scheme = MaterialTheme.colorScheme
     val haptics = rememberHaptics()
-    var menu by remember { mutableStateOf(false) }
+    // Keyed by feature: an open menu must not carry over to another
+    // feature's PDF if this button is reused for a different screen.
+    var menu by remember(feature?.id) { mutableStateOf(false) }
     val pdf = feature?.pdf
     val dot = if (Activity.latestFinished?.problem != null) tones.warning.base else null
     Box {
@@ -168,8 +170,13 @@ fun SemesterButton() {
     var open by rememberSaveable { mutableStateOf(false) }
     val list = SemesterChoice.semesters
     val other = list?.takeIf { it.selected != null && it.items.firstOrNull()?.id != it.selected }?.items?.firstOrNull { it.id == list.selected }
+    // Keep the last shown semester for the exit animation: reading `other`
+    // alone emptied the content the moment it flipped null, so the pill
+    // vanished instead of scaling/fading out.
+    var lastShown by remember { mutableStateOf(other) }
+    SideEffect { if (other != null) lastShown = other }
     AnimatedVisibility(other != null, enter = scaleIn() + fadeIn(), exit = scaleOut() + fadeOut()) {
-        val shown = other ?: return@AnimatedVisibility
+        val shown = other ?: lastShown ?: return@AnimatedVisibility
         val warning = AppTheme.tones.warning
         Row(
             Modifier.minimumInteractiveComponentSize().testTag("bar.semester")

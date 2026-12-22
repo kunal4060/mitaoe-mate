@@ -16,12 +16,16 @@ import com.composables.icons.lucide.Lucide
 @Composable
 fun RegnoPill(regno: String, modifier: Modifier = Modifier) {
     val tones = AppTheme.tones
-    val copy = rememberCopy()
+    // Trimmed once: a padded ERP number displayed and copied its padding.
+    val number = regno.trim()
     // No number, no pill: a blank one was a tappable empty capsule whose tap
     // only toasted "Nothing to copy".
-    if (regno.isBlank()) return
-    // 48dp touch target around the 34dp visual pill.
-    Box(modifier.minimumInteractiveComponentSize().copyable(regno) { copy(regno) }, Alignment.Center) {
+    if (number.isBlank()) return
+    // 48dp touch target around the 34dp visual pill. copyable's own click
+    // copies and carries the "Copy" click label; passing an onTap that did
+    // the same copy suppressed that label, so TalkBack announced a bare
+    // button with the number and no hint it copies.
+    Box(modifier.minimumInteractiveComponentSize().copyable(number), Alignment.Center) {
         Row(
             Modifier.clip(CircleShape).background(tones.accent).height(34.dp).padding(horizontal = 13.dp),
             horizontalArrangement = Arrangement.spacedBy(7.dp),
@@ -29,7 +33,7 @@ fun RegnoPill(regno: String, modifier: Modifier = Modifier) {
         ) {
             // One line, capped: a long ERP number wrapped inside the fixed 34dp
             // pill and its second line was clipped away.
-            Text(regno, Modifier.widthIn(max = 220.dp), style = MaterialTheme.typography.labelLargeEmphasized.nums(), color = tones.onAccent, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(number, Modifier.widthIn(max = 220.dp), style = MaterialTheme.typography.labelLargeEmphasized.nums(), color = tones.onAccent, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Icon(Lucide.Copy, null, Modifier.size(14.dp), tint = tones.onAccent)
         }
     }

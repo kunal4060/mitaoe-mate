@@ -30,13 +30,18 @@ internal actual fun rememberShareWrappedCardPlatform(): suspend (ImageBitmap, St
 
 private suspend fun shareImageAndroid(context: Context, image: ImageBitmap, semester: String, slide: String, wallpaper: Boolean) {
     val file = withContext(Dispatchers.IO) {
-        val dir = File(context.cacheDir, "share").apply { mkdirs() }
+        val dir = File(context.cacheDir, "share")
+        // mkdirs reports failure by returning false: unchecked, the write
+        // below failed later with a bare file-not-found instead.
+        check(dir.isDirectory || dir.mkdirs()) { "couldn't stage share" }
         // Unique staging names (see wrappedShareName) accumulate; prune day-old
         // wrapped shares so the cache does not grow with every share. Recent
         // files stay: a receiver may still hold a grant for them.
         val cutoff = System.currentTimeMillis() - 24 * 60 * 60 * 1000L
         dir.listFiles()?.forEach {
-            if (it.name.startsWith("wrapped-") && it.name.endsWith(".png") && it.lastModified() < cutoff) it.delete()
+            // Regular files only, as iOS: delete() on a directory removes it
+            // (when empty), and a staged share is never a directory.
+            if (it.isFile && it.name.startsWith("wrapped-") && it.name.endsWith(".png") && it.lastModified() < cutoff) it.delete()
         }
         dir.resolve(wrappedShareName(semester, slide, wallpaper))
             .also { it.writeBytes(encodeImagePng(image)) }

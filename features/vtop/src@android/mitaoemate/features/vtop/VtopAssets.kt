@@ -81,7 +81,7 @@ internal class VtopAssets(cacheDir: File) {
         "updated" to updated.getAndSet(0), "failed" to failed.getAndSet(0),
     ).mapValues { it.value.toString() }
 
-    fun bytes(): Long = dir.listFiles().orEmpty().sumOf { it.length() }
+    fun bytes(): Long = dir.listFiles().orEmpty().filter { it.isFile }.sumOf { it.length() }
 
     fun clear() {
         generation.incrementAndGet()

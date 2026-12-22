@@ -5,6 +5,7 @@
 //! unrecognised layout, guessed synonyms pruned, notice attachment
 //! URLs never retained for caching.
 
+use erp_proto::error::ErpError;
 use erp_proto::parsers::dashboard::parse_dashboard;
 use erp_proto::types::{ExamRegistrationKind, Weekday};
 
@@ -39,10 +40,19 @@ fn empty_recognised_page_is_empty_not_failure() {
 
 #[test]
 fn unrecognised_layout_is_failure_not_empty() {
-    // No mock marker = drifted/real layout: loud error, never an
-    // empty DashboardData that could overwrite a good cache.
-    assert!(parse_dashboard("<body>dashboard</body>", NOW).is_err());
-    assert!(parse_dashboard("", NOW).is_err());
+    // Neither the mock marker nor any real widget heading: typed
+    // drift naming the page, never an empty DashboardData that
+    // could overwrite a good cache. (A real layout needs no marker;
+    // see the real-shape tests below.)
+    for html in ["<body>dashboard</body>", ""] {
+        match parse_dashboard(html, NOW) {
+            Err(ErpError::UnrecognisedLayout { page, detail }) => {
+                assert_eq!(page, "dashboard");
+                assert!(!detail.is_empty());
+            }
+            other => panic!("expected UnrecognisedLayout for dashboard, got {other:?}"),
+        }
+    }
 }
 
 #[test]
@@ -274,10 +284,12 @@ fn one_drifted_widget_fails_the_whole_page() {
 }
 
 #[test]
-fn real_check_counters_populated_timetable_widgets_headers_only() {
+fn mock_counters_at_real_check_values_no_timetable_rows_in_mock() {
     // Mock counters at the real check's values (attendance 89.23%,
-    // assignments 0, two notices, no timetable rows in the mock):
-    // a live dashboard, not an empty/failed parse, no slots invented.
+    // assignments 0, two notices). This mock body carries no timetable
+    // rows — that is a mock simplification, NOT the real dashboard,
+    // whose Class Time Table widget had 7 filled rows (Today's was
+    // headers-only). A live dashboard, not an empty parse.
     let data = parse_dashboard(
         &page(
             "<body data-mock-attendance-overall-percent=\"89.23\" \

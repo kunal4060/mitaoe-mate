@@ -127,7 +127,14 @@ internal fun inkOn(fill: Color): Color = when {
 private fun perforation(path: Path, dotPx: Float, gapPx: Float): Stroke {
     val length = PathMeasure().apply { setPath(path, true) }.length
     val pitch = dotPx + gapPx
-    val count = (length / pitch).roundToInt().coerceAtLeast(1)
+    // NaN length/pitch makes roundToInt() throw; a zero/negative pitch or an
+    // unbounded outline saturates the dash count. Fall back to a plain stroke.
+    if (!length.isFinite() || length <= 0f || !dotPx.isFinite() || dotPx <= 0f ||
+        !pitch.isFinite() || pitch <= 0f
+    ) {
+        return Stroke(width = if (dotPx.isFinite() && dotPx > 0f) dotPx else 1f, cap = StrokeCap.Round)
+    }
+    val count = (length / pitch).roundToInt().coerceIn(1, 10_000)
     val interval = if (length > 0f) length / count else pitch
     return Stroke(
         width = dotPx,
@@ -142,7 +149,7 @@ internal fun Modifier.perforatedOutline(
     color: Color,
     dot: Dp = 1.6.dp,
     gap: Dp = 3.4.dp,
-): Modifier = if (color.alpha <= 0.01f) {
+): Modifier = if (!color.alpha.isFinite() || color.alpha <= 0.01f) {
     this
 } else {
     drawWithCache {
@@ -171,9 +178,12 @@ private fun DrawScope.drawPerforatedPill(topLeft: Offset, pill: Size, color: Col
 
 /** The red status LED: a crisp core plus a soft halo whose reach follows the Glyph pulse knob. */
 internal fun DrawScope.drawLed(center: Offset, radius: Float, strength: Float, glow: Float = DEFAULT_GLYPH) {
-    val s = strength.coerceIn(0f, 1f)
-    if (s <= 0.01f || radius <= 0f) return
-    val g = glow.coerceIn(0f, 1f)
+    // coerceIn passes NaN through: it would reach the alpha and radius below.
+    val s = if (strength.isFinite()) strength.coerceIn(0f, 1f) else 0f
+    if (s <= 0.01f || !radius.isFinite() || radius <= 0f ||
+        !center.x.isFinite() || !center.y.isFinite()
+    ) return
+    val g = if (glow.isFinite()) glow.coerceIn(0f, 1f) else 0f
     drawCircle(NothingRed.copy(alpha = (0.08f + 0.16f * g) * s), radius * (1.9f + g * 1.2f), center)
     drawCircle(NothingRed.copy(alpha = 0.45f + 0.55f * s), radius, center)
 }
@@ -211,7 +221,9 @@ internal fun NothingThemedIcon(icon: ImageVector, contentDescription: String?, m
         Modifier.drawWithContent {
             drawContent()
             val r = size.minDimension * 0.08f
-            drawLed(Offset(size.width - r * 0.6f, r * 0.6f), r, red, 0f)
+            // Top-end corner: in RTL the end side is the left.
+            val ledX = if (layoutDirection == LayoutDirection.Rtl) r * 0.6f else size.width - r * 0.6f
+            drawLed(Offset(ledX, r * 0.6f), r, red, 0f)
         }
     } else {
         Modifier
@@ -450,7 +462,10 @@ internal fun NothingChoiceChipImpl(
                 if (showLed) {
                     Modifier.drawWithContent {
                         drawContent()
-                        drawLed(Offset(size.width - 7.dp.toPx(), size.height / 2f), 1.8.dp.toPx(), tuning.red, 0.2f)
+                        // End padding is on the left in RTL; a physical right
+                        // offset would sit in the start padding instead.
+                        val ledX = if (layoutDirection == LayoutDirection.Rtl) 7.dp.toPx() else size.width - 7.dp.toPx()
+                        drawLed(Offset(ledX, size.height / 2f), 1.8.dp.toPx(), tuning.red, 0.2f)
                     }
                 } else {
                     Modifier
@@ -719,6 +734,11 @@ internal fun NothingSlideToConfirmImpl(
     // below re-arms after a rejection), a second slide or TalkBack double-tap
     // must not fire onConfirm again (same latch as Expressive's slide).
     var fired by remember { mutableStateOf(false) }
+    // Generation of the latest fire: a reset scheduled by an earlier fire
+    // must not settle/re-arm a newer fire that happened during its delay
+    // (re-drag below threshold re-arms, so a second slide can fire inside
+    // the first reset's 400ms window and would lose its grace period).
+    var fireGeneration by remember { mutableIntStateOf(0) }
     var travelPx by remember { mutableFloatStateOf(1f) }
     val thumbSize = 46.dp
     val pad = 5.dp
@@ -742,6 +762,7 @@ internal fun NothingSlideToConfirmImpl(
     fun fire(): Boolean {
         if (fired) return false
         fired = true
+        fireGeneration++
         latestOnConfirm()
         return true
     }
@@ -749,8 +770,9 @@ internal fun NothingSlideToConfirmImpl(
     // async failure), the thumb must not stay parked at the end under an
     // unconfirmed label. Give a synchronous flip a beat to land first.
     suspend fun resetIfUnconfirmed() {
+        val generation = fireGeneration
         delay(400)
-        if (!latestConfirmed && !dragging) {
+        if (generation == fireGeneration && !latestConfirmed && !dragging) {
             settle(0f, fast = false)
             fired = false
         }
@@ -857,7 +879,10 @@ internal fun NothingSlideToConfirmImpl(
                                 if (latestConfirmed) {
                                     settle(1f, fast = true)
                                 } else if (finalProgress >= 0.82f) {
-                                    haptics.confirm()
+                                    // Already latched by an earlier fire: a second
+                                    // confirm buzz would promise a confirm that
+                                    // fire() below will not deliver.
+                                    if (!fired) haptics.confirm()
                                     settle(1f, fast = true)
                                     // Reset even when fire() is false: an earlier
                                     // TalkBack/keyboard fire whose reset was skipped
@@ -904,7 +929,10 @@ internal fun NothingSlideToConfirmImpl(
 
 /** Three dot-matrix chevrons near the track end; a light wave runs through them toward the goal. */
 private fun DrawScope.drawDotChevrons(wave: Float, visibility: Float, color: Color, red: Float, rtl: Boolean) {
-    if (visibility <= 0.02f) return
+    // NaN visibility/wave would pass the comparisons and reach the alpha.
+    if (!visibility.isFinite() || visibility <= 0.02f || !size.width.isFinite()) return
+    val safeWave = if (wave.isFinite()) wave else -1f
+    val safeRed = if (red.isFinite()) red.coerceIn(0f, 1f) else 0f
     val u = 2.4.dp.toPx()
     val r = 1.1.dp.toPx()
     val sign = if (rtl) -1f else 1f
@@ -914,16 +942,16 @@ private fun DrawScope.drawDotChevrons(wave: Float, visibility: Float, color: Col
     val shape = floatArrayOf(-1f, -2f, 0f, -1f, 1f, 0f, 0f, 1f, -1f, 2f)
     for (c in 0 until 3) {
         val tipX = endX - sign * (2 - c) * u * 2.6f
-        val glow = if (wave < 0f) {
+        val glow = if (safeWave < 0f) {
             0.55f
         } else {
-            val d = abs(wave - c / 3f).let { minOf(it, 1f - it) }
+            val d = abs(safeWave - c / 3f).let { minOf(it, 1f - it) }
             (1f - d * 3f).coerceIn(0f, 1f)
         }
-        val alpha = (0.18f + 0.62f * glow) * visibility
+        val alpha = ((0.18f + 0.62f * glow) * visibility).coerceIn(0f, 1f)
         for (k in shape.indices step 2) {
             val tip = k == 4
-            val base = if (tip && c == 2) lerp(color, NothingRed, red) else color
+            val base = if (tip && c == 2) lerp(color, NothingRed, safeRed) else color
             drawCircle(base.copy(alpha = alpha), r, Offset(tipX + sign * shape[k] * u, cy + shape[k + 1] * u))
         }
     }
@@ -965,7 +993,9 @@ internal fun NothingProgressTrackImpl(
         // Unbounded width would make the dot count (and loop) effectively endless.
         if (!size.width.isFinite() || size.width < d * 3f) return@Canvas
         val gap = max(d * 0.55f, 2.dp.toPx())
-        val count = ((size.width + gap) / (d + gap)).toInt().coerceAtLeast(2)
+        // Cap the count too: a huge-but-finite width loops just as long as
+        // an infinite one (a phone-width track is only a few dozen dots).
+        val count = ((size.width + gap) / (d + gap)).toInt().coerceIn(2, 512)
         val step = (size.width - d) / (count - 1)
         val cy = size.height / 2f
         val litCount = when {
@@ -1022,7 +1052,14 @@ internal fun NothingSegmentedPillImpl(modifier: Modifier, fill: Color, borderCol
             .drawBehind {
                 // Only wide pills get the LED: narrow week-strip days have no free room for it.
                 if (red > 0.01f && fill.alpha > 0.5f && size.width >= size.height * 2.2f) {
-                    drawLed(Offset(size.height * 0.42f, size.height / 2f), 1.8.dp.toPx(), red, 0.2f)
+                    // Start side of the pill: the right in RTL, where the
+                    // segment label also starts.
+                    val ledX = if (layoutDirection == LayoutDirection.Rtl) {
+                        size.width - size.height * 0.42f
+                    } else {
+                        size.height * 0.42f
+                    }
+                    drawLed(Offset(ledX, size.height / 2f), 1.8.dp.toPx(), red, 0.2f)
                 }
             },
     )

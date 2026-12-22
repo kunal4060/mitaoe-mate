@@ -47,3 +47,36 @@ fn the_device_is_read_once_and_kept_per_core() {
     assert!(device.seed == seed && device.clock_offset == 7);
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_created_device_survives_its_first_write_failing() {
+    use std::sync::Arc;
+
+    use crate::runtime::ManualClock;
+    use crate::store::fs::InMemoryFs;
+
+    let fs = Arc::new(InMemoryFs::new());
+    let core = Core::open_simulated(
+        std::path::Path::new("/sim/device-enospc"),
+        fs.clone(),
+        Arc::new(ManualClock::default()),
+    )
+    .unwrap();
+    fs.fail_writes_enospc(true);
+    core.keep_refresh_and_jwt(
+        Some(Refresh {
+            server: "https://server.example.com".into(),
+            token: SecretString::from("tok".to_owned()),
+            regno: "22BCE0001".into(),
+        }),
+        None,
+    );
+    // The identity and the token handed in are the ones kept, not a
+    // regenerated device with no refresh on the next call.
+    let device = core.device();
+    assert_eq!(
+        device.refresh.as_ref().map(|r| r.token.expose()),
+        Some("tok")
+    );
+    assert_eq!(core.device().seed, device.seed);
+}

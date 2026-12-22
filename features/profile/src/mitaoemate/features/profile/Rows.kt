@@ -13,6 +13,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.*
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.*
@@ -55,20 +56,42 @@ internal fun ContactRow(contact: Contact, modifier: Modifier = Modifier, tone: T
     // crafted email could smuggle "?cc=...&body=..." into the mailto, and a
     // phone extension merged into the digits dials a wrong number. An invalid
     // value simply gets no tap action (copy still works).
-    val link = contactLink(contact.kind, contact.value)
+    // A password-labelled contact (the Rust secret classifier has no
+    // password label, so the flag cannot be trusted alone here) is never
+    // shown, copied, or opened: masked, inert.
+    val password = isPasswordLabel(contact.label)
+    val link = if (password) null else contactLink(contact.kind, contact.value)
     // Opened through the platform gates, never Compose's UriHandler: mailto:/tel:
     // via the strictly-parsed contact opener, https (wa.me) via the confined
     // generic opener (never payment-like) — every egress passes the same gate.
-    InfoRow(icon, tone, contact.value.trim(), modifier, link?.let { target ->
+    InfoRow(icon, tone, contact.value.trim().takeIf { !password }, modifier, copyLabel = contact.label.trim().takeIf { it.isNotEmpty() }?.let { "Copy $it" } ?: "Copy", onTap = link?.let { target ->
         {
             if (target.startsWith("https://")) Platform.actions.openUrl(target)
             else Platform.actions.openContactUrl(target)
             Unit
         }
     }) {
-        Text(contact.value.trim(), style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text(contact.label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(if (password) maskedSecret(contact.value.trim()) else contact.value.trim(), style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (contact.label.isNotBlank()) {
+            Text(contact.label.trim(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
     }
+}
+
+/**
+ * True when [label] names a credential (password/passcode/OTP). Such a value
+ * is never shown or copied in this feature, whatever the secret flag says:
+ * the Rust classifier (is_secret) covers PAN/Aadhaar/bank/DOB but no
+ * password label, so a mentor/profile password field would otherwise render
+ * in plain text with long-press copy. "PIN" is deliberately excluded —
+ * "Pin code" is an address field, not a credential.
+ */
+internal fun isPasswordLabel(label: String): Boolean {
+    val words = label.lowercase().split(Regex("[^a-z0-9]+")).filter { it.isNotEmpty() }
+    if (words.any { it in setOf("password", "passwd", "pwd", "passcode", "passphrase", "otp") }) return true
+    // One-word spellings ("MentorPassword") split into no word above.
+    val squashed = words.joinToString("")
+    return "password" in squashed || "passcode" in squashed || "passphrase" in squashed
 }
 
 /** The URI a contact row opens, or null when the ERP value is not a usable address/number. */
@@ -89,8 +112,11 @@ internal fun contactLink(kind: ContactKind, rawValue: String): String? {
                 // "+0091…" is neither form: a '+' already means the country
                 // code follows, so a 00 after it dials a wrong number.
                 main.startsWith('+') && digits.startsWith("00") -> null
-                main.startsWith('+') -> "tel:+${dropTrunkZero(digits)}"
-                digits.startsWith("00") -> "tel:+${dropTrunkZero(digits.drop(2))}"
+                // No country code starts with 0: "+0…" and "00044…" (00
+                // stripped leaving a 0) dialled a wrong number through the
+                // gate, which only refuses the "+00"/"00" spellings.
+                main.startsWith('+') -> dropTrunkZero(digits).takeIf { !it.startsWith('0') }?.let { "tel:+$it" }
+                digits.startsWith("00") -> dropTrunkZero(digits.drop(2)).takeIf { !it.startsWith('0') }?.let { "tel:+$it" }
                 else -> "tel:$digits"
             }
             // Final length is judged after the 00 strip ("00123" used to
@@ -142,7 +168,10 @@ private fun mainNumber(value: String): String? {
     // Char.isDigit accepts them, so they used to survive into tel:/wa.me
     // URIs the platform gate (ASCII-only) then refused or wa.me mangled.
     // Normalise to ASCII digits so the link is the number that was printed.
-    val main = stripExtension(value).map { ch ->
+    // "(+91) …" is the same international number with the '+' parenthesised;
+    // refusing it left a common ERP format copy-only.
+    val unwrapped = stripExtension(value).let { if (it.startsWith("(+")) it.drop(1) else it }
+    val main = unwrapped.map { ch ->
         if (ch.isDigit()) '0' + ch.digitToInt() else ch
     }.joinToString("")
     val usable = main.isNotEmpty() &&
@@ -154,12 +183,20 @@ private fun mainNumber(value: String): String? {
 /** [value] without a trailing extension ("... ext 123", "... x123", ";ext=123"), which is not part of the number. */
 private fun stripExtension(value: String): String {
     val lower = value.lowercase()
-    val cut = listOf("ext", ";", " x").map(lower::indexOf).filter { it >= 0 }.minOrNull() ?: value.length
+    var cut = listOf("ext", ";", " x").map(lower::indexOf).filter { it >= 0 }.minOrNull() ?: value.length
+    // "…43210x123": the extension marker glued to the digits is the same
+    // marker; without this the letters refused the whole link.
+    for (i in 1 until lower.length - 1) {
+        if (lower[i] == 'x' && lower[i - 1].isDigit() && lower[i + 1].isDigit()) {
+            if (i < cut) cut = i
+            break
+        }
+    }
     return value.substring(0, cut).trim()
 }
 
 @Composable
-internal fun InfoRow(icon: ImageVector, tone: Tone, copy: String?, modifier: Modifier = Modifier, onTap: (() -> Unit)? = null, text: @Composable ColumnScope.() -> Unit) {
+internal fun InfoRow(icon: ImageVector, tone: Tone, copy: String?, modifier: Modifier = Modifier, copyLabel: String = "Copy", onTap: (() -> Unit)? = null, text: @Composable ColumnScope.() -> Unit) {
     val copier = rememberCopy()
     // A blank value (e.g. an address whose fields were all filtered out) is
     // not copyable: no copy button, no long-press copying "".
@@ -179,7 +216,7 @@ internal fun InfoRow(icon: ImageVector, tone: Tone, copy: String?, modifier: Mod
         IconCircle(icon, tone)
         Column(Modifier.weight(1f), content = text)
         if (copyText != null) {
-            IconAction({ copier(copyText) }, "Copy") { Icon(Lucide.Copy, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant) }
+            IconAction({ copier(copyText) }, copyLabel) { Icon(Lucide.Copy, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
     }
 }
@@ -193,7 +230,11 @@ internal fun FieldRow(field: Field, modifier: Modifier = Modifier) {
     // Keying on Foreground.resumes re-masks after the app leaves and returns,
     // so a revealed secret is not still on screen (or in the recents
     // thumbnail's next frame) when the phone is picked up again.
-    var revealed by remember(field.label, field.value, field.raw, field.secret, Foreground.resumes) { mutableStateOf(!field.secret) }
+    // A credential label is secret even when the flag missed it, and unlike
+    // a PAN it is never revealable at all: no tap shows a password.
+    val neverShow = isPasswordLabel(field.label)
+    val secret = field.secret || neverShow
+    var revealed by remember(field.label, field.value, field.raw, secret, Foreground.resumes) { mutableStateOf(!secret) }
     // Mask as the app leaves, not only when it returns: resumes bumps after
     // a Rust round-trip on the way back, so the revealed value sat in the
     // recents thumbnail for the whole time away. Only a shown→hidden
@@ -205,36 +246,45 @@ internal fun FieldRow(field: Field, modifier: Modifier = Modifier) {
         if (appShown) seenShown = true else if (seenShown) revealed = false
     }
     // And it re-masks itself after 30s even if the screen never leaves.
-    LaunchedEffect(revealed, field.secret) {
-        if (field.secret && revealed) {
+    LaunchedEffect(revealed, secret) {
+        if (secret && revealed) {
             delay(30_000)
             revealed = false
         }
     }
-    val value = if (revealed) field.value else maskedSecret(field.raw)
+    val value = if (neverShow) maskedSecret(field.raw.ifBlank { field.value })
+        else fieldShownValue(field.value, field.raw, secret, revealed)
     val label = @Composable { Text(field.label, style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant) }
     val shown = @Composable {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(value, style = MaterialTheme.typography.bodyMedium, color = scheme.onSurface)
-            if (field.secret) {
+            if (secret && !neverShow) {
                 Spacer(Modifier.width(6.dp))
                 Icon(if (revealed) Lucide.EyeOff else Lucide.Eye, if (revealed) "Hide" else "Show", Modifier.size(14.dp), tint = scheme.onSurfaceVariant)
             }
         }
     }
-    val tap = if (field.secret) ({ revealed = !revealed }) else null
+    val tap = if (secret && !neverShow) ({ revealed = !revealed }) else null
     // Secret fields are never copyable: copyable's long-press would put field.raw
     // on the clipboard, defeating the mask.
     // Tap still toggles reveal; long-press does nothing.
+    // Copy falls back to the shown value: a value-only field (raw blank)
+    // rendered copyable-looking but copied nothing.
+    val copyText = field.raw.ifBlank { field.value }
     val row = when {
-        field.secret -> Modifier.tappable(tap, "${if (revealed) "Hide" else "Show"} ${field.label}", Role.Button)
-        field.raw.isNotBlank() -> Modifier.copyable(field.raw, tap)
+        neverShow -> Modifier.semantics { contentDescription = "${field.label.trim()}: hidden" }
+        secret -> Modifier.tappable(tap, "${if (revealed) "Hide" else "Show"} ${field.label}", Role.Button)
+        copyText.isNotBlank() -> Modifier.copyable(copyText, tap)
         else -> Modifier
     }
     // The secret toggle is a real control: give it the 48dp minimum target
     // instead of the ~32dp the text alone makes.
-    val sized = modifier.fillMaxWidth().heightIn(min = if (field.secret) 48.dp else 0.dp).then(row)
-    if (value.length > 22) {
+    val sized = modifier.fillMaxWidth().heightIn(min = if (secret) 48.dp else 0.dp).then(row)
+    if (field.label.isBlank()) {
+        // No label: the two-column row left an empty weighted column
+        // pushing the value to the far edge.
+        Column(sized.padding(vertical = 6.dp)) { shown() }
+    } else if (value.length > 22) {
         Column(sized.padding(vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             label()
             shown()
@@ -253,7 +303,8 @@ internal fun Fields(groups: List<FieldGroup>) {
     groups.forEachIndexed { i, group ->
         // A field with no label and no value is a hollow row; a group of
         // only those must not leave its title standing alone either.
-        val fields = group.fields.filter { it.label.isNotBlank() || it.value.isNotBlank() || it.raw.isNotBlank() }
+        // A label with no value either side is a hollow row, not a field.
+        val fields = group.fields.filter { it.value.isNotBlank() || it.raw.isNotBlank() }
         if (fields.isEmpty()) return@forEachIndexed
         if (group.title.isNotBlank()) {
             Text(
@@ -273,7 +324,7 @@ internal fun Expandable(label: String, tag: String, count: Int? = null, header: 
     // Keyed on the account too: an expanded section (details, a parent's
     // "More") opened for one student must not stand open for the next
     // account signed in under this same composition.
-    var open by rememberSaveable(tag, AppStore.view.account.username) { mutableStateOf(false) }
+    var open by rememberSaveable(tag, label, AppStore.view.account.username) { mutableStateOf(false) }
     val motion = MaterialTheme.motionScheme
     val chevron by animateFloatAsState(if (open) 180f else 0f, motion.defaultSpatialSpec())
     val scheme = MaterialTheme.colorScheme
@@ -291,7 +342,7 @@ internal fun Expandable(label: String, tag: String, count: Int? = null, header: 
                 style = if (header) MaterialTheme.typography.titleMedium else MaterialTheme.typography.labelLarge,
                 color = if (header) scheme.onSurface else accent,
             )
-            if (count != null && !open) {
+            if (count != null && count > 0 && !open) {
                 Text(
                     "$count",
                     Modifier.background(scheme.surfaceContainerHigh, AppTheme.shapes.pill).widthIn(min = 26.dp).padding(horizontal = Space.sm, vertical = 2.dp),
@@ -310,6 +361,21 @@ internal fun Expandable(label: String, tag: String, count: Int? = null, header: 
         ) { Segment(Modifier.padding(top = ListItemDefaults.SegmentedGap)) { content() } }
     }
 }
+
+/**
+ * What a field row shows. A secret shows its [raw] value, never the
+ * display-cased [value]: title-casing turned a PAN "ABCDE1234F" into
+ * "Abcde1234f" on reveal while the mask's last 4 came from raw, so the
+ * revealed identifier was not the one on the document. Blank sides fall
+ * back to the other, so a value-only or raw-only field still shows.
+ */
+internal fun fieldShownValue(value: String, raw: String, secret: Boolean, revealed: Boolean): String =
+    if (secret) {
+        val source = raw.ifBlank { value }
+        if (revealed) source else maskedSecret(source)
+    } else {
+        value.ifBlank { raw }
+    }
 
 /**
  * Short secrets are masked in full: the last 4 of a 5–8 char value (a short

@@ -183,10 +183,12 @@ pub enum FormEnctype {
 /// hidden values are session-scoped and never persisted or logged.
 #[derive(Clone, PartialEq, Eq)]
 pub struct GrievanceForm {
-    /// Absolute, on-pin form action URL.
-    pub action: String,
+    /// Absolute, on-pin form action URL. Private: a caller
+    /// mutating it after discovery could point the one POST (and
+    /// the session cookie it carries) off the ERP origin.
+    action: String,
     /// URL the form was served from (Referer on submit).
-    pub page_url: String,
+    page_url: String,
     pub enctype: FormEnctype,
     /// Visible controls in DOM order (hidden fields separate).
     pub fields: Vec<GrievanceField>,
@@ -201,6 +203,16 @@ pub struct GrievanceForm {
 }
 
 impl GrievanceForm {
+    /// The discovered, on-pin action URL (read-only).
+    pub fn action(&self) -> &str {
+        &self.action
+    }
+
+    /// The page the form was served from (read-only).
+    pub fn page_url(&self) -> &str {
+        &self.page_url
+    }
+
     pub fn field(&self, role: FieldRole) -> Option<&GrievanceField> {
         self.fields.iter().find(|field| field.role == role)
     }
@@ -241,8 +253,13 @@ struct RawForm {
     controls: Vec<RawControl>,
     submit_field: Option<(String, String)>,
     submit_label: Option<String>,
+    /// Every enabled submit control (label, name, value), so
+    /// discovery can refuse Save-Draft-vs-Submit ambiguity
+    /// instead of silently filing through the first button.
+    submits: Vec<(String, Option<String>, String)>,
     has_password: bool,
     has_image_submit: bool,
+    has_submit_override: bool,
 }
 
 #[derive(Clone)]
@@ -261,9 +278,16 @@ struct RawControl {
     accept: Vec<String>,
     options: Vec<FieldOption>,
     selected_value: Option<String>,
+    /// An option was marked selected (even disabled/empty):
+    /// browser defaulting to the first option must not then
+    /// invent a different choice.
+    selected_any: bool,
+    multiple: bool,
     text_value: String,
     wrapping_label: String,
     preceding_text: String,
+    following_text: String,
+    checked: bool,
     order: usize,
 }
 
@@ -297,6 +321,9 @@ pub fn discover_grievance_form(
     page_url: &str,
     origin: &Origin,
 ) -> Result<GrievanceForm, ErpError> {
+    if html.len() > MAX_RESPONSE_BODY_BYTES {
+        return Err(drift("page exceeds the response size cap"));
+    }
     let forms = scan_forms(html);
     let mut candidates: Vec<(usize, RawForm)> = Vec::new();
     for form in forms {
@@ -378,8 +405,10 @@ fn scan_forms(html: &str) -> Vec<RawForm> {
             }
             Event::Text(text) if in_select_or_textarea == 0 => {
                 for (_, buf) in label_stack.iter_mut() {
-                    buf.push_str(text);
-                    buf.push(' ');
+                    if buf.len() < 1_024 {
+                        buf.push_str(text);
+                        buf.push(' ');
+                    }
                 }
             }
             _ => {}
@@ -398,6 +427,10 @@ fn scan_forms(html: &str) -> Vec<RawForm> {
     let mut open_option: Option<(Option<String>, bool, bool, String)> = None;
     let mut open_textarea: Option<RawControl> = None;
     let mut open_button: Option<(Option<String>, String, String)> = None;
+    // Disabled <fieldset>/<optgroup> disable their controls in a
+    // browser; discovery must not offer or submit them.
+    let mut fieldset_disabled: Vec<bool> = Vec::new();
+    let mut optgroup_disabled = 0usize;
 
     let finish_option =
         |select: &mut Option<RawControl>,
@@ -409,6 +442,7 @@ fn scan_forms(html: &str) -> Vec<RawForm> {
                 let value = value.unwrap_or_else(|| label.clone());
                 if selected {
                     control.selected_value = Some(value.clone());
+                    control.selected_any = true;
                 }
                 control.options.push(FieldOption {
                     value,
@@ -420,10 +454,7 @@ fn scan_forms(html: &str) -> Vec<RawForm> {
 
     for event in &events {
         match event {
-            Event::StartTag { name, .. } if name == "form" => {
-                if let Some(form) = current.take() {
-                    forms.push(form);
-                }
+            Event::StartTag { name, .. } if name == "form" && current.is_none() => {
                 current = Some(RawForm {
                     action: event.attr("action").map(str::to_string),
                     method: event.attr("method").map(str::to_string),
@@ -446,6 +477,20 @@ fn scan_forms(html: &str) -> Vec<RawForm> {
                     forms.push(form);
                 }
             }
+            Event::StartTag { name, .. } if name == "fieldset" => {
+                fieldset_disabled.push(event.attr("disabled").is_some());
+            }
+            Event::EndTag { name } if name == "fieldset" => {
+                fieldset_disabled.pop();
+            }
+            Event::StartTag { name, .. } if name == "optgroup" => {
+                if event.attr("disabled").is_some() {
+                    optgroup_disabled += 1;
+                }
+            }
+            Event::EndTag { name } if name == "optgroup" => {
+                optgroup_disabled = optgroup_disabled.saturating_sub(1);
+            }
             Event::StartTag { name, .. } if name == "label" => {
                 let start = current.as_ref().map_or(0, |f| f.controls.len());
                 wrapping.push((String::new(), start));
@@ -464,32 +509,57 @@ fn scan_forms(html: &str) -> Vec<RawForm> {
             Event::Text(text) => {
                 let collapsed = collapse_ws(text);
                 if let Some((_, _, _, buf)) = open_option.as_mut() {
-                    buf.push_str(text);
-                    buf.push(' ');
-                } else if let Some(control) = open_textarea.as_mut() {
-                    control.text_value.push_str(text);
-                } else if let Some((_, _, buf)) = open_button.as_mut() {
-                    buf.push_str(text);
-                    buf.push(' ');
-                } else if !collapsed.is_empty() {
-                    last_text = collapsed;
-                    for (buf, _) in wrapping.iter_mut() {
+                    if buf.len() < 1_024 {
                         buf.push_str(text);
                         buf.push(' ');
+                    }
+                } else if let Some(control) = open_textarea.as_mut() {
+                    if control.text_value.len() < MAX_DESCRIPTION_CHARS + 1 {
+                        control.text_value.push_str(text);
+                    }
+                } else if let Some((_, _, buf)) = open_button.as_mut() {
+                    if buf.len() < 1_024 {
+                        buf.push_str(text);
+                        buf.push(' ');
+                    }
+                } else if !collapsed.is_empty() {
+                    // Text right after a radio/checkbox is its
+                    // option label (the preceding text is the
+                    // question, shared by the whole group).
+                    if let Some(form) = current.as_mut()
+                        && let Some(last) = form.controls.last_mut()
+                        && matches!(last.input_type.as_str(), "radio" | "checkbox")
+                        && last.following_text.is_empty()
+                    {
+                        last.following_text = collapsed.clone();
+                    }
+                    last_text = collapsed.chars().take(1_024).collect();
+                    for (buf, _) in wrapping.iter_mut() {
+                        if buf.len() < 1_024 {
+                            buf.push_str(text);
+                            buf.push(' ');
+                        }
                     }
                 }
             }
             Event::StartTag { name, .. } if name == "select" => {
                 if current.is_some() {
                     order += 1;
-                    open_select = Some(raw_control(event, "select", order, &wrapping, &last_text));
+                    let mut control = raw_control(event, "select", order, &wrapping, &last_text);
+                    control.disabled |= fieldset_disabled.iter().any(|d| *d);
+                    if event.attr("form").is_some()
+                        && let Some(form) = current.as_mut()
+                    {
+                        form.has_submit_override = true;
+                    }
+                    open_select = Some(control);
                 }
             }
             Event::StartTag { name, .. } if name == "option" => {
                 finish_option(&mut open_select, &mut open_option);
                 open_option = Some((
                     event.attr("value").map(str::to_string),
-                    event.attr("disabled").is_some(),
+                    event.attr("disabled").is_some() || optgroup_disabled > 0,
                     event.attr("selected").is_some(),
                     String::new(),
                 ));
@@ -507,8 +577,14 @@ fn scan_forms(html: &str) -> Vec<RawForm> {
             Event::StartTag { name, .. } if name == "textarea" => {
                 if current.is_some() {
                     order += 1;
-                    open_textarea =
-                        Some(raw_control(event, "textarea", order, &wrapping, &last_text));
+                    let mut control = raw_control(event, "textarea", order, &wrapping, &last_text);
+                    control.disabled |= fieldset_disabled.iter().any(|d| *d);
+                    if event.attr("form").is_some()
+                        && let Some(form) = current.as_mut()
+                    {
+                        form.has_submit_override = true;
+                    }
+                    open_textarea = Some(control);
                 }
             }
             Event::EndTag { name } if name == "textarea" => {
@@ -518,16 +594,31 @@ fn scan_forms(html: &str) -> Vec<RawForm> {
                 last_text.clear();
             }
             Event::StartTag { name, .. } if name == "button" => {
-                if current.is_some() {
-                    let button_type = event.attr("type").unwrap_or("submit").to_ascii_lowercase();
-                    open_button = Some((
-                        event.attr("name").map(str::to_string),
-                        event.attr("value").unwrap_or_default().to_string(),
-                        String::new(),
-                    ));
-                    if button_type != "submit" {
-                        open_button = None;
+                if let Some(form) = current.as_mut() {
+                    // HTML: missing/invalid button type defaults
+                    // to submit; only button/reset/menu do not.
+                    let button_type = event
+                        .attr("type")
+                        .unwrap_or("submit")
+                        .trim()
+                        .to_ascii_lowercase();
+                    let is_submit = !matches!(button_type.as_str(), "button" | "reset" | "menu");
+                    if is_submit
+                        && (event.attr("formaction").is_some()
+                            || event.attr("formmethod").is_some()
+                            || event.attr("formenctype").is_some()
+                            || event.attr("formtarget").is_some()
+                            || event.attr("form").is_some())
+                    {
+                        form.has_submit_override = true;
                     }
+                    open_button = (is_submit && event.attr("disabled").is_none()).then(|| {
+                        (
+                            event.attr("name").map(str::to_string),
+                            event.attr("value").unwrap_or_default().to_string(),
+                            String::new(),
+                        )
+                    });
                 }
             }
             Event::EndTag { name } if name == "button" => {
@@ -535,6 +626,8 @@ fn scan_forms(html: &str) -> Vec<RawForm> {
                     (current.as_mut(), open_button.take())
                 {
                     let label = collapse_ws(&btn_text);
+                    form.submits
+                        .push((label.clone(), btn_name.clone(), btn_value.clone()));
                     if form.submit_label.is_none() && !label.is_empty() {
                         form.submit_label = Some(label);
                     }
@@ -554,25 +647,50 @@ fn scan_forms(html: &str) -> Vec<RawForm> {
                     "password" => form.has_password = true,
                     "image" => form.has_image_submit = true,
                     "submit" => {
-                        let label = collapse_ws(event.attr("value").unwrap_or_default());
-                        if form.submit_label.is_none() && !label.is_empty() {
-                            form.submit_label = Some(label);
-                        }
-                        if form.submit_field.is_none()
-                            && let Some(btn_name) =
-                                event.attr("name").filter(|n| !n.trim().is_empty())
+                        if event.attr("formaction").is_some()
+                            || event.attr("formmethod").is_some()
+                            || event.attr("formenctype").is_some()
+                            || event.attr("formtarget").is_some()
+                            || event.attr("form").is_some()
                         {
-                            form.submit_field = Some((
-                                btn_name.to_string(),
+                            form.has_submit_override = true;
+                        }
+                        if event.attr("disabled").is_some() {
+                            // Browsers never submit a disabled
+                            // button; do not invent its pair.
+                        } else {
+                            let label = collapse_ws(event.attr("value").unwrap_or_default());
+                            form.submits.push((
+                                label.clone(),
+                                event
+                                    .attr("name")
+                                    .filter(|n| !n.trim().is_empty())
+                                    .map(str::to_string),
                                 event.attr("value").unwrap_or_default().to_string(),
                             ));
+                            if form.submit_label.is_none() && !label.is_empty() {
+                                form.submit_label = Some(label);
+                            }
+                            if form.submit_field.is_none()
+                                && let Some(btn_name) =
+                                    event.attr("name").filter(|n| !n.trim().is_empty())
+                            {
+                                form.submit_field = Some((
+                                    btn_name.to_string(),
+                                    event.attr("value").unwrap_or_default().to_string(),
+                                ));
+                            }
                         }
                     }
                     "reset" | "button" => {}
                     _ => {
                         order += 1;
-                        form.controls
-                            .push(raw_control(event, "input", order, &wrapping, &last_text));
+                        if event.attr("form").is_some() {
+                            form.has_submit_override = true;
+                        }
+                        let mut control = raw_control(event, "input", order, &wrapping, &last_text);
+                        control.disabled |= fieldset_disabled.iter().any(|d| *d);
+                        form.controls.push(control);
                         last_text.clear();
                     }
                 }
@@ -633,12 +751,16 @@ fn raw_control(
             .unwrap_or_default(),
         options: Vec::new(),
         selected_value: None,
+        selected_any: false,
+        multiple: event.attr("multiple").is_some(),
         text_value: String::new(),
         wrapping_label: wrapping
             .last()
             .map(|(text, _)| text.clone())
             .unwrap_or_default(),
         preceding_text: last_text.to_string(),
+        following_text: String::new(),
+        checked: event.attr("checked").is_some(),
         order,
     }
 }
@@ -711,7 +833,47 @@ fn kind_of(control: &RawControl) -> FieldKind {
     }
 }
 
-fn build_form(raw: RawForm, page_url: &str, origin: &Origin) -> Result<GrievanceForm, ErpError> {
+fn build_form(
+    mut raw: RawForm,
+    page_url: &str,
+    origin: &Origin,
+) -> Result<GrievanceForm, ErpError> {
+    if raw.controls.len() > 1_024 {
+        return Err(drift("form carries implausibly many controls"));
+    }
+    // Several enabled submit controls (Save Draft vs Submit):
+    // file through the single one printed as the filing action,
+    // or refuse — never silently through the first button.
+    if raw.submits.len() > 1 {
+        let named: Vec<&(String, Option<String>, String)> = raw
+            .submits
+            .iter()
+            .filter(|(label, _, _)| {
+                let lower = label.to_ascii_lowercase();
+                ["submit", "file", "register", "apply"]
+                    .iter()
+                    .any(|word| lower.contains(word))
+                    && !lower.contains("draft")
+                    && !lower.contains("save")
+            })
+            .collect();
+        match named.as_slice() {
+            [only] => {
+                raw.submit_label = Some(only.0.clone());
+                raw.submit_field = only.1.clone().map(|name| (name, only.2.clone()));
+            }
+            _ => {
+                return Err(drift(
+                    "form prints several submit controls with no single one labelled as the filing action; capture needed before filing",
+                ));
+            }
+        }
+    }
+    if raw.has_submit_override {
+        return Err(drift(
+            "submit control overrides the form action/method/enctype; capture needed before filing",
+        ));
+    }
     if raw.has_image_submit {
         return Err(drift(
             "form submits via an image button; capture needed before filing is supported",
@@ -739,7 +901,9 @@ fn build_form(raw: RawForm, page_url: &str, origin: &Origin) -> Result<Grievance
         Some(action) if !action.trim().is_empty() => origin
             .resolve(page_url, action)
             .ok_or_else(|| drift("form action is off the ERP origin"))?,
-        _ => page_url.to_string(),
+        _ => origin
+            .resolve(page_url, page_url)
+            .ok_or_else(|| drift("form page is off the ERP origin"))?,
     };
     // Payment never: refuse a payment-looking target outright, even
     // on-pin. (Menu navigation already excludes payment labels; this
@@ -758,7 +922,9 @@ fn build_form(raw: RawForm, page_url: &str, origin: &Origin) -> Result<Grievance
     let mut hidden_fields: Vec<(usize, String, String)> = Vec::new();
     for control in &raw.controls {
         if control.tag == "input" && control.input_type == "hidden" {
-            if let Some(name) = control.name.clone().filter(|n| !n.trim().is_empty()) {
+            if !control.disabled
+                && let Some(name) = control.name.clone().filter(|n| !n.trim().is_empty())
+            {
                 check_len(&name, MAX_NAME_BYTES, "hidden field name")?;
                 check_len(&control.value, MAX_HIDDEN_VALUE_BYTES, "hidden field value")?;
                 hidden_fields.push((control.order, name, control.value.clone()));
@@ -775,6 +941,36 @@ fn build_form(raw: RawForm, page_url: &str, origin: &Origin) -> Result<Grievance
                 ));
             }
             continue;
+        }
+        // An input type this module cannot collect honestly
+        // (color, range, search, month, …) is drift, not a text
+        // field: a browser sanitises its value differently.
+        if control.tag == "input"
+            && !matches!(
+                control.input_type.as_str(),
+                "text"
+                    | "number"
+                    | "email"
+                    | "tel"
+                    | "url"
+                    | "date"
+                    | "datetime-local"
+                    | "time"
+                    | "radio"
+                    | "checkbox"
+                    | "file"
+                    | ""
+            )
+        {
+            return Err(drift(format!(
+                "form carries a {} input this app cannot collect; capture needed before filing",
+                control.input_type
+            )));
+        }
+        if control.tag == "select" && control.multiple {
+            return Err(drift(
+                "form carries a multi-select field; capture needed before filing",
+            ));
         }
         let name = control
             .name
@@ -801,17 +997,43 @@ fn build_form(raw: RawForm, page_url: &str, origin: &Origin) -> Result<Grievance
             && let Some(existing) = fields.iter_mut().find(|f| f.name == name && f.kind == kind)
         {
             existing.required = existing.required || required;
+            let option_value = if control.value.is_empty() {
+                "on".to_string()
+            } else {
+                control.value.clone()
+            };
+            check_len(&option_value, MAX_OPTION_BYTES, "option value")?;
+            if existing.options.len() >= MAX_OPTIONS_PER_FIELD {
+                return Err(drift("a choice field has implausibly many options"));
+            }
+            if control.checked {
+                match kind {
+                    // Radio group: the last checked wins, as in a
+                    // browser.
+                    FieldKind::Radio => existing.prefilled = Some(option_value.clone()),
+                    // Several checked checkboxes share one name:
+                    // the single-value prefilled cannot carry them
+                    // all, and sending only the first would file a
+                    // different grievance than the form printed.
+                    _ if existing.prefilled.is_some() => {
+                        return Err(drift(
+                            "a checkbox group is served with several boxes checked;                              capture needed before filing",
+                        ));
+                    }
+                    _ => existing.prefilled = Some(option_value.clone()),
+                }
+            }
+            let option_label = if !control.following_text.is_empty() {
+                control.following_text.clone()
+            } else if label.is_empty() {
+                control.value.clone()
+            } else {
+                label.clone()
+            };
+            check_len(&option_label, MAX_OPTION_BYTES, "option label")?;
             existing.options.push(FieldOption {
-                value: if control.value.is_empty() {
-                    "on".to_string()
-                } else {
-                    control.value.clone()
-                },
-                label: if label.is_empty() {
-                    control.value.clone()
-                } else {
-                    label.clone()
-                },
+                value: option_value,
+                label: option_label,
                 disabled: false,
             });
             continue;
@@ -825,7 +1047,9 @@ fn build_form(raw: RawForm, page_url: &str, origin: &Origin) -> Result<Grievance
                 } else {
                     control.value.clone()
                 },
-                label: if label.is_empty() {
+                label: if !control.following_text.is_empty() {
+                    control.following_text.clone()
+                } else if label.is_empty() {
                     control.value.clone()
                 } else {
                     label.clone()
@@ -841,12 +1065,37 @@ fn build_form(raw: RawForm, page_url: &str, origin: &Origin) -> Result<Grievance
             check_len(&option.label, MAX_OPTION_BYTES, "option label")?;
         }
         let prefilled = match kind {
-            FieldKind::Select => control.selected_value.clone(),
+            FieldKind::Select => {
+                if control.selected_any {
+                    // A selected-but-disabled/empty option is the
+                    // served choice: never replace it with the
+                    // first enabled option the student did not pick.
+                    control.selected_value.clone().filter(|value| {
+                        !value.is_empty()
+                            && options.iter().any(|o| &o.value == value && !o.disabled)
+                    })
+                } else {
+                    // Nothing marked selected: a browser submits
+                    // the first enabled option.
+                    options
+                        .iter()
+                        .find(|o| !o.disabled)
+                        .map(|o| o.value.clone())
+                        .filter(|value| !value.is_empty())
+                }
+            }
             FieldKind::TextArea => {
                 let text = control.text_value.trim().to_string();
                 (!text.is_empty()).then_some(text)
             }
-            FieldKind::Radio | FieldKind::Checkbox | FieldKind::File => None,
+            FieldKind::Radio | FieldKind::Checkbox => control.checked.then(|| {
+                if control.value.is_empty() {
+                    "on".to_string()
+                } else {
+                    control.value.clone()
+                }
+            }),
+            FieldKind::File => None,
             _ => (!control.value.is_empty()).then(|| control.value.clone()),
         };
         fields.push(GrievanceField {
@@ -943,6 +1192,36 @@ fn build_form(raw: RawForm, page_url: &str, origin: &Origin) -> Result<Grievance
             ));
         }
     }
+    // Payment-shaped field labels/names refuse too (the module
+    // doc promises action *or labels*): a card/CVV/UPI field on a
+    // grievance form is not a grievance form.
+    for field in &fields {
+        let hint = format!("{} {}", field.name, field.label).to_ascii_lowercase();
+        // Short markers as whole tokens only: "grouping" and
+        // "occupier" contain "upi" and are not payment fields.
+        let token_payment = hint
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|token| matches!(token, "cvv" | "upi"));
+        if token_payment
+            || [
+                "cardnumber",
+                "card_number",
+                "card number",
+                "credit card",
+                "debit card",
+                "payment",
+                "paynow",
+                "pay now",
+                "amount payable",
+            ]
+            .iter()
+            .any(|needle| hint.contains(needle))
+        {
+            return Err(drift(
+                "form carries a payment-shaped field; refusing (payment is never built)",
+            ));
+        }
+    }
 
     Ok(GrievanceForm {
         action,
@@ -988,7 +1267,7 @@ impl fmt::Debug for Attachment {
 /// ([`FieldRole::Other`]) field values by served field name. A role
 /// value for a field the form does not have is an error, never a
 /// silent drop.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct GrievanceDraft {
     pub category: Option<String>,
     pub sub_category: Option<String>,
@@ -998,11 +1277,32 @@ pub struct GrievanceDraft {
     pub extra: Vec<(String, Vec<String>)>,
 }
 
+/// Lengths only: the subject/description are the student's words
+/// and must never ride into a log line via `Debug`.
+impl fmt::Debug for GrievanceDraft {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GrievanceDraft")
+            .field("has_category", &self.category.is_some())
+            .field("has_sub_category", &self.sub_category.is_some())
+            .field(
+                "subject_chars",
+                &self.subject.as_ref().map(|v| v.chars().count()),
+            )
+            .field(
+                "description_chars",
+                &self.description.as_ref().map(|v| v.chars().count()),
+            )
+            .field("has_attachment", &self.attachment.is_some())
+            .field("extra_fields", &self.extra.len())
+            .finish()
+    }
+}
+
 /// The confirmation screen's content: every value that will be
 /// sent, with served labels and chosen option labels verbatim.
 /// Hidden tokens are not shown (they are not the student's words);
 /// the attachment row is name + size.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Clone, PartialEq, Eq, Serialize)]
 pub struct ConfirmationSummary {
     pub rows: Vec<(String, String)>,
     pub attachment: Option<(String, usize)>,
@@ -1012,10 +1312,30 @@ pub struct ConfirmationSummary {
     pub digest: String,
 }
 
+impl fmt::Debug for ConfirmationSummary {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Rows are the student's subject/description: labels and
+        // lengths only, never the words.
+        f.debug_struct("ConfirmationSummary")
+            .field(
+                "rows",
+                &self
+                    .rows
+                    .iter()
+                    .map(|(label, value)| (label.as_str(), value.chars().count()))
+                    .collect::<Vec<_>>(),
+            )
+            .field("has_attachment", &self.attachment.is_some())
+            .field("digest", &self.digest)
+            .finish()
+    }
+}
+
 /// A validated, immutable grievance ready for confirmation. The
 /// only way to obtain one is [`prepare`]; the only way to send one
 /// is through [`GrievanceSubmission`]'s confirm-then-submit gate.
-#[derive(Clone, PartialEq, Eq)]
+/// Not `Clone`: a cloned preparation could be confirmed twice
+/// and file the same grievance twice.
 pub struct PreparedGrievance {
     form: GrievanceForm,
     /// (DOM order, name, values) for every visible field being sent.
@@ -1080,6 +1400,11 @@ pub fn prepare(
         ));
     }
     for (name, _) in &draft.extra {
+        if draft.extra.iter().filter(|(n, _)| n == name).count() > 1 {
+            return Err(invalid(format!(
+                "'{name}' was supplied more than once; refusing to drop one"
+            )));
+        }
         match form.fields.iter().find(|f| &f.name == name) {
             None => {
                 return Err(invalid(format!("'{name}' is not a field on the ERP form")));
@@ -1126,6 +1451,11 @@ pub fn prepare(
                     _ => &draft.description,
                 };
                 let value = raw.as_deref().map(str::trim).filter(|v| !v.is_empty());
+                if field.readonly && value.is_some_and(|v| Some(v) != field.prefilled.as_deref()) {
+                    return Err(invalid(format!(
+                        "{label} is fixed by the ERP and cannot be changed"
+                    )));
+                }
                 match value {
                     Some(value) => {
                         let display = check_value(field, value)?;
@@ -1140,6 +1470,11 @@ pub fn prepare(
                         // default exactly as a browser would, or an
                         // empty value for text-like fields.
                         if let Some(prefilled) = &field.prefilled {
+                            // Sent, so shown: the summary is every
+                            // value that will travel.
+                            let display =
+                                check_value(field, prefilled).unwrap_or_else(|_| prefilled.clone());
+                            rows.push((label.clone(), display));
                             values.push((field.order, field.name.clone(), vec![prefilled.clone()]));
                         } else if matches!(
                             field.kind,
@@ -1168,11 +1503,13 @@ pub fn prepare(
                     .filter(|v| !v.is_empty())
                     .collect();
                 if supplied.is_empty() {
-                    if field.required {
-                        return Err(invalid(format!("{label} is required")));
-                    }
                     if let Some(prefilled) = &field.prefilled {
+                        let display =
+                            check_value(field, prefilled).unwrap_or_else(|_| prefilled.clone());
+                        rows.push((label.clone(), display));
                         values.push((field.order, field.name.clone(), vec![prefilled.clone()]));
+                    } else if field.required {
+                        return Err(invalid(format!("{label} is required")));
                     }
                     continue;
                 }
@@ -1238,7 +1575,11 @@ fn check_value(field: &GrievanceField, value: &str) -> Result<String, ErpError> 
             .options
             .iter()
             .find(|o| o.value == value)
-            .ok_or_else(|| invalid(format!("'{value}' is not one of the ERP's {label} options")))?;
+            .ok_or_else(|| {
+                invalid(format!(
+                    "that value is not one of the ERP's {label} options"
+                ))
+            })?;
         if option.disabled {
             return Err(invalid(format!(
                 "the ERP's {label} option '{}' is disabled",
@@ -1256,11 +1597,16 @@ fn check_value(field: &GrievanceField, value: &str) -> Result<String, ErpError> 
     {
         return Err(invalid(format!("{label} contains control characters")));
     }
-    let cap = field.maxlength.unwrap_or(match field.role {
+    let app_cap = match field.role {
         FieldRole::Subject => MAX_SUBJECT_CHARS,
         FieldRole::Description => MAX_DESCRIPTION_CHARS,
         _ => MAX_TEXT_FIELD_CHARS,
-    });
+    };
+    // A smaller served maxlength wins; a larger one does not
+    // raise the app cap.
+    let cap = field
+        .maxlength
+        .map_or(app_cap, |served| served.min(app_cap));
     if value.chars().count() > cap {
         return Err(invalid(format!(
             "{label} is longer than the {cap}-character limit"
@@ -1296,8 +1642,10 @@ fn check_attachment(field: &GrievanceField, file: &Attachment) -> Result<Attachm
         .ok_or_else(|| invalid(format!("{label} filename is not usable")))?;
     let ext = extension_of(&filename);
     const NEVER: &[&str] = &[
-        "exe", "bat", "cmd", "sh", "ps1", "js", "mjs", "html", "htm", "php", "asp", "aspx", "jsp",
-        "jar", "apk", "msi", "dll", "scr", "com", "vbs", "wsf",
+        "exe", "bat", "cmd", "sh", "ps1", "js", "mjs", "html", "htm", "xhtml", "svg", "php", "asp",
+        "aspx", "jsp", "jar", "apk", "msi", "dll", "scr", "com", "vbs", "vbe", "jse", "wsf", "wsh",
+        "hta", "pif", "gadget", "reg", "lnk", "url", "scf", "cpl", "inf", "msc", "msp", "chm",
+        "docm", "xlsm", "pptm", "iso", "img",
     ];
     if NEVER.contains(&ext.as_str()) {
         return Err(invalid(format!(
@@ -1346,7 +1694,8 @@ fn accept_matches(accept: &[String], ext: &str) -> bool {
         _ => "",
     };
     accept.iter().any(|entry| {
-        entry == &format!(".{ext}")
+        entry == "*/*"
+            || entry == &format!(".{ext}")
             || (!mime.is_empty() && entry == mime)
             || (entry.ends_with("/*")
                 && !mime.is_empty()
@@ -1511,7 +1860,7 @@ impl PreparedGrievance {
 fn escape_disposition(value: &str) -> String {
     value
         .chars()
-        .filter(|c| !c.is_control() && *c != '"')
+        .filter(|c| !c.is_control() && *c != '"' && *c != '\\')
         .collect()
 }
 
@@ -1543,12 +1892,14 @@ fn multipart_boundary(parts: &[(usize, String, String, Option<Attachment>)]) -> 
     let mut boundary = format!("----mitaoemate{hash:016x}");
     // The boundary must not occur inside the payload.
     let collides = |boundary: &str| {
-        parts.iter().any(|(_, _, value, file)| {
-            value.contains(boundary)
+        parts.iter().any(|(_, name, value, file)| {
+            name.contains(boundary)
+                || value.contains(boundary)
                 || file.as_ref().is_some_and(|f| {
-                    f.bytes
-                        .windows(boundary.len())
-                        .any(|w| w == boundary.as_bytes())
+                    f.filename.contains(boundary)
+                        || f.bytes
+                            .windows(boundary.len())
+                            .any(|w| w == boundary.as_bytes())
                 })
         })
     };
@@ -1703,8 +2054,14 @@ impl GrievanceSubmission {
         let request = prepared.build_request(cookie_header);
         let outcome = match transport.send(request, MAX_RESPONSE_BODY_BYTES).await {
             Ok(response) => {
-                let html = response.body_text().unwrap_or_default();
-                classify_submit_response(response.status, &html)
+                if !response.within_caps(MAX_RESPONSE_BODY_BYTES) {
+                    SubmitOutcome::OutcomeUnknown {
+                        reason: UnknownReason::ResponseTooLarge,
+                    }
+                } else {
+                    let html = response.body_text().unwrap_or_default();
+                    classify_submit_response(response.status, &html)
+                }
             }
             Err(error) => match error.kind {
                 TransportErrorKind::NeverSent | TransportErrorKind::InvalidRequest => {
@@ -1746,28 +2103,35 @@ pub fn classify_submit_response(status: u16, html: &str) -> SubmitOutcome {
             reason: UnknownReason::ServerError(status),
         };
     }
-    let text = visible_text(&scan(html));
-    let lower = text.to_ascii_lowercase();
-    let has = |needles: &[&str]| needles.iter().any(|n| lower.contains(n));
-    if has(&[
-        "successfully submitted",
-        "submitted successfully",
-        "grievance submitted",
-        "complaint registered",
-        "grievance registered",
-        "successfully registered",
-        "thank you for your grievance",
-    ]) {
-        return SubmitOutcome::Accepted {
-            reference: extract_reference(&text),
-        };
-    }
     if (400..500).contains(&status) {
+        // A refusal status is a refusal even when the page template
+        // carries success wording from an earlier filing.
         return SubmitOutcome::Rejected {
             message: format!("ERP refused the filing (HTTP {status})"),
         };
     }
-    if has(&[
+    let text = visible_text(&scan(html));
+    let lower = text.to_ascii_lowercase();
+    let has = |needles: &[&str]| needles.iter().any(|n| lower.contains(n));
+    let negated = [
+        "not successfully",
+        "n't successfully",
+        "not submitted",
+        "n't submitted",
+    ]
+    .iter()
+    .any(|marker| lower.contains(marker));
+    let success = !negated
+        && has(&[
+            "successfully submitted",
+            "submitted successfully",
+            "grievance submitted",
+            "complaint registered",
+            "grievance registered",
+            "successfully registered",
+            "thank you for your grievance",
+        ]);
+    let rejection = has(&[
         "please select",
         "please enter",
         "is required",
@@ -1779,7 +2143,15 @@ pub fn classify_submit_response(status: u16, html: &str) -> SubmitOutcome {
         "already exists",
         "file size",
         "file type not allowed",
-    ]) {
+    ]);
+    // Success beside rejection wording (a banner over a
+    // re-printed form) proves neither.
+    if success && !rejection {
+        return SubmitOutcome::Accepted {
+            reference: extract_reference(&text),
+        };
+    }
+    if rejection && !success {
         return SubmitOutcome::Rejected {
             message: sanitise_message(&text),
         };
@@ -1820,7 +2192,34 @@ fn extract_reference(text: &str) -> Option<String> {
 }
 
 fn sanitise_message(text: &str) -> String {
-    let cleaned: String = text.chars().filter(|c| !c.is_control()).take(300).collect();
+    // Only the rejection sentence, never the whole page: the
+    // page around it can print the student's name/regno.
+    const MARKERS: &[&str] = &[
+        "please select",
+        "please enter",
+        "is required",
+        "are required",
+        "invalid",
+        "failed to submit",
+        "submission failed",
+        "error occurred",
+        "already exists",
+        "file size",
+        "file type not allowed",
+    ];
+    let sentence = text
+        .split(['.', '!', '?', '\n'])
+        .map(collapse_ws)
+        .find(|sentence| {
+            let lower = sentence.to_ascii_lowercase();
+            MARKERS.iter().any(|marker| lower.contains(marker))
+        })
+        .unwrap_or_default();
+    let cleaned: String = sentence
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(300)
+        .collect();
     let cleaned = collapse_ws(&cleaned);
     if cleaned.is_empty() {
         "ERP refused the filing without a readable message".to_string()

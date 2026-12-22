@@ -41,6 +41,8 @@ class ErpPhotoAutoApplyTest {
         // The demo username refuses even if the standing flag lags it.
         assertEquals(ErpPhotoAutoApplyDecision.RefusedDemo, decision(username = "DEMO2026"))
         assertEquals(ErpPhotoAutoApplyDecision.RefusedDemo, decision(username = "demo2026"))
+        // Padding does not mint a non-demo identity either.
+        assertEquals(ErpPhotoAutoApplyDecision.RefusedDemo, decision(username = " DEMO2026 "))
         // Refusal wins over the placeholder too: demo never touches a photo.
         assertEquals(ErpPhotoAutoApplyDecision.RefusedDemo, decision(demo = true, fingerprint = null))
     }
@@ -67,6 +69,7 @@ class ErpPhotoAutoApplyTest {
         // Username case does not mint a second attempt; another student or
         // another photo is a different attempt.
         assertTrue(gate.alreadyAttempted("STUDENT1", fingerprint))
+        assertTrue(gate.alreadyAttempted(" student1 ", fingerprint))
         assertFalse(gate.alreadyAttempted("student2", fingerprint))
         assertFalse(gate.alreadyAttempted("student1", fingerprint + 1))
     }
@@ -77,6 +80,17 @@ class ErpPhotoAutoApplyTest {
         assertEquals(fingerprint, erpPhotoFingerprint(photo.chunked(8).joinToString("\n")))
         assertNotEquals(fingerprint, erpPhotoFingerprint(photo + "A"))
         assertNotEquals(fingerprint, erpPhotoFingerprint("/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAA"))
+    }
+
+    @Test
+    fun hugePhotoFingerprintIsBoundedButStillDistinct() {
+        // Composition hashes this: a max-size photo must not be hashed
+        // char-by-char, but head/tail/length still tell photos apart.
+        val huge = "A".repeat(2_000_000)
+        assertEquals(erpPhotoFingerprint(huge), erpPhotoFingerprint(huge))
+        assertNotEquals(erpPhotoFingerprint(huge), erpPhotoFingerprint(huge + "B"))
+        assertNotEquals(erpPhotoFingerprint(huge), erpPhotoFingerprint("B" + huge.drop(1)))
+        assertNotEquals(erpPhotoFingerprint(huge), erpPhotoFingerprint(huge.dropLast(1) + "B"))
     }
 
     @Test

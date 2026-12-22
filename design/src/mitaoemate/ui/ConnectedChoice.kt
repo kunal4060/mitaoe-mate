@@ -50,6 +50,9 @@ fun <T> ConnectedChoice(
 ) {
     // No options: slot divides by the count and the themed branch reads bounds[0].
     if (options.isEmpty()) return
+    // Duplicate keys crash the keyed row (and duplicate test tags/bounds);
+    // options sharing a key are indistinguishable here, so keep the first.
+    val options = options.distinctBy(key)
     // Icon-only with no icon provider would squeeze the label into a fixed 56dp slot.
     val iconOnlyEffective = iconOnly && icon != null
     val style = MaterialTheme.typography.labelLarge
@@ -79,7 +82,10 @@ fun <T> ConnectedChoice(
         // decide from its real width; the row fills the chrome either way, so the
         // corrected decision cannot resize it back and oscillate.
         var rowWidthDp by remember { mutableStateOf<Float?>(null) }
-        val slot = ((rowWidthDp?.dp ?: maxWidth) - gap * (options.size - 1)) / options.size
+        // min with maxWidth: on a shrink (rotation) the measured row width is
+        // last frame's wider row, and deciding from it clipped labels for a
+        // frame; on a grow the stale narrower width only stays conservative.
+        val slot = ((minOf(rowWidthDp?.dp ?: maxWidth, maxWidth)) - gap * (options.size - 1)) / options.size
         val iconSpace = ToggleButtonDefaults.IconSize + ToggleButtonDefaults.IconSpacing
         val roomy = ButtonDefaults.SmallContentPadding
         val sides = roomy.calculateLeftPadding(direction) + roomy.calculateRightPadding(direction)

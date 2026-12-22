@@ -69,6 +69,7 @@ impl LogView {
         // restored file: read only its tail (the partial first line simply
         // fails to parse) instead of the whole thing into memory.
         const MAX_READ: u64 = 4 * 1024 * 1024;
+        let before = *offset;
         let mut bytes = Vec::new();
         let read = File::open(self.current()).and_then(|mut file| {
             let len = file.metadata()?.len();
@@ -81,12 +82,25 @@ impl LogView {
             file.read_to_end(&mut bytes).map(drop)
         });
         if read.is_err() {
+            // The closure may already have moved `offset` to the capped
+            // start: a failed seek/read must not skip those bytes for good.
+            *offset = before;
             return Vec::new();
         }
         let end = bytes
             .iter()
             .rposition(|&byte| byte == b'\n')
             .map_or(0, |at| at + 1);
+        if end == 0 && *offset > before {
+            // The capped tail is one line longer than MAX_READ with no
+            // newline in it: it can never parse whole, and leaving the
+            // offset at its start re-read the same 4 MiB on every poll
+            // for as long as the file sits there. Skip to its end; when
+            // the newline lands, the fragment fails to parse and the
+            // lines after it read normally.
+            *offset = offset.saturating_add(bytes.len() as u64);
+            return Vec::new();
+        }
         bytes.truncate(end);
         *offset = offset.saturating_add(end as u64);
         last_lines(&bytes, self.max)
@@ -151,10 +165,15 @@ impl LogView {
                 Vec::new()
             };
             lines.extend(new);
+            // True only when the lines changed: the first poll of an
+            // empty (or unchanged, re-rolled) log reported a change and
+            // redrew Activity for nothing.
+            let changed = tail.lines.len() != lines.len()
+                || tail.lines.iter().zip(&lines).any(|(old, new)| old != new);
             tail.lines = lines.into();
             tail.rolled = rolled;
             tail.offset = Some(offset);
-            return true;
+            return changed;
         }
         if size == offset {
             return false;
@@ -219,6 +238,10 @@ impl LogView {
                 .map(settle_saved)
                 .collect();
             runs.extend(older);
+            // Newest first across both sources: a saved run newer than
+            // every log run (its log already rolled over) otherwise sat
+            // below older log runs in Activity.
+            runs.sort_by_key(|run| std::cmp::Reverse(run.start_t));
         }
         // After the merge: a saved (legacy) OTP step the prompt no longer
         // holds settles exactly like a log one, instead of waiting forever.

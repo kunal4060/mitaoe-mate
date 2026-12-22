@@ -305,9 +305,11 @@ pub fn priority(ticket: &Ticket, queue: &FetchQueue, now: i64, config: QueueConf
     };
     let waiters = i64::from(ticket.waiters).saturating_mul(config.waiter_weight);
     let waited_s = now.saturating_sub(ticket.at).max(0) / 1000;
+    // A bonus: clamped at both ends, so a negative age weight from a
+    // tunable cannot bury a long-waiting run without bound.
     let age = waited_s
         .saturating_mul(config.age_weight)
-        .min(MAX_AGE_BONUS);
+        .clamp(0, MAX_AGE_BONUS);
     base.saturating_add(user)
         .saturating_add(shown)
         .saturating_add(waiters)
@@ -429,7 +431,7 @@ pub struct QueueStep {
 
 /// Each key's [`Slot`], the pages on screen (with how many screens show each), the last few
 /// fetch times (ms), the lanes in use, the adaptive lane
-/// `limit` and the `start` it was set from (0: not yet). [`FetchQueue::next`]
+/// `limit` and the `start` it was set from (None: not yet). [`FetchQueue::next`]
 /// gives the state after an event and what to do about it; every event drops stale waiting runs
 /// and starts the highest-priority waiting run while a lane is free.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -439,7 +441,10 @@ pub struct FetchQueue {
     took: Vec<i64>,
     lanes: i32,
     limit: i32,
-    start: i32,
+    /// The `fetch_lanes` the limit was set from; None before the first
+    /// event and after sign-out (0 is a real tunable value, so it cannot
+    /// double as the unset marker: a grown limit survived sign-out).
+    start: Option<i32>,
     next_id: u64,
 }
 
@@ -496,8 +501,8 @@ impl FetchQueue {
     /// The lane limit, from `fetch_lanes` again when that changed (or after sign-out), within
     /// `lanes_min..=lanes_max` (the max wins when they cross).
     fn limit(&mut self, config: QueueConfig) -> i32 {
-        if self.start != config.fetch_lanes {
-            self.start = config.fetch_lanes;
+        if self.start != Some(config.fetch_lanes) {
+            self.start = Some(config.fetch_lanes);
             self.limit = config.fetch_lanes;
         }
         let max = config.lanes_max.max(1);
@@ -554,12 +559,23 @@ impl FetchQueue {
                 // two fetches for one key could run at once. Drop the
                 // duplicate instead; the live run is untouched.
                 if self.active(&t.key).is_some() {
+                    // A replayed Start carrying a live ticket's own id
+                    // (this key's, or another run's) must not Drop that
+                    // id: effects name runs by id alone, so the Drop
+                    // would cancel the live run while its slot stays
+                    // queued/running here and wedges the key.
+                    let id_is_live = self.slots.values().any(|slot| {
+                        matches!(slot, Slot::Queued { ticket, .. } | Slot::Running { ticket, .. } if ticket.id == t.id)
+                    });
                     let mut q = self;
                     q.next_id = q.next_id.max(t.id.saturating_add(1));
-                    return QueueStep {
-                        queue: q,
-                        effects: vec![QueueEffect::Drop(t.id)],
-                    };
+                    // Still an event: stale waiting runs drop and free
+                    // lanes fill, as on every other event.
+                    let mut step = q.pump(&t.flow, now, config);
+                    if !id_is_live {
+                        step.effects.insert(0, QueueEffect::Drop(t.id));
+                    }
+                    return step;
                 }
                 let before = match self.slots.get(&t.key) {
                     Some(Slot::Cooldown { succeeded_at }) => Some(*succeeded_at),
@@ -638,10 +654,9 @@ impl FetchQueue {
                 let flow = match self.active(&key) {
                     Some(t) if t.id == ticket_id => t.flow.clone(),
                     _ => {
-                        return QueueStep {
-                            queue: self,
-                            effects: Vec::new(),
-                        };
+                        // A stray Leave changes no waiter count, but it is
+                        // still an event: pump like every other one.
+                        return self.pump("", now, config);
                     }
                 };
                 let mut q = self;
@@ -722,8 +737,12 @@ impl FetchQueue {
                 ids.sort_unstable();
                 let mut q = self;
                 q.slots.clear();
-                // The next account starts from `fetch_lanes` again.
-                q.start = 0;
+                // The next account starts from `fetch_lanes` again, with
+                // no lane limit or fetch times carried over from this one.
+                q.start = None;
+                q.limit = 0;
+                q.lanes = 0;
+                q.took.clear();
                 QueueStep {
                     queue: q,
                     effects: ids.into_iter().map(QueueEffect::Cancel).collect(),

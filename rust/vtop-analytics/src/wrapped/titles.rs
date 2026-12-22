@@ -55,7 +55,7 @@ pub(super) const RULES: &[Rule] = &[
         hostel: false,
         score: |r| {
             let f = r.full_marks.as_ref()?;
-            (f.count >= 5 && f.count * 100 >= f.of * 25)
+            (f.count >= 5 && i64::from(f.count) * 100 >= i64::from(f.of) * 25)
                 .then(|| 0.5 + (f64::from(f.count) / 20.0).min(0.45))
         },
     },
@@ -65,7 +65,7 @@ pub(super) const RULES: &[Rule] = &[
         hostel: false,
         score: |r| {
             let c = r.comeback.as_ref()?;
-            let gain = c.final_percent - c.low_percent;
+            let gain = c.final_percent.saturating_sub(c.low_percent);
             (gain >= 10).then(|| 0.45 + (f64::from(gain - 10) / 25.0).min(0.5))
         },
     },
@@ -84,8 +84,9 @@ pub(super) const RULES: &[Rule] = &[
         hostel: false,
         score: |r| {
             let s = r.streak.as_ref()?;
-            (s.length >= IRON_STREAK_MIN && s.length * 100 >= s.total * IRON_STREAK_PERCENT)
-                .then(|| 0.5 + (f64::from(s.length - IRON_STREAK_MIN) / 40.0).min(0.45))
+            (s.length >= IRON_STREAK_MIN
+                && i64::from(s.length) * 100 >= i64::from(s.total) * i64::from(IRON_STREAK_PERCENT))
+            .then(|| 0.5 + (f64::from(s.length - IRON_STREAK_MIN) / 40.0).min(0.45))
         },
     },
     Rule {
@@ -105,7 +106,7 @@ pub(super) const RULES: &[Rule] = &[
         score: |r| {
             let att = r.attendance.as_ref()?.percent;
             (att >= 90 || r.never_missed.len() >= 2)
-                .then(|| 0.45 + f64::from((att - 90).max(0)) / 10.0 * 0.4)
+                .then(|| 0.45 + f64::from(att.saturating_sub(90).max(0)) / 10.0 * 0.4)
         },
     },
     Rule {
@@ -115,7 +116,7 @@ pub(super) const RULES: &[Rule] = &[
         score: |r| {
             let o = r.on_duty.as_ref()?;
             (o.classes >= 12 || o.days >= 5)
-                .then(|| 0.5 + (f64::from((o.classes - 12).max(0)) / 24.0).min(0.45))
+                .then(|| 0.5 + (f64::from(o.classes.saturating_sub(12).max(0)) / 24.0).min(0.45))
         },
     },
     Rule {
@@ -134,9 +135,9 @@ pub(super) const RULES: &[Rule] = &[
         hostel: true,
         score: |r| {
             let o = r.outings.as_ref()?;
-            let trips = o.leaves + o.weekends;
+            let trips = o.leaves.saturating_add(o.weekends);
             (trips >= 8 || o.days_away >= 18)
-                .then(|| 0.45 + (f64::from((trips - 8).max(0)) / 12.0).min(0.45))
+                .then(|| 0.45 + (f64::from(trips.saturating_sub(8).max(0)) / 12.0).min(0.45))
         },
     },
     Rule {
@@ -146,7 +147,7 @@ pub(super) const RULES: &[Rule] = &[
         score: |r| {
             let m = r.moves.as_ref()?;
             (m.floors >= 250 || m.most_hops >= 4)
-                .then(|| 0.45 + (f64::from((m.floors - 250).max(0)) / 400.0).min(0.4))
+                .then(|| 0.45 + (f64::from(m.floors.saturating_sub(250).max(0)) / 400.0).min(0.4))
         },
     },
     Rule {

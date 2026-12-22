@@ -126,6 +126,12 @@ impl vtop_proof::prover::RelayTransport for SocketRelay<'_> {
                 Ok(Some(data))
             }
             Ok(Some(crate::remote::account_proof::ProofFrame::Text { text })) => {
+                self.counters.count_down(text.len());
+                // Bounded like the verdict read: an oversized early answer
+                // still fails to parse as a refusal code downstream, and
+                // must not be retained (and JSON-parsed) whole.
+                let mut text = text;
+                text.truncate(text.floor_char_boundary(64 * 1024));
                 self.early_text = Some(text);
                 Ok(None)
             }

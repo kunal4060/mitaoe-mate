@@ -14,6 +14,7 @@ import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.RefreshCw
 import mitaoemate.data.AppStore
 import mitaoemate.data.demo
+import mitaoemate.data.username
 import mitaoemate.ui.GroupItem
 import mitaoemate.ui.ItemSwitch
 
@@ -39,7 +40,11 @@ fun BackgroundSyncSetting(content: @Composable ColumnScope.(on: Boolean) -> Unit
             "Check for changes",
             "sync.toggle",
             Lucide.RefreshCw,
-            if (AppStore.view.account.demo) {
+            // Demo by identity as well as standing: the account can name
+            // DEMO2026 before its standing flips to Demo during sign-in.
+            if (AppStore.view.account.demo ||
+                AppStore.view.account.username.equals("DEMO2026", ignoreCase = true)
+            ) {
                 "Not available in the demo: ERP login isn't available yet, so nothing is checked in the background. The demo shows offline sample data only."
             } else {
                 "Not available: ERP sign-in needs a captcha only you can solve, so MITAOE Mate can't fetch in the background. Pull to refresh instead."

@@ -201,11 +201,16 @@ pub struct GmailClient {
 
 impl fmt::Debug for GmailClient {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Scheme and host only: an unchecked token-url override may carry
+        // userinfo or a query secret, and clients get logged.
+        let origin = vtop_proto::http::url_parts(&self.token_url)
+            .map(|(scheme, host, _)| format!("{scheme}://{host}"))
+            .unwrap_or_else(|| "<invalid>".to_string());
         formatter
             .debug_struct("GmailClient")
             .field("transport", &self.transport)
             .field("custom_clock", &self.clock.is_some())
-            .field("token_url", &self.token_url)
+            .field("token_url", &origin)
             .field("timeout", &self.timeout)
             .finish()
     }
@@ -335,6 +340,10 @@ impl GmailClient {
             .and_then(Value::as_str)
             .filter(|token| !token.trim().is_empty())
             .ok_or(GmailApiError::Malformed("no access_token in reply"))?
+            // Trimmed, as `exchange_code` stores it: a padded token
+            // saved verbatim fails every later bearer use that does
+            // not trim first.
+            .trim()
             .to_owned();
         let expires_in_secs = body
             .get("expires_in")
@@ -368,6 +377,8 @@ impl GmailClient {
         Ok(body
             .get("emailAddress")
             .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|email| !email.is_empty())
             .map(str::to_owned))
     }
 
@@ -379,7 +390,11 @@ impl GmailClient {
         since_secs: u64,
         tried: &HashSet<String>,
     ) -> Result<Option<GmailOtp>, GmailApiError> {
-        let q = format!("from:{SENDER} after:{since_secs}");
+        // Gmail's `after:` is exclusive, so a mail received in the very
+        // second `since_secs` names would be hidden from every poll;
+        // ask from one second earlier and let `otp`'s at-or-after check
+        // on the message date do the exact filtering.
+        let q = format!("from:{SENDER} after:{}", since_secs.saturating_sub(1));
         // Ask for enough that already-tried messages cannot fill the whole
         // page and hide the next candidate forever.
         let max_results = (tried.len() + 10).min(100).to_string();
@@ -492,31 +507,35 @@ impl GmailClient {
                 }
                 Err(error) => last_transient = Some(error),
             }
+            // Sleep only what is left of the wait, then poll once more at
+            // the deadline: giving up when a whole poll interval no
+            // longer fits cut a wait that is not a multiple of it short
+            // (a 10s wait last looked at 9s; a 1-2s wait never looked
+            // again at all).
             if let Some(clock) = &self.clock {
-                if deadline_unix
-                    .is_some_and(|end| clock.now_unix().saturating_add(POLL_EVERY.as_secs()) > end)
-                {
+                let remaining = deadline_unix
+                    .map(|end| end.saturating_sub(clock.now_unix()))
+                    .unwrap_or(u64::MAX);
+                if remaining == 0 {
                     return Err(last_transient.unwrap_or(GmailOtpError::NotFound));
                 }
+                let pause = Duration::from_secs(remaining.min(POLL_EVERY.as_secs()));
                 // Stop before the token lapses rather than failing mid-poll.
-                if access.expires_within_at(clock.now_unix(), POLL_EVERY + Duration::from_secs(5)) {
+                if access.expires_within_at(clock.now_unix(), pause + Duration::from_secs(5)) {
                     return Err(GmailOtpError::Unauthorized);
                 }
-                clock.sleep(POLL_EVERY).await;
+                clock.sleep(pause).await;
             } else {
-                if deadline.is_some_and(|end| {
-                    Instant::now()
-                        .checked_add(POLL_EVERY)
-                        .is_some_and(|next| next > end)
-                }) {
+                let remaining = deadline.map(|end| end.saturating_duration_since(Instant::now()));
+                if remaining.is_some_and(|left| left.is_zero()) {
                     return Err(last_transient.unwrap_or(GmailOtpError::NotFound));
                 }
+                let pause = remaining.map_or(POLL_EVERY, |left| left.min(POLL_EVERY));
                 // Stop before the token lapses rather than failing mid-poll.
-                if access.expires_within_at(crate::now_unix(), POLL_EVERY + Duration::from_secs(5))
-                {
+                if access.expires_within_at(crate::now_unix(), pause + Duration::from_secs(5)) {
                     return Err(GmailOtpError::Unauthorized);
                 }
-                self.transport.pause(POLL_EVERY).await;
+                self.transport.pause(pause).await;
             }
         }
     }
@@ -557,19 +576,38 @@ impl GmailClient {
             .split_once("://")
             .ok_or(GmailApiError::Malformed("bad token url"))?;
         let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-        let host = match authority.strip_prefix('[') {
-            Some(v6) => v6.split(']').next().unwrap_or_default(),
-            None => authority.split(':').next().unwrap_or_default(),
-        }
-        .to_ascii_lowercase();
-        // `127.` alone is not loopback: `127.evil.example` is a DNS name.
-        let loopback = matches!(host.as_str(), "localhost" | "::1")
-            || (host.starts_with("127.")
-                && host.split('.').count() == 4
-                && host
-                    .bytes()
-                    .all(|byte| byte.is_ascii_digit() || byte == b'.'));
-        let ok = !authority.contains('@')
+        // The port and anything after a bracketed host must be ones the
+        // transport will dial as written: `:99999`, `:abc` and
+        // `[::1]evil` otherwise pass here and fail on every refresh.
+        let valid_port = |port: &str| {
+            let significant = port.trim_start_matches('0');
+            !significant.is_empty()
+                && significant.len() <= 5
+                && port.bytes().all(|byte| byte.is_ascii_digit())
+                && significant
+                    .parse::<u32>()
+                    .is_ok_and(|port| (1..=65_535).contains(&port))
+        };
+        let (host, authority_ok) = match authority.strip_prefix('[') {
+            Some(v6) => match v6.split_once(']') {
+                Some((host, "")) => (host, true),
+                Some((host, rest)) => (host, rest.strip_prefix(':').is_some_and(valid_port)),
+                None => ("", false),
+            },
+            None => match authority.split_once(':') {
+                Some((host, port)) => (host, !port.contains(':') && valid_port(port)),
+                None => (authority, true),
+            },
+        };
+        let host = host.to_ascii_lowercase();
+        // `127.` alone is not loopback: `127.evil.example` is a DNS name,
+        // and `127.999.1.1` is no address at all.
+        let loopback = host == "localhost"
+            || host
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback());
+        let ok = authority_ok
+            && !authority.contains('@')
             && !url.contains(['?', '#', '\\'])
             && !url.bytes().any(|byte| byte <= b' ' || byte == 0x7f)
             && ((scheme.eq_ignore_ascii_case("https") && host == "oauth2.googleapis.com")
@@ -689,6 +727,16 @@ fn error_code(value: Option<&str>) -> Option<String> {
 }
 
 fn classify_error(status: u16, body: &Value) -> GmailApiError {
+    // The token endpoint names its failure in the body whatever status
+    // carries it (`invalid_client` commonly arrives as 401): checking
+    // the status first reported a misconfigured client as an expired
+    // token. Gmail API errors carry an object here, never this string,
+    // so the string form can only be the OAuth2 one.
+    match body.get("error").and_then(Value::as_str) {
+        Some("invalid_grant") => return GmailApiError::InvalidGrant,
+        Some("invalid_client") => return GmailApiError::InvalidClient,
+        _ => {}
+    }
     if status == 401 {
         return GmailApiError::Unauthorized;
     }
@@ -723,13 +771,9 @@ fn classify_error(status: u16, body: &Value) -> GmailApiError {
         }
         return GmailApiError::Forbidden { status: err_status };
     }
-    match body.get("error").and_then(Value::as_str) {
-        Some("invalid_grant") => GmailApiError::InvalidGrant,
-        Some("invalid_client") => GmailApiError::InvalidClient,
-        other => GmailApiError::Http {
-            status,
-            error: error_code(other),
-        },
+    GmailApiError::Http {
+        status,
+        error: error_code(body.get("error").and_then(Value::as_str)),
     }
 }
 
@@ -960,7 +1004,7 @@ mod tests {
         // With secret
         transport.push_json(
             200,
-            json!({ "access_token": "ya29.fresh", "expires_in": 3599 }),
+            json!({ "access_token": " ya29.fresh ", "expires_in": 3599 }),
         );
         let tok = client
             .refresh_token("r1", "cid", Some("csec"))
@@ -996,10 +1040,13 @@ mod tests {
             Some(GmailApiError::InvalidClient)
         );
 
+        // `invalid_client` commonly arrives as 401; the body's named
+        // failure wins over the status, or a misconfigured client is
+        // reported as an expired token.
         transport.push_json(401, json!({ "error": "invalid_client" }));
         assert_eq!(
             client.refresh_token("r", "c", None).await.err(),
-            Some(GmailApiError::Unauthorized)
+            Some(GmailApiError::InvalidClient)
         );
 
         transport.push_json(403, json!({ "error": { "status": "PERMISSION_DENIED" } }));
@@ -1059,7 +1106,9 @@ mod tests {
 
         let seen = transport.seen.lock().unwrap();
         assert_eq!(seen.len(), 3);
-        assert!(seen[0].url.contains(&format!("after%3A{since}")));
+        // `after:` is exclusive in Gmail search, so the query starts a
+        // second early; the message-date check keeps it exact.
+        assert!(seen[0].url.contains(&format!("after%3A{}", since - 1)));
         assert!(!seen.iter().any(|h| h.url.contains("/messages/m1")));
     }
 
@@ -1087,7 +1136,7 @@ mod tests {
         assert!(
             seen[0]
                 .url
-                .contains(&format!("after%3A{}", issued_at - CLOCK_SLACK_SECS))
+                .contains(&format!("after%3A{}", issued_at - CLOCK_SLACK_SECS - 1))
         );
     }
 
@@ -1174,16 +1223,20 @@ mod tests {
         let email = client.profile_email("tok").await.unwrap();
         assert_eq!(email.as_deref(), Some("a@vitapstudent.ac.in"));
 
+        // A blank address is no address, not an identity to compare.
+        transport.push_json(200, json!({ "emailAddress": "  " }));
+        assert_eq!(client.profile_email("tok").await.unwrap(), None);
+
         // Empty revoke is a no-op.
         client.revoke_token("").await.unwrap();
-        assert_eq!(transport.seen.lock().unwrap().len(), 1);
+        assert_eq!(transport.seen.lock().unwrap().len(), 2);
 
         transport.push_empty(200);
         client.revoke_token("r-tok").await.unwrap();
         let seen = transport.seen.lock().unwrap();
-        assert_eq!(seen.len(), 2);
-        assert_eq!(seen[1].url, REVOKE_URL);
-        assert_eq!(String::from_utf8_lossy(&seen[1].body), "token=r-tok");
+        assert_eq!(seen.len(), 3);
+        assert_eq!(seen[2].url, REVOKE_URL);
+        assert_eq!(String::from_utf8_lossy(&seen[2].body), "token=r-tok");
     }
 
     #[tokio::test]
@@ -1240,6 +1293,59 @@ mod tests {
         assert_eq!(err, GmailOtpError::Unauthorized);
     }
 
+    #[tokio::test]
+    async fn wait_for_otp_polls_once_more_at_a_non_multiple_deadline() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        struct FakeClock {
+            now: AtomicU64,
+            sleeps: Mutex<Vec<Duration>>,
+        }
+        impl VtopClock for FakeClock {
+            fn now_unix(&self) -> u64 {
+                self.now.load(Ordering::SeqCst)
+            }
+            fn sleep(&self, dur: Duration) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+                self.sleeps.lock().unwrap().push(dur);
+                self.now.fetch_add(dur.as_secs(), Ordering::SeqCst);
+                Box::pin(async {})
+            }
+        }
+
+        let clock = Arc::new(FakeClock {
+            now: AtomicU64::new(1_800_000_000),
+            sleeps: Mutex::new(Vec::new()),
+        });
+        let transport = Arc::new(MockTransport::default());
+        let client = GmailClient::new(transport.clone()).with_clock(clock.clone());
+        // Empty at 0/3/6/9s, found at the 10s deadline itself: the last
+        // sleep is the 1s remainder, not a give-up at 9s.
+        for _ in 0..4 {
+            transport.push_json(200, json!({ "messages": [] }));
+        }
+        transport.push_json(200, json!({ "messages": [{ "id": "m1" }] }));
+        transport.push_json(200, message_json("m1", 1_800_000_000_000, "112233"));
+        let access = GmailAccess {
+            access_token: "ya29.tok".into(),
+            delete_after_reading: false,
+            expires_at: Some(1_800_000_120),
+        };
+        let found = client
+            .wait_for_otp(&access, 1_800_000_000, Duration::from_secs(10), &HashSet::new())
+            .await
+            .unwrap();
+        assert_eq!(found.code, "112233");
+        assert_eq!(
+            *clock.sleeps.lock().unwrap(),
+            vec![
+                Duration::from_secs(3),
+                Duration::from_secs(3),
+                Duration::from_secs(3),
+                Duration::from_secs(1)
+            ]
+        );
+    }
+
     #[test]
     fn token_url_override_cannot_exfiltrate_the_grant() {
         let client = |url: &str| {
@@ -1256,11 +1362,17 @@ mod tests {
                 .checked_token_url()
                 .is_ok()
         );
+        let shown = format!("{:?}", client("https://user:secret@evil.example/token?t=secret"));
+        assert!(!shown.contains("secret"), "{shown}");
         for bad in [
             "https://evil.example/token",
             "http://oauth2.googleapis.com/token",
             "https://oauth2.googleapis.com@evil.example/token",
             "https://oauth2.googleapis.com/token?next=evil",
+            "https://oauth2.googleapis.com:99999/token",
+            "http://127.0.0.1:abc/token",
+            "http://[::1]evil/token",
+            "http://127.999.1.1/token",
         ] {
             assert!(client(bad).checked_token_url().is_err(), "{bad}");
         }

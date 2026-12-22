@@ -203,21 +203,25 @@ fn proxy_cache_key(hop: &Hop) -> String {
     let (path, query) = url.split_once('?').unwrap_or((url, ""));
     let body_str = String::from_utf8_lossy(&hop.body);
     let mut parts: Vec<String> = Vec::new();
-    if body_str.contains("Content-Disposition: form-data;") {
-        // Multipart form (marks, exams, grades): extract non-volatile field name=value pairs.
-        for chunk in body_str.split("name=\"") {
-            let Some((name, rest)) = chunk.split_once('"') else {
-                continue;
-            };
-            if matches!(name, "_csrf" | "nocache" | "x") {
-                continue;
-            }
-            if let Some((_, after)) = rest.split_once("\r\n\r\n") {
-                // No trim: values differing only in surrounding whitespace
-                // are different requests and must not share an entry.
-                let val = after.split("\r\n--").next().unwrap_or("");
-                parts.push(format!("m{name}={val}"));
-            }
+    // Multipart is what the header says, never a substring of the body: a
+    // urlencoded value containing "Content-Disposition: form-data;" used to
+    // switch parsing and drop every field, so different requests shared a
+    // key and a 304 could answer one with another's body.
+    let content_type = hop
+        .headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("content-type"))
+        .map(|(_, value)| value.as_str())
+        .unwrap_or_default();
+    if content_type
+        .to_ascii_lowercase()
+        .starts_with("multipart/form-data")
+    {
+        match multipart_parts(content_type, &body_str) {
+            Some(fields) => parts.extend(fields),
+            // No usable boundary: the whole body is the identity. Exact, and
+            // the cache's key cap keeps a large one out.
+            None => parts.push(format!("m{body_str}")),
         }
     } else {
         for pair in body_str.split('&') {
@@ -241,7 +245,10 @@ fn proxy_cache_key(hop: &Hop) -> String {
         }
         parts.push(format!("q{pair}"));
     }
-    parts.sort();
+    // Order is kept, not sorted: with a repeated field name the server may
+    // take the first, so `sem=A&sem=B` and `sem=B&sem=A` are different
+    // requests and must not share an entry. (A reordered form merely
+    // misses the cache.)
     // Length-prefixed, source-tagged parts: a plain `&` join let one
     // request's single field (`a=b&c=d`, or a body field spelled like a
     // query pair) collide with another request's two fields, so a 304
@@ -257,6 +264,56 @@ fn proxy_cache_key(hop: &Hop) -> String {
         key.push_str(&format!("{}:{};", part.len(), part));
     }
     key
+}
+
+/// A multipart body's non-volatile `name=value` fields, split on the
+/// header's own boundary: splitting on `name="`/`\r\n--` instead truncated
+/// a value containing those bytes and invented fields from them, so two
+/// different bodies could share a key. `None` without a usable boundary.
+fn multipart_parts(content_type: &str, body: &str) -> Option<Vec<String>> {
+    let boundary = content_type.split(';').skip(1).find_map(|param| {
+        let (name, value) = param.split_once('=')?;
+        name.trim()
+            .eq_ignore_ascii_case("boundary")
+            .then(|| value.trim().trim_matches('"'))
+    })?;
+    if boundary.is_empty() || boundary.len() > 70 {
+        return None;
+    }
+    let delimiter = format!("--{boundary}");
+    let mut parts = Vec::new();
+    for chunk in body.split(&delimiter).skip(1) {
+        // The closing delimiter's chunk starts with `--`; the preamble was
+        // skipped above. Each part is `\r\n` headers `\r\n\r\n` value `\r\n`.
+        let Some(chunk) = chunk.strip_prefix("\r\n") else {
+            continue;
+        };
+        let Some((headers, value)) = chunk.split_once("\r\n\r\n") else {
+            continue;
+        };
+        let Some(name) = headers.lines().find_map(|line| {
+            let (kind, rest) = line.split_once(':')?;
+            if !kind.trim().eq_ignore_ascii_case("content-disposition") {
+                return None;
+            }
+            rest.split(';').find_map(|param| {
+                let (key, value) = param.split_once('=')?;
+                key.trim()
+                    .eq_ignore_ascii_case("name")
+                    .then(|| value.trim().trim_matches('"'))
+            })
+        }) else {
+            continue;
+        };
+        if matches!(name, "_csrf" | "nocache" | "x") {
+            continue;
+        }
+        // No trim beyond the delimiter's own CRLF: values differing only in
+        // surrounding whitespace are different requests.
+        let value = value.strip_suffix("\r\n").unwrap_or(value);
+        parts.push(format!("m{name}={value}"));
+    }
+    Some(parts)
 }
 
 /// The core's route state ([`Shared::routes`]).
@@ -360,6 +417,22 @@ pub(crate) fn forget(shared: &Shared) {
     }
 }
 
+/// Back to Direct for good, persisted: sharing the registration number
+/// stopped (or the account was deleted), so VTOP hops must not keep going
+/// through the server's proxy — [`forget`] alone is in-memory and the next
+/// start would re-choose the saved Proxy. The proxy's URL and cached page
+/// bodies go too.
+pub(crate) fn reset_to_direct(core: &Core) {
+    core.write_plain(
+        FILE,
+        &Stored {
+            route: Route::Direct,
+        },
+    );
+    core.remove_file(PROXY_FILE);
+    forget(&core.shared);
+}
+
 impl Core {
     /// With the Proxy route chosen, the proxy's URL from the server when none is kept or it is
     /// [`PROXY_KEEP_SECS`] old; a server without one leaves the route to fail over to Direct.
@@ -370,7 +443,18 @@ impl Core {
         let now = self.shared.unix_now();
         let server = self.forwarding_server();
         {
-            let state = self.shared.routes();
+            let mut state = self.shared.routes();
+            // Another server's proxy is not this server's to trust: drop it
+            // before asking, so a failed fetch cannot leave `Routed` sending
+            // VTOP cookies to the old server's proxy. (A stale URL from
+            // this same server stays in use until it can be asked again.)
+            if state
+                .proxy
+                .as_ref()
+                .is_some_and(|proxy| proxy.server != server)
+            {
+                state.proxy = None;
+            }
             if state.plan.chosen() != Route::Proxy
                 || state.proxy.as_ref().is_some_and(|proxy| {
                     proxy.server == server
@@ -481,9 +565,10 @@ fn reorigin(value: &str, from: &str, to: &str) -> String {
 enum ProxyTry {
     /// Proxy answered for VTOP (including VTOP's own HTML 5xx).
     Answered(vtop_client::client::HopResponse),
-    /// Proxy returned a JSON `502`–`504` (`vtop_unreachable` / `vtop_timeout`), proving the phone
-    /// has internet. Try Direct in case only the proxy is blocked; if Direct fails to connect too,
-    /// keep this outage response so VTOP isn't misreported as "No internet".
+    /// Proxy returned a `502`–`504` (`vtop_unreachable` / `vtop_timeout`, or the proxy
+    /// platform's own HTML error page), proving the phone has internet. Try Direct in case
+    /// only the proxy is blocked; if Direct fails to connect too, keep this outage response
+    /// so VTOP isn't misreported as "No internet".
     ProxyOutage(vtop_client::client::HopResponse),
     /// Proxy could not be reached or had a cache miss on `304`; fall back to Direct normally.
     Fallback,
@@ -521,13 +606,11 @@ impl Routed {
             }
         }
         match self.0.send(proxied).await {
-            // The proxy's own errors are JSON; VTOP's are HTML.
-            Ok(mut response)
-                if matches!(response.status, 502..=504)
-                    && response
-                        .header("content-type")
-                        .is_some_and(|kind| kind.contains("json")) =>
-            {
+            // A gateway status is an outage whoever minted it: the proxy's
+            // JSON, its platform's HTML error page, or VTOP's own 502
+            // relayed. Direct settles which — and only a Direct success
+            // skips the proxy, so a VTOP outage benches nothing.
+            Ok(mut response) if matches!(response.status, 502..=504) => {
                 response.url = reorigin(&response.url, proxy, DEFAULT_BASE_URL);
                 warn!(status = response.status, "proxy returned error");
                 ProxyTry::ProxyOutage(response)

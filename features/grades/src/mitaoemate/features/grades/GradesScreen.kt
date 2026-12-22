@@ -147,7 +147,7 @@ fun GradesScreen() {
                     expanded = expanded,
                     onToggle = { key ->
                         val open = key !in expanded
-                        expanded = if (open) expanded + key else expanded - key
+                        expanded = if (open) expanded + key else expanded.filterNot { it == key }
                         scope.launch {
                             val what = if (open) "expand" else "collapse"
                             flow("grades.$what") { id -> Log.info("ui.grades", "$what $key", id, mapOf("course" to key)) }
@@ -166,7 +166,7 @@ fun GradesScreen() {
                     expanded = historyOpen,
                     onToggle = { key ->
                         val open = key !in historyOpen
-                        historyOpen = if (open) historyOpen + key else historyOpen - key
+                        historyOpen = if (open) historyOpen + key else historyOpen.filterNot { it == key }
                         scope.launch {
                             val what = if (open) "expand" else "collapse"
                             flow("grades.history.$what") { id -> Log.info("ui.grades", "history $what $key", id, mapOf("course" to key)) }

@@ -27,28 +27,39 @@ import mitaoemate.observability.logAction
 fun SemesterPicker(selected: String, feature: String, onSelect: (String) -> Unit) {
     if (!Settings.current.semesterPicker) return
     val semesters = SemesterChoice.semesters?.items.orEmpty()
-    val shown = semesters.firstOrNull { it.id == selected } ?: return
-    val picked = semesters.firstOrNull { it.id == SemesterChoice.selected }
-    val strings = appStrings
+    // Remembered before the shown check: a refresh that empties the list (or
+    // drops the shown semester) under the open sheet made shown null, and
+    // returning there unmounted the sheet outright — the empty-list message
+    // below could never render. Keeping `open` alive lets the sheet stay up
+    // and say so. A blank id never matches: selected "" means none chosen,
+    // not "the blank-id row".
     var open by remember { mutableStateOf(false) }
     val haptics = rememberHaptics()
-    val label = listOf(shortSemesterName(shown), shown.note.trim()).filter { it.isNotBlank() }.joinToString(" ")
-    // By id, not whole-row equality: a refresh that only rewords the note
-    // must not paint the current semester as "another" one.
-    val color = if (shown.id == picked?.id) MaterialTheme.colorScheme.onSurfaceVariant else AppTheme.tones.accentTone.base
-    Row(
-        Modifier
-            .minimumInteractiveComponentSize() // row was ~37dp tall (P1 #10)
-            .padding(horizontal = Space.sm)
-            .clip(MaterialTheme.shapes.small)
-            .clickable(onClickLabel = strings.showAnotherSemester, role = Role.Button) { haptics.tick(); open = true }
-            .padding(horizontal = Space.sm, vertical = 6.dp)
-            .testTag("$feature.semester"),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(Space.xs),
-    ) {
-        Text(label, style = MaterialTheme.typography.titleMedium, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Icon(Lucide.ChevronDown, null, Modifier.size(18.dp), tint = color)
+    val shown = semesters.firstOrNull { it.id.isNotBlank() && it.id == selected }
+    val picked = semesters.firstOrNull { it.id.isNotBlank() && it.id == SemesterChoice.selected }
+    val strings = appStrings
+    if (shown == null && !open) return
+    if (shown != null) {
+        val label = listOf(shortSemesterName(shown), shown.note.trim()).filter { it.isNotBlank() }.joinToString(" ")
+        // By id, not whole-row equality: a refresh that only rewords the note
+        // must not paint the current semester as "another" one. No picked row
+        // (none chosen, or it left the list) is not "another" either: there is
+        // no current semester for this one to differ from.
+        val color = if (picked == null || shown.id == picked.id) MaterialTheme.colorScheme.onSurfaceVariant else AppTheme.tones.accentTone.base
+        Row(
+            Modifier
+                .minimumInteractiveComponentSize() // row was ~37dp tall (P1 #10)
+                .padding(horizontal = Space.sm)
+                .clip(MaterialTheme.shapes.small)
+                .clickable(onClickLabel = strings.showAnotherSemester, role = Role.Button) { haptics.tick(); open = true }
+                .padding(horizontal = Space.sm, vertical = 6.dp)
+                .testTag("$feature.semester"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Space.xs),
+        ) {
+            Text(label, style = MaterialTheme.typography.titleMedium, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Icon(Lucide.ChevronDown, null, Modifier.size(18.dp), tint = color)
+        }
     }
     if (!open) return
     AppSheet({ open = false }, "$feature.semester.sheet", rememberAppSheetState(halfStop = true)) {
@@ -60,7 +71,7 @@ fun SemesterPicker(selected: String, feature: String, onSelect: (String) -> Unit
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        if (semesters.isEmpty()) {
+        if (semesters.none { it.id.isNotBlank() }) {
             // The list emptied under the open sheet (a refresh): say so,
             // not a header over blank space (SemesterSheet already does).
             Text(

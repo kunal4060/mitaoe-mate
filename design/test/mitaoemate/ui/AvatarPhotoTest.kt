@@ -18,11 +18,11 @@ class AvatarPhotoTest {
         // Decompression bomb: a tiny file claiming 30000x30000 decodes at most 1024px a side.
         // Ceiling division, as BitmapFactory rounds the decoded side up: floor
         // division here would pass a sample size that decodes past the cap.
-        val bomb = AvatarPhoto.decodeSampleSize(30_000, 30_000)
-        assertTrue((30_000 + bomb - 1) / bomb <= AvatarPhoto.MAX_DECODE_SIDE)
+        // Exact, not just bounded: an over-sampling regression (sample x4 per
+        // step) satisfies every <= cap bound while decoding a blurry avatar.
+        assertEquals(32, AvatarPhoto.decodeSampleSize(30_000, 30_000))
         // Extreme aspect is bounded by its long side, not its short one.
-        val panorama = AvatarPhoto.decodeSampleSize(100_000, 256)
-        assertTrue((100_000 + panorama - 1) / panorama <= AvatarPhoto.MAX_DECODE_SIDE)
+        assertEquals(128, AvatarPhoto.decodeSampleSize(100_000, 256))
     }
 
     @Test
@@ -30,11 +30,9 @@ class AvatarPhotoTest {
         assertNull(AvatarPhoto.decodeTargetSize(512, 512))
         assertNull(AvatarPhoto.decodeTargetSize(600, 400))
         assertEquals(682 to 512, AvatarPhoto.decodeTargetSize(4000, 3000))
-        val bomb = AvatarPhoto.decodeTargetSize(30_000, 30_000)!!
-        assertTrue(maxOf(bomb.first, bomb.second) <= AvatarPhoto.MAX_DECODE_SIDE)
-        val panorama = AvatarPhoto.decodeTargetSize(100_000, 256)!!
-        assertTrue(panorama.first <= AvatarPhoto.MAX_DECODE_SIDE)
-        assertTrue(panorama.second >= 1)
+        // Exact for the same reason: bounds alone pass a target shrunk to 1x1.
+        assertEquals(512 to 512, AvatarPhoto.decodeTargetSize(30_000, 30_000))
+        assertEquals(1024 to 2, AvatarPhoto.decodeTargetSize(100_000, 256))
     }
 
     @Test

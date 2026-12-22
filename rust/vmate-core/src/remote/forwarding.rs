@@ -24,7 +24,7 @@ use vmate_shared::mail_seal;
 use vtop_client::spec;
 use vtop_client::types::StudentProfile;
 
-use crate::remote::backend::Kind;
+use crate::remote::backend::{Kind, auth};
 use crate::{Core, PAGES, Slot, traced, traced_sync};
 
 pub(crate) const FILE: &str = "forwarding.json";
@@ -56,7 +56,29 @@ fn string_field(body: &Value, key: &str) -> Result<String, CoreError> {
     body[key]
         .as_str()
         .map(str::trim)
-        .filter(|value| !value.is_empty() && value.len() <= 512)
+        // Id/address are single tokens: internal whitespace or control
+        // characters (a newline riding into the Gmail filter instructions
+        // the address is shown in) are not ours.
+        .filter(|value| {
+            !value.is_empty()
+                && value.len() <= 512
+                && !value.chars().any(|c| {
+                    c.is_whitespace()
+                        || c.is_control()
+                        // Bidi/zero-width format characters could make the
+                        // address shown in the Gmail filter instructions read
+                        // as a different address than the one copied.
+                        || matches!(
+                            c,
+                            '\u{061c}'
+                                | '\u{180e}'
+                                | '\u{200b}'..='\u{200f}'
+                                | '\u{202a}'..='\u{202e}'
+                                | '\u{2060}'..='\u{206f}'
+                                | '\u{feff}'
+                        )
+                })
+        })
         .map(str::to_string)
         .ok_or_else(|| CoreError::Other {
             reason: "Something went wrong talking to MITAOE Mate. Try again in a moment.".into(),
@@ -102,10 +124,25 @@ impl Core {
                     json!({}),
                 )
                 .await??;
+            let id = string_field(&body, "id")?;
+            let address = match string_field(&body, "address") {
+                Ok(address) => address,
+                Err(error) => {
+                    // This install joined the address on the server, but the
+                    // answer naming it was unreadable: queue the leave, or it
+                    // stays live with no local record.
+                    self.queue_leave_of(&Mailbox {
+                        server,
+                        id,
+                        address: String::new(),
+                    });
+                    return Err(error);
+                }
+            };
             let mailbox = Mailbox {
                 server,
-                id: string_field(&body, "id")?,
-                address: string_field(&body, "address")?,
+                id,
+                address,
             };
             self.save_new_mailbox(&slot, mailbox)?;
             self.settings.set(SettingChange::OtpSource {
@@ -370,7 +407,13 @@ impl Core {
                 return Err(CoreError::NotSignedIn);
             };
             if self.mailbox_state() != MailboxState::Off {
-                info!("set up meanwhile");
+                // This install joined `mailbox` on the server but keeps the
+                // address set up meanwhile: queue the joined one to leave, or
+                // it stays live (and keeps receiving forwarded OTPs) with no
+                // local record. A queued leave of the now-active address is
+                // dropped by `leave_queued`, so the same-address race is safe.
+                info!("set up meanwhile: joined address queued to leave");
+                self.queue_leave_of(&mailbox);
                 false
             } else {
                 // A progress file left for this id (a crash, or an older app) isn't this setup's.
@@ -423,12 +466,28 @@ impl Core {
             info!("the student has no address any more");
             return Ok(RejoinOutcome::NoAddress);
         }
+        let server = self.forwarding_server();
+        let id = string_field(&body, "id")?;
+        let address = match string_field(&body, "address") {
+            Ok(address) => address,
+            Err(error) => {
+                // Joined on the server but unreadable here: queue the leave
+                // (a queued leave of the now-active address is dropped).
+                self.queue_leave_of(&Mailbox {
+                    server,
+                    id,
+                    address: String::new(),
+                });
+                return Err(error);
+            }
+        };
         let to = Mailbox {
-            server: self.forwarding_server(),
-            id: string_field(&body, "id")?,
-            address: string_field(&body, "address")?,
+            server,
+            id,
+            address,
         };
         let mut applied = false;
+        let joined = to.clone();
         self.update_mailbox(|state| {
             let (next, outcome) = state.rejoined(from, to);
             match outcome {
@@ -445,7 +504,13 @@ impl Core {
             info!("forwarding address rejoined");
             Ok(RejoinOutcome::Joined)
         } else {
-            info!("forwarding changed meanwhile, not rejoined");
+            // The server joined this install to `joined` but local state
+            // moved on meanwhile (e.g. forwarding was turned off during the
+            // call): without a queued leave the address stays live and
+            // keeps receiving forwarded OTPs with no local record. A queued
+            // leave of the now-active address is dropped by `leave_queued`.
+            info!("forwarding changed meanwhile: joined address queued to leave");
+            self.queue_leave_of(&joined);
             Ok(RejoinOutcome::Later)
         }
     }
@@ -502,7 +567,28 @@ impl Core {
         let mut done = Vec::new();
         for leave in queue {
             let active = self.mailbox_state();
-            match decide_queued_leave(&leave, active.id(), &current_server) {
+            // Servers compare normalised, as everywhere else identity is kept:
+            // the domain's trim-and-slashes comparison read the same server
+            // retyped in another case (or with its default port / a trailing
+            // dot) as a different one, and the queued leave was dropped — the
+            // old address stayed live, still receiving forwarded OTPs. The
+            // active id likewise only counts on the leave's own server.
+            let active_id = active
+                .mailbox()
+                .filter(|mailbox| {
+                    auth::normalize_server(&mailbox.server)
+                        == auth::normalize_server(&leave.server)
+                })
+                .map(|mailbox| mailbox.id.as_str());
+            let normalized = LeaveEntry {
+                server: auth::normalize_server(&leave.server),
+                id: leave.id.clone(),
+            };
+            match decide_queued_leave(
+                &normalized,
+                active_id,
+                &auth::normalize_server(&current_server),
+            ) {
                 QueuedLeaveAction::DropActive => {
                     done.push(leave);
                     continue;
@@ -757,8 +843,16 @@ impl Core {
         let update = InboxUpdate {
             kept_confirmation,
             latest: latest.clone(),
-            confirmed_at: inbox.get("confirmedAt").and_then(Value::as_i64),
-            last_otp_at: inbox.get("lastOtpAt").and_then(Value::as_i64),
+            // 0/negative is a server spelling "none", not a confirmation at
+            // the epoch advancing the setup sheet.
+            confirmed_at: inbox
+                .get("confirmedAt")
+                .and_then(Value::as_i64)
+                .filter(|at| *at > 0),
+            last_otp_at: inbox
+                .get("lastOtpAt")
+                .and_then(Value::as_i64)
+                .filter(|at| *at > 0),
         };
         self.update_mailbox(|state| state.apply_inbox(id, &update));
         latest

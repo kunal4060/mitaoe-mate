@@ -121,9 +121,14 @@ impl<F: Fn(&str) -> Option<String>> EnvConfig<F> {
         }
         let host_port = authority.rsplit('@').next().unwrap_or_default();
         let valid_port = |digits: &str| {
-            !digits.is_empty()
+            // Leading zeros carry no value (`:00080` is port 80 to the
+            // URL parser); parsing them as u16 overflowed on a long
+            // run of zeros and refused a usable URL at start-up.
+            let significant = digits.trim_start_matches('0');
+            !significant.is_empty()
+                && significant.len() <= 5
                 && digits.bytes().all(|byte| byte.is_ascii_digit())
-                && digits.parse::<u16>().is_ok_and(|port| port != 0)
+                && significant.parse::<u16>().is_ok_and(|port| port != 0)
         };
         let host = if let Some(v6) = host_port.strip_prefix('[') {
             match v6.split_once(']') {
@@ -141,6 +146,22 @@ impl<F: Fn(&str) -> Option<String>> EnvConfig<F> {
         if host.is_empty() || host.contains(['[', ']']) {
             return Err(invalid());
         }
+        // Dot segments (`.` / `..`, including the `%2e` spellings the
+        // URL parser also treats as dots) are normalised away when a
+        // caller appends its path, so the request would land outside
+        // the base as written: `https://host/api/..` + `/seal`
+        // resolves to `/seal`, not `/api/../seal`.
+        if let Some((_, path)) = rest.split_once('/') {
+            let dot_segment = path.split('/').any(|segment| {
+                matches!(
+                    segment.to_ascii_lowercase().replace("%2e", ".").as_str(),
+                    "." | ".."
+                )
+            });
+            if dot_segment {
+                return Err(invalid());
+            }
+        }
         if host_port.starts_with('[') {
             // Bracketed means an IPv6 literal: `[not-an-ip]` passed the
             // old non-empty check and only failed per request.
@@ -157,7 +178,12 @@ impl<F: Fn(&str) -> Option<String>> EnvConfig<F> {
             // address in a spelling Rust rejects (`999.1.1.1`,
             // `0177.0.0.1`, `0x7f000001`, a bare integer).
             let labels: Vec<&str> = host.split('.').collect();
-            let numeric = host
+            // A single trailing dot is the root label, as accepted for
+            // reg-names below: `127.0.0.1.` is the same IPv4 host, not
+            // a malformed one. The octal/hex spellings stay refused
+            // (`0177.0.0.1.` still does not parse as IPv4 here).
+            let host_no_dot = host.strip_suffix('.').unwrap_or(host);
+            let numeric = host_no_dot
                 .bytes()
                 .all(|byte| byte.is_ascii_digit() || byte == b'.');
             let hex_label = labels.iter().any(|label| {
@@ -173,8 +199,18 @@ impl<F: Fn(&str) -> Option<String>> EnvConfig<F> {
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_'))
                 || host.starts_with('.')
                 || host.contains("..")
+                // DNS limits the URL parser does not enforce: a label
+                // over 63 bytes or a host over 253 only fails later,
+                // per request, in the resolver. A single trailing dot
+                // (the root label) is not an empty label.
+                || host.strip_suffix('.').unwrap_or(host).len() > 253
+                || host
+                    .strip_suffix('.')
+                    .unwrap_or(host)
+                    .split('.')
+                    .any(|label| label.is_empty() || label.len() > 63)
                 || hex_label
-                || (numeric && host.parse::<Ipv4Addr>().is_err())
+                || (numeric && host_no_dot.parse::<Ipv4Addr>().is_err())
             {
                 return Err(invalid());
             }
@@ -247,11 +283,13 @@ pub async fn bind_dual_stack(listen: SocketAddr) -> std::io::Result<TcpListener>
 /// Completes on SIGINT (Ctrl-C) or SIGTERM (Unix) for graceful server shutdown.
 pub async fn shutdown_signal() {
     let ctrl_c = async {
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "an error ends the wait, as a ctrl-c would"
-        )]
-        let _ = tokio::signal::ctrl_c().await;
+        // A registration error is not a shutdown request: treating it
+        // as one would exit a healthy server at start-up. Wait
+        // forever instead, as the SIGTERM branch below does, and let
+        // the other signal (or the platform) end the process.
+        if tokio::signal::ctrl_c().await.is_err() {
+            std::future::pending::<()>().await;
+        }
     };
     #[cfg(unix)]
     let terminate = async {
@@ -294,6 +332,7 @@ mod tests {
             ("ZERO_PORT_URL", "https://example.test:0"),
             ("UPPER_URL", "HTTPS://example.test/"),
             ("V6_URL", "http://[::1]:8080/"),
+            ("IPV4_DOT_URL", "http://127.0.0.1.:8080/"),
             // 16 characters, 32 bytes: under the character floor.
             ("MULTIBYTE_TOKEN", "éééééééééééééééé"),
         ]);
@@ -333,6 +372,12 @@ mod tests {
         }
         assert_eq!(env.http_url("UPPER_URL").unwrap(), "HTTPS://example.test");
         assert_eq!(env.http_url("V6_URL").unwrap(), "http://[::1]:8080");
+        // The root-label dot accepted on a reg-name is accepted on an
+        // IPv4 host too.
+        assert_eq!(
+            env.http_url("IPV4_DOT_URL").unwrap(),
+            "http://127.0.0.1.:8080"
+        );
         assert_eq!(
             env.token("MULTIBYTE_TOKEN").unwrap_err().0,
             "MULTIBYTE_TOKEN must be at least 32 characters"
@@ -377,11 +422,21 @@ mod tests {
             // the URL parser IDNA-converts them to a different host.
             ("UNICODE_HOST_URL", "https://\u{0435}xample.test/"),
             ("SUPERSCRIPT_HOST_URL", "https://example\u{00b2}.test/"),
+            ("DOT_SEGMENT_URL", "https://example.test/api/../admin"),
+            ("ENCODED_DOT_URL", "https://example.test/%2e%2e/admin"),
+            (
+                "LEADING_ZERO_PORT_URL",
+                "https://example.test:00000000000000000080/",
+            ),
         ]);
         let exact_token = "a".repeat(32);
         let non_ascii_token = "é".repeat(32);
         let zero_width_token = format!("{}\u{200b}", "a".repeat(32));
+        let long_label_url = format!("https://{}.test/", "a".repeat(64));
+        let long_host_url = format!("https://{}/", ["a".repeat(63); 4].join("."));
         let env = EnvConfig::from_lookup(|name| match name {
+            "LONG_LABEL_URL" => Some(long_label_url.clone()),
+            "LONG_HOST_URL" => Some(long_host_url.clone()),
             "EXACT_TOKEN" => Some(exact_token.clone()),
             "NON_ASCII_TOKEN" => Some(non_ascii_token.clone()),
             "ZERO_WIDTH_TOKEN" => Some(zero_width_token.clone()),
@@ -416,6 +471,10 @@ mod tests {
             "EMPTY_LABEL_URL",
             "UNICODE_HOST_URL",
             "SUPERSCRIPT_HOST_URL",
+            "DOT_SEGMENT_URL",
+            "ENCODED_DOT_URL",
+            "LONG_LABEL_URL",
+            "LONG_HOST_URL",
         ] {
             assert_eq!(
                 env.http_url(bad).unwrap_err().0,
@@ -423,6 +482,11 @@ mod tests {
                 "{bad}"
             );
         }
+        // A long run of leading zeros is still port 80.
+        assert_eq!(
+            env.http_url("LEADING_ZERO_PORT_URL").unwrap(),
+            "https://example.test:00000000000000000080"
+        );
         // 32 printable ASCII characters meet the floor exactly.
         assert_eq!(env.token("EXACT_TOKEN").unwrap().chars().count(), 32);
         // Long enough, but whitespace, non-ASCII or a zero-width

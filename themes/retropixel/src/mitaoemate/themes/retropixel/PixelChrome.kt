@@ -2,6 +2,7 @@ package mitaoemate.themes.retropixel
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
@@ -30,8 +31,17 @@ private const val DITHER_CELLS = 11
 @Composable
 internal fun PixelShadowIcon(icon: ImageVector, contentDescription: String?, modifier: Modifier, tint: Color) {
     val scheme = MaterialTheme.colorScheme
-    val ink = if (scheme.surface.luminance() < 0.5f) Color.Black else scheme.onSurface
-    Box(modifier, propagateMinConstraints = true) {
+    // A black shadow on a pure-black OLED surface is invisible; the pack's
+    // surface hard shadow already swaps to the primary there.
+    val ink = when {
+        scheme.surface.luminance() < 0.005f -> scheme.primary
+        scheme.surface.luminance() < 0.5f -> Color.Black
+        else -> scheme.onSurface
+    }
+    // matchParentSize children do not size the Box: without a size in the
+    // caller's modifier the icon would collapse to 0dp instead of Icon's
+    // 24dp default that every other pack's ThemedIcon keeps.
+    Box(modifier.defaultMinSize(minWidth = 24.dp, minHeight = 24.dp), propagateMinConstraints = true) {
         // Shadow follows the tint's alpha: a faded/hidden icon must not leave a solid shadow.
         if (tint.alpha > 0.01f) {
             Icon(
@@ -63,7 +73,9 @@ internal fun PixelTopBarRule(modifier: Modifier) {
     Canvas(modifier.fillMaxWidth().height(4.dp)) {
         val u = 2.dp.toPx().roundToInt().toFloat().coerceAtLeast(1f)
         val w = size.width
-        if (w < u * 8f) return@Canvas
+        // An unbounded width would send the dither start and end ticks to
+        // infinity; the Nothing header rule guards the same case.
+        if (!w.isFinite() || w < u * 8f) return@Canvas
         val cell = Size(u, u)
 
         drawRect(ink, Offset.Zero, Size(w, u))

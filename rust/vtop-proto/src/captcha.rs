@@ -32,7 +32,9 @@ pub fn solve_data_url(data_url: &str) -> Result<String, String> {
     }
     let (_, image_base64) = data_url
         .split_once(',')
-        .filter(|(header, _)| header.starts_with("data:image/") && header.contains(";base64"))
+        .filter(|(header, _)| {
+            header.starts_with("data:image/") && header.ends_with(";base64")
+        })
         .ok_or_else(|| "Unsupported CAPTCHA image data URL".to_string())?;
     let raw = base64(image_base64.as_bytes())
         .ok_or_else(|| "CAPTCHA image is not valid base64".to_string())?;
@@ -97,8 +99,16 @@ fn solve(image: &jpeg::Image) -> Result<String, String> {
         .split_at_checked(INPUTS * LABELS.len())
         .ok_or_else(|| "Embedded CAPTCHA model is truncated".to_string())?;
 
+    let blocks = saturation(&image.rgb);
+    // The model reads saturation only, so an image with none anywhere (a
+    // grayscale CAPTCHA, say) gives every block all-zero features and the
+    // same bias-only guess whatever the characters are. Refuse it so the
+    // caller fetches a fresh CAPTCHA instead of submitting that guess.
+    if blocks.iter().flatten().all(|value| *value == 0.0) {
+        return Err("CAPTCHA image has no colour saturation to read".to_string());
+    }
     let mut output = String::with_capacity(6);
-    for block in saturation(&image.rgb) {
+    for block in blocks {
         let bits = threshold(&block);
         let scores = dense(&bits, weights, biases);
         let best = scores
@@ -212,12 +222,17 @@ mod jpeg {
         pos: usize,
         acc: u32,
         count: u32,
+        /// Set once a bit had to be fabricated because the entropy data
+        /// ended (EOF or a marker): the scan is truncated, and decoding
+        /// on zero bits would invent pixels and a CAPTCHA guess.
+        exhausted: bool,
     }
 
     impl Bits<'_> {
         fn bit(&mut self) -> i32 {
             if self.count == 0 {
-                // A marker ends the entropy data; past it, read zeros.
+                // A marker ends the entropy data; past it there are no
+                // real bits, so flag exhaustion instead of inventing some.
                 let byte = match self.data.get(self.pos..self.pos + 2) {
                     Some([0xFF, 0x00]) => {
                         self.pos += 2;
@@ -227,7 +242,22 @@ mod jpeg {
                         self.pos += 1;
                         byte
                     }
-                    _ => 0,
+                    // A lone final byte (no EOI after it) is still entropy
+                    // data; only a lone `0xFF` can be a truncated marker.
+                    None => match self.data.get(self.pos) {
+                        Some(&byte) if byte != 0xFF => {
+                            self.pos += 1;
+                            byte
+                        }
+                        _ => {
+                            self.exhausted = true;
+                            0
+                        }
+                    },
+                    _ => {
+                        self.exhausted = true;
+                        0
+                    }
                 };
                 self.acc = u32::from(byte);
                 self.count = 8;
@@ -236,22 +266,30 @@ mod jpeg {
             ((self.acc >> self.count) & 1) as i32
         }
 
-        fn receive_extend(&mut self, size: u8) -> i32 {
+        fn receive_extend(&mut self, size: u8) -> Result<i32, &'static str> {
             let mut value = 0;
             for _ in 0..size {
-                value = (value << 1) | self.bit();
+                let bit = self.bit();
+                if self.exhausted {
+                    return Err("truncated scan");
+                }
+                value = (value << 1) | bit;
             }
-            if size > 0 && value < 1 << (size - 1) {
+            Ok(if size > 0 && value < 1 << (size - 1) {
                 value - (1 << size) + 1
             } else {
                 value
-            }
+            })
         }
 
         fn decode(&mut self, table: &Huffman) -> Result<u8, &'static str> {
             let mut code = 0;
             for &(first, end, index) in table.lengths.iter().skip(1) {
-                code = (code << 1) | self.bit();
+                let bit = self.bit();
+                if self.exhausted {
+                    return Err("truncated scan");
+                }
+                code = (code << 1) | bit;
                 if code < end {
                     return table
                         .values
@@ -287,6 +325,11 @@ mod jpeg {
                 Some([0xFF, marker]) => *marker,
                 _ => return Err("expected a marker"),
             };
+            // EOI is a standalone marker with no length field; reading one
+            // would report a clean `FF D9` ending as "truncated".
+            if marker == 0xD9 {
+                return Err("no image data");
+            }
             let length = u16_at(data, pos + 2)?;
             if length < 2 {
                 return Err("bad segment length");
@@ -426,6 +469,12 @@ mod jpeg {
                     if segment.len() != 1 + 2 * count + 3 {
                         return Err("bad scan header");
                     }
+                    // Baseline sequential scans cover every coefficient:
+                    // Ss=0, Se=63, Ah=Al=0. Anything else is a progressive
+                    // or lossless scan this decoder would misread as one.
+                    if segment.get(1 + 2 * count..) != Some(&[0, 63, 0][..]) {
+                        return Err("unsupported scan parameters");
+                    }
                     let specs = segment.get(1..1 + 2 * count).ok_or("truncated")?;
                     let mut seen: Vec<u8> = Vec::new();
                     for &[id, tables] in specs.as_chunks::<2>().0 {
@@ -452,6 +501,7 @@ mod jpeg {
                         pos: pos + 2 + length,
                         acc: 0,
                         count: 0,
+                        exhausted: false,
                     };
                     scan(
                         &mut components,
@@ -465,7 +515,6 @@ mod jpeg {
                     )?;
                     return Ok(convert(&mut components, width, height));
                 }
-                0xD9 => return Err("no image data"),
                 _ => {} // APPn, COM, ...
             }
             pos += 2 + length;
@@ -500,16 +549,36 @@ mod jpeg {
             c.stride = mcu_x * c.h * 8;
             c.plane = vec![0; c.stride * mcu_y * c.v * 8];
         }
+        // A component whose quantisation table was never sent (all-zero
+        // default) or carries a zero step is not a decodable frame:
+        // it would flatten to a grey plane and a guessed answer.
+        if components.iter().any(|c| {
+            quant
+                .get(c.quant)
+                .is_none_or(|q| q.iter().any(|&step| step == 0))
+        }) {
+            return Err("bad quantisation table");
+        }
         let mut block = [0_i32; 64];
         for mcu in 0..mcu_x * mcu_y {
             if restart > 0 && mcu > 0 && mcu % restart == 0 {
-                // Byte-align, then skip the RSTn marker.
+                // Byte-align, then the RSTn marker must actually be there,
+                // in sequence: silently decoding past a missing or wrong
+                // marker desyncs the rest of the scan into invented pixels.
                 bits.count = 0;
+                while bits.data.get(bits.pos) == Some(&0xFF)
+                    && bits.data.get(bits.pos + 1) == Some(&0xFF)
+                {
+                    bits.pos += 1; // fill byte before the marker
+                }
+                let expected = 0xD0 + ((mcu / restart - 1) % 8) as u8;
                 if matches!(
                     bits.data.get(bits.pos..bits.pos + 2),
-                    Some([0xFF, 0xD0..=0xD7])
+                    Some([0xFF, marker]) if *marker == expected
                 ) {
                     bits.pos += 2;
+                } else {
+                    return Err("bad restart marker");
                 }
                 components.iter_mut().for_each(|c| c.pred = 0);
             }
@@ -525,7 +594,7 @@ mod jpeg {
                         if size > 11 {
                             return Err("bad DC size");
                         }
-                        c.pred = c.pred.wrapping_add(bits.receive_extend(size));
+                        c.pred = c.pred.wrapping_add(bits.receive_extend(size)?);
                         block[0] = c.pred.wrapping_mul(q[0]);
                         let mut k = 1;
                         while k < 64 {
@@ -539,11 +608,14 @@ mod jpeg {
                                     break;
                                 }
                                 k += 16;
+                                if k > 64 {
+                                    return Err("bad AC run");
+                                }
                                 continue;
                             }
                             k += run;
                             let natural = *ZIGZAG.get(k).ok_or("bad AC run")?;
-                            let value = bits.receive_extend(size);
+                            let value = bits.receive_extend(size)?;
                             if let (Some(slot), Some(&step)) =
                                 (block.get_mut(natural), q.get(natural))
                             {
@@ -832,11 +904,68 @@ mod tests {
     fn rejects_bad_input() {
         assert!(solve_data_url("not-an-image").is_err());
         assert!(solve_data_url("data:image/jpeg;base64,AAAA").is_err());
+        // `;base64` must be the header's last parameter, not a substring.
+        assert!(solve_data_url("data:image/jpeg;base64x,AAAA").is_err());
+        // A clean EOI with no scan is "no image data", not "truncated".
+        assert_eq!(
+            jpeg::decode(&[0xFF, 0xD8, 0xFF, 0xD9]).err(),
+            Some("no image data")
+        );
+        // A grayscale image has no saturation features; the model would
+        // return the same bias-only guess for any characters.
+        let gray = jpeg::Image {
+            width: WIDTH,
+            height: HEIGHT,
+            rgb: vec![128_u8; WIDTH * HEIGHT * 3],
+        };
+        assert!(solve(&gray).is_err());
         let (_, mut bytes) = samples().swap_remove(0);
         let sof = bytes.windows(2).position(|w| w == [0xFF, 0xC0]).unwrap();
         bytes[sof + 1] = 0xC2;
         let error = solve_data_url(&data_url(&bytes)).unwrap_err();
         assert!(error.contains("baseline"), "{error}");
+    }
+
+    #[test]
+    fn a_missing_eoi_does_not_drop_the_final_entropy_byte() {
+        let (_, bytes) = samples().swap_remove(0);
+        assert_eq!(bytes.get(bytes.len() - 2..), Some(&[0xFF, 0xD9][..]));
+        let whole = jpeg::decode(&bytes).unwrap();
+        let truncated = jpeg::decode(&bytes[..bytes.len() - 2]).unwrap();
+        assert_eq!(truncated.rgb, whole.rgb);
+    }
+
+    #[test]
+    fn rejects_a_truncated_scan_and_a_zero_quantiser() {
+        let (_, bytes) = samples().swap_remove(0);
+        let sos = bytes.windows(2).position(|w| w == [0xFF, 0xDA]).unwrap();
+        let sos_len = u16::from_be_bytes([bytes[sos + 2], bytes[sos + 3]]) as usize;
+        // Keep the scan header and four entropy bytes: far too little for
+        // a 200x40 frame, so the decoder must refuse rather than decode
+        // invented zero bits into a guessed answer.
+        let cut = sos + 2 + sos_len + 4;
+        assert_eq!(jpeg::decode(&bytes[..cut]).err(), Some("truncated scan"));
+
+        let (_, mut bytes) = samples().swap_remove(0);
+        let dqt = bytes.windows(2).position(|w| w == [0xFF, 0xDB]).unwrap();
+        bytes[dqt + 5] = 0; // first quantisation step
+        assert_eq!(
+            jpeg::decode(&bytes).err(),
+            Some("bad quantisation table")
+        );
+    }
+
+    #[test]
+    fn rejects_progressive_scan_parameters() {
+        let (_, mut bytes) = samples().swap_remove(0);
+        let sos = bytes.windows(2).position(|w| w == [0xFF, 0xDA]).unwrap();
+        // SOS: marker, length, count, (id, tables) pairs, then Ss/Se/AhAl.
+        let count = usize::from(bytes[sos + 4]);
+        bytes[sos + 5 + 2 * count + 1] = 62; // Se: not the full coefficient range
+        assert_eq!(
+            jpeg::decode(&bytes).err(),
+            Some("unsupported scan parameters")
+        );
     }
 
     #[test]

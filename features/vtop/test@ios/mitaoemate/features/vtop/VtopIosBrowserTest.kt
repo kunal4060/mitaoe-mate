@@ -218,8 +218,34 @@ class VtopIosBrowserTest {
         assertEquals(119, capped.length)
     }
 
+    @Test fun disguisedMenuUrlsAndNonWebPagesStayRefused() {
+        fun url(value: String) = NSURL.URLWithString(value)
+        // Case does not make ERP another origin; userinfo, a trailing dot, a
+        // leading space and non-web schemes are never menu pages.
+        assertTrue(vtopMenuUrlAllowed("HTTPS://MITAOE.MASTERSOFTERP.IN/vtop/content"))
+        assertFalse(vtopMenuUrlAllowed("https://anything@mitaoe.mastersofterp.in/vtop/content"))
+        assertFalse(vtopMenuUrlAllowed("https://mitaoe.mastersofterp.in./vtop/content"))
+        assertFalse(vtopMenuUrlAllowed(" academics/marks"))
+        assertFalse(vtopMenuUrlAllowed("data:text/html,hi"))
+        assertFalse(vtopMenuUrlAllowed("blob:" + VtopScripts.ORIGIN + "/9f2c"))
+        // A committed non-web page never replaces ERP, payment schemes included.
+        for (page in listOf("javascript:alert(1)", "upi://pay?pa=someone@okbank", "mailto:office@example.com", "intent://example.com#Intent;scheme=https;end")) {
+            assertTrue(vtopMainFramePageBlocked(page), page)
+        }
+        // Redirect finals on loopback/trailing-dot hosts are not saved either.
+        assertFalse(vtopDownloadFinalAllowed(url("https://[::1]/report.pdf")))
+        assertFalse(vtopDownloadFinalAllowed(url("https://0.0.0.0/report.pdf")))
+        assertFalse(vtopDownloadFinalAllowed(url("https://files.example.org./report.pdf")))
+        // A download name keeps no path and no bidi isolate.
+        assertEquals("c.pdf", vtopDownloadName("a/b\\c.pdf"))
+        assertEquals("report.pdf", vtopDownloadName("report\u2066.pdf"))
+    }
+
     @Test fun loginPageIsReported() {
         show("/vtop/login")
+        // The login callback can land after pageLoading clears, as the
+        // signed-in callback does in menuPagesOpenAndStepBack.
+        until("login page") { loginPages > 0 }
         assertEquals(1, loginPages)
         assertEquals(0, signedIn)
     }

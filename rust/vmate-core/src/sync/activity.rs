@@ -137,8 +137,11 @@ impl Activity {
 
     /// Run `id` ended as `how`; an unknown or ended one changes nothing.
     pub(crate) fn end(&self, id: u64, how: TrackEnd) {
-        let now = self.clock.now_ms();
         self.change(|state| {
+            // Read under the tracker's lock (as `start` does), so the
+            // duration and `last_change_ms` are stamped in the order the
+            // change lands, not when this call began waiting for the lock.
+            let now = self.clock.now_ms();
             let Some(entry) = state.running.iter().find(|entry| entry.id == id).cloned() else {
                 return state;
             };
@@ -196,6 +199,10 @@ impl Activity {
             if tracker.state.running.is_empty() {
                 std::mem::take(&mut tracker.idle_waiters)
             } else {
+                // Waiters cancelled while work runs (a dropped sweep) go
+                // now, not whenever the tracker next idles or a new waiter
+                // arrives: a long-running entry must not collect them.
+                tracker.idle_waiters.retain(|w| !w.is_canceled());
                 Vec::new()
             }
         };
@@ -239,5 +246,27 @@ impl Core {
     /// The entry already names its flow; `_flow` keeps the flow-first call shape.
     pub fn track_end(&self, _flow: String, id: u64, how: TrackEnd) {
         self.schedule.activity.end(id, how);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runtime::ManualClock;
+
+    #[test]
+    fn cancelled_idle_waiters_go_before_the_tracker_idles() {
+        let activity = Activity::new(Arc::new(ManualClock::default()), Arc::new(|_| {}));
+        let first = activity.start("f1", "Refreshing marks");
+        let _second = activity.start("f2", "Refreshing exams");
+        // A sweep that gave up waiting while work still runs.
+        let (tx, rx) = oneshot::channel::<()>();
+        drop(rx);
+        activity.lock().idle_waiters.push(tx);
+        // One run ends, the other still runs: the cancelled waiter is
+        // dropped now, not collected until the tracker idles.
+        activity.end(first, TrackEnd::Done);
+        assert!(activity.lock().idle_waiters.is_empty());
+        assert_eq!(activity.state().running.len(), 1);
     }
 }

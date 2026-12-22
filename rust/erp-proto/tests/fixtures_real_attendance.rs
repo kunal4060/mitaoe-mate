@@ -3,7 +3,9 @@
 //! with invented subject/faculty names and per-subject counts. The
 //! summary figures (130 / 116 / 14 / 0 / 89.23%) are the verified
 //! Semester III figures; per-subject counts are invented to sum to
-//! them. No personal data, no credentials, no payment surface.
+//! them. No name/PRN, no credentials, no payment surface — but the
+//! summary aggregate itself is a real student's, so treat this
+//! fixture as personal data when deciding where it may be shared.
 //!
 //! Shape B (Student Attendance Details page): a 5x2 label/value
 //! summary block (`Total Classes` / `Present` / `Absent` / `OD` /

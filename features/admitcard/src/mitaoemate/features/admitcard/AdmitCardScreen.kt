@@ -8,7 +8,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -17,6 +20,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.composables.icons.lucide.Download
 import com.composables.icons.lucide.FileText
@@ -26,11 +30,13 @@ import com.composables.icons.lucide.IdCard
 import com.composables.icons.lucide.Lucide
 import mitaoemate.data.AppStore
 import mitaoemate.data.demo
+import mitaoemate.data.username
 import mitaoemate.ui.AppTheme
 import mitaoemate.ui.EmptyView
 import mitaoemate.ui.GroupItem
 import mitaoemate.ui.ListGroup
 import mitaoemate.ui.LocalContentPadding
+import mitaoemate.ui.LocalUser
 import mitaoemate.ui.Space
 import mitaoemate.ui.StatusChip
 import mitaoemate.ui.Surface
@@ -53,10 +59,27 @@ import mitaoemate.ui.system.SurfaceRole
 @Composable
 fun AdmitCardScreen(data: AdmitCardData? = mockAdmitCard) {
     val tones = AppTheme.tones
-    val visible = data.visibleAdmitCard(AppStore.view.account.demo)
+    // Demo by identity as well as standing, any real identity winning, as
+    // the shell's gate judges it: standing alone hid the demo card from
+    // the demo account while its standing had not flipped yet (flashing
+    // "only appears on the demo account" at it), and a stale Demo standing
+    // must never show the fictional card to a real identity.
+    val identities = listOf(AppStore.view.account.username.orEmpty(), LocalUser.current.orEmpty())
+        .filter { it.isNotBlank() }
+    val demoAccount = identities.none { !it.equals(DEMO_USERNAME, ignoreCase = true) } &&
+        (AppStore.view.account.demo ||
+            identities.any { it.equals(DEMO_USERNAME, ignoreCase = true) })
+    val visible = data.visibleAdmitCard(demoAccount)
     if (visible == null) {
         val gatedDemo = data?.isDemo == true
-        Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+        // Scrollable with the list's bottom padding: at large font scales the
+        // empty state is taller than the space above the floating nav bar,
+        // and a plain Column clipped its message with no way to reach it.
+        Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+                .padding(bottom = LocalContentPadding.current.calculateBottomPadding() + Space.lg),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
             EmptyView(
                 Lucide.IdCard,
                 if (gatedDemo) "Admit card isn't synced yet" else "No admit card yet",
@@ -71,6 +94,16 @@ fun AdmitCardScreen(data: AdmitCardData? = mockAdmitCard) {
         }
         return
     }
+    // Every ERP-printed field goes through cleanAdmitField, not just the
+    // hero's semester/programme/identifier: the display* helpers only
+    // collapse ASCII whitespace, so a name/status/seat/course carrying a
+    // U+2028 line separator or a bidi format control could still fake a
+    // second line of UI copy or reorder its line. A field that is nothing
+    // but such characters cleans to blank and states its absence instead.
+    val statusText = cleanAdmitField(visible.displayStatus()).ifBlank { "Status not printed" }
+    // Judged on the cleaned value: a seat of nothing but control/format
+    // characters is no seat, and its supporting line must not claim one.
+    val seatText = cleanAdmitField(visible.displaySeat())
     val statusTone = when (registrationTone(visible.registrationStatus)) {
         RegistrationTone.Success -> tones.success
         RegistrationTone.Warning -> tones.warning
@@ -101,36 +134,46 @@ fun AdmitCardScreen(data: AdmitCardData? = mockAdmitCard) {
                     }
                     Column(Modifier.weight(1f)) {
                         Text(
-                            visible.displayName(),
+                            cleanAdmitField(visible.displayName()).ifBlank { "Name not printed in ERP" },
                             style = MaterialTheme.typography.titleLargeEmphasized,
                             color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
                         )
-                        listOf(visible.semester.trim(), visible.programme.trim())
+                        listOf(cleanAdmitField(visible.semester), cleanAdmitField(visible.programme))
                             .filter { it.isNotEmpty() }.joinToString(" · ")
                             .takeIf { it.isNotEmpty() }?.let { line ->
                                 Text(
                                     line,
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = tones.accentTone.onSubtle,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
-                        if (visible.identifier.isNotBlank()) {
+                        val identifier = cleanAdmitField(visible.identifier)
+                        if (identifier.isNotEmpty()) {
                             Text(
                                 // The identifier's label (PRN vs roll number) is
                                 // unverified, so only the demo card names it;
                                 // a real card prints the value bare rather
                                 // than mislabelling it "Student ID".
                                 if (visible.isDemo) {
-                                    "Student ID ${visible.identifier.trim()}"
+                                    "Student ID $identifier"
                                 } else {
-                                    visible.identifier.trim()
+                                    identifier
                                 },
                                 style = MaterialTheme.typography.bodyMedium.nums(),
                                 color = tones.accentTone.onSubtle,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
-                    StatusChip(visible.displayStatus(), statusTone)
+                    // Capped like TrailingValue: the status is free ERP text,
+                    // and an unbounded chip measured first in the row could
+                    // squeeze the name column to nothing.
+                    StatusChip(statusText, statusTone, Modifier.widthIn(max = 160.dp))
                 }
             }
         }
@@ -148,22 +191,22 @@ fun AdmitCardScreen(data: AdmitCardData? = mockAdmitCard) {
                     "admit-card.seat",
                     Lucide.Hash,
                     supporting = when {
-                        visible.seatNumber.isBlank() -> "No seat number printed in ERP yet"
+                        seatText.isBlank() -> "No seat number printed in ERP yet"
                         // No papers below to share the seat with yet.
                         visible.papers.isEmpty() -> "Seat number as printed in ERP"
                         else -> "Same seat for every paper below"
                     },
-                    trailing = { TrailingValue(visible.displaySeat()) },
+                    trailing = { TrailingValue(seatText.ifBlank { "Not printed" }) },
                 )
                 GroupItem(
                     "Exam registration",
                     "admit-card.registration",
                     Lucide.GraduationCap,
-                    supporting = listOf(visible.semester.trim(), visible.academicYear.trim())
+                    supporting = listOf(cleanAdmitField(visible.semester), cleanAdmitField(visible.academicYear))
                         .filter { it.isNotEmpty() }.joinToString(" · ")
                         .ifBlank { "Semester not printed in ERP" },
                     tone = statusTone,
-                    trailing = { StatusChip(visible.displayStatus(), statusTone) },
+                    trailing = { StatusChip(statusText, statusTone, Modifier.widthIn(max = 160.dp)) },
                 )
             }
         }
@@ -179,12 +222,13 @@ fun AdmitCardScreen(data: AdmitCardData? = mockAdmitCard) {
                 }
                 papers.forEachIndexed { index, paper ->
                     GroupItem(
-                        paper.displayCourse(),
+                        cleanAdmitField(paper.displayCourse()).ifBlank { "Paper" },
                         // Index included: the same course code can sit on
                         // two dates (regular + backlog), and duplicate
                         // test tags make the rows indistinguishable.
-                        "admit-card.paper.${paper.code.trim()}.$index",
-                        supporting = paper.displaySupporting(),
+                        "admit-card.paper.${cleanAdmitField(paper.code)}.$index",
+                        supporting = cleanAdmitField(paper.displaySupporting())
+                            .ifBlank { "Date not printed in ERP" },
                         trailing = {
                             StatusChip(
                                 if (paper.backlog) "Backlog" else "Regular",
@@ -216,7 +260,10 @@ fun AdmitCardScreen(data: AdmitCardData? = mockAdmitCard) {
                     "admit-card.save_docs",
                     Lucide.Download,
                     supporting = if (visible.isDemo) {
-                        "Keeps the admit card PDF in Docs for offline use"
+                        // Future tense like Open PDF above: this row is
+                        // disabled and saving is not wired, so it must not
+                        // describe a working offline copy in the present.
+                        "Available once ERP sync lands"
                     } else {
                         "Saving to Docs isn't wired yet"
                     },
@@ -225,4 +272,50 @@ fun AdmitCardScreen(data: AdmitCardData? = mockAdmitCard) {
             }
         }
     }
+}
+
+// The demo account's username, as AccountScreen and the shell's demo gate name it.
+private const val DEMO_USERNAME = "DEMO2026"
+
+/**
+ * One printed field on one line: whitespace collapsed like the display*
+ * helpers in MockAdmitCard.kt, and control/format characters neutralised
+ * as AccountScreen does for the username. These fields were trim()-only,
+ * so an ERP value carrying a newline, a U+2028 line separator or a bidi
+ * format control could fake a second line of UI copy or reorder the line
+ * into saying something else.
+ */
+private fun cleanAdmitField(value: String): String {
+    val out = StringBuilder(value.length)
+    var i = 0
+    while (i < value.length) {
+        val ch = value[i]
+        if (ch.isHighSurrogate() && i + 1 < value.length && value[i + 1].isLowSurrogate()) {
+            // Supplementary-plane format characters (tag characters
+            // U+E0001/U+E0020–U+E007F, shorthand/musical format controls,
+            // variation selectors U+E0100–U+E01EF) are invisible and pass a
+            // per-Char category check as two surrogates; drop the pair.
+            val codePoint = 0x10000 + ((ch.code - 0xD800) shl 10) + (value[i + 1].code - 0xDC00)
+            if (codePoint !in 0xE0001..0xE007F && codePoint !in 0x1BCA0..0x1BCA3 &&
+                codePoint !in 0x1D173..0x1D17A && codePoint !in 0xE0100..0xE01EF
+            ) {
+                out.append(ch).append(value[i + 1])
+            }
+            i += 2
+            continue
+        }
+        when {
+            // An unpaired surrogate renders as a replacement glyph; drop it.
+            ch.isHighSurrogate() || ch.isLowSurrogate() -> Unit
+            ch.isISOControl() || ch.category in setOf(
+                CharCategory.LINE_SEPARATOR,
+                CharCategory.PARAGRAPH_SEPARATOR,
+                CharCategory.SPACE_SEPARATOR,
+            ) -> out.append(' ')
+            ch.category == CharCategory.FORMAT -> Unit
+            else -> out.append(ch)
+        }
+        i++
+    }
+    return out.toString().trim().replace(Regex("\\s+"), " ")
 }

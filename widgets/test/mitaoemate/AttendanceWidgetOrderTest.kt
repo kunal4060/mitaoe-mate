@@ -127,21 +127,28 @@ class AttendanceWidgetOrderTest {
     }
 
     @Test
-    fun labelClampsImpossibleCountsAndBlankAdviceFallsBack() {
+    fun labelClampsImpossibleCountsAndRebuildsAdvice() {
         // Drifted counts beside a clamped percent: never "50/10" / "-5/10".
         val over = course("AAA", attended = 50, total = 10)
         assertEquals("10/10", attendanceWidgetLabel(over, insights = false, skips = false))
         assertEquals("10/10", attendanceWidgetLabel(over, insights = true, skips = false))
         val negative = course("BBB", attended = -5, total = 10)
         assertEquals("0/10", attendanceWidgetLabel(negative, insights = false, skips = false))
-        // Blank advice on an unsafe course falls back to the counts instead
-        // of an empty label; real advice still wins and is capped.
-        val blank = course("CCC", attended = 5, total = 10, safe = false, advice = "  ")
-        assertEquals("5/10", attendanceWidgetLabel(blank, insights = true, skips = false))
-        val advised = course("DDD", attended = 5, total = 10, safe = false, advice = "Attend 2")
+        // Advice is rebuilt from mustAttend/canSkip, never verbatim (the
+        // screen's rule): blank or huge drifted strings cannot blank or
+        // bloat the label, and a string contradicting the figures beside
+        // it ("Can skip 5" beside canSkip 2, or below the line at all)
+        // never reaches the student.
+        val blank = course("CCC", attended = 5, total = 10, safe = false, mustAttend = 3, advice = "  ")
+        assertEquals("Attend 3", attendanceWidgetLabel(blank, insights = true, skips = false))
+        val advised = course("DDD", attended = 5, total = 10, safe = false, mustAttend = 2, advice = "Attend 9")
         assertEquals("Attend 2", attendanceWidgetLabel(advised, insights = true, skips = false))
-        val huge = course("EEE", attended = 5, total = 10, safe = false, advice = "x".repeat(10_000))
-        assertEquals(48, attendanceWidgetLabel(huge, insights = true, skips = false).length)
+        val huge = course("EEE", attended = 5, total = 10, safe = false, mustAttend = 1, advice = "x".repeat(10_000))
+        assertEquals("Attend 1", attendanceWidgetLabel(huge, insights = true, skips = false))
+        val belowSkip = course("FFF", attended = 5, total = 10, safe = false, mustAttend = 2, advice = "Can skip 5")
+        assertEquals("Attend 2", attendanceWidgetLabel(belowSkip, insights = true, skips = true))
+        val overSkip = course("GGG", attended = 9, total = 10, canSkip = 2, advice = "Can skip 5")
+        assertEquals("Can skip 2", attendanceWidgetLabel(overSkip, insights = true, skips = true))
     }
 
     @Test

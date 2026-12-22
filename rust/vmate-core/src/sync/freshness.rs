@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::PageFetcher;
-use super::flight::RunOpts;
+use super::flight::{FlightError, RunOpts};
 use crate::Core;
 use vmate_domain::policy::page_state::PageId;
 use vmate_domain::policy::problem::CoreError;
@@ -297,9 +297,20 @@ impl Freshness {
                 Ok(fetched)
             });
             let joined = run.joined;
-            let fetched = matches!(run.result.await, Ok(true));
-            if fetched || !joined || attempt == 1 {
-                return fetched;
+            match run.result.await {
+                Ok(true) => return true,
+                // Only a run that settled without fetching under the other
+                // caller's gates earns the second pass. A cancelled
+                // (sign-out) run must not be resurrected by a
+                // joiner: `cancel_all` forgets the tries too, so retrying
+                // here would fetch again after sign-out, possibly under
+                // the next account's session.
+                Ok(false) if joined && attempt == 0 => {}
+                // A joined run dropped from the queue never fetched and
+                // recorded no try; this caller may still fetch itself.
+                // (Its own run dropping, attempt 1, still returns false.)
+                Err(FlightError::Dropped) if joined && attempt == 0 => {}
+                _ => return false,
             }
         }
         false
@@ -318,91 +329,103 @@ impl Freshness {
             semester: semester.to_owned(),
         };
         let schedule = fetcher.schedule();
-        if !schedule.flight.is_running(&key) {
-            if !fetcher.settings().auto_refresh {
-                return false;
+        for attempt in 0..2 {
+            if !schedule.flight.is_running(&key) {
+                if !fetcher.settings().auto_refresh {
+                    return false;
+                }
+                let today = vtop_analytics::records::ist_day(schedule.runtime.clock().now_ms());
+                if !fetcher.has_exam_on("", semester, today) {
+                    return false;
+                }
+                if schedule.tries.is_recent(&key, RETRY_MS) {
+                    return false;
+                }
             }
-            let today = vtop_analytics::records::ist_day(schedule.runtime.clock().now_ms());
-            if !fetcher.has_exam_on("", semester, today) {
-                return false;
-            }
-            if schedule.tries.is_recent(&key, RETRY_MS) {
-                return false;
+            let id = flow_id();
+            let opts = RunOpts {
+                source: RunSource::Screen,
+                user: false,
+                has_cache: true,
+                priority: None,
+            };
+            let fetcher_run = fetcher.clone();
+            let src_owned = src.to_owned();
+            let key_run = key.clone();
+            let id_run = id.clone();
+            let semester_run = semester.to_owned();
+            let run = schedule.flight.start(key.clone(), &id, opts, async move {
+                if !fetcher_run.settings().auto_refresh {
+                    return Ok(false);
+                }
+                let flow = FlowRun::start_with_id(
+                    fetcher_run.as_ref(),
+                    format!("{src_owned}.exams"),
+                    id_run,
+                    false,
+                );
+                let id = flow.id().to_owned();
+                let schedule = fetcher_run.schedule();
+                let today = vtop_analytics::records::ist_day(schedule.runtime.clock().now_ms());
+                if !fetcher_run.has_exam_on(&id, &semester_run, today) {
+                    flow.done();
+                    return Ok(false);
+                }
+                let Some(retry) = schedule.tries.begin(key_run, RETRY_MS) else {
+                    flow.done();
+                    return Ok(false);
+                };
+                let log_src = format!("ui.{src_owned}");
+                let result = schedule
+                    .activity
+                    .track(
+                        "Refreshing exams",
+                        &id,
+                        fetcher_run
+                            .clone()
+                            .fetch_page(PageId::Exams, &semester_run, id.clone()),
+                    )
+                    .await;
+                retry.keep();
+                let fetched = match result {
+                    Ok(data) => {
+                        let papers = data.count.unwrap_or(0);
+                        log(
+                            "info",
+                            &log_src,
+                            &id,
+                            "exams fetched (exam day)",
+                            vec![("papers", papers.to_string())],
+                        );
+                        true
+                    }
+                    Err(error) => {
+                        log(
+                            "warn",
+                            &log_src,
+                            &id,
+                            "exams not fetched",
+                            vec![("error", error.kind().to_owned())],
+                        );
+                        report_background_problem(fetcher_run.as_ref(), &error, &id);
+                        false
+                    }
+                };
+                flow.done();
+                Ok(fetched)
+            });
+            let joined = run.joined;
+            match run.result.await {
+                Ok(true) => return true,
+                // As in `calendar_if_old`: a joined run that settled under
+                // the other caller's gates, or was dropped before fetching,
+                // must not answer for this caller; the second pass
+                // re-checks every gate. A cancelled run is never retried.
+                Ok(false) | Err(FlightError::Dropped) if joined && attempt == 0 => {}
+                _ => return false,
             }
         }
-        let id = flow_id();
-        let opts = RunOpts {
-            source: RunSource::Screen,
-            user: false,
-            has_cache: true,
-            priority: None,
-        };
-        let fetcher_run = fetcher.clone();
-        let src_owned = src.to_owned();
-        let key_run = key.clone();
-        let id_run = id.clone();
-        let semester_run = semester.to_owned();
-        let run = schedule.flight.start(key, &id, opts, async move {
-            if !fetcher_run.settings().auto_refresh {
-                return Ok(false);
-            }
-            let flow = FlowRun::start_with_id(
-                fetcher_run.as_ref(),
-                format!("{src_owned}.exams"),
-                id_run,
-                false,
-            );
-            let id = flow.id().to_owned();
-            let schedule = fetcher_run.schedule();
-            let today = vtop_analytics::records::ist_day(schedule.runtime.clock().now_ms());
-            if !fetcher_run.has_exam_on(&id, &semester_run, today) {
-                flow.done();
-                return Ok(false);
-            }
-            let Some(retry) = schedule.tries.begin(key_run, RETRY_MS) else {
-                flow.done();
-                return Ok(false);
-            };
-            let log_src = format!("ui.{src_owned}");
-            let result = schedule
-                .activity
-                .track(
-                    "Refreshing exams",
-                    &id,
-                    fetcher_run
-                        .clone()
-                        .fetch_page(PageId::Exams, &semester_run, id.clone()),
-                )
-                .await;
-            retry.keep();
-            let fetched = match result {
-                Ok(data) => {
-                    let papers = data.count.unwrap_or(0);
-                    log(
-                        "info",
-                        &log_src,
-                        &id,
-                        "exams fetched (exam day)",
-                        vec![("papers", papers.to_string())],
-                    );
-                    true
-                }
-                Err(error) => {
-                    log(
-                        "warn",
-                        &log_src,
-                        &id,
-                        "exams not fetched",
-                        vec![("error", error.kind().to_owned())],
-                    );
-                    report_background_problem(fetcher_run.as_ref(), &error, &id);
-                    false
-                }
-            };
-            flow.done();
-            Ok(fetched)
-        });
-        matches!(run.result.await, Ok(true))
+        false
     }
 }
 

@@ -24,23 +24,40 @@ internal fun vtopAddress(url: String?): VtopAddress? {
     if (schemeEnd <= 0) return null
     val scheme = url.substring(0, schemeEnd).lowercase()
     if (scheme != "https" && scheme != "http") return null
-    val authority = url.substring(schemeEnd + 3).substringBefore('/').substringBefore('?').substringBefore('#')
+    // A backslash ends the authority in a browser, so "https://evil.example\@erp…"
+    // is evil.example's page, never ERP's, however the "@" tail reads.
+    val authority = url.substring(schemeEnd + 3).substringBefore('/').substringBefore('\\')
+        .substringBefore('?').substringBefore('#')
     val hostPort = authority.substringAfterLast('@')
     if (hostPort.isEmpty()) return null
+    // A port, when written, must be a real one: "[::1]443" and "host:abc" are
+    // malformed authorities, not a host with the suffix quietly dropped or kept.
+    fun strictPort(text: String): Int? =
+        text.takeIf { it.isNotEmpty() && it.all { c -> c in '0'..'9' } }
+            ?.toIntOrNull()?.takeIf { it in 1..65535 }
     val host: String
     val port: Int?
     if (hostPort.startsWith('[')) {
         val close = hostPort.indexOf(']')
         if (close < 0) return null
+        val inside = hostPort.substring(1, close)
+        if (':' !in inside || inside.any { it !in '0'..'9' && it !in 'a'..'f' && it !in 'A'..'F' && it != ':' && it != '.' }) return null
         host = hostPort.substring(0, close + 1)
-        port = hostPort.substring(close + 1).removePrefix(":").toIntOrNull()
+        val suffix = hostPort.substring(close + 1)
+        port = if (suffix.isEmpty()) null else strictPort(suffix.removePrefix(":")) ?: return null
+        if (suffix.isNotEmpty() && !suffix.startsWith(':')) return null
     } else {
         val colon = hostPort.lastIndexOf(':')
-        val parsed = if (colon >= 0) hostPort.substring(colon + 1).toIntOrNull() else null
-        host = if (parsed != null) hostPort.substring(0, colon) else hostPort
-        port = parsed
+        if (colon >= 0) {
+            port = strictPort(hostPort.substring(colon + 1)) ?: return null
+            host = hostPort.substring(0, colon)
+        } else {
+            host = hostPort
+            port = null
+        }
+        if ('[' in host || ']' in host || ':' in host) return null
     }
-    if (host.isEmpty()) return null
+    if (host.isEmpty() || host.any { it.code <= 0x20 || it.code == 0x7F }) return null
     val defaultPort = if (scheme == "https") 443 else 80
     val shown = if (port != null && port != defaultPort) "${host.lowercase()}:$port" else host.lowercase()
     val erp = scheme == "https" && host.lowercase() == VtopScripts.ORIGIN.substringAfter("://") && (port == null || port == 443)
@@ -124,8 +141,14 @@ internal fun vtopUrlPath(url: String): String {
     val withoutQuery = url.substringBefore('#').substringBefore('?')
     val schemeEnd = withoutQuery.indexOf("://")
     if (schemeEnd >= 0) {
-        val pathStart = withoutQuery.indexOf('/', schemeEnd + 3)
-        return if (pathStart >= 0) withoutQuery.substring(pathStart) else ""
+        // A backslash ends the authority and separates path segments in a
+        // browser, so "https://erp\xrazorpayx" is the path "/xrazorpayx":
+        // judging only from the first '/' returned no path at all there and
+        // the payment scan missed the gateway token in that segment.
+        val pathStart = withoutQuery.substring(schemeEnd + 3)
+            .indexOfFirst { it == '/' || it == '\\' }
+            .let { if (it >= 0) schemeEnd + 3 + it else -1 }
+        return if (pathStart >= 0) withoutQuery.substring(pathStart).replace('\\', '/') else ""
     }
     return withoutQuery
 }

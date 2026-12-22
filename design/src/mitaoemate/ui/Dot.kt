@@ -10,8 +10,11 @@ import androidx.compose.ui.unit.*
 
 @Composable
 fun Dot(modifier: Modifier = Modifier, size: Dp = 5.dp, color: Color = Color.Transparent, ring: Color? = null) {
+    val side = if (size.value.isFinite()) size.coerceAtLeast(0.dp) else 0.dp
     Box(
-        modifier.size(if (size.value.isFinite()) size.coerceAtLeast(0.dp) else 0.dp).background(color, CircleShape)
-            .then(if (ring != null) Modifier.border(1.2.dp, ring, CircleShape) else Modifier),
+        modifier.size(side).background(color, CircleShape)
+            // A 0dp dot (negative/NaN size coerced above) still painted its
+            // 1.2dp ring stroke as a stray speck.
+            .then(if (ring != null && side > 0.dp) Modifier.border(1.2.dp, ring, CircleShape) else Modifier),
     )
 }

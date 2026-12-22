@@ -18,5 +18,8 @@ class BusyKeysTest {
     fun tileKeysDecodeToNoMaterials() {
         assertEquals(emptySet(), busyMaterialPaths(setOf("syllabus", "plan", "general", "all")))
         assertEquals(setOf("a/b.pdf"), busyMaterialPaths(setOf(materialBusyKey("a/b.pdf"))))
+        // A path that itself starts with the namespace round-trips whole:
+        // decoding strips exactly one prefix, never both.
+        assertEquals(setOf("material:x.pdf"), busyMaterialPaths(setOf(materialBusyKey("material:x.pdf"))))
     }
 }

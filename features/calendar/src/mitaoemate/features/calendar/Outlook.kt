@@ -9,6 +9,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import mitaoemate.core.AcademicCalendar
 import mitaoemate.ui.AppTheme
@@ -60,7 +61,9 @@ fun Outlook(cal: AcademicCalendar, modifier: Modifier = Modifier) {
                     color = scheme.onSurface,
                 )
                 if (h.named && h.title.isNotBlank()) {
-                    Text(displayTitle(h.title), Modifier.padding(top = 2.dp), style = MaterialTheme.typography.bodyMedium, color = right.onSubtle)
+                    // Capped as in DayLine: a paragraph-length holiday
+                    // title must not stretch the tile down the screen.
+                    Text(displayTitle(h.title), Modifier.padding(top = 2.dp), style = MaterialTheme.typography.bodyMedium, color = right.onSubtle, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
             }
         }

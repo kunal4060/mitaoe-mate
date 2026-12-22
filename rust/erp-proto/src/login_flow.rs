@@ -277,10 +277,11 @@ impl LoginFlow {
         now_unix: u64,
         answer: &str,
     ) -> Result<AttemptPermit, GateRefusal> {
-        let was_auto = self
-            .pending_auto
-            .as_ref()
-            .is_some_and(|pending| pending.answer == answer)
+        let was_auto = !self.auto_disabled_after_wrong
+            && self
+                .pending_auto
+                .as_ref()
+                .is_some_and(|pending| pending.answer == answer)
             && self.auto_attempts_used < MAX_AUTO_ATTEMPTS_PER_LOGIN;
         let permit = self.gate.begin(user_initiated, now_unix)?;
         if was_auto {
@@ -291,9 +292,21 @@ impl LoginFlow {
         Ok(permit)
     }
 
-    /// Record a successful login (permit consumed by value).
+    /// Record a successful login (permit consumed by value). A
+    /// foreign/stale permit records nothing — including here: it
+    /// must not clear `in_flight_was_auto` for the real attempt,
+    /// or that attempt's wrong-captcha outcome would fail to
+    /// disable auto-fill.
     pub fn record_success(&mut self, permit: AttemptPermit) {
+        if !self.gate.owns(&permit) {
+            return;
+        }
         self.in_flight_was_auto = false;
+        // A pre-fill fetched while this attempt was in flight does
+        // not survive its outcome: the next challenge is fresh, and
+        // a wrong auto answer must not leave a ready-made second
+        // auto-fill behind it.
+        self.pending_auto = None;
         self.gate.record_success(permit);
     }
 
@@ -308,10 +321,18 @@ impl LoginFlow {
         retry_after_secs: Option<u64>,
         now_unix: u64,
     ) {
+        if !self.gate.owns(&permit) {
+            // Foreign/stale permit: the gate ignores it, and so does
+            // the auto state — it must neither disable auto-fill for
+            // an attempt this flow never made nor clear the flag
+            // that disables it for the real one.
+            return;
+        }
         if self.in_flight_was_auto && kind == FailureKind::CaptchaWrong {
             self.auto_disabled_after_wrong = true;
         }
         self.in_flight_was_auto = false;
+        self.pending_auto = None;
         self.gate
             .record_failure(permit, kind, retry_after_secs, now_unix);
     }
@@ -319,7 +340,11 @@ impl LoginFlow {
     /// Student backed out mid-attempt: base cooldown applies (the ERP
     /// may have counted it), per gate semantics.
     pub fn abandon(&mut self, permit: AttemptPermit, now_unix: u64) {
+        if !self.gate.owns(&permit) {
+            return;
+        }
         self.in_flight_was_auto = false;
+        self.pending_auto = None;
         self.gate.abandon(permit, now_unix);
     }
 
@@ -330,11 +355,103 @@ impl LoginFlow {
     /// reset — this is never a budget-reset button, and calling it
     /// mid-session to farm another auto attempt still faces the
     /// gate's cooldown after any credential failure.
+    ///
+    /// Refused (no-op) while an attempt is in flight: resetting
+    /// mid-flight would clear `in_flight_was_auto` and the auto
+    /// budget before the outcome is recorded, so a wrong
+    /// auto-filled answer would neither disable auto-fill nor
+    /// count against the per-login cap — farming a second auto
+    /// attempt inside the same login. Record or abandon the
+    /// attempt first, then reset.
     pub fn reset_for_new_login(&mut self) {
+        if self.gate.attempt_in_flight() {
+            return;
+        }
         self.auto_attempts_used = 0;
         self.auto_disabled_after_wrong = false;
         self.last_challenge_id = None;
         self.pending_auto = None;
         self.in_flight_was_auto = false;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::captcha_solver::SolveOutcome;
+
+    struct SolvedSolver;
+
+    impl CaptchaSolver for SolvedSolver {
+        fn solve(&self, _image: &CaptchaImage<'_>) -> SolveOutcome {
+            SolveOutcome::Solved {
+                answer: "AB12".to_string(),
+                confidence_milli: 990,
+            }
+        }
+    }
+
+    fn image() -> CaptchaImage<'static> {
+        CaptchaImage {
+            encoded: &[1, 2, 3],
+            gray: None,
+            width: 0,
+            height: 0,
+        }
+    }
+
+    fn calibrated_flow() -> LoginFlow {
+        LoginFlow::with_policy(AttemptGate::new(), true, true)
+    }
+
+    #[test]
+    fn foreign_permit_and_mid_flight_reset_cannot_farm_auto_attempts() {
+        let mut flow = calibrated_flow();
+        let solver = SolvedSolver;
+        let _ = flow.on_captcha_challenge(1, &solver, &image());
+        let permit = flow.submit(true, 1_000, "AB12").expect("auto submit");
+        assert_eq!(flow.auto_attempts_used(), 1);
+
+        // Reset mid-flight is a no-op: budget and flag survive.
+        flow.reset_for_new_login();
+        assert_eq!(flow.auto_attempts_used(), 1);
+
+        // A foreign permit's wrong-captcha outcome disables nothing
+        // and clears nothing; the real attempt is still in flight.
+        let mut other = calibrated_flow();
+        let foreign = other.submit(true, 1_000, "typed").expect("foreign");
+        flow.record_failure(foreign, FailureKind::CaptchaWrong, None, 1_000);
+        assert!(!flow.auto_disabled_after_wrong());
+        assert!(flow.gate().attempt_in_flight());
+
+        // The real wrong auto answer still disables auto-fill and
+        // consumes budget exactly once.
+        flow.record_failure(permit, FailureKind::CaptchaWrong, None, 1_000);
+        assert!(flow.auto_disabled_after_wrong());
+        assert_eq!(flow.gate().consecutive_credential_failures(), 1);
+
+        // After recording, reset works again (gate cooldown stays).
+        flow.reset_for_new_login();
+        assert_eq!(flow.auto_attempts_used(), 0);
+        assert!(!flow.auto_disabled_after_wrong());
+        assert_eq!(flow.gate().cooldown_until_unix(), 1_030);
+    }
+
+    #[test]
+    fn prefill_fetched_mid_flight_does_not_survive_the_outcome() {
+        let mut flow = calibrated_flow();
+        let solver = SolvedSolver;
+        // Manual attempt in flight; a challenge fetched meanwhile
+        // pre-fills, but recording the outcome clears that pre-fill
+        // so submitting the same text afterwards is a manual
+        // attempt, not a counted (or uncounted) auto one.
+        let permit = flow.submit(true, 1_000, "typed").expect("manual submit");
+        let _ = flow.on_captcha_challenge(7, &solver, &image());
+        flow.record_failure(permit, FailureKind::CaptchaWrong, None, 1_000);
+        let permit = flow
+            .submit(true, 1_030, "AB12")
+            .expect("manual resubmit after cooldown");
+        assert_eq!(flow.auto_attempts_used(), 0);
+        flow.record_success(permit);
     }
 }

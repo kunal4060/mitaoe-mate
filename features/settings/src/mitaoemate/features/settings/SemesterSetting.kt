@@ -4,6 +4,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import com.composables.icons.lucide.CalendarRange
 import com.composables.icons.lucide.Lucide
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import mitaoemate.data.AppStore
 import mitaoemate.data.Problem
@@ -11,6 +12,7 @@ import mitaoemate.data.SemesterChoice
 import mitaoemate.data.Settings
 import mitaoemate.data.demo
 import mitaoemate.data.username
+import mitaoemate.observability.Log
 import mitaoemate.observability.flow
 import mitaoemate.ui.Chevron
 import mitaoemate.ui.GroupItem
@@ -24,17 +26,42 @@ fun SemesterSetting() {
     val account = AppStore.view.account.username
     var open by rememberSaveable(account) { mutableStateOf(false) }
     LaunchedEffect(account) {
-        val cached = flow("semesters.open") { SemesterChoice.readCache(it) }
-        if (cached == null || Settings.current.autoRefresh) SemesterChoice.refresh("settings")
+        // A throwing cache read/refresh must not crash Settings entry:
+        // the row's hint and the sheet's refresh stay as the retry path.
+        val cached = try {
+            flow("semesters.open") { SemesterChoice.readCache(it) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.warn("ui.settings", "semester cache read failed: ${e::class.simpleName}")
+            null
+        }
+        if (cached == null || Settings.current.autoRefresh) {
+            try {
+                SemesterChoice.refresh("settings")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.warn("ui.settings", "semester refresh failed: ${e::class.simpleName}")
+            }
+        }
     }
     val list = SemesterChoice.semesters
+    // Demo by identity as well as standing (DEMO2026 can be named
+    // before the standing flips during sign-in).
+    val demo = AppStore.view.account.demo || account.equals("DEMO2026", ignoreCase = true)
     val hint = when {
         list == null -> when {
             SemesterChoice.loading -> "Loading…"
-            AppStore.view.account.demo -> "Demo semester (sample data)"
+            demo -> "Demo semester (sample data)"
             else -> "Tap to load from ERP"
         }
-        else -> list.items.firstOrNull { it.id == list.selected }?.let(::shortSemesterName) ?: "Not chosen"
+        // An empty/all-blank list is not "Not chosen": nothing was offered.
+        list.items.none { it.id.isNotBlank() } ->
+            if (demo) "No demo semesters available" else "No semesters available"
+        else -> list.items.firstOrNull { it.id == list.selected }?.let(::shortSemesterName)
+            // A stored pick the list no longer contains is stale, not unchosen.
+            ?: if (list.selected.isNullOrBlank()) "Not chosen" else "Chosen semester unavailable"
     }
     GroupItem("Semester", "settings.semester", Lucide.CalendarRange, hint, onClick = { open = true }, trailing = { Chevron() })
     if (open) SemesterPickerSheet { open = false }
@@ -56,6 +83,10 @@ fun SemesterPickerSheet(onDismiss: () -> Unit) {
             scope.launch {
                 try {
                     SemesterChoice.refresh("pull")
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.warn("ui.settings", "semester refresh failed: ${e::class.simpleName}")
                 } finally {
                     refreshing = false
                 }
@@ -75,6 +106,12 @@ fun SemesterPickerSheet(onDismiss: () -> Unit) {
                     // banner instead of closing as if it had worked.
                     val failure = SemesterChoice.pick(id)
                     if (failure == null) onDismiss() else pickProblem = failure
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    // pick() itself reports failures as Problem; anything
+                    // escaping here must not crash the sheet mid-pick.
+                    Log.warn("ui.settings", "semester pick failed: ${e::class.simpleName}")
                 } finally {
                     picking = false
                 }
@@ -93,7 +130,11 @@ fun SemesterPickerSheet(onDismiss: () -> Unit) {
         // A failed pick retries the pick; a failed list retries the list
         // (as ChooseSemester's banner already did).
         onRetryProblem = { if (pickProblem != null) lastPickId?.let(::select) ?: refresh() else refresh() },
-        onDismiss = onDismiss,
+        // No dismiss mid-pick: the pick runs on this sheet's scope, so a
+        // swipe/back here cancelled it — the semester may or may not have
+        // changed in Rust, and a failure banner could never show. The
+        // sheet closes itself once the pick lands (see select()).
+        onDismiss = { if (!picking) onDismiss() },
         onDismissProblem = {
             if (pickProblem != null) pickProblem = null else dismissedFlow = SemesterChoice.problem?.flow
         },

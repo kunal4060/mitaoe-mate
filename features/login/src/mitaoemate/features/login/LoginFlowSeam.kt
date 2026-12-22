@@ -39,6 +39,12 @@ internal const val AUTO_CAPTCHA_CALIBRATED = false
  * submitted per user-initiated login, never more. */
 internal const val MAX_AUTO_CAPTCHA_ATTEMPTS_PER_LOGIN = 1
 
+/** Mirrors Rust `MIN_CONFIDENCE_MILLI`: below this per-mille confidence an
+ * answer is low-confidence manual entry, never a pre-fill. The controller
+ * re-checks it (and the 0..1000 range) so a misbehaving gateway cannot
+ * spend the one auto attempt on an answer Rust would have declined. */
+internal const val MIN_CAPTCHA_CONFIDENCE_MILLI = 900
+
 /** Mirrors Rust `ManualReason`: why a challenge went to manual entry. None of
  * these is an error the student caused. */
 enum class CaptchaManualReason {
@@ -123,6 +129,7 @@ internal class CaptchaLoginController(
     private var pendingAutoAnswer: String? = null
     private var autoAttemptsUsed = 0
     private var autoDisabledAfterWrong = false
+    private var statusBeforeChecking: CaptchaAutoStatus? = null
 
     fun snapshot(): CaptchaLoginState = CaptchaLoginState(
         answer = answer,
@@ -133,6 +140,7 @@ internal class CaptchaLoginController(
 
     /** Solver is about to run for a fresh challenge; manual field stays live. */
     fun onChecking() {
+        if (autoStatus != CaptchaAutoStatus.Checking) statusBeforeChecking = autoStatus
         autoStatus = CaptchaAutoStatus.Checking
     }
 
@@ -144,7 +152,22 @@ internal class CaptchaLoginController(
      * path lands on manual entry with an empty, editable field.
      */
     fun onChallenge(challengeId: Long, outcome: CaptchaChallengeOutcome): CaptchaLoginState {
-        if (challengeId == this.challengeId) return snapshot()
+        if (challengeId == this.challengeId) {
+            // A refresh that came back with the same image must not strand
+            // the status at Checking: restore what the check interrupted
+            // (an edit made while checking still counts as edited).
+            if (autoStatus == CaptchaAutoStatus.Checking) {
+                val prior = statusBeforeChecking ?: CaptchaAutoStatus.ManualRequired
+                autoStatus = if (prior == CaptchaAutoStatus.AutoFilled && answer != pendingAutoAnswer) {
+                    CaptchaAutoStatus.Edited
+                } else {
+                    prior
+                }
+            }
+            statusBeforeChecking = null
+            return snapshot()
+        }
+        statusBeforeChecking = null
         this.challengeId = challengeId
         answer = ""
         pendingAutoAnswer = null
@@ -157,9 +180,17 @@ internal class CaptchaLoginController(
             !calibrated -> manual
             autoDisabledAfterWrong -> manual
             autoAttemptsUsed >= MAX_AUTO_CAPTCHA_ATTEMPTS_PER_LOGIN -> manual
-            outcome.answer.isEmpty() -> manual
+            // Low (or out-of-range) confidence is manual, whatever the
+            // gateway labelled it: pre-filling it would spend the one
+            // auto attempt on an answer below Rust's confidence gate.
+            outcome.confidenceMilli !in MIN_CAPTCHA_CONFIDENCE_MILLI..1000 -> manual
+            // Blank is no answer, whitespace/control characters cannot be
+            // part of one, and an over-long one must go manual whole:
+            // truncating it would pre-fill a wrong answer as the one auto try.
+            outcome.answer.isBlank() || outcome.answer.length > MAX_CAPTCHA_ANSWER_LENGTH ||
+                outcome.answer.any { it.isWhitespace() || it.isISOControl() } -> manual
             else -> {
-                answer = outcome.answer.take(MAX_CAPTCHA_ANSWER_LENGTH)
+                answer = outcome.answer
                 pendingAutoAnswer = answer
                 CaptchaAutoStatus.AutoFilled
             }
@@ -168,8 +199,12 @@ internal class CaptchaLoginController(
     }
 
     /** Fetch/solve failed before an outcome: manual fallback, no crash, and
-     * the challenge id is forgotten so a retry is a genuinely fresh image. */
+     * the challenge id is forgotten so a retry is a genuinely fresh image.
+     * The answer is cleared too: whatever was typed belonged to the previous
+     * image (or none), never provably to the one now shown. */
     fun onGatewayFailed(): CaptchaLoginState {
+        statusBeforeChecking = null
+        answer = ""
         challengeId = null
         pendingAutoAnswer = null
         autoStatus = CaptchaAutoStatus.ManualRequired
@@ -179,9 +214,16 @@ internal class CaptchaLoginController(
     /** Student typing/editing. Never transformed (charset/case uncaptured);
      * editing a pre-fill makes it a manual answer, as in Rust `submit`. */
     fun onAnswerChange(value: String): CaptchaLoginState {
+        // Cap without splitting a surrogate pair: a lone high surrogate
+        // at the cap is not a character the student typed or can submit.
         answer = value.take(MAX_CAPTCHA_ANSWER_LENGTH)
+            .let { if (it.isNotEmpty() && it.last().isHighSurrogate()) it.dropLast(1) else it }
         if (autoStatus == CaptchaAutoStatus.AutoFilled && answer != pendingAutoAnswer) {
             autoStatus = CaptchaAutoStatus.Edited
+        } else if (autoStatus == CaptchaAutoStatus.Edited && pendingAutoAnswer != null && answer == pendingAutoAnswer) {
+            // Edited back to the exact pre-fill: it is the auto answer again,
+            // and recordSubmitTap will count it as one — the status must agree.
+            autoStatus = CaptchaAutoStatus.AutoFilled
         }
         return snapshot()
     }
@@ -210,6 +252,14 @@ internal class CaptchaLoginController(
     fun onWrongCaptcha(wasAuto: Boolean) {
         if (wasAuto) autoDisabledAfterWrong = true
         pendingAutoAnswer = null
+        // The shown answer is known wrong now: it must not keep the
+        // "auto-filled — check it" status (or Edited, which implies the
+        // student's own correction) until the fresh challenge lands.
+        // The challenge id stays, so this image is never re-solved.
+        if (autoStatus == CaptchaAutoStatus.AutoFilled || autoStatus == CaptchaAutoStatus.Edited) {
+            autoStatus = CaptchaAutoStatus.ManualRequired
+        }
+        statusBeforeChecking = null
     }
 
     /** Genuinely new login session: per-login auto budget and self-disable
@@ -221,6 +271,7 @@ internal class CaptchaLoginController(
         pendingAutoAnswer = null
         autoAttemptsUsed = 0
         autoDisabledAfterWrong = false
+        statusBeforeChecking = null
     }
 }
 

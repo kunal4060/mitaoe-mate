@@ -338,7 +338,9 @@ class AndroidHttpEngine(context: Context) : HttpClient {
             val n = minOf(buffer.remaining(), bytes.size - at)
             buffer.put(bytes, at, n)
             at += n
-            sink.onReadSucceeded(false)
+            // True once every byte is handed over, so Cronet need not call
+            // read again for a zero-byte non-final chunk.
+            sink.onReadSucceeded(at >= bytes.size)
         }
 
         override fun rewind(sink: UploadDataSink) {

@@ -129,6 +129,7 @@ struct Row {
     /// merged no-records/pager row is one element spanning the grid,
     /// unlike a sparse data row of many blank cells.
     elements: usize,
+    has_rowspan: bool,
 }
 
 /// The anchor: a row whose cells are exactly the ten verified
@@ -174,11 +175,16 @@ fn parse_real_table(html: &str, fetched_at_unix: u64) -> ErpResult<ResultData> {
     // closing tag so a following table's rows never leak in.
     let lower = cleaned.to_ascii_lowercase();
     let header_start = rows.get(header_index).map_or(0, |row| row.start);
-    let table_end = lower
-        .get(header_start..)
-        .unwrap_or_default()
-        .find("</table")
-        .map_or(cleaned.len(), |offset| header_start + offset);
+    if rows.get(header_index).is_some_and(|row| row.has_rowspan) {
+        return Err(ErpError::layout(
+            PAGE,
+            "results table header uses rowspan — refusing to guess column alignment",
+        ));
+    }
+    // Matching close, counting nested tables: the first `</table`
+    // may close a table nested in a cell, and stopping there would
+    // silently truncate the summaries after it.
+    let table_end = matching_table_end(&lower, header_start).unwrap_or(cleaned.len());
 
     let mut summaries = Vec::new();
     for row in rows.get(header_index + 1..).unwrap_or_default() {
@@ -194,9 +200,32 @@ fn parse_real_table(html: &str, fetched_at_unix: u64) -> ErpResult<ResultData> {
         }
         // A merged one-element row is a no-records marker
         // (recognised empty when it precedes any summary) or a
-        // pager/footer: either way the summary rows are done.
+        // pager/footer: skipped, and later rows still read. Any
+        // other single-cell row (a section divider, a session
+        // message) must not silently truncate the summaries after
+        // it — that is drift, loudly.
         if row.elements == 1 {
-            break;
+            let text = row
+                .cells
+                .iter()
+                .find(|cell| !cell.is_empty())
+                .map_or("", String::as_str);
+            if is_no_records(&text.to_ascii_lowercase()) || is_pager(text) {
+                // Skip the marker, never stop: a pager between
+                // pages (or an empty marker above real rows) must
+                // not silently truncate the summaries after it.
+                continue;
+            }
+            return Err(ErpError::layout(
+                PAGE,
+                "results table has a single-cell message row that is not an empty state",
+            ));
+        }
+        if row.has_rowspan {
+            return Err(ErpError::layout(
+                PAGE,
+                "results table row uses rowspan — refusing to guess column alignment",
+            ));
         }
         if summaries.len() >= MAX_ROWS {
             return Err(ErpError::layout(
@@ -218,6 +247,32 @@ fn parse_real_table(html: &str, fetched_at_unix: u64) -> ErpResult<ResultData> {
         summaries,
         fetched_at_unix,
     })
+}
+
+/// Offset of the `</table` matching the table the header sits in,
+/// counting nested `<table` opens after `from`.
+fn matching_table_end(lower: &str, from: usize) -> Option<usize> {
+    let mut depth = 1usize;
+    let mut index = from;
+    while index < lower.len() {
+        let open = lower.get(index..).unwrap_or_default().find("<table");
+        let close = lower.get(index..).unwrap_or_default().find("</table");
+        match (open, close) {
+            (_, None) => return None,
+            (Some(open), Some(close)) if open < close => {
+                depth += 1;
+                index += open + "<table".len();
+            }
+            (_, Some(close)) => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(index + close);
+                }
+                index += close + "</table".len();
+            }
+        }
+    }
+    None
 }
 
 fn parse_summary_row(cells: &[String]) -> ErpResult<ResultSummary> {
@@ -349,6 +404,25 @@ fn normalise_header(cell: &str) -> String {
     out.trim_end().to_string()
 }
 
+/// A pager footer ("1 2 3", "Page 1 of 4") spanning the grid.
+fn is_pager(text: &str) -> bool {
+    let normalised: String = text
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect();
+    (!normalised.is_empty() && normalised.chars().all(|c| c.is_ascii_digit()))
+        || (normalised.starts_with("page")
+            && normalised.get(4..).is_some_and(|rest| {
+                let digits =
+                    |text: &str| !text.is_empty() && text.chars().all(|c| c.is_ascii_digit());
+                digits(rest)
+                    || rest
+                        .split_once("of")
+                        .is_some_and(|(page, total)| digits(page) && digits(total))
+            }))
+}
+
 fn is_no_records(text: &str) -> bool {
     text.contains("no record")
         || text.contains("no data")
@@ -384,31 +458,84 @@ fn is_recognised_empty_page(cleaned: &str) -> bool {
                 .unwrap_or_default()
                 .find(&format!("</{level}"))
                 .map_or(cleaned.len(), |offset| content_start + offset);
+            // Whole word only: a "Resultant Forces" heading is not
+            // the results page.
             if normalise_header(&visible_text(
                 cleaned.get(content_start..content_end).unwrap_or_default(),
             ))
-            .contains("result")
+            .split(' ')
+            .any(|word| word == "result" || word == "results")
             {
                 return true;
             }
             from = content_end;
         }
     }
-    // A table/grid whose id or class names the result grid.
+    // A table/grid whose id or class *value* names the result grid.
+    // The word merely appearing later in a tag that also carries an
+    // id/class — a nav link `<a class="nav" href="/result">`, present
+    // in the chrome of every tab — proves nothing.
     let mut from = 0;
-    while let Some(offset) = lower.get(from..).unwrap_or_default().find("result") {
-        let at = from + offset;
-        let tag_start = lower.get(..at).unwrap_or_default().rfind('<');
-        let in_tag = tag_start.is_some_and(|start| {
-            let tag = lower.get(start..at).unwrap_or_default();
-            !tag.contains('>') && (tag.contains("id=") || tag.contains("class="))
-        });
-        if in_tag {
+    while let Some(rel) = lower.get(from..).unwrap_or_default().find('<') {
+        let start = from + rel;
+        let Some(end) = tag_close(&lower, start) else {
+            break;
+        };
+        let tag = lower.get(start..=end).unwrap_or_default();
+        if ["id", "class"]
+            .iter()
+            .any(|attr| attr_value_in_tag(tag, attr).is_some_and(|value| value.contains("result")))
+        {
             return true;
         }
-        from = at + "result".len();
+        from = end + 1;
     }
     false
+}
+
+/// One attribute's value in a lowercased tag, parsed at attribute
+/// positions (quoted values skipped whole, so `title=" id=x"` names
+/// no id and `data-id` is not `id`).
+fn attr_value_in_tag<'a>(tag: &'a str, wanted: &str) -> Option<&'a str> {
+    let bytes = tag.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        // Skip a quoted value whole.
+        if matches!(bytes.get(index), Some(b'"' | b'\'')) {
+            let quote = bytes.get(index).copied().unwrap_or(b'"');
+            index += 1;
+            while bytes.get(index).is_some_and(|byte| *byte != quote) {
+                index += 1;
+            }
+            index += 1;
+            continue;
+        }
+        let at_name = tag
+            .get(index..index + wanted.len())
+            .is_some_and(|word| word == wanted);
+        let before_ok = index == 0
+            || bytes
+                .get(index - 1)
+                .is_some_and(|b| b.is_ascii_whitespace() || *b == b'/');
+        let after_ok = bytes
+            .get(index + wanted.len())
+            .is_none_or(|b| b.is_ascii_whitespace() || matches!(b, b'=' | b'/' | b'>'));
+        if at_name && before_ok && after_ok {
+            let rest = tag.get(index + wanted.len()..).unwrap_or_default();
+            let rest = rest.trim_start().strip_prefix('=')?.trim_start();
+            if let Some(quote) = rest.chars().next().filter(|c| *c == '"' || *c == '\'') {
+                let inner = rest.get(quote.len_utf8()..).unwrap_or_default();
+                let end = inner.find(quote).unwrap_or(inner.len());
+                return inner.get(..end);
+            }
+            let end = rest
+                .find(|c: char| c.is_whitespace() || c == '>' || c == '/')
+                .unwrap_or(rest.len());
+            return rest.get(..end);
+        }
+        index += 1;
+    }
+    None
 }
 
 /// Session is a term identity (it keys the term-scoped cache): a
@@ -427,7 +554,14 @@ fn checked_term_label(field: &str, value: &str) -> ErpResult<()> {
 }
 
 fn checked_text(field: &str, value: &str) -> ErpResult<()> {
-    if value.chars().any(char::is_control) {
+    // Bidi overrides / zero-width format characters are not
+    // `is_control`, but can spoof the printed session/section/date
+    // in the UI while keying a different identity (see `term`).
+    let spoofing = |c: char| {
+        c.is_control()
+            || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}')
+    };
+    if value.chars().any(spoofing) {
         return Err(ErpError::layout(
             PAGE,
             format!("{field} identity contains control characters"),
@@ -460,25 +594,40 @@ fn strip_comments_and_raw_text(html: &str) -> String {
             Some(("</script", false))
         } else if rest.starts_with("<style") && tag_name_ends(rest, "<style") {
             Some(("</style", false))
+        } else if rest.starts_with("<textarea") && tag_name_ends(rest, "<textarea") {
+            Some(("</textarea", false))
+        } else if rest.starts_with("<title") && tag_name_ends(rest, "<title") {
+            Some(("</title", false))
+        } else if rest.starts_with("<template") && tag_name_ends(rest, "<template") {
+            // Inert content: a templated table is not a printed one.
+            Some(("</template", false))
+        } else if rest.starts_with("<noscript") && tag_name_ends(rest, "<noscript") {
+            Some(("</noscript", false))
         } else {
             None
         };
         match raw_close {
             Some((close, ends_at_gt)) => {
                 let found = if ends_at_gt {
+                    // `-->` is 3 bytes, `--!>` is 4: using 3 for both
+                    // left the final `>` behind as page text.
                     [
-                        rest.get(1..).unwrap_or_default().find("-->"),
-                        rest.get(1..).unwrap_or_default().find("--!>"),
+                        rest.get(1..)
+                            .unwrap_or_default()
+                            .find("-->")
+                            .map(|offset| (offset, 3)),
+                        rest.get(1..)
+                            .unwrap_or_default()
+                            .find("--!>")
+                            .map(|offset| (offset, 4)),
                     ]
                     .into_iter()
                     .flatten()
-                    .min()
-                    .map(|offset| (offset, 3))
+                    .min_by_key(|(offset, _)| *offset)
                 } else {
-                    rest.get(1..)
-                        .unwrap_or_default()
-                        .find(close)
-                        .map(|offset| (offset, close.len()))
+                    // `</scriptx>` is script text, not a close tag:
+                    // only a close at a tag delimiter ends raw text.
+                    find_raw_close(rest, close).map(|offset| (offset - 1, close.len()))
                 };
                 match found {
                     Some((offset, close_len)) => {
@@ -521,6 +670,24 @@ fn tag_name_ends(rest: &str, tag: &str) -> bool {
         .is_none_or(|c| c.is_ascii_whitespace() || c == '/' || c == '>')
 }
 
+/// Offset (relative to `rest`, which starts at the raw-text opener)
+/// of `close` (`</script`/`</style`) at a tag delimiter.
+fn find_raw_close(rest: &str, close: &str) -> Option<usize> {
+    let mut search = 1;
+    while let Some(offset) = rest.get(search..).and_then(|tail| tail.find(close)) {
+        let at = search + offset;
+        if rest
+            .as_bytes()
+            .get(at + close.len())
+            .is_none_or(|byte| byte.is_ascii_whitespace() || matches!(byte, b'/' | b'>'))
+        {
+            return Some(at);
+        }
+        search = at + close.len();
+    }
+    None
+}
+
 /// All `<tr>` segments with their cell texts, in document order.
 fn extract_rows(html: &str) -> ErpResult<Vec<Row>> {
     let lower = html.to_ascii_lowercase();
@@ -543,11 +710,12 @@ fn extract_rows(html: &str) -> ErpResult<Vec<Row>> {
             .min(next_row);
         let segment = html.get(content_start..row_end).unwrap_or_default();
         let segment_lower = lower.get(content_start..row_end).unwrap_or_default();
-        let (cells, elements) = extract_cells(segment, segment_lower)?;
+        let (cells, elements, has_rowspan) = extract_cells(segment, segment_lower)?;
         rows.push(Row {
             start,
             cells,
             elements,
+            has_rowspan,
         });
         from = row_end.max(content_start);
         if from >= html.len() {
@@ -559,9 +727,10 @@ fn extract_rows(html: &str) -> ErpResult<Vec<Row>> {
 
 /// Cells of one row segment: `<td>`/`<th>` texts in order. `colspan`
 /// pads with empty cells so column indices stay aligned.
-fn extract_cells(segment: &str, segment_lower: &str) -> ErpResult<(Vec<String>, usize)> {
+fn extract_cells(segment: &str, segment_lower: &str) -> ErpResult<(Vec<String>, usize, bool)> {
     let mut cells = Vec::new();
     let mut elements = 0;
+    let mut has_rowspan = false;
     let mut from = 0;
     loop {
         let td = find_tag(segment_lower, "td", from);
@@ -575,7 +744,10 @@ fn extract_cells(segment: &str, segment_lower: &str) -> ErpResult<(Vec<String>, 
         let Some(tag_end) = tag_close(segment_lower, start) else {
             return Err(ErpError::layout(PAGE, "table cell tag is unterminated"));
         };
-        let colspan = colspan_of(segment_lower.get(start..=tag_end).unwrap_or_default());
+        let colspan = span_of(segment_lower.get(start..=tag_end).unwrap_or_default(), "colspan");
+        if span_of(segment_lower.get(start..=tag_end).unwrap_or_default(), "rowspan") > 1 {
+            has_rowspan = true;
+        }
         let content_start = tag_end + 1;
         let next_cell = [
             find_tag(segment_lower, "td", content_start),
@@ -610,7 +782,7 @@ fn extract_cells(segment: &str, segment_lower: &str) -> ErpResult<(Vec<String>, 
             break;
         }
     }
-    Ok((cells, elements))
+    Ok((cells, elements, has_rowspan))
 }
 
 /// Visible text of a cell: inner tags dropped (`<br>` becomes a
@@ -755,21 +927,84 @@ fn tag_close(lower: &str, start: usize) -> Option<usize> {
 
 /// `colspan` of a cell opening tag (lowercased), clamped to the row
 /// cell cap; absent/malformed is 1.
-fn colspan_of(tag_lower: &str) -> usize {
-    let Some(pos) = tag_lower.find("colspan") else {
-        return 1;
-    };
-    let rest = tag_lower
-        .get(pos + "colspan".len()..)
-        .unwrap_or_default()
-        .trim_start();
-    let Some(rest) = rest.strip_prefix('=') else {
-        return 1;
-    };
-    let rest = rest.trim_start().trim_start_matches(['"', '\'']);
-    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
-    digits
-        .parse::<usize>()
-        .unwrap_or(1)
-        .clamp(1, MAX_CELLS_PER_ROW)
+fn span_of(tag_lower: &str, attr: &str) -> usize {
+    // Attribute position only: `colspan=9` inside a quoted title or a
+    // `data-colspan` attribute must not pad the row and shift columns.
+    let bytes = tag_lower.as_bytes();
+    let mut quote: Option<u8> = None;
+    let mut index = 0;
+    while index < bytes.len() {
+        match quote {
+            Some(open) if bytes.get(index) == Some(&open) => quote = None,
+            Some(_) => {}
+            None if matches!(bytes.get(index), Some(b'"' | b'\'')) => {
+                quote = bytes.get(index).copied();
+            }
+            None => {
+                let at_name = tag_lower
+                    .get(index..index + attr.len())
+                    .is_some_and(|word| word == attr);
+                let before_ok = index == 0
+                    || bytes
+                        .get(index - 1)
+                        .is_some_and(|b| b.is_ascii_whitespace() || *b == b'/');
+                let after_ok = bytes
+                    .get(index + attr.len())
+                    .is_none_or(|b| b.is_ascii_whitespace() || matches!(b, b'=' | b'/' | b'>'));
+                if at_name && before_ok && after_ok {
+                    let rest = tag_lower.get(index + attr.len()..).unwrap_or_default();
+                    let Some(rest) = rest.trim_start().strip_prefix('=') else {
+                        return 1;
+                    };
+                    let rest = rest
+                        .trim_start()
+                        .trim_start_matches(['"', '\''])
+                        .trim_start();
+                    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+                    return digits
+                        .parse::<usize>()
+                        .unwrap_or(1)
+                        .clamp(1, MAX_CELLS_PER_ROW);
+                }
+            }
+        }
+        index += 1;
+    }
+    1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nav_link_to_result_is_not_an_empty_results_page() {
+        // Chrome on every tab: a classed nav link whose href names
+        // the result page, plus another grid's empty marker.
+        let html = "<a class=\"nav\" href=\"/result\">Result Details</a>                    <p>No records to display</p>";
+        assert!(parse_results(html, 0).is_err());
+        // A grid whose id actually names the result grid is the
+        // recognised empty tab.
+        let html = "<table id=\"gvResult\"><tr><td>No records</td></tr></table>";
+        let data = parse_results(html, 0).expect("recognised empty");
+        assert!(data.summaries.is_empty());
+    }
+
+    #[test]
+    fn single_cell_divider_does_not_truncate_summaries() {
+        let header = "<tr><th>Show</th><th>Session</th><th>Section</th>            <th>Registered Courses</th><th>Failed Courses</th>            <th>Registered Credits</th><th>Earned Credits</th>            <th>SGPA</th><th>CGPA</th><th>Result Date</th></tr>";
+        let row = "<tr><td></td><td>2026-27</td><td>A</td><td>5</td><td>0</td>            <td>20</td><td>20</td><td>9.0</td><td>9.0</td><td>2027-01-01</td></tr>";
+        let html = format!(
+            "<table>{header}{row}<tr><td colspan=\"10\">Semester II</td></tr>{row}</table>"
+        );
+        assert!(parse_results(&html, 0).is_err());
+        let html =
+            format!("<table>{header}{row}<tr><td colspan=\"10\">Page 1 of 1</td></tr></table>");
+        assert_eq!(parse_results(&html, 0).expect("parses").summaries.len(), 1);
+        // A pager between summary rows must not truncate the rest.
+        let html = format!(
+            "<table>{header}{row}<tr><td colspan=\"10\">Page 1 of 2</td></tr>{row}</table>"
+        );
+        assert_eq!(parse_results(&html, 0).expect("parses").summaries.len(), 2);
+    }
 }

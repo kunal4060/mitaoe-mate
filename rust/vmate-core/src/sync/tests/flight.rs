@@ -7,6 +7,7 @@ use futures_lite::future::block_on;
 
 use super::{ap1, ap2};
 use crate::runtime::{ManualClock, Runtime};
+use crate::sync::asking;
 use crate::sync::flight::{Flight, FlightError, Run, RunOpts};
 use vmate_domain::policy::page_state::PageId;
 use vmate_domain::policy::problem::CoreError;
@@ -412,4 +413,41 @@ fn waiting_runs_go_by_their_live_priority() {
             "grades//AP1",
         ]
     );
+}
+
+#[test]
+fn a_request_that_joins_a_dropped_run_retries_its_own() {
+    let lab = lab();
+    lab.lanes.store(1, Ordering::SeqCst);
+    let gate = Gate::new();
+    let blocker = lab.hold(ap1(PageId::Profile), &gate, AUTO);
+    // An automatic cached run waiting off screen: droppable past the queue drop.
+    let marks = ap1(PageId::Marks);
+    let auto = lab.hold(marks.clone(), &Gate::opened(), AUTO);
+    // A caller with no cached copy to keep showing: its own run could never
+    // be dropped, so joining the droppable run must not fail it either.
+    let joined = lab.flight.watch_joined(&marks);
+    let flight = lab.flight.clone();
+    let key = marks.clone();
+    let asking_run = std::thread::spawn(move || {
+        block_on(asking(
+            RunOpts {
+                has_cache: false,
+                ..AUTO
+            },
+            async move {
+                flight
+                    .request(key, "f.request", || async {
+                        Ok::<String, CoreError>("fresh".into())
+                    })
+                    .await
+            },
+        ))
+    });
+    block_on(joined.recv()).unwrap();
+    lab.clock.advance(60_000 + 1);
+    gate.open();
+    block_on(blocker.result).unwrap();
+    assert_eq!(block_on(auto.result), Err(FlightError::Dropped));
+    assert_eq!(asking_run.join().unwrap(), Ok("fresh".into()));
 }

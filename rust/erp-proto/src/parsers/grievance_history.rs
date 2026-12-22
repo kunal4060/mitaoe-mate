@@ -168,6 +168,11 @@ fn header_labels(cells: &[Cell]) -> Option<Vec<Option<String>>> {
     {
         return None;
     }
+    if expanded.iter().any(|cell| cell.oversized) {
+        // A truncated header label must never anchor/store; no
+        // anchor means the body fails loudly as unrecognised.
+        return None;
+    }
     Some(
         expanded
             .iter()
@@ -191,6 +196,7 @@ fn header_labels(cells: &[Cell]) -> Option<Vec<Option<String>>> {
 /// first anchored table is read (`done` latches when it ends).
 struct HistoryTable {
     labels: Option<Vec<Option<String>>>,
+    anchored_depth: usize,
     found_header: bool,
     done: bool,
     history: Vec<RecordRow>,
@@ -198,19 +204,26 @@ struct HistoryTable {
 }
 
 impl HistoryTable {
-    fn on_table_end(&mut self) {
-        if self.labels.take().is_some() {
+    fn on_table_end(&mut self, depth: usize) {
+        // Only the anchored table's own close ends it; a nested
+        // table inside a cell must not latch `done`.
+        if self.labels.is_some() && depth < self.anchored_depth {
+            self.labels = None;
             self.done = true;
         }
     }
 
-    fn on_row(&mut self, cells: &[Cell]) -> ErpResult<()> {
+    fn on_row(&mut self, cells: &[Cell], depth: usize) -> ErpResult<()> {
         if self.done || cells.is_empty() {
             return Ok(());
+        }
+        if self.labels.is_some() && depth != self.anchored_depth {
+            return Ok(()); // nested table's rows are not history rows
         }
         let Some(labels) = &self.labels else {
             if let Some(labels) = header_labels(cells) {
                 self.labels = Some(labels);
+                self.anchored_depth = depth;
                 self.found_header = true;
             }
             return Ok(());
@@ -248,6 +261,12 @@ impl HistoryTable {
                 format!(
                     "more than {MAX_ROWS} grievance rows on one page — refusing unbounded parse"
                 ),
+            ));
+        }
+        if cells.iter().any(|cell| cell.oversized) {
+            return Err(ErpError::layout(
+                PAGE,
+                "grievance history cell exceeds parser size cap",
             ));
         }
         let expanded = expand(cells);
@@ -318,11 +337,27 @@ impl HistoryTable {
 }
 
 fn is_no_records(text: &str) -> bool {
+    // Anchored at the start: "Notes: grievance rejected" and
+    // "No, record of complaint…" are messages, not empty grids.
     let normalised = normalise_header(text);
-    normalised.starts_with("no")
-        && ["record", "data", "grievance", "history", "complaint"]
-            .iter()
-            .any(|word| normalised.contains(word))
+    // Whole empty-grid phrases only: "No grievance will be
+    // entertained after Friday" is a printed message (drift in a
+    // spanning row), not an empty history.
+    [
+        "norecordstodisplay",
+        "norecordsfound",
+        "norecordfound",
+        "nodatafound",
+        "nodatadisplay",
+        "nogrievancesfound",
+        "nogrievancefound",
+        "nocomplaintsfound",
+        "nohistoryfound",
+        "norecords",
+        "nodata",
+    ]
+    .iter()
+    .any(|phrase| normalised == *phrase)
 }
 
 /// Walk the body's table rows in document order, feeding each to
@@ -335,6 +370,7 @@ fn parse_real_table(html: &str) -> ErpResult<Option<Vec<RecordRow>>> {
     let lower = html.to_ascii_lowercase();
     let mut table = HistoryTable {
         labels: None,
+        anchored_depth: 0,
         found_header: false,
         done: false,
         history: Vec::new(),
@@ -342,6 +378,7 @@ fn parse_real_table(html: &str) -> ErpResult<Option<Vec<RecordRow>>> {
     };
     let mut row: Option<Vec<Cell>> = None;
     let mut cell: Option<CellBuilder> = None;
+    let mut depth = 0usize;
     let mut index = 0;
     while index < bytes.len() {
         if bytes.get(index) != Some(&b'<') {
@@ -359,11 +396,12 @@ fn parse_real_table(html: &str) -> ErpResult<Option<Vec<RecordRow>>> {
             .get(index..)
             .is_some_and(|tail| tail.starts_with("<!--"))
         {
-            // Unterminated comment swallows the rest, as in HTML.
-            let Some(end) = lower.get(index + 4..).and_then(|tail| tail.find("-->")) else {
+            // Unterminated comment swallows the rest, as in HTML;
+            // abrupt (`<!-->`) and bang (`--!>`) closes end it.
+            let Some(end) = comment_end(&lower, index) else {
                 break;
             };
-            index += 4 + end + 3;
+            index = end;
             continue;
         }
         let Some(tag_end) = tag_end(bytes, index) else {
@@ -374,22 +412,22 @@ fn parse_real_table(html: &str) -> ErpResult<Option<Vec<RecordRow>>> {
         if !closing && matches!(name.as_str(), "script" | "style" | "textarea" | "title") {
             // Raw-text content is text until its closing tag; resume
             // at that tag so the loop consumes it as a plain close.
-            let needle = format!("</{name}");
-            match lower.get(tag_end..).and_then(|tail| tail.find(&needle)) {
-                Some(offset) => index = tag_end + offset,
+            match raw_text_close(&lower, &name, tag_end) {
+                Some(close) => index = close,
                 None => break,
             }
             continue;
         }
         match (closing, name.as_str()) {
+            (false, "table") => depth += 1,
             (false, "tr") => {
                 finish_cell(&mut row, &mut cell);
-                finish_row(&mut table, &mut row)?;
+                finish_row(&mut table, &mut row, depth)?;
                 row = Some(Vec::new());
             }
             (true, "tr") => {
                 finish_cell(&mut row, &mut cell);
-                finish_row(&mut table, &mut row)?;
+                finish_row(&mut table, &mut row, depth)?;
             }
             (false, "td" | "th") => {
                 if row.is_none() {
@@ -406,8 +444,9 @@ fn parse_real_table(html: &str) -> ErpResult<Option<Vec<RecordRow>>> {
             (true, "td" | "th") => finish_cell(&mut row, &mut cell),
             (true, "table") => {
                 finish_cell(&mut row, &mut cell);
-                finish_row(&mut table, &mut row)?;
-                table.on_table_end();
+                finish_row(&mut table, &mut row, depth)?;
+                depth = depth.saturating_sub(1);
+                table.on_table_end(depth);
             }
             (false, "br" | "div" | "p" | "li" | "option") => {
                 if let Some(builder) = &mut cell {
@@ -419,8 +458,47 @@ fn parse_real_table(html: &str) -> ErpResult<Option<Vec<RecordRow>>> {
         index = tag_end + 1;
     }
     finish_cell(&mut row, &mut cell);
-    finish_row(&mut table, &mut row)?;
+    finish_row(&mut table, &mut row, depth)?;
     Ok(table.found_header.then_some(table.history))
+}
+
+/// Offset of a raw-text element's real closing tag at/after `from`:
+/// `</scriptx>` is still script text, not the close — treating it
+/// as one would expose the rest of the script as markup.
+fn raw_text_close(lower: &str, name: &str, from: usize) -> Option<usize> {
+    let needle = format!("</{name}");
+    let mut search = from;
+    loop {
+        let close = search + lower.get(search..)?.find(&needle)?;
+        let after = close + needle.len();
+        if lower
+            .get(after..)
+            .is_none_or(|tail| tail.starts_with([' ', '\t', '\n', '\r', '/', '>']))
+        {
+            return Some(close);
+        }
+        search = after;
+    }
+}
+
+/// Index just past a comment starting at `start` (`<!--`), honouring
+/// the abrupt and incorrectly-closed forms; `None` when unterminated.
+fn comment_end(lower: &str, start: usize) -> Option<usize> {
+    let tail = lower.get(start + 4..)?;
+    if tail.starts_with('>') {
+        return Some(start + 5);
+    }
+    if tail.starts_with("->") {
+        return Some(start + 6);
+    }
+    let plain = tail.find("-->").map(|pos| pos + 3);
+    let bang = tail.find("--!>").map(|pos| pos + 4);
+    match (plain, bang) {
+        (Some(a), Some(b)) => Some(start + 4 + a.min(b)),
+        (Some(a), None) => Some(start + 4 + a),
+        (None, Some(b)) => Some(start + 4 + b),
+        (None, None) => None,
+    }
 }
 
 struct CellBuilder {
@@ -459,13 +537,26 @@ fn finish_cell(row: &mut Option<Vec<Cell>>, cell: &mut Option<CellBuilder>) {
         let cells = row.get_or_insert_with(Vec::new);
         if cells.len() < MAX_CELLS_PER_ROW {
             cells.push(builder.finish());
+        } else if !cells.iter().any(|cell| cell.oversized) {
+            // Overflow sentinel: dropping wide-row cells silently
+            // would lose columns; the oversized checks refuse it.
+            cells.push(Cell {
+                text: String::new(),
+                header: false,
+                colspan: 1,
+                oversized: true,
+            });
         }
     }
 }
 
-fn finish_row(table: &mut HistoryTable, row: &mut Option<Vec<Cell>>) -> ErpResult<()> {
+fn finish_row(
+    table: &mut HistoryTable,
+    row: &mut Option<Vec<Cell>>,
+    depth: usize,
+) -> ErpResult<()> {
     if let Some(cells) = row.take() {
-        table.on_row(&cells)?;
+        table.on_row(&cells, depth)?;
     }
     Ok(())
 }
@@ -507,28 +598,35 @@ fn tag_name(inner: &str) -> (bool, String) {
 /// start at an attribute boundary, so `data-colspan` is not it.
 fn parse_colspan(inner: &str) -> usize {
     let lower = inner.to_ascii_lowercase();
-    let mut from = 0;
-    while let Some(offset) = lower.get(from..).and_then(|tail| tail.find("colspan")) {
-        let pos = from + offset;
-        let boundary = pos == 0
-            || lower
-                .as_bytes()
-                .get(pos - 1)
-                .is_some_and(|byte| byte.is_ascii_whitespace() || *byte == b'/');
-        if boundary {
-            let rest = lower.get(pos + "colspan".len()..).unwrap_or_default();
-            let Some(rest) = rest.trim_start().strip_prefix('=') else {
-                return 1;
-            };
-            let digits: String = rest
-                .trim_start()
-                .trim_start_matches(['"', '\''])
-                .chars()
-                .take_while(char::is_ascii_digit)
-                .collect();
-            return digits.parse().unwrap_or(1);
+    // Attribute position only: `data-colspan=` is a different
+    // attribute, and `title=" colspan=5"` is quoted text — either
+    // would otherwise shift every column after this cell.
+    let bytes = lower.as_bytes();
+    let mut quote: Option<u8> = None;
+    for index in 0..bytes.len() {
+        match quote {
+            Some(open) if bytes[index] == open => quote = None,
+            Some(_) => {}
+            None if matches!(bytes[index], b'"' | b'\'') => quote = Some(bytes[index]),
+            None if lower[index..].starts_with("colspan")
+                && (index == 0
+                    || bytes[index - 1].is_ascii_whitespace()
+                    || bytes[index - 1] == b'/') =>
+            {
+                let rest = lower.get(index + "colspan".len()..).unwrap_or_default();
+                let Some(rest) = rest.trim_start().strip_prefix('=') else {
+                    return 1;
+                };
+                let digits: String = rest
+                    .trim_start()
+                    .trim_start_matches(['"', '\''])
+                    .chars()
+                    .take_while(char::is_ascii_digit)
+                    .collect();
+                return digits.parse().unwrap_or(1);
+            }
+            None => {}
         }
-        from = pos + "colspan".len();
     }
     1
 }

@@ -38,7 +38,7 @@ internal fun ProfileTab(profile: Profile) {
                 Hero(profile)
                 profile.hostel?.takeIf { it.title.isNotBlank() || !it.line.isNullOrBlank() }?.let { hostel ->
                     Segment(Modifier.testTag("profile.hostel")) {
-                        Headline(AppTheme.tones.lab, hostel.title, listOfNotNull(hostel.line), icon = Lucide.BedDouble)
+                        Headline(AppTheme.tones.lab, hostel.title.ifBlank { "Hostel" }, listOfNotNull(hostel.line?.takeIf { it.isNotBlank() }), icon = Lucide.BedDouble)
                     }
                 }
             }
@@ -58,8 +58,8 @@ internal fun ProfileTab(profile: Profile) {
                 SectionTitle("Addresses")
                 Segmented(Modifier.testTag("profile.addresses")) {
                     addresses.forEachIndexed { i, address ->
-                        InfoRow(if (i == 0) Lucide.MapPin else Lucide.House, AppTheme.tones.accentTone, address.text) {
-                            Text(address.title, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        InfoRow(if (i == 0) Lucide.MapPin else Lucide.House, AppTheme.tones.accentTone, address.text, copyLabel = "Copy address") {
+                            Text(address.title.ifBlank { "Address" }, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Text(address.text, style = MaterialTheme.typography.bodyMedium)
                         }
                     }
@@ -68,9 +68,12 @@ internal fun ProfileTab(profile: Profile) {
         }
         // A parent/section whose every value is blank is a hollow card.
         val parents = profile.parents.filter { parent ->
-            !parent.name.isNullOrBlank() || parent.relation.isNotBlank() ||
+            // Relation alone does not count: it defaults to "Parent" even
+            // for an empty group, so it kept hollow cards alive. Occupation
+            // does count — it is drawn in the headline.
+            !parent.name.isNullOrBlank() || !parent.occupation.isNullOrBlank() ||
                 parent.contacts.any { it.value.isNotBlank() } ||
-                parent.more.any { it.label.isNotBlank() || it.value.isNotBlank() || it.raw.isNotBlank() }
+                parent.more.any { it.value.isNotBlank() || it.raw.isNotBlank() }
         }
         if (parents.isNotEmpty()) {
             item("parents") {
@@ -82,7 +85,7 @@ internal fun ProfileTab(profile: Profile) {
         }
         val details = profile.details.filter { section ->
             section.groups.any { group ->
-                group.fields.any { it.label.isNotBlank() || it.value.isNotBlank() || it.raw.isNotBlank() }
+                group.fields.any { it.value.isNotBlank() || it.raw.isNotBlank() }
             }
         }
         if (details.isNotEmpty()) {
@@ -90,7 +93,7 @@ internal fun ProfileTab(profile: Profile) {
                 SectionTitle("More details")
                 Segmented {
                     details.forEachIndexed { i, section ->
-                        Expandable(section.title.ifBlank { "Details" }, "profile.details.$i", section.count) { Fields(section.groups) }
+                        Expandable(section.title.ifBlank { "Details" }, "profile.details.$i", section.groups.sumOf { g -> g.fields.count { fld -> fld.value.isNotBlank() || fld.raw.isNotBlank() } }) { Fields(section.groups) }
                     }
                 }
             }
@@ -136,13 +139,16 @@ private fun Hero(profile: Profile) {
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun ParentCard(parent: Parent, index: Int) {
+    val title = parent.name?.takeIf { it.isNotBlank() } ?: parent.relation.takeIf { it.isNotBlank() } ?: "Parent"
     Segmented(Modifier.testTag("profile.parent.$index")) {
         Segment {
             Headline(
                 AppTheme.tones.warning,
-                parent.name?.takeIf { it.isNotBlank() } ?: parent.relation.takeIf { it.isNotBlank() } ?: "Parent",
+                title,
                 listOfNotNull(
-                    listOfNotNull(parent.relation.takeIf { it.isNotBlank() }, parent.occupation?.takeIf { it.isNotBlank() })
+                    // Relation is the title when the name is missing; repeating
+                    // it as the line under itself read "Father / Father".
+                    listOfNotNull(parent.relation.takeIf { it.isNotBlank() && it != title }, parent.occupation?.takeIf { it.isNotBlank() })
                         .joinToString(" · ").takeIf { it.isNotBlank() },
                 ),
                 initials = parent.initials,
@@ -151,8 +157,9 @@ private fun ParentCard(parent: Parent, index: Int) {
             )
         }
         parent.contacts.filter { it.value.isNotBlank() }.forEach { ContactRow(it) }
-        if (parent.more.isNotEmpty()) {
-            Expandable("More", "profile.parent.$index.more", header = false) { parent.more.forEach { FieldRow(it) } }
+        val more = parent.more.filter { it.value.isNotBlank() || it.raw.isNotBlank() }
+        if (more.isNotEmpty()) {
+            Expandable("More", "profile.parent.$index.more", header = false) { more.forEach { FieldRow(it) } }
         }
     }
 }

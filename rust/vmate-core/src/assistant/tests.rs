@@ -33,6 +33,15 @@ fn mess_day_resolves_the_dish_for_the_date_and_skips_days_off_the_menu() {
     assert_eq!(day["meals"][1]["start"], "12:30");
     assert_eq!(day["meals"][1]["dishes"][0]["name"], "Aloo Curry");
     assert_eq!(mess_day(&menu, None, &windows, OCT_1 + 1), Value::Null);
+    // Last year's October menu does not cover next October.
+    assert_eq!(mess_day(&menu, None, &windows, OCT_1 + 365), Value::Null);
+    // A legacy two-window timings file still answers all four meals,
+    // Snacks/Dinner on their default windows, not dropped by a zip.
+    let short = mess_day(&menu, None, &windows[..2], OCT_1);
+    assert_eq!(short["meals"].as_array().map(Vec::len), Some(4));
+    assert_eq!(short["meals"][3]["meal"], "Dinner");
+    assert_eq!(short["meals"][3]["start"], "19:15");
+    assert_eq!(short["meals"][3]["dishes"][0]["name"], "Dal");
 }
 
 #[test]
@@ -52,5 +61,83 @@ fn attendance_percent_never_relays_the_computed_placeholder() {
     // Nothing held, and non-finite drift, are no figure.
     assert_eq!(attendance_percent(0, 0, 0.0, Some(0.0), true), None);
     assert_eq!(attendance_percent(4, 4, f64::NAN, None, true), None);
+    // A non-finite reported figure is drift: it must not block the
+    // computed fallback under insights.
+    assert_eq!(
+        attendance_percent(4, 4, 50.0, Some(f64::NAN), true),
+        Some(50.0)
+    );
+    assert_eq!(
+        attendance_percent(4, 4, 50.0, Some(f64::INFINITY), false),
+        None
+    );
     assert_eq!(attendance_percent(4, 4, 140.0, None, true), Some(100.0));
+}
+
+#[test]
+fn mess_day_without_a_pick_finds_the_sheet_covering_the_day() {
+    // A workbook carrying September's sheet first: answering from the
+    // first sheet alone returned null for a covered October day.
+    let sheet = |month: &str, dish: &str| MessTable {
+        name: month.into(),
+        rows: [
+            vec![
+                format!("MESS MENU FOR THE MONTH OF {month}"),
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+            ],
+            vec![
+                "Day".into(),
+                "Breakfast".into(),
+                "Lunch".into(),
+                "Snacks".into(),
+                "Dinner".into(),
+            ],
+            vec![
+                "Thu 1".into(),
+                dish.into(),
+                dish.into(),
+                dish.into(),
+                dish.into(),
+            ],
+        ]
+        .into_iter()
+        .collect(),
+    };
+    let menu = read_mess_menu(
+        vec![sheet("SEPTEMBER", "SepDish"), sheet("OCTOBER", "OctDish")],
+        "Menu".into(),
+        2026,
+        9,
+    )
+    .unwrap();
+    let windows = default_meal_windows();
+    for picked in [None, Some("Gone")] {
+        let day = mess_day(&menu, picked, &windows, OCT_1);
+        assert_eq!(day["sheet"], "OCTOBER", "picked {picked:?}");
+        assert_eq!(day["meals"][0]["dishes"][0]["name"], "OctDish");
+    }
+    // A pick that is still there is not swapped for a covering sheet.
+    assert_eq!(
+        mess_day(&menu, Some("SEPTEMBER"), &windows, OCT_1),
+        Value::Null
+    );
+}
+
+#[test]
+fn marks_totals_and_max_are_null_until_assessed() {
+    assert_eq!(assessed_totals(true, 0.0, 0.0), (None, None));
+    assert_eq!(assessed_totals(false, 5.0, 10.0), (None, None));
+    assert_eq!(assessed_totals(true, 5.0, 10.0), (Some(5.0), Some(10.0)));
+    assert_eq!(assessed_totals(true, f64::NAN, 10.0), (None, None));
+    assert_eq!(assessment_max(0.0), None);
+    assert_eq!(assessment_max(-5.0), None);
+    assert_eq!(assessment_max(20.0), Some(20.0));
+    // Negative/non-finite figures are drift, never a relayed score.
+    assert_eq!(assessed_totals(true, -5.0, 10.0), (None, None));
+    assert_eq!(sane_figure(Some(-1.0)), None);
+    assert_eq!(sane_figure(Some(f64::NAN)), None);
+    assert_eq!(sane_figure(Some(0.0)), Some(0.0));
 }

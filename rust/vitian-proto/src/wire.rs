@@ -341,19 +341,25 @@ fn scalar(value: &Value) -> String {
 /// bidi-format characters: they reach logs and the screen verbatim, and
 /// a broken or hostile answer must not flood or reorder either. Empty
 /// stays empty (a wrong OTP).
+/// Format characters that can visually reorder or hide text on
+/// screen or in a log: bidi controls/isolates, zero-width and
+/// word-joiner marks, and the BOM.
+fn is_format_char(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061c}'
+            | '\u{180e}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{feff}'
+    )
+}
+
 fn refusal(text: &str) -> String {
     text.chars()
-        .filter(|c| {
-            !c.is_control()
-                && !matches!(
-                    c,
-                    '\u{200e}'
-                        | '\u{200f}'
-                        | '\u{202a}'..='\u{202e}'
-                        | '\u{2066}'..='\u{2069}'
-                        | '\u{feff}'
-                )
-        })
+        .filter(|c| !c.is_control() && !is_format_char(*c))
         .take(500)
         .collect::<String>()
         .trim()
@@ -379,6 +385,16 @@ fn open(status: u16, body: &str) -> Result<(String, bool), VitianError> {
     if truthy(&envelope.service_issue)
         || truthy(&envelope.service_issue_camel)
         || result.to_ascii_lowercase().contains("service unavailable")
+        // The same words in the message beside a bare failure code
+        // (or no result at all) are the same outage, not a refusal
+        // to show the student or an empty page to publish.
+        || (result != "1"
+            && !result.eq_ignore_ascii_case("success")
+            && envelope.result != Value::Bool(true)
+            && result.parse::<f64>() != Ok(1.0)
+            && scalar(&envelope.message)
+                .to_ascii_lowercase()
+                .contains("service unavailable"))
     {
         return Err(VitianError::ServiceUnavailable);
     }
@@ -439,7 +455,14 @@ pub struct LoginResponse {
 /// The body cap alone would let a broken/hostile answer hand back a
 /// megabyte `S-API-KEY` to be sent on every later request.
 fn usable(value: &Text, max_len: usize) -> bool {
-    !value.is_empty() && value.len() <= max_len && !value.chars().any(char::is_control)
+    // No whitespace or format characters either: the key lands in a
+    // header and the reg-no in a signed header payload, and neither
+    // is a token a space or a bidi override can legitimately be in.
+    !value.is_empty()
+        && value.len() <= max_len
+        && !value
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || is_format_char(c))
 }
 
 impl LoginResponse {
@@ -799,6 +822,8 @@ mod tests {
             json!({"service_issue": "Try later"}),
             json!({"serviceIssue": true}),
             json!({"result": "Service unavailable. Please try later"}),
+            json!({"result": "0", "message": "Service unavailable"}),
+            json!({"message": "service unavailable, try later"}),
         ] {
             assert_eq!(read(down), Err(VitianError::ServiceUnavailable));
         }
@@ -816,6 +841,15 @@ mod tests {
             read(json!({"result": "no\u{202e}pe"})),
             Err(VitianError::Rejected("nope".into()))
         );
+        // The rest of the format-character set is stripped too, not
+        // only the bidi overrides.
+        for hidden in ['\u{061c}', '\u{180e}', '\u{200b}', '\u{2060}', '\u{feff}'] {
+            assert_eq!(
+                read(json!({"result": format!("no{hidden}pe")})),
+                Err(VitianError::Rejected("nope".into())),
+                "{hidden:?}"
+            );
+        }
         let long = format!("no\u{7}{}", "x".repeat(600));
         match read(json!({"result": long})) {
             Err(VitianError::Rejected(words)) => {
@@ -883,6 +917,26 @@ mod tests {
             LoginResponse::decode(
                 200,
                 &sealed(json!({"result": "1", "regNo": "23BCE\u{7}0000",
+                               "studentApplicationNumber": "1"})),
+            )
+            .is_err()
+        );
+        // A key/reg-no carrying a space or a format character is not
+        // a sign-in either: it would ride into a header as-is.
+        for data in ["ke y", "ke\u{202e}y", "ke\u{2060}y"] {
+            assert!(
+                SubmitOtpResponse::decode(
+                    200,
+                    &sealed(json!({"result": "1", "regNo": "23BCE0000", "data": data})),
+                )
+                .is_err(),
+                "{data:?}"
+            );
+        }
+        assert!(
+            LoginResponse::decode(
+                200,
+                &sealed(json!({"result": "1", "regNo": "23BCE 0000",
                                "studentApplicationNumber": "1"})),
             )
             .is_err()

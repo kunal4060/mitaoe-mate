@@ -253,12 +253,15 @@ impl Fake {
             .and_then(|args| args.remove("flow"))
             .and_then(|flow| flow.as_str().map(str::to_string))
             .unwrap_or_default();
-        let (body, signed) = match args.get("signed") {
+        // A verified signature and a JWT are different credentials: a signed
+        // function must not pass on a JWT alone (nor a JWT function on a
+        // signature), or the fake masks a client sending the wrong one.
+        let (body, verified, signed_payload) = match args.get("signed") {
             Some(signed) => {
                 let payload = args["payload"].as_str().unwrap_or_default().to_string();
                 let text = |key: &str| signed[key].as_str().unwrap_or_default().to_string();
                 let time = signed["time"].as_i64().unwrap_or_default();
-                if (time - now()).abs() > 120 {
+                if time.saturating_sub(now()).abs() > 120 {
                     let stale = json!({ "code": "stale_time", "serverTime": now() });
                     edge.requests.push(Request {
                         path: path.to_string(),
@@ -276,17 +279,29 @@ impl Fake {
                     time,
                     payload.as_bytes(),
                 );
-                (serde_json::from_str(&payload).unwrap_or(Value::Null), ok)
+                (
+                    serde_json::from_str(&payload).unwrap_or(Value::Null),
+                    ok,
+                    true,
+                )
             }
-            None => (args, edge.auth.is_some()),
+            None => (args, false, false),
         };
+        let has_jwt = edge.auth.is_some();
+        let signed = if signed_payload { verified } else { has_jwt };
+        // Canned answers sit behind the same gate as the built-in ones
+        // (`answer`): a canned reply must not let an unauthenticated call pass.
         let reply = if PUBLIC.contains(&path) {
             answer(&mut edge, path, &body)
-        } else if !signed && SIGNED.contains(&path) {
-            Err(convex(
-                json!({ "code": "bad_signature", "error": "Bad signature." }),
-            ))
-        } else if !signed {
+        } else if SIGNED.contains(&path) {
+            if verified {
+                answer(&mut edge, path, &body)
+            } else {
+                Err(convex(
+                    json!({ "code": "bad_signature", "error": "Bad signature." }),
+                ))
+            }
+        } else if !has_jwt {
             Err(convex(
                 json!({ "code": "unauthenticated", "error": "Sign in first." }),
             ))
@@ -386,13 +401,24 @@ async fn spawn_http_server(edge: Arc<Mutex<Edge>>) -> (String, tokio::task::Join
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let task = tokio::spawn(async move {
-        loop {
-            let (mut socket, _) = listener.accept().await.unwrap();
+        'accept: loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                return;
+            };
             let mut raw = Vec::new();
             let mut buf = [0u8; 4096];
             let (head, body) = loop {
-                let n = socket.read(&mut buf).await.unwrap();
+                // EOF or a read error before a whole request: drop the
+                // connection. Reading on would spin on 0-byte reads forever
+                // and wedge every later request behind this one.
+                let n = match socket.read(&mut buf).await {
+                    Ok(0) | Err(_) => continue 'accept,
+                    Ok(n) => n,
+                };
                 raw.extend_from_slice(&buf[..n]);
+                if raw.len() > 16 * 1024 * 1024 {
+                    continue 'accept;
+                }
                 let Some(end) = raw.windows(4).position(|w| w == b"\r\n\r\n") else {
                     continue;
                 };
@@ -400,11 +426,20 @@ async fn spawn_http_server(edge: Arc<Mutex<Edge>>) -> (String, tokio::task::Join
                 let length = header(&head, "content-length")
                     .and_then(|v| v.parse::<usize>().ok())
                     .unwrap_or(0);
-                if raw.len() >= end + 4 + length {
-                    break (head, raw[end + 4..end + 4 + length].to_vec());
+                // Checked: a huge declared length must not overflow the
+                // end offset (panic in debug, wrap in release) — it just
+                // never completes, and the size cap above drops it.
+                let Some(total) = end
+                    .checked_add(4)
+                    .and_then(|head_end| head_end.checked_add(length))
+                else {
+                    continue 'accept;
+                };
+                if raw.len() >= total {
+                    break (head, raw[end + 4..total].to_vec());
                 }
             };
-            let path = head.split(' ').nth(1).unwrap().to_string();
+            let path = head.split(' ').nth(1).unwrap_or("/").to_string();
             if path.starts_with("/vtop/") {
                 let response = {
                     let mut edge = edge.lock().unwrap();
@@ -433,7 +468,7 @@ async fn spawn_http_server(edge: Arc<Mutex<Edge>>) -> (String, tokio::task::Join
                         )
                     }
                 };
-                socket.write_all(response.as_bytes()).await.unwrap();
+                let _ = socket.write_all(response.as_bytes()).await;
                 continue;
             }
             let flow = header(&head, "x-request-id")
@@ -467,7 +502,7 @@ async fn spawn_http_server(edge: Arc<Mutex<Edge>>) -> (String, tokio::task::Join
                 "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{text}",
                 text.len()
             );
-            socket.write_all(response.as_bytes()).await.unwrap();
+            let _ = socket.write_all(response.as_bytes()).await;
         }
     });
     (url, task)
@@ -498,6 +533,14 @@ impl vtop_client::client::Transport for TokioTransport {
                 let status = response.status;
                 let headers = response.headers.clone();
                 let url = response.url.clone();
+                // A download hop's body is already in its file: preserve
+                // the saved size instead of asking for bytes (which
+                // errors) or reporting an empty whole body as success.
+                if let Some(size) = response.saved_size() {
+                    return Ok::<_, vtop_client::client::TransportError>(
+                        vtop_client::client::HopResponse::saved(status, headers, url, size),
+                    );
+                }
                 let body = response.bytes().await?;
                 Ok::<_, vtop_client::client::TransportError>(
                     vtop_client::client::HopResponse::whole(status, headers, url, body),
@@ -615,5 +658,34 @@ mod tests {
         drop(bound_b);
         assert!(backend_for(&url_a).is_none());
         assert!(backend_for(&url_b).is_none());
+    }
+
+    #[tokio::test]
+    async fn fake_edge_rejects_the_wrong_credential() {
+        // A JWT must not stand in for a signature on a signed function, and a
+        // canned answer must not let a JWT function pass without a JWT (nor
+        // be consumed by the rejected call).
+        let edge = Arc::new(Mutex::new(Edge::default()));
+        edge.lock().unwrap().canned.insert(
+            "mail:inbox".into(),
+            VecDeque::from([(200, json!({ "sealed": "x" }))]),
+        );
+        let bound = BoundEdge::in_memory(edge.clone());
+        let backend = bound.backend();
+
+        let (res, _) = backend.run(Kind::Mutation, "mail:inbox", json!({})).await;
+        assert!(res.is_err(), "canned answer served without a JWT: {res:?}");
+        assert_eq!(
+            edge.lock().unwrap().canned["mail:inbox"].len(),
+            1,
+            "rejected call consumed the canned answer"
+        );
+
+        backend.set_auth(Some("jwt-1".into()));
+        let (res, _) = backend.run(Kind::Mutation, "auth:token", json!({})).await;
+        assert!(res.is_err(), "signed function passed on a JWT: {res:?}");
+
+        let (res, _) = backend.run(Kind::Mutation, "mail:inbox", json!({})).await;
+        assert_eq!(res.unwrap(), json!({ "sealed": "x" }));
     }
 }

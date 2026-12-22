@@ -31,7 +31,9 @@ class WrappedMathsTest {
     fun hoursRoundedNeverWrapsASaturatedTotal() {
         assertEquals(2, hoursRounded(90))
         assertEquals(35791394, hoursRounded(Int.MAX_VALUE))
-        assertEquals(-1, hoursRounded(-90))
+        // Negative minutes coerce to no hours, never a negative total
+        // (the implementation clamps at zero before rounding).
+        assertEquals(0, hoursRounded(-90))
     }
 
     @Test

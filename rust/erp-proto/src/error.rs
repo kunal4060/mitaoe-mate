@@ -51,7 +51,10 @@ pub enum ErpError {
     #[error("Your ERP sign-in expired.")]
     SessionExpired,
     /// The ERP wants a captcha solved before login proceeds. The app shows
-    /// the challenge image to the student; this crate never solves one.
+    /// the challenge image to the student; the auto-solver
+    /// ([`crate::captcha_solver`]) is wired in but uncalibrated and
+    /// declines, so manual entry is the only path that can submit
+    /// until measured accuracy meets its enable bar.
     /// This is not a failure of the student and does not consume the
     /// credential attempt budget (see [`crate::auth::AttemptGate`]).
     #[error("Captcha verification required")]

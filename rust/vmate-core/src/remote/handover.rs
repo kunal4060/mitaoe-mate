@@ -68,6 +68,7 @@ impl Core {
                     return Ok(());
                 }
             }
+            let server = consent::host(&self.forwarding_server());
             let mut held = Held {
                 shared: &self.shared,
                 request_id: &request_id,
@@ -104,9 +105,17 @@ impl Core {
                             reason: TIMEOUT.into(),
                         },
                     );
-                    self.answer_with(&flow, &request_id, timeout)
-                        .await
-                        .map(|_| ())
+                    // A server changed meanwhile gets no answer either:
+                    // the timeout form still carries the request id.
+                    if consent::host(&self.forwarding_server()) != server {
+                        Err(CoreError::Other {
+                            reason: TIMEOUT.into(),
+                        })
+                    } else {
+                        self.answer_with(&flow, &request_id, timeout)
+                            .await
+                            .map(|_| ())
+                    }
                 }
             };
             held.finished = true;

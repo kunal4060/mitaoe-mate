@@ -25,10 +25,19 @@ import mitaoemate.ui.nums
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun DayHeading(day: Int, isToday: Boolean, slots: List<DayClass>, note: String?, isLabFat: Boolean, onToday: () -> Unit, h24: Boolean) {
-    val summary = listOfNotNull(
-        formatDay(day, "d MMMM"),
-        if (slots.isEmpty()) null else "${clock(slots.minOf { it.slot.start }, h24)} – ${clock(slots.maxOf { it.slot.end }, h24)}",
-    ).joinToString("  ·  ")
+    // The day's span only when it is a span inside the day: a reversed or
+    // drifted slot would otherwise print "10:00 AM – 9:00 AM" (or a wrapped
+    // clock time) as the day's hours.
+    val range = if (slots.isEmpty()) null else {
+        val start = slots.minOf { it.slot.start }
+        val end = slots.maxOf { it.slot.end }
+        if (start in 0 until 24 * 60 && end in 1..24 * 60 && start < end) {
+            "${clock(start, h24)} – ${clock(end, h24)}"
+        } else {
+            null
+        }
+    }
+    val summary = listOfNotNull(formatDay(day, "d MMMM"), range).joinToString("  ·  ")
     Row(verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -38,7 +47,7 @@ fun DayHeading(day: Int, isToday: Boolean, slots: List<DayClass>, note: String?,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                if (note != null) {
+                if (!note.isNullOrBlank()) {
                     Spacer(Modifier.width(8.dp))
                     StatusChip(
                         note,

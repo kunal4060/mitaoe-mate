@@ -82,6 +82,12 @@ fn renewal_coordinator_coalesces_requests_and_stops_when_watches_drop() {
         RenewDecision::Stop
     );
     assert!(!renewal.running);
+    // The stopped run's flow is gone: the next watch's renewals trace
+    // under its own flow id, not the previous run's.
+    assert!(renewal.flow.is_empty());
+    let held_c = Arc::new(());
+    assert!(renewal.watch(&held_c, "f4").is_some());
+    assert_eq!(renewal.flow, "f4");
 }
 
 #[test]
@@ -202,4 +208,44 @@ fn dropping_core_releases_shared_while_renewal_coordinator_is_sleeping() {
         "Shared leaked after Core drop while renewal coordinator was sleeping"
     );
     drop(held);
+}
+
+#[test]
+fn transient_renewal_failure_keeps_pending_listeners_for_the_retry() {
+    let mut renewal = Renewal::default();
+    let held = Arc::new(());
+    assert!(renewal.watch(&held, "f1").is_some());
+    let listener: Arc<dyn LiveListener> = Arc::new(Heard::default());
+    assert!(renewal.request_now("f1", listener).is_none());
+    assert_eq!(renewal.pending.len(), 1);
+
+    // A transient failure retries in KEEP_CHECK; the listener waiting on
+    // that retry is still there to hear a later no-identity verdict.
+    let (stop, notify) = renewal.finish(&Err(CoreError::Offline), 10_000);
+    assert!(!stop);
+    assert!(notify.is_empty());
+    assert_eq!(renewal.pending.len(), 1);
+
+    let (stop, notify) = renewal.finish(&Err(CoreError::ConsentDenied), 40_000);
+    assert!(stop);
+    assert_eq!(notify.len(), 1);
+    assert!(renewal.pending.is_empty());
+}
+
+#[test]
+fn a_short_lived_jwt_does_not_renew_every_second() {
+    // A JWT shorter than the renew-ahead window is already due the moment
+    // it is issued: after a successful renewal the coordinator waits a
+    // full check interval before fetching another, instead of hammering
+    // `auth:token` on a 1 s cooldown while a watch is held.
+    let mut renewal = Renewal::default();
+    let held = Arc::new(());
+    assert!(renewal.watch(&held, "f1").is_some());
+    let (stop, notify) = renewal.finish(&Ok(()), 10_000);
+    assert!(!stop);
+    assert!(notify.is_empty());
+    assert!(matches!(
+        renewal.decide(None, 11_000, 11_000),
+        RenewDecision::Wait { duration, .. } if duration == Duration::from_millis(29_000)
+    ));
 }

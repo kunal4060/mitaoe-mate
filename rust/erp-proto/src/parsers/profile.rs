@@ -371,7 +371,7 @@ const HEADING_PHRASES: &[&str] = &[
 /// page, so an `<a>`/`<li>` with that text proves nothing.
 fn has_profile_heading(root: &Element) -> bool {
     fn walk(element: &Element) -> bool {
-        if element.is_hidden() {
+        if element.is_hidden() || matches!(element.tag.as_str(), "template" | "noscript") {
             return false;
         }
         let heading_tag = matches!(
@@ -388,7 +388,12 @@ fn has_profile_heading(root: &Element) -> bool {
         // every container (that would be quadratic on a deep page).
         if heading_tag || title_class {
             let text = normalise_label(&text_of(element));
-            if HEADING_PHRASES.iter().any(|phrase| text.contains(phrase)) {
+            // A heading is short. A page-sized container that merely
+            // carries a `title`-ish class and contains the phrase
+            // somewhere in the sidebar chrome proves nothing.
+            if text.chars().count() <= 200
+                && HEADING_PHRASES.iter().any(|phrase| text.contains(phrase))
+            {
                 return true;
             }
         }
@@ -438,6 +443,13 @@ fn collect_ids<'a>(
     element: &'a Element,
     by_id: &mut std::collections::HashMap<&'a str, &'a Element>,
 ) {
+    // A `for` target inside a hidden/inert subtree is not printed
+    // data, even though the target element itself carries no
+    // `hidden` marker: indexing it would let a visible label read
+    // a hidden control's value.
+    if element.is_hidden() || matches!(element.tag.as_str(), "template" | "noscript") {
+        return;
+    }
     if let Some(id) = element.attr("id") {
         by_id.entry(id).or_insert(element);
     }
@@ -451,7 +463,10 @@ fn walk_pairs(
     by_id: &std::collections::HashMap<&str, &Element>,
     pairs: &mut Vec<(String, String)>,
 ) {
-    if element.is_hidden() || pairs.len() > MAX_PAIRS {
+    if element.is_hidden()
+        || matches!(element.tag.as_str(), "template" | "noscript")
+        || pairs.len() > MAX_PAIRS
+    {
         return;
     }
     match element.tag.as_str() {
@@ -701,6 +716,9 @@ fn descendant_elements(element: &Element) -> usize {
 
 fn first_control(element: &Element) -> Option<&Element> {
     for child in element.element_children() {
+        if child.is_hidden() || matches!(child.tag.as_str(), "template" | "noscript") {
+            continue;
+        }
         if matches!(child.tag.as_str(), "input" | "select" | "textarea") {
             return Some(child);
         }
@@ -877,6 +895,12 @@ impl Element {
             return true;
         }
         self.attr("style").is_some_and(|style| {
+            // Attribute values are capped in the DOM builder, so an
+            // over-cap style may have had its `display:none` cut off
+            // the end: fail closed and treat it as hidden.
+            if style.len() > MAX_ATTR_VALUE_BYTES {
+                return true;
+            }
             let style: String = style
                 .chars()
                 .filter(|c| !c.is_whitespace())
@@ -1017,7 +1041,14 @@ fn push_text(stack: &mut [Element], text: &str) {
         return;
     }
     if let Some(parent) = stack.last_mut() {
-        parent.children.push(Node::Text(text.to_string()));
+        // Coalesce adjacent text: a body of stray `<` bytes would
+        // otherwise materialise one heap String per byte (millions
+        // of nodes from a body under the byte cap).
+        if let Some(Node::Text(existing)) = parent.children.last_mut() {
+            existing.push_str(text);
+        } else {
+            parent.children.push(Node::Text(text.to_string()));
+        }
     }
 }
 
@@ -1136,8 +1167,17 @@ fn parse_tag_attrs(html: &str, from: usize) -> (Vec<(String, String)>, bool, usi
                     }
                     value.truncate(cut);
                 }
+                // The cap bounds retained attributes, but the ones
+                // that decide visibility/secrecy/identity must
+                // survive padding: 128 dummy attributes in front of
+                // `type=password` (or `style=display:none`) must not
+                // make a secret/hidden control read as printed text.
+                const CRITICAL_ATTRS: &[&str] = &[
+                    "type", "hidden", "style", "id", "for", "value", "selected", "src", "alt",
+                    "title", "class", "role",
+                ];
                 if !name.is_empty()
-                    && attrs.len() < 128
+                    && (attrs.len() < 128 || CRITICAL_ATTRS.contains(&name.as_str()))
                     && !attrs.iter().any(|(key, _)| *key == name)
                 {
                     attrs.push((name, value));
@@ -1339,10 +1379,13 @@ pub fn photo_src_live(html: &str) -> ErpResult<Option<String>> {
         return Ok(None);
     }
     let root = parse_dom(html)?;
-    let mut found: Vec<String> = Vec::new();
+    // One entry per candidate (`None` = un-fetchable shape): two
+    // candidates, one of them a `data:` URI, are still ambiguous —
+    // returning the fetchable one would guess which img is the photo.
+    let mut found: Vec<Option<String>> = Vec::new();
     collect_photo_srcs(&root, false, &mut found);
     match found.as_slice() {
-        [only] => Ok(Some(only.clone())),
+        [Some(only)] => Ok(Some(only.clone())),
         _ => Ok(None),
     }
 }
@@ -1370,21 +1413,42 @@ fn photo_candidates(root: &Element) -> PhotoPatternReport {
     report
 }
 
-fn collect_photo_srcs(element: &Element, chrome: bool, found: &mut Vec<String>) {
+fn collect_photo_srcs(element: &Element, chrome: bool, found: &mut Vec<Option<String>>) {
     walk_imgs(element, chrome, &mut |img, chrome| {
         if chrome || !is_photo_labelled(img) {
             return;
         }
-        if let Some(src) = img.attr("src").map(str::trim).filter(|src| !src.is_empty())
-            && matches!(
-                classify_src(src),
-                PhotoSrcShape::SameOriginPath
-                    | PhotoSrcShape::AbsoluteUrl
-                    | PhotoSrcShape::ProtocolRelative
-            )
-        {
-            found.push(src.to_string());
+        // Cap the candidate list: past one candidate the answer is
+        // already `None`, so a page of labelled imgs must not
+        // materialise every src.
+        if found.len() > 1 {
+            return;
         }
+        let src = img
+            .attr("src")
+            .map(str::trim)
+            .filter(|src| !src.is_empty())
+            // A backslash path (`/\host/…`) is re-read as
+            // protocol-relative by URL parsers, whitespace/control
+            // can smuggle a scheme past a string origin pin, and an
+            // over-cap src was truncated by the DOM builder — none
+            // of those is a src to hand to the live fetch.
+            .filter(|src| {
+                src.len() <= MAX_ATTR_VALUE_BYTES
+                    && !src
+                        .chars()
+                        .any(|c| c == '\\' || c.is_whitespace() || c.is_control())
+            })
+            .filter(|src| {
+                matches!(
+                    classify_src(src),
+                    PhotoSrcShape::SameOriginPath
+                        | PhotoSrcShape::AbsoluteUrl
+                        | PhotoSrcShape::ProtocolRelative
+                )
+            })
+            .map(str::to_string);
+        found.push(src);
     });
 }
 
@@ -1392,7 +1456,7 @@ fn collect_photo_srcs(element: &Element, chrome: bool, found: &mut Vec<String>) 
 /// header/nav/footer ancestor, or a chrome marker on itself or an
 /// ancestor's class/id). Hidden subtrees never contribute.
 fn walk_imgs(element: &Element, chrome: bool, visit: &mut impl FnMut(&Element, bool)) {
-    if element.is_hidden() {
+    if element.is_hidden() || matches!(element.tag.as_str(), "template" | "noscript") {
         return;
     }
     let chrome = chrome
@@ -1509,17 +1573,30 @@ const STRIPPED_LABEL_TOKENS: &[&str] = &[
     "transactions",
     "gateway",
     "checkout",
+    "amount",
+    "balance",
     "upi",
     "hdfc",
     "bank",
     "ifsc",
+    "account",
+    "invoice",
+    "billing",
+    "refund",
+    "cvv",
     // Credentials/secrets: never stored, never logged.
     "password",
     "passwd",
     "passphrase",
     "passcode",
+    "passkey",
     "otp",
     "totp",
+    "pwd",
+    "auth",
+    "cookie",
+    "csrf",
+    "bearer",
     "secret",
     "token",
     "credential",
@@ -1532,6 +1609,10 @@ const STRIPPED_LABEL_TOKENS: &[&str] = &[
 /// Adjacent label-token pairs that name a credential (`API Key`,
 /// `User Name`, …). A bare `Key` label is not stripped on its own.
 const STRIPPED_LABEL_PAIRS: &[(&str, &str)] = &[
+    ("pass", "word"),
+    ("login", "pin"),
+    ("atm", "pin"),
+    ("security", "answer"),
     ("api", "key"),
     ("private", "key"),
     ("access", "key"),
@@ -1539,7 +1620,17 @@ const STRIPPED_LABEL_PAIRS: &[(&str, &str)] = &[
     ("auth", "key"),
     ("user", "name"),
     ("user", "id"),
+    ("session", "id"),
+    ("session", "token"),
     ("login", "id"),
+    ("credit", "card"),
+    ("debit", "card"),
+    ("card", "number"),
+    ("amount", "due"),
+    ("amount", "paid"),
+    ("amount", "payable"),
+    ("amount", "outstanding"),
+    ("amount", "balance"),
 ];
 
 /// Glued spellings with no token boundary (`UserPassword`, `apiKey`).
@@ -1550,11 +1641,51 @@ const STRIPPED_LABEL_MARKERS: &[&str] = &[
     "password",
     "passphrase",
     "passcode",
+    "passkey",
     "credential",
     "apikey",
     "privatekey",
     "accesskey",
     "secretkey",
+    // Glued payment/bank/credential spellings (`PaymentStatus`,
+    // `BankAccount`, `AccountNumber`, `FeeAmount`, `UserName`):
+    // token matching alone let these ride into `extra` verbatim.
+    // Only long markers, so innocent words (`Feedback`) survive.
+    "payment",
+    "transaction",
+    "receipt",
+    "checkout",
+    "gateway",
+    "bankaccount",
+    "accountnumber",
+    "accountno",
+    "ifsccode",
+    "feeamount",
+    "feespaid",
+    "feepaid",
+    "amountpaid",
+    "amountdue",
+    "payable",
+    "unpaid",
+    "upiid",
+    "creditcard",
+    "debitcard",
+    "cardnumber",
+    "username",
+    "userid",
+    "loginid",
+    "otpcode",
+    "sessionid",
+    "accesstoken",
+    "authtoken",
+    "sessiontoken",
+    "clientsecret",
+    "appsecret",
+    "sharedsecret",
+    "csrftoken",
+    "sessionkey",
+    "userpasswd",
+    "loginpassword",
 ];
 
 fn is_stripped_field(label: &str) -> bool {
@@ -1579,4 +1710,46 @@ fn is_stripped_field(label: &str) -> bool {
     STRIPPED_LABEL_MARKERS
         .iter()
         .any(|marker| glued.contains(marker))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn credential_and_payment_labels_are_stripped() {
+        for label in [
+            "Session ID",
+            "Session Token",
+            "API Key",
+            "User Name",
+            "Amount",
+            "Balance",
+            "Auth",
+            "Cookie",
+            "Password",
+            "Pass Word",
+            "Login PIN",
+            "ClientSecret",
+            "CsrfToken",
+        ] {
+            assert!(is_stripped_field(label), "{label} must be stripped");
+        }
+        // The academic session label itself is profile data.
+        assert!(!is_stripped_field("Session"));
+        assert!(!is_stripped_field("Feedback"));
+    }
+
+    #[test]
+    fn critical_attrs_survive_padding() {
+        let padding: String = (0..140).map(|i| format!(" data-x{i}=\"1\"")).collect();
+        let tag = format!("<input{padding} type=\"password\" value=\"secret\">");
+        let (attrs, _, _) = parse_tag_attrs(&tag, "<input".len());
+        assert!(
+            attrs
+                .iter()
+                .any(|(name, value)| name == "type" && value == "password"),
+            "type=password must not be dropped by the attribute cap"
+        );
+    }
 }

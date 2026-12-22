@@ -75,8 +75,11 @@ pub fn fill_papers(days: &mut [TimetableDay], data: Option<ExamScheduleData>) {
     // moved day or start must not leave its old entry behind beside
     // the new one. Other exams' papers already on the days stay.
     for day in days.iter_mut() {
+        // Compare normalised on both sides: a stale paper stored
+        // under a raw spelling ("CAT1") is this exam's ("CAT-I")
+        // and must go, not sit beside its replacement.
         day.papers
-            .retain(|paper| !names.contains(paper.name.as_str()));
+            .retain(|paper| !names.contains(&exam_name(&paper.name)));
     }
     for group in groups {
         for paper in group.papers {
@@ -169,7 +172,9 @@ impl Exams {
         });
         let opens = opens(&groups, now);
         Self {
-            semester_id: data.semester_id,
+            // Trimmed like every other id here: a padded semester id
+            // never equals the selected one downstream.
+            semester_id: data.semester_id.trim().to_string(),
             updated_at: i64::try_from(data.update_time).unwrap_or(i64::MAX),
             groups,
             opens,
@@ -607,5 +612,45 @@ mod tests {
         assert!(!paper.done((day("2026-08-10"), 0)));
         paper.start = Some(25 * 60);
         assert!(!paper.done((day("2026-08-10"), 12 * 60)));
+    }
+
+    #[test]
+    fn semester_id_is_trimmed() {
+        let mut schedule = data(vec![]);
+        schedule.semester_id = " AP1 ".into();
+        assert_eq!(Exams::new(schedule, (0, 0)).semester_id, "AP1");
+    }
+
+    #[test]
+    fn stale_paper_under_raw_exam_spelling_is_replaced() {
+        // A paper stored as "CAT1" is the CAT-I this schedule
+        // replaces; it must not sit beside the new "CAT-I" paper.
+        let mut days = vec![TimetableDay {
+            day: day("2026-08-10"),
+            classes: Vec::new(),
+            mark: None,
+            title: None,
+            named: false,
+            is_lab_fat: false,
+            holds_theory: true,
+            last_class_day: false,
+            papers: vec![ExamPaper {
+                name: "CAT1".into(),
+                course: "A name".into(),
+                day: day("2026-08-10"),
+                start: Some(570),
+            }],
+            class_days_left: 0,
+            upcoming_exam: None,
+        }];
+        fill_papers(
+            &mut days,
+            Some(data(vec![(
+                "CAT1",
+                vec![record("A", "TH", "10-Aug-2026", "09:30 AM - 11:00 AM")],
+            )])),
+        );
+        assert_eq!(days[0].papers.len(), 1);
+        assert_eq!(days[0].papers[0].name, "CAT-I");
     }
 }

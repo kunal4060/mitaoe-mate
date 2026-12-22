@@ -361,7 +361,7 @@ private fun DrawScope.drawPixelFrameBorder(
 ) {
     val w = if (width.isFinite()) width.coerceAtLeast(0f) else 0f
     val h = if (height.isFinite()) height.coerceAtLeast(0f) else 0f
-    if (w < 1f || h < 1f || borderColor.alpha <= 0.005f) return
+    if (w < 1f || h < 1f || !(borderColor.alpha > 0.005f)) return // !(> ) so a NaN alpha skips, like the fill/shadow guards
 
     val s = clampNotchStep(w, h, roundPxOrZero(stepPx))
     val b = roundPxOrZero(borderPx).coerceIn(0f, minOf(w, h) * 0.25f)
@@ -478,7 +478,7 @@ private fun DrawScope.drawPixelOctagonBorder(
 ) {
     val w = if (width.isFinite()) width.coerceAtLeast(0f) else 0f
     val h = if (height.isFinite()) height.coerceAtLeast(0f) else 0f
-    if (w < 1f || h < 1f || borderColor.alpha <= 0.005f) return
+    if (w < 1f || h < 1f || !(borderColor.alpha > 0.005f)) return // !(> ) so a NaN alpha skips, like the fill/shadow guards
 
     val s = clampOctagonStep(w, h, roundPxOrZero(stepPx))
     val s2 = s * 2f

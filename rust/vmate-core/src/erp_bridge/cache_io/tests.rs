@@ -678,6 +678,10 @@ fn stamp_freshness_uses_the_spec_ttl_and_saturates() {
         &stamp,
         FETCHED_AT + ATTENDANCE.freshness_ttl_secs
     ));
+    // A future stamp is never fresh, however large the TTL: age
+    // saturates to 0, so this is the only thing stopping a
+    // backwards clock from freezing the page as fresh.
+    assert!(!is_fresh(&ATTENDANCE, &stamp, FETCHED_AT - 1));
 }
 
 #[test]
@@ -766,4 +770,180 @@ fn core_forget_tears_down_the_erp_cache_with_the_student() {
         fs.read_raw("/sim/erp-cache-forget/pages/SEM1/attendance.json")
             .is_none()
     );
+}
+
+#[test]
+fn generation_counter_reserves_observes_and_never_reuses() {
+    let fs = InMemoryFs::new();
+    let cache = cache(&fs);
+
+    // No counter yet; first reserve is floor + 1, persisted in the
+    // namespace root.
+    assert_eq!(cache.generation_floor(CacheNamespace::Real).unwrap(), None);
+    assert_eq!(
+        cache
+            .reserve_generation(CacheNamespace::Real, SyncGeneration(0))
+            .unwrap(),
+        SyncGeneration(1)
+    );
+    assert!(
+        fs.read_raw("/data/erp-pages/real/sweep-generation.json")
+            .is_some()
+    );
+    assert_eq!(
+        cache.generation_floor(CacheNamespace::Real).unwrap(),
+        Some(SyncGeneration(1))
+    );
+
+    // A burned number is never reused, even with a lower floor.
+    assert_eq!(
+        cache
+            .reserve_generation(CacheNamespace::Real, SyncGeneration(0))
+            .unwrap(),
+        SyncGeneration(2)
+    );
+    // A floor ahead of the counter (stamps from before the counter
+    // existed) wins.
+    assert_eq!(
+        cache
+            .reserve_generation(CacheNamespace::Real, SyncGeneration(9))
+            .unwrap(),
+        SyncGeneration(10)
+    );
+
+    // Observe records a supplied generation, never lowers.
+    cache
+        .observe_generation(CacheNamespace::Real, SyncGeneration(40))
+        .unwrap();
+    cache
+        .observe_generation(CacheNamespace::Real, SyncGeneration(3))
+        .unwrap();
+    assert_eq!(
+        cache.generation_floor(CacheNamespace::Real).unwrap(),
+        Some(SyncGeneration(40))
+    );
+
+    // Demo has its own counter; real's does not leak into it.
+    assert_eq!(cache.generation_floor(CacheNamespace::Demo).unwrap(), None);
+    assert_eq!(
+        cache
+            .reserve_generation(CacheNamespace::Demo, SyncGeneration(0))
+            .unwrap(),
+        SyncGeneration(1)
+    );
+    assert_eq!(
+        cache.generation_floor(CacheNamespace::Real).unwrap(),
+        Some(SyncGeneration(40))
+    );
+
+    // Teardown deletes the counter with the cache it describes.
+    cache.teardown(CacheNamespace::Real).unwrap();
+    assert_eq!(cache.generation_floor(CacheNamespace::Real).unwrap(), None);
+    assert_eq!(
+        cache.generation_floor(CacheNamespace::Demo).unwrap(),
+        Some(SyncGeneration(1))
+    );
+}
+
+#[test]
+fn corrupt_generation_counter_reads_as_none_and_reserve_rewrites_it() {
+    let fs = InMemoryFs::new();
+    let cache = cache(&fs);
+    let path = "/data/erp-pages/real/sweep-generation.json";
+    for bytes in [
+        b"not json".as_slice(),
+        br#"{"version":2,"generation":99}"#.as_slice(),
+        br#"{"version":1,"generation":"x"}"#.as_slice(),
+        &[0xff, 0xfe][..],
+    ] {
+        fs.write_raw(path, bytes);
+        assert_eq!(
+            cache.generation_floor(CacheNamespace::Real).unwrap(),
+            None,
+            "corrupt counter is no counter, not an error"
+        );
+    }
+    // Oversize is corrupt too, not an unbounded read.
+    fs.write_raw(path, &vec![b'x'; MAX_COUNTER_BYTES + 1]);
+    assert_eq!(cache.generation_floor(CacheNamespace::Real).unwrap(), None);
+
+    // The next reserve rewrites it from the caller's floor.
+    assert_eq!(
+        cache
+            .reserve_generation(CacheNamespace::Real, SyncGeneration(7))
+            .unwrap(),
+        SyncGeneration(8)
+    );
+    assert_eq!(
+        cache.generation_floor(CacheNamespace::Real).unwrap(),
+        Some(SyncGeneration(8))
+    );
+}
+
+#[test]
+fn teardown_removes_a_root_replaced_by_a_plain_file() {
+    let fs = InMemoryFs::new();
+    let cache = cache(&fs);
+    // Tampered/restored data folder: the ERP root is a file, not a
+    // directory. Teardown must still leave nothing behind.
+    fs.write_raw("/data/erp-pages", b"not a directory");
+    cache.teardown_all().unwrap();
+    assert!(fs.read_raw("/data/erp-pages").is_none());
+    assert_eq!(
+        cache.teardown_all().unwrap(),
+        TeardownReport {
+            files_removed: Some(0)
+        }
+    );
+}
+
+#[test]
+fn identity_epoch_movement_fails_the_gate_recheck_closed() {
+    // The mechanism behind the read/ingest/sweep race fix: an epoch
+    // captured before waiting for the cache lock no longer verifies
+    // after any identity transition bumps it (sign-out, student
+    // switch, demo-preview entry all bump `account_epoch`).
+    let fs = Arc::new(InMemoryFs::new());
+    let dir = PathBuf::from("/sim/erp-cache-epoch");
+    let core =
+        Core::open_simulated(&dir, fs, Arc::new(crate::runtime::ManualClock::default())).unwrap();
+    let epoch = core
+        .shared
+        .account_epoch
+        .load(std::sync::atomic::Ordering::Acquire);
+    assert!(core.erp_epoch_still(CacheNamespace::Real, epoch).is_ok());
+    core.shared
+        .account_epoch
+        .fetch_add(1, std::sync::atomic::Ordering::Release);
+    assert!(matches!(
+        core.erp_epoch_still(CacheNamespace::Real, epoch),
+        Err(CacheIoError::WrongNamespace { .. })
+    ));
+}
+
+#[test]
+fn reserve_generation_at_the_ceiling_fails_instead_of_reusing() {
+    let fs = InMemoryFs::new();
+    let cache = cache(&fs);
+    fs.write_raw(
+        "/data/erp-pages/real/sweep-generation.json",
+        format!(r#"{{"version":1,"generation":{}}}"#, u64::MAX).as_bytes(),
+    );
+    // Saturating here would hand back u64::MAX again — a generation
+    // already stored — so the reserve must fail closed and leave
+    // the counter untouched.
+    assert!(matches!(
+        cache.reserve_generation(CacheNamespace::Real, SyncGeneration(0)),
+        Err(CacheIoError::Io { .. })
+    ));
+    assert_eq!(
+        cache.generation_floor(CacheNamespace::Real).unwrap(),
+        Some(SyncGeneration(u64::MAX))
+    );
+    // Same when the ceiling arrives via the caller's floor.
+    assert!(matches!(
+        cache.reserve_generation(CacheNamespace::Demo, SyncGeneration(u64::MAX)),
+        Err(CacheIoError::Io { .. })
+    ));
+    assert_eq!(cache.generation_floor(CacheNamespace::Demo).unwrap(), None);
 }

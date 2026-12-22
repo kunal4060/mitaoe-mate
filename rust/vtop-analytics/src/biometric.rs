@@ -84,7 +84,9 @@ impl BiometricDay {
         let count = |kind| punches.iter().filter(|punch| punch.kind == kind).count() as i32;
         Self {
             day,
-            updated_at: i64::try_from(data.update_time).unwrap_or(i64::MAX),
+            // Corrupt stamp past i64::MAX reads as epoch (stale), never
+            // the far future: MAX would look freshly fetched forever.
+            updated_at: i64::try_from(data.update_time).unwrap_or(0),
             complete: is_complete(day, data),
             entries: count(PunchKind::Entry),
             exits: count(PunchKind::Exit),
@@ -294,5 +296,9 @@ mod tests {
         }
         assert_eq!(minute("13:1"), Some(781));
         assert!(!is_complete(DAY, &data(vec![], u64::MAX)));
+        assert_eq!(
+            BiometricDay::new(DAY, &data(vec![], u64::MAX)).updated_at,
+            0
+        );
     }
 }

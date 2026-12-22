@@ -131,15 +131,12 @@ object AttendanceWidget : GlanceAppWidget() {
  * A course's advice/counts label as the widget prints it. Counts clamp to
  * what was held, like the percent label clamps to 0–100: a drifted
  * attended > total (or negative) must not print "50/10" / "-5/10" beside
- * that clamped percent. Blank advice (drifted core data) falls back to the
- * counts instead of an empty short-face label / tall-face range, and advice
- * is capped (see [widgetText]). The drift guards apply to the advice itself:
- * below the line, advice that itself says attend none ("Attend 0" beside a
- * drifted mustAttend of 0) still says attend, while real advice ("Attend 2")
- * wins as sent and blank advice falls back to the counts above — keying the
- * guard on mustAttend alone would override both. A safe course with no
- * margin says "Don't skip" (never a raw "Can skip -1" / "Can skip 5" its
- * counts contradict).
+ * that clamped percent. Advice is rebuilt from mustAttend/canSkip, never
+ * the verbatim [AttendanceCourse.advice] string — the attendance screen's
+ * rule: a drifted string ("Can skip 5" beside canSkip 2, or below the
+ * line at all; "Attend 2" beside mustAttend 5) must not contradict the
+ * figures beside it or tell the student to skip into the red. The
+ * producer's own wording is exactly this rebuild, labs named as labs.
  */
 internal fun attendanceWidgetLabel(c: AttendanceCourse, insights: Boolean, skips: Boolean): String {
     val counts = if (insights) {
@@ -147,19 +144,15 @@ internal fun attendanceWidgetLabel(c: AttendanceCourse, insights: Boolean, skips
     } else {
         "${c.attended.coerceIn(0, c.total.coerceAtLeast(0))}/${c.total.coerceAtLeast(0)}"
     }
-    val advice = widgetText(c.advice, 48)
-    // The number in an "Attend N" advice, if that is what the advice says.
-    val attendAdvice = Regex("""^Attend\s+(-?\d+)""", RegexOption.IGNORE_CASE)
-        .find(advice)?.groupValues?.get(1)?.toLongOrNull()
+    fun labs(n: Int) = if (c.kind != ClassKind.LAB) "" else if (n == 1) " lab" else " labs"
     return when {
         c.debarred -> "At risk"
         !insights -> if (c.total <= 0) "No classes yet" else counts
         noClassesYet(c) -> "No classes yet"
-        !c.safe && attendAdvice != null && attendAdvice < 1 ->
-            if (c.kind == ClassKind.LAB) "Attend 1 lab" else "Attend 1"
-        c.safe && skips && c.canSkip <= 0 -> "Don't skip"
-        !c.safe || skips -> advice.ifEmpty { counts }
-        else -> counts
+        !c.safe -> c.mustAttend.coerceAtLeast(1).let { "Attend $it${labs(it)}" }
+        !skips -> counts
+        c.canSkip <= 0 -> "Don't skip"
+        else -> "Can skip ${c.canSkip}${labs(c.canSkip)}"
     }
 }
 

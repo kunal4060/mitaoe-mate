@@ -57,16 +57,7 @@ pub fn device_id(public: &str) -> Option<String> {
     // must refuse the same keys.
     let key = URL_SAFE_NO_PAD.decode(public.trim_ascii()).ok()?;
     let key = <[u8; 32]>::try_from(key).ok()?;
-    // Canonical `y < p = 2^255 - 19`, ignoring the x sign bit: as in
-    // `mail_seal`'s check, `y >= p` exactly when the masked top byte is
-    // 0x7f and the low bytes reach p's (`ed ff..ff`).
-    let top = key.get(31).copied().unwrap_or_default() & 0x7f;
-    let canonical = top < 0x7f
-        || !(key.first().is_some_and(|byte| *byte >= 0xed)
-            && key
-                .get(1..31)
-                .is_some_and(|bytes| bytes.iter().all(|byte| *byte == 0xff)));
-    if !canonical {
+    if !canonical_y(&key) {
         return None;
     }
     match VerifyingKey::from_bytes(&key) {
@@ -91,6 +82,18 @@ pub fn message(method: &str, path: &str, time: i64, body: &[u8]) -> Vec<u8> {
     .into_bytes()
 }
 
+/// Canonical `y < p = 2^255 - 19`, ignoring the x sign bit: as in
+/// `mail_seal`'s check, `y >= p` exactly when the masked top byte is
+/// 0x7f and the low bytes reach p's (`ed ff..ff`).
+fn canonical_y(key: &[u8; 32]) -> bool {
+    let top = key.get(31).copied().unwrap_or_default() & 0x7f;
+    top < 0x7f
+        || !(key.first().is_some_and(|byte| *byte >= 0xed)
+            && key
+                .get(1..31)
+                .is_some_and(|bytes| bytes.iter().all(|byte| *byte == 0xff)))
+}
+
 fn framable(method: &str, path: &str) -> bool {
     !method.contains(['\r', '\n']) && !path.contains(['\r', '\n'])
 }
@@ -110,15 +113,23 @@ pub fn verify(public: &str, sig: &str, method: &str, path: &str, time: i64, body
     if !framable(method, path) {
         return false;
     }
+    // Canonical encodings only, for the key and for the signature's
+    // `R`: decompression reduces `y mod p`, so a non-canonical
+    // spelling is the same point under different bytes, and a custom
+    // signer could mint a second accepted spelling of a key/signature
+    // a string-keyed dedup or replay check would miss. Signatures
+    // from `sign`/WebCrypto are canonical and unaffected.
     let key = URL_SAFE_NO_PAD
         .decode(public.trim_ascii())
         .ok()
         .and_then(|b| <[u8; 32]>::try_from(b).ok())
+        .filter(canonical_y)
         .and_then(|b| VerifyingKey::from_bytes(&b).ok());
     let sig = URL_SAFE_NO_PAD
         .decode(sig.trim_ascii())
         .ok()
         .and_then(|b| <[u8; 64]>::try_from(b).ok())
+        .filter(|b| b.first_chunk::<32>().is_some_and(canonical_y))
         .map(|b| Signature::from_bytes(&b));
     match (key, sig) {
         // Strict, not the cofactored `verify`: a small-order public key
@@ -279,6 +290,28 @@ mod tests {
         non_canonical[0] = 0xef; // y = p + 2
         non_canonical[31] = 0x7f;
         assert_eq!(device_id(&URL_SAFE_NO_PAD.encode(non_canonical)), None);
+        assert!(!canonical_y(&non_canonical));
+        // `verify` refuses the non-canonical spelling too, and a
+        // signature whose `R` carries it.
+        let v = vector();
+        assert!(!verify(
+            &URL_SAFE_NO_PAD.encode(non_canonical),
+            &v.sig,
+            &v.method,
+            &v.path,
+            v.time,
+            v.body.as_bytes()
+        ));
+        let mut bad_r = [0u8; 64];
+        bad_r[..32].copy_from_slice(&non_canonical);
+        assert!(!verify(
+            &v.public,
+            &URL_SAFE_NO_PAD.encode(bad_r),
+            &v.method,
+            &v.path,
+            v.time,
+            v.body.as_bytes()
+        ));
     }
 
     #[test]

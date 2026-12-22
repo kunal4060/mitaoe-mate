@@ -351,6 +351,25 @@ fn clamp_issued_at(issued_at: u64, now: u64) -> u64 {
     issued_at.min(now.saturating_add(SINCE_SLACK_S))
 }
 
+/// The refusal code kept on the pause reason: only a short token, as
+/// `PauseReason`'s own id/text cleaning requires. The code can be
+/// Google's raw OAuth error parameter; carried verbatim it would ride
+/// into `Debug` output of the effect/reason, where a newline or a huge
+/// string forges log lines or bloats them.
+fn clean_refusal_code(code: &str) -> Option<String> {
+    let code = code.trim();
+    (!code.is_empty()
+        && code.len() <= 64
+        && code
+            .bytes()
+            .next()
+            .is_some_and(|first| first.is_ascii_alphanumeric())
+        && code
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.')))
+    .then(|| code.to_owned())
+}
+
 /// `solve` after `event`, and what the driver does next.
 pub fn next(mut solve: Solve, event: SolveEvent) -> (Solve, SolveEffect) {
     if let Some(why) = &solve.done {
@@ -378,7 +397,9 @@ pub fn next(mut solve: Solve, event: SolveEvent) -> (Solve, SolveEffect) {
             done(Some(if reconnect {
                 PauseReason::GmailReconnect
             } else {
-                PauseReason::GmailRefused { code: Some(code) }
+                PauseReason::GmailRefused {
+                    code: clean_refusal_code(&code),
+                }
             }))
         }
         SolveEvent::PullFailed(PullFailure::ForwardingOff { kind }) => {
@@ -391,6 +412,11 @@ pub fn next(mut solve: Solve, event: SolveEvent) -> (Solve, SolveEffect) {
             solve.awaiting_resend = true;
             SolveEffect::Resend
         }
+        // The old round's deadline is still past while the resend answer
+        // is due, so a driver re-checking it reports Expired again:
+        // that is the same expiry, not the new round failing. Wait for
+        // Resent/ResendFailed instead of giving up on the resend.
+        SolveEvent::Expired if solve.awaiting_resend => solve.pull(PULL_EVERY_MS),
         SolveEvent::Expired => done(Some(PauseReason::NoCode)),
         // A resend failure only ends the solve when a resend was actually
         // asked for; a stray/duplicate one is not evidence no code is coming.
@@ -752,6 +778,21 @@ mod tests {
                 },
             ]
         );
+        // A second Expired while the resend answer is due (the old
+        // deadline is still past) must not abort the resend.
+        let (_, waiting) = solve([
+            SolveEvent::Expired,
+            SolveEvent::Expired,
+            SolveEvent::Resent {
+                sent_at: None,
+                now: 2000,
+            },
+        ]);
+        assert!(matches!(
+            waiting[2],
+            SolveEffect::Pull { after_ms, .. } if after_ms == PULL_EVERY_MS
+        ));
+        assert!(matches!(waiting[3], SolveEffect::Pull { after_ms: 0, .. }));
         let (_, failed) = solve([SolveEvent::Expired, SolveEvent::ResendFailed]);
         assert_eq!(
             failed.last(),
@@ -799,6 +840,18 @@ mod tests {
             retried.last(),
             Some(SolveEffect::Pull { after_ms, .. }) if *after_ms == PULL_EVERY_MS
         ));
+        // A raw OAuth error parameter is not kept verbatim on the
+        // reason (it rides into Debug/log output): only a short token.
+        let (_, forged) = solve([SolveEvent::PullFailed(PullFailure::GmailRefused {
+            code: "x\nforged log line".into(),
+            reconnect: false,
+        })]);
+        assert_eq!(
+            forged.last(),
+            Some(&SolveEffect::Done {
+                why: Some(PauseReason::GmailRefused { code: None })
+            })
+        );
     }
 
     #[test]

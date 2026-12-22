@@ -182,6 +182,15 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// True when `url` is at `origin` itself, not merely prefixed by it:
+/// `https://proxy.sim.invalid.evil.example/...` starts with the proxy
+/// origin string but is a different host, and the fake net/invariant
+/// must not treat a cookie sent there as sent to the proxy/VTOP.
+fn url_at_origin(url: &str, origin: &str) -> bool {
+    url.strip_prefix(origin)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '?', '#']))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ProxyFault {
     Healthy,
@@ -315,12 +324,18 @@ impl NetPort for SimNetPort {
                 && h.value.to_ascii_uppercase().contains("JSESSIONID")
         });
         let body_text = String::from_utf8_lossy(&request.body);
-        let has_jsessionid =
-            cookie_has_jsid || body_text.to_ascii_uppercase().contains("JSESSIONID");
+        // The session value under any header/field name is still the
+        // session: naming it something else must not hide a leak from
+        // the invariant that reads this flag.
+        let carries_session_value = body_text.contains("SIMSID_")
+            || request.headers.iter().any(|h| h.value.contains("SIMSID_"));
+        let has_jsessionid = cookie_has_jsid
+            || carries_session_value
+            || body_text.to_ascii_uppercase().contains("JSESSIONID");
 
         let mut st = lock(&self.state);
-        let via_proxy = request.url.starts_with(PROXY_ORIGIN);
-        let via_vtop = request.url.starts_with(VTOP_ORIGIN);
+        let via_proxy = url_at_origin(&request.url, PROXY_ORIGIN);
+        let via_vtop = url_at_origin(&request.url, VTOP_ORIGIN);
 
         if via_proxy {
             match st.proxy_fault {
@@ -824,6 +839,7 @@ impl Backend for SimBackend {
             .get("cookies")
             .and_then(Value::as_array)
             .is_some_and(|arr| !arr.is_empty())
+            || serialized.contains("SIMSID_")
             || serialized.to_ascii_uppercase().contains("JSESSIONID");
         let request_id = args
             .get("requestId")
@@ -1594,11 +1610,16 @@ impl VoprSim {
             self.runtime.advance_and_step(50);
         }
 
+        // Only this request's prompt counts: a stale prompt from an earlier
+        // handover must not be answered as if it were this one, or the
+        // oracle would mark this request approved on another's approval.
         if let ConsentAsk::Handover {
             id,
+            flow: prompt_flow,
             phase: HandoverSheetPhase::Asking,
             ..
         } = self.shell.consent()
+            && prompt_flow == flow
         {
             match self.rng.usize(4) {
                 0 => {
@@ -1691,7 +1712,15 @@ impl VoprSim {
                 self.runtime.step_all();
 
                 let mut user_approved = false;
-                if let ConsentAsk::Cookie { id, .. } = self.shell.consent() {
+                // Only this flow's prompt counts: approving a stale prompt
+                // from an earlier ask must not count as this ask's approval.
+                if let ConsentAsk::Cookie {
+                    id,
+                    flow: prompt_flow,
+                    ..
+                } = self.shell.consent()
+                    && prompt_flow == flow
+                {
                     match self.rng.usize(4) {
                         0 => {
                             user_approved = true;
@@ -1880,6 +1909,13 @@ impl VoprSim {
             );
         }
         self.expected_account_persisted = account_committed_before;
+        // The ENOSPC fault was only lifted so the crash write could
+        // trigger; restore it, or the fault silently clears itself and
+        // later steps run on a healthy disk while counted as faulted.
+        if was_enospc {
+            self.fs.fail_writes_enospc(true);
+            self.enospc_active = true;
+        }
     }
 
     fn op_switch_semester(&mut self) {
@@ -1933,8 +1969,8 @@ impl VoprSim {
     fn assert_step_invariants(&self) {
         // Invariant 1a: Zero unauthorized cookie exfiltration on HTTP.
         for req in self.net.recorded() {
-            let to_vtop = req.url.starts_with(VTOP_ORIGIN);
-            let to_proxy = req.url.starts_with(PROXY_ORIGIN);
+            let to_vtop = url_at_origin(&req.url, VTOP_ORIGIN);
+            let to_proxy = url_at_origin(&req.url, PROXY_ORIGIN);
             if req.has_jsessionid && !to_vtop && !to_proxy {
                 assert!(
                     !req.has_jsessionid,
@@ -2450,7 +2486,7 @@ fn vopr_proxy_failover_and_clock_jump_recovery() {
         .net
         .recorded()
         .iter()
-        .filter(|r| r.url.starts_with(PROXY_ORIGIN))
+        .filter(|r| url_at_origin(&r.url, PROXY_ORIGIN))
         .count();
     let core3 = sim.core.clone();
     let ok = sim.drive(
@@ -2463,7 +2499,7 @@ fn vopr_proxy_failover_and_clock_jump_recovery() {
         .net
         .recorded()
         .iter()
-        .filter(|r| r.url.starts_with(PROXY_ORIGIN))
+        .filter(|r| url_at_origin(&r.url, PROXY_ORIGIN))
         .count();
     assert!(
         after_proxy_hits > before_proxy_hits,
@@ -2526,11 +2562,15 @@ fn vopr_handover_consent_never_leaks_cookies_without_approval() {
         });
         sim.runtime.step_all();
 
+        // Only this mode's prompt counts: a stale prompt left by an earlier
+        // mode must not be approved as if it were this request's.
         if let ConsentAsk::Handover {
             id,
+            flow: prompt_flow,
             phase: HandoverSheetPhase::Asking,
             ..
         } = sim.shell.consent()
+            && prompt_flow == flow
         {
             match mode {
                 "deny" => sim.core.consent_answer(
@@ -2835,6 +2875,13 @@ fn vopr_otp_challenge_flow_and_countdown_stop() {
         );
         // Verify remaining counts in observed views are monotonically non-increasing before Done.
         let views = lock(&heard.views);
+        assert!(
+            views
+                .windows(2)
+                .all(|pair| pair[0].remaining >= pair[1].remaining),
+            "OTP countdown remaining went back up: {:?}",
+            views.iter().map(|v| v.remaining).collect::<Vec<_>>()
+        );
         assert!(views.last().is_some_and(|v| v.done));
     });
 }
@@ -2860,7 +2907,13 @@ fn vopr_consent_leader_cancel_with_waiters_and_disk_parity() {
             .await
         });
         sim.runtime.step_all();
-        assert!(matches!(sim.shell.consent(), ConsentAsk::Cookie { .. }));
+        let leader_prompt_id = match sim.shell.consent() {
+            ConsentAsk::Cookie { id, flow, .. } => {
+                assert_eq!(flow, "f.leader", "leader prompt must be the leader's");
+                id
+            }
+            other => panic!("leader did not open a consent prompt: {other:?}"),
+        };
 
         let waiter_out: Arc<Mutex<Option<bool>>> = Arc::new(Mutex::new(None));
         let waiter_slot = waiter_out.clone();
@@ -2883,7 +2936,12 @@ fn vopr_consent_leader_cancel_with_waiters_and_disk_parity() {
         drop(leader);
         sim.runtime.step_all();
         let waiter_prompt_id = match sim.shell.consent() {
-            ConsentAsk::Cookie { id, .. } => id,
+            // Fresh means the waiter's own prompt, not the leader's left
+            // open: answering the leader's prompt would not prove the
+            // waiter woke and asked for itself.
+            ConsentAsk::Cookie { id, flow, .. } if flow == "f.waiter" && id != leader_prompt_id => {
+                id
+            }
             other => {
                 panic!("waiter did not open a fresh consent prompt after leader cancel: {other:?}")
             }

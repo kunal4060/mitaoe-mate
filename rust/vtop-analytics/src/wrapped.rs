@@ -857,6 +857,63 @@ pub struct WrappedInputs<'a> {
 /// Builds the selected semester's [`WrappedReport`]; none until its classes are over (`today`
 /// past `last_day + 1`) or without instructional days in the calendar.
 pub fn build(inputs: &WrappedInputs<'_>) -> Option<WrappedReport> {
+    // A cached page that names another semester (or, for the grade
+    // history and outings, another student) is not this story's data:
+    // a stale cache must not lend the previous semester's — or the
+    // previous student's — facts to this report. A blank identity is
+    // unknown, not a mismatch, so older caches still count.
+    let same_id = |a: &str, b: &str| {
+        a.trim().is_empty() || b.trim().is_empty() || a.trim().eq_ignore_ascii_case(b.trim())
+    };
+    if !same_id(&inputs.calendar.semester_id, inputs.semester_id) {
+        return None;
+    }
+    let attendance_data = inputs
+        .attendance
+        .filter(|data| same_id(&data.semester_id, inputs.semester_id));
+    let timetable_data = inputs
+        .timetable
+        .filter(|data| same_id(&data.semester_id, inputs.semester_id));
+    let marks_data = inputs
+        .marks
+        .filter(|data| same_id(&data.semester_id, inputs.semester_id));
+    let exams_data = inputs
+        .exams
+        .filter(|data| same_id(&data.semester_id, inputs.semester_id));
+    let own_grades = inputs
+        .own_grades
+        .filter(|data| same_id(&data.semester_id, inputs.semester_id));
+    let history = inputs
+        .grade_history
+        .filter(|history| same_id(&history.reg_no, inputs.regno));
+    // The student the outing pages must belong to: the caller's regno,
+    // else the (already checked) grade history's.
+    let regno = if inputs.regno.trim().is_empty() {
+        history.map_or("", |history| history.reg_no.as_str())
+    } else {
+        inputs.regno
+    };
+    let general_outing = inputs.general_outing.filter(|data| {
+        data.student
+            .as_ref()
+            .is_none_or(|student| same_id(&student.registration_number, regno))
+    });
+    let weekend_outing = inputs.weekend_outing.filter(|data| {
+        data.student
+            .as_ref()
+            .is_none_or(|student| same_id(&student.registration_number, regno))
+    });
+    // The previous semester's attendance is the one page that must
+    // *not* name this semester: comparing the semester to itself
+    // would invent an improvement out of rounding.
+    let previous_attendance = inputs.previous_attendance.filter(|data| {
+        data.semester_id.trim().is_empty()
+            || inputs.semester_id.trim().is_empty()
+            || !data
+                .semester_id
+                .trim()
+                .eq_ignore_ascii_case(inputs.semester_id.trim())
+    });
     let calendar = SemesterCalendar::of(inputs.calendar);
     let (Some(first_day), Some(last_day)) = (calendar.first_class_day(), calendar.last_class_day())
     else {
@@ -868,8 +925,7 @@ pub fn build(inputs: &WrappedInputs<'_>) -> Option<WrappedReport> {
     }
     let window_end = calendar.last_listed_day().unwrap_or(last_day);
     let class_days = calendar.class_days();
-    let courses: Vec<AttendanceCourse> = inputs
-        .attendance
+    let courses: Vec<AttendanceCourse> = attendance_data
         .cloned()
         .map_or_default(|data| Attendance::from(data).courses);
     // Only the semester window, for every class fact: a history row outside
@@ -889,7 +945,7 @@ pub fn build(inputs: &WrappedInputs<'_>) -> Option<WrappedReport> {
                 .map(move |class| (course, class))
         })
         .collect();
-    let timetable = inputs.timetable.cloned().map(Timetable::from);
+    let timetable = timetable_data.cloned().map(Timetable::from);
     let slots = timetable.as_ref().map_or(&[][..], |t| t.slots.as_slice());
     // One identity per course code, however its parts spell it: "cse1001"
     // theory and "CSE1001" lab are one course, and a blank code is none —
@@ -905,8 +961,6 @@ pub fn build(inputs: &WrappedInputs<'_>) -> Option<WrappedReport> {
             .filter_map(|slot| code_set(&slot.code))
             .collect();
     }
-    let history = inputs.grade_history;
-    let own_grades = inputs.own_grades;
     // This semester's exam session in the grade history, and the one before it. Without its
     // own grades page (an old semester), its courses come from attendance or the timetable.
     let (this, before) = history.map_or_default(|history| {
@@ -921,8 +975,7 @@ pub fn build(inputs: &WrappedInputs<'_>) -> Option<WrappedReport> {
         .zip(this)
         .and_then(|(history, this)| cgpa(history, this));
     let previous = inputs.previous_semester_name.and_then(|name| {
-        let before_courses = inputs
-            .previous_attendance
+        let before_courses = previous_attendance
             .cloned()
             .map(|data| Attendance::from(data).courses);
         let gpa_before = history
@@ -976,20 +1029,20 @@ pub fn build(inputs: &WrappedInputs<'_>) -> Option<WrappedReport> {
         time: time(&classes),
         places: places(&classes, slots),
         ffcs: ffcs(slots),
-        marks: inputs.marks.and_then(marks),
-        full_marks: inputs.marks.and_then(full_marks),
-        assessments: inputs.marks.and_then(assessments),
-        exams: inputs.exams.and_then(|e| exams(e, inputs.today)),
-        crunch: inputs.exams.and_then(|e| crunch(e, inputs.today)),
+        marks: marks_data.and_then(marks),
+        full_marks: marks_data.and_then(full_marks),
+        assessments: marks_data.and_then(assessments),
+        exams: exams_data.and_then(|e| exams(e, inputs.today)),
+        crunch: exams_data.and_then(|e| crunch(e, inputs.today)),
         degree: history
             .zip(this)
             .and_then(|(history, this)| degree(history, this)),
-        roi: roi(&courses, own_grades, inputs.marks),
+        roi: roi(&courses, own_grades, marks_data),
         grades,
         cgpa,
         outings: outings(
-            inputs.general_outing,
-            inputs.weekend_outing,
+            general_outing,
+            weekend_outing,
             first_day,
             window_end.min(inputs.today.saturating_sub(1)),
             inputs.today,
@@ -1017,11 +1070,6 @@ pub fn build(inputs: &WrappedInputs<'_>) -> Option<WrappedReport> {
     report.title = title(&report.traits, true, true);
     report.title_without_grades = title(&report.traits, false, true);
     // The tape's seed: the student and semester, so it plays the same every time.
-    let regno = if !inputs.regno.is_empty() {
-        inputs.regno
-    } else {
-        history.map_or("", |h| h.reg_no.as_str())
-    };
     report.mixtape = mixtape(&report, regno, true, true);
     report.mixtape_without_grades = mixtape(&report, regno, false, true);
     report.mixtape_without_hostel = mixtape(&report, regno, true, false);

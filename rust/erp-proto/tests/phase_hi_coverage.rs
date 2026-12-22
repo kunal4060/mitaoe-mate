@@ -8,21 +8,22 @@
 //! (`drift_mutations.rs`), Phase G required-column and strict-number
 //! cases for internal marks / exam / holidays / notices
 //! (`parser_hardening.rs`), mentor-name conflicts and the notice
-//! attachment URL allowlist (unit + `group_e_regressions.rs`).
+//! attachment URL never-stored rule (unit + `group_e_regressions.rs`).
 //!
 //! What was missing, and what this file adds: the empty-vs-failure
 //! split stated per H/I parser (marker-only bodies for results,
 //! mentor, assignments and placement were unpinned), a published
-//! results row (the fixture is the recon empty state, so the
-//! provisional SGPA/grade fields had no happy path), assignments
-//! zero-vs-absent, placement's required company, mentor section
-//! drift naming the mentor page, and proof that a notice session
-//! attachment URL never reaches the serialized cache payload — on
-//! the notices page or any dashboard widget reusing the row shape.
+//! mock results row (the fixture is an empty state; the real
+//! Result Details summary-table shape verified 22 Dec 2026 is
+//! pinned in `parser_results.rs`, this file pins the mock
+//! fallback's SGPA/grade fields), assignments zero-vs-absent,
+//! placement's required company, mentor section drift naming the
+//! mentor page, and proof that a notice session attachment URL
+//! never reaches the serialized cache payload — on the notices
+//! page or any dashboard widget reusing the row shape.
 //!
-//! Fixtures are MOCK (invented values encoding the recon-verified
-//! columns; results fields stay provisional per `parsers::results`).
-//! Fees/payment are out of scope here: read-only display only.
+//! Fixtures are MOCK (invented values). Fees/payment are out of
+//! scope here: read-only display only.
 
 use erp_proto::error::ErpError;
 use erp_proto::pagespec;
@@ -236,6 +237,16 @@ fn assignments_zero_is_data_absent_is_unknown_and_bad_counts_drift() {
     .expect("conflicting counts parse as unknown");
     assert_eq!(conflict.count, None);
 
+    let agreeing = assignments::parse_assignments(
+        &format!(
+            "{MARKER}<body data-mock-assignments-count=\"3\"></body>\
+             <div data-mock-assignments-count=\"3\"></div>"
+        ),
+        NOW,
+    )
+    .expect("agreeing duplicate counts parse");
+    assert_eq!(agreeing.count, Some(3));
+
     for count in ["-1", "3.0", "+3", "4294967296"] {
         assert_layout(
             assignments::parse_assignments(
@@ -432,6 +443,11 @@ fn notice_session_attachment_url_never_reaches_the_cache_json() {
          data-attachment-url=\"https://example.edu/x?token=mocksecret\"></li>"
     );
     let data = dashboard::parse_dashboard(&page, NOW).expect("dashboard parses");
+    // Each widget's row must actually land: chaining alone would
+    // pass if a whole widget were silently dropped.
+    assert_eq!(data.announcements.len(), 1);
+    assert_eq!(data.notifications.len(), 1);
+    assert_eq!(data.notices.len(), 1);
     for notice in data
         .announcements
         .iter()

@@ -22,7 +22,10 @@ fun InsightsHint(modifier: Modifier = Modifier) {
         Row(Modifier.padding(start = Space.md, top = Space.sm, end = Space.sm, bottom = Space.sm), verticalAlignment = Alignment.CenterVertically) {
             Icon(Lucide.Sparkles, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
             Spacer(Modifier.width(Space.sm))
-            Text("Turn on Insights in Settings for tips & calculators", style = MaterialTheme.typography.labelLarge)
+            // weight(fill = false): at large font scales the unweighted text
+            // measured wider than the screen, clipping itself and pushing the
+            // chevron off the pill; capped, it wraps inside instead.
+            Text("Turn on Insights in Settings for tips & calculators", Modifier.weight(1f, fill = false), style = MaterialTheme.typography.labelLarge)
             if (open != null) Icon(Lucide.ChevronRight.autoMirrored(), null, Modifier.padding(start = Space.xs).size(16.dp))
         }
     }

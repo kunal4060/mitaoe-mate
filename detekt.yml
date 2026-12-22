@@ -25,10 +25,13 @@ complexity:
   TooManyFunctions:
     active: false
 coroutines:
-  # Off by default in 1.23.8; on here (zero findings when enabled): a
-  # GlobalScope launch outlives the screen/session that started it, and a
-  # suspend fun that swallows CancellationException breaks structured
-  # cancellation the Rust-call wrappers rely on.
+  # Off by default in 1.23.8; on here: a GlobalScope launch outlives the
+  # screen/session that started it, and a suspend fun that swallows
+  # CancellationException breaks structured cancellation the Rust-call
+  # wrappers rely on. SuspendFunSwallowedCancellation requires type
+  # resolution, which the current CLI invocation (mise/CI: no --classpath
+  # or --jvm-target) does not provide, so detekt silently skips it today;
+  # it is armed here for when type resolution is wired, not a live guard.
   GlobalCoroutineUsage:
     active: true
   SuspendFunSwallowedCancellation:
@@ -99,14 +102,20 @@ style:
   # ForbiddenComment stays at its default (on: FIXME:/STOPSHIP: markers
   # fail); it was off here with no Compose/style reason, and the tree has
   # none of either marker.
-  # Off by default; on here (zero findings when enabled): logs go through
-  # the app logger (core Log / android.util.Log), never stdout, so a stray
-  # println in a screen or test fails instead of leaking to logcat.
+  # Off by default; on here: logs go through the app logger (core Log /
+  # android.util.Log), never stdout. ForbiddenMethodCall requires type
+  # resolution, which the current CLI invocation (mise/CI: no --classpath
+  # or --jvm-target) does not provide, so detekt silently skips it today
+  # and a stray println does NOT fail yet; it is armed here for when type
+  # resolution is wired, not a live guard.
   ForbiddenMethodCall:
     active: true
 potential-bugs:
-  # Off by default; on here (zero findings when enabled): nothing in the
-  # app may exit the process, and every file declares its package.
+  # Off by default; on here: nothing in the app may exit the process, and
+  # every file declares its package. ExitOutsideMain likewise requires
+  # type resolution and is silently skipped by the current CLI invocation
+  # (see ForbiddenMethodCall above); MissingPackageDeclaration is
+  # syntactic and does run.
   ExitOutsideMain:
     active: true
   MissingPackageDeclaration:

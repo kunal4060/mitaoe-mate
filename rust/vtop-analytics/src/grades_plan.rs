@@ -534,21 +534,32 @@ pub fn semester_summary(
     courses: Vec<GradeCourse>,
     history: Option<GradeHistory>,
 ) -> SemesterSummary {
-    // The last course of a code wins.
+    // The last course of a code wins. A blank code identifies
+    // nothing: blank-coded history courses collapsed into one
+    // entry and lent their credits to any blank-coded semester
+    // course, pricing it into the GPA on another course's credits.
     let by_code: HashMap<String, f64> = history
         .iter()
         .flat_map(|history| &history.sessions)
         .flat_map(|session| &session.courses)
         .filter_map(|course| {
-            Some((
-                course.code.trim().to_uppercase(),
-                course.credits.filter(|c| c.is_finite() && *c >= 0.0)?,
-            ))
+            let code = course.code.trim().to_uppercase();
+            if code.is_empty() {
+                return None;
+            }
+            Some((code, course.credits.filter(|c| c.is_finite() && *c >= 0.0)?))
         })
         .collect();
     let course_credits: Vec<Option<f64>> = courses
         .iter()
-        .map(|course| by_code.get(&course.code.trim().to_uppercase()).copied())
+        .map(|course| {
+            let code = course.code.trim().to_uppercase();
+            if code.is_empty() {
+                None
+            } else {
+                by_code.get(&code).copied()
+            }
+        })
         .collect();
     let (gpa, credits) = weighted_gpa(
         courses
@@ -714,10 +725,11 @@ impl Grades {
         let mut records = data.courses;
         records.sort_by_key(serial);
         Self {
-            semester_id: if data.semester_id.is_empty() {
-                semester.to_string()
+            // Whitespace-only is empty too, not a semester named " ".
+            semester_id: if data.semester_id.trim().is_empty() {
+                semester.trim().to_string()
             } else {
-                data.semester_id
+                data.semester_id.trim().to_string()
             },
             updated_at: i64::try_from(data.update_time).unwrap_or(i64::MAX),
             courses: records
@@ -751,17 +763,31 @@ impl From<GradeDetailsData> for GradeDetails {
         for mark in &data.marks {
             let parts: Vec<&str> = mark.mark_title.split('•').collect();
             let (section, title) = match parts.split_first() {
-                Some((section, rest)) if !rest.is_empty() => (
+                // A blank section ("• CAT-1") names nothing; it
+                // falls back to the class type like a title with
+                // no bullet, instead of an untitled section.
+                Some((section, rest)) if !rest.is_empty() && !section.trim().is_empty() => (
                     section.trim().to_string(),
                     rest.join("•").trim().to_string(),
                 ),
-                _ => (data.class_course_type.clone(), mark.mark_title.clone()),
+                _ => (
+                    data.class_course_type.trim().to_string(),
+                    mark.mark_title
+                        .trim()
+                        .trim_start_matches('•')
+                        .trim()
+                        .to_string(),
+                ),
             };
             let mark = GradeDetailMark {
                 mark_title: title,
                 ..mark.clone()
             };
-            match sections.iter_mut().find(|(name, _)| *name == section) {
+            // "ETH" and "eth" are one section, not two totals.
+            match sections
+                .iter_mut()
+                .find(|(name, _)| name.eq_ignore_ascii_case(&section))
+            {
                 Some((_, marks)) => marks.push(mark),
                 None => sections.push((section, vec![mark])),
             }
@@ -771,8 +797,10 @@ impl From<GradeDetailsData> for GradeDetails {
                 .grade_ranges
                 .iter()
                 .any(|range| range.range.contains('#')),
-            semester_id: data.semester_id,
-            course_id: data.course_id,
+            // Trimmed like every other id: padded ids never equal
+            // the selected semester/course downstream.
+            semester_id: data.semester_id.trim().to_string(),
+            course_id: data.course_id.trim().to_string(),
             updated_at: i64::try_from(data.update_time).unwrap_or(i64::MAX),
             grand_total: data.grand_total.trim().to_string(),
             cutoffs,
@@ -825,10 +853,6 @@ fn weighted_total(marks: &[GradeDetailMark]) -> String {
     // (group, gained, weightage, reevaluation), as in `marks::totals`.
     let mut best: Vec<(usize, f64, f64, bool)> = Vec::new();
     for (index, mark) in marks.iter().enumerate() {
-        let title = normalized(&mark.mark_title);
-        if title.is_empty() {
-            continue;
-        }
         let (weighted, weightage) = (number(&mark.weightage_mark), number(&mark.weightage));
         // As in `marks::totals`: a component only counts as a
         // (gained, weightage) pair. Absent gains 0 over its
@@ -837,6 +861,8 @@ fn weighted_total(marks: &[GradeDetailMark]) -> String {
         // diluting the denominator; and a gain with no positive
         // weightage has no denominator — counting it alone printed
         // totals like "10 / 5" (or a lone "10") over the section.
+        // A blank title is still a posted component of the section:
+        // skipping it understated the total under its own row.
         let absent = mark.status.trim().eq_ignore_ascii_case("absent");
         let Some(weightage) = weightage.filter(|w| *w > 0.0) else {
             continue;
@@ -844,15 +870,30 @@ fn weighted_total(marks: &[GradeDetailMark]) -> String {
         let gained = if absent {
             0.0
         } else {
-            // No weighted score yet is not a zero score.
+            // The gain needs a posted score behind it, as in
+            // `marks::Assessment`: a stray weighted mark with no
+            // scored mark is not a gain. When VTOP omits the
+            // weighted mark, derive it from scored/max × weightage
+            // (never from an invented max: no max, no derivation,
+            // and the component stays out rather than diluting the
+            // section as a fake zero).
+            let Some(scored) = number(&mark.scored_mark).filter(|scored| *scored >= 0.0) else {
+                continue;
+            };
             match weighted {
-                Some(weighted)
-                    if weighted >= 0.0
-                        && number(&mark.scored_mark).is_none_or(|scored| scored >= 0.0) =>
-                {
-                    weighted
-                }
-                _ => continue,
+                Some(weighted) if weighted >= 0.0 => weighted,
+                Some(_) => continue,
+                None => match number(&mark.max_mark).filter(|max| *max > 0.0) {
+                    Some(max) => {
+                        let derived = scored / max * weightage;
+                        if derived.is_finite() {
+                            derived
+                        } else {
+                            continue;
+                        }
+                    }
+                    None => continue,
+                },
             }
         };
         let reevaluation = is_reevaluation(&mark.mark_title);
@@ -1045,7 +1086,12 @@ impl From<GradeHistoryData> for GradeHistory {
         for record in &data.records {
             let month = record.exam_month.trim().to_string();
             let course = HistoryCourse::new(record, &mut keys);
-            match sessions.iter_mut().find(|session| session.month == month) {
+            // "Jan-2026" and "jan-2026" are one session, not two
+            // half-GPAs.
+            match sessions
+                .iter_mut()
+                .find(|session| session.month.eq_ignore_ascii_case(&month))
+            {
                 Some(session) => session.courses.push(course),
                 None => sessions.push(GradeSession {
                     label: if month.is_empty() {
@@ -1061,11 +1107,12 @@ impl From<GradeHistoryData> for GradeHistory {
             }
         }
         for session in &mut sessions {
-            session.gpa = session_gpa(
-                data.records
-                    .iter()
-                    .filter(|record| record.exam_month.trim() == session.month),
-            );
+            session.gpa = session_gpa(data.records.iter().filter(|record| {
+                record
+                    .exam_month
+                    .trim()
+                    .eq_ignore_ascii_case(&session.month)
+            }));
         }
         Self {
             updated_at: i64::try_from(data.update_time).unwrap_or(i64::MAX),
@@ -1098,14 +1145,16 @@ impl HistoryCourse {
             key,
             title: record.course_title.trim().to_string(),
             distribution: record.course_distribution.trim().to_string(),
-            // "-4" is no credit count (not -4, not 4); a real 0 stays.
+            // "-4" is no credit count (not -4, not 4); a real 0 stays,
+            // spelled "0" or "0 credits" alike.
             credits: parse_credits(&record.credits).or_else(|| {
-                record
-                    .credits
-                    .trim()
+                let text = record.credits.trim();
+                let first = text.split_whitespace().next().unwrap_or_default();
+                first
                     .parse::<f64>()
                     .ok()
-                    .filter(|c| *c == 0.0)
+                    .filter(|c| *c == 0.0 && !first.starts_with('-'))
+                    .map(|_| 0.0)
             }),
             grade: record.grade.trim().to_uppercase(),
             // Attempts of the course's own type are re-registrations, not parts.
@@ -1200,8 +1249,24 @@ fn short_range(raw: &str) -> String {
     let range = range.trim();
     let lower = range.to_lowercase();
     match numbers(range).as_slice() {
-        [low, high, ..] => format!("{low}–{high}"),
-        [only] if range.starts_with("<=") || lower.starts_with("at most") => {
+        // "<88 and >=83" names the same band as ">=83 and <88":
+        // the low end reads first either way.
+        [first, second, ..] => {
+            let (a, b) = (
+                first.parse::<f64>().unwrap_or(0.0),
+                second.parse::<f64>().unwrap_or(0.0),
+            );
+            if a <= b {
+                format!("{first}–{second}")
+            } else {
+                format!("{second}–{first}")
+            }
+        }
+        [only]
+            if range.starts_with("<=")
+                || lower.starts_with("at most")
+                || lower.starts_with("up to") =>
+        {
             format!("≤{only}")
         }
         [only]
@@ -1212,7 +1277,15 @@ fn short_range(raw: &str) -> String {
         {
             format!("<{only}")
         }
-        [only] if range.starts_with('>') && !range.starts_with(">=") => format!(">{only}"),
+        // "above 83" is strictly over, not "≥83".
+        [only]
+            if (range.starts_with('>') && !range.starts_with(">="))
+                || lower.starts_with("above")
+                || lower.starts_with("over")
+                || lower.starts_with("more than") =>
+        {
+            format!(">{only}")
+        }
         [only] => format!("≥{only}"),
         _ => range.to_string(),
     }
@@ -1256,7 +1329,10 @@ fn plain_number(raw: &str) -> String {
         // Bounded like `one_decimal`: a drift-scale credit total
         // ("1e308") must not expand into a 309-digit label.
         Ok(value) if value.is_finite() && value.abs() >= 1e15 => format!("{value:e}"),
-        Ok(value) if value.is_finite() && value == value.round() => format!("{value:.0}"),
+        // "-0" is 0, not a negative credit total.
+        Ok(value) if value.is_finite() && value == value.round() => {
+            format!("{:.0}", value + 0.0)
+        }
         Ok(value) if value.is_finite() => value.to_string(),
         _ => raw.trim().to_string(),
     }

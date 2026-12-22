@@ -529,6 +529,32 @@ impl WireClientConfig {
     }
 }
 
+/// A JSON `null` boolean is an absent field, not a malformed one (the shape
+/// several JSON APIs emit for an unset flag), so it reads as the field's
+/// default instead of failing the parse: `allowOfflineRead: null` previously
+/// refused the whole payload — kill-switches included — and kept the older
+/// config in force, and `dismissible: null` silently dropped its notice.
+fn bool_or_null<'de, D>(deserializer: D, default: bool) -> Result<bool, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<bool>::deserialize(deserializer)?.unwrap_or(default))
+}
+
+fn true_or_null<'de, D>(deserializer: D) -> Result<bool, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    bool_or_null(deserializer, true)
+}
+
+fn false_or_null<'de, D>(deserializer: D) -> Result<bool, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    bool_or_null(deserializer, false)
+}
+
 /// Wire representation of `versionPolicy` in [`WireClientConfig`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -536,6 +562,7 @@ pub struct WireVersionPolicy {
     pub min_build: Option<u64>,
     pub latest_build: Option<u64>,
     pub latest_version: Option<String>,
+    #[serde(deserialize_with = "true_or_null")]
     pub allow_offline_read: bool,
     pub play_url: Option<String>,
     pub sideload_url: Option<String>,
@@ -583,6 +610,7 @@ pub struct WireClientNotice {
     pub below_build: Option<u64>,
     pub min_build: Option<u64>,
     pub channels: Option<Vec<InstallChannel>>,
+    #[serde(deserialize_with = "false_or_null")]
     pub dismissible: bool,
     pub action_label: Option<String>,
     pub action_url: Option<String>,
@@ -656,7 +684,7 @@ pub fn evaluate_client_config(
             allow_offline_read: policy.allow_offline_read,
             update_url: resolved_update_url.clone(),
             notice_id: non_empty_trimmed(policy.notice_id.as_deref()),
-            note: non_empty_trimmed(policy.note.as_deref()),
+            note: non_empty_cleaned(policy.note.as_deref()),
         }
     });
 
@@ -675,9 +703,9 @@ pub fn evaluate_client_config(
         if !seen_scopes.insert(scope.clone()) {
             continue;
         }
-        let title = non_empty_trimmed(ks.title.as_deref())
+        let title = non_empty_cleaned(ks.title.as_deref())
             .unwrap_or_else(|| default_pause_title(&scope, ks.below_build));
-        let message = non_empty_trimmed(ks.message.as_deref())
+        let message = non_empty_cleaned(ks.message.as_deref())
             .unwrap_or_else(|| default_pause_message(&scope, ks.below_build));
         let (eta_short, eta_detail) = format_eta(ks.expires_at, now_secs, true);
         // The pause itself always applies; only the fix differs. With no
@@ -714,11 +742,18 @@ pub fn evaluate_client_config(
     let mut all_matching_notices = Vec::new();
     for notice in &wire.notices {
         let id = notice.id.trim();
-        let title = notice.title.trim();
-        let body = notice.body.trim();
+        let title = clean_display(notice.title.trim());
+        let title = title.trim();
+        let body = clean_display(notice.body.trim());
+        let body = body.trim();
         let short_message = {
-            let trimmed = notice.short_message.trim();
-            if trimmed.is_empty() { body } else { trimmed }
+            let cleaned = clean_display(notice.short_message.trim());
+            let trimmed = cleaned.trim();
+            if trimmed.is_empty() {
+                body.to_owned()
+            } else {
+                trimmed.to_owned()
+            }
         };
         if id.is_empty() || title.is_empty() || is_expired(notice.expires_at, now_secs) {
             continue;
@@ -767,7 +802,7 @@ pub fn evaluate_client_config(
                 linked_labels.push(label);
             }
         }
-        let action_label = non_empty_trimmed(notice.action_label.as_deref());
+        let action_label = non_empty_cleaned(notice.action_label.as_deref());
         let action_url = sanitize_trusted_url(
             notice.action_url.as_deref(),
             if runtime.install_channel.has_update_destination() {
@@ -798,7 +833,7 @@ pub fn evaluate_client_config(
             revision: notice.revision,
             severity: notice.severity,
             title: title.to_owned(),
-            short_message: short_message.to_owned(),
+            short_message,
             body: body.to_owned(),
             below_build: notice.below_build,
             dismissible: notice.dismissible,
@@ -1120,6 +1155,45 @@ fn non_empty_trimmed(raw: Option<&str>) -> Option<String> {
     }
 }
 
+/// Remote-config copy is rendered as-is, so strip the characters that can
+/// spoof it: C0/C1 controls (newlines kept for body text) and bidi/format
+/// controls (U+202E and friends can visually reorder a title or button
+/// label into a different instruction). `clean_version` already guards
+/// the update button; titles, messages, notes and action labels get the
+/// same treatment here instead of reaching the shell verbatim.
+fn clean_display(text: &str) -> String {
+    text.chars()
+        .filter(|c| {
+            *c == '\n'
+                || (!c.is_control()
+                    && !matches!(
+                        c,
+                        '\u{00ad}'
+                            // Arabic letter mark (a bidi control like
+                            // U+200F) and the line/paragraph separators,
+                            // which can fake a second line in a title.
+                            | '\u{061c}'
+                            | '\u{2028}'..='\u{2029}'
+                            | '\u{200b}'..='\u{200f}'
+                            | '\u{202a}'..='\u{202e}'
+                            | '\u{2060}'..='\u{2064}'
+                            | '\u{2066}'..='\u{206f}'
+                            | '\u{feff}'
+                    ))
+        })
+        .collect()
+}
+
+fn non_empty_cleaned(raw: Option<&str>) -> Option<String> {
+    let cleaned = clean_display(raw?.trim());
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_owned())
+    }
+}
+
 /// A remote `latestVersion` is interpolated into the update button ("Download v… APK"),
 /// so only a plain version shape may reach it: a compromised/mistyped config must not
 /// be able to put newlines, bidi controls, or a paragraph of spoofed copy on the
@@ -1187,10 +1261,16 @@ fn is_payment_like_url(host: &str, path: &str, tail: &str) -> bool {
                         }
                     })
                     .flatten()
-                    .filter(|byte| (0x20..=0x7e).contains(byte));
+                    .filter(|byte| (0x20..=0x7e).contains(byte) || matches!(byte, 0 | 9 | 10 | 13));
                 match hex {
                     Some(byte) => {
-                        out.push(byte as char);
+                        // Percent-encoded tab/newline/NUL separates, it
+                        // does not glue: "pa%09yment" is not a clean path.
+                        out.push(if (0x20..=0x7e).contains(&byte) {
+                            byte as char
+                        } else {
+                            ' '
+                        });
                         i += 3;
                     }
                     None => {
@@ -1253,7 +1333,22 @@ fn is_payment_like_url(host: &str, path: &str, tail: &str) -> bool {
     ];
     // `display`/`gateway`/`company` end in `lay`/`way`/`pany`, never `pay`.
     let is_pay_compound = |segment: &str| segment.len() > 3 && segment.ends_with("pay");
-    let host_and_path = format!("{host}{}", percent_decoded(path)).to_ascii_lowercase();
+    // Full-width ASCII folded to ASCII (and the ideographic full stop to
+    // `.`), mirroring Kotlin's `normalizedPaymentText`: an NFKC-normalising
+    // server reads `/ｐａｙｍｅｎｔ` as the payment route it spells, so
+    // judging only the ASCII spelling let it survive sanitising here
+    // while the Kotlin opener refused it.
+    let fold_fullwidth = |text: String| -> String {
+        text.chars()
+            .map(|c| match c {
+                '！'..='～' => char::from_u32(c as u32 - 0xfee0).unwrap_or(c),
+                '。' => '.',
+                _ => c,
+            })
+            .collect()
+    };
+    let host_and_path =
+        fold_fullwidth(format!("{host}{}", percent_decoded(path))).to_ascii_lowercase();
     let segments: Vec<&str> = host_and_path
         .split(|c: char| !c.is_ascii_alphanumeric())
         .filter(|segment| !segment.is_empty())
@@ -1279,7 +1374,7 @@ fn is_payment_like_url(host: &str, path: &str, tail: &str) -> bool {
     }) {
         return true;
     }
-    let decoded_tail = percent_decoded(tail).to_ascii_lowercase();
+    let decoded_tail = fold_fullwidth(percent_decoded(tail)).to_ascii_lowercase();
     decoded_tail
         .split(|c: char| !c.is_ascii_alphanumeric())
         .filter(|segment| !segment.is_empty())
@@ -1318,7 +1413,7 @@ fn sanitize_trusted_url(raw: Option<&str>, kind: UrlKind) -> Option<String> {
     if trimmed.is_empty()
         || trimmed
             .chars()
-            .any(|c| c.is_control() || c.is_whitespace() || c == '\\')
+            .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '\\' | '<' | '>' | '"'))
     {
         return None;
     }
@@ -1353,6 +1448,12 @@ fn sanitize_trusted_url(raw: Option<&str>, kind: UrlKind) -> Option<String> {
         Some((path, query)) => (path, Some(query)),
         None => (path_query, None),
     };
+    // A `//evil.example` path on the trusted ERP host is a
+    // protocol-relative escape if the server/opener normalises it;
+    // no trusted destination needs an empty first segment.
+    if path.starts_with("//") {
+        return None;
+    }
     if path.split('/').any(|segment| {
         segment == "." || segment == ".." || {
             let lower = segment.to_ascii_lowercase();
@@ -2291,6 +2392,10 @@ mod tests {
             "https://mitaoe.mastersofterp.in/stripepay",
             "https://mitaoe.mastersofterp.in/app#/amazonpay",
             "https://mitaoe.mastersofterp.in/login?next=/autopay",
+            // Full-width spellings fold to the payment route they read as
+            // (Kotlin's `normalizedPaymentText`), path and tail alike.
+            "https://mitaoe.mastersofterp.in/ｐａｙｍｅｎｔ",
+            "https://mitaoe.mastersofterp.in/login?next=/ｐａｙｎｏｗ",
         ] {
             for kind in [UrlKind::Notice, UrlKind::NoticeNoUpdateDestination] {
                 assert_eq!(sanitize_trusted_url(Some(hostile), kind), None, "{hostile}");
@@ -2587,6 +2692,32 @@ mod tests {
             NOW,
         );
         assert!(view.is_login_paused());
+
+        // A `null` boolean is likewise an absent field: it must not refuse
+        // the payload (dropping its kill-switch) or drop its notice.
+        let parsed = WireClientConfig::parse_value(json!({
+            "schema": 1,
+            "versionPolicy": { "allowOfflineRead": null },
+            "killSwitches": [{ "scope": "vtop_login", "belowBuild": 3_002_700 }],
+            "notices": [{ "id": "n", "title": "T", "body": "B", "dismissible": null }],
+        }))
+        .expect("null booleans must not refuse the payload");
+        assert_eq!(
+            parsed
+                .version_policy
+                .as_ref()
+                .map(|policy| policy.allow_offline_read),
+            Some(true)
+        );
+        assert_eq!(parsed.notices.len(), 1);
+        assert!(!parsed.notices[0].dismissible);
+        let view = evaluate_client_config(
+            &parsed,
+            &runtime(3_002_607, InstallChannel::Sideload),
+            &BTreeMap::new(),
+            NOW,
+        );
+        assert!(view.is_login_paused(), "kill-switch survives null booleans");
     }
 
     #[test]
@@ -2682,6 +2813,70 @@ mod tests {
             assert!(
                 WireClientConfig::parse_value(mistyped).is_none(),
                 "scope {scope:?} must refuse the payload"
+            );
+        }
+    }
+
+    #[test]
+    fn display_copy_is_cleaned_and_url_escapes_drop() {
+        // Bidi/control spoofing in remote copy must not reach the shell:
+        // a U+202E in a title or action label can visually reorder it
+        // into a different instruction.
+        let wire = WireClientConfig {
+            schema: CLIENT_CONFIG_SCHEMA,
+            updated_at: NOW,
+            version_policy: Some(WireVersionPolicy {
+                note: Some("Update\u{202e} now\u{0007}".into()),
+                ..WireVersionPolicy::default()
+            }),
+            kill_switches: vec![WireKillSwitch {
+                scope: SCOPE_VTOP_LOGIN.into(),
+                title: Some("\u{202e}Sign-in paused".into()),
+                message: Some("Wait\u{200b} please".into()),
+                ..WireKillSwitch::default()
+            }],
+            notices: vec![WireClientNotice {
+                id: "spoof".into(),
+                title: "Fees\u{202e} details".into(),
+                short_message: "Read\u{0001} this".into(),
+                body: "Line one\nLine two".into(),
+                action_label: Some("Open\u{2066} ERP".into()),
+                action_url: Some("https://mitaoe.mastersofterp.in/status".into()),
+                updated_at: NOW,
+                ..WireClientNotice::default()
+            }],
+        };
+        let view = evaluate_client_config(
+            &wire,
+            &runtime(3_002_607, InstallChannel::Play),
+            &BTreeMap::new(),
+            NOW,
+        );
+        let paused = view.paused_for(SCOPE_VTOP_LOGIN).expect("paused");
+        assert_eq!(paused.title, "Sign-in paused");
+        assert_eq!(paused.message, "Wait please");
+        assert_eq!(
+            view.update.as_ref().expect("update").note.as_deref(),
+            Some("Update now")
+        );
+        let notice = view.notice_by_id("spoof").expect("notice");
+        assert_eq!(notice.title, "Fees details");
+        assert_eq!(notice.short_message, "Read this");
+        assert_eq!(notice.body, "Line one\nLine two");
+        assert_eq!(notice.action_label.as_deref(), Some("Open ERP"));
+
+        // Protocol-relative path escape and markup characters in a
+        // trusted-host URL drop; a percent-encoded tab does not glue a
+        // payment word past the payment check.
+        for hostile in [
+            "https://mitaoe.mastersofterp.in//evil.example/x",
+            "https://mitaoe.mastersofterp.in/\"><script>",
+            "https://mitaoe.mastersofterp.in/pa%09yment",
+        ] {
+            assert_eq!(
+                sanitize_trusted_url(Some(hostile), UrlKind::Notice),
+                None,
+                "{hostile}"
             );
         }
     }

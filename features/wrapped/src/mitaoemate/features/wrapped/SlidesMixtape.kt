@@ -31,8 +31,12 @@ internal fun mixtapeSlide(r: WrappedReport): Slide? {
     // Hostel/outing tracks are not MITAOE facts (no such ERP module), and GPA/CGPA
     // tracks stay out while GPA semantics are unsourced: always the without-hostel
     // tape, and the without-either tape whenever grades are hidden or unsourced.
-    fun of(p: Privacy) = if (p.grades || !GPA_SEMANTICS_SOURCED) r.mixtapeWithoutEither else r.mixtapeWithoutHostel
-    val tape = of(Privacy())?.takeIf { it.tracks.isNotEmpty() } ?: return null
+    // Five tracks by construction; a drift-scale list composed that many
+    // rows in a fixed-height column, and a blank opener/album left the
+    // tile and heading empty. Either is no tape, not a partial one.
+    fun of(p: Privacy) = (if (p.grades || !GPA_SEMANTICS_SOURCED) r.mixtapeWithoutEither else r.mixtapeWithoutHostel)
+        ?.takeIf { it.tracks.size in 1..8 && it.tracks.first().title.isNotBlank() && it.albumTitle.isNotBlank() }
+    val tape = of(Privacy()) ?: return null
     val hidden = of(Privacy(grades = true))
     val grades = tape != hidden
     val opener = tape.tracks.first()
@@ -42,10 +46,10 @@ internal fun mixtapeSlide(r: WrappedReport): Slide? {
             grades = grades && hidden?.tracks?.firstOrNull()?.title != opener.title,
         ),
     )
-    return Slide("mixtape", Ink.Warning, grades = grades, tiles = tiles, shareable = { of(it)?.tracks?.isNotEmpty() == true }, fixed = false) { c ->
+    return Slide("mixtape", Ink.Warning, grades = grades, tiles = tiles, shareable = { of(it) != null }, fixed = false) { c ->
         // No fallback to the full tape: a share preview with grades hidden must
         // not render the grades tape it is about to refuse to share.
-        val t = of(c.privacy)?.takeIf { it.tracks.isNotEmpty() } ?: run {
+        val t = of(c.privacy) ?: run {
             Flow { H("Nothing left to show", fits(28f, 24f)) }
             return@Slide
         }

@@ -1,7 +1,10 @@
 package mitaoemate.ui
 
+import android.app.WallpaperManager
 import android.content.Context
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import androidx.annotation.RequiresApi
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
@@ -44,7 +47,7 @@ internal actual fun rememberDynamicWallpaperScheme(dark: Boolean, pureBlack: Boo
     // observer syncing to an already-resumed lifecycle, not a return.
     var resumes by remember { mutableIntStateOf(0) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    DisposableEffect(lifecycle) {
+    DisposableEffect(lifecycle, context) {
         // Already resumed: the sync ON_RESUME below is the duplicate to skip.
         // Not yet resumed: the first ON_RESUME is a real return and must count.
         var seenResume = !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
@@ -54,11 +57,35 @@ internal actual fun rememberDynamicWallpaperScheme(dark: Boolean, pureBlack: Boo
             }
         }
         lifecycle.addObserver(observer)
-        onDispose { lifecycle.removeObserver(observer) }
+        // Resume alone misses a wallpaper change while this app stays resumed
+        // (split-screen Settings/launcher beside it, a live wallpaper cycling
+        // its colours): no ON_RESUME ever re-read the palette, as with the
+        // reduced-motion setting. Listen for the system wallpaper's colours.
+        val wallpaper = runCatching { WallpaperManager.getInstance(context) }.getOrNull()
+        val colorsListener = WallpaperManager.OnColorsChangedListener { _, which ->
+            if (which and WallpaperManager.FLAG_SYSTEM != 0) resumes++
+        }
+        val listening = wallpaper != null && runCatching {
+            wallpaper.addOnColorsChangedListener(colorsListener, Handler(Looper.getMainLooper()))
+        }.isSuccess
+        // Re-read once listening: the palette below was computed during
+        // composition, before this effect registered the listener, so a
+        // wallpaper change landing in between notified nobody and the sync
+        // ON_RESUME is deliberately skipped above — the stale palette then
+        // stayed until the next resume. One recompute closes the gap, as
+        // iOS's reduced-motion observer re-reads after registering.
+        if (listening) resumes++
+        onDispose {
+            lifecycle.removeObserver(observer)
+            if (listening) runCatching { wallpaper?.removeOnColorsChangedListener(colorsListener) }
+        }
     }
     return remember(dark, pureBlack, context, resumes) {
         val s = if (!dark) dynamicLightColorScheme(context)
-        else dynamicDarkColorScheme(context).let { if (pureBlack) it.copy(background = Color.Black, surface = Color.Black, surfaceContainerLowest = Color.Black) else it }
+        // surfaceDim is the background tone in every other dark scheme here
+        // (seeded: surfaceDim = bg; tables: both the dark surface tone), so
+        // leaving it dynamic-grey made pure-black surfaces disagree by role.
+        else dynamicDarkColorScheme(context).let { if (pureBlack) it.copy(background = Color.Black, surface = Color.Black, surfaceDim = Color.Black, surfaceContainerLowest = Color.Black) else it }
         s to AppPalette.wallpaper(s, dark, context)
     }
 }

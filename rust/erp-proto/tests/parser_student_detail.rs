@@ -778,3 +778,32 @@ fn real_unicode_values_parse_verbatim() {
     let data = parse_student_detail(&real_page(&panels), NOW).expect("unicode parses");
     assert_eq!(data.sections[0].get("Name"), Some("Mock विद्यार्थी"));
 }
+
+#[test]
+fn mock_payment_and_credential_fields_stripped_inside_identity() {
+    // The mock path strips exactly like the real path: a fee or a
+    // secret printed inside an identity section never reaches the
+    // cache, while innocent labels (postal PIN, Feedback) survive.
+    let mut sections = valid_sections();
+    sections[0] = section(
+        "Personal Details",
+        "Name=Mock Student;Password=MockSecretPassword;\
+         Change Password=MockSecretChange;Fee Paid=MockSecretFee;\
+         PIN=000000;Feedback=Mock Feedback",
+    );
+    let data = parse_student_detail(&page(&sections), NOW).expect("page parses");
+    let personal = &data.sections[0];
+    assert_eq!(personal.get("Name"), Some("Mock Student"));
+    assert_eq!(personal.get("Password"), None);
+    assert_eq!(personal.get("Change Password"), None);
+    assert_eq!(personal.get("Fee Paid"), None);
+    assert_eq!(personal.get("PIN"), Some("000000"), "postal PIN kept");
+    assert_eq!(personal.get("Feedback"), Some("Mock Feedback"));
+    assert!(
+        !personal
+            .fields
+            .iter()
+            .any(|f| f.value.contains("MockSecret")),
+        "stripped values must not be stored"
+    );
+}

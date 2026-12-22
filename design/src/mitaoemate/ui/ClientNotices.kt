@@ -132,7 +132,11 @@ fun rememberConfigCheck(scope: String?, onCleared: (() -> Unit)? = null): Config
     val coroutines = rememberCoroutineScope()
     var state by remember(scope) { mutableStateOf(ConfigCheckState.Idle) }
     val cleared by rememberUpdatedState(onCleared)
-    val currentScope by rememberUpdatedState(scope)
+    // Identity per scope visit, not the scope string: A -> B -> A while a
+    // refresh is in flight made the first A's result pass a string compare
+    // and land on the second A (state, and possibly onCleared, twice over).
+    val scopeToken = remember(scope) { Any() }
+    val currentToken by rememberUpdatedState(scopeToken)
     LaunchedEffect(state, scope) {
         if (state != ConfigCheckState.StillPaused) return@LaunchedEffect
         if (scope == null) {
@@ -158,17 +162,21 @@ fun rememberConfigCheck(scope: String?, onCleared: (() -> Unit)? = null): Config
             // Set Checking synchronously, before launching: the coroutine body runs a
             // frame later, so a double-tap in between launched two refreshes (and could
             // invoke onCleared twice).
-            val wasCleared = state == ConfigCheckState.Cleared
             val checkScope = scope
+            val checkToken = scopeToken
+            // Suppress a repeat onCleared only when nothing re-paused since:
+            // Cleared, pause back on, re-check clears it again is a new lift.
+            val alreadyClear = state == ConfigCheckState.Cleared &&
+                (checkScope == null || AppStore.view.clientConfig.pausedFor(checkScope) == null)
             state = ConfigCheckState.Checking
             coroutines.launch {
                 // Offline or server down: the pause stays, and the line says so.
                 orNull { coreFlow("config.refresh") { c, f -> c.refreshClientConfig(f) } }
                 // The scope moved on while refreshing; this result is not its answer.
-                if (currentScope != checkScope) return@launch
+                if (currentToken !== checkToken) return@launch
                 if (checkScope != null && AppStore.view.clientConfig.pausedFor(checkScope) == null) {
                     state = ConfigCheckState.Cleared
-                    if (!wasCleared) cleared?.invoke()
+                    if (!alreadyClear) cleared?.invoke()
                 } else {
                     state = ConfigCheckState.StillPaused
                 }
@@ -252,8 +260,10 @@ private fun StatusStrip(
             }
             Spacer(Modifier.width(Space.md))
             Column(Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.titleSmallEmphasized, color = look.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (subtitle.isNotBlank()) {
+                // A blank server title left an empty headline line over the
+                // subtitle; promote the subtitle instead of showing a gap.
+                Text(title.ifBlank { subtitle }, style = MaterialTheme.typography.titleSmallEmphasized, color = look.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (title.isNotBlank() && subtitle.isNotBlank()) {
                     Text(subtitle, style = MaterialTheme.typography.bodySmall, color = look.subtitle, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
@@ -328,6 +338,7 @@ fun PausedScopeBanner(
     }
     TrackScreenUpdateOffer("paused.${paused.scope}", update != null)
     val openPaused = LocalOpenPaused.current
+    val tapOpensDetails = onDetails != null || openPaused != null
     val tap = onDetails ?: openPaused?.let { open -> { open(paused) } } ?: onCheckAgain
     val subtitle = listOfNotNull(
         // A blank etaShort joined as a leading " · Saved …" (or, alone, hid
@@ -337,7 +348,10 @@ fun PausedScopeBanner(
     ).joinToString(" · ").ifBlank { paused.message }
     StatusStrip("paused", look, paused.title, subtitle, tap, modifier) {
         if (update != null) Button(update, Modifier.testTag("paused.update"), size = ButtonSize.Sm) { Text("Update", maxLines = 1) }
-        else StripChevron(look.subtitle)
+        // No tap target, no chevron promising one; a check-only tap gets a
+        // refresh glyph, not a chevron promising a details sheet.
+        else if (tapOpensDetails) StripChevron(look.subtitle)
+        else if (tap != null) Icon(Lucide.RefreshCw, null, Modifier.size(20.dp), tint = look.subtitle)
     }
 }
 
@@ -405,7 +419,7 @@ fun LoginPausedCard(
                     Text(if (checking) "Checking…" else "Check again", style = MaterialTheme.typography.titleSmall)
                 }
             }
-            checkResult?.let {
+            checkResult?.takeIf { it.isNotBlank() }?.let {
                 Text(
                     it,
                     Modifier.fillMaxWidth().padding(top = Space.sm).testTag("login.paused.result"),
@@ -455,6 +469,16 @@ fun ClientNoticeSheet(
     val look = notice.look()
     val linked = config.pausedScopes.firstOrNull { it.noticeId == notice.id }
     val checkScope = noticeCheckScope(linked?.scope, notice.affectedScopes) { config.pausedFor(it) != null }
+    // affectedScopeLabels names every affected scope, paused or not (a
+    // below-build update note about Marks, a heads-up about attendance):
+    // passing it as the sheet's "Paused" list claimed a kill switch that
+    // may not exist. Only scopes actually paused now belong there — the
+    // linked pauses, plus any affected scope a pause currently covers
+    // (its own label, so a vtop_all pause reads as the broad pause it is).
+    val pausedLabels = (
+        config.pausedScopes.filter { it.noticeId == notice.id }.map { it.label } +
+            notice.affectedScopes.mapNotNull { config.pausedFor(it)?.label }
+        ).distinct()
     val isUpdate = notice.fixAction is StatusFixAction.Update
     StatusSheet(
         tag = "notice.sheet",
@@ -465,7 +489,7 @@ fun ClientNoticeSheet(
         title = notice.title,
         body = notice.body.ifBlank { notice.shortMessage },
         etaDetail = notice.etaDetail,
-        paused = notice.affectedScopeLabels,
+        paused = pausedLabels,
         fixAction = notice.fixAction,
         checkScope = checkScope,
         // An info notice with nothing paused has nothing to check.
@@ -624,10 +648,15 @@ private fun StatusSheet(
                     Text("Dismiss notice")
                 }
             }
-            val version = config.appVersion.ifBlank { null }
-            if (version != null) {
+            // Fix build stands alone when the version string is blank;
+            // nesting it under the version hid it entirely.
+            val versionLine = listOfNotNull(
+                config.appVersion.takeIf { it.isNotBlank() }?.let { "MITAOE Mate $it" },
+                fixBuild?.let { "Fix in build $it" },
+            ).joinToString(" · ")
+            if (versionLine.isNotEmpty()) {
                 Text(
-                    "MITAOE Mate $version" + (fixBuild?.let { " · Fix in build $it" } ?: ""),
+                    versionLine,
                     Modifier.fillMaxWidth(),
                     style = MaterialTheme.typography.labelSmall,
                     color = scheme.onSurfaceVariant,
@@ -691,7 +720,7 @@ private fun CapabilityCard(rows: List<Triple<ImageVector, Color, Pair<String, Li
     // Blank server labels joined as ", , " and a row of only blanks still
     // rendered; drop both (the corner maths below uses the filtered list).
     val visible = rows.mapNotNull { (icon, tint, row) ->
-        val items = row.second.filter { it.isNotBlank() }
+        val items = row.second.filter { it.isNotBlank() }.distinct()
         if (items.isEmpty()) null else Triple(icon, tint, row.first to items)
     }
     Column(

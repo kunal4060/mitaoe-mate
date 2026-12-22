@@ -1,6 +1,8 @@
 package mitaoemate.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import mitaoemate.data.AppStore
 import mitaoemate.data.rejected
 import androidx.compose.foundation.layout.*
@@ -83,8 +85,17 @@ private fun ProblemFrame(
     modifier: Modifier,
     below: @Composable ColumnScope.() -> Unit,
 ) {
+    // Scrollable when the caller bounds the height: several callers centre this
+    // in a plain fillMaxSize Box, where a long message (or a large font scale
+    // in landscape) overflowed both ends and the action button was clipped
+    // unreachable. Under an already-scrolling caller the height is unbounded —
+    // a nested verticalScroll there crashes on infinite constraints — so the
+    // parent scrolls and this stays a plain column.
+    val scroll = rememberScrollState()
+    BoxWithConstraints(modifier, contentAlignment = Alignment.TopCenter) {
     Column(
-        modifier.padding(horizontal = Space.xl, vertical = Space.xxl).widthIn(max = 420.dp).testTag("problem.view"),
+        Modifier.then(if (constraints.hasBoundedHeight) Modifier.verticalScroll(scroll) else Modifier)
+            .padding(horizontal = Space.xl, vertical = Space.xxl).widthIn(max = 420.dp).testTag("problem.view"),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         // Theme hero badge (variant 2 = Cookie9, 0 = Sunny in the expressive pack),
@@ -92,16 +103,22 @@ private fun ProblemFrame(
         ThemeBadge(BadgeRole.Hero, tone.subtle, Modifier.size(88.dp), variant = badgeVariant) {
             Icon(icon, null, Modifier.size(36.dp), tint = tone.base)
         }
-        Spacer(Modifier.height(Space.xl))
-        Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmallEmphasized, textAlign = TextAlign.Center)
-        Spacer(Modifier.height(Space.sm))
-        Text(
-            message,
-            style = MaterialTheme.typography.bodyLarge,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center,
-        )
+        // Blank is absent, not an empty heading TalkBack stops on / blank line.
+        if (title.isNotBlank()) {
+            Spacer(Modifier.height(Space.xl))
+            Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmallEmphasized, textAlign = TextAlign.Center)
+        }
+        if (message.isNotBlank()) {
+            Spacer(Modifier.height(if (title.isNotBlank()) Space.sm else Space.xl))
+            Text(
+                message,
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
+        }
         below()
+    }
     }
 }
 
@@ -153,6 +170,20 @@ private fun PausedView(problem: Problem, onRetry: (() -> Unit)?, modifier: Modif
             Button({ openUpdate(updateFix.url) }, Modifier.testTag("problem.update"), prefix = Lucide.Download) {
                 Text(updateFix.label.ifBlank { config.updateButtonLabel.ifBlank { "Update" } })
             }
+        } else if (paused == null && problem.scope == null && onRetry != null) {
+            // No pause the config knows and no scope to watch: rememberConfigCheck
+            // with a null scope can never clear, so "Check again" always landed
+            // on "Still paused" and onRetry never fired — a dead end claiming a
+            // pause nothing confirms. Reloading is the honest action; a real
+            // pause re-raises from the server.
+            Button(
+                onRetry.takeIf { !busy },
+                Modifier.testTag("problem.check"),
+                prefix = Lucide.RotateCw.takeIf { !busy },
+            ) {
+                if (busy) LoadingIndicator(Modifier.size(ButtonDefaults.IconSize))
+                Text("Try again")
+            }
         } else {
             val checking = check.state == ConfigCheckState.Checking || busy
             Button(
@@ -165,7 +196,9 @@ private fun PausedView(problem: Problem, onRetry: (() -> Unit)?, modifier: Modif
             }
             if (check.state == ConfigCheckState.StillPaused) {
                 Text(
-                    "Still paused · checked just now",
+                    // Same unknown-pause case with no retry to offer: the check
+                    // ran, but nothing confirms a pause, so don't claim one.
+                    if (paused == null && problem.scope == null) "Checked just now" else "Still paused · checked just now",
                     Modifier.padding(top = Space.sm).testTag("problem.check.result"),
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,

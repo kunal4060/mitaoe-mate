@@ -408,6 +408,20 @@ pub struct ErpTimetable {
     pub fetched_at_unix: u64,
 }
 
+/// Slot minutes a screen may format: a corrupt cache value past the
+/// day (or an end before its start) is no time, never "25:00". An end
+/// of exactly 1440 (midnight) stands; a start there does not.
+fn sane_slot_minutes(
+    start_min: Option<u16>,
+    end_min: Option<u16>,
+) -> (Option<u16>, Option<u16>) {
+    let start = start_min.filter(|start| *start < 1440);
+    let end = end_min
+        .filter(|end| *end <= 1440)
+        .filter(|end| start.is_none_or(|start| *end >= start));
+    (start, end)
+}
+
 fn weekday_rank(day: Weekday) -> u8 {
     match day {
         Weekday::Mon => 0,
@@ -439,7 +453,9 @@ impl From<&TimetableData> for ErpTimetable {
         ordered.sort_by_key(|slot| {
             (
                 weekday_rank(slot.weekday),
-                slot.start_min.unwrap_or(u16::MAX),
+                sane_slot_minutes(slot.start_min, slot.end_min)
+                    .0
+                    .unwrap_or(u16::MAX),
             )
         });
         Self {
@@ -447,13 +463,17 @@ impl From<&TimetableData> for ErpTimetable {
             session: data.session.clone(),
             slots: ordered
                 .into_iter()
-                .map(|slot| ErpTimetableSlot {
-                    weekday: weekday_label(slot.weekday).to_string(),
-                    slot_label: slot.slot_label.clone(),
-                    start_min: slot.start_min,
-                    end_min: slot.end_min,
-                    course_code: slot.course_code.clone(),
-                    course_name: slot.course_name.clone(),
+                .map(|slot| {
+                    let (start_min, end_min) =
+                        sane_slot_minutes(slot.start_min, slot.end_min);
+                    ErpTimetableSlot {
+                        weekday: weekday_label(slot.weekday).to_string(),
+                        slot_label: slot.slot_label.clone(),
+                        start_min,
+                        end_min,
+                        course_code: slot.course_code.clone(),
+                        course_name: present_name(slot.course_name.as_deref()).map(str::to_string),
+                    }
                 })
                 .collect(),
             fetched_at_unix: data.fetched_at_unix,
@@ -520,11 +540,17 @@ pub fn notices_record(data: &NoticesData) -> ErpNotices {
                 body: notice.body.clone(),
                 source: notice.source.clone(),
                 expires_on: notice.expires_on.clone(),
-                has_attachment: notice.attachment.is_some(),
+                // An attachment object with neither label nor URL
+                // (corrupt cache) is no affordance to offer.
+                has_attachment: notice.attachment.as_ref().is_some_and(|attachment| {
+                    attachment.label.as_deref().is_some_and(|label| !label.trim().is_empty())
+                        || attachment.url.is_some()
+                }),
                 attachment_label: notice
                     .attachment
                     .as_ref()
-                    .and_then(|attachment| attachment.label.clone()),
+                    .and_then(|attachment| present_name(attachment.label.as_deref()))
+                    .map(str::to_string),
                 // Never surfaced, even if a tampered cache payload
                 // carries one: URLs are re-discovered live.
                 attachment_url: None,
@@ -562,6 +588,47 @@ fn credit_total(credits: impl Iterator<Item = Option<f32>>) -> Option<f32> {
     (any && total.is_finite()).then_some(total)
 }
 
+/// Sort key for a printed date: ISO `YYYY-MM-DD` dates in chronological
+/// (lexicographic) order first, raw ERP text after them — a raw date
+/// ("02/01/2027") has no honest position among ISO ones, and sorting it
+/// lexicographically interleaved it as if it did.
+fn date_order_key(date: &str) -> (bool, &str) {
+    (!is_iso_date(date), date)
+}
+
+fn is_iso_date(date: &str) -> bool {
+    let bytes = date.as_bytes();
+    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+        return false;
+    }
+    if !bytes
+        .iter()
+        .enumerate()
+        .all(|(index, byte)| index == 4 || index == 7 || byte.is_ascii_digit())
+    {
+        return false;
+    }
+    let year = u32::from(bytes[0] - b'0') * 1000
+        + u32::from(bytes[1] - b'0') * 100
+        + u32::from(bytes[2] - b'0') * 10
+        + u32::from(bytes[3] - b'0');
+    let month = (bytes[5] - b'0') * 10 + (bytes[6] - b'0');
+    let day = (bytes[8] - b'0') * 10 + (bytes[9] - b'0');
+    // A real calendar date, not merely ISO-shaped: `2027-02-31` and
+    // `0000-01-01` sorted as honest chronological dates among real ones.
+    if year == 0 || !(1..=12).contains(&month) || day == 0 {
+        return false;
+    }
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days = match month {
+        2 if leap => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    };
+    day <= days
+}
+
 /// One Internal Marks component, ready to render. `obtained: None` is
 /// "not yet declared", never 0.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -576,11 +643,14 @@ pub struct ErpInternalMarkComponent {
 }
 
 fn internal_mark_component(component: &InternalMarkComponent) -> ErpInternalMarkComponent {
+    let obtained = sane_nonnegative(component.obtained);
     ErpInternalMarkComponent {
         assessment_type: component.assessment_type.clone(),
-        obtained: sane_nonnegative(component.obtained),
+        obtained,
         max: sane_nonnegative(component.max),
-        is_declared: component.obtained.is_some(),
+        // A corrupt declared figure (NaN/negative) relays as no figure
+        // above; calling it declared would show "declared, blank".
+        is_declared: obtained.is_some(),
     }
 }
 
@@ -604,11 +674,13 @@ fn marks_summary(components: &[InternalMarkComponent]) -> MarksSummary {
         let Some(mark) = component.obtained else {
             continue;
         };
-        declared_count += 1;
         if !mark.is_finite() || mark < 0.0 {
+            // Poison for the total, but not a declared mark a screen
+            // can show (as `is_declared` on the component itself).
             poisoned = true;
             continue;
         }
+        declared_count += 1;
         obtained += mark;
         match sane_nonnegative(component.max) {
             Some(max) if max > 0.0 => declared_max += max,
@@ -647,7 +719,9 @@ pub struct ErpInternalMarksCourse {
     /// Obtained as printed on the tab; `None` = not posted, never 0.
     pub obtained: Option<f32>,
     pub components: Vec<ErpInternalMarkComponent>,
-    /// Derived at read: sum of declared components, `None` if none.
+    /// Derived at read: sum of declared components, or the tab's own
+    /// printed figure when no component is declared (the two are the
+    /// same marks, never added); `None` when neither is posted.
     pub obtained_total: Option<f32>,
     pub declared_count: u32,
     pub component_count: u32,
@@ -677,7 +751,7 @@ impl From<&InternalMarksData> for ErpInternalMarks {
                     let summary = marks_summary(&course.components);
                     ErpInternalMarksCourse {
                         course_code: course.course_code.clone(),
-                        course_name: course.course_name.clone(),
+                        course_name: present_name(course.course_name.as_deref()).map(str::to_string),
                         obtained: sane_nonnegative(course.obtained),
                         components: course
                             .components
@@ -715,7 +789,7 @@ impl From<&InternalMarksDetailData> for ErpInternalMarksDetail {
         let summary = marks_summary(&data.components);
         Self {
             course_code: data.course_code.clone(),
-            course_name: data.course_name.clone(),
+            course_name: present_name(data.course_name.as_deref()).map(str::to_string),
             components: data
                 .components
                 .iter()
@@ -801,7 +875,7 @@ impl From<&ResultData> for ErpResults {
                 .iter()
                 .map(|course| ErpResultCourse {
                     course_code: course.course_code.clone(),
-                    course_name: course.course_name.clone(),
+                    course_name: present_name(course.course_name.as_deref()).map(str::to_string),
                     credits: sane_nonnegative(course.credits),
                     grade: course.grade.clone(),
                     grade_points: sane_nonnegative(course.grade_points),
@@ -876,32 +950,45 @@ impl From<&ExamScheduleData> for ErpExamSchedule {
         let mut exams: Vec<ErpExam> = data
             .exams
             .iter()
-            .map(|exam| ErpExam {
-                date: exam.date.clone(),
-                slot_label: exam.slot_label.clone(),
-                start_min: exam.start_min,
-                end_min: exam.end_min,
-                course_code: exam.course_code.clone(),
-                course_name: exam.course_name.clone(),
-                semester: exam.semester.clone(),
-                registration_kind: match &exam.registration_kind {
-                    ExamRegistrationKind::Regular => "Regular".to_string(),
-                    ExamRegistrationKind::Backlog => "Backlog".to_string(),
-                    ExamRegistrationKind::Other(label) => label.clone(),
-                },
-                is_backlog: exam.registration_kind == ExamRegistrationKind::Backlog,
+            .map(|exam| {
+                let (start_min, end_min) = sane_slot_minutes(exam.start_min, exam.end_min);
+                ErpExam {
+                    date: exam.date.clone(),
+                    slot_label: exam.slot_label.clone(),
+                    start_min,
+                    end_min,
+                    course_code: exam.course_code.clone(),
+                    course_name: present_name(exam.course_name.as_deref()).map(str::to_string),
+                    semester: exam.semester.clone(),
+                    registration_kind: match &exam.registration_kind {
+                        ExamRegistrationKind::Regular => "Regular".to_string(),
+                        ExamRegistrationKind::Backlog => "Backlog".to_string(),
+                        ExamRegistrationKind::Other(label) => label.clone(),
+                    },
+                    is_backlog: exam.registration_kind == ExamRegistrationKind::Backlog,
+                }
             })
             .collect();
         exams.sort_by(|a, b| {
-            a.date.cmp(&b.date).then_with(|| {
-                a.start_min
-                    .unwrap_or(u16::MAX)
-                    .cmp(&b.start_min.unwrap_or(u16::MAX))
-            })
+            date_order_key(&a.date)
+                .cmp(&date_order_key(&b.date))
+                .then_with(|| {
+                    a.start_min
+                        .unwrap_or(u16::MAX)
+                        .cmp(&b.start_min.unwrap_or(u16::MAX))
+                })
         });
         let backlog_count =
             u32::try_from(exams.iter().filter(|exam| exam.is_backlog).count()).unwrap_or(u32::MAX);
-        let regular_count = u32::try_from(exams.len()).unwrap_or(u32::MAX) - backlog_count;
+        // Regular only: an `Other` kind ("Improvement") is neither regular
+        // nor backlog, so total-minus-backlog counted it as regular.
+        let regular_count = u32::try_from(
+            data.exams
+                .iter()
+                .filter(|exam| exam.registration_kind == ExamRegistrationKind::Regular)
+                .count(),
+        )
+        .unwrap_or(u32::MAX);
         Self {
             semester: data.semester.clone(),
             exams,
@@ -941,7 +1028,7 @@ impl From<&HolidaysData> for ErpHolidays {
                 day: holiday.day.clone(),
             })
             .collect();
-        holidays.sort_by(|a, b| a.date.cmp(&b.date));
+        holidays.sort_by(|a, b| date_order_key(&a.date).cmp(&date_order_key(&b.date)));
         Self {
             holidays,
             fetched_at_unix: data.fetched_at_unix,
@@ -984,7 +1071,18 @@ impl From<&PlacementData> for ErpPlacements {
                 degree_branch: drive.degree_branch.clone(),
             })
             .collect();
-        drives.sort_by_key(|drive| (drive.date.is_none(), drive.date.clone().unwrap_or_default()));
+        // ISO-dated first in date order, then raw-text dates (no honest
+        // position among ISO ones), undated last; stable within each.
+        drives.sort_by(|a, b| {
+            let rank = |date: &Option<String>| match date {
+                Some(date) if is_iso_date(date) => 0,
+                Some(_) => 1,
+                None => 2,
+            };
+            rank(&a.date)
+                .cmp(&rank(&b.date))
+                .then_with(|| a.date.cmp(&b.date))
+        });
         Self {
             drives,
             fetched_at_unix: data.fetched_at_unix,
@@ -1077,6 +1175,11 @@ impl From<&CourseRegisteredData> for ErpCourseRegistered {
     }
 }
 
+/// A printed name that is actually there: trimmed, non-empty.
+fn present_name(name: Option<&str>) -> Option<&str> {
+    name.map(str::trim).filter(|name| !name.is_empty())
+}
+
 impl ErpTimetable {
     /// Fills absent slot course names from the Course Registered join,
     /// by exact course code. A name the ERP already printed is never
@@ -1084,12 +1187,24 @@ impl ErpTimetable {
     /// guessed name. Read-time only; the cached timetable is untouched.
     pub fn fill_course_names(&mut self, registered: &ErpCourseRegistered) {
         for slot in &mut self.slots {
-            if slot.course_name.is_none() {
-                slot.course_name = registered
+            // A blank printed name is no name: it neither blocks the
+            // join nor fills another slot as an empty string.
+            if present_name(slot.course_name.as_deref()).is_none() {
+                // One code printed with two different names (a theory
+                // and a lab sharing a code) is ambiguous: the slot
+                // carries no type to choose by, so no name is guessed.
+                let mut names = registered
                     .courses
                     .iter()
-                    .find(|course| course.course_code == slot.course_code)
-                    .map(|course| course.course_name.clone());
+                    .filter(|course| course.course_code == slot.course_code)
+                    .filter_map(|course| present_name(Some(&course.course_name)));
+                let first = names.next();
+                slot.course_name = match first {
+                    Some(name) if names.all(|other| other == name) => {
+                        Some(name.to_string())
+                    }
+                    _ => None,
+                };
             }
         }
     }
@@ -1157,6 +1272,112 @@ impl From<&StudentProfile> for ErpProfile {
             photo_pattern: data.photo_pattern.clone(),
             fetched_at_unix: data.fetched_at_unix,
         }
+    }
+}
+
+#[cfg(test)]
+mod bridge_unit_tests {
+    use super::{
+        ErpCourseRegistered, ErpRegisteredCourse, ErpTimetable, ErpTimetableSlot,
+        internal_mark_component, is_iso_date, marks_summary, present_name, sane_slot_minutes,
+    };
+    use erp_proto::types::InternalMarkComponent;
+
+    #[test]
+    fn iso_date_means_a_real_calendar_date() {
+        assert!(is_iso_date("2028-02-29"));
+        assert!(!is_iso_date("2027-02-29"));
+        assert!(!is_iso_date("2027-02-31"));
+        assert!(!is_iso_date("2027-04-31"));
+        assert!(!is_iso_date("0000-01-01"));
+        assert!(!is_iso_date("2027-00-10"));
+        assert!(!is_iso_date("02/01/2027"));
+    }
+
+    #[test]
+    fn slot_minutes_past_the_day_are_no_time() {
+        assert_eq!(sane_slot_minutes(Some(540), Some(600)), (Some(540), Some(600)));
+        assert_eq!(sane_slot_minutes(Some(1500), Some(1560)), (None, None));
+        assert_eq!(sane_slot_minutes(Some(600), Some(540)), (Some(600), None));
+        assert_eq!(sane_slot_minutes(Some(1380), Some(1440)), (Some(1380), Some(1440)));
+        assert_eq!(sane_slot_minutes(Some(1440), Some(1440)), (None, Some(1440)));
+    }
+
+    #[test]
+    fn a_corrupt_declared_mark_is_not_declared() {
+        let component = InternalMarkComponent {
+            assessment_type: "Quiz".into(),
+            obtained: Some(f32::NAN),
+            max: Some(10.0),
+        };
+        let record = internal_mark_component(&component);
+        assert_eq!(record.obtained, None);
+        assert!(!record.is_declared);
+        let summary = marks_summary(&[component]);
+        assert_eq!(summary.declared_count, 0);
+        assert_eq!(summary.obtained_total, None);
+    }
+
+    #[test]
+    fn an_ambiguous_course_code_fills_no_name() {
+        let slot = |code: &str| ErpTimetableSlot {
+            weekday: "Mon".into(),
+            slot_label: "09:00".into(),
+            start_min: Some(540),
+            end_min: Some(600),
+            course_code: code.into(),
+            course_name: None,
+        };
+        let course = |code: &str, name: &str| ErpRegisteredCourse {
+            course_code: code.into(),
+            course_name: name.into(),
+            credits: None,
+            is_audit: false,
+            is_honor: false,
+            is_backlog: false,
+            course_type: None,
+            session: None,
+            semester: None,
+            section: None,
+            course_status: None,
+            exam_type: None,
+            registration_type: None,
+        };
+        let mut timetable = ErpTimetable {
+            semester: None,
+            session: None,
+            slots: vec![slot("CS101"), slot("CS102")],
+            fetched_at_unix: 0,
+        };
+        let registered = ErpCourseRegistered {
+            session: None,
+            semester: None,
+            courses: vec![
+                course("CS101", "Data Structures"),
+                course("CS101", "Data Structures Lab"),
+                course("CS102", "Algorithms"),
+                course("CS102", "Algorithms"),
+            ],
+            registration_slip_available: false,
+            total_credits: None,
+            audit_count: 0,
+            honor_count: 0,
+            backlog_count: 0,
+            fetched_at_unix: 0,
+        };
+        timetable.fill_course_names(&registered);
+        assert_eq!(timetable.slots[0].course_name, None);
+        assert_eq!(
+            timetable.slots[1].course_name.as_deref(),
+            Some("Algorithms")
+        );
+    }
+
+    #[test]
+    fn blank_names_are_absent_names() {
+        assert_eq!(present_name(None), None);
+        assert_eq!(present_name(Some("  ")), None);
+        assert_eq!(present_name(Some(" Mock DS ")), Some("Mock DS"));
     }
 }
 

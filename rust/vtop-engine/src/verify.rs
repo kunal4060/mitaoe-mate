@@ -46,11 +46,17 @@ impl SessionVerifier for CoreVerifier {
             .config(self.config.clone())
             .with_session(&cookies_only)
             .map_err(|_| VerifyError::Expired)?;
-        client
+        let registration_number = client
             .verify_session()
             .await
             .map(|registration_number| registration_number.trim().to_uppercase())
-            .map_err(map_error)
+            .map_err(map_error)?;
+        // An empty owner is no owner: it must not pass as a verified
+        // identity (e.g. an owner hash of the empty string).
+        if registration_number.is_empty() {
+            return Err(VerifyError::Expired);
+        }
+        Ok(registration_number)
     }
 }
 

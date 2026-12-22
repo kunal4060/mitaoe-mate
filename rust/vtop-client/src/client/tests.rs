@@ -58,15 +58,44 @@ impl MockVtop {
                 };
                 let mock = mock.clone();
                 tokio::spawn(async move {
+                    // Frame each request by its headers and Content-Length:
+                    // one TCP read is not one request (a body can arrive
+                    // separately, or two keep-alive requests together), and
+                    // counting a body fragment as a request desyncs the mock.
+                    let mut pending: Vec<u8> = Vec::new();
                     let mut buffer = vec![0u8; 16 * 1024];
                     loop {
-                        let Ok(read) = socket.read(&mut buffer).await else {
-                            return;
+                        let request = loop {
+                            if let Some(end) =
+                                pending.windows(4).position(|window| window == b"\r\n\r\n")
+                            {
+                                let head = String::from_utf8_lossy(&pending[..end]).to_string();
+                                let length = head
+                                    .lines()
+                                    .find_map(|line| {
+                                        let (name, value) = line.split_once(':')?;
+                                        name.eq_ignore_ascii_case("content-length")
+                                            .then(|| value.trim().parse::<usize>().ok())
+                                            .flatten()
+                                    })
+                                    .unwrap_or(0);
+                                if pending.len() >= end + 4 + length {
+                                    let whole: Vec<u8> =
+                                        pending.drain(..end + 4 + length).collect();
+                                    break String::from_utf8_lossy(&whole).to_string();
+                                }
+                            }
+                            let Ok(read) = socket.read(&mut buffer).await else {
+                                return;
+                            };
+                            if read == 0 {
+                                return;
+                            }
+                            pending.extend_from_slice(&buffer[..read]);
+                            if pending.len() > 1024 * 1024 {
+                                return;
+                            }
                         };
-                        if read == 0 {
-                            return;
-                        }
-                        let request = String::from_utf8_lossy(&buffer[..read]).to_string();
                         let path = request.split_whitespace().nth(1).unwrap_or("/").to_string();
                         *mock.hits.lock().unwrap().entry(path.clone()).or_default() += 1;
                         let cookie = request
@@ -823,15 +852,17 @@ impl Transport for DiskTransport {
 
 #[tokio::test]
 async fn a_pass_goes_to_its_file_whichever_transport_writes_it() {
-    let dir = std::env::temp_dir().join(format!("vtop-client-pass-{}", std::process::id()));
-    // A leftover pass file from a crashed run at the same pid would
-    // break the error-page case's "not kept" assertion.
-    #[expect(
-        clippy::let_underscore_must_use,
-        reason = "removing a temporary folder"
-    )]
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    // Unique per run, and created (not cleared) by this test: a predictable
+    // path plus `remove_dir_all` would delete whatever a leftover or a
+    // planted symlink at that path points at.
+    let dir = std::env::temp_dir().join(format!(
+        "vtop-client-pass-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_nanos())
+    ));
+    std::fs::create_dir(&dir).unwrap();
     let id = OutingPassId::parse("W9").unwrap();
     for (saves, body, ok) in [
         (true, &b"%PDF-1.4 pass"[..], true),

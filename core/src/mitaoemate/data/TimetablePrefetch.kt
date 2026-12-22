@@ -1,5 +1,6 @@
 package mitaoemate.data
 
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -33,18 +34,33 @@ object TimetablePrefetch {
 
     fun start(core: Core) {
         val today = istDay(nowMs())
-        val from = today - (today + 3).mod(7)
+        // In Long: istDay saturates at Int.MIN_VALUE under a huge clock shift,
+        // and today - offset then wrapped to a far-future Monday.
+        val from = (today.toLong() - (today.toLong() + 3).mod(7))
+            .coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong()).toInt()
         val deferred = CompletableDeferred<TimetableExtraData?>()
         val entry = Entry(from, deferred)
         current.set(entry)
         AppScope.launch(Dispatchers.IO) {
-            val result = runCatching {
+            // Not runCatching: it swallowed CancellationException (the scope
+            // then kept running as if alive) — and an Error must still
+            // complete the deferred, or consume() hangs on it forever.
+            val result = try {
                 flow("timetable.days") { id ->
                     val days = attempt { core.timetableDays(id, from, WINDOW) }.getOrNull()
                         ?.takeIf { it.size >= MIN_DAYS }
                         ?: return@flow null
-                    val attendance = runCatching { core.cachedAttendance(id)?.courses.orEmpty() }
-                        .getOrDefault(emptyList())
+                    // Attendance is the optional extra: even a native Error
+                    // reading it must not discard the days already fetched
+                    // (attempt caught only Exception, so an Error nulled the
+                    // whole prefetch in the outer catch).
+                    val attendance = try {
+                        core.cachedAttendance(id)?.courses.orEmpty()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
+                        emptyList()
+                    }
                     Log.info(
                         "ui.timetable",
                         "days",
@@ -60,7 +76,13 @@ object TimetablePrefetch {
                     )
                     TimetableExtraData(days, attendance)
                 }
-            }.getOrNull()
+            } catch (e: CancellationException) {
+                deferred.complete(null)
+                current.compareAndSet(entry, null)
+                throw e
+            } catch (_: Throwable) {
+                null
+            }
             deferred.complete(result)
             if (result == null) current.compareAndSet(entry, null)
         }
@@ -85,11 +107,19 @@ object TimetablePrefetch {
 
     /** Awaits and clears a matching in-flight or completed prefetch for [from], once. */
     suspend fun consume(from: Int): TimetableExtraData? {
-        // getAndSet is the claim: the old read-then-null let two consumers
-        // (or a consumer racing clear()) both take the same entry.
-        val e = current.getAndSet(null) ?: return null
-        if (e.from != from) return null
-        return e.deferred.await()
+        val e = current.get() ?: return null
+        if (e.from != from) {
+            current.compareAndSet(e, null)
+            return null
+        }
+        // Claim after the await, not before: claiming first meant a consumer
+        // cancelled while waiting (screen left) destroyed the prefetch for
+        // the next mount. The CAS is still the one-shot claim — two
+        // consumers awaiting the same entry, only the CAS winner gets it,
+        // and a clear()/start() landing during the wait drops the result
+        // instead of handing the departed student's week to the next screen.
+        val result = e.deferred.await()
+        return if (current.compareAndSet(e, null)) result else null
     }
 
     fun clear() {

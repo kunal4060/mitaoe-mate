@@ -23,8 +23,11 @@ suspend fun <T> flow(name: String, unattended: Boolean = false, block: suspend (
     try {
         val start = nanoTime()
         fun ms() = ((nanoTime() - start) / 1_000_000).toString()
-        Log.info("flow", "$name start", id, mapOf("step" to name, "ev" to "start"))
+        // Mark before the first log line: the marker must cover the whole
+        // flow, and a throw from that log must not leave the flow's own
+        // start outside the unattended treatment (finally unmarks either way).
         if (unattended) Unattended.ids += id
+        Log.info("flow", "$name start", id, mapOf("step" to name, "ev" to "start"))
         return traceAsyncSection("flow.$name", flowCookie(id)) {
             try {
                 block(id).also { Log.info("flow", "$name done", id, mapOf("step" to name, "ev" to "done", "ms" to ms(), "outcome" to "ok")) }
@@ -34,13 +37,16 @@ suspend fun <T> flow(name: String, unattended: Boolean = false, block: suspend (
             } catch (e: Throwable) {
                 Log.warn("flow", "$name failed: ${e::class.simpleName}", id, mapOf("step" to name, "ev" to "failed", "ms" to ms(), "outcome" to (e::class.simpleName ?: "error")))
                 throw e
-            } finally {
-                // Only the flow that marked itself unattended unmarks: an attended
-                // flow must never clear another flow's marker.
-                if (unattended) Unattended.ids -= id
             }
         }
     } finally {
+        // Only the flow that marked itself unattended unmarks: an attended
+        // flow must never clear another flow's marker. Unmark here, not in
+        // the traced block: cancellation can land before traceAsyncSection
+        // ever enters that block, and a leaked marker would outlive the id's
+        // release below — a later attended flow reusing the id would inherit
+        // this flow's unattended treatment.
+        if (unattended) Unattended.ids -= id
         liveFlowIds -= id
     }
 }

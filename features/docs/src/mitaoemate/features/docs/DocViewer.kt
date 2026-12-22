@@ -64,10 +64,16 @@ internal fun DocViewer(id: String) {
         if (doc == null) {
             EmptyView(Lucide.FileX, "Document not found", Modifier.testTag("docs.viewer.missing"))
         } else {
-            LaunchedEffect(id) {
+            LaunchedEffect(id, doc.uri) {
                 flow("docs.view") { f ->
                     Log.info(SRC, "view", f, mapOf("kind" to doc.kind.name, "bytes" to "${doc.size}"))
-                    Docs.opened(id)
+                    // Not marked opened here: existence is not viewing. A
+                    // corrupt/unreadable file, an unsupported preview and a
+                    // FILE kind's "Open with…" placeholder all exist, and
+                    // marking them put a document that was never seen atop
+                    // Recently opened and in Continue viewing. DocContent
+                    // marks it once a preview actually renders (external
+                    // opens already mark on their own success).
                 }
             }
             LaunchedEffect(doc) { StateRegistry.report("ui.docs.viewer", mapOf("kind" to doc.kind.name, "page" to doc.page, "zoom" to doc.zoom)) }
@@ -88,6 +94,16 @@ internal fun DocContent(doc: Doc, embedded: Boolean) {
     // re-checked (restored in the download folder, transient read failure) instead of
     // stranding the user on a dead end.
     key(doc.id, doc.uri, retry) {
+        val previewScope = rememberCoroutineScope()
+        var markedOpened by remember { mutableStateOf(false) }
+        // Once per file, and never for the embedded Continue-viewing peek:
+        // merely showing the grid would keep bumping its own timestamp.
+        val onPreviewed: () -> Unit = {
+            if (!embedded && !markedOpened) {
+                markedOpened = true
+                previewScope.launch { Docs.opened(doc.id) }
+            }
+        }
         var failed by remember { mutableStateOf<Throwable?>(null) }
         val fail: (Throwable) -> Unit = { e ->
             Log.warn(SRC, "unreadable: ${e::class.simpleName}", fields = mapOf("kind" to doc.kind.name))
@@ -131,7 +147,7 @@ internal fun DocContent(doc: Doc, embedded: Boolean) {
                             Button(
                                 {
                                     scope.launch {
-                                        attempt { openDocExternally(doc) }.onFailure { e ->
+                                        attempt { openDocExternally(doc) }.onSuccess { opened -> if (opened) Docs.opened(doc.id) }.onFailure { e ->
                                             Log.warn(SRC, "open failed: ${e::class.simpleName}")
                                             showToast("Couldn't open that file", "Please try again.")
                                         }
@@ -145,10 +161,10 @@ internal fun DocContent(doc: Doc, embedded: Boolean) {
                     },
                 )
             }
-            doc.kind == DocKind.PDF -> PdfDocumentView(doc, embedded, fail)
-            doc.kind == DocKind.IMAGE -> ImageView(doc, embedded, fail)
-            doc.kind == DocKind.SPREADSHEET -> SheetView(doc, embedded, fail)
-            doc.kind == DocKind.TEXT -> TextView(doc, embedded, fail)
+            doc.kind == DocKind.PDF -> PdfDocumentView(doc, embedded, fail, onPreviewed)
+            doc.kind == DocKind.IMAGE -> ImageView(doc, embedded, fail, onPreviewed)
+            doc.kind == DocKind.SPREADSHEET -> SheetView(doc, embedded, fail, onPreviewed)
+            doc.kind == DocKind.TEXT -> TextView(doc, embedded, fail, onPreviewed)
             else -> {
                 val openDocExternally = rememberDocExternalOpener()
                 val scope = rememberCoroutineScope()
@@ -159,7 +175,7 @@ internal fun DocContent(doc: Doc, embedded: Boolean) {
                         Button(
                             {
                                 scope.launch {
-                                    attempt { openDocExternally(doc) }.onFailure { e ->
+                                    attempt { openDocExternally(doc) }.onSuccess { opened -> if (opened) Docs.opened(doc.id) }.onFailure { e ->
                                         Log.warn(SRC, "open failed: ${e::class.simpleName}")
                                         showToast("Couldn't open that file", "Please try again.")
                                     }
@@ -175,11 +191,12 @@ internal fun DocContent(doc: Doc, embedded: Boolean) {
 }
 
 @Composable
-private fun ImageView(doc: Doc, embedded: Boolean, onFailed: (Throwable) -> Unit) {
+private fun ImageView(doc: Doc, embedded: Boolean, onFailed: (Throwable) -> Unit, onPreviewed: () -> Unit) {
     val loaded by produceState<Pair<String?, ImageBitmap?>?>(null, doc.uri) {
         value = doc.uri to attempt { withContext(Dispatchers.IO) { loadDocImage(doc) } }.onFailure(onFailed).getOrNull()
     }
     val image = loaded?.takeIf { it.first == doc.uri }?.second
+    LaunchedEffect(image != null) { if (image != null) onPreviewed() }
     val zoom = rememberZoom()
     Box(Modifier.fillMaxSize().zoomGestures(zoom, list = false).testTag("docs.viewer.image"), Alignment.Center) {
         image?.let { Image(it, doc.name, Modifier.fillMaxSize().zoomed(zoom)) } ?: Loading()
@@ -188,11 +205,12 @@ private fun ImageView(doc: Doc, embedded: Boolean, onFailed: (Throwable) -> Unit
 }
 
 @Composable
-private fun TextView(doc: Doc, embedded: Boolean, onFailed: (Throwable) -> Unit) {
+private fun TextView(doc: Doc, embedded: Boolean, onFailed: (Throwable) -> Unit, onPreviewed: () -> Unit) {
     val loaded by produceState<Pair<String?, String?>?>(null, doc.uri) {
         value = doc.uri to attempt { withContext(Dispatchers.IO) { loadDocText(doc) } }.onFailure(onFailed).getOrNull()
     }
     val text = loaded?.takeIf { it.first == doc.uri }?.second
+    LaunchedEffect(text != null) { if (text != null) onPreviewed() }
     var query by rememberSaveable { mutableStateOf("") }
     val body = text
     if (body == null) {
@@ -204,10 +222,16 @@ private fun TextView(doc: Doc, embedded: Boolean, onFailed: (Throwable) -> Unit)
         // 1M-char file (hundreds of thousands of strings) to show the first 100, and the
         // no-search branch never capped the list at all.
         val matches = remember(body, needle) {
-            body.lineSequence()
-                .filter { needle.isEmpty() || it.contains(needle, ignoreCase = true) }
-                .take(101)
-                .toList()
+            // An empty/whitespace-only file rendered as a blank card,
+            // indistinguishable from a preview that never loaded.
+            if (body.isBlank()) {
+                emptyList()
+            } else {
+                body.lineSequence()
+                    .filter { needle.isEmpty() || it.contains(needle, ignoreCase = true) }
+                    .take(101)
+                    .toList()
+            }
         }
         val lines = matches.take(100)
         val highlight = MaterialTheme.colorScheme.primary.copy(alpha = 0.24f)
@@ -215,7 +239,7 @@ private fun TextView(doc: Doc, embedded: Boolean, onFailed: (Throwable) -> Unit)
             if (!embedded) ViewerSearch(query) { query = it }
             SelectionContainer {
                 LazyColumn(Modifier.fillMaxSize().padding(horizontal = Space.sm).background(AppTheme.colors.card, MaterialTheme.shapes.medium).padding(Space.md)) {
-                    if (lines.isEmpty()) item { Text("No matches found.", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                    if (lines.isEmpty()) item { Text(if (body.isBlank()) "This file is empty." else "No matches found.", color = MaterialTheme.colorScheme.onSurfaceVariant) }
                     items(lines) { line ->
                         Text(marked(line, needle, highlight), fontSize = 13.sp, lineHeight = 19.sp)
                     }
@@ -270,11 +294,12 @@ private const val MAX_MARKED_CHARS = 2_000
 private const val MAX_MARKED_SPANS = 200
 
 @Composable
-private fun SheetView(doc: Doc, embedded: Boolean, onFailed: (Throwable) -> Unit) {
+private fun SheetView(doc: Doc, embedded: Boolean, onFailed: (Throwable) -> Unit, onPreviewed: () -> Unit) {
     val loaded by produceState<Pair<String?, Map<String, List<List<String>>>?>?>(null, doc.uri) {
         value = doc.uri to attempt { withContext(Dispatchers.IO) { loadDocSpreadsheet(doc) } }.onFailure(onFailed).getOrNull()
     }
     val tables = loaded?.takeIf { it.first == doc.uri }?.second
+    LaunchedEffect(tables?.isNotEmpty()) { if (tables?.isNotEmpty() == true) onPreviewed() }
     var sheet by rememberSaveable { mutableIntStateOf(0) }
     var query by rememberSaveable { mutableStateOf("") }
     val data = tables

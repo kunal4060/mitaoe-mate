@@ -162,10 +162,18 @@ impl<T: Clone + 'static> Future for RunResult<T> {
     type Output = Result<T, FlightError>;
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        // A key's runs bring one type; another is a bug: it fails.
-        Pin::new(&mut self.outcome)
-            .poll(cx)
-            .map(|outcome| outcome.and_then(|values| value(&values).ok_or(FlightError::Cancelled)))
+        // A key's runs bring one type; another is a bug: it fails as
+        // itself, not as `Cancelled` (sign-out), which callers map to
+        // "not signed in" and stop-the-run handling.
+        Pin::new(&mut self.outcome).poll(cx).map(|outcome| {
+            outcome.and_then(|values| {
+                value(&values).ok_or_else(|| {
+                    FlightError::Failed(CoreError::Other {
+                        reason: "run brought another type".into(),
+                    })
+                })
+            })
+        })
     }
 }
 
@@ -371,6 +379,7 @@ impl Flight {
         // ended: this one runs next. Keep queueing for it rather than falling back to a
         // direct call, which would break one-run-per-key and the lane limit if another
         // such run had already started in the meantime.
+        let mut dropped_retry = false;
         loop {
             match self
                 .start(key.clone(), flow, ctx.opts, make())
@@ -382,6 +391,17 @@ impl Flight {
                 Ok(None) => {}
                 Err(FlightError::Failed(error)) => return Err(error),
                 Err(FlightError::Cancelled) => return Err(CoreError::NotSignedIn),
+                // A caller whose own run could never be dropped (the student
+                // asked, or there is no cached copy to keep showing) can still
+                // join an automatic cached run that is: the queue's Join does
+                // not clear the starter's `has_cache`. That drop fetched
+                // nothing for this caller, so it queues its own run once
+                // instead of failing as if it had been dropped itself.
+                Err(FlightError::Dropped)
+                    if (ctx.opts.user || !ctx.opts.has_cache) && !dropped_retry =>
+                {
+                    dropped_retry = true;
+                }
                 Err(FlightError::Dropped) => {
                     return Err(CoreError::Other {
                         reason: "dropped while waiting".into(),
@@ -666,7 +686,10 @@ impl Inner {
     fn step(&self, state: &mut State, event: QueueEvent) -> Vec<Act> {
         let now = self.runtime.clock().now_ms();
         let before = state.queue.running_pages();
-        let next = std::mem::take(&mut state.queue).next(event, now, (self.config)());
+        // Config first: evaluating it after `take` would leave the queue
+        // emptied (active tickets lost, handles orphaned) if it panicked.
+        let config = (self.config)();
+        let next = std::mem::take(&mut state.queue).next(event, now, config);
         state.queue = next.queue;
         if state.queue.running_pages() != before {
             // Bounded(1): Full means the watcher already has a pending wake; Closed means it went.

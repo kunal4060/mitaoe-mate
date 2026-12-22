@@ -39,6 +39,8 @@ struct FakeConvex {
     down: bool,
     /// Convex is at its proof cap.
     busy: bool,
+    /// The ticket route works but recording the verdict fails.
+    done_down: bool,
 }
 
 #[async_trait]
@@ -58,6 +60,9 @@ impl ConvexLink for FakeConvex {
         Ok(Some(DEVICE.into()))
     }
     async fn proof_done(&self, done: &ProofDone) -> Result<(), ConvexError> {
+        if self.down || self.done_down {
+            return Err(ConvexError::Unavailable("down".into()));
+        }
         self.done.lock().unwrap().push(done.clone());
         Ok(())
     }
@@ -356,7 +361,11 @@ async fn a_fifth_proof_waits_for_a_slot_and_then_runs() {
     let mut held = hold(&state.queue, 4).await;
     let ws = open(addr, &format!("ticket={TICKET}")).await.unwrap();
     let proof = tokio::spawn(prove_under(ws, TICKET, DEVICE));
+    // Bounded: a queue that never lines the fifth up must fail this test,
+    // not spin the runner until the harness kills it.
+    let deadline = Instant::now() + Duration::from_secs(5);
     while state.queue.waiting() == 0 {
+        assert!(Instant::now() < deadline, "fifth proof never queued");
         tokio::task::yield_now().await;
     }
     // In line, it has not used its ticket up.
@@ -399,6 +408,23 @@ async fn convex_down_tells_the_phone_to_try_again() {
     let (addr, state) = verifier(convex, queue()).await;
     let ws = open(addr, &format!("ticket={TICKET}")).await.unwrap();
     assert_eq!(last_text(ws).await["code"], "server_unavailable");
+    assert_eq!(state.queue.free(), 4);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_verdict_convex_cannot_record_is_not_reported_as_proved() {
+    // The proof itself verifies, but the verdict never lands at Convex:
+    // the phone must hear "try again", not a success nothing recorded.
+    let convex = Arc::new(FakeConvex {
+        done_down: true,
+        ..FakeConvex::default()
+    });
+    let (addr, state) = verifier(convex.clone(), queue()).await;
+    let ws = open(addr, &format!("ticket={TICKET}")).await.unwrap();
+    let (proved, answer) = prove_under(ws, TICKET, DEVICE).await;
+    proved.unwrap();
+    assert_eq!(answer["code"], "server_unavailable");
+    assert!(convex.done.lock().unwrap().is_empty());
     assert_eq!(state.queue.free(), 4);
 }
 
@@ -469,6 +495,12 @@ fn an_address_gets_its_proofs_a_minute_and_the_proxys_entry_counts() {
         axum::http::HeaderValue::from_bytes(b"\xff, 10.0.0.1").unwrap(),
     );
     assert_eq!(client_address(&garbled, 1, Some(peer)), "203.0.113.10");
+    // An empty entry a proxy appended still counts as its entry: dropping
+    // it would shift the hop count onto the phone's made-up first entry.
+    let mut empty_entry = HeaderMap::new();
+    empty_entry.insert("x-forwarded-for", "1.2.3.4, , 10.0.0.1".parse().unwrap());
+    assert_eq!(client_address(&empty_entry, 2, Some(peer)), "203.0.113.10");
+    assert_eq!(client_address(&empty_entry, 1, Some(peer)), "10.0.0.1");
 }
 
 #[test]

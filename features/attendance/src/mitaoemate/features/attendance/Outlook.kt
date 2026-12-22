@@ -36,7 +36,11 @@ internal fun rememberOutlook(key: Any?): Map<String, AttendancePlan> {
     val loaded by produceState<Pair<Any?, Map<String, AttendancePlan>>?>(null, key) {
         value = key to withContext(Dispatchers.IO) {
             attempt { flow("attendance.outlook") { id -> AppCore.await().attendanceOutlook(id) } }.getOrDefault(emptyList())
-        }.associate { it.key to it.plan }
+        }.let { plans ->
+            // First wins, like every distinctBy reading of a drifted
+            // list here: associate{} kept the last duplicate plan.
+            buildMap { for (plan in plans) if (plan.key !in this) put(plan.key, plan.plan) }
+        }
     }
     return loaded?.takeIf { it.first == key }?.second ?: emptyMap()
 }
@@ -74,13 +78,17 @@ internal fun outlookSpare(
     threshold: Int,
 ): Pair<String?, String>? {
     if (!showSkip) return null
+    // A drifted negative open is no open classes, not a bar every
+    // must-attend clears into "short of"; the threshold printed is a
+    // percent, so it clamps like every other percent here.
+    val openCount = open.coerceAtLeast(0)
     val must = mustAttend?.coerceAtLeast(0)
     return when {
-        must == null || must > open -> null to "short of $threshold%"
+        must == null || must > openCount -> null to "short of ${threshold.coerceIn(0, 100)}%"
         // Below by the reported figure but the counts already finish
         // at the target: "0 needed" says nothing, spare does.
         !safe && must > 0 -> "$must" to "needed"
-        else -> "${canMiss.coerceIn(0, open.coerceAtLeast(0))}" to "to spare"
+        else -> "${canMiss.coerceIn(0, openCount)}" to "to spare"
     }
 }
 
@@ -108,8 +116,12 @@ internal fun OutlookLine(course: AttendanceCourse, plan: AttendancePlan, showSki
     // A drifted negative upcoming/must/can-miss must not print "-5 left"
     // beside the not-posted count that kept open above zero.
     val left = plan.left.coerceAtLeast(0)
-    val until = plan.until?.let { "left till ${examDisplayName(it)}" } ?: "left"
-    val spare = outlookSpare(showSkip, course.safe, plan.mustAttend, plan.canMiss, open, threshold)
+    // A blank horizon is no horizon: "left till " names nothing.
+    val untilName = plan.until?.let { examDisplayName(it) }?.takeIf { it.isNotBlank() }
+    val until = untilName?.let { "left till $it" } ?: "left"
+    // Debarred outranks Safe: no "to spare" beside a Debarred pill
+    // (the needed/short-of reading below the line still shows).
+    val spare = outlookSpare(showSkip && !(course.debarred && course.safe), course.safe, plan.mustAttend, plan.canMiss, open, threshold)
     val best = plan.bestLabel ?: "–"
     // Single-sentence TalkBack description for the outlook cells.
     val sentence = when {
@@ -119,8 +131,8 @@ internal fun OutlookLine(course: AttendanceCourse, plan: AttendancePlan, showSki
             spare?.let { (n, what) -> listOfNotNull(n, what).joinToString(" ") },
             "$best max",
         ).joinToString("  ·  ")
-        plan.until == null -> "No classes left this semester"
-        else -> "No classes before ${plan.until?.let { examDisplayName(it) }}"
+        untilName == null -> "No classes left this semester"
+        else -> "No classes before $untilName"
     }
     Row(
         modifier.fillMaxWidth().height(IntrinsicSize.Min).testTag("attendance.course.${course.key}.outlook").clearAndSetSemantics { contentDescription = sentence },

@@ -99,6 +99,9 @@ private fun buildGlyph(name: String, spec: GlyphScope.() -> Unit): ImageVector {
         defaultHeight = 24.dp,
         viewportWidth = VIEWPORT,
         viewportHeight = VIEWPORT,
+        // Only the od exit arrow's meaning is a direction; in RTL it must
+        // point out of the gate the other way. The rest are objects.
+        autoMirror = name == "od",
     )
         .addPath(
             pathData = scope.lines.nodes,

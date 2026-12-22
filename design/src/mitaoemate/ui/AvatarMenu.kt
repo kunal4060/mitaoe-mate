@@ -33,6 +33,11 @@ fun AvatarMenu(expanded: Boolean, onDismiss: () -> Unit, erpPhoto: String? = nul
     val pickPhoto = rememberAvatarPicker { saveAvatar ->
         if (saveAvatar == null) {
             scope.launch { flow("profile.photo.pick") { id -> Log.info("ui.profile", "photo pick cancelled", id) } }
+        } else if (AvatarPhoto.isDemoPreview()) {
+            // Demo preview entered while the picker was open: refuse before
+            // beginChange, whose generation bump would cancel a real pick
+            // still decoding underneath (commit would refuse this anyway).
+            showToast("Photo can't be changed in demo preview", "Leave demo preview to change it.", tone = ToastTone.Error)
         } else {
             val token = AvatarPhoto.beginChange()
             changingToken = token
@@ -78,6 +83,12 @@ fun AvatarMenu(expanded: Boolean, onDismiss: () -> Unit, erpPhoto: String? = nul
                 text = { Text("Use ERP photo") },
                 onClick = {
                     onDismiss()
+                    // As in the pick callback: no generation bump in demo
+                    // preview, even if it was entered after the menu opened.
+                    if (AvatarPhoto.isDemoPreview()) {
+                        showToast("Photo can't be changed in demo preview", "Leave demo preview to change it.", tone = ToastTone.Error)
+                        return@DropdownMenuItem
+                    }
                     val token = AvatarPhoto.beginChange()
                     changingToken = token
                     scope.launch {

@@ -23,6 +23,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -37,10 +38,20 @@ internal actual fun rememberNotificationPermissionRequester(
     onResult: (Boolean) -> Unit,
 ): () -> Unit {
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission(), onResult)
+    // The direct callback below must be the latest one, like the launcher's:
+    // a captured first onResult would refresh through a stale env.
+    val currentOnResult by rememberUpdatedState(onResult)
     return remember(launcher, api33Only) {
         {
-            if (!api33Only || Build.VERSION.SDK_INT >= 33) {
+            // Before API 33 POST_NOTIFICATIONS does not exist: launching the
+            // request reports denied for a permission notifications never
+            // needed, and api33Only skipped the callback entirely, stranding
+            // callers waiting on it to refresh. Notifications post by
+            // default there, so answer true without a prompt.
+            if (Build.VERSION.SDK_INT >= 33) {
                 launcher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            } else {
+                currentOnResult(true)
             }
         }
     }
@@ -50,10 +61,26 @@ internal actual fun appIconChoices(): List<AppIcon> = AppIcon.entries
 
 private fun AppIcon.component(context: Context) = ComponentName(context, "mitaoemate.Icon$name")
 
+private fun AppIcon.enabledSetting(context: Context): Int =
+    context.packageManager.getComponentEnabledSetting(component(context))
+
+// Yellow is the manifest-default alias (android:enabled="true"), so DEFAULT
+// means launcher-visible for it and hidden for every other icon. Treating
+// DEFAULT as disabled for all let applyAppIcon verify success while a failed
+// Yellow disable left two launcher icons behind.
+private fun AppIcon.effectivelyEnabled(context: Context): Boolean {
+    val state = enabledSetting(context)
+    return state == PackageManager.COMPONENT_ENABLED_STATE_ENABLED ||
+        (state == PackageManager.COMPONENT_ENABLED_STATE_DEFAULT && this == AppIcon.Yellow)
+}
+
 suspend fun currentAppIcon(context: Context): AppIcon = offMain("ui.settings", "icon read") {
+    // An explicitly enabled icon wins over the manifest-default Yellow: a
+    // process death mid-apply can leave both visible, and the explicit one
+    // is the icon the student last chose.
     AppIcon.entries.firstOrNull {
-        context.packageManager.getComponentEnabledSetting(it.component(context)) == PackageManager.COMPONENT_ENABLED_STATE_ENABLED
-    }
+        it.enabledSetting(context) == PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+    } ?: AppIcon.entries.firstOrNull { it.effectivelyEnabled(context) }
 } ?: AppIcon.Yellow
 
 suspend fun applyAppIcon(context: Context, icon: AppIcon, splashStyle: (AppIcon) -> Int): Boolean {
@@ -71,15 +98,15 @@ suspend fun applyAppIcon(context: Context, icon: AppIcon, splashStyle: (AppIcon)
         }
         // Report only the verified end state, not "no exception": the caller
         // reverts its selection and toasts on false.
-        AppIcon.entries.all {
-            (pm.getComponentEnabledSetting(it.component(context)) == PackageManager.COMPONENT_ENABLED_STATE_ENABLED) == (it == icon)
-        }
+        AppIcon.entries.all { it.effectivelyEnabled(context) == (it == icon) }
     } ?: return false
     if (!applied) return false
     generateSequence(context) { (it as? ContextWrapper)?.baseContext }
         .filterIsInstance<Activity>()
         .firstOrNull()
-        ?.let { syncAppIconSplash(it, splashStyle(icon)) }
+        // The icon already applied and verified above; a splash-style lookup
+        // throwing here must not turn that success into a crash/false.
+        ?.let { runCatching { syncAppIconSplash(it, splashStyle(icon)) } }
     return true
 }
 

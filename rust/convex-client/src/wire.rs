@@ -550,6 +550,9 @@ impl fmt::Display for SessionId {
 impl FromStr for SessionId {
     type Err = WireError;
 
+    // Errors never echo the input: a near-valid id in an error is
+    // the session id in a log line, which `Debug` redacts.
+
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         let hex: String = match s.len() {
             36 => {
@@ -557,18 +560,18 @@ impl FromStr for SessionId {
                 for (i, ch) in s.chars().enumerate() {
                     if matches!(i, 8 | 13 | 18 | 23) {
                         if ch != '-' {
-                            return Err(WireError::new(format!("invalid session id UUID: {s}")));
+                            return Err(WireError::new("invalid session id UUID"));
                         }
                     } else if ch.is_ascii_hexdigit() {
                         digits.push(ch);
                     } else {
-                        return Err(WireError::new(format!("invalid session id UUID: {s}")));
+                        return Err(WireError::new("invalid session id UUID"));
                     }
                 }
                 digits
             }
             32 if s.chars().all(|c| c.is_ascii_hexdigit()) => s.to_owned(),
-            _ => return Err(WireError::new(format!("invalid session id UUID: {s}"))),
+            _ => return Err(WireError::new("invalid session id UUID")),
         };
         let mut bytes = [0u8; 16];
         let mut chars = hex.chars();
@@ -576,11 +579,11 @@ impl FromStr for SessionId {
             let hi = chars
                 .next()
                 .and_then(|c| c.to_digit(16))
-                .ok_or_else(|| WireError::new(format!("invalid session id UUID: {s}")))?;
+                .ok_or_else(|| WireError::new("invalid session id UUID"))?;
             let lo = chars
                 .next()
                 .and_then(|c| c.to_digit(16))
-                .ok_or_else(|| WireError::new(format!("invalid session id UUID: {s}")))?;
+                .ok_or_else(|| WireError::new("invalid session id UUID"))?;
             *slot = ((hi << 4) | lo) as u8;
         }
         Ok(Self(bytes))
@@ -1210,9 +1213,9 @@ where
                 error_message,
                 log_lines,
                 journal,
-                error_data: error_data
-                    .map(|data| V::try_from(data).map_err(|e| WireError::new(e.to_string())))
-                    .transpose()?,
+                // Unreadable error data must not sink the whole
+                // transition: the failure itself still delivers.
+                error_data: error_data.and_then(|data| V::try_from(data).ok()),
             }),
             StateModificationWire::QueryRemoved { query_id } => Ok(Self::QueryRemoved { query_id }),
         }
@@ -1346,11 +1349,10 @@ where
         ))
     } else {
         let message: String = serde_json::from_value(result)?;
-        let payload = match error_data {
-            Some(data) => ErrorPayload::ErrorData {
-                message,
-                data: V::try_from(data).map_err(|e| WireError::new(e.to_string()))?,
-            },
+        // Unreadable error data degrades to the plain message:
+        // the caller still learns the call failed, and why.
+        let payload = match error_data.and_then(|data| V::try_from(data).ok()) {
+            Some(data) => ErrorPayload::ErrorData { message, data },
             None => ErrorPayload::Message(message),
         };
         Ok(Err(payload))
@@ -1472,12 +1474,22 @@ where
                 part_number,
                 total_parts,
                 transition_id,
-            } => Ok(Self::TransitionChunk {
-                chunk,
-                part_number,
-                total_parts,
-                transition_id,
-            }),
+            } => {
+                // A chunk claiming part 7 of 3 (or of 0) can
+                // never reassemble; refuse it at the codec
+                // instead of letting reassembly wait forever.
+                if total_parts == 0 || part_number > total_parts {
+                    return Err(WireError::new(format!(
+                        "transition chunk part {part_number} of {total_parts} is impossible"
+                    )));
+                }
+                Ok(Self::TransitionChunk {
+                    chunk,
+                    part_number,
+                    total_parts,
+                    transition_id,
+                })
+            }
             ServerMessageWire::Ping {} => Ok(Self::Ping),
         }
     }

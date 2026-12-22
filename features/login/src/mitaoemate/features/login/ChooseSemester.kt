@@ -14,6 +14,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.composables.icons.lucide.CalendarRange
 import com.composables.icons.lucide.Lucide
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import mitaoemate.data.AppStore
 import mitaoemate.data.Problem
@@ -72,7 +73,13 @@ fun ChooseSemester() {
     // "no semesters" over an empty list before the new process's first
     // refresh had even started.
     var refreshDone by remember(account) { mutableStateOf(false) }
-    val items = SemesterChoice.semesters?.items.orEmpty()
+    // Blank ids are not pickable rows (SemesterList filters them out, and
+    // SemesterPicker never matches one): counting them here showed an
+    // empty list box with a dead Continue instead of the empty state,
+    // and a blank restored pick could be "chosen" and sent to Rust.
+    // Deduped by id too: a repeated semester row (ERP drift) is one
+    // pickable semester, and duplicate row keys crash a lazy list.
+    val items = SemesterChoice.semesters?.items.orEmpty().filter { it.id.isNotBlank() }.distinctBy { it.id }
     val problem = SemesterChoice.problem
     // Demo by identity as well as standing (as AccountScreen judges it): during
     // sign-in the account can name DEMO2026 before its standing flips to Demo,
@@ -89,8 +96,18 @@ fun ChooseSemester() {
         scope.launch {
             try {
                 SemesterChoice.refresh(trigger)
-                refreshDone = true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // A throw past SemesterChoice (its flow/log layer) must
+                // not crash the gate or wedge it on the spinner: the
+                // empty state below offers Refresh / Open ERP / Sign out.
+                runCatching { Log.warn("ui.semesters", "refresh failed: ${e::class.simpleName}") }
             } finally {
+                // Landed or failed trying — either way the first refresh
+                // is over, so an empty list is the empty state, not
+                // "wait forever".
+                refreshDone = true
                 refreshing = false
             }
         }
@@ -120,9 +137,17 @@ fun ChooseSemester() {
     }
 
     LaunchedEffect(account) {
-        flow("semesters.choose") { f ->
-            val cached = SemesterChoice.readCache(f)
-            Log.info("ui.semesters", "choose open", f, mapOf("cached" to "${cached?.items?.size ?: 0}"))
+        try {
+            flow("semesters.choose") { f ->
+                val cached = SemesterChoice.readCache(f)
+                Log.info("ui.semesters", "choose open", f, mapOf("cached" to "${cached?.items?.size ?: 0}"))
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // The cache read is best-effort; its failure must neither
+            // crash the gate nor skip the refresh below.
+            runCatching { Log.warn("ui.semesters", "cache read failed: ${e::class.simpleName}") }
         }
         refresh("choose")
     }

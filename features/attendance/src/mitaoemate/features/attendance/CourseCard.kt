@@ -146,7 +146,8 @@ internal fun CourseCard(
                     // counted lab sessions, and classes held but not
                     // posted yet (beside the count they belong with,
                     // not in the outlook).
-                    val sessions = if (insights && course.isLab) " · ${course.countedAttended}/${course.countedHeld} sessions" else ""
+                    // No counted session yet is no sessions figure, not "0/0 sessions".
+                    val sessions = if (insights && course.isLab && course.countedHeld > 0) " · ${course.countedAttended}/${course.countedHeld} sessions" else ""
                     val rest = "$sessions${if (unposted > 0) " · $unposted not posted" else ""}"
                     if (rest.isNotEmpty()) Text(rest, style = countStyle, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
@@ -232,7 +233,10 @@ private fun StandingBadge(standing: Standing, label: String, tone: Tone) {
     if (!latch.animated) {
         fill = targetFill
         ink = targetInk
-        badgeModifier = Modifier.size(62.dp).drawWithCache {
+        // Keys: without them the cache keeps the first fill/polygon it
+        // captured — a theme/tone change with the same label and standing
+        // (so the latch never animates) would keep painting the old colour.
+        badgeModifier = Modifier.size(62.dp).drawWithCache(fill, polygon) {
             val path = polygon.toComposePath().apply {
                 transform(Matrix().apply { scale(size.width, size.height) })
                 translate(size.center - getBounds().center)
@@ -262,7 +266,9 @@ private fun StandingBadge(standing: Standing, label: String, tone: Tone) {
         }
         fill = animateColorAsState(targetFill, MaterialTheme.motionScheme.slowEffectsSpec()).value
         ink = animateColorAsState(targetInk, MaterialTheme.motionScheme.slowEffectsSpec()).value
-        badgeModifier = Modifier.size(62.dp).drawWithCache {
+        // Keys as above: a new morph or an animated fill must rebuild
+        // the cache, not redraw through the captured first pair.
+        badgeModifier = Modifier.size(62.dp).drawWithCache(fill, morph) {
             val path = Path()
             val scale = Matrix().apply { scale(size.width, size.height) }
             onDrawBehind {

@@ -25,6 +25,6 @@ fun ClassTags(
         if (labFat) StatusChip("Lab FAT", tones.warning, icon = Lucide.FlaskConical)
         if (lastClass) StatusChip("Last class", tones.accentTone)
         if (clash) StatusChip("Clash", tones.danger, icon = Lucide.TriangleAlert)
-        if (note != null) StatusChip(note, tones.warning)
+        note?.takeIf { it.isNotBlank() }?.let { StatusChip(it, tones.warning) }
     }
 }

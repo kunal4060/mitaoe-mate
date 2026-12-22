@@ -525,6 +525,22 @@ fn setup_moves_only_forward() {
         }
     );
     assert_eq!(working.clone().otp_at(15), working);
+    // A payload whose code is not a valid OTP never marks forwarding working.
+    assert_eq!(
+        Setup::NEW.mail(&MailPayload::Otp {
+            code: "not an otp".into(),
+            sent_at: 20,
+        }),
+        Setup::NEW
+    );
+    // A whitespace-only confirmation code is no code.
+    assert_eq!(confirm_by(Some("   ".into()), None), ConfirmBy::Neither);
+    assert_eq!(
+        confirm_by(Some(" 981234567 ".into()), None),
+        ConfirmBy::Code {
+            code: "981234567".into()
+        }
+    );
 }
 
 #[test]
@@ -775,7 +791,7 @@ fn mark_done_refuses_at_confirm_and_progress_timestamps_are_monotone_and_saturat
         code: "401295".into(),
         sent_at: i64::MIN,
     };
-    assert_eq!(otp.otp_since(i64::MIN, VTOP_SLACK_SECS), Some("401295"));
+    assert_eq!(otp.otp_since(i64::MIN, VTOP_SLACK_SECS), None);
     let max_on = MailboxState::Joined {
         mailbox: mailbox(ID),
         setup: Setup::Active {
@@ -832,6 +848,24 @@ fn resolve_mail_regno_priority_and_cross_student_isolation() {
             session_username: Some("22BCE0001"),
             session_regno: Some("SES1"),
             profile_regno: Some("PRO1"),
+            ..base
+        }),
+        Some("ACC1".into())
+    );
+    // A padded demo regno in the refresh token is still the demo's, never
+    // a real student's mail regno; padded saved usernames still match.
+    assert_eq!(
+        resolve_mail_regno(MailRegnoInput {
+            refresh_server: Some("https://"),
+            refresh_regno: Some(" DEMO2026 "),
+            ..base
+        }),
+        None
+    );
+    assert_eq!(
+        resolve_mail_regno(MailRegnoInput {
+            account_username: Some(" 22bce0001 "),
+            account_regno: Some("ACC1"),
             ..base
         }),
         Some("ACC1".into())
@@ -930,5 +964,104 @@ fn pull_leave_and_rejoin_error_decision_rules() {
     assert_eq!(
         decide_queued_leave(&entry, None, "https://"),
         QueuedLeaveAction::Send
+    );
+}
+
+#[test]
+fn non_positive_stamps_never_promote_setup_and_blank_student_resolves_nothing() {
+    assert_eq!(Setup::NEW.otp_at(0), Setup::NEW);
+    assert_eq!(Setup::NEW.otp_at(-5), Setup::NEW);
+    assert_eq!(Setup::NEW.confirmed_at(0), Setup::NEW);
+    assert_eq!(Setup::NEW.mail(&confirm(0)), Setup::NEW);
+    assert_eq!(
+        Setup::NEW.mail(&MailPayload::Otp {
+            code: "401295".into(),
+            sent_at: 0,
+        }),
+        Setup::NEW
+    );
+    // Stored 0 stamps read as "none", not as mail that arrived.
+    let state = parse(json!({
+        "server": "https://", "id": ID, "address": "a@b", "joined": true,
+        "last_mail_at": 0, "last_otp_at": 0,
+        "confirmation": { "code": "1", "link": null, "requester": null, "sent_at": 0 },
+    }))
+    .unwrap();
+    assert_eq!(
+        state,
+        MailboxState::Joined {
+            mailbox: Mailbox {
+                server: "https://".into(),
+                id: ID.into(),
+                address: "a@b".into(),
+            },
+            setup: Setup::NEW,
+        }
+    );
+    assert_eq!(state.readiness(), ForwardingReadiness::NeedsConfirmation);
+
+    let base = MailRegnoInput {
+        student: Some("   "),
+        current_server: "https://host",
+        demo_username: "DEMO2026",
+        refresh_server: Some("https://host/"),
+        refresh_regno: Some("22BCE0001"),
+        ..MailRegnoInput::default()
+    };
+    assert_eq!(resolve_mail_regno(base), None);
+
+    // A trailing-slash spelling of the current server is the same server.
+    let entry = LeaveEntry {
+        server: "https://host/".into(),
+        id: ID.into(),
+    };
+    assert_eq!(
+        decide_queued_leave(&entry, None, "https://host"),
+        QueuedLeaveAction::Send
+    );
+    let kept = MailboxState::NeedsRejoin {
+        mailbox: Mailbox {
+            server: "https://host/".into(),
+            id: ID.into(),
+            address: "a@b".into(),
+        },
+        kept: Setup::NEW,
+    };
+    assert_eq!(kept.kept_rejoin_id("https://host"), Some(ID));
+
+    // A confirmation with neither code nor link cannot be acted on at the
+    // Confirm step: it goes straight to Filter.
+    let neither = MailboxState::Joined {
+        mailbox: mailbox(ID),
+        setup: Setup::NEW.mail(&MailPayload::GmailConfirm {
+            code: None,
+            link: Some("https://evil.example/mail/vf-x".into()),
+            requester: None,
+            sent_at: 100,
+        }),
+    };
+    assert_eq!(
+        step(&view_with(&neither, &Progress::default())),
+        Some(SetupStep::Filter)
+    );
+    // A non-positive confirmation stamp never shows.
+    assert!(!Progress::default().shows(&GmailConfirmation {
+        confirm_by: ConfirmBy::Code { code: "1".into() },
+        requester: None,
+        sent_at: 0,
+        from: ConfirmFrom::NotSaid,
+    }));
+    // Blank stored identity is no address.
+    assert!(parse(json!({ "server": "s", "id": "  ", "address": "a@b" })).is_err());
+    assert!(parse(json!({ "server": "s", "id": ID, "address": " " })).is_err());
+
+    // Substring of another local part is not this student's college inbox.
+    assert_eq!(
+        confirm_from(
+            Some("x22bce0001y@vitapstudent.ac.in"),
+            Some("22BCE0001"),
+            None
+        ),
+        ConfirmFrom::Unknown
     );
 }

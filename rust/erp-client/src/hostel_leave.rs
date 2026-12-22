@@ -68,6 +68,7 @@
 //! Hidden values, prefilled values, the action URL and submitted
 //! values never appear in `Debug` or error text.
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -161,13 +162,28 @@ impl DateFormat {
         let (mut year, mut month, mut day) = (None, None, None);
         for (part, piece) in self.parts.iter().zip(pieces.iter()) {
             let piece = piece.trim();
+            // Printed shapes only: 1-2 digit day/month, 4-digit
+            // year, 2-digit short year. "+5" or "20275" is not a
+            // printed date, whatever `parse` accepts.
+            let digits = |max: usize| {
+                (!piece.is_empty()
+                    && piece.len() <= max
+                    && piece.bytes().all(|b| b.is_ascii_digit()))
+                .then(|| piece.parse::<u32>().ok())
+                .flatten()
+            };
             match part {
-                DatePart::Day => day = piece.parse::<u32>().ok(),
-                DatePart::Month => month = piece.parse::<u32>().ok(),
+                DatePart::Day => day = digits(2),
+                DatePart::Month => month = digits(2),
                 DatePart::MonthName => month = month_from_name(piece),
-                DatePart::Year => year = piece.parse::<u32>().ok(),
+                DatePart::Year => {
+                    year = (piece.len() == 4).then(|| digits(4)).flatten();
+                }
                 DatePart::Year2 => {
-                    year = piece.parse::<u32>().ok().map(|y| 2000 + y);
+                    year = (piece.len() == 2)
+                        .then(|| digits(2))
+                        .flatten()
+                        .map(|y| 2000 + y);
                 }
             }
         }
@@ -194,12 +210,25 @@ fn month_name(month: u32) -> &'static str {
 }
 
 fn month_from_name(name: &str) -> Option<u32> {
+    // Exact abbreviation or full name only: "Marathon" is not
+    // March, and a prefix match would read it as a date.
     let lower = name.to_ascii_lowercase();
     [
-        "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
+        ("jan", "january"),
+        ("feb", "february"),
+        ("mar", "march"),
+        ("apr", "april"),
+        ("may", "may"),
+        ("jun", "june"),
+        ("jul", "july"),
+        ("aug", "august"),
+        ("sep", "september"),
+        ("oct", "october"),
+        ("nov", "november"),
+        ("dec", "december"),
     ]
     .iter()
-    .position(|candidate| lower.starts_with(candidate))
+    .position(|(abbr, full)| lower == *abbr || lower == *full)
     .map(|index| index as u32 + 1)
 }
 
@@ -241,6 +270,11 @@ fn parse_iso_date(value: &str) -> Option<(u32, u32, u32)> {
 /// consistent separator. Returns the format with the pattern
 /// exactly as printed (case preserved from the hint).
 fn date_format_from_hint(hint: &str) -> Option<DateFormat> {
+    // A printed pattern sits in a short placeholder/label; an
+    // unbounded hint would make the scan quadratic.
+    if hint.len() > 512 {
+        return None;
+    }
     let bytes = hint.as_bytes();
     // Scan for a token start; try to read token sep token sep token.
     for start in 0..bytes.len() {
@@ -566,6 +600,10 @@ pub enum HostelLeaveError {
     #[error("the leave form has no submit control this app can use; nothing was submitted")]
     NoSubmitControl,
     #[error(
+        "a control overrides the leave form's action/method/enctype/target; refusing to guess — nothing was submitted"
+    )]
+    SubmitOverride,
+    #[error(
         "the leave form has {count} submit controls; refusing to guess which one applies the leave — nothing was submitted"
     )]
     MultipleSubmitControls { count: usize },
@@ -597,6 +635,8 @@ pub enum HostelLeaveError {
     NeverSent,
     #[error("the ERP answered HTTP {status} for the hostel leave page")]
     HttpStatus { status: u16 },
+    #[error("the hostel leave page could not be read; nothing was submitted")]
+    PageUnreadable,
 }
 
 // ---- discovery ---------------------------------------------------
@@ -618,6 +658,9 @@ struct RawSubmit {
     name: Option<String>,
     value: String,
     label: Option<String>,
+    disabled: bool,
+    /// formaction/formmethod/formenctype/formtarget/form present.
+    override_attr: bool,
 }
 
 #[derive(Clone)]
@@ -644,6 +687,8 @@ struct RawField {
     options: Vec<FieldOption>,
     /// Text printed right after a radio/checkbox (its usual label).
     following_text: Option<String>,
+    /// `form` attribute present: browser ownership differs.
+    override_attr: bool,
 }
 
 fn collapse(text: &str) -> String {
@@ -662,6 +707,9 @@ pub fn discover_form(
     page_url: &str,
     origin: &Origin,
 ) -> Result<HostelLeaveForm, HostelLeaveError> {
+    if html.len() > MAX_RESPONSE_BODY_BYTES {
+        return Err(HostelLeaveError::PageUnreadable);
+    }
     if page_has_login_form(html) {
         return Err(HostelLeaveError::SessionExpired);
     }
@@ -680,9 +728,25 @@ pub fn discover_form(
     // Radio/checkbox awaiting its following-text label:
     // (form field index) into current form's fields.
     let mut awaiting_following: Option<usize> = None;
+    let mut fieldset_disabled: Vec<bool> = Vec::new();
+    let mut optgroup_disabled = 0usize;
 
     for event in &events {
         match event {
+            Event::StartTag { name, .. } if name == "fieldset" => {
+                fieldset_disabled.push(attr_flag(event, "disabled"));
+            }
+            Event::EndTag { name } if name == "fieldset" => {
+                fieldset_disabled.pop();
+            }
+            Event::StartTag { name, .. } if name == "optgroup" => {
+                if attr_flag(event, "disabled") {
+                    optgroup_disabled += 1;
+                }
+            }
+            Event::EndTag { name } if name == "optgroup" => {
+                optgroup_disabled = optgroup_disabled.saturating_sub(1);
+            }
             Event::StartTag { name, .. } if name == "label" => {
                 label_stack.push((event.attr("for").map(str::to_string), String::new()));
             }
@@ -696,10 +760,7 @@ pub fn discover_form(
                     }
                 }
             }
-            Event::StartTag { name, .. } if name == "form" => {
-                if let Some(form) = current.take() {
-                    forms.push(form);
-                }
+            Event::StartTag { name, .. } if name == "form" && current.is_none() => {
                 current = Some(RawForm {
                     action: event.attr("action").map(str::to_string),
                     method: event.attr("method").map(str::to_string),
@@ -713,6 +774,31 @@ pub fn discover_form(
                 awaiting_following = None;
             }
             Event::EndTag { name } if name == "form" => {
+                // Flush controls left open at </form> into THIS
+                // form; leaking them into the next form would
+                // submit another form's field.
+                if let (Some(form), Some(mut select)) = (current.as_mut(), open_select.take()) {
+                    if let Some(option) = open_option.take() {
+                        select.options.push(option);
+                    }
+                    for option in &mut select.options {
+                        option.label = collapse(&option.label);
+                        if option.value == "\u{0}text-is-value" {
+                            option.value = option.label.clone();
+                        }
+                    }
+                    form.fields.push(select);
+                }
+                open_option = None;
+                if let (Some(form), Some(textarea)) = (current.as_mut(), open_textarea.take()) {
+                    form.fields.push(textarea);
+                }
+                if let (Some(form), Some((submit, is_submit))) =
+                    (current.as_mut(), open_button.take())
+                    && is_submit
+                {
+                    form.submits.push(submit);
+                }
                 if let Some(form) = current.take() {
                     forms.push(form);
                 }
@@ -732,6 +818,16 @@ pub fn discover_form(
                                 .attr("value")
                                 .map(collapse)
                                 .filter(|label| !label.is_empty()),
+                            disabled: attr_flag(event, "disabled"),
+                            override_attr: [
+                                "formaction",
+                                "formmethod",
+                                "formenctype",
+                                "formtarget",
+                                "form",
+                            ]
+                            .iter()
+                            .any(|attr| event.attr(attr).is_some()),
                         });
                         awaiting_following = None;
                     }
@@ -761,7 +857,8 @@ pub fn discover_form(
                                 || event
                                     .attr("aria-required")
                                     .is_some_and(|v| v.eq_ignore_ascii_case("true")),
-                            disabled: attr_flag(event, "disabled"),
+                            disabled: attr_flag(event, "disabled")
+                                || fieldset_disabled.iter().any(|d| *d),
                             readonly: attr_flag(event, "readonly"),
                             multiple: false,
                             max_length: event
@@ -773,6 +870,7 @@ pub fn discover_form(
                             step: event.attr("step").map(str::to_string),
                             options: Vec::new(),
                             following_text: None,
+                            override_attr: event.attr("form").is_some(),
                         };
                         form.fields.push(field);
                         awaiting_following = if matches!(input_type.as_str(), "radio" | "checkbox")
@@ -808,7 +906,8 @@ pub fn discover_form(
                             || event
                                 .attr("aria-required")
                                 .is_some_and(|v| v.eq_ignore_ascii_case("true")),
-                        disabled: attr_flag(event, "disabled"),
+                        disabled: attr_flag(event, "disabled")
+                            || fieldset_disabled.iter().any(|d| *d),
                         readonly: false,
                         multiple: attr_flag(event, "multiple"),
                         max_length: None,
@@ -818,6 +917,7 @@ pub fn discover_form(
                         step: None,
                         options: Vec::new(),
                         following_text: None,
+                        override_attr: event.attr("form").is_some(),
                     });
                 }
                 awaiting_following = None;
@@ -832,7 +932,7 @@ pub fn discover_form(
                         value: event.attr("value").unwrap_or_default().to_string(),
                         label: String::new(),
                         selected: attr_flag(event, "selected"),
-                        disabled: attr_flag(event, "disabled"),
+                        disabled: attr_flag(event, "disabled") || optgroup_disabled > 0,
                     });
                     // Remember whether a value attribute was served:
                     // without one, the option text is the value.
@@ -886,7 +986,8 @@ pub fn discover_form(
                             || event
                                 .attr("aria-required")
                                 .is_some_and(|v| v.eq_ignore_ascii_case("true")),
-                        disabled: attr_flag(event, "disabled"),
+                        disabled: attr_flag(event, "disabled")
+                            || fieldset_disabled.iter().any(|d| *d),
                         readonly: attr_flag(event, "readonly"),
                         multiple: false,
                         max_length: event
@@ -898,6 +999,7 @@ pub fn discover_form(
                         step: None,
                         options: Vec::new(),
                         following_text: None,
+                        override_attr: event.attr("form").is_some(),
                     });
                 }
                 awaiting_following = None;
@@ -910,14 +1012,28 @@ pub fn discover_form(
             Event::StartTag { name, .. } if name == "button" => {
                 if current.is_some() {
                     // A <button> without type submits (HTML default).
-                    let button_type = event.attr("type").unwrap_or("submit").to_ascii_lowercase();
+                    let button_type = event
+                        .attr("type")
+                        .unwrap_or("submit")
+                        .trim()
+                        .to_ascii_lowercase();
                     open_button = Some((
                         RawSubmit {
                             name: event.attr("name").map(str::to_string),
                             value: event.attr("value").unwrap_or_default().to_string(),
                             label: None,
+                            disabled: attr_flag(event, "disabled"),
+                            override_attr: [
+                                "formaction",
+                                "formmethod",
+                                "formenctype",
+                                "formtarget",
+                                "form",
+                            ]
+                            .iter()
+                            .any(|attr| event.attr(attr).is_some()),
                         },
-                        button_type == "submit",
+                        !matches!(button_type.as_str(), "button" | "reset" | "menu"),
                     ));
                 }
                 awaiting_following = None;
@@ -936,17 +1052,23 @@ pub fn discover_form(
             }
             Event::Text(text) => {
                 let collapsed = collapse(text);
-                if let Some((_, label_text)) = label_stack.last_mut() {
+                if let Some((_, label_text)) = label_stack.last_mut()
+                    && label_text.len() < 2_048
+                {
                     label_text.push_str(text);
                     label_text.push(' ');
                 }
                 if let Some(option) = open_option.as_mut() {
-                    option.label.push_str(text);
-                    option.label.push(' ');
+                    if option.label.len() < 2_048 {
+                        option.label.push_str(text);
+                        option.label.push(' ');
+                    }
                     continue;
                 }
                 if let Some(textarea) = open_textarea.as_mut() {
-                    textarea.value.push_str(text);
+                    if textarea.value.len() < 10_001 {
+                        textarea.value.push_str(text);
+                    }
                     continue;
                 }
                 if let Some((submit, _)) = open_button.as_mut() {
@@ -1004,7 +1126,7 @@ pub fn discover_form(
                 .fields
                 .iter()
                 .any(|field| field.control != "hidden" && !field.disabled)
-            && !form.submits.is_empty()
+            && form.submits.iter().any(|submit| !submit.disabled)
     };
     let candidates: Vec<&RawForm> = forms.iter().filter(|form| is_candidate(form)).collect();
     let raw = match candidates.len() {
@@ -1028,28 +1150,42 @@ pub fn discover_form(
                 {
                     HostelLeaveError::NotPost
                 }
-                Some(form) if form.submits.is_empty() => HostelLeaveError::NoSubmitControl,
+                Some(form) if form.submits.iter().all(|submit| submit.disabled) => {
+                    HostelLeaveError::NoSubmitControl
+                }
                 _ => HostelLeaveError::NoForm,
             });
         }
         count => return Err(HostelLeaveError::AmbiguousForm { count }),
     };
 
+    if raw.fields.len() > 256 || raw.fields.iter().any(|field| field.options.len() > 512) {
+        return Err(HostelLeaveError::PageUnreadable);
+    }
+    if raw.fields.iter().any(|field| field.override_attr)
+        || raw.submits.iter().any(|submit| submit.override_attr)
+    {
+        return Err(HostelLeaveError::SubmitOverride);
+    }
     if let Some(enctype) = &raw.enctype {
         let enctype = enctype.trim().to_ascii_lowercase();
         if !enctype.is_empty() && enctype != "application/x-www-form-urlencoded" {
             return Err(HostelLeaveError::UnsupportedEnctype { enctype });
         }
     }
-    if raw.submits.len() > 1 {
+    let enabled_submits: Vec<&RawSubmit> = raw
+        .submits
+        .iter()
+        .filter(|submit| !submit.disabled)
+        .collect();
+    if enabled_submits.len() > 1 {
         return Err(HostelLeaveError::MultipleSubmitControls {
-            count: raw.submits.len(),
+            count: enabled_submits.len(),
         });
     }
-    let submit = raw
-        .submits
+    let submit = enabled_submits
         .first()
-        .cloned()
+        .map(|submit| (*submit).clone())
         .ok_or(HostelLeaveError::NoSubmitControl)?;
 
     // Action: missing/empty submits to the page itself (browser
@@ -1148,6 +1284,18 @@ fn build_fields(raw: &RawForm) -> Result<Vec<HostelLeaveField>, HostelLeaveError
         // Radio/checkbox controls merge into their group field.
         if matches!(control.control.as_str(), "radio" | "checkbox") {
             let name = named(control, required)?;
+            if fields.iter().any(|field| {
+                field.name == name
+                    && !matches!(
+                        field.kind,
+                        FieldKind::RadioGroup
+                            | FieldKind::CheckboxGroup
+                            | FieldKind::SingleCheckbox
+                            | FieldKind::Hidden
+                    )
+            }) {
+                return Err(HostelLeaveError::DuplicateField { name });
+            }
             let value = if control.value.is_empty() {
                 "on".to_string()
             } else {
@@ -1175,7 +1323,15 @@ fn build_fields(raw: &RawForm) -> Result<Vec<HostelLeaveField>, HostelLeaveError
                 if group.kind == FieldKind::RadioGroup && control.control != "radio" {
                     return Err(HostelLeaveError::DuplicateField { name });
                 }
+                if matches!(
+                    group.kind,
+                    FieldKind::CheckboxGroup | FieldKind::SingleCheckbox
+                ) && control.control != "checkbox"
+                {
+                    return Err(HostelLeaveError::DuplicateField { name });
+                }
                 group.required = group.required || required;
+                group.disabled = group.disabled && control.disabled;
                 group.options.push(FieldOption {
                     value: value.clone(),
                     label: option_label,
@@ -1183,7 +1339,14 @@ fn build_fields(raw: &RawForm) -> Result<Vec<HostelLeaveField>, HostelLeaveError
                     disabled: control.disabled,
                 });
                 if control.checked {
-                    group.prefilled.push(value);
+                    if group.kind == FieldKind::RadioGroup {
+                        // Last checked wins in a browser; keeping
+                        // both would fail validation on a form the
+                        // ERP itself served.
+                        group.prefilled = vec![value];
+                    } else {
+                        group.prefilled.push(value);
+                    }
                 }
                 continue;
             }
@@ -1294,7 +1457,11 @@ fn build_single_field(
     if hint.contains("captcha") {
         return Err(unknown("captcha"));
     }
-    if hint.contains("otp") {
+    // Token-shaped only: "footprint" contains "otp".
+    if hint
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|token| token == "otp" || token.starts_with("otp") || token.ends_with("otp"))
+    {
         return Err(unknown("otp"));
     }
 
@@ -1313,16 +1480,27 @@ fn build_single_field(
         }
         "select" => {
             for option in &control.options {
-                if option.selected && !option.value.is_empty() {
+                if option.selected && !option.disabled && !option.value.is_empty() {
                     prefilled.push(option.value.clone());
                 }
             }
+            if !control.multiple && prefilled.len() > 1 {
+                // Single-select: last selected wins in a browser.
+                prefilled = vec![prefilled.last().cloned().unwrap_or_default()];
+            }
             // Browser semantics: a single select with nothing
-            // marked selected submits its first option.
+            // marked selected submits its first enabled option.
+            // When an option IS marked selected — even a disabled
+            // or blank placeholder — that is the served choice;
+            // falling back to the first enabled option would
+            // apply for leave with a value nobody picked.
             if prefilled.is_empty()
                 && !control.multiple
-                && let Some(first) = control.options.first()
-                && !first.value.is_empty()
+                && !control.options.iter().any(|option| option.selected)
+                && let Some(first) = control
+                    .options
+                    .iter()
+                    .find(|option| !option.disabled && !option.value.is_empty())
             {
                 prefilled.push(first.value.clone());
             }
@@ -1384,16 +1562,30 @@ fn build_single_field(
                         .as_deref()
                         .and_then(date_format_from_hint)
                 });
+            // Whole-word "date" only: "candidate"/"update" are
+            // not date fields.
+            let says_date = |text: &str| {
+                // Whole-word "date", camelCase split too:
+                // `txtFromDate` is a date field even when its
+                // printed label is just "From".
+                let mut spaced = String::new();
+                let mut prev_lower = false;
+                for c in text.chars() {
+                    if c.is_ascii_uppercase() && prev_lower {
+                        spaced.push(' ');
+                    }
+                    prev_lower = c.is_ascii_lowercase() || c.is_ascii_digit();
+                    spaced.push(c);
+                }
+                spaced
+                    .to_ascii_lowercase()
+                    .split(|c: char| !c.is_ascii_alphanumeric())
+                    .any(|token| token == "date" || token == "dates")
+            };
             let date_like = printed.is_some()
-                || hint.contains("date")
-                || control
-                    .label
-                    .as_deref()
-                    .is_some_and(|label| label.to_ascii_lowercase().contains("date"))
-                || control
-                    .preceding_text
-                    .as_deref()
-                    .is_some_and(|text| text.to_ascii_lowercase().contains("date"));
+                || says_date(&hint)
+                || control.label.as_deref().is_some_and(says_date)
+                || control.preceding_text.as_deref().is_some_and(says_date);
             if date_like {
                 let format = match printed {
                     Some(format) => format,
@@ -1460,18 +1652,37 @@ pub enum FlowState {
 /// as the student will send it (option labels verbatim; a date
 /// shows ISO plus the printed format it travels in). Hidden
 /// fields never appear as rows — only their count is shown.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct SummaryRow {
     pub label: String,
     pub display: String,
 }
 
+impl fmt::Debug for SummaryRow {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SummaryRow")
+            .field("label", &self.label)
+            .field("display_chars", &self.display.chars().count())
+            .finish()
+    }
+}
+
 /// The confirmation the UI shows before the one POST.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ConfirmationSummary {
     pub rows: Vec<SummaryRow>,
     pub hidden_field_count: usize,
     pub submit_label: Option<String>,
+}
+
+impl fmt::Debug for ConfirmationSummary {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ConfirmationSummary")
+            .field("rows", &self.rows)
+            .field("hidden_field_count", &self.hidden_field_count)
+            .field("submit_label", &self.submit_label)
+            .finish()
+    }
 }
 
 /// Move-only proof that the student confirmed this exact
@@ -1507,6 +1718,10 @@ pub struct HostelLeaveFlow {
     state: FlowState,
     generation: u64,
     prepared: Option<Prepared>,
+    /// A permit is already minted for this preparation: minting
+    /// a second would let a pre-minted permit submit again after
+    /// a never-sent outcome without a fresh confirmation.
+    permit_minted: Cell<bool>,
 }
 
 impl fmt::Debug for HostelLeaveFlow {
@@ -1534,6 +1749,7 @@ impl HostelLeaveFlow {
             state: FlowState::Editing,
             generation: 0,
             prepared: None,
+            permit_minted: Cell::new(false),
         }
     }
 
@@ -1579,6 +1795,7 @@ impl HostelLeaveFlow {
         self.values.insert(name.to_string(), values);
         self.generation = self.generation.wrapping_add(1);
         self.prepared = None;
+        self.permit_minted.set(false);
         self.state = FlowState::Editing;
         Ok(())
     }
@@ -1632,6 +1849,7 @@ impl HostelLeaveFlow {
         }
         let fingerprint = fingerprint_pairs(&self.form.action, &pairs);
         self.prepared = Some(Prepared { pairs, fingerprint });
+        self.permit_minted.set(false);
         self.state = FlowState::AwaitingConfirmation;
         Ok(ConfirmationSummary {
             rows,
@@ -1645,10 +1863,14 @@ impl HostelLeaveFlow {
     pub fn confirmation_permit(&self) -> Result<ConfirmationPermit, HostelLeaveError> {
         match self.state {
             FlowState::AwaitingConfirmation => {
+                if self.permit_minted.get() {
+                    return Err(HostelLeaveError::StaleConfirmation);
+                }
                 let prepared = self
                     .prepared
                     .as_ref()
                     .ok_or(HostelLeaveError::StaleConfirmation)?;
+                self.permit_minted.set(true);
                 Ok(ConfirmationPermit {
                     generation: self.generation,
                     fingerprint: prepared.fingerprint,
@@ -1716,6 +1938,15 @@ fn validate_field(
                     "{label} is longer than the ERP allows ({max} characters)"
                 ));
             }
+            if field.pattern.is_some() && !field.readonly && !value.trim().is_empty() {
+                // The page prints a pattern rule this code cannot
+                // evaluate; submitting anyway would send a value
+                // the browser would have blocked, with a summary
+                // claiming it validated.
+                return Err(format!(
+                    "{label} carries a format rule the app cannot verify; submit on the ERP"
+                ));
+            }
             if field.kind == FieldKind::Email && !value.trim().is_empty() {
                 let mut parts = value.trim().split('@');
                 let (local, domain) = (parts.next(), parts.next());
@@ -1739,6 +1970,17 @@ fn validate_field(
             }
             let (year, month, day) = parse_iso_date(&value)
                 .ok_or_else(|| format!("{label} is not a real calendar date"))?;
+            let iso = format!("{year:04}-{month:02}-{day:02}");
+            if let Some(min) = field.min.as_deref().filter(|m| parse_iso_date(m).is_some())
+                && iso.as_str() < min
+            {
+                return Err(format!("{label} must be on or after {min}"));
+            }
+            if let Some(max) = field.max.as_deref().filter(|m| parse_iso_date(m).is_some())
+                && iso.as_str() > max
+            {
+                return Err(format!("{label} must be on or before {max}"));
+            }
             let printed = format.render(year, month, day);
             let display = if printed == value.trim() {
                 printed.clone()
@@ -1772,6 +2014,11 @@ fn validate_field(
                 .trim()
                 .parse()
                 .map_err(|_| format!("{label} must be a number"))?;
+            if !number.is_finite() {
+                // "NaN"/"inf" parse as f64 but a browser number
+                // field would never submit them.
+                return Err(format!("{label} must be a number"));
+            }
             if let Some(min) = field.min.as_deref().and_then(|m| m.parse::<f64>().ok())
                 && number < min
             {
@@ -1781,6 +2028,22 @@ fn validate_field(
                 && number > max
             {
                 return Err(format!("{label} must be at most {max}"));
+            }
+            if let Some(step) = field
+                .step
+                .as_deref()
+                .and_then(|m| m.parse::<f64>().ok())
+                .filter(|step| *step > 0.0)
+            {
+                let base = field
+                    .min
+                    .as_deref()
+                    .and_then(|m| m.parse::<f64>().ok())
+                    .unwrap_or(0.0);
+                let steps = (number - base) / step;
+                if (steps - steps.round()).abs() > 1e-9 {
+                    return Err(format!("{label} must be in steps of {step}"));
+                }
             }
             Ok((vec![(field.name.clone(), value.clone())], value))
         }
@@ -1794,10 +2057,19 @@ fn validate_field(
             }
             let mut pairs = Vec::new();
             let mut displays = Vec::new();
-            if chosen.is_empty() {
+            if chosen.is_empty()
+                && !multiple
+                && field.options.iter().any(|option| option.value.is_empty())
+            {
                 pairs.push((field.name.clone(), String::new()));
             }
             for value in chosen {
+                if pairs
+                    .iter()
+                    .any(|(_, sent): &(String, String)| sent == value)
+                {
+                    return Err(format!("{label}: duplicate choice"));
+                }
                 let option = field
                     .options
                     .iter()
@@ -1875,6 +2147,9 @@ fn validate_field(
                     if option.is_none_or(|option| option.value != value) {
                         return Err(format!("{label}: that choice is not offered by the ERP"));
                     }
+                    if option.is_some_and(|option| option.disabled) {
+                        return Err(format!("{label}: that choice is disabled by the ERP"));
+                    }
                     let display =
                         option.map_or_else(|| "Yes".to_string(), |option| option.label.clone());
                     Ok((vec![(field.name.clone(), value)], display))
@@ -1912,6 +2187,12 @@ async fn hop<T: Transport>(
         .resolve(&origin.url_for_path("/"), &request.url)
         .ok_or(HopFailure::OffPin)?;
     request.url = pinned;
+    request.headers.retain(|(name, _)| {
+        !matches!(
+            name.to_ascii_lowercase().as_str(),
+            "cookie" | "host" | "content-length" | "transfer-encoding"
+        )
+    });
     let path = origin.path_of(&request.url);
     if let Some(cookie) = jar.cookie_header(origin.scheme(), origin.host(), &path, now_unix) {
         request.headers.push(("Cookie".to_string(), cookie));
@@ -1954,6 +2235,7 @@ pub async fn fetch_form<T: Transport>(
     let mut current = origin
         .resolve(&origin.url_for_path("/"), menu_href)
         .ok_or(HostelLeaveError::OffPinAction)?;
+    let mut last_status = 0u16;
     for _ in 0..=MAX_REDIRECT_HOPS {
         let response = hop(
             transport,
@@ -1965,12 +2247,13 @@ pub async fn fetch_form<T: Transport>(
         .await
         .map_err(|failure| match failure {
             HopFailure::NeverSent => HostelLeaveError::NeverSent,
-            HopFailure::SentUnknown => HostelLeaveError::OutcomeUnknown {
-                reason: "the leave page could not be read".to_string(),
-            },
+            // A page GET that fails mid-read submitted nothing;
+            // OutcomeUnknown is reserved for the application POST.
+            HopFailure::SentUnknown => HostelLeaveError::PageUnreadable,
             HopFailure::OffPin => HostelLeaveError::OffPinAction,
         })?;
-        if (300..400).contains(&response.status) {
+        last_status = response.status;
+        if matches!(response.status, 301 | 302 | 303 | 307 | 308) {
             let Some(location) = response.header("location").map(str::to_string) else {
                 return Err(HostelLeaveError::HttpStatus {
                     status: response.status,
@@ -1994,7 +2277,9 @@ pub async fn fetch_form<T: Transport>(
             .ok_or(HostelLeaveError::HttpStatus { status: 200 })?;
         return discover_form(&html, &current, origin);
     }
-    Err(HostelLeaveError::HttpStatus { status: 302 })
+    Err(HostelLeaveError::HttpStatus {
+        status: last_status,
+    })
 }
 
 /// What a completed submit proved. Anything unproven is an
@@ -2019,6 +2304,7 @@ pub async fn submit<T: Transport>(
     now_unix: u64,
 ) -> Result<SubmitOutcome, HostelLeaveError> {
     if flow.mode == HostelLeaveMode::Demo {
+        flow.permit_minted.set(false);
         return Err(HostelLeaveError::DemoDisabled);
     }
     match flow.state {
@@ -2035,6 +2321,7 @@ pub async fn submit<T: Transport>(
         .ok_or(HostelLeaveError::StaleConfirmation)?;
     if permit.generation != flow.generation || permit.fingerprint != prepared.fingerprint {
         flow.prepared = Some(prepared);
+        flow.permit_minted.set(false);
         return Err(HostelLeaveError::StaleConfirmation);
     }
     flow.state = FlowState::Submitting;
@@ -2055,6 +2342,7 @@ pub async fn submit<T: Transport>(
             // confirmation may be tapped again.
             request.body.fill(0);
             flow.prepared = Some(prepared);
+            flow.permit_minted.set(false);
             flow.state = FlowState::AwaitingConfirmation;
             return Err(HostelLeaveError::NeverSent);
         }
@@ -2068,6 +2356,7 @@ pub async fn submit<T: Transport>(
         Err(HopFailure::OffPin) => {
             request.body.fill(0);
             flow.prepared = Some(prepared);
+            flow.permit_minted.set(false);
             flow.state = FlowState::AwaitingConfirmation;
             return Err(HostelLeaveError::OffPinAction);
         }
@@ -2089,7 +2378,13 @@ async fn classify_submit_response<T: Transport>(
     // hop leaves the outcome unknown: the POST already happened.
     let mut current = flow.form.action.clone();
     for _ in 0..MAX_POST_REDIRECT_HOPS {
-        if !(300..400).contains(&response.status) {
+        if matches!(response.status, 307 | 308) {
+            flow.state = FlowState::OutcomeUnknown;
+            return Err(HostelLeaveError::OutcomeUnknown {
+                reason: "the ERP redirected in a way that would repeat the application".to_string(),
+            });
+        }
+        if !matches!(response.status, 301 | 302 | 303) {
             break;
         }
         let Some(location) = response.header("location").map(str::to_string) else {
@@ -2169,7 +2464,17 @@ async fn classify_submit_response<T: Transport>(
         "failed",
         "error",
     ];
-    let success = SUCCESS.iter().any(|marker| text.contains(marker));
+    // "not successfully submitted" contains the success marker;
+    // a negation anywhere near it is never a success claim.
+    let negated = [
+        "not successfully",
+        "n't successfully",
+        "not submitted",
+        "n't submitted",
+    ]
+    .iter()
+    .any(|marker| text.contains(marker));
+    let success = !negated && SUCCESS.iter().any(|marker| text.contains(marker));
     let rejection = REJECTION.iter().any(|marker| text.contains(marker));
     match (success, rejection) {
         (true, false) => {

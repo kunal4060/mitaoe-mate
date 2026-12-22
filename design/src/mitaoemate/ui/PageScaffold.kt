@@ -3,6 +3,7 @@ package mitaoemate.ui
 import mitaoemate.data.toasts
 import mitaoemate.data.AppStore
 import mitaoemate.data.rejected
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.drop
 import androidx.compose.runtime.*
@@ -23,6 +24,7 @@ import mitaoemate.core.PausedScope
 import mitaoemate.core.StatusFixAction
 import mitaoemate.data.PageState
 import mitaoemate.data.ProblemKind
+import mitaoemate.platform.isMissingPlatformApi
 
 /**
  * Every screen's states in one place. [PageState.Loading]: [loading] (a skeleton). [PageState.Ready]:
@@ -62,16 +64,38 @@ fun <T> PageScaffold(
         if (!busy) {
             busy = true
             scope.launch {
-            try { latestOnRefresh() } finally { busy = false }
-            // Pulls and retries only: the student asked, so the result is felt.
-            when (val now = latest) {
-                is PageState.Ready -> when (val a = now.activity) {
-                    is PageActivity.Stale -> if (a.problem.toasts) haptics.reject()
-                    PageActivity.Idle, is PageActivity.Refreshing -> haptics.confirm()
+                // onRefresh handles its own errors into state, but attempt()
+                // there rethrows a missing-platform-API Error: uncaught in
+                // this launch it crashed the app on a pull. That (and any
+                // ordinary Exception that escaped) is a failed refresh.
+                var threw = false
+                try {
+                    latestOnRefresh()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    if (e !is Exception && !e.isMissingPlatformApi()) throw e
+                    threw = true
+                } finally { busy = false }
+                if (threw) { haptics.reject(); return@launch }
+                // [latest] only updates on recomposition, which lands a frame or
+                // two after the refresh returns (the snapshot is posted to Main,
+                // then the next frame recomposes): reading it now buzzed the
+                // pre-refresh state — confirm on a failed pull, reject on a
+                // successful retry. Wait for that recomposition to land.
+                repeat(2) { withFrameNanos {} }
+                // Pulls and retries only: the student asked, so the result is felt.
+                // Still Refreshing means another fetch owns the outcome: unknown,
+                // so no buzz rather than a success buzz for a result not in yet.
+                when (val now = latest) {
+                    is PageState.Ready -> when (val a = now.activity) {
+                        is PageActivity.Stale -> if (a.problem.toasts) haptics.reject()
+                        PageActivity.Idle -> haptics.confirm()
+                        is PageActivity.Refreshing -> {}
+                    }
+                    is PageState.Failed -> if (now.problem.toasts) haptics.reject()
+                    is PageState.Loading -> {}
                 }
-                is PageState.Failed -> if (now.problem.toasts) haptics.reject()
-                is PageState.Loading -> {}
-            }
             }
         }
     }
@@ -88,7 +112,8 @@ fun <T> PageScaffold(
     val readyContent: @Composable (PageState.Ready<T>, Modifier) -> Unit = { s, boxModifier ->
         val ready: @Composable () -> Unit = {
             // Each new failure once, as a toast: "Sign in" when the account needs it, else Retry.
-            // Only for refreshes the student asked for (unless "Show background errors"); an
+            // Only for refreshes the student asked for (unless "Show background
+            // errors"): showToast(problem) itself drops the rest via toasts.
             val signIn = LocalSignIn.current
             val activity = s.activity
             LaunchedEffect((activity as? PageActivity.Stale)?.problem) {

@@ -91,31 +91,62 @@ impl MockVtop {
             while let Ok((mut socket, _)) = listener.accept().await {
                 let mock = mock.clone();
                 tokio::spawn(async move {
+                    // Frame by Content-Length: one `read` is not one
+                    // request — a form post split across packets was
+                    // answered (and counted) as two partial requests.
+                    let mut pending: Vec<u8> = Vec::new();
                     let mut buffer = vec![0u8; 16 * 1024];
                     while let Ok(read) = socket.read(&mut buffer).await {
                         if read == 0 {
                             return;
                         }
-                        let request = String::from_utf8_lossy(&buffer[..read]).to_string();
-                        let path = request.split_whitespace().nth(1).unwrap_or("/").to_string();
-                        *mock.hits.lock().unwrap().entry(path.clone()).or_default() += 1;
-                        let body = request.split_once("\r\n\r\n").map_or("", |(_, b)| b);
-                        mock.sent
-                            .lock()
-                            .unwrap()
-                            .push((path.clone(), body.to_string()));
-                        let (status, body) = respond(&path);
-                        let kind = if body.starts_with("%PDF") {
-                            "application/pdf"
-                        } else {
-                            "text/html"
-                        };
-                        let response = format!(
-                            "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n\r\n{body}",
-                            body.len()
-                        );
-                        if socket.write_all(response.as_bytes()).await.is_err() {
-                            return;
+                        pending.extend_from_slice(&buffer[..read]);
+                        loop {
+                            let Some(header_end) = pending
+                                .windows(4)
+                                .position(|window| window == b"\r\n\r\n")
+                            else {
+                                break;
+                            };
+                            let content_length =
+                                String::from_utf8_lossy(&pending[..header_end])
+                                    .lines()
+                                    .find_map(|line| {
+                                        let (name, value) = line.split_once(':')?;
+                                        name.eq_ignore_ascii_case("content-length")
+                                            .then(|| value.trim().parse::<usize>().ok())
+                                            .flatten()
+                                    })
+                                    .unwrap_or(0);
+                            let request_len = header_end + 4 + content_length;
+                            if pending.len() < request_len {
+                                break;
+                            }
+                            let request_bytes: Vec<u8> =
+                                pending.drain(..request_len).collect();
+                            let request =
+                                String::from_utf8_lossy(&request_bytes).to_string();
+                            let path =
+                                request.split_whitespace().nth(1).unwrap_or("/").to_string();
+                            *mock.hits.lock().unwrap().entry(path.clone()).or_default() += 1;
+                            let body = request.split_once("\r\n\r\n").map_or("", |(_, b)| b);
+                            mock.sent
+                                .lock()
+                                .unwrap()
+                                .push((path.clone(), body.to_string()));
+                            let (status, body) = respond(&path);
+                            let kind = if body.starts_with("%PDF") {
+                                "application/pdf"
+                            } else {
+                                "text/html"
+                            };
+                            let response = format!(
+                                "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n\r\n{body}",
+                                body.len()
+                            );
+                            if socket.write_all(response.as_bytes()).await.is_err() {
+                                return;
+                            }
                         }
                     }
                 });
@@ -365,5 +396,52 @@ async fn weekend_cancel_and_pass() {
     // Signing out drops the cached lists.
     core.sign_out_here("f");
     assert!(!dir.join(PAGES).exists());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn applying_without_a_saved_form_sends_nothing() {
+    // No form was ever fetched, so the date rules (past leaving, return
+    // before leaving, weekend weekday / how far ahead) cannot be checked
+    // locally, and vtop-client's fresh-form check does not cover them:
+    // nothing may reach VTOP.
+    let mock = MockVtop::default();
+    let (core, dir) = core_on(&mock, "no-saved-form").await;
+    let (today, _) = core.ist_now();
+    let leave = GeneralOutingForm {
+        place: "Home".into(),
+        purpose: "Visit".into(),
+        leaving: OutingMoment {
+            day: today - 1,
+            minute: 360,
+        },
+        returning: OutingMoment {
+            day: today - 2,
+            minute: 20 * 60,
+        },
+    };
+    assert!(
+        core.apply_general_outing("f".into(), leave.clone())
+            .await
+            .is_err()
+    );
+    assert!(core.apply_vacation_outing("f".into(), leave).await.is_err());
+    assert!(
+        core.apply_weekend_outing(
+            "f".into(),
+            WeekendOutingForm {
+                place: "Vijayawada".into(),
+                purpose: "Movie".into(),
+                day: today + 365,
+                slot: "9:30 AM- 3:30PM".into(),
+                contact: "9876543210".into(),
+            },
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(mock.hits("/vtop/hostel/saveGeneralOutingForm"), 0);
+    assert_eq!(mock.hits("/vtop/hostel/saveVacationForm"), 0);
+    assert_eq!(mock.hits("/vtop/hostel/saveOutingForm"), 0);
     let _ = fs::remove_dir_all(&dir);
 }

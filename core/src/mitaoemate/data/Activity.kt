@@ -31,16 +31,33 @@ object Activity {
     val offline: Boolean get() = latestFinished?.problem?.kind == ProblemKind.OFFLINE
 
     suspend fun <T> track(label: String, flow: String, block: suspend () -> T): T {
-        val core = AppCore.await()
+        // Awaited inside the same containment as trackStart below: a terminal
+        // boot failure completing await() with its Error stopped the block
+        // from ever running, though tracking is only observability — the
+        // block (which may have a local fallback) must get its own chance
+        // and fail, if it must, on its own terms. Cancellation still
+        // cancels: failBoot converts a boot CancellationException, so one
+        // arriving here is the caller's.
+        val core = try {
+            AppCore.await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            Log.warn("activity", "track unavailable: ${e::class.simpleName}", flow)
+            null
+        }
         // Tracking is observability, never the work: a start/end that throws (the
         // push into the shell rides these calls) must not stop the block, mask its
         // failure, or turn its success into a failure the caller retries. Logged
         // by class only, like the other housekeeping paths.
         val id = try {
-            core.trackStart(flow, label)
-        } catch (e: CancellationException) {
-            throw e
+            core?.trackStart(flow, label)
         } catch (e: Throwable) {
+            // No CancellationException carve-out: trackStart/trackEnd are
+            // non-suspending, so one thrown here is the native call's own,
+            // not the caller's cancellation (a cancelled caller still
+            // cancels at the block's first suspension) — rethrowing it
+            // stopped the block, or turned its success into a cancellation.
             // Throwable, not Exception: a native-load Error from the shell push
             // must not stop the block either (as enforceStoreCap's housekeeping).
             Log.warn("activity", "track start failed: ${e::class.simpleName}", flow)
@@ -49,9 +66,7 @@ object Activity {
         fun end(make: () -> TrackEnd) {
             val trackId = id ?: return
             try {
-                core.trackEnd(flow, trackId, make())
-            } catch (e: CancellationException) {
-                throw e
+                core?.trackEnd(flow, trackId, make())
             } catch (e: Throwable) {
                 Log.warn("activity", "track end failed: ${e::class.simpleName}", flow)
             }

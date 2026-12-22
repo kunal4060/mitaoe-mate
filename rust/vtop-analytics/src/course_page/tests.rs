@@ -86,6 +86,15 @@ fn courses_group_by_code_in_vtop_order() {
         update_time: 9,
     });
     assert_eq!(page.groups.len(), 2);
+    // A blank first title does not leave the group untitled.
+    let mut blank = course("1", "CSE2001", "ETH");
+    blank.title = "  ".into();
+    let page = CoursePage::from(CoursePageCourses {
+        semester_id: "AP1".into(),
+        courses: vec![blank, course("2", "CSE2001", "ELA")],
+        update_time: 9,
+    });
+    assert_eq!(page.groups[0].title, "CSE2001 title");
 }
 
 #[test]
@@ -172,9 +181,9 @@ fn a_plan_for_another_class_is_not_attached() {
         semester_id: "AP1".into(),
         class: class(class_id, "Dr. Rao", "A1"),
         course_id: String::new(),
-        all_materials_path: String::new(),
-        general_materials_path: String::new(),
-        syllabus_path: String::new(),
+        all_materials_path: " /all ".into(),
+        general_materials_path: " /general ".into(),
+        syllabus_path: " /syllabus ".into(),
         has_course_plan: true,
         lectures: Vec::new(),
         update_time: 50,
@@ -182,8 +191,14 @@ fn a_plan_for_another_class_is_not_attached() {
     view.add_plan(detail("C2"));
     assert!(view.plan.is_none());
     assert_eq!(view.updated_at, 100);
-    view.add_plan(detail("C1"));
-    assert_eq!(view.plan.map(|plan| plan.class_id), Some("C1".to_string()));
+    view.add_plan(detail(" C1 "));
+    // Padded ids/paths are trimmed: a padded download path is a
+    // broken link and a padded id never matches the selected one.
+    let plan = view.plan.as_ref().unwrap();
+    assert_eq!(plan.class_id, "C1");
+    assert_eq!(plan.syllabus_path, "/syllabus");
+    assert_eq!(plan.general_materials_path, "/general");
+    assert_eq!(plan.all_materials_path, "/all");
     assert_eq!(view.updated_at, 50);
     // Nothing selected: a named plan belongs to no shown section.
     view.selected = None;

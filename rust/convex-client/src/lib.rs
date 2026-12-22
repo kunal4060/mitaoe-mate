@@ -38,12 +38,29 @@ pub(crate) fn sanitize_for_log(text: &str, max_chars: usize) -> String {
                     c,
                     // U+2028/U+2029 are not `char::is_control`, yet they
                     // break log lines in viewers that honour them; the
-                    // bidi marks reorder text like the embedding controls.
-                    '\u{061c}'
-                        | '\u{200e}'..='\u{200f}'
+                    // bidi marks reorder text like the embedding controls;
+                    // the zero-width, word-joiner, soft-hyphen, variation
+                    // selector and tag characters hide text outright.
+                    '\u{00ad}'
+                        | '\u{034f}'
+                        | '\u{061c}'
+                        | '\u{115f}'..='\u{1160}'
+                        | '\u{17b4}'..='\u{17b5}'
+                        | '\u{180e}'
+                        | '\u{200b}'..='\u{200f}'
                         | '\u{2028}'..='\u{202e}'
-                        | '\u{2066}'..='\u{2069}'
+                        | '\u{2060}'..='\u{2064}'
+                        | '\u{2066}'..='\u{206f}'
+                        | '\u{3164}'
+                        | '\u{fe00}'..='\u{fe0f}'
                         | '\u{feff}'
+                        | '\u{ffa0}'
+                        | '\u{fff9}'..='\u{fffb}'
+                        | '\u{1bca0}'..='\u{1bca3}'
+                        | '\u{1d173}'..='\u{1d17a}'
+                        | '\u{e0000}'..='\u{e0001}'
+                        | '\u{e0020}'..='\u{e007f}'
+                        | '\u{e0100}'..='\u{e01ef}'
                 )
             {
                 ' '

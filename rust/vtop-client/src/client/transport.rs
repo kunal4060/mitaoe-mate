@@ -33,7 +33,12 @@ pub struct Hop {
 impl fmt::Debug for Hop {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let url = super::strip_query(&self.url);
-        write!(formatter, "Hop({} {url})", self.method)
+        let method: String = self
+            .method
+            .chars()
+            .map(|c| if c.is_control() { '\u{fffd}' } else { c })
+            .collect();
+        write!(formatter, "Hop({method} {url})")
     }
 }
 
@@ -158,7 +163,11 @@ impl HopResponse {
         match &mut self.body {
             Body::Whole(bytes) if bytes.is_empty() => Ok(None),
             Body::Whole(bytes) => Ok(Some(std::mem::take(bytes))),
-            Body::Saved(_) => Ok(None),
+            // The body is in the download file, not here: reporting an
+            // empty body would let a caller parse/save nothing as success.
+            Body::Saved(_) => Err(TransportError::Other(
+                "response body was saved to a file".to_string(),
+            )),
             #[cfg(feature = "reqwest")]
             Body::Stream(response) => Ok(response.chunk().await?.map(|bytes| bytes.to_vec())),
         }
@@ -168,7 +177,9 @@ impl HopResponse {
     pub async fn bytes(self) -> Result<Vec<u8>, TransportError> {
         match self.body {
             Body::Whole(bytes) => Ok(bytes),
-            Body::Saved(_) => Ok(Vec::new()),
+            Body::Saved(_) => Err(TransportError::Other(
+                "response body was saved to a file".to_string(),
+            )),
             #[cfg(feature = "reqwest")]
             Body::Stream(response) => Ok(response.bytes().await?.to_vec()),
         }
@@ -255,7 +266,7 @@ impl Transport for Reqwest {
     fn send(&self, hop: Hop) -> HopFuture<'_> {
         Box::pin(async move {
             let method = reqwest::Method::from_bytes(hop.method.as_bytes())
-                .map_err(|_| TransportError::Other(format!("bad method {}", hop.method)))?;
+                .map_err(|_| TransportError::Other("bad method".to_string()))?;
             // The connect timeout is the client's (one client per timeout pair).
             let mut builder = self
                 .0

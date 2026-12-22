@@ -65,6 +65,7 @@
 //! scripted mock transport — a real submit is the student's own
 //! confirmed tap in the app, never a test.
 
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use erp_proto::http::{MAX_RESPONSE_BODY_BYTES, Request};
@@ -182,6 +183,11 @@ pub struct RegistrationForm {
     /// option and never submitted; captured behaviour must
     /// confirm what it does in the portal before any UI mimics it.
     pub has_header_select_all: bool,
+    /// A submit control was served (named or not). Zero means a
+    /// JS-driven submit this seam cannot reproduce: discovery
+    /// still succeeds so already-registered/closed state can be
+    /// shown, but preparing a confirmation refuses.
+    pub has_submit_control: bool,
     payload_order: Vec<PayloadSlot>,
 }
 
@@ -263,6 +269,10 @@ pub enum RegistrationRefusal {
     DisabledOptionSelected,
     #[error("selection picks two values of one radio group; a browser could not send that")]
     RadioConflict,
+    #[error(
+        "selection picks nothing from a served select; a browser would send its current option, so the choice must be explicit"
+    )]
+    SelectChoiceRequired,
     #[error("confirmation does not match the summary that was displayed; re-confirm")]
     ConfirmationMismatch,
     #[error("this attempt was already confirmed; one confirmation is one submit")]
@@ -289,6 +299,7 @@ const PAYMENT_SIGNALS: &[&str] = &[
 fn has_payment_signal(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     PAYMENT_SIGNALS.iter().any(|signal| lower.contains(signal))
+        || crate::improvement_exam::payment_signal(text).is_some()
 }
 
 #[derive(Default)]
@@ -317,6 +328,41 @@ struct RawForm {
     payload_order: Vec<PayloadSlot>,
 }
 
+fn push_select_option(
+    form: &mut RawForm,
+    sel_name: Option<String>,
+    sel_disabled: bool,
+    sel_id: Option<String>,
+    opt: (Option<String>, bool, bool, String),
+    open_row: &Option<Vec<String>>,
+    row_count: usize,
+) {
+    let (value, disabled, selected, text) = opt;
+    let label = collapse(&text);
+    // A placeholder option (explicit empty value) is the
+    // "choose…" prompt, not a registrable choice; it is never
+    // offered. An option with no value attribute submits its
+    // label text in a browser, so that one is verbatim.
+    if value.as_deref() == Some("") {
+        return;
+    }
+    if value.is_none() && label.is_empty() {
+        return;
+    }
+    let id = form.options.len();
+    form.options.push(RawOption {
+        field_name: sel_name,
+        value: value.unwrap_or_else(|| label.clone()),
+        label: (!label.is_empty()).then_some(label),
+        control: ControlKind::Select,
+        disabled: disabled || sel_disabled,
+        initially_selected: selected,
+        element_id: sel_id,
+        row_index: open_row.as_ref().map(|_| row_count),
+    });
+    form.payload_order.push(PayloadSlot::Option(id));
+}
+
 /// Read the registration form from a served page, verbatim.
 ///
 /// `page_url` is where the page came from (the menu-label
@@ -333,7 +379,13 @@ pub fn discover_registration_form(
     origin: &Origin,
     kind: RegistrationKind,
 ) -> Result<RegistrationForm, RegistrationRefusal> {
-    let events = scan(html);
+    let mut events = scan(html);
+    // Browsers close unclosed option/select/form at EOF.
+    for name in ["option", "select", "label", "form"] {
+        events.push(Event::EndTag {
+            name: name.to_string(),
+        });
+    }
     // A "Pay Now" affordance anywhere on the page refuses the
     // whole page. (The word "payment" alone does not: the served
     // menu itself lists Online Payment / Payment History, which
@@ -358,6 +410,10 @@ pub fn discover_registration_form(
     // Select/option context.
     let mut open_select: Option<(Option<String>, bool, Option<String>)> = None;
     let mut open_option: Option<(Option<String>, bool, bool, String)> = None;
+    // Disabled fieldset/optgroup stacks: controls inside them are
+    // not submitted/choosable in a browser.
+    let mut fieldset_disabled: Vec<bool> = Vec::new();
+    let mut optgroup_disabled: Vec<bool> = Vec::new();
 
     let finish_row = |rows: &mut Vec<Vec<String>>, open_row: &mut Option<Vec<String>>| {
         if let Some(cells) = open_row.take() {
@@ -368,8 +424,10 @@ pub fn discover_registration_form(
     for event in &events {
         match event {
             Event::StartTag { name, .. } if name == "form" => {
-                if let Some(form) = current.take() {
-                    forms.push(form);
+                if current.is_some() {
+                    // Browsers ignore a nested <form> start tag;
+                    // its controls belong to the outer form.
+                    continue;
                 }
                 let mut form = RawForm {
                     action: event.attr("action").map(str::to_string),
@@ -395,9 +453,37 @@ pub fn discover_registration_form(
                 current = Some(form);
             }
             Event::EndTag { name } if name == "form" => {
+                if let (Some(form), Some((sel_name, sel_disabled, sel_id)), Some(opt)) =
+                    (current.as_mut(), open_select.clone(), open_option.take())
+                {
+                    push_select_option(
+                        form,
+                        sel_name,
+                        sel_disabled,
+                        sel_id,
+                        opt,
+                        &open_row,
+                        rows.len(),
+                    );
+                }
+                open_select = None;
+                open_label = None;
+                in_header_cell = false;
                 if let Some(form) = current.take() {
                     forms.push(form);
                 }
+            }
+            Event::StartTag { name, .. } if name == "fieldset" => {
+                fieldset_disabled.push(event.attr("disabled").is_some());
+            }
+            Event::EndTag { name } if name == "fieldset" => {
+                fieldset_disabled.pop();
+            }
+            Event::StartTag { name, .. } if name == "optgroup" => {
+                optgroup_disabled.push(event.attr("disabled").is_some());
+            }
+            Event::EndTag { name } if name == "optgroup" => {
+                optgroup_disabled.pop();
             }
             Event::StartTag { name, .. } if name == "label" => {
                 open_label = Some((
@@ -465,21 +551,65 @@ pub fn discover_registration_form(
                     if event.attr("onchange").is_some() {
                         form.script_driven = Some("select onchange handler");
                     }
+                    // Nested <select> closes the open one.
+                    if let (Some((sel_name, sel_disabled, sel_id)), Some(opt)) =
+                        (open_select.clone(), open_option.take())
+                    {
+                        push_select_option(
+                            form,
+                            sel_name,
+                            sel_disabled,
+                            sel_id,
+                            opt,
+                            &open_row,
+                            rows.len(),
+                        );
+                    }
                     open_select = Some((
                         event.attr("name").map(str::to_string),
-                        event.attr("disabled").is_some(),
+                        event.attr("disabled").is_some()
+                            || fieldset_disabled.iter().any(|d| *d),
                         event.attr("id").map(str::to_string),
                     ));
                 }
             }
             Event::EndTag { name } if name == "select" => {
+                if let (Some(form), Some((sel_name, sel_disabled, sel_id)), Some(opt)) =
+                    (current.as_mut(), open_select.clone(), open_option.take())
+                {
+                    push_select_option(
+                        form,
+                        sel_name,
+                        sel_disabled,
+                        sel_id,
+                        opt,
+                        &open_row,
+                        rows.len(),
+                    );
+                }
                 open_select = None;
             }
             Event::StartTag { name, .. } if name == "option" => {
                 if open_select.is_some() {
+                    // An unclosed previous <option> ends here in a
+                    // browser; finish it instead of dropping it.
+                    if let (Some(form), Some((sel_name, sel_disabled, sel_id)), Some(opt)) =
+                        (current.as_mut(), open_select.clone(), open_option.take())
+                    {
+                        push_select_option(
+                            form,
+                            sel_name,
+                            sel_disabled,
+                            sel_id,
+                            opt,
+                            &open_row,
+                            rows.len(),
+                        );
+                    }
                     open_option = Some((
                         event.attr("value").map(str::to_string),
-                        event.attr("disabled").is_some(),
+                        event.attr("disabled").is_some()
+                            || optgroup_disabled.iter().any(|d| *d),
                         event.attr("selected").is_some(),
                         String::new(),
                     ));
@@ -489,26 +619,15 @@ pub fn discover_registration_form(
                 if let (Some(form), Some((sel_name, sel_disabled, sel_id)), Some(opt)) =
                     (current.as_mut(), open_select.clone(), open_option.take())
                 {
-                    let (value, disabled, selected, text) = opt;
-                    let label = collapse(&text);
-                    // A placeholder option (empty value) is the
-                    // "choose…" prompt, not a registrable choice;
-                    // it is never offered and never submitted as a
-                    // selection. Any other option is verbatim.
-                    if value.as_deref().is_some_and(|v| !v.is_empty()) || !label.is_empty() {
-                        let id = form.options.len();
-                        form.options.push(RawOption {
-                            field_name: sel_name,
-                            value: value.unwrap_or_else(|| label.clone()),
-                            label: (!label.is_empty()).then_some(label),
-                            control: ControlKind::Select,
-                            disabled: disabled || sel_disabled,
-                            initially_selected: selected,
-                            element_id: sel_id,
-                            row_index: open_row.as_ref().map(|_| rows.len()),
-                        });
-                        form.payload_order.push(PayloadSlot::Option(id));
-                    }
+                    push_select_option(
+                        form,
+                        sel_name,
+                        sel_disabled,
+                        sel_id,
+                        opt,
+                        &open_row,
+                        rows.len(),
+                    );
                 }
             }
             Event::StartTag { name, .. } if name == "input" => {
@@ -517,9 +636,20 @@ pub fn discover_registration_form(
                     if event.attr("onclick").is_some() && input_type != "reset" {
                         form.script_driven = Some("input onclick handler");
                     }
+                    let control_disabled = event.attr("disabled").is_some()
+                        || fieldset_disabled.iter().any(|d| *d);
+                    if matches!(input_type.as_str(), "submit" | "image")
+                        && ["formaction", "formmethod", "formenctype"]
+                            .iter()
+                            .any(|attr| event.attr(attr).is_some())
+                    {
+                        form.unrecognised = Some("submit formaction override");
+                    }
                     match input_type.as_str() {
                         "hidden" => {
-                            if let Some(field) = event.attr("name") {
+                            if !control_disabled
+                                && let Some(field) = event.attr("name").filter(|n| !n.is_empty())
+                            {
                                 let idx = form.hidden.len();
                                 form.hidden.push((
                                     field.to_string(),
@@ -554,7 +684,7 @@ pub fn discover_registration_form(
                                     } else {
                                         ControlKind::Checkbox
                                     },
-                                    disabled: event.attr("disabled").is_some(),
+                                    disabled: control_disabled,
                                     initially_selected: event.attr("checked").is_some(),
                                     element_id: event.attr("id").map(str::to_string),
                                     row_index: open_row.as_ref().map(|_| rows.len()),
@@ -565,8 +695,13 @@ pub fn discover_registration_form(
                                 }
                             }
                         }
+                        "submit" | "image" if control_disabled => {}
                         "submit" | "image" => {
-                            let label = event.attr("value").unwrap_or_default().to_string();
+                            let label = event
+                                .attr("value")
+                                .or_else(|| event.attr("alt"))
+                                .unwrap_or_default()
+                                .to_string();
                             if has_payment_signal(&label) {
                                 form.identity_text.push_str(" payment");
                             }
@@ -583,8 +718,26 @@ pub fn discover_registration_form(
             }
             Event::StartTag { name, .. } if name == "button" => {
                 if let Some(form) = current.as_mut() {
+                    if event.attr("onclick").is_some() {
+                        form.script_driven = Some("button onclick handler");
+                    }
+                    if event
+                        .attr("value")
+                        .is_some_and(|value| has_payment_signal(value))
+                    {
+                        form.identity_text.push_str(" payment");
+                    }
+                    if ["formaction", "formmethod", "formenctype"]
+                        .iter()
+                        .any(|attr| event.attr(attr).is_some())
+                    {
+                        form.unrecognised = Some("submit formaction override");
+                    }
                     let button_type = event.attr("type").unwrap_or("submit").to_ascii_lowercase();
-                    if button_type == "submit" {
+                    if button_type == "submit"
+                        && event.attr("disabled").is_none()
+                        && !fieldset_disabled.iter().any(|d| *d)
+                    {
                         form.submits.push(event.attr("name").map(|n| {
                             (
                                 n.to_string(),
@@ -658,8 +811,12 @@ pub fn discover_registration_form(
     if raw.submits.len() > 1 {
         return Err(RegistrationRefusal::AmbiguousSubmit(raw.submits.len()));
     }
+    let has_submit_control = raw.submits.len() == 1;
     let action = match raw.action.as_deref().map(str::trim) {
         None | Some("") => origin
+            .resolve(page_url, page_url)
+            .ok_or(RegistrationRefusal::OffPinAction)?,
+        Some(action) if action.starts_with('#') => origin
             .resolve(page_url, page_url)
             .ok_or(RegistrationRefusal::OffPinAction)?,
         Some(action) => origin
@@ -670,6 +827,11 @@ pub fn discover_registration_form(
         return Err(RegistrationRefusal::PaymentRefused);
     }
 
+    let mut labels_map: HashMap<&str, &str> = HashMap::new();
+    for (id, label) in &labels_for {
+        labels_map.entry(id.as_str()).or_insert(label.as_str());
+    }
+    let mut seen_options: HashSet<(String, String)> = HashSet::new();
     let mut options: Vec<RegistrationOption> = Vec::with_capacity(raw.options.len());
     for (id, option) in raw.options.into_iter().enumerate() {
         let field_name = option
@@ -680,10 +842,7 @@ pub fn discover_registration_form(
             .label
             .or_else(|| {
                 option.element_id.as_ref().and_then(|element_id| {
-                    labels_for
-                        .iter()
-                        .find(|(id, _)| id == element_id)
-                        .map(|(_, label)| label.clone())
+                    labels_map.get(element_id.as_str()).map(|label| label.to_string())
                 })
             })
             .or_else(|| {
@@ -695,10 +854,7 @@ pub fn discover_registration_form(
             })
             .filter(|l| !l.is_empty())
             .ok_or(RegistrationRefusal::UnlabelledOption)?;
-        if options
-            .iter()
-            .any(|o: &RegistrationOption| o.field_name == field_name && o.value == option.value)
-        {
+        if !seen_options.insert((field_name.clone(), option.value.clone())) {
             return Err(RegistrationRefusal::DuplicateOption);
         }
         options.push(RegistrationOption {
@@ -710,6 +866,19 @@ pub fn discover_registration_form(
             disabled: option.disabled,
             initially_selected: option.initially_selected,
         });
+    }
+
+    // Payment signal anywhere in the form this seam drives:
+    // option labels/values/field names and hidden field names,
+    // not only the form identity/submit label checked above.
+    if raw.hidden.iter().any(|(name, _)| has_payment_signal(name))
+        || options.iter().any(|o| {
+            has_payment_signal(&o.label)
+                || has_payment_signal(&o.value)
+                || has_payment_signal(&o.field_name)
+        })
+    {
+        return Err(RegistrationRefusal::PaymentRefused);
     }
 
     let state = if options.iter().any(|o| !o.disabled) {
@@ -728,6 +897,7 @@ pub fn discover_registration_form(
         options,
         submit_field: raw.submits.into_iter().next().flatten(),
         has_header_select_all: raw.has_header_select_all,
+        has_submit_control,
         payload_order: raw.payload_order,
     })
 }
@@ -769,7 +939,7 @@ pub struct RegistrationConfirmationSummary {
     pub fingerprint: u64,
 }
 
-fn fingerprint(pairs: &[(String, String)], action: &str) -> u64 {
+fn fingerprint(pairs: &[(String, String)], action: &str, options: &[RegistrationOption]) -> u64 {
     // FNV-1a over length-prefixed parts: field boundaries cannot
     // shift into a colliding payload.
     let mut hash = 0xcbf2_9ce4_8422_2325u64;
@@ -789,6 +959,21 @@ fn fingerprint(pairs: &[(String, String)], action: &str) -> u64 {
         feed(value.len().to_string().as_bytes());
         feed(b":");
         feed(value.as_bytes());
+    }
+    // Bind the displayed labels too: same payload under a changed
+    // option label is not what the student confirmed.
+    for option in options {
+        for part in [&option.field_name, &option.value, &option.label] {
+            feed(part.len().to_string().as_bytes());
+            feed(b":");
+            feed(part.as_bytes());
+        }
+        feed(if option.disabled { b"d" } else { b"e" });
+        feed(if option.initially_selected {
+            b"s"
+        } else {
+            b"u"
+        });
     }
     hash
 }
@@ -887,6 +1072,9 @@ impl RegistrationAttempt {
         if selection.is_empty() {
             return Err(RegistrationRefusal::EmptySelection);
         }
+        if !form.has_submit_control {
+            return Err(RegistrationRefusal::AmbiguousSubmit(0));
+        }
         let mut chosen: Vec<&RegistrationOption> = Vec::with_capacity(selection.len());
         for id in selection {
             let option = form
@@ -901,16 +1089,39 @@ impl RegistrationAttempt {
             }
             // One value per radio/select group is HTML structure,
             // not an invented ERP rule: a browser cannot send two.
-            if option.control != ControlKind::Checkbox
-                && chosen
-                    .iter()
-                    .any(|o| o.field_name == option.field_name && o.control == option.control)
-            {
+            if chosen.iter().any(|o| {
+                o.field_name == option.field_name
+                    && (option.control != ControlKind::Checkbox
+                        || o.control != ControlKind::Checkbox)
+            }) {
                 return Err(RegistrationRefusal::RadioConflict);
             }
             chosen.push(option);
         }
 
+        // A served select always submits its current option in a
+        // browser; picking nothing from it would invent a payload
+        // (omitted field) or a choice (default option). The
+        // student chooses explicitly, or this refuses.
+        {
+            let mut select_groups: Vec<&str> = Vec::new();
+            for option in &form.options {
+                if option.control == ControlKind::Select
+                    && !option.disabled
+                    && !select_groups.contains(&option.field_name.as_str())
+                {
+                    select_groups.push(option.field_name.as_str());
+                }
+            }
+            for group in select_groups {
+                if !chosen
+                    .iter()
+                    .any(|o| o.control == ControlKind::Select && o.field_name == group)
+                {
+                    return Err(RegistrationRefusal::SelectChoiceRequired);
+                }
+            }
+        }
         let line = |o: &RegistrationOption| SummaryLine {
             label: o.label.clone(),
             value: o.value.clone(),
@@ -937,7 +1148,7 @@ impl RegistrationAttempt {
                 .iter()
                 .map(|(name, _)| name.clone())
                 .collect(),
-            fingerprint: fingerprint(&pairs, &form.action),
+            fingerprint: fingerprint(&pairs, &form.action, &form.options),
         };
         let attempt = Self {
             kind: form.kind,
@@ -994,9 +1205,34 @@ impl RegistrationAttempt {
         // The permit dies here, on every path below.
         self.phase = Phase::Finished;
         let pairs = payload_pairs(form, &self.selection);
-        if form.kind != self.kind || fingerprint(&pairs, &form.action) != permit.fingerprint {
+        if form.kind != self.kind
+            || fingerprint(&pairs, &form.action, &form.options) != permit.fingerprint
+        {
             self.phase = Phase::NeedsReconfirmation;
             return Err(RegistrationRefusal::FormChangedAfterConfirmation);
+        }
+        // The action is a pub field: re-check the pin here so a
+        // mutated form can never carry the session cookie
+        // off-origin. ERP origin, or a loopback mock origin.
+        let action_on_pin = Origin::erp()
+            .resolve(&form.action, &form.action)
+            .is_some_and(|resolved| resolved == form.action)
+            || form
+                .action
+                .split_once("://")
+                .and_then(|(scheme, rest)| {
+                    let authority = rest.split(['/', '?']).next().unwrap_or_default();
+                    Origin::parse(&format!("{scheme}://{authority}")).ok()
+                })
+                .is_some_and(|origin| {
+                    origin.is_loopback_mock()
+                        && origin
+                            .resolve(&form.action, &form.action)
+                            .is_some_and(|resolved| resolved == form.action)
+                });
+        if !action_on_pin {
+            self.phase = Phase::NeedsReconfirmation;
+            return Err(RegistrationRefusal::OffPinAction);
         }
         let pair_refs: Vec<(&str, &str)> = pairs
             .iter()
@@ -1047,11 +1283,16 @@ impl SuccessMarkers {
     }
 
     fn matches(&self, page_text: &str) -> bool {
-        !self.phrases.is_empty()
-            && self
-                .phrases
+        let phrases: Vec<String> = self
+            .phrases
+            .iter()
+            .map(|phrase| normalise_label(phrase))
+            .filter(|phrase| !phrase.is_empty())
+            .collect();
+        !phrases.is_empty()
+            && phrases
                 .iter()
-                .all(|phrase| normalise_label(page_text).contains(&normalise_label(phrase)))
+                .all(|phrase| normalise_label(page_text).contains(phrase))
     }
 }
 
@@ -1308,6 +1549,24 @@ mod tests {
     }
 
     #[test]
+    fn placeholder_option_is_not_a_choice_and_payment_option_refuses() {
+        let form = discover(
+            r#"<form method="post" action="/enc/save">
+                 <select name="c"><option value="">Choose</option>
+                 <option value="E1">Invented Elective</option></select>
+                 <input type="submit" value="Register"></form>"#,
+        )
+        .expect("form");
+        assert_eq!(form.options.len(), 1);
+        assert_eq!(form.options[0].value, "E1");
+        let pay = r#"<form method="post" action="/enc/save"><label><input type="checkbox" name="x" value="1">Exam Fee 500</label></form>"#;
+        assert_eq!(
+            discover(pay).unwrap_err(),
+            RegistrationRefusal::PaymentRefused
+        );
+    }
+
+    #[test]
     fn selection_validation_is_structural_and_strict() {
         let form = discover(
             r#"<form method="post" action="/enc/save">
@@ -1359,6 +1618,26 @@ mod tests {
             attempt.confirm(summary.fingerprint).unwrap_err(),
             RegistrationRefusal::AlreadyConfirmed
         );
+    }
+
+    #[test]
+    fn select_choice_must_be_explicit_and_fragment_action_is_page() {
+        let form = discover(
+            r#"<form method="post" action="#top">
+                 <select name="slot"><option value="">Choose</option>
+                 <option value="A">Slot A</option></select>
+                 <label><input type="checkbox" name="c" value="1"> Invented A</label>
+                 <input type="submit" value="Register"></form>"#,
+        )
+        .expect("form");
+        assert_eq!(form.action, PAGE);
+        // Picking only the checkbox omits the select a browser
+        // would always send: refuse, never invent the payload.
+        assert_eq!(
+            RegistrationAttempt::prepare(&form, &[1]).unwrap_err(),
+            RegistrationRefusal::SelectChoiceRequired
+        );
+        assert!(RegistrationAttempt::prepare(&form, &[0, 1]).is_ok());
     }
 
     #[test]

@@ -100,6 +100,11 @@ pub struct ErpNotice {
     pub expires_on: Option<String>,
     pub has_attachment: bool,
     pub attachment_label: Option<String>,
+    /// Always `None`, enforced on write and read alike: serialising
+    /// never stores one (even if a caller built the record with `Some`),
+    /// and a stored/tampered cache carrying a (session or payment)
+    /// attachment URL must not revive it through deserialisation.
+    #[serde(default, skip_serializing, skip_deserializing)]
     pub attachment_url: Option<String>,
 }
 
@@ -170,5 +175,18 @@ mod tests {
             serde_json::from_str::<ErpNotices>(&serde_json::to_string(&notices).unwrap()).unwrap(),
             notices
         );
+
+        // A cache file carrying an attachment URL does not revive it.
+        let tampered = r#"{"notices":[{"id":null,"title":"T","date":null,"category":null,"body":null,"source":null,"expires_on":null,"has_attachment":true,"attachment_label":"Receipt","attachment_url":"https://erp.example/pay"}],"fetched_at_unix":1}"#;
+        let read: ErpNotices = serde_json::from_str(tampered).unwrap();
+        assert_eq!(read.notices[0].attachment_url, None);
+
+        // Nor does writing one store it: a record built with `Some`
+        // serialises without the URL at all.
+        let mut built = notices;
+        built.notices[0].attachment_url = Some("https://erp.example/pay".into());
+        let written = serde_json::to_string(&built).unwrap();
+        assert!(!written.contains("attachment_url"), "{written}");
+        assert!(!written.contains("erp.example"), "{written}");
     }
 }

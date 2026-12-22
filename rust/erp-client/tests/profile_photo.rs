@@ -123,6 +123,84 @@ async fn photo_non_image_answers_stay_placeholder() {
 }
 
 #[tokio::test]
+async fn photo_oversized_or_svg_bytes_mislabeled_stay_placeholder() {
+    // Over the 16 MiB download cap, even with a JPEG magic prefix
+    // and an image content type: refused, never buffered as avatar.
+    let transport = Arc::new(ScriptedTransport::new());
+    let mut oversized = vec![0xFFu8; 16 * 1024 * 1024 + 1];
+    oversized[1] = 0xD8;
+    oversized[2] = 0xFF;
+    transport.push_response(
+        200,
+        vec![("Content-Type".to_string(), "image/jpeg".to_string())],
+        Vec::new(),
+        oversized,
+    );
+    let mut client = signed_in_client(Arc::clone(&transport));
+    let html = profile_page("<img alt=\"Student Photo\" src=\"/enc-mock/photo\">");
+    let photo = client
+        .fetch_profile_photo(&html, PAGE_URL, NOW)
+        .await
+        .expect("fail-soft ok");
+    assert!(photo.is_none(), "over-cap photo must stay placeholder");
+
+    // SVG bytes wearing an image/png content type: the magic sniff,
+    // not the header, decides — script-bearing SVG is never avatar.
+    let transport = Arc::new(ScriptedTransport::new());
+    transport.push_response(
+        200,
+        vec![("Content-Type".to_string(), "image/png".to_string())],
+        Vec::new(),
+        b"<svg onload=\"x()\"></svg>".to_vec(),
+    );
+    let mut client = signed_in_client(Arc::clone(&transport));
+    let photo = client
+        .fetch_profile_photo(&html, PAGE_URL, NOW)
+        .await
+        .expect("fail-soft ok");
+    assert!(photo.is_none(), "mislabeled SVG must stay placeholder");
+}
+
+#[tokio::test]
+async fn photo_protocol_relative_downgrade_and_off_origin_redirect_never_fetch() {
+    for img in [
+        // Protocol-relative src on another host.
+        "<img alt=\"Student Photo\" src=\"//example.invalid/p.jpg\">",
+        // Scheme downgrade on the ERP host itself: the origin pin is
+        // scheme+host, and the session cookie must not ride http.
+        "<img alt=\"Student Photo\" src=\"http://mitaoe.mastersofterp.in/enc-mock/photo\">",
+    ] {
+        let transport = Arc::new(ScriptedTransport::new());
+        let mut client = signed_in_client(Arc::clone(&transport));
+        let photo = client
+            .fetch_profile_photo(&profile_page(img), PAGE_URL, NOW)
+            .await
+            .expect("fail-soft ok");
+        assert!(photo.is_none(), "img: {img}");
+        assert!(transport.requests().is_empty(), "no request for: {img}");
+    }
+
+    // On-origin src that redirects off-origin: the hop is never
+    // requested and the result is the placeholder.
+    let transport = Arc::new(ScriptedTransport::new());
+    transport.push_redirect("https://example.invalid/p.jpg", Vec::new());
+    let mut client = signed_in_client(Arc::clone(&transport));
+    let html = profile_page("<img alt=\"Student Photo\" src=\"/enc-mock/photo\">");
+    let photo = client
+        .fetch_profile_photo(&html, PAGE_URL, NOW)
+        .await
+        .expect("fail-soft ok");
+    assert!(photo.is_none());
+    let requests = transport.requests();
+    assert_eq!(requests.len(), 1, "off-origin redirect never followed");
+    assert!(
+        requests[0]
+            .url
+            .starts_with("https://mitaoe.mastersofterp.in/")
+    );
+}
+
+#[tokio::test]
 async fn photo_signed_out_is_session_expired_without_request() {
     let transport = Arc::new(ScriptedTransport::new());
     let mut client = ErpClient::new(Arc::clone(&transport), ErpClientConfig::default());

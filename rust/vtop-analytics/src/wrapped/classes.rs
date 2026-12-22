@@ -358,7 +358,7 @@ pub(super) fn traps(classes: &[Taken], days: &[BiometricDay]) -> Option<WrappedT
         punched += i32::from(day.punches.iter().any(|punch| {
             punch
                 .minute
-                .is_some_and(|minute| (start - PUNCH_EARLY..=end).contains(&minute))
+                .is_some_and(|minute| (start.saturating_sub(PUNCH_EARLY)..=end).contains(&minute))
                 && class_punch(&punch.venue).is_some()
         }));
     }
@@ -589,7 +589,7 @@ pub(super) fn places(classes: &[Taken], slots: &[ClassSlot]) -> Option<WrappedPl
         };
         let room = room_label(slot);
         if !room.is_empty() {
-            rooms.push((room, (slot.end - slot.start).max(0)));
+            rooms.push((room, slot.end.saturating_sub(slot.start).max(0)));
         }
         let name = if slot.faculty.is_empty() {
             &course.faculty
@@ -597,7 +597,7 @@ pub(super) fn places(classes: &[Taken], slots: &[ClassSlot]) -> Option<WrappedPl
             &slot.faculty
         };
         if !name.is_empty() {
-            faculty.push((name.clone(), (slot.end - slot.start).max(0)));
+            faculty.push((name.clone(), slot.end.saturating_sub(slot.start).max(0)));
         }
     }
     let (room, room_minutes) = most(rooms).unzip();

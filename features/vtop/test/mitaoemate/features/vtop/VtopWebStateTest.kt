@@ -324,6 +324,26 @@ class VtopWebStateTest {
     }
 
     @Test
+    fun formatBytesPromotesIntoTbAndAddressRejectsMalformedAuthorities() {
+        assertEquals("1 TB", formatBytes(999_950_000_000L))
+        assertEquals("1.5 TB", formatBytes(1_500_000_000_000L))
+        // Case does not make ERP another origin; a trailing dot, a backslash
+        // authority and a malformed port are never shown as ERP under a lock.
+        assertEquals(VtopAddress("mitaoe.mastersofterp.in", secure = true, erp = true), vtopAddress("HTTPS://MITAOE.MASTERSOFTERP.IN/vtop/content"))
+        assertEquals(VtopAddress("mitaoe.mastersofterp.in.", secure = true, erp = false), vtopAddress("https://mitaoe.mastersofterp.in./vtop/content"))
+        assertEquals(VtopAddress("evil.example", secure = true, erp = false), vtopAddress("https://evil.example\\@mitaoe.mastersofterp.in/vtop/content"))
+        assertNull(vtopAddress("https://mitaoe.mastersofterp.in:abc/vtop/content"))
+        assertNull(vtopAddress("https://mitaoe.mastersofterp.in:0/vtop/content"))
+        assertNull(vtopAddress("https://mitaoe.mastersofterp.in:65536/vtop/content"))
+        assertEquals(VtopAddress("[::1]", secure = true, erp = false), vtopAddress("https://[::1]/notice"))
+        assertNull(vtopAddress("https://[::1]443/notice"))
+        // The log path never carries userinfo or the query tail.
+        assertEquals("/vtop/content", vtopUrlPath("https://anything@mitaoe.mastersofterp.in/vtop/content?token=x"))
+        // A script-closing tag in a menu url stays escaped inside the literal.
+        assertEquals("\"<\\/script>\\u2029\"", VtopScripts.jsStringLiteral("</script>\u2029"))
+    }
+
+    @Test
     fun bridgeShimStaysOnErpAndUsesTheOriginRestrictedObject() {
         assertTrue(VtopScripts.BRIDGE.contains("location.origin !== 'https://mitaoe.mastersofterp.in'"))
         assertTrue(VtopScripts.BRIDGE.contains("window.mitaoemate.postMessage"))

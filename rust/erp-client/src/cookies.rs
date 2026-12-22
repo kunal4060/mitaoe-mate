@@ -158,16 +158,13 @@ impl CookieJar {
         // bytes could smuggle a second cookie into the header we
         // later build. Values likewise must not carry ';' or
         // control bytes (the split above already cut at ';').
-        if name.is_empty()
-            || name.len() > 256
-            || !name.bytes().all(|b| b.is_ascii_graphic() && b != b'=')
-            || value.bytes().any(|b| b.is_ascii_control())
-        {
+        if !valid_cookie_name(name) || !valid_cookie_value(value) {
             return;
         }
 
         let mut path: Option<String> = None;
         let mut secure = false;
+        let mut domain_named = false;
         let mut max_age: Option<i64> = None;
         let mut expires: Option<u64> = None;
         for attr in parts {
@@ -180,12 +177,15 @@ impl CookieJar {
                 // The pin: only the pinned host itself may be named.
                 // Parent (mastersofterp.in), sibling tenant or any
                 // other domain rejects the whole cookie.
+                domain_named = true;
                 let domain = val.unwrap_or_default().trim_start_matches('.');
                 if !domain.eq_ignore_ascii_case(&self.host) {
                     return;
                 }
             } else if key.eq_ignore_ascii_case("path") {
-                if let Some(p) = val.filter(|p| p.starts_with('/')) {
+                if let Some(p) =
+                    val.filter(|p| p.starts_with('/') && !p.bytes().any(|b| b.is_ascii_control()))
+                {
                     path = Some(p.to_string());
                 }
             } else if key.eq_ignore_ascii_case("secure") {
@@ -201,6 +201,17 @@ impl CookieJar {
         }
 
         let path = path.unwrap_or_else(|| default_cookie_path(request_path));
+        // Cookie prefixes are a server promise this jar enforces:
+        // `__Secure-` needs Secure, `__Host-` needs Secure, Path=/
+        // and no Domain. Accepting a weaker cookie under a prefix
+        // name would let a later reader trust a guarantee the
+        // cookie never had.
+        if name.starts_with("__Secure-") && !secure {
+            return;
+        }
+        if name.starts_with("__Host-") && (!secure || domain_named || path != "/") {
+            return;
+        }
         // Max-Age wins over Expires (RFC 6265 §5.3).
         let expires_unix = match max_age {
             Some(secs) if secs <= 0 => {
@@ -210,6 +221,11 @@ impl CookieJar {
             Some(secs) => now_unix.saturating_add(secs as u64),
             None => expires.unwrap_or_else(|| now_unix.saturating_add(SESSION_COOKIE_TTL_SECS)),
         };
+        // The custody cap binds server-set expiries too: a
+        // Max-Age of years must not keep a session cookie alive
+        // in the sealed jar indefinitely (module docs: nothing
+        // persists indefinitely).
+        let expires_unix = expires_unix.min(now_unix.saturating_add(SESSION_COOKIE_TTL_SECS));
         if expires_unix <= now_unix {
             self.remove(name, &path);
             return;
@@ -256,10 +272,18 @@ impl CookieJar {
         }
         self.cookies.retain(|c| c.expires_unix > now_unix);
         let https = scheme.eq_ignore_ascii_case("https");
-        let pairs: Vec<String> = self
+        // RFC 6265bis order: longer paths first, so when one name
+        // exists at `/` and at `/app`, the `/app` value is the one
+        // a server reading the first occurrence sees. The sort is
+        // stable, keeping set order among equal-length paths.
+        let mut sendable: Vec<&Cookie> = self
             .cookies
             .iter()
             .filter(|c| (!c.secure || https) && path_matches(&c.path, path))
+            .collect();
+        sendable.sort_by_key(|c| std::cmp::Reverse(c.path.len()));
+        let pairs: Vec<String> = sendable
+            .iter()
             .map(|c| format!("{}={}", c.name, c.value))
             .collect();
         if pairs.is_empty() {
@@ -288,19 +312,72 @@ impl CookieJar {
         if !persisted.host.eq_ignore_ascii_case(&jar.host) {
             return jar;
         }
-        jar.cookies = persisted
-            .cookies
-            .into_iter()
-            .filter(|c| {
-                c.expires_unix > now_unix
-                    && !c.name.is_empty()
-                    && c.path.starts_with('/')
-                    && !c.value.bytes().any(|b| b.is_ascii_control())
-            })
-            .take(MAX_COOKIES)
-            .collect();
+        // Import re-validates exactly what `store_one` enforces:
+        // a persisted entry is untrusted input (a corrupted or
+        // hand-edited sealed blob must not smuggle a second cookie
+        // into the header via `;` in a name/value, or a path with
+        // controls). Duplicated name+path pairs collapse to the
+        // last one, as a re-set would.
+        for mut cookie in persisted.cookies {
+            // Same custody cap as on store: a persisted expiry
+            // years out is clamped, not honoured.
+            cookie.expires_unix = cookie
+                .expires_unix
+                .min(now_unix.saturating_add(SESSION_COOKIE_TTL_SECS));
+            if cookie.expires_unix <= now_unix
+                || !valid_cookie_name(&cookie.name)
+                || !valid_cookie_value(&cookie.value)
+                || !cookie.path.starts_with('/')
+                || cookie.path.len() > MAX_HEADER_VALUE_BYTES
+                || cookie.path.bytes().any(|b| b.is_ascii_control())
+            {
+                continue;
+            }
+            jar.remove(&cookie.name, &cookie.path);
+            if jar.cookies.len() >= MAX_COOKIES {
+                break;
+            }
+            jar.cookies.push(cookie);
+        }
         jar
     }
+}
+
+/// Cookie names are RFC 7230 tokens: separators (`;`, `=`, spaces,
+/// quotes, brackets…) could smuggle a second cookie into the
+/// header this jar later builds.
+fn valid_cookie_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 256
+        && name.bytes().all(|b| {
+            b.is_ascii_alphanumeric()
+                || matches!(
+                    b,
+                    b'!' | b'#'
+                        | b'$'
+                        | b'%'
+                        | b'&'
+                        | b'\''
+                        | b'*'
+                        | b'+'
+                        | b'-'
+                        | b'.'
+                        | b'^'
+                        | b'_'
+                        | b'`'
+                        | b'|'
+                        | b'~'
+                )
+        })
+}
+
+/// Values must not carry `;` (a second cookie), controls, or be
+/// implausibly long. Other bytes the server set are echoed as-is.
+fn valid_cookie_value(value: &str) -> bool {
+    value.len() <= MAX_HEADER_VALUE_BYTES
+        && !value
+            .bytes()
+            .any(|b| b.is_ascii_control() || matches!(b, b';' | b' ' | b'"' | b',' | b'\\' | 0x7f))
 }
 
 /// RFC 6265 default-path: the request path's directory.
@@ -475,6 +552,68 @@ mod tests {
         );
         let foreign = CookieJar::import("other.mastersofterp.in", persisted, NOW);
         assert!(foreign.is_empty(), "another tenant's jar is refused whole");
+    }
+
+    #[test]
+    fn longer_paths_come_first_and_import_revalidates() {
+        let mut jar = CookieJar::new(HOST);
+        jar.store_from_response(
+            HOST,
+            "/",
+            &[
+                "sid=root; Path=/".to_string(),
+                "sid=app; Path=/app".to_string(),
+            ],
+            NOW,
+        );
+        assert_eq!(
+            jar.cookie_header("https", HOST, "/app/home", NOW)
+                .as_deref(),
+            Some("sid=app; sid=root"),
+            "the /app value must be the first a server reads"
+        );
+
+        // A persisted blob is untrusted: `;` in a name/value (a
+        // smuggled second cookie) and duplicate pairs are refused /
+        // collapsed on import, exactly as on store.
+        let persisted = PersistedJar {
+            host: HOST.to_string(),
+            cookies: vec![
+                Cookie {
+                    name: "sid; evil=1".to_string(),
+                    value: "x".to_string(),
+                    path: "/".to_string(),
+                    secure: false,
+                    expires_unix: NOW + 60,
+                },
+                Cookie {
+                    name: "sid".to_string(),
+                    value: "x; evil=1".to_string(),
+                    path: "/".to_string(),
+                    secure: false,
+                    expires_unix: NOW + 60,
+                },
+                Cookie {
+                    name: "sid".to_string(),
+                    value: "first".to_string(),
+                    path: "/".to_string(),
+                    secure: false,
+                    expires_unix: NOW + 60,
+                },
+                Cookie {
+                    name: "sid".to_string(),
+                    value: "last".to_string(),
+                    path: "/".to_string(),
+                    secure: false,
+                    expires_unix: NOW + 60,
+                },
+            ],
+        };
+        let mut restored = CookieJar::import(HOST, persisted, NOW);
+        assert_eq!(
+            restored.cookie_header("https", HOST, "/", NOW).as_deref(),
+            Some("sid=last")
+        );
     }
 
     #[test]

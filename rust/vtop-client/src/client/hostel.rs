@@ -107,8 +107,11 @@ impl VtopClient {
         id: &OutingPassId,
     ) -> VtopResult<FileLink> {
         let signed = self.signed("get_outing_pass").await?;
-        self.file_link(outing::pass(&signed, kind, id, self.clock.now_unix()))
-            .await
+        self.file_link(
+            "get_outing_pass",
+            outing::pass(&signed, kind, id, self.clock.now_unix()),
+        )
+        .await
     }
 
     /// [`Self::outing_pass`] written to the file `to` (the app's transport
@@ -131,11 +134,14 @@ impl VtopClient {
             )
             .await?;
         if let Err(error) = outing::read_pass(&head) {
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "the error is VTOP's answer; a file left behind is only a stray download"
-            )]
-            let _ = std::fs::remove_file(to);
+            if let Err(remove_error) = std::fs::remove_file(to)
+                && remove_error.kind() != std::io::ErrorKind::NotFound
+            {
+                log::warn!(
+                    target: super::NETWORK,
+                    "{context}: could not remove rejected pass file: {remove_error}"
+                );
+            }
             if matches!(error, crate::error::VtopError::SessionExpired) {
                 self.mark_session_expired(context, &format!("VTOP answered: {error}"));
             } else {

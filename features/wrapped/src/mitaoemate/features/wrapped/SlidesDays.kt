@@ -40,17 +40,19 @@ internal fun mosaicSlide(r: WrappedReport): Slide? {
     val m = r.mosaic?.takeIf { it.days.size >= 7 } ?: return null
     val best = m.bestMonth?.let { m.months.getOrNull(it) }
     val worst = m.worstMonth?.let { m.months.getOrNull(it) }
-    val tiles = listOfNotNull(best?.percent?.let { Tile(Ink.Success, monthName(best.month).take(3), "best month, $it%") })
+    val tiles = listOfNotNull(best?.percent?.takeIf { it in 0..100 }?.let { Tile(Ink.Success, monthName(best.month).take(3), "best month, $it%") })
     return Slide("mosaic", Ink.Success, tiles = tiles, fixed = false) {
         val ink = LocalInks.current
         val colors = dayInks()
         Flow {
             H("Your semester,\none square a day", fits(30f, 26f))
-            P(count(m.classDays, "class day") + (r.attendance?.let { ", ${it.percent}% attended" } ?: ""), 14f, top = 6)
+            P(count(m.classDays.coerceIn(0, m.days.size), "class day") + (r.attendance?.percent?.takeIf { it in 0..100 }?.let { ", $it% attended" } ?: ""), 14f, top = 6)
             BoxWithConstraints(Modifier.fillMaxWidth().weight(1f).padding(top = 12.dp)) {
                 val rows = (m.days.size + 6) / 7 // ceil: a partial last week still draws
                 val letters = 16.dp
-                val step = minOf((maxHeight - letters) / rows, maxWidth * 0.56f / 7, 30.dp)
+                // A frame shorter than the weekday letters must not size
+                // the grid (or the rail labels below) negatively.
+                val step = minOf((maxHeight - letters) / rows, maxWidth * 0.56f / 7, 30.dp).coerceAtLeast(0.dp)
                 val gap = step * 0.16f
                 val cell = step - gap
                 val gridW = step * 7 - gap
@@ -62,11 +64,13 @@ internal fun mosaicSlide(r: WrappedReport): Slide? {
                     m.days.forEachIndexed { i, kind -> drawDay(kind, Offset((i % 7) * s, (i / 7) * s), c, colors) }
                 }
                 val railX = gridW + 12.dp
-                val labelW = maxWidth - railX - 14.dp
-                val big = minOf(60.dp, labelW * 0.45f)
+                val labelW = (maxWidth - railX - 14.dp).coerceAtLeast(0.dp)
+                val big = minOf(60.dp, labelW * 0.45f).coerceAtLeast(0.dp)
                 val rails = m.months.map { month ->
-                    val top = letters + step * ((month.firstDay - m.firstDay) / 7) + 2.dp
-                    top to (letters + step * ((month.lastDay - m.firstDay) / 7) + cell - 2.dp).coerceAtLeast(top + 4.dp)
+                    // floorDiv, not truncating division: a month starting
+                    // before the mosaic's first day is in an earlier row.
+                    val top = letters + step * (month.firstDay - m.firstDay).floorDiv(7) + 2.dp
+                    top to (letters + step * (month.lastDay - m.firstDay).floorDiv(7) + cell - 2.dp).coerceAtLeast(top + 4.dp)
                 }
                 val heights = m.months.map {
                     when (it) {
@@ -90,7 +94,7 @@ internal fun mosaicSlide(r: WrappedReport): Slide? {
                     val (top, bottom) = rails[i]
                     Box(Modifier.offset(railX, top).size(4.dp, bottom - top).background(railColor, RoundedCornerShape(AppTheme.shapes.cornerRadius(2.dp))))
                     Box(Modifier.offset(railX + 14.dp, ys[i]).size(labelW, heights[i]), Alignment.CenterStart) {
-                        MonthLabel(month.month, month.percent, month == best, month == worst, big)
+                        MonthLabel(month.month, month.percent?.takeIf { it in 0..100 }, month == best, month == worst, big)
                     }
                 }
             }
@@ -127,7 +131,8 @@ private fun DrawScope.drawDay(kind: WrappedDay, at: Offset, cell: Float, c: DayI
     val corner = CornerRadius(cell * 0.32f)
     val size = Size(cell, cell)
     when (kind) {
-        WrappedDay.HOLIDAY -> drawRoundRect(c.holiday, at + Offset(0.8f, 0.8f), Size(cell - 1.6f, cell - 1.6f), corner, style = Stroke(1.6f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(2.5f, 2.5f))))
+        // A cell under the inset (a very short frame) sized the rect negative.
+        WrappedDay.HOLIDAY -> drawRoundRect(c.holiday, at + Offset(0.8f, 0.8f), Size((cell - 1.6f).coerceAtLeast(0f), (cell - 1.6f).coerceAtLeast(0f)), corner, style = Stroke(1.6f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(2.5f, 2.5f))))
         else -> {
             val fill = when (kind) {
                 WrappedDay.ALL_PRESENT -> c.present
@@ -183,8 +188,9 @@ internal fun arcSlide(r: WrappedReport): Slide? {
     val comeback = r.comeback
     val tiles = when {
         r.title == WrappedTitle.COMEBACK -> emptyList()
-        comeback != null -> listOf(Tile(Ink.Accent, "${comeback.lowPercent} → ${comeback.finalPercent}%", "back from ${month(comeback.lowDay)}", span = 3))
-        lowest != null -> listOf(Tile(Ink.Accent, "${lowest.percent}%", "${lowest.label()}, your lowest stretch", span = 3))
+        comeback != null && comeback.lowPercent in 0..100 && comeback.finalPercent in comeback.lowPercent..100 ->
+            listOf(Tile(Ink.Accent, "${comeback.lowPercent} → ${comeback.finalPercent}%", "back from ${month(comeback.lowDay)}", span = 3))
+        lowest != null && lowest.percent in 0..100 -> listOf(Tile(Ink.Accent, "${lowest.percent}%", "${lowest.label()}, your lowest stretch", span = 3))
         else -> emptyList()
     }
     return Slide("arc", Ink.Accent, tiles = tiles, fixed = false) {
@@ -201,8 +207,11 @@ internal fun arcSlide(r: WrappedReport): Slide? {
                 15f, top = 6,
             )
             ArcChart(r, Modifier.fillMaxWidth().weight(1f).padding(top = 30.dp, bottom = 24.dp).heightIn(min = 90.dp))
-            if (a.phases.isNotEmpty()) Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                a.phases.take(3).forEach { phase ->
+            // A phase percent outside 0..100 is drift: omitted, not printed raw
+            // (the tile already validated it; the row did not).
+            val phases = a.phases.filter { it.percent in 0..100 }.take(3)
+            if (phases.isNotEmpty()) Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                phases.forEach { phase ->
                     Column(Modifier.weight(1f).fillMaxHeight().background(ink.panel, AppTheme.shapes.panel).padding(horizontal = 12.dp, vertical = 11.dp)) {
                         Text("${phase.percent}%", color = ink.shape, style = type(22f, 800, -0.04f, 1.15f), maxLines = 1)
                         Text(phase.label(), color = ink.text, style = type(12f, 600, -0.01f, 1.25f), maxLines = 2)
@@ -254,8 +263,9 @@ private fun ArcChart(r: WrappedReport, modifier: Modifier) {
             val px = { day: Int -> xOf(day) * w }
             val py = { p: Double -> yOf(p) * h }
             a.exams.forEach { exam ->
+                if (exam.lastDay < exam.firstDay) return@forEach
                 val x0 = px(exam.firstDay)
-                val x1 = (px(exam.lastDay) + 4.dp.toPx()).coerceAtMost(w)
+                val x1 = (px(exam.lastDay) + 4.dp.toPx()).coerceIn(x0, w)
                 drawRoundRect(ink.text.copy(alpha = 0.1f), Offset(x0, -6.dp.toPx()), Size(x1 - x0, h + 6.dp.toPx()), CornerRadius(8.dp.toPx()))
                 text(measurer, genericExamLabel(exam.name), axis, Offset((x0 + x1) / 2, -20.dp.toPx()), center = true)
             }
@@ -267,7 +277,8 @@ private fun ArcChart(r: WrappedReport, modifier: Modifier) {
             } else drawPath(smooth(points), ink.shape, style = stroke)
             // The fall, dashed over the line; left out when it is the whole line, which the
             // sentence above already says.
-            a.drop?.takeUnless { it.from.day == a.points.first().day && it.to.day == a.points.last().day }?.let { d ->
+            a.drop?.takeIf { it.from.percent > it.to.percent && it.to.day >= it.from.day }
+                ?.takeUnless { it.from.day == a.points.first().day && it.to.day == a.points.last().day }?.let { d ->
                 val from = Offset(px(d.from.day), py(d.from.percent))
                 val to = Offset(px(d.to.day), py(d.to.percent))
                 val bend = Path().apply {

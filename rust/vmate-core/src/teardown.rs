@@ -11,6 +11,7 @@ use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
+use futures::FutureExt;
 use tracing::{info, warn};
 
 use crate::host::PlatformCleanup;
@@ -20,6 +21,7 @@ use vmate_domain::account::{AccountStatus, SemesterState};
 use vmate_domain::foundations::session_phase::{self, AppPhase, SessionEvent, Setup};
 use vmate_domain::policy::problem::CoreError;
 use vmate_domain::policy::settings_rows::{SettingChange, confined_avatar_path};
+use vmate_domain::policy::sync_health::SyncHealth;
 
 /// The signed-in student in `status`; None signed out.
 fn student(status: &AccountStatus) -> Option<String> {
@@ -340,6 +342,11 @@ impl Core {
         let settings = self.settings();
         match &settings.student {
             Some(last) => !last.eq_ignore_ascii_case(username),
+            // Every field `ForgetStudent` clears, not just the obvious
+            // identity ones: an orphan `inspect_traffic`/`developer_enabled`
+            // (or live/class/calendar/assistant surface, background sync,
+            // sync health) left by a failed `Student` persist must not be
+            // inherited by whoever signs in next either.
             None => {
                 settings.avatar_path.is_some()
                     || settings.otp_source.is_some()
@@ -347,6 +354,18 @@ impl Core {
                     || settings.outing_contact.is_some()
                     || !settings.wrapped_seen.is_empty()
                     || !settings.wrapped_hide_grades.is_empty()
+                    || settings.wrapped_hide_name
+                    || settings.wrapped_hide_hostel
+                    || settings.background_sync
+                    || settings.live_updates
+                    || !settings.live_updates_off.is_empty()
+                    || settings.class_mode
+                    || settings.calendar_sync
+                    || settings.assistant
+                    || settings.storage_note_seen
+                    || settings.developer_enabled
+                    || settings.inspect_traffic
+                    || settings.sync_health != SyncHealth::OK
             }
         }
     }
@@ -464,7 +483,17 @@ impl Core {
                                 break;
                             };
                             let Some(core) = me.upgrade() else { return };
-                            core.on_account(student, demo_preview).await;
+                            // One panicking status must not kill the only
+                            // task that forgets a replaced student: every
+                            // later switch would skip its teardown and the
+                            // last student's things would stay for the next.
+                            if AssertUnwindSafe(core.on_account(student, demo_preview))
+                                .catch_unwind()
+                                .await
+                                .is_err()
+                            {
+                                warn!("account status handling failed");
+                            }
                         }
                     }
                 })
@@ -489,7 +518,7 @@ impl Core {
                 .now
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
-            if !matches!(*phase, AppPhase::Onboarding { .. }) {
+            if self.is_demo_preview() || !matches!(*phase, AppPhase::Onboarding { .. }) {
                 return;
             }
             let now = self.step_phase_locked(&mut phase, SessionEvent::OnboardingDone);

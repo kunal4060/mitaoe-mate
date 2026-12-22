@@ -64,8 +64,15 @@ fn initialize_requires_object_params() {
 
 #[test]
 fn client_id_is_bounded_in_audit_log() {
+    // An over-long name is refused, never truncated: truncation
+    // bound a 128-char prefix id that consent granted to a
+    // different long name sharing the prefix would also cover.
+    // The refusal does not consume the initialize slot.
     let mut server = Server::new(MockCore, ConsentGate::demo_allow_all());
-    init(&mut server, &"x".repeat(100_000));
+    let response = init(&mut server, &"x".repeat(100_000));
+    assert_eq!(response["error"]["code"], -32602);
+    let ok = init(&mut server, "test-client");
+    assert_eq!(ok["result"]["protocolVersion"], "2025-06-18");
     let response = rpc(
         &mut server,
         json!({
@@ -148,10 +155,15 @@ fn invalid_utf8_line_is_a_parse_error_not_server_death() {
 #[test]
 fn consent_canonicalisation_matches_initialize_binding() {
     // Grant and check must canonicalise exactly as initialize binds
-    // (strip controls/bidi, cap 128), or consent under such a name
+    // (strip controls/bidi, refuse over-long), or consent under such a name
     // silently never matches.
     let mut gate = ConsentGate::deny_all();
+    // Over-long names grant and bind nothing (no truncation
+    // collision with the 128-char prefix name).
     gate.grant("x".repeat(200), Scope::Read);
+    assert!(gate.check(&"x".repeat(128), Scope::Read).is_err());
+    assert!(gate.check(&"x".repeat(200), Scope::Read).is_err());
+    gate.grant("x".repeat(128), Scope::Read);
     assert!(gate.check(&"x".repeat(128), Scope::Read).is_ok());
     gate.grant("test\u{202e}client", Scope::Read);
     assert!(gate.check("testclient", Scope::Read).is_ok());
@@ -420,7 +432,8 @@ fn invisible_and_line_separator_chars_never_reach_audit_or_args() {
                "params": {"name": "attendance", "arguments": {}}}),
     );
     assert_eq!(response["result"]["isError"], false);
-    assert_eq!(server.audit_log()[0].client_id, "testclient");
+    // U+2028 folds to the plain space it renders as.
+    assert_eq!(server.audit_log()[0].client_id, "test client");
 
     let response = rpc(
         &mut server,
@@ -640,4 +653,132 @@ fn leading_bom_does_not_kill_the_first_line() {
         .expect("ping response");
     let response: Value = serde_json::from_str(&line).expect("JSON");
     assert_eq!(response["result"], json!({}));
+}
+
+// --- Shard 58 regressions -------------------------------------------------
+
+#[test]
+fn mock_history_limit_keeps_the_later_same_day_slot() {
+    // Date-only sorting left the mock's 09:00 entry ahead of its
+    // 10:00 entry on the same day, so limit: 1 answered with the
+    // earlier class as the "newest".
+    let mut server = Server::new(MockCore, ConsentGate::demo_allow_all());
+    init(&mut server, "test-client");
+    let response = rpc(
+        &mut server,
+        json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                "params": { "name": "attendance_history",
+                            "arguments": { "limit": 1 } } }),
+    );
+    let entries = response["result"]["structuredContent"]["data"]["entries"]
+        .as_array()
+        .expect("entries");
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["date"], "2026-01-06");
+    assert_eq!(entries[0]["slot"], "10:00-11:00");
+    assert_eq!(entries[0]["course_code"], "DEMO102");
+}
+
+// --- Shard 58 round-2 regressions ------------------------------------------
+
+#[test]
+fn unicode_spaces_do_not_bind_an_audit_identical_client() {
+    // A non-ASCII space rendered like an ordinary space yet bound a
+    // distinct canonical id, so two clients were audit-identical.
+    let mut server = Server::new(MockCore, ConsentGate::demo_allow_all());
+    init(&mut server, "test\u{00a0}client\u{3000}x");
+    let response = rpc(
+        &mut server,
+        json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+               "params": {"name": "attendance", "arguments": {}}}),
+    );
+    assert_eq!(response["result"]["isError"], false);
+    // Non-ASCII spaces fold to the plain space they render as,
+    // so this is the same id as `test client x`, not a distinct
+    // audit-identical one.
+    assert_eq!(server.audit_log()[0].client_id, "test client x");
+}
+
+#[test]
+fn grant_count_counts_distinct_usable_grants_only() {
+    // The launch log counted --allow-client names: duplicates and
+    // control-only names overstated who was consented, and a
+    // control-only name granted nobody with no warning.
+    let mut gate = ConsentGate::deny_all();
+    gate.grant("claude", Scope::Read);
+    gate.grant(" claude ", Scope::Read);
+    gate.grant("\u{1}\u{202e}", Scope::Read);
+    assert_eq!(gate.grant_count(), 1);
+    gate.grant("other", Scope::Read);
+    assert_eq!(gate.grant_count(), 2);
+    gate.revoke("claude", Scope::Read);
+    assert_eq!(gate.grant_count(), 1);
+}
+
+// --- Shard 58 round-3 regressions ------------------------------------------
+
+#[test]
+fn homoglyph_and_decomposed_client_ids_fold_to_one_id() {
+    // Cyrillic/fullwidth/mathematical spellings and decomposed
+    // accents rendered identically to the ASCII id in the audit
+    // log yet bound distinct ids the student's grant did not
+    // cover (and a grant typed with a homoglyph covered nobody).
+    let mut gate = ConsentGate::deny_all();
+    gate.grant("claude", Scope::Read);
+    for variant in [
+        "cl\u{430}ude",        // Cyrillic а
+        "\u{ff43}laude",       // fullwidth ｃ
+        "\u{1d41c}laude",      // mathematical bold small c
+        "claude",
+    ] {
+        assert!(gate.check(variant, Scope::Read).is_ok(), "{variant:?}");
+    }
+    gate.grant("café", Scope::Read);
+    assert!(gate.check("cafe\u{301}", Scope::Read).is_ok());
+    assert!(gate.check("cafe", Scope::Read).is_ok());
+    // Folding is not case folding: a differently-cased name is a
+    // visibly different id and stays ungranted.
+    assert!(gate.check("Claude", Scope::Read).is_err());
+}
+
+#[test]
+fn homoglyph_tool_name_does_not_audit_as_the_real_tool() {
+    let mut server = Server::new(MockCore, ConsentGate::demo_allow_all());
+    init(&mut server, "test-client");
+    let response = rpc(
+        &mut server,
+        json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+               "params": {"name": "\u{430}ttendance", "arguments": {}}}),
+    );
+    assert_eq!(response["error"]["code"], -32602);
+    assert_eq!(server.audit_log()[0].tool, "\\u{430}ttendance");
+}
+
+#[test]
+fn initialize_requires_a_capabilities_object() {
+    // Missing capabilities used to bind identity anyway.
+    let mut server = Server::new(MockCore, ConsentGate::demo_allow_all());
+    let response = rpc(
+        &mut server,
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+               "params": {"protocolVersion": "2025-06-18",
+                          "clientInfo": {"name": "test-client"}}}),
+    );
+    assert_eq!(response["error"]["code"], -32602);
+    let ok = init(&mut server, "test-client");
+    assert_eq!(ok["result"]["protocolVersion"], "2025-06-18");
+}
+
+#[test]
+fn debug_output_never_carries_client_names_or_raw_error_detail() {
+    let mut gate = ConsentGate::deny_all();
+    gate.grant("secret-client-name", Scope::Read);
+    let debug = format!("{gate:?}");
+    assert!(!debug.contains("secret-client-name"), "{debug}");
+    let error = CoreError::Internal {
+        detail: format!("{}\nforged", "x".repeat(10_000)),
+    };
+    let debug = format!("{error:?}");
+    assert!(debug.chars().count() < 700, "{}", debug.len());
+    assert!(!debug.contains("forged"), "{debug}");
 }

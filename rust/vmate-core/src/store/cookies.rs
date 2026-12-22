@@ -163,6 +163,15 @@ struct Inner {
     /// Kept so a session re-activated without a shared store after being replaced
     /// (its jar discarded with `Gone`) gets a fresh jar on the same clock.
     clock: Arc<dyn VtopClock>,
+    /// Carried lines whose move into the shared store has not finished: the
+    /// port panicked part-way through `activate`'s clear/set/flush, after this
+    /// session already took the store and the session before was revoked.
+    /// While set, this session's reads/sets/flushes are dropped (the store
+    /// still holds the old or half-carried cookies, neither of which it may
+    /// use or persist) and re-activating redoes the whole move; without it
+    /// the retry saw "already this store's session" and left the previous
+    /// session's cookies in place for this one to inherit.
+    pending: Option<Vec<(String, String)>>,
 }
 
 /// The shared store as one operation saw it when it started; rechecked under the gate
@@ -199,6 +208,7 @@ impl SessionCookies {
             incarnation: 0,
             clears: 0,
             clock,
+            pending: None,
         })))
     }
 
@@ -262,6 +272,7 @@ impl SessionCookies {
                 }
                 _ => false,
             };
+            inner.pending = None;
             if !keep {
                 // Replaced, signed out, arriving from another store, or a
                 // private jar not carried: start empty, never inherit.
@@ -299,8 +310,12 @@ impl SessionCookies {
                     Some(jar.set_cookie_lines())
                 }
                 Place::Own { owner, .. } if owner.is_none() => None,
-                // Already this store's session: its cookies are the store's.
-                Place::Shared(current) if Arc::ptr_eq(&current.gate, &store.gate) => None,
+                // Already this store's session: its cookies are the store's,
+                // unless an earlier move into it panicked part-way (see
+                // `Inner::pending`), which this activation redoes whole.
+                Place::Shared(current) if Arc::ptr_eq(&current.gate, &store.gate) => {
+                    inner.pending.clone()
+                }
                 // Replaced/signed out, or arriving from another store (shared
                 // or own-jar): nothing of this session's is in this store, so
                 // whatever is there is another session's and goes, `carry` or
@@ -317,6 +332,7 @@ impl SessionCookies {
                 inner.incarnation = inner.incarnation.wrapping_add(1);
             }
             inner.place = Place::Shared(store.clone());
+            inner.pending = lines.clone();
             lines
         };
         let before = std::mem::replace(&mut *lock(&shared.active), Arc::downgrade(self));
@@ -332,6 +348,9 @@ impl SessionCookies {
             }
             store.port.flush();
             info!(cookies = lines.len(), "cookies moved to the shared store");
+            // The move finished; only now may this session use the store.
+            // A panic above leaves `pending` set for the retry.
+            lock(&self.0).pending = None;
         }
         true
     }
@@ -359,6 +378,7 @@ impl SessionCookies {
         let mut inner = lock(&self.0);
         if Self::held_in(&inner.place, held) {
             inner.place = Place::Gone;
+            inner.pending = None;
             inner.incarnation = inner.incarnation.wrapping_add(1);
         }
     }
@@ -411,6 +431,7 @@ impl SessionCookies {
                 || Self::held_in(&inner.place, shared.held())
             {
                 inner.place = Place::Gone;
+                inner.pending = None;
                 inner.incarnation = inner.incarnation.wrapping_add(1);
             }
         }
@@ -428,10 +449,16 @@ impl SessionCookies {
     /// The shared store and epoch an operation starting now belongs to, if this session
     /// currently has the store.
     fn shared_snapshot(&self) -> Option<Snapshot> {
-        Self::snapshot_locked(&lock(&self.0))
+        Self::snapshot_locked(&lock(&self.0), false)
     }
 
-    fn snapshot_locked(inner: &Inner) -> Option<Snapshot> {
+    fn snapshot_locked(inner: &Inner, allow_pending: bool) -> Option<Snapshot> {
+        if inner.pending.is_some() && !allow_pending {
+            // The move into the store never finished (see `Inner::pending`):
+            // what is in there is not this session's to read, add to, or
+            // persist. A clear is allowed through: it ends the pending move.
+            return None;
+        }
         match &inner.place {
             Place::Shared(store) => Some(Snapshot {
                 store: store.clone(),
@@ -494,10 +521,16 @@ impl SessionCookies {
     fn clear_shared(&self, snapshot: Snapshot) {
         let _gate = write(&snapshot.store.gate);
         if self.still_current(&snapshot) {
-            let mut inner = lock(&self.0);
-            inner.clears = inner.clears.wrapping_add(1);
-            drop(inner);
+            {
+                let mut inner = lock(&self.0);
+                inner.clears = inner.clears.wrapping_add(1);
+            }
             snapshot.store.port.clear();
+            // Only once the clear landed: `pending` may be blocking reads of
+            // the previous session's cookies after a panicked move into the
+            // store, and a clear that panics in the port must not unblock
+            // them — the retry (allowed through despite `pending`) ends it.
+            lock(&self.0).pending = None;
         }
     }
 }
@@ -515,7 +548,7 @@ impl CookieStore for SessionCookies {
             let inner = lock(&self.0);
             match &inner.place {
                 Place::Own { jar, .. } => return jar.header_for(url),
-                Place::Shared(_) => Self::snapshot_locked(&inner),
+                Place::Shared(_) => Self::snapshot_locked(&inner, false),
                 Place::Gone => return None,
             }
         };
@@ -533,7 +566,7 @@ impl CookieStore for SessionCookies {
             let inner = lock(&self.0);
             match &inner.place {
                 Place::Own { jar, .. } => return CookieStore::set_cookies(jar, url, set_cookies),
-                Place::Shared(_) => Self::snapshot_locked(&inner),
+                Place::Shared(_) => Self::snapshot_locked(&inner, false),
                 Place::Gone => return,
             }
         };
@@ -548,7 +581,7 @@ impl CookieStore for SessionCookies {
             let inner = lock(&self.0);
             match &inner.place {
                 Place::Own { jar, .. } => return jar.clear(),
-                Place::Shared(_) => Self::snapshot_locked(&inner),
+                Place::Shared(_) => Self::snapshot_locked(&inner, true),
                 Place::Gone => return,
             }
         };

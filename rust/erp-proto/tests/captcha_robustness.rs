@@ -81,7 +81,7 @@ impl Lcg {
         (self.next() % n as u64) as usize
     }
 
-    /// Uniform in `[lo, hi]`.
+    /// Uniform in `[lo, hi)` (10_000 quanta; `hi` itself never drawn).
     fn range_f64(&mut self, lo: f64, hi: f64) -> f64 {
         lo + (hi - lo) * (self.next() % 10_000) as f64 / 10_000.0
     }
@@ -141,7 +141,7 @@ fn render(answer: &str, variant: &Variant, rng: &mut Lcg) -> GrayImage {
     let glyph_h = 7.0 * scale;
     let pad = 6.0;
     let width =
-        (pad * 2.0 + glyph_w * chars.len() as f64 + variant.spacing * (chars.len() - 1) as f64)
+        (pad * 2.0 + glyph_w * chars.len() as f64 + variant.spacing * chars.len().saturating_sub(1) as f64)
             .ceil() as u32;
     let height = (pad * 2.0 + glyph_h).ceil() as u32;
     let mut pixels = vec![variant.bg; (width * height) as usize];
@@ -199,18 +199,19 @@ fn render(answer: &str, variant: &Variant, rng: &mut Lcg) -> GrayImage {
             }
         }
     }
-    if variant.gray_jitter > 0 {
-        let span = 2 * usize::from(variant.gray_jitter) + 1;
-        for p in &mut pixels {
-            let delta = rng.below(span) as i32 - i32::from(variant.gray_jitter);
-            *p = (i32::from(*p) + delta).clamp(0, 255) as u8;
-        }
-    }
-    // Salt: background pixels flipped to ink (speckles).
+    // Noise before gray jitter: jitter first would move ink/bg
+    // off their exact values, so salt would count overwrites of
+    // ink as speckles and pepper would find almost no exact-ink
+    // pixels to punch — the family would measure less noise
+    // than its name claims.
+    // Salt: background pixels flipped to ink (speckles). Guarded
+    // like pepper: more salt than background pixels must terminate.
     let mut placed = 0;
-    while placed < variant.salt {
+    let mut guard = 0;
+    while placed < variant.salt && guard < variant.salt * 100 + 100 {
+        guard += 1;
         let idx = rng.below(pixels.len());
-        if pixels[idx] == variant.bg || variant.gray_jitter > 0 {
+        if pixels[idx] == variant.bg {
             pixels[idx] = variant.ink;
             placed += 1;
         }
@@ -224,6 +225,13 @@ fn render(answer: &str, variant: &Variant, rng: &mut Lcg) -> GrayImage {
         if pixels[idx] == variant.ink {
             pixels[idx] = variant.bg;
             placed += 1;
+        }
+    }
+    if variant.gray_jitter > 0 {
+        let span = 2 * usize::from(variant.gray_jitter) + 1;
+        for p in &mut pixels {
+            let delta = rng.below(span) as i32 - i32::from(variant.gray_jitter);
+            *p = (i32::from(*p) + delta).clamp(0, 255) as u8;
         }
     }
     GrayImage::new(pixels, width, height).expect("synthetic image shape")
@@ -389,8 +397,14 @@ fn held_out_synthetic_robustness_by_family() {
                 ..Variant::default()
             },
             108,
-            185,
-            140,
+            // Re-measured 22 Dec 2026 after the noise-before-jitter
+            // fix in `render`: this family previously measured far
+            // less noise than its name claims (salt counted ink
+            // overwrites, pepper found almost no exact-ink pixels),
+            // so its old 185/140 floors were fiction. Honest counts:
+            // exact 91/200, submitted 0.
+            85,
+            0,
         ),
         (
             "low_contrast_jitter12",
@@ -451,8 +465,12 @@ fn held_out_synthetic_robustness_by_family() {
                 ..Variant::default()
             },
             113,
-            180,
-            15,
+            // Re-measured after the noise-before-jitter fix (see
+            // heavy-noise family): honest counts exact 159/200,
+            // submitted 4; old 180/15 floors measured less noise
+            // than the family name claims.
+            150,
+            0,
         ),
     ];
 

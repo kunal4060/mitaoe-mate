@@ -29,6 +29,15 @@ import mitaoemate.ui.neutralTone
 import mitaoemate.ui.nums
 import mitaoemate.ui.tappable
 
+/**
+ * A printed time only if it is a minute of the day (end may be 24:00):
+ * clock() wraps, so a corrupt start of 1500 read as a plausible "01:00"
+ * and the countdown claimed a day-long wait, instead of the time being
+ * absent as examPaperDone already treats it.
+ */
+private fun Int?.timeOfDay(allowMidnight: Boolean = false): Int? =
+    this?.takeIf { it in 0..(if (allowMidnight) 24 * 60 else 24 * 60 - 1) }
+
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun ExamCard(
@@ -51,12 +60,23 @@ internal fun ExamCard(
             // Merged: without it an upcoming (non-tappable) card announced
             // this summary and then every child text again.
             .semantics(mergeDescendants = true) {
-                if (done) stateDescription = if (open) "expanded" else "finished"
+                if (done) stateDescription = if (open) "expanded, finished" else "collapsed, finished"
+                // Merged descendants means this summary is all a screen
+                // reader gets: seat/reporting/end must be in it, not only
+                // in the tiles it replaces. Code/slot/session too: with no
+                // start time the session (FN/AN) is the only time there is.
                 contentDescription = listOfNotNull(
                     name,
+                    paper.code.takeIf { it.isNotBlank() && it.trim() != name.trim() },
+                    paper.slot.takeIf { it.isNotBlank() }?.let { "slot $it" },
                     paper.day?.let { formatDay(it, "EEEE d MMMM") },
-                    paper.start?.let { clock(it, h24) },
-                    paper.venue?.takeIf { it.isNotBlank() },
+                    paper.start.timeOfDay()?.let { clock(it, h24) },
+                    paper.end.timeOfDay(allowMidnight = true)?.let { "to ${clock(it, h24)}" },
+                    paper.session?.takeIf { it.isNotBlank() && paper.start.timeOfDay() == null },
+                    paper.reporting.timeOfDay()?.let { "report ${clock(it, h24)}" },
+                    paper.venue?.takeIf { it.isNotBlank() }?.let { "venue $it" },
+                    paper.seatNo?.takeIf { it.isNotBlank() }?.let { "seat no. $it" },
+                    paper.seat?.takeIf { it.isNotBlank() }?.let { "seat $it" },
                     if (next) "next" else null,
                 ).joinToString(", ")
             },
@@ -97,10 +117,10 @@ private fun Full(paper: ScheduledPaper, today: Int, minute: Int, next: Boolean, 
             Spacer(Modifier.height(Space.sm))
         }
         if (next) {
-            val start = paper.start
+            val start = paper.start.timeOfDay()
             Row(Modifier.padding(bottom = Space.md), horizontalArrangement = Arrangement.spacedBy(Space.sm), verticalAlignment = Alignment.CenterVertically) {
                 StatusChip("Next", tones.accentTone, solid = true)
-                if (day == today && start != null && start > minute) {
+                if (day == today && start != null && minute in 0 until 24 * 60 && start > minute) {
                     Text("in ${formatMinutes(start - minute)}", style = MaterialTheme.typography.labelLarge.nums(), color = tones.accentTone.onSubtle)
                 }
             }
@@ -108,24 +128,32 @@ private fun Full(paper: ScheduledPaper, today: Int, minute: Int, next: Boolean, 
         Row(verticalAlignment = Alignment.Top) {
             Column(Modifier.weight(1f)) {
                 Text(paper.name.ifBlank { paper.code.ifBlank { "Exam" } }, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    listOf(
-                        paper.code.takeIf { paper.name.isNotBlank() }.orEmpty(),
-                        paper.slot,
-                    ).filter { it.isNotBlank() }.joinToString(" · "),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = scheme.onSurfaceVariant,
-                    maxLines = 1,
-                )
+                // No empty code/slot line: a blank Text still took a line's
+                // height under the title when both fields were absent.
+                val subtitle = listOf(
+                    // Not when the code is already the title (ERP printed
+                    // it as the name too): "CS101 / CS101 · B1".
+                    paper.code.takeIf { paper.name.isNotBlank() && it.trim() != paper.name.trim() }.orEmpty(),
+                    paper.slot,
+                ).filter { it.isNotBlank() }.joinToString(" · ")
+                if (subtitle.isNotEmpty()) {
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        subtitle,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = scheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
             Spacer(Modifier.width(Space.md))
             Column(horizontalAlignment = Alignment.End) {
                 Text(
-                    paper.start?.let { clock(it, h24) } ?: paper.session?.takeIf { it.isNotBlank() } ?: "–",
+                    paper.start.timeOfDay()?.let { clock(it, h24) } ?: paper.session?.takeIf { it.isNotBlank() } ?: "–",
                     style = MaterialTheme.typography.titleMediumEmphasized.nums(),
                 )
-                paper.end?.let {
+                paper.end.timeOfDay(allowMidnight = true)?.let {
                     Text("to ${clock(it, h24)}", style = MaterialTheme.typography.labelMedium.nums(), color = scheme.onSurfaceVariant)
                 }
             }
@@ -135,7 +163,7 @@ private fun Full(paper: ScheduledPaper, today: Int, minute: Int, next: Boolean, 
             paper.venue?.takeIf { it.isNotBlank() }?.let { "Venue" to it },
             paper.seatNo?.takeIf { it.isNotBlank() }?.let { "Seat no." to it },
             paper.seat?.takeIf { it.isNotBlank() }?.let { "Seat" to it },
-            paper.reporting?.let { "Report" to clock(it, h24) },
+            paper.reporting.timeOfDay()?.let { "Report" to clock(it, h24) },
         )
         val tile = if (next) AppTheme.colors.card else scheme.surfaceContainerHigh
         if (facts.isNotEmpty()) Column(Modifier.padding(top = Space.md).clip(AppTheme.shapes.large), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -173,9 +201,9 @@ private fun Folded(paper: ScheduledPaper, today: Int, h24: Boolean) {
         Spacer(Modifier.width(Space.md))
         Column(Modifier.weight(1f)) {
             Text(paper.name.ifBlank { paper.code.ifBlank { "Exam" } }, style = MaterialTheme.typography.bodyMedium, color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            paper.venue?.takeIf { it.isNotBlank() }?.let { Text(it, style = MaterialTheme.typography.labelMedium, color = muted, maxLines = 1) }
+            paper.venue?.takeIf { it.isNotBlank() }?.let { Text(it, style = MaterialTheme.typography.labelMedium, color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis) }
         }
-        paper.start?.let {
+        paper.start.timeOfDay()?.let {
             Spacer(Modifier.width(Space.md))
             Text(clock(it, h24), style = MaterialTheme.typography.labelMedium.nums(), color = muted)
         }

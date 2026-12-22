@@ -64,17 +64,31 @@ class MainActivity : ComponentActivity() {
             when (kind) {
                 PlatformCleanup.RESCHEDULE_BACKGROUND_SYNC -> BackgroundSync.apply(app)
                 PlatformCleanup.STUDENT_FORGOTTEN -> AppScope.launch {
+                    // Each step isolated, Throwable-wide: one step throwing (a
+                    // native-load Error included) must not skip the rest, or the
+                    // departed student's notifications, calendar entries, DND
+                    // rule or widgets stay up with no later cleanup to clear
+                    // them. Cancellation still cancels.
+                    suspend fun step(what: String, block: suspend () -> Unit) {
+                        try {
+                            block()
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (e: Throwable) {
+                            runCatching { Log.warn("app", "forgotten cleanup $what failed: ${e::class.simpleName}") }
+                        }
+                    }
                     // Rust already reset live_updates/class_mode/calendar_sync; pull that
                     // into AppStore first, or a stale `true` here would let ClassMode
                     // re-create its DND rule for the student who just left.
-                    Settings.refresh()
-                    LiveUpdates.cancel(app)
-                    BackgroundSync.cancelNotifications(app)
-                    CalendarSync.remove(app)
+                    step("settings") { Settings.refresh() }
+                    step("live updates") { LiveUpdates.cancel(app) }
+                    step("notifications") { BackgroundSync.cancelNotifications(app) }
+                    step("calendar") { CalendarSync.remove(app) }
                     // Setting now off: removes the "In class" DND rule (and retries if
                     // removal fails, via its own alarm).
-                    ClassMode.refresh(app, "classmode.forgotten")
-                    Widgets.refresh(app)
+                    step("class mode") { ClassMode.refresh(app, "classmode.forgotten") }
+                    step("widgets") { Widgets.refresh(app) }
                 }
                 PlatformCleanup.MAIL_SOURCES_CHANGED,
                 PlatformCleanup.CLEAR_WEB_VIEW_COOKIES -> {}

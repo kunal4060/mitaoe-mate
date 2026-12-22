@@ -38,7 +38,10 @@ class CalendarMarksTest {
         assertEquals(3, sundayIndex(-1)) // 1969-12-31, Wednesday
         (-30..30).forEach { day -> assertTrue(sundayIndex(day) in 0..6, "day $day") }
         // Extremes must not wrap into the wrong column (day + 4 overflowed).
-        assertEquals((Int.MAX_VALUE.mod(7) + 4) % 7, sundayIndex(Int.MAX_VALUE))
-        assertEquals((Int.MIN_VALUE.mod(7) + 4) % 7, sundayIndex(Int.MIN_VALUE))
+        // Hard-coded, not the implementation's own formula restated (that
+        // passed whatever the formula was): MAX_VALUE mod 7 = 1, MIN_VALUE
+        // mod 7 = 5, each shifted by the Thursday offset.
+        assertEquals(5, sundayIndex(Int.MAX_VALUE))
+        assertEquals(2, sundayIndex(Int.MIN_VALUE))
     }
 }

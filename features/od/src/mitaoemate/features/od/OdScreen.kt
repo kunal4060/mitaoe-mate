@@ -85,7 +85,8 @@ fun OdScreen(records: List<OdRecord> = mockOdRecords, currentSemester: String? =
     // Keyed by account: a status filter picked on one account must not
     // greet the next account as an unexplained empty list.
     var filter by rememberSaveable(AppStore.view.account.username) { mutableStateOf(ALL) }
-    val visible = records.visibleOdRecords(AppStore.view.account.demo)
+    val demoAccount = AppStore.view.account.demo
+    val visible = records.visibleOdRecords(demoAccount)
     val showingDemo = visible.any { it.isDemo }
     val gatedDemo = visible.isEmpty() && records.any { it.isDemo }
     val heroSemester = odHeroSemester(currentSemester, showingDemo, gatedDemo)
@@ -93,7 +94,15 @@ fun OdScreen(records: List<OdRecord> = mockOdRecords, currentSemester: String? =
     val heroMetric = heroSemester?.let { visible.odHeroMetric(it) }
     val latest = heroSemester?.let { visible.latestOdRecord(it) }
     val options = listOf(ALL) + OdStatus.entries.map { it.label }
-    val shown = if (filter == ALL) sorted else sorted.filter { it.status.label == filter }
+    // A restored filter that is no longer an option (app update, stale
+    // saved state) falls back to All instead of an unexplained empty
+    // list with no chip selected.
+    val effectiveFilter = if (filter in options) filter else ALL
+    val shown = if (effectiveFilter == ALL) {
+        sorted
+    } else {
+        sorted.filter { it.status.label == effectiveFilter }
+    }
     LazyColumn(
         Modifier.fillMaxSize().testTag("od.list"),
         contentPadding = PaddingValues(bottom = LocalContentPadding.current.calculateBottomPadding() + Space.lg),
@@ -155,7 +164,7 @@ fun OdScreen(records: List<OdRecord> = mockOdRecords, currentSemester: String? =
         item("od.filter") {
             ConnectedChoice(
                 options,
-                filter,
+                effectiveFilter,
                 onSelect = { filter = it },
                 tag = "od.filter",
                 key = { it.lowercase() },
@@ -170,14 +179,19 @@ fun OdScreen(records: List<OdRecord> = mockOdRecords, currentSemester: String? =
                         Lucide.CalendarCheck,
                         when {
                             gatedDemo -> "OD records aren't synced yet"
+                            // Demo account with no records at all: do
+                            // not claim anything about ERP.
+                            visible.isEmpty() && demoAccount -> "No demo OD records"
                             visible.isEmpty() -> "No OD records in ERP"
-                            else -> "No ${filter.lowercase()} OD records"
+                            else -> "No ${effectiveFilter.lowercase()} OD records"
                         },
                         Modifier.testTag("od.empty"),
                         message = when {
                             gatedDemo ->
                                 "ERP sync isn't wired yet, so there are no real OD records to show. " +
                                     "Demo records only appear on the demo account."
+                            visible.isEmpty() && demoAccount ->
+                                "This is the demo account — fictional OD records would appear here."
                             visible.isEmpty() -> "On-duty records from ERP will appear here."
                             else -> null
                         },

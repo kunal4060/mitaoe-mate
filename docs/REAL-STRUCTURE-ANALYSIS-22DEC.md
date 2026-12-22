@@ -55,8 +55,8 @@ Pehle Semester/Year radios [I | II], table radio select ke baad aata hai.
 Headers: [Show | Session | Section | Registered Courses | Failed Courses |
 Registered Credits | Earned Credits | SGPA | CGPA | Result Date], 1 row/semester,
 pehli cell KHALI (expand cell).
-Sem I: 12 courses, 0 failed, 22/22 credits, SGPA 8.14, CGPA 8.14.
-Sem II: 12 courses, 0 failed, 22/22 credits, SGPA 8.19, CGPA 8.17.
+Sem I: 12 courses, 0 failed, 22/22 credits, SGPA/CGPA printed (values not recorded — personal).
+Sem II: 12 courses, 0 failed, 22/22 credits, SGPA/CGPA printed (values not recorded — personal).
 
 ### Mentor-Mentee
 Session combobox, headings [Counselling Details | Attendance Details], legend,

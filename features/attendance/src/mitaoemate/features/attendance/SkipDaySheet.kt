@@ -35,6 +35,15 @@ import androidx.compose.ui.unit.dp
 
 private enum class Mark { Skip, Attend }
 
+/** The shared exam horizon, or null when plans disagree or any runs past it. */
+internal fun unanimousHorizon(untils: List<String?>): String? {
+    if (untils.isEmpty() || untils.any { it.isNullOrBlank() }) return null
+    // Raw-name unanimity, not display: CAT-II and FAT both read
+    // "Exam" but end on different days.
+    if (untils.map { it!!.trim().uppercase() }.distinct().size != 1) return null
+    return examDisplayName(untils.first()!!).takeIf { it.isNotBlank() }
+}
+
 private data class PlannedCourse(val course: AttendanceCourse, val attend: Int, val skip: Int, val projection: AttendanceProjection)
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class, ExperimentalComposeUiApi::class)
@@ -42,11 +51,22 @@ private data class PlannedCourse(val course: AttendanceCourse, val attend: Int, 
 internal fun SkipDaySheet(courses: List<AttendanceCourse>, outlook: Map<String, AttendancePlan>, onDismiss: () -> Unit) {
     val scope = rememberCoroutineScope()
     val tones = AppTheme.tones
-    val days = outlook.values.flatMap { plan -> plan.days.map { it.day } }.distinct().sorted()
+    // Days from the courses on screen, deduped like the rows below:
+    // the outlook map can hold stale keys, whose class days would
+    // otherwise be tappable phantom days no course is hit by.
+    val plans = courses.distinctBy { it.key }.mapNotNull { outlook[it.key] }
+    // Positive classes only, the producer's own invariant (it filters
+    // classes > 0): a drifted zero/negative-count day is a tappable
+    // phantom no course is hit by, and marking it would claim every
+    // other course has "no class on those days".
+    val days = plans.flatMap { plan -> plan.days.filter { it.classes > 0 }.map { it.day } }.distinct().sorted()
     // The outlook plan stops at the next exam when one is coming, so
     // these are not every class day of the semester; name the horizon
     // instead of letting the calendar imply the semester ends there.
-    val horizon = outlook.values.firstNotNullOfOrNull { it.until }?.let { examDisplayName(it) }
+    // Only a horizon every plan shares: one course ending at an exam
+    // beside another running to semester end must not label the
+    // union of their days "till" that exam.
+    val horizon = unanimousHorizon(plans.map { it.until })
     var mark by rememberSaveable { mutableStateOf(Mark.Skip) }
     var skipped by rememberSaveable { mutableStateOf(emptyList<Int>()) }
     var attended by rememberSaveable { mutableStateOf(emptyList<Int>()) }
@@ -225,7 +245,7 @@ internal fun SkipDaySheet(courses: List<AttendanceCourse>, outlook: Map<String, 
                 // can hold stale keys, and a course with no plan at all is
                 // unknown, not "no class on those days".
                 val hitKeys = hit.map { it.course.key }.toSet()
-                val others = courses.count { it.key in outlook && it.key !in hitKeys }
+                val others = courses.distinctBy { it.key }.count { it.key in outlook && it.key !in hitKeys }
                 if (others > 0) item("others") {
                     Text(
                         "$others other ${if (others == 1) "course has" else "courses have"} no class on those days",

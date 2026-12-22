@@ -708,6 +708,11 @@ fn base64(bytes: &[u8]) -> String {
         for i in 0..=chunk.len() {
             out.push(ALPHABET[(n >> (18 - 6 * i) & 63) as usize] as char);
         }
+        // Pad a short final chunk: strict decoders reject unpadded base64
+        // (the captcha fixture is 3031 bytes, one past a multiple of 3).
+        for _ in chunk.len()..3 {
+            out.push('=');
+        }
     }
     out
 }

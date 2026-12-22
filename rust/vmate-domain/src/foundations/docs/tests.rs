@@ -38,6 +38,7 @@ fn kind_and_stem_from_file_name() {
     assert_eq!(kind_of("notes.md"), DocKind::Text);
     assert_eq!(kind_of("archive.zip"), DocKind::File);
     assert_eq!(kind_of("noext"), DocKind::File);
+    assert_eq!(kind_of(".pdf"), DocKind::File);
 
     assert_eq!(stem_of("Nov Menu.xlsx"), "Nov Menu");
     assert_eq!(stem_of("a.b.pdf"), "a.b");
@@ -464,6 +465,32 @@ fn non_finite_and_non_positive_zoom_is_rejected_and_sanitized() {
     assert_eq!(reloaded.docs.len(), 1);
     assert_eq!(reloaded.docs[0].zoom, 1.0);
 
+    // A directly constructed StoredDocIndex is sanitized on encode too.
+    let direct = StoredDocIndex {
+        sort: "RecentlyOpened".into(),
+        docs: vec![StoredDoc {
+            id: "d1".into(),
+            name: "Keep".into(),
+            file: "d1.pdf".into(),
+            uri: Some("  ".into()),
+            kind: "Pdf".into(),
+            size: -5,
+            source: "import".into(),
+            added_at: 0,
+            last_opened_at: None,
+            as_mess_menu: false,
+            page: -2,
+            zoom: f64::NAN,
+        }],
+    };
+    let encoded = encode_doc_index(&direct);
+    assert!(!encoded.contains("\"zoom\":null"), "{encoded}");
+    let reloaded = decode_doc_index(&encoded).expect("valid JSON");
+    assert_eq!(reloaded.docs[0].zoom, 1.0);
+    assert_eq!(reloaded.docs[0].size, 0);
+    assert_eq!(reloaded.docs[0].page, 0);
+    assert_eq!(reloaded.docs[0].uri, None);
+
     // Legacy index with `"zoom": null` recovers to 1.0 instead of dropping the document.
     let legacy_null = r#"{"sort":"RecentlyOpened","docs":[{"id":"d1","name":"Keep","file":"d1.pdf","zoom":null}]}"#;
     let recovered = decode_doc_index(legacy_null).expect("recovers null zoom");
@@ -680,4 +707,43 @@ fn duplicate_id_reducers_act_on_every_twin_and_negative_page_is_rejected() {
         Some("dup".into())
     );
     assert!(docs.is_empty());
+}
+
+#[test]
+fn unknown_size_blank_uri_negative_size_and_blank_remap_target() {
+    // A 0 listing size is "unknown": it must not erase a known size.
+    let mut index = DocIndex::default();
+    index.add(doc("d1", "Menu", 10, None, DocKind::Spreadsheet, 100));
+    let res = index.reconcile(
+        &[FolderFile {
+            uri: "content://test/d1".into(),
+            name: "d1.pdf".into(),
+            size: 0,
+        }],
+        999,
+    );
+    assert_eq!(res.docs[0].size, 100);
+
+    // Negative sizes never enter or leave the index.
+    let mut bad = doc("bad", "Bad", 1, None, DocKind::Pdf, -50);
+    bad.uri = Some("content://test/bad".into());
+    index.add(bad);
+    assert!(index.docs().iter().all(|d| d.size >= 0));
+    assert!(index.to_stored().docs.iter().all(|d| d.size >= 0));
+
+    // A whitespace-only stored URI is no URI.
+    let stored = decode_doc_index(
+        r#"{"sort":"","docs":[{"id":"d1","name":"Keep","file":"d1.pdf","uri":"   "}]}"#,
+    )
+    .unwrap();
+    assert_eq!(stored.docs[0].uri, None);
+
+    // A blank exact remap target does not shadow a padded real one.
+    let mut docs = vec![doc("d1", "Menu", 10, None, DocKind::Pdf, 10)];
+    let moves = HashMap::from([
+        ("content://test/d1".into(), "  ".into()),
+        (" content://test/d1 ".into(), "content://moved/d1".into()),
+    ]);
+    assert!(remap_docs(&mut docs, &moves));
+    assert_eq!(docs[0].uri.as_deref(), Some("content://moved/d1"));
 }

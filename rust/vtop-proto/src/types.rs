@@ -63,10 +63,22 @@ pub struct BiometricData {
 }
 
 /// One row of the student profile: VTOP's label and its value, as shown.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// `Debug` hides the value: a profile row can be an Aadhaar, PAN,
+/// passport or bank-account number, and a mentor row a private message.
+#[derive(Clone, Serialize, Deserialize)]
 pub struct ProfileField {
     pub label: String,
     pub value: String,
+}
+
+impl std::fmt::Debug for ProfileField {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ProfileField")
+            .field("label", &self.label)
+            .field("value", &"<redacted>")
+            .finish()
+    }
 }
 
 /// A run of fields under one sub-heading ("CURRENT ADDRESS", "FATHER
@@ -86,7 +98,9 @@ pub struct ProfileSection {
     pub groups: Vec<ProfileGroup>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// `Debug` shows presence and counts only: the sections hold identity
+/// numbers and addresses, and the photo is the student's face as base64.
+#[derive(Clone, Serialize, Deserialize)]
 pub struct StudentProfile {
     pub name: String,
     pub registration_number: String,
@@ -99,6 +113,22 @@ pub struct StudentProfile {
     pub photo: String,
     pub sections: Vec<ProfileSection>,
     pub update_time: u64,
+}
+
+impl std::fmt::Debug for StudentProfile {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("StudentProfile")
+            .field("name", &!self.name.is_empty())
+            .field("registration_number", &!self.registration_number.is_empty())
+            .field("vit_email", &!self.vit_email.is_empty())
+            .field("program", &self.program)
+            .field("school", &self.school)
+            .field("photo_len", &self.photo.len())
+            .field("sections", &self.sections.len())
+            .field("update_time", &self.update_time)
+            .finish()
+    }
 }
 
 /// One message from the mentor: the message table's headings and this
@@ -140,6 +170,8 @@ pub struct TimetableCourse {
     pub course_code: String,
     pub name: String,
     pub course_type: String,
+    /// Defaulted so a cache written before credits were kept still reads.
+    #[serde(default)]
     pub credits: String,
 }
 
@@ -337,9 +369,36 @@ impl std::fmt::Debug for CookieNames<'_> {
         formatter
             .debug_list()
             .entries(cookies.map(|pair| match pair.split_once('=') {
-                Some((name, value)) => format!("{name}({}B)", value.len()),
-                // Not a pair: it might be a bare value.
-                None => format!("?({}B)", pair.len()),
+                // Only a plausible cookie name (an RFC 6265 token) is
+                // printed: anything else before the `=` might itself be
+                // a bare secret value that happens to contain one.
+                Some((name, value))
+                    if !name.is_empty()
+                        && name.len() <= 64
+                        && name.bytes().all(|byte| {
+                            byte.is_ascii_alphanumeric()
+                                || matches!(
+                                    byte,
+                                    b'!' | b'#'
+                                        | b'$'
+                                        | b'%'
+                                        | b'&'
+                                        | b'\''
+                                        | b'*'
+                                        | b'+'
+                                        | b'-'
+                                        | b'.'
+                                        | b'^'
+                                        | b'_'
+                                        | b'`'
+                                        | b'|'
+                                        | b'~'
+                                )
+                        }) =>
+                {
+                    format!("{name}({}B)", value.len())
+                }
+                _ => format!("?({}B)", pair.len()),
             }))
             .finish()
     }
@@ -459,7 +518,8 @@ pub struct GradeHistoryData {
 
 /// The student details VTOP pre-fills on an outing form and expects back
 /// when it is submitted. Only present while VTOP is taking applications.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// `Debug` hides the name, register number and parent contact number.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OutingStudent {
     pub registration_number: String,
     pub name: String,
@@ -468,6 +528,23 @@ pub struct OutingStudent {
     pub hostel_block: String,
     pub room_number: String,
     pub parent_contact_number: String,
+}
+
+impl std::fmt::Debug for OutingStudent {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("OutingStudent")
+            .field("registration_number", &!self.registration_number.is_empty())
+            .field("name", &!self.name.is_empty())
+            .field("application_no", &!self.application_no.is_empty())
+            .field("hostel_block", &self.hostel_block)
+            .field("room_number", &self.room_number)
+            .field(
+                "parent_contact_number",
+                &!self.parent_contact_number.is_empty(),
+            )
+            .finish()
+    }
 }
 
 /// A `<select>` option: what VTOP expects back and what it shows.
@@ -645,4 +722,61 @@ pub struct CoursePageDetail {
     pub has_course_plan: bool,
     pub lectures: Vec<CourseLecture>,
     pub update_time: u64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cookie_debug_never_prints_a_value() {
+        let shown = format!("{:?}", CookieNames("JSESSIONID=secret; theme=dark"));
+        assert_eq!(shown, r#"["JSESSIONID(6B)", "theme(4B)"]"#);
+        // A bare secret containing `=` is not a name to print.
+        let shown = format!("{:?}", CookieNames("s3cr3t value=with-equals"));
+        assert!(!shown.contains("s3cr3t"), "{shown}");
+        let shown = format!("{:?}", CookieNames("bare-secret"));
+        assert!(!shown.contains("bare-secret"), "{shown}");
+    }
+
+    #[test]
+    fn profile_debug_never_prints_identity_values_or_photo() {
+        let profile = StudentProfile {
+            name: "Jane Doe".into(),
+            registration_number: "24ABC0001".into(),
+            vit_email: "jane@example.test".into(),
+            program: "BTECH".into(),
+            school: "SCOPE".into(),
+            photo: "base64-face".into(),
+            sections: vec![ProfileSection {
+                title: "PERSONAL".into(),
+                groups: vec![ProfileGroup {
+                    title: String::new(),
+                    fields: vec![ProfileField {
+                        label: "AADHAAR NUMBER".into(),
+                        value: "1234 5678 9012".into(),
+                    }],
+                }],
+            }],
+            update_time: 0,
+        };
+        let shown = format!("{profile:?} {:?}", profile.sections[0].groups[0].fields[0]);
+        for secret in ["Jane Doe", "24ABC0001", "jane@example.test", "base64-face", "1234"] {
+            assert!(!shown.contains(secret), "{shown}");
+        }
+        let outing = OutingStudent {
+            parent_contact_number: "9876543210".into(),
+            ..OutingStudent::default()
+        };
+        assert!(!format!("{outing:?}").contains("9876543210"));
+    }
+
+    #[test]
+    fn timetable_course_without_credits_still_reads() {
+        let course: TimetableCourse = serde_json::from_str(
+            r#"{"course_code":"CSE1001","name":"Programming","course_type":"ETH"}"#,
+        )
+        .expect("old cache shape");
+        assert_eq!(course.credits, "");
+    }
 }

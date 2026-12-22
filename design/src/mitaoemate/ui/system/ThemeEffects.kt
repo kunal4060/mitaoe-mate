@@ -64,18 +64,36 @@ object ThemeEffects {
     }
 
     fun triggerForConfig(config: DesignConfig, accent: Color? = null) {
+        // Match on the IDs resolveDesign will actually select: a raw ID that
+        // normalized() rewrites to a pack ID ("liquid_glass!" -> "liquid_glass")
+        // otherwise played the generic ripple for that pack's transition.
+        val config = config.withoutSaved().normalized()
+        // Every axis a pack contributes counts, controls and nav included: a
+        // mix-and-match config carrying only a pack's controls (or nav bar)
+        // otherwise played the generic ripple for that pack's transition.
         val kind = when {
-            config.presetId == "liquid_glass" || config.surfaceId == "liquid_glass" || config.navBarId == "liquid_glass" ->
+            config.presetId == "liquid_glass" || config.surfaceId == "liquid_glass" ||
+                config.controlsId == "liquid_glass" || config.navBarId == "liquid_glass" ->
                 ThemeEffectKind.PrismSweep
-            config.presetId == "retro_pixel" || config.surfaceId == "retro_pixel" || config.navBarId == "pixel_dock" ->
+            config.presetId == "retro_pixel" || config.surfaceId == "retro_pixel" ||
+                config.controlsId == "retro_pixel" || config.navBarId == "pixel_dock" ||
+                config.atmosphereId == "pixel_grid" ->
                 ThemeEffectKind.PixelOneUp
-            config.presetId == "holiday" || config.surfaceId == "holiday_frost" || config.atmosphereId == "holiday_snow" ->
+            config.presetId == "holiday" || config.surfaceId == "holiday_frost" ||
+                config.controlsId == "holiday_glow" || config.navBarId == "holiday_bar" ||
+                config.atmosphereId == "holiday_snow" ->
                 ThemeEffectKind.NewYearFireworks
-            config.presetId == "notebook" || config.surfaceId == "notebook_paper" || config.atmosphereId == "notebook_grid" ->
+            config.presetId == "notebook" || config.surfaceId == "notebook_paper" ||
+                config.controlsId == "notebook_ink" || config.navBarId == "notebook_tabs" ||
+                config.atmosphereId == "notebook_grid" ->
                 ThemeEffectKind.NotebookDoodle
-            config.presetId == "nothing" || config.surfaceId == "nothing_dot" || config.atmosphereId == "nothing_matrix" ->
+            config.presetId == "nothing" || config.surfaceId == "nothing_dot" ||
+                config.controlsId == "nothing_glyph" || config.navBarId == "nothing_dock" ||
+                config.atmosphereId == "nothing_matrix" ->
                 ThemeEffectKind.GlyphPulse
-            config.presetId == "cyberpunk" || config.surfaceId == "cyber_hud" || config.atmosphereId == "cyber_grid" ->
+            config.presetId == "cyberpunk" || config.surfaceId == "cyber_hud" ||
+                config.controlsId == "cyber_neon" || config.navBarId == "cyber_deck" ||
+                config.atmosphereId == "cyber_grid" ->
                 ThemeEffectKind.CyberGlitch
             else -> ThemeEffectKind.SoftRipple
         }

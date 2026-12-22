@@ -7,6 +7,8 @@ import android.text.format.DateFormat
 import androidx.tracing.trace
 import androidx.tracing.traceAsync
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.util.Date
 import java.util.TimeZone
 import java.util.concurrent.ConcurrentHashMap
@@ -72,27 +74,51 @@ actual fun platformClockShiftMin(): Long = runCatching {
 // block itself, once started, propagates untouched.
 actual fun <T> traceSync(label: String, block: () -> T): T {
     var started = false
+    var completed = false
+    var result: T? = null
     return try {
         trace(label) {
             started = true
-            block()
+            result = block()
+            completed = true
+            @Suppress("UNCHECKED_CAST")
+            result as T
         }
     } catch (e: Throwable) {
-        if (started) throw e
-        block()
+        when {
+            // The block already ran: a throw from ending the section must not
+            // report failure (a retry would run the block a second time).
+            completed -> {
+                @Suppress("UNCHECKED_CAST")
+                result as T
+            }
+            started -> throw e
+            else -> block()
+        }
     }
 }
 
 actual suspend fun <T> traceAsyncSection(label: String, cookie: Int, block: suspend () -> T): T {
     var started = false
+    var completed = false
+    var result: T? = null
     return try {
         traceAsync(label, cookie) {
             started = true
-            block()
+            result = block()
+            completed = true
+            @Suppress("UNCHECKED_CAST")
+            result as T
         }
     } catch (e: Throwable) {
-        if (started) throw e
-        block()
+        when {
+            completed -> {
+                @Suppress("UNCHECKED_CAST")
+                result as T
+            }
+            started -> throw e
+            else -> block()
+        }
     }
 }
 
@@ -125,7 +151,9 @@ actual fun <T> withPlatformLock(lock: PlatformLock, block: () -> T): T = synchro
 
 actual fun filesDirPath(): String? = runtimeAppContext?.filesDir?.path
 
-actual fun deleteFileIfExists(path: String): Boolean = File(path).delete()
+// A file, never a directory (as on iOS): File.delete removes an empty one.
+actual fun deleteFileIfExists(path: String): Boolean =
+    File(path).let { !Files.isDirectory(it.toPath(), LinkOption.NOFOLLOW_LINKS) && it.delete() }
 
 actual fun fileExists(path: String): Boolean = File(path).exists()
 

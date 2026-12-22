@@ -65,6 +65,9 @@ class NothingPackTest {
         assertTrue(matrixPoints(Size(100f, 100f), 0f).isEmpty())
         assertTrue(matrixPoints(Size(100f, 100f), Float.NaN).isEmpty())
         assertEquals(49, matrixPoints(Size(100f, 100f), 14f).size)
+        // Huge-but-finite size must not build a billion-point list either.
+        assertTrue(matrixPoints(Size(1e9f, 1e9f), 14f).isEmpty())
+        assertTrue(matrixPoints(Size(100f, 100f), -14f).isEmpty())
     }
 
     @Test

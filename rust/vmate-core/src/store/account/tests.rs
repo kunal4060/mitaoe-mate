@@ -586,3 +586,54 @@ async fn a_restore_saves_the_regno_the_saved_session_has() {
     assert_eq!(core.saved_regno().as_deref(), Some("22BCE0001"));
     let _ = fs::remove_dir_all(&core.dir);
 }
+
+#[test]
+fn an_empty_sealed_text_does_not_shadow_or_replace_the_plain_password() {
+    // A torn/hand-edited file holding both forms, the sealed one empty:
+    // reads use the plain password and the upgrade seals it, instead of
+    // stripping it as exposure beside a sealed text that opens nothing.
+    let cipher = Fake::new("phone-a");
+    let dir = dir("empty-sealed");
+    fs::write(
+        dir.join(ACCOUNT),
+        r#"{"username":"22BCE0001","password":"pw-secret-1","sealed":""}"#,
+    )
+    .unwrap();
+    let core = open(&dir, &cipher);
+    assert_eq!(core.read_account().unwrap().password(), Some("pw-secret-1"));
+    let saved = file(&core);
+    assert!(
+        !saved.contains("pw-secret-1") && saved.contains("1-terces-wp"),
+        "{saved}"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_blank_username_is_no_account_and_a_blank_regno_is_none() {
+    let core = core("blank-username", &Fake::new("phone-a"));
+    // A torn/hand-edited file: no student is signed in under a blank
+    // name, however usable the password beside it looks.
+    for username in ["", "   "] {
+        fs::write(
+            core.at(ACCOUNT),
+            format!(
+                r#"{{"username":"{username}","password":"pw-1","registration_number":"22BCE0001"}}"#
+            ),
+        )
+        .unwrap();
+        assert!(core.read_account().is_none(), "username {username:?}");
+        assert_eq!(core.saved_username(), None);
+        assert_eq!(core.saved_regno(), None);
+    }
+    // A named account with a blank regno has none saved, not an empty one.
+    fs::write(
+        core.at(ACCOUNT),
+        r#"{"username":"22BCE0001","password":"pw-1","registration_number":""}"#,
+    )
+    .unwrap();
+    let saved = core.read_account().unwrap();
+    assert_eq!(saved.registration_number, None);
+    assert_eq!(core.saved_regno(), None);
+    let _ = fs::remove_dir_all(&core.dir);
+}

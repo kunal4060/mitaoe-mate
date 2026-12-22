@@ -19,8 +19,12 @@ class TimeFormatJavaTest {
             "EEEE d MMM", "EEEE d MMMM", "EEEE, d MMMM", "EEE, d MMM",
             "d MMM yyyy", "d MMM y", "MMMM yyyy", "yyyy-MM-dd",
         )
-        // Covers pre-1970, leap days (2000, 2024, 2028), non-leap century (1900, 2100), and recent dates.
-        val sampleDays = listOf(-366, -1, 0, 1, 10957, 11016, 19782, 19783, 20088, 20500, 21242, 47541)
+        // Covers pre-1970, leap days (2000, 2024, 2028), non-leap centuries
+        // (1900-02-28 -> 03-01 and 2100-02-28 -> 03-01), and recent dates.
+        val sampleDays = listOf(
+            -25509, -25508, -366, -1, 0, 1, 10957, 11016, 19782, 19783,
+            20088, 20500, 21242, 21243, 47540, 47541,
+        )
         for (pattern in patterns) {
             val ref = SimpleDateFormat(pattern, Locale.US).apply { timeZone = utc }
             for (day in sampleDays) {

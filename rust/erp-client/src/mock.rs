@@ -7,11 +7,12 @@
 //! client somewhere unexpected fails instead of silently passing.
 //! No sockets, no network: the whole login dance is fixture-driven.
 
+use std::collections::VecDeque;
 use std::sync::{Mutex, MutexGuard};
 
 use erp_proto::http::{Request, Response};
 
-use crate::transport::{Transport, TransportError};
+use crate::transport::{Transport, TransportError, TransportErrorKind};
 
 /// Poison-tolerant lock: a panicking test must not cascade into
 /// every later scripted step.
@@ -28,7 +29,7 @@ enum Step {
 
 /// A [`Transport`] that replays a script. See module docs.
 pub struct ScriptedTransport {
-    steps: Mutex<Vec<Step>>,
+    steps: Mutex<VecDeque<Step>>,
     requests: Mutex<Vec<Request>>,
 }
 
@@ -41,7 +42,7 @@ impl Default for ScriptedTransport {
 impl ScriptedTransport {
     pub fn new() -> Self {
         Self {
-            steps: Mutex::new(Vec::new()),
+            steps: Mutex::new(VecDeque::new()),
             requests: Mutex::new(Vec::new()),
         }
     }
@@ -54,7 +55,7 @@ impl ScriptedTransport {
         set_cookies: Vec<String>,
         body: impl Into<Vec<u8>>,
     ) -> &Self {
-        lock(&self.steps).push(Step::Respond(Response {
+        lock(&self.steps).push_back(Step::Respond(Response {
             status,
             headers,
             set_cookies,
@@ -85,7 +86,7 @@ impl ScriptedTransport {
 
     /// Queue a transport failure (never-sent / sent-unknown / …).
     pub fn push_error(&self, error: TransportError) -> &Self {
-        lock(&self.steps).push(Step::Fail(error));
+        lock(&self.steps).push_back(Step::Fail(error));
         self
     }
 
@@ -118,15 +119,18 @@ impl Transport for std::sync::Arc<ScriptedTransport> {
 }
 
 impl Transport for ScriptedTransport {
-    async fn send(&self, request: Request, _body_limit: usize) -> Result<Response, TransportError> {
+    async fn send(&self, request: Request, body_limit: usize) -> Result<Response, TransportError> {
         lock(&self.requests).push(request);
         let mut steps = lock(&self.steps);
-        if steps.is_empty() {
+        let Some(step) = steps.pop_front() else {
             return Err(TransportError::never_sent(
                 "scripted transport: unscripted request",
             ));
-        }
-        match steps.remove(0) {
+        };
+        match step {
+            Step::Respond(response) if response.body.len() > body_limit => Err(
+                TransportError::new(TransportErrorKind::TooLarge, "response body over cap"),
+            ),
             Step::Respond(response) => Ok(response),
             Step::Fail(error) => Err(error),
         }

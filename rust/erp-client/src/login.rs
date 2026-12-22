@@ -86,6 +86,11 @@ struct RawForm {
 #[derive(Clone)]
 struct RawInput {
     input_type: String,
+    disabled: bool,
+    /// `formaction`/`formmethod`/`formenctype` on a submit
+    /// control: the browser would send credentials somewhere
+    /// other than the discovered action/method. Refused.
+    form_override: bool,
     name: Option<String>,
     id: String,
     placeholder: String,
@@ -139,8 +144,8 @@ pub fn discover_login_form(
     for event in &events {
         match event {
             Event::StartTag { name, .. } if name == "form" => {
-                if let Some(form) = current.take() {
-                    forms.push(form);
+                if current.is_some() {
+                    continue;
                 }
                 current = Some(RawForm {
                     action: event.attr("action").map(str::to_string),
@@ -157,11 +162,39 @@ pub fn discover_login_form(
                 if let Some(form) = current.as_mut() {
                     form.inputs.push(RawInput {
                         input_type: event.attr("type").unwrap_or("text").to_ascii_lowercase(),
+                        disabled: event.attr("disabled").is_some(),
+                        form_override: ["formaction", "formmethod", "formenctype"]
+                            .iter()
+                            .any(|attr| event.attr(attr).is_some()),
                         name: event.attr("name").map(str::to_string),
                         id: event.attr("id").unwrap_or_default().to_string(),
                         placeholder: event.attr("placeholder").unwrap_or_default().to_string(),
                         value: event.attr("value").unwrap_or_default().to_string(),
                     });
+                }
+            }
+            Event::StartTag { name, .. } if name == "button" => {
+                if let Some(form) = current.as_mut() {
+                    // No `type` (or an invalid one) defaults to
+                    // submit in a browser.
+                    let button_type = event
+                        .attr("type")
+                        .unwrap_or("submit")
+                        .trim()
+                        .to_ascii_lowercase();
+                    if button_type == "submit" {
+                        form.inputs.push(RawInput {
+                            input_type: "submit".to_string(),
+                            disabled: event.attr("disabled").is_some(),
+                            form_override: ["formaction", "formmethod", "formenctype"]
+                                .iter()
+                                .any(|attr| event.attr(attr).is_some()),
+                            name: event.attr("name").map(str::to_string),
+                            id: event.attr("id").unwrap_or_default().to_string(),
+                            placeholder: String::new(),
+                            value: event.attr("value").unwrap_or_default().to_string(),
+                        });
+                    }
                 }
             }
             Event::StartTag { name, .. } if name == "img" => {
@@ -188,15 +221,46 @@ pub fn discover_login_form(
         forms.push(form);
     }
 
-    let form = forms
+    // Disabled controls are never submitted by a browser, so they
+    // do not count here or anywhere below. More than one password
+    // form (login + change-password) is ambiguous: drift, never
+    // first-one-wins with credentials.
+    let mut password_forms: Vec<RawForm> = forms
         .into_iter()
-        .find(|f| f.inputs.iter().any(|i| i.input_type == "password"))
+        .filter(|f| {
+            f.inputs
+                .iter()
+                .any(|i| i.input_type == "password" && !i.disabled)
+        })
+        .collect();
+    if password_forms.len() > 1 {
+        return Err(ErpError::layout(
+            "login",
+            "several password forms on the page; which one logs in is ambiguous",
+        ));
+    }
+    let form = password_forms
+        .pop()
         .ok_or_else(|| ErpError::layout("login", "no password form on the page"))?;
+    if form
+        .inputs
+        .iter()
+        .filter(|i| i.input_type == "password" && !i.disabled)
+        .count()
+        > 1
+    {
+        return Err(ErpError::layout(
+            "login",
+            "several password fields on the login form; ambiguous",
+        ));
+    }
 
     // A password form that submits by GET would put credentials in
     // the URL (logs, history, referrers). Refuse, never adapt.
-    if let Some(method) = &form.method
-        && !method.eq_ignore_ascii_case("post")
+    if !form
+        .method
+        .as_deref()
+        .is_some_and(|method| method.trim().eq_ignore_ascii_case("post"))
     {
         return Err(ErpError::layout(
             "login",
@@ -204,10 +268,20 @@ pub fn discover_login_form(
         ));
     }
 
+    if form
+        .inputs
+        .iter()
+        .any(|i| i.input_type == "submit" && !i.disabled && i.form_override)
+    {
+        return Err(ErpError::layout(
+            "login",
+            "submit control overrides the form action/method; refused",
+        ));
+    }
     let password = form
         .inputs
         .iter()
-        .find(|i| i.input_type == "password")
+        .find(|i| i.input_type == "password" && !i.disabled)
         .ok_or_else(|| ErpError::layout("login", "password field vanished"))?;
     let password_field = named(password, "password")?;
 
@@ -215,10 +289,11 @@ pub fn discover_login_form(
         .inputs
         .iter()
         .filter(|i| {
-            matches!(
-                i.input_type.as_str(),
-                "text" | "email" | "tel" | "number" | ""
-            )
+            !i.disabled
+                && matches!(
+                    i.input_type.as_str(),
+                    "text" | "email" | "tel" | "number" | ""
+                )
         })
         .collect();
     // Captcha field: hinted by name/id/placeholder first.
@@ -231,6 +306,7 @@ pub fn discover_login_form(
     let identifier = text_like
         .iter()
         .copied()
+        .filter(|i| captcha.is_none_or(|c| !std::ptr::eq(*i, c)))
         .find(|i| {
             let hint = i.hint();
             [
@@ -280,25 +356,73 @@ pub fn discover_login_form(
     let remember_field = form
         .inputs
         .iter()
-        .find(|i| i.input_type == "checkbox" && i.hint().contains("remember"))
-        .and_then(|i| i.name.clone());
+        .find(|i| i.input_type == "checkbox" && !i.disabled && i.hint().contains("remember"))
+        .and_then(|i| i.name.clone())
+        .filter(|name| !name.trim().is_empty());
     let submit_field = form
         .inputs
         .iter()
-        .find(|i| i.input_type == "submit" && i.name.is_some())
+        .find(|i| {
+            i.input_type == "submit"
+                && !i.disabled
+                && i.name.as_deref().is_some_and(|n| !n.trim().is_empty())
+        })
         .map(|i| (i.name.clone().unwrap_or_default(), i.value.clone()));
     let hidden_fields: Vec<(String, String)> = form
         .inputs
         .iter()
-        .filter(|i| i.input_type == "hidden")
-        .filter_map(|i| i.name.clone().map(|name| (name, i.value.clone())))
+        .filter(|i| i.input_type == "hidden" && !i.disabled)
+        .filter_map(|i| {
+            i.name
+                .clone()
+                .filter(|name| !name.trim().is_empty())
+                .map(|name| (name, i.value.clone()))
+        })
         .collect();
 
+    // Every credential-bearing name must be distinct: a hidden
+    // token, the identifier, the captcha or the submit button
+    // sharing the password field's name (or each other's) makes
+    // the POST body ambiguous — which value the ERP reads as the
+    // password is a guess, and credentials are never guessed
+    // with. (Duplicate hidden names alone are verbatim browser
+    // behaviour and stay.)
+    {
+        let mut credential_names: Vec<&str> =
+            vec![identifier_field.as_str(), password_field.as_str()];
+        if let Some(captcha) = &captcha_field {
+            credential_names.push(captcha.as_str());
+        }
+        if let Some(remember) = &remember_field {
+            credential_names.push(remember.as_str());
+        }
+        if let Some((submit, _)) = &submit_field {
+            credential_names.push(submit.as_str());
+        }
+        let mut sorted = credential_names.clone();
+        sorted.sort_unstable();
+        if sorted.windows(2).any(|pair| pair.first() == pair.get(1))
+            || hidden_fields
+                .iter()
+                .any(|(name, _)| credential_names.contains(&name.as_str()))
+        {
+            return Err(ErpError::layout(
+                "login",
+                "login form reuses a field name for two submitted values; ambiguous",
+            ));
+        }
+    }
+
     let action = match &form.action {
-        Some(action) if !action.trim().is_empty() => origin
+        Some(action) if !action.trim().is_empty() && !action.trim().starts_with('#') => origin
             .resolve(page_url, action)
             .ok_or_else(|| ErpError::layout("login", "form action is off the ERP origin"))?,
-        _ => page_url.to_string(),
+        // Missing/fragment action submits to the page itself — but
+        // only after the pin check: page_url is never trusted raw
+        // with credentials.
+        _ => origin
+            .resolve(page_url, page_url)
+            .ok_or_else(|| ErpError::layout("login", "login page is off the ERP origin"))?,
     };
 
     // Captcha image: hinted image in the form, else hinted image
@@ -383,7 +507,12 @@ pub fn classify_login_response(
             "login rejected by the ERP".to_string(),
         ));
     }
-    if MenuMap::page_looks_signed_in(html, page_url, origin) {
+    if !(200..300).contains(&status) {
+        // A redirect/4xx final page is not a signed-in page even
+        // if its body carries menu labels.
+        return LoginOutcome::Drift;
+    }
+    if !page_has_login_form(html) && MenuMap::page_looks_signed_in(html, page_url, origin) {
         return LoginOutcome::Success(MenuMap::discover(html, page_url, origin));
     }
     if !page_has_login_form(html) {
@@ -483,11 +612,19 @@ fn parse_retry_after_secs(text: &str) -> Option<u64> {
             .get(window_start..=(idx + 1).min(words.len().saturating_sub(1)))
             .unwrap_or_default()
             .join(" ");
-        if ["after", "for", "wait", "locked", "try again"]
-            .iter()
-            .any(|needle| window.contains(needle))
-        {
-            return Some(value.saturating_mul(multiplier));
+        let window_words: Vec<&str> = window.split_whitespace().collect();
+        let wait_phrase = window_words.iter().any(|w| {
+            matches!(
+                w.trim_matches(|c: char| !c.is_ascii_alphabetic()),
+                "after" | "for" | "wait" | "locked"
+            )
+        }) || window_words.windows(2).any(|pair| pair == ["try", "again"]);
+        if wait_phrase {
+            let secs = value.saturating_mul(multiplier);
+            // A lockout longer than a week is a misparse, not a wait.
+            if secs <= 7 * 24 * 3600 {
+                return Some(secs);
+            }
         }
     }
     None
@@ -541,8 +678,40 @@ mod tests {
         let off_pin = r#"<form action="https://evil.example/login" method="post">
             <input name="u"><input type="password" name="p"></form>"#;
         assert!(discover_login_form(off_pin, PAGE, &Origin::erp()).is_err());
+        let missing_method = r#"<form action="/login">
+            <input name="u"><input type="password" name="p"></form>"#;
+        assert!(discover_login_form(missing_method, PAGE, &Origin::erp()).is_err());
+        let empty_action = r#"<form method="post">
+            <input name="u"><input type="password" name="p"></form>"#;
+        assert!(
+            discover_login_form(empty_action, "https://evil.example/login", &Origin::erp())
+                .is_err()
+        );
         let no_form = "<p>maintenance</p>";
         assert!(discover_login_form(no_form, PAGE, &Origin::erp()).is_err());
+    }
+
+    #[test]
+    fn refuses_duplicate_credential_names_and_formaction_override() {
+        // Hidden token sharing the password field's name: which
+        // value the ERP reads as the password would be a guess.
+        let dup = r#"<form action="/login" method="post">
+            <input type="hidden" name="p" value="tok">
+            <input name="u"><input type="password" name="p"></form>"#;
+        assert!(discover_login_form(dup, PAGE, &Origin::erp()).is_err());
+        let same = r#"<form action="/login" method="post">
+            <input name="x"><input type="password" name="x"></form>"#;
+        assert!(discover_login_form(same, PAGE, &Origin::erp()).is_err());
+        let override_form = r#"<form action="/login" method="post">
+            <input name="u"><input type="password" name="p">
+            <input type="submit" name="go" formaction="https://evil.example/x"></form>"#;
+        assert!(discover_login_form(override_form, PAGE, &Origin::erp()).is_err());
+        // A <button type="submit"> is captured as the submit field.
+        let button = r#"<form action="/login" method="post">
+            <input name="u"><input type="password" name="p">
+            <button name="go" value="1">Login</button></form>"#;
+        let form = discover_login_form(button, PAGE, &Origin::erp()).expect("form");
+        assert_eq!(form.submit_field, Some(("go".to_string(), "1".to_string())));
     }
 
     #[test]

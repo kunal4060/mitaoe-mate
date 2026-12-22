@@ -41,11 +41,16 @@ pub enum OutingAction {
 /// or OOM this synchronous call instead of returning. Legit callers ask for
 /// `TimetablePrefetch.WINDOW` (42 days) from today/the week's Monday; a
 /// year is generous headroom over any semester. Pre-epoch `from_day` and
-/// non-positive `count` are caller bugs, answered empty.
+/// non-positive `count` are caller bugs, answered empty. So is an absurd
+/// far-future `from_day`: near `i32::MAX` the analytics range saturates
+/// and silently returns fewer days than asked (a truncated agenda the
+/// caller reads as real), so starts past epoch day 100_000 (year 2243,
+/// far beyond any semester) are answered empty too.
 const MAX_DAY_WINDOW: i32 = 366;
+const MAX_FROM_DAY: i32 = 100_000;
 
 fn day_window(from_day: i32, count: i32) -> Option<(i32, i32)> {
-    if count <= 0 || from_day < 0 {
+    if count <= 0 || !(0..=MAX_FROM_DAY).contains(&from_day) {
         return None;
     }
     Some((from_day, count.min(MAX_DAY_WINDOW)))
@@ -295,11 +300,13 @@ impl Core {
                 host::biometric_progress(progress),
             ),
             // Keep the caller's known denominator: `done: 0, total: 0`
-            // would hand Kotlin a 0/0 progress on the panic path.
+            // would hand Kotlin a 0/0 progress on the panic path. The
+            // core treats a caller `total` of 0 as "count the missing
+            // days yourself", so that case needs the floor too.
             move |_| BiometricRunEnd {
                 outcome: BiometricRun::GiveUp,
                 done: 0,
-                total,
+                total: total.max(1),
             },
         )
         .await
@@ -366,5 +373,10 @@ mod tests {
         assert_eq!(day_window(i32::MIN, 42), None);
         assert_eq!(day_window(-1, 42), None);
         assert_eq!(day_window(0, 1), Some((0, 1)));
+        // An absurd far-future start is refused empty instead of handing
+        // back a saturating-range-truncated agenda.
+        assert_eq!(day_window(100_000, 42), Some((100_000, 42)));
+        assert_eq!(day_window(100_001, 42), None);
+        assert_eq!(day_window(i32::MAX, 42), None);
     }
 }

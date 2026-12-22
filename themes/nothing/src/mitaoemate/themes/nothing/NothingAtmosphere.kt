@@ -92,6 +92,11 @@ internal fun matrixPoints(size: Size, pitch: Float): List<Offset> {
     if (!size.width.isFinite() || !size.height.isFinite() || !pitch.isFinite() || pitch <= 0f) {
         return emptyList()
     }
+    // A huge-but-finite size hangs/OOMs just as surely as an infinite one;
+    // a full-screen grid at this pitch is only a few thousand points.
+    val cols = (size.width.toDouble() / pitch.toDouble())
+    val rows = (size.height.toDouble() / pitch.toDouble())
+    if (cols * rows > 250_000.0) return emptyList()
     val points = ArrayList<Offset>()
     var y = pitch / 2f
     while (y < size.height) {
@@ -107,6 +112,11 @@ internal fun matrixPoints(size: Size, pitch: Float): List<Offset> {
 
 /** A quarter-ring of LEDs whose centre sits just off the right edge, a third of the way down. */
 private fun glyphArc(size: Size, pitch: Float): List<Offset> {
+    // Same unbounded-size guard as matrixPoints: Infinity/NaN centres would
+    // otherwise reach drawCircle even though the grid itself is empty.
+    if (!size.width.isFinite() || !size.height.isFinite() || !pitch.isFinite() || pitch <= 0f) {
+        return emptyList()
+    }
     val center = Offset(size.width + pitch, size.height * 0.30f)
     val radius = pitch * 4.5f
     val count = 9
@@ -118,6 +128,10 @@ private fun glyphArc(size: Size, pitch: Float): List<Offset> {
 
 /** A short horizontal LED bar on the left edge, low on the screen, snapped to the grid. */
 private fun glyphBar(size: Size, pitch: Float): List<Offset> {
+    // pitch 0 makes the snap division Infinity/NaN; unbounded height likewise.
+    if (!size.width.isFinite() || !size.height.isFinite() || !pitch.isFinite() || pitch <= 0f) {
+        return emptyList()
+    }
     val y = (size.height * 0.78f / pitch).toInt() * pitch + pitch / 2f
     return List(5) { i -> Offset(pitch / 2f + i * pitch, y) }
 }

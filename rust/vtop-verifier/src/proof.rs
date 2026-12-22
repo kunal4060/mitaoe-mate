@@ -479,12 +479,12 @@ pub(crate) fn client_address(headers: &HeaderMap, hops: usize, peer: Option<Sock
         let Ok(value) = value.to_str() else {
             return fallback();
         };
-        entries.extend(
-            value
-                .split(',')
-                .map(str::trim)
-                .filter(|part| !part.is_empty()),
-        );
+        // Empty entries stay: a proxy that appends an empty entry (unknown
+        // client) still wrote an entry, and dropping it shifts the hop
+        // count onto an earlier, client-supplied one — the same evasion
+        // the non-text check above refuses. An empty entry at the hop
+        // position fails `normalize_address` and falls back to the peer.
+        entries.extend(value.split(',').map(str::trim));
     }
     // Each of our proxies appends one entry, so a chain shorter than `hops`
     // did not come through all of them: its earliest entries are the ones a

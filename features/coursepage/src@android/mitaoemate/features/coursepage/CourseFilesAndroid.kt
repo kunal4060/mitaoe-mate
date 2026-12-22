@@ -9,6 +9,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.FileProvider
 import java.io.File
+import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.withContext
@@ -21,7 +22,12 @@ import mitaoemate.observability.Log
 @Composable
 internal actual fun rememberCourseFilePlatform(): CourseFilePlatform {
     val context = LocalContext.current
-    return remember(context) { AndroidCourseFilePlatform(context) }
+    // Application context: the platform is remembered and captured by the
+    // download coroutine, so holding the Activity would leak it across a
+    // rotation for as long as a download/open is in flight. Everything used
+    // here (Docs, cacheDir, FileProvider, NEW_TASK startActivity) is
+    // application-scoped already.
+    return remember(context) { AndroidCourseFilePlatform(context.applicationContext) }
 }
 
 private class AndroidCourseFilePlatform(private val context: Context) : CourseFilePlatform {
@@ -41,7 +47,9 @@ private class AndroidCourseFilePlatform(private val context: Context) : CourseFi
         // Null while the doc is still moving to the download folder (or its URI is one
         // Docs refuses to share): the file is saved, so report "no viewer" and let the
         // caller say "Saved to Docs" instead of failing a download that succeeded.
-        val uri = shareableUriOf(doc) ?: run {
+        // Any failure to resolve a shareable URI is "no viewer", never a failed
+        // download: the file is already saved (same contract as the null case).
+        val uri = attempt { shareableUriOf(doc) }.getOrNull() ?: run {
             Log.info("ui.coursepage", "not shareable yet", flow, mapOf("mime" to mime))
             return false
         }
@@ -58,6 +66,12 @@ private class AndroidCourseFilePlatform(private val context: Context) : CourseFi
         } catch (_: SecurityException) {
             // A viewer that exists but refuses the grant/intent: same user outcome.
             Log.info("ui.coursepage", "viewer refused", flow, mapOf("mime" to mime))
+            false
+        } catch (e: Exception) {
+            // Any other launch failure is still "no viewer", never a crash or a
+            // failed download — the file is saved (the contract above, and what
+            // iOS does via attempt). Class name only: messages can carry paths.
+            Log.info("ui.coursepage", "viewer failed: ${e::class.simpleName}", flow, mapOf("mime" to mime))
             false
         }
     }
@@ -94,9 +108,15 @@ private class AndroidCourseFilePlatform(private val context: Context) : CourseFi
             val share = File(context.cacheDir, "share").apply { mkdirs() }
             pruneStaged(share)
             // A fresh dir per open: re-staging over the same path would truncate the
-            // copy a viewer may still be reading, and a hash-only dir lets two docs
-            // with colliding ids and the same file name overwrite each other.
-            val dir = File(share, "coursepage-${doc.id.hashCode().toUInt().toString(16)}-${System.nanoTime()}").apply { mkdirs() }
+            // copy a viewer may still be reading. UUID, not id-hash+nanoTime:
+            // nanoTime repeats across reboots/processes, so a same-id re-open
+            // within the prune week could land on the earlier dir and truncate
+            // the copy its viewer still holds (the docs feature already uses UUID).
+            // The creation time rides in the name (t<millis>-): pruneStaged ages
+            // dirs by it, because lastModified() can read 0 ("unknown") even for
+            // a dir created a moment ago, and ageing by that deleted fresh and
+            // in-use copies.
+            val dir = File(share, "coursepage-t${System.currentTimeMillis()}-${UUID.randomUUID()}").apply { mkdirs() }
             File(dir, name).also { copy ->
                 try {
                     (context.contentResolver.openInputStream(source) ?: error("can't open the file")).use { input ->
@@ -123,7 +143,17 @@ private class AndroidCourseFilePlatform(private val context: Context) : CourseFi
     private fun pruneStaged(share: File) {
         val cutoff = System.currentTimeMillis() - STAGED_KEEP_MS
         share.listFiles()?.forEach { old ->
-            if (old.name.startsWith("coursepage-") && old.lastModified() in 1 until cutoff) {
+            if (!old.name.startsWith("coursepage-")) return@forEach
+            // Age by the t<millis> stamp in the name. Legacy dirs (no stamp)
+            // fall back to lastModified(), but only when it is a real time:
+            // 0 means "unknown" and can read that way for a dir created a
+            // moment ago, so treating unknown as old deleted fresh and
+            // in-use copies (a concurrent open's staging, a viewer's file).
+            // A legacy unknown-age copy now stays until the system purges
+            // the cache — bounded, and only from before the stamp existed.
+            val stamped = old.name.removePrefix("coursepage-t").substringBefore('-').toLongOrNull()
+            val created = stamped ?: old.lastModified().takeIf { it > 0 }
+            if (created != null && created < cutoff) {
                 old.deleteRecursively()
             }
         }

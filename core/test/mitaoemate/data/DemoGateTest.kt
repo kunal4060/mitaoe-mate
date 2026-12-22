@@ -14,6 +14,8 @@ class DemoGateTest {
         // The post-sign-out check reuses this predicate: a demo account left
         // behind once the non-demo one is cleared must not fail boot.
         assertFalse(demoGateNeedsSignOut(listOf("DEMO2026", null)))
+        // Case-insensitive like the login itself: mixed case is still demo.
+        assertFalse(demoGateNeedsSignOut(listOf("Demo2026", "dEmO2026")))
     }
 
     @Test
@@ -28,5 +30,10 @@ class DemoGateTest {
         assertTrue(demoGateNeedsSignOut(listOf("", null)))
         assertTrue(demoGateNeedsSignOut(listOf(" DEMO2026", null)))
         assertTrue(demoGateNeedsSignOut(listOf(null, "DEMO2026 ")))
+        assertTrue(demoGateNeedsSignOut(listOf("DEMO2026\n", null)))
+        // Fullwidth lookalikes are not the demo username under any folding.
+        assertTrue(demoGateNeedsSignOut(listOf("\uFF24EMO2026", null)))
+        // A near-miss year is a different account, not the demo one.
+        assertTrue(demoGateNeedsSignOut(listOf("DEMO2027", null)))
     }
 }

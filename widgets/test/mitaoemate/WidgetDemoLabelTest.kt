@@ -27,6 +27,11 @@ class WidgetDemoLabelTest {
     fun onlyTheDemoUsernameReadsAsDemo() {
         assertTrue(isDemoUsername("DEMO2026"))
         assertTrue(isDemoUsername("demo2026"))
+        assertTrue(isDemoUsername("Demo2026"))
+        // Padded, as everywhere else demo identity is judged (GradesPdf,
+        // profile DemoDataLabel): a padded demo username is still the demo
+        // account and must keep its label, not read as a real student.
+        assertTrue(isDemoUsername(" DEMO2026 "))
         assertFalse(isDemoUsername(null))
         assertFalse(isDemoUsername(""))
         assertFalse(isDemoUsername("DEMO2027"))

@@ -290,6 +290,7 @@ struct RealCell {
     /// link; its control id is unverified, unlike Shape B's
     /// `lnkccode`).
     has_link: bool,
+    rowspan: usize,
 }
 
 struct RealRow {
@@ -493,6 +494,17 @@ fn parse_real_attendance(html: &str, fetched_at_unix: u64) -> ErpResult<Attendan
         .ok_or_else(|| ErpError::layout(PAGE, "attendance subject table header row vanished"))?;
     let header_table = header_row.table;
     let header_width = header_row.cells.len();
+    if scan
+        .rows
+        .iter()
+        .filter(|row| row.table == header_table)
+        .any(|row| row.cells.iter().any(|cell| cell.rowspan != 1))
+    {
+        return Err(ErpError::layout(
+            PAGE,
+            "subject table carries a rowspan cell — columns would shift",
+        ));
+    }
     let mut courses = Vec::new();
     let mut any_code_link = false;
     for row in scan.rows.iter().skip(header_index + 1) {
@@ -797,6 +809,8 @@ struct CellBuilder {
     /// inside a cell push their own rows above it).
     row_depth: usize,
     has_link: bool,
+    colspan: usize,
+    rowspan: usize,
 }
 
 /// ASP.NET generated ids join naming containers with `_` (client id)
@@ -870,7 +884,8 @@ fn attr_value<'a>(attrs: &'a str, wanted: &str) -> Option<&'a str> {
             }
         }
         if name.eq_ignore_ascii_case(wanted) {
-            return value;
+            // Present without a value (`hidden`) is still present.
+            return Some(value.unwrap_or_default());
         }
     }
     None
@@ -994,7 +1009,7 @@ fn finish_cell(
     let Some(row) = rows.last_mut() else {
         return Err(ErpError::layout(PAGE, "table cell outside any row"));
     };
-    if row.cells.len() >= MAX_CELLS_PER_ROW {
+    if row.cells.len() + cell.colspan > MAX_CELLS_PER_ROW {
         return Err(ErpError::layout(
             PAGE,
             format!("table row exceeds {MAX_CELLS_PER_ROW} cells — refusing unbounded parse"),
@@ -1003,7 +1018,17 @@ fn finish_cell(
     row.cells.push(RealCell {
         text: cell_text(&cell.text),
         has_link: cell.has_link,
+        rowspan: cell.rowspan,
     });
+    // Colspan placeholders keep later cells at their header index;
+    // the spanned value itself is never copied across columns.
+    for _ in 1..cell.colspan {
+        row.cells.push(RealCell {
+            text: String::new(),
+            has_link: false,
+            rowspan: 1,
+        });
+    }
     Ok(())
 }
 
@@ -1036,8 +1061,60 @@ fn finish_row(
     Ok(())
 }
 
+/// One span attribute: absent/malformed colspan is 1 (width checks
+/// catch drift); a malformed rowspan reads as spanned, never 1.
+fn span_attr(attrs: &str, wanted: &str) -> usize {
+    match attr_value(attrs, wanted) {
+        None => 1,
+        Some(raw) => {
+            let text = decode_cell_entities(raw);
+            let text = text.trim();
+            if !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()) {
+                text.parse::<usize>()
+                    .unwrap_or(usize::MAX)
+                    .clamp(1, MAX_CELLS_PER_ROW)
+            } else if wanted == "rowspan" {
+                usize::MAX
+            } else {
+                1
+            }
+        }
+    }
+}
+
+/// `hidden` attribute, inline `display:none`/`visibility:hidden`,
+/// or a hiding utility class.
+fn is_hidden_attrs(attrs: &str) -> bool {
+    if attr_value(attrs, "hidden").is_some() {
+        return true;
+    }
+    if let Some(style) = attr_value(attrs, "style") {
+        let compact: String = decode_cell_entities(style)
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .map(|c| c.to_ascii_lowercase())
+            .collect();
+        if compact.contains("display:none") || compact.contains("visibility:hidden") {
+            return true;
+        }
+    }
+    attr_value(attrs, "class").is_some_and(|class| {
+        decode_cell_entities(class)
+            .split_whitespace()
+            .any(|token| {
+                matches!(
+                    token.to_ascii_lowercase().as_str(),
+                    "d-none" | "sr-only" | "visually-hidden" | "hidden"
+                )
+            })
+    })
+}
+
 fn scan_table_rows(html: &str) -> ErpResult<RealScan> {
-    const RAW_TEXT: [&str; 4] = ["script", "style", "textarea", "title"];
+    const RAW_TEXT: [&str; 11] = [
+        "script", "style", "textarea", "title", "template", "noscript", "select", "xmp",
+        "iframe", "noembed", "noframes",
+    ];
     const VOID: [&str; 10] = [
         "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta",
     ];
@@ -1047,15 +1124,17 @@ fn scan_table_rows(html: &str) -> ErpResult<RealScan> {
         has_list_view: false,
         has_password_input: false,
     };
-    // Open elements: (tag name, carries the lvAttendanceDetails segment).
-    let mut stack: Vec<(String, bool)> = Vec::new();
+    // Open elements: (tag name, carries the lvAttendanceDetails
+    // segment, hidden). Hidden content is not printed content.
+    let mut stack: Vec<(String, bool, bool)> = Vec::new();
+    let mut hidden_depth = 0usize;
     let mut tables: Vec<usize> = Vec::new();
     let mut next_table = 1usize;
     let mut rows: Vec<RowBuilder> = Vec::new();
     let mut cells: Vec<CellBuilder> = Vec::new();
     let mut index = 0usize;
 
-    let in_list_view = |stack: &[(String, bool)]| stack.iter().any(|(_, lv)| *lv);
+    let in_list_view = |stack: &[(String, bool, bool)]| stack.iter().any(|(_, lv, _)| *lv);
 
     while index < bytes.len() {
         let Some(lt) = html.get(index..).and_then(|tail| tail.find('<')) else {
@@ -1063,7 +1142,9 @@ fn scan_table_rows(html: &str) -> ErpResult<RealScan> {
         };
         let lt = index + lt;
         // Text before the tag belongs to the open cell, if any.
-        if let Some(cell) = cells.last_mut() {
+        if hidden_depth == 0
+            && let Some(cell) = cells.last_mut()
+        {
             let text = html.get(index..lt).unwrap_or_default();
             if cell.text.len() + text.len() > MAX_CELL_BYTES {
                 return Err(ErpError::layout(
@@ -1104,7 +1185,9 @@ fn scan_table_rows(html: &str) -> ErpResult<RealScan> {
             .is_some_and(|byte| byte.is_ascii_alphabetic())
         {
             // A stray `<` in text, not a tag.
-            if let Some(cell) = cells.last_mut() {
+            if hidden_depth == 0
+                && let Some(cell) = cells.last_mut()
+            {
                 cell.text.push('<');
             }
             index = lt + 1;
@@ -1129,6 +1212,19 @@ fn scan_table_rows(html: &str) -> ErpResult<RealScan> {
         index = close + 1;
 
         if closing {
+            let was_hidden = hidden_depth > 0;
+            if let Some(position) = stack.iter().rposition(|(tag, _, _)| *tag == name) {
+                hidden_depth -= stack
+                    .get(position..)
+                    .unwrap_or_default()
+                    .iter()
+                    .filter(|(_, _, hidden)| *hidden)
+                    .count();
+                stack.truncate(position);
+            }
+            if was_hidden {
+                continue;
+            }
             match name.as_str() {
                 "td" | "th" => {
                     if cells
@@ -1161,18 +1257,47 @@ fn scan_table_rows(html: &str) -> ErpResult<RealScan> {
                 }
                 _ => {}
             }
-            if let Some(position) = stack.iter().rposition(|(tag, _)| *tag == name) {
-                stack.truncate(position);
-            }
             continue;
         }
 
-        let id = attr_value(attrs, "id").unwrap_or_default();
-        let carries_list_view = id_has_segment(id, "lvAttendanceDetails");
+        // Hidden element/ancestor: nothing inside is printed, so
+        // no table, row, link or ListView anchor is read from it.
+        let self_hidden = is_hidden_attrs(attrs);
+        if hidden_depth > 0 || self_hidden {
+            if !self_closing
+                && !VOID.contains(&name.as_str())
+                && !RAW_TEXT.contains(&name.as_str())
+            {
+                if stack.len() >= 512 {
+                    return Err(ErpError::layout(
+                        PAGE,
+                        "element nesting exceeds parser cap",
+                    ));
+                }
+                stack.push((name, false, self_hidden));
+                if self_hidden {
+                    hidden_depth += 1;
+                }
+            }
+            // Raw-text content still has to be skipped whole, or
+            // its text would be read once the hidden element ends.
+            if RAW_TEXT.contains(&name.as_str()) && !self_closing {
+                let needle = format!("</{name}");
+                match find_ascii_ci(html, &needle, index) {
+                    Some(end) => {
+                        index = tag_close(html, end).map_or(bytes.len(), |close| close + 1);
+                    }
+                    None => break,
+                }
+            }
+            continue;
+        }
+        let id = decode_cell_entities(attr_value(attrs, "id").unwrap_or_default());
+        let carries_list_view = id_has_segment(&id, "lvAttendanceDetails");
         if carries_list_view {
             scan.has_list_view = true;
         }
-        if id_has_segment(id, "lnkccode")
+        if id_has_segment(&id, "lnkccode")
             && let Some(row) = rows.last_mut()
         {
             row.has_code_link = true;
@@ -1198,9 +1323,11 @@ fn scan_table_rows(html: &str) -> ErpResult<RealScan> {
 
         match name.as_str() {
             "input" => {
-                if attr_value(attrs, "type")
-                    .is_some_and(|kind| kind.eq_ignore_ascii_case("password"))
-                {
+                if attr_value(attrs, "type").is_some_and(|kind| {
+                    decode_cell_entities(kind)
+                        .trim()
+                        .eq_ignore_ascii_case("password")
+                }) {
                     scan.has_password_input = true;
                 }
             }
@@ -1247,12 +1374,20 @@ fn scan_table_rows(html: &str) -> ErpResult<RealScan> {
                     text: String::new(),
                     row_depth: rows.len(),
                     has_link: false,
+                    colspan: span_attr(attrs, "colspan"),
+                    rowspan: span_attr(attrs, "rowspan"),
                 });
             }
             _ => {}
         }
         if !self_closing && !VOID.contains(&name.as_str()) {
-            stack.push((name, carries_list_view));
+            if stack.len() >= 512 {
+                return Err(ErpError::layout(
+                    PAGE,
+                    "element nesting exceeds parser cap",
+                ));
+            }
+            stack.push((name, carries_list_view, false));
         }
     }
     // EOF: close whatever is still open (truncated-but-readable tail

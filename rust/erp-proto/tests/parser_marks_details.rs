@@ -1,9 +1,15 @@
-//! Marks Details tab parser contracts.
+//! Marks Details parser contracts (disabled page).
 //!
-//! Recon (21 Dec 2026, `docs/ERP-DATA-LAYER.md`) found the tab
-//! **empty** and its schema unverified ("Result Details and Marks
-//! Details were empty"), so rows are generic label/value pairs and an
-//! empty list is legitimate. Extraction anchors generically on a
+//! The real check (22 Dec 2026,
+//! `docs/REAL-STRUCTURE-ANALYSIS-22DEC.md`) found **no Marks Details
+//! tab or menu item** in the ERP — the 11 Student Complete Detail
+//! tabs do not include one — so `pagespec::MARKS_DETAILS` is
+//! disabled (`NavSpec::disabled()`, build_request refuses; pinned
+//! in `fixtures.rs`) and must stay disabled until a real source
+//! page is captured. These tests pin only the dormant parser's
+//! behaviour if it is ever re-enabled against a captured page:
+//! rows are generic label/value pairs and an empty list is
+//! legitimate. Extraction anchors generically on a
 //! real HTML table header naming a subject-grain and a marks-grain
 //! column (every printed column kept verbatim as a field), with the
 //! mock fixture format as fallback when no such header exists.
@@ -427,9 +433,11 @@ fn unicode_values_survive_verbatim_without_panic() {
         .expect("unicode fields parse");
     assert_eq!(data.rows[0].get("Subject"), Some("Mock नोट 📌 café"));
 
-    // Hostile bytes in a field value must never panic the parser.
+    // Hostile bytes in a field value are drift (as in the real
+    // table), never stored and never a panic: dropping the result
+    // would also pass if the ESC/NUL were silently cached.
     let html = body(&row("Remark=Mock\u{0}note\u{1b}[31m;Marks=85"));
-    drop(parse_marks_details(&html, NOW));
+    assert_layout(parse_marks_details(&html, NOW));
 }
 
 #[test]

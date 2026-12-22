@@ -88,6 +88,33 @@ class AdmitCardHardeningTest {
         assertEquals(RegistrationTone.Success, registrationTone("REGISTERED, NOT BACKLOG"))
         // Innocent words carrying a danger substring stay neutral.
         assertEquals(RegistrationTone.Neutral, registrationTone("TERROR DRILL"))
+        // Separated negations and a distant NEVER are not success.
+        for (status in listOf(
+            "NON-APPROVED", "UN-REGISTERED", "DE-CONFIRMED",
+            "DIS-APPROVED", "NEVER BEEN REGISTERED",
+        )) {
+            assertEquals(RegistrationTone.Danger, registrationTone(status), status)
+        }
+        // Adjective-qualified success is not final success.
+        for (status in listOf(
+            "TEMPORARY REGISTERED", "CONDITIONAL APPROVED",
+            "PROVISIONAL CONFIRMED", "TENTATIVE REGISTERED",
+        )) {
+            assertEquals(RegistrationTone.Warning, registrationTone(status), status)
+        }
+        // A success word beside a voiding word is not live, and a
+        // conditions/hold qualifier is not final success either.
+        for (status in listOf(
+            "REGISTERED - VOID", "APPROVED BUT DISQUALIFIED",
+            "CONFIRMED, REGISTRATION LAPSED", "REGISTERED BUT INVALID",
+        )) {
+            assertEquals(RegistrationTone.Danger, registrationTone(status), status)
+        }
+        for (status in listOf(
+            "APPROVED WITH CONDITIONS", "REGISTERED, ON HOLD",
+        )) {
+            assertEquals(RegistrationTone.Warning, registrationTone(status), status)
+        }
     }
 
     @Test
@@ -96,6 +123,17 @@ class AdmitCardHardeningTest {
         assertEquals(Int.MIN_VALUE, admitDateKey("29 Feb 2027"))
         assertEquals(20240229, admitDateKey("29 February 2024"))
         assertEquals(admitDateKey("5 Jan 2027"), admitDateKey("5th January 2027"))
+        // Unambiguous spelling variants are the same day, so a paper
+        // repeated in one of them dedupes/sorts with the plain spelling.
+        for (spelling in listOf(
+            "5 Jan, 2027", "Jan 5, 2027", "January 5th, 2027",
+            "5-Jan-2027", "05-Jan-2027", "2027-Jan-05",
+        )) {
+            assertEquals(admitDateKey("5 Jan 2027"), admitDateKey(spelling), spelling)
+        }
+        // A numeric year-last order is a guessed day/month order: no key.
+        assertEquals(Int.MIN_VALUE, admitDateKey("05-01-2027"))
+        assertEquals(Int.MIN_VALUE, admitDateKey("31-Feb-2027"))
     }
 
     @Test
@@ -176,4 +214,37 @@ class AdmitCardHardeningTest {
         assertEquals("5 Jan 2027 · Morning · CS301", paper.displaySupporting())
     }
 
+
+    @Test
+    fun dottedMeridiemSecondsAndLabelledBareSlotsSortByRealStart() {
+        val papers = listOf(
+            AdmitPaper("5 Jan 2027", "2:00 p.m.", "CS305", "Dotted meridiem"),
+            AdmitPaper("5 Jan 2027", "1:00:00 PM", "CS304", "Seconds"),
+            AdmitPaper("5 Jan 2027", "Slot 2 - 12 noon", "CS303", "Labelled noon"),
+            AdmitPaper("5 Jan 2027", "9-11:00 AM", "CS302", "Bare to colon range"),
+            AdmitPaper("5 Jan 2027", "Slot 1 - 8 AM", "CS301", "Labelled bare"),
+            AdmitPaper("5 Jan 2027", "Forenoon", "CS300", "Forenoon word"),
+        )
+        // Forenoon keeps the morning representative 9:00, tied with the
+        // 9-11:00 range start in printed order after it.
+        assertEquals(
+            listOf("CS301", "CS302", "CS300", "CS303", "CS304", "CS305"),
+            papers.sortedAdmitPapers().map { it.code },
+        )
+    }
+
+    @Test
+    fun gluedAndHyphenatedSlotLabelsAreNotRangeStarts() {
+        // "Slot-2"/"Slot2" ids previously read as a 2 AM range start,
+        // sorting the 8 AM paper before a genuine 7 AM one.
+        val papers = listOf(
+            AdmitPaper("5 Jan 2027", "Slot-2 - 8:00 AM", "CS302", "Hyphen label"),
+            AdmitPaper("5 Jan 2027", "7:00 AM", "CS301", "Seven AM"),
+            AdmitPaper("5 Jan 2027", "Slot3 - 10:00 AM", "CS303", "Glued label"),
+        )
+        assertEquals(
+            listOf("CS301", "CS302", "CS303"),
+            papers.sortedAdmitPapers().map { it.code },
+        )
+    }
 }

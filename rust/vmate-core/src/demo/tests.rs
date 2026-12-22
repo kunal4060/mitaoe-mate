@@ -25,6 +25,7 @@ async fn demo_reads_sample_pages_and_never_calls_vtop() {
     fs::create_dir_all(&dir).unwrap();
     let bundle = r#"{"schema":1,"pages":{
         "semesters":{"semesters":[{"id":"AP1","name":"Fall 2026"}],"update_time":1},
+        "biometric?course_id=C1&date=01-Jul-2026":{"course":"C1"},
         "biometric?date=01-Jul-2026":[],
         "full_attendance@AP1?course_id=C1&course_type=Theory":{"records":[]}
     }}"#;
@@ -54,6 +55,14 @@ async fn demo_reads_sample_pages_and_never_calls_vtop() {
         core.demo_page::<Vec<Value>>("biometric", None, &[("date", "02-Jul-2026")])
             .await
             .is_some_and(|page| page.is_ok())
+    );
+    // Nor may a page recorded with an identity argument stand in for a
+    // date-only ask (the bundle's biometric page above sorts before the
+    // date-only one and would have been served first).
+    assert!(
+        core.demo_page::<Value>("biometric", None, &[("date", "03-Jul-2026")])
+            .await
+            .is_some_and(|page| page.is_ok_and(|page| page.is_array()))
     );
     // Identity arguments never fall back: C1's recorded history must not be
     // served as C2's (or as C1's lab), only a date may differ.
@@ -411,6 +420,10 @@ fn demo_rejects_malformed_or_missing_required_bundle_fields() {
         // Schema 0 is not a readable bundle (demo_page's disk filter is 1..=SCHEMA),
         // even with a valid semesters page.
         r#"{"schema":0,"pages":{"semesters":{"semesters":[{"id":"AP1","name":"Fall 2026"}],"update_time":1}}}"#,
+        // Semester ids that pick no resolvable page folder, or twice.
+        r#"{"schema":1,"pages":{"semesters":{"semesters":[{"id":"","name":"Fall"}],"update_time":1}}}"#,
+        r#"{"schema":1,"pages":{"semesters":{"semesters":[{"id":"../outside","name":"Fall"}],"update_time":1}}}"#,
+        r#"{"schema":1,"pages":{"semesters":{"semesters":[{"id":"AP1","name":"Fall"},{"id":"AP1","name":"Again"}],"update_time":1}}}"#,
         r#"{"error":"bad"}"#,
         "not json",
     ] {
@@ -616,5 +629,29 @@ async fn demo_page_refuses_a_slot_replaced_while_it_was_reading() {
     core.uninstall();
     drop(guard);
     assert_eq!(task.await.unwrap(), Some(Err(CoreError::NotSignedIn)));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn persistent_demo_sign_in_refuses_inside_a_preview() {
+    // Installing the persistent demo over a live preview would leave the
+    // RAM overlay serving under a saved account; exit must come first.
+    let dir = std::env::temp_dir().join(format!("vmate-core-demo-preview-signin-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let core = Core::for_test(&dir);
+    futures_lite::future::block_on(core.open_demo_preview("f", BUNDLE.as_bytes().to_vec()))
+        .unwrap();
+    let account = Account {
+        username: USERNAME.into(),
+        password: PASSWORD.into(),
+        registration_number: Some(USERNAME.into()),
+    };
+    assert!(
+        futures_lite::future::block_on(core.open_demo(account, BUNDLE.as_bytes().to_vec()))
+            .is_err()
+    );
+    assert!(core.is_demo_preview());
+    assert!(!dir.join(FILE).exists(), "persistent bundle written in preview");
     let _ = fs::remove_dir_all(&dir);
 }

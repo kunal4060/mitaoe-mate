@@ -13,6 +13,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.composables.icons.lucide.FileX
 import com.composables.icons.lucide.Lucide
+import mitaoemate.core.GradeCount
 import mitaoemate.core.GradeHistory
 import mitaoemate.data.PageHandle
 import mitaoemate.data.Settings
@@ -42,15 +43,37 @@ internal fun HistoryView(
         isEmpty = { false },
         empty = {},
     ) { history ->
+        // Normalised compare, like GradeBadge/gradeTone and the cutoff
+        // highlight: filters are trimmed/uppercased in Rust, so a cached
+        // course grade "a " must still match the "A" chip instead of
+        // filtering to a false "No A courses". Blank/"-" is no filter.
+        // Bounded like every other grade label (take(16) in the semester
+        // summary): a drift-length grade otherwise became a megabyte
+        // filter chip. Courses, chips and the restored filter all compare
+        // through this, so the cap cannot split a real match.
+        fun normGrade(raw: String) = raw.trim().uppercase().take(16)
+        val activeFilter = filter?.let { normGrade(it) }?.takeIf { it.isNotEmpty() && it != "-" }
+        // Chip counts count the courses below, not the reported filter
+        // totals: a drifted count read "A 5" over three listed A courses
+        // (the header and the PDF already count listed courses), and a
+        // zero/negative or blank/"-" entry is drift, not a chip. Filter
+        // order is kept; a grade the filter list lost still gets its chip.
+        val actualCounts = history.sessions.flatMap { it.courses }
+            .map { normGrade(it.grade) }
+            .filter { it.isNotEmpty() && it != "-" }
+            .groupingBy { it }.eachCount()
+        val filterOrder = (history.filters.map { normGrade(it.grade) } + actualCounts.keys)
+            .filter { it.isNotEmpty() && it != "-" }.distinct()
+        val visibleFilters = filterOrder.mapNotNull { grade -> actualCounts[grade]?.let { GradeCount(grade, it) } }
         // A filter restored from before a refresh may name a grade the
         // history no longer has: its chip is gone, so nothing looks selected
         // and every course is hidden. Clear it back to All.
-        LaunchedEffect(filter, history.filters) {
-            if (filter != null && history.filters.none { it.grade == filter }) onFilter(null)
+        LaunchedEffect(filter, visibleFilters) {
+            if (filter != null && visibleFilters.none { it.grade == activeFilter }) onFilter(null)
         }
         val insights = Settings.current.calculatedInsights
         val sessions = history.sessions.mapNotNull { session ->
-            val courses = if (filter == null) session.courses else session.courses.filter { it.grade == filter }
+            val courses = if (activeFilter == null) session.courses else session.courses.filter { normGrade(it.grade) == activeFilter }
             if (courses.isEmpty()) null else session to courses
         }
         // Count the courses actually listed, not the reported total: a
@@ -64,8 +87,13 @@ internal fun HistoryView(
         // state still uses course.key, so exact duplicates expand
         // together — visible, not a crash.
         val sessionKeys = occurrenceKeys(sessions.map { it.first.month }, "session")
-        val courseKeys = sessions.map { (_, courses) -> occurrenceKeys(courses.map { it.key }, "course") }
-        val filterKeys = occurrenceKeys(history.filters.map { it.grade }, "filter")
+        // Course keys are occurrence-counted across ALL sessions, not per
+        // session: the same key in two sessions otherwise produced the
+        // same Lazy key twice in one LazyColumn and crashed it.
+        val allCourseKeys = occurrenceKeys(sessions.flatMap { it.second }.map { it.key }, "course")
+        var courseKeyAt = 0
+        val courseKeys = sessions.map { (_, courses) -> List(courses.size) { allCourseKeys[courseKeyAt++] } }
+        val filterKeys = occurrenceKeys(visibleFilters.map { it.grade }, "filter")
         LazyColumn(
             Modifier.fillMaxSize().testTag("grades.list.history"),
             list,
@@ -88,16 +116,16 @@ internal fun HistoryView(
                     LazyRow(Modifier.testTag("grades.filter"), horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
                         item("filter.all") {
                             ChoiceChip(
-                                selected = filter == null,
+                                selected = activeFilter == null,
                                 onClick = { haptics.tick(); onFilter(null) },
                                 label = "All",
                                 modifier = Modifier.testTag("grades.filter.all"),
                             )
                         }
-                        itemsIndexed(history.filters, key = { i, _ -> filterKeys[i] }) { _, count ->
+                        itemsIndexed(visibleFilters, key = { i, _ -> filterKeys[i] }) { _, count ->
                             ChoiceChip(
-                                selected = filter == count.grade,
-                                onClick = { haptics.tick(); onFilter(if (filter == count.grade) null else count.grade) },
+                                selected = activeFilter == count.grade,
+                                onClick = { haptics.tick(); onFilter(if (activeFilter == count.grade) null else count.grade) },
                                 label = "${count.grade}  ${count.count}",
                                 modifier = Modifier.testTag("grades.filter.${count.grade}"),
                             )
@@ -108,7 +136,7 @@ internal fun HistoryView(
             if (sessions.isEmpty()) {
                 item("none") {
                     // Filtered-to-nothing is not an empty history.
-                    val title = if (filter == null) "No courses yet" else "No $filter courses"
+                    val title = if (activeFilter == null) "No courses yet" else "No $activeFilter courses"
                     EmptyView(Lucide.FileX, title, Modifier.testTag("grades.history.empty"))
                 }
             }
@@ -116,7 +144,9 @@ internal fun HistoryView(
                 item(sessionKeys[si]) {
                     // Non-finite/out-of-scale GPA is drift, not a chip
                     // reading "GPA NaN" or "GPA 100.00".
-                    SectionHeader(session.label, Modifier.animateItem(), trailing = if (insights) session.gpa?.takeIf { it.isFinite() && it in 0.0..10.0 }?.let { gpa ->
+                    // Bounded: SectionHeader does not ellipsise, so a
+                    // drift-length label wrapped the whole list header.
+                    SectionHeader(session.label.trim().take(64).ifBlank { "Other" }, Modifier.animateItem(), trailing = if (insights) session.gpa?.takeIf { it.isFinite() && it in 0.0..10.0 }?.let { gpa ->
                         {
                             Text(
                                 "GPA ${gpa.fixed2()}",

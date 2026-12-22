@@ -40,28 +40,34 @@ internal fun PlanCourseCard(
     shape: Shape = AppTheme.shapes.large,
 ) {
     val scheme = MaterialTheme.colorScheme
+    // Whitespace-only is no name (as in HistoryCourseCard's ifBlank):
+    // ifEmpty would title the row blank and name its controls blank.
+    val displayName = row.name.trim().ifEmpty { "Course ${index + 1}" }
+    val controlName = row.name.trim().ifEmpty { "course ${index + 1}" }
     SectionCard(modifier.fillMaxWidth().testTag("grades.plan.row.$index"), shape = shape) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(row.name.ifEmpty { "Course ${index + 1}" }, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            if (canRemove) IconButton(Lucide.X, onRemove, "Remove ${row.name.ifEmpty { "course ${index + 1}" }}", Modifier.testTag("grades.plan.row.$index.remove"))
+            Text(displayName, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (canRemove) IconButton(Lucide.X, onRemove, "Remove $controlName", Modifier.testTag("grades.plan.row.$index.remove"))
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(row.code, Modifier.weight(1f), style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(row.code.trim(), Modifier.weight(1f), style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             // No upper coercion on the way down and no plus at the
             // cap: a loaded course over 30 credits must step down
             // by 0.5, not jump to 30, and plus must never reduce it.
             // A non-finite credit count recovers to the cap on minus
-            // instead of leaving both steppers dead; a negative one
+            // instead of leaving both steppers dead, as does a finite
+            // one so large that subtracting 0.5 is a floating-point
+            // no-op (a saturated f64::MAX sum); a negative one
             // recovers to the floor on plus instead of stepping up
             // through negative weights the plan silently excludes.
             StepButton(
                 Lucide.Minus,
-                if (!row.credits.isFinite() || row.credits > 0.5) ({ onCredits(if (row.credits.isFinite()) maxOf(0.5, row.credits - 0.5) else Planner.MAX_CREDITS) }) else null,
-                "Fewer credits for ${row.name.ifEmpty { "course ${index + 1}" }}",
+                if (!row.credits.isFinite() || row.credits > 0.5) ({ onCredits(if (row.credits.isFinite() && row.credits - 0.5 != row.credits) maxOf(0.5, row.credits - 0.5) else Planner.MAX_CREDITS) }) else null,
+                "Fewer credits for $controlName",
                 Modifier.testTag("grades.plan.row.$index.less"),
             )
             Text("${row.credits.creditsLabel()} cr", Modifier.width(58.dp), style = MaterialTheme.typography.titleSmall.nums(fontWeight = FontWeight.Bold), textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            StepButton(Lucide.Plus, if (row.credits < 30.0) ({ onCredits(maxOf(0.5, minOf(30.0, row.credits + 0.5))) }) else null, "More credits for ${row.name.ifEmpty { "course ${index + 1}" }}", Modifier.testTag("grades.plan.row.$index.more"))
+            StepButton(Lucide.Plus, if (row.credits < 30.0) ({ onCredits(maxOf(0.5, minOf(30.0, row.credits + 0.5))) }) else null, "More credits for $controlName", Modifier.testTag("grades.plan.row.$index.more"))
         }
         Spacer(Modifier.height(Space.md))
         val haptics = rememberHaptics()
@@ -74,7 +80,9 @@ internal fun PlanCourseCard(
         val checkedShape = RoundedCornerShape(outer)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
             PICKER.forEachIndexed { i, grade ->
-                val on = grade == row.grade
+                // Normalised, as grade_points is: a restored "a" weighed
+                // 9 points while the picker showed nothing selected.
+                val on = grade == row.grade.trim().uppercase()
                 val tone = gradeTone(grade)
                 val weight by animateFloatAsState(if (on) 1.5f else 1f, MaterialTheme.motionScheme.fastSpatialSpec(), label = "grade.weight")
                 ToggleButton(
@@ -89,7 +97,7 @@ internal fun PlanCourseCard(
                         // distinguishable.
                         role = Role.RadioButton
                         selected = on
-                        contentDescription = "Grade $grade for ${row.name.ifEmpty { "course ${index + 1}" }}"
+                        contentDescription = "Grade $grade for $controlName"
                     }.testTag("grades.plan.row.$index.grade.$grade"),
                     shapes = ToggleButtonShapes(connected(i, PICKER.size, outer, inner), connected(i, PICKER.size, pressedOuter, pressedInner), checkedShape),
                     colors = ToggleButtonDefaults.colors(

@@ -1645,6 +1645,18 @@ fn forget_removes_the_file_itself() {
 }
 
 #[test]
+fn load_rewrites_an_oversized_consent_file_instead_of_reading_it_whole() {
+    let core = core("load-oversized");
+    fs::write(core.at(FILE), vec![b'x'; 300_000]).unwrap();
+    load(&core);
+    assert!(core.cookie_consent_remembered("f".into()).is_empty());
+    // Replaced with the cleaned (empty) grants, so the next start is not
+    // handed the same oversized file again.
+    assert!(fs::metadata(core.at(FILE)).unwrap().len() < 1024);
+    let _ = fs::remove_dir_all(&core.dir);
+}
+
+#[test]
 fn load_rewrites_a_corrupt_consent_file() {
     let core = core("load-corrupt");
     fs::write(

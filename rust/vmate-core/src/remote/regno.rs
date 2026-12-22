@@ -20,6 +20,7 @@ use tracing::info;
 
 use crate::remote::consent;
 use crate::remote::forwarding;
+use crate::remote::route;
 use crate::{Core, traced};
 use vmate_domain::policy::consent::{RegnoAnswer, RegnoAsk, RegnoSharing};
 use vmate_domain::policy::problem::CoreError;
@@ -118,9 +119,10 @@ pub(crate) fn forget(core: &Core) {
         .regno
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
-    if core.shared.fs.exists(&core.at(FILE)) {
-        core.write_plain(FILE, &Stored::default());
-    }
+    // Always written, even when absent: no file means an install from
+    // before the question, so leaving it absent let a kept refresh token
+    // migrate the next sign-in to Shared without ever asking.
+    core.write_plain(FILE, &Stored::default());
 }
 
 impl Core {
@@ -198,6 +200,10 @@ impl Core {
                 Effect::SignOut => {
                     self.set_aside_sign_out(false);
                     self.unjoin_forwarding();
+                    // A server route goes back to Direct, as the switch
+                    // promises: hops must not keep carrying VTOP cookies
+                    // through the server's proxy once sharing stops.
+                    route::reset_to_direct(self);
                 }
             }
         }
@@ -286,6 +292,9 @@ impl Core {
                 .filter(|effect| matches!(effect, Effect::Save(_)))
                 .collect();
             self.run_regno_effects(&regno, saves);
+            // The identity is gone, but a server route chosen earlier must
+            // still go back to Direct (see `Effect::SignOut`).
+            route::reset_to_direct(self);
             self.shared.identity_may_have_changed();
             info!(
                 flow,

@@ -106,14 +106,43 @@ impl PageBudget {
     }
 }
 
-/// A raw cell value shortened for an error message: layout errors are
-/// displayed/logged, and a drifted page must not pour an unbounded (or
-/// sensitive) cell into them.
+/// True only for a body that *opens* as a fixture: optional doctype,
+/// then the `<!-- MOCK FIXTURE … -->` comment. The phrase anywhere
+/// else — a notice title, a remark cell, a script string on a real
+/// ERP page — is page text, never a licence to serve mock rows as
+/// real data.
+pub(crate) fn has_mock_marker(html: &str) -> bool {
+    let mut rest = html.trim_start_matches('\u{feff}').trim_start();
+    if rest
+        .get(..9)
+        .is_some_and(|head| head.eq_ignore_ascii_case("<!doctype"))
+    {
+        let Some(end) = rest.find('>') else {
+            return false;
+        };
+        rest = rest.get(end + 1..).unwrap_or_default().trim_start();
+    }
+    let Some(rest) = rest.strip_prefix("<!--") else {
+        return false;
+    };
+    let rest = rest.trim_start();
+    rest.strip_prefix("MOCK FIXTURE")
+        .is_some_and(|tail| !tail.starts_with(|c: char| c.is_ascii_alphanumeric()))
+}
+
+/// A raw attribute *name* shortened for an error message. Values are
+/// never echoed: layout errors are displayed/logged, and a drifted
+/// page must not pour a sensitive cell into them.
 pub(crate) fn short(raw: &str) -> String {
     const MAX_CHARS: usize = 64;
     // Take MAX+1 chars instead of counting the whole (page-controlled)
     // value just to decide whether to truncate it.
-    let mut head: String = raw.chars().take(MAX_CHARS + 1).collect();
+    // Raw controls must not reach logs through an error message.
+    let mut head: String = raw
+        .chars()
+        .take(MAX_CHARS + 1)
+        .map(|c| if c.is_control() { '\u{fffd}' } else { c })
+        .collect();
     if head.chars().count() <= MAX_CHARS {
         head
     } else {
@@ -160,42 +189,30 @@ impl MockRow {
 
     pub(crate) fn u32_field(&self, page: &str, key: &str) -> ErpResult<u32> {
         let raw = self.require(page, key)?;
-        parse_count(raw).ok_or_else(|| {
-            ErpError::layout(page, format!("data-{key} is not a count: {:?}", short(raw)))
-        })
+        parse_count(raw).ok_or_else(|| ErpError::layout(page, format!("data-{key} is not a count")))
     }
 
     pub(crate) fn i64_field(&self, page: &str, key: &str) -> ErpResult<i64> {
         let raw = self.require(page, key)?;
-        parse_integer(raw).ok_or_else(|| {
-            ErpError::layout(
-                page,
-                format!("data-{key} is not an integer: {:?}", short(raw)),
-            )
-        })
+        parse_integer(raw)
+            .ok_or_else(|| ErpError::layout(page, format!("data-{key} is not an integer")))
     }
 
     pub(crate) fn opt_f32(&self, page: &str, key: &str) -> ErpResult<Option<f32>> {
         match self.get(key) {
             None => Ok(None),
-            Some(raw) => parse_non_negative_f32(raw).map(Some).ok_or_else(|| {
-                ErpError::layout(
-                    page,
-                    format!("data-{key} is not a number: {:?}", short(raw)),
-                )
-            }),
+            Some(raw) => parse_non_negative_f32(raw)
+                .map(Some)
+                .ok_or_else(|| ErpError::layout(page, format!("data-{key} is not a number"))),
         }
     }
 
     pub(crate) fn opt_i64(&self, page: &str, key: &str) -> ErpResult<Option<i64>> {
         match self.get(key) {
             None => Ok(None),
-            Some(raw) => parse_integer(raw).map(Some).ok_or_else(|| {
-                ErpError::layout(
-                    page,
-                    format!("data-{key} is not an integer: {:?}", short(raw)),
-                )
-            }),
+            Some(raw) => parse_integer(raw)
+                .map(Some)
+                .ok_or_else(|| ErpError::layout(page, format!("data-{key} is not an integer"))),
         }
     }
 
@@ -223,6 +240,12 @@ impl MockRow {
 /// [`MockRow::require_identity`]. `field` names the attribute for the
 /// error, never the page-controlled value.
 fn check_identity(page: &str, field: &str, value: &str) -> ErpResult<()> {
+    if value.chars().any(char::is_whitespace) {
+        return Err(ErpError::layout(
+            page,
+            format!("{field} identity contains whitespace"),
+        ));
+    }
     if value.chars().any(char::is_control) {
         return Err(ErpError::layout(
             page,
@@ -310,7 +333,7 @@ fn parse_bool(page: &str, key: &str, raw: &str) -> ErpResult<bool> {
     } else {
         Err(ErpError::layout(
             page,
-            format!("data-{key} is not a boolean: {:?}", short(raw)),
+            format!("data-{key} is not a boolean"),
         ))
     }
 }
@@ -346,12 +369,18 @@ pub(crate) fn parse_fields(
         let Some((label, value)) = part.split_once('=') else {
             return Err(ErpError::layout(
                 page,
-                format!("generic field has no '=': {:?}", short(part.trim())),
+                "generic field has no '='".to_string(),
             ));
         };
         let label = label.trim();
         if label.is_empty() {
             return Err(ErpError::layout(page, "generic field has an empty label"));
+        }
+        if label.chars().any(char::is_control) || value.chars().any(char::is_control) {
+            return Err(ErpError::layout(
+                page,
+                "generic field contains control characters",
+            ));
         }
         // Page-total cap, charged before allocating the pair: per-row
         // MAX_FIELDS alone lets ~3.9k rows x 256 fields materialise
@@ -435,6 +464,9 @@ fn is_html_ws(byte: u8) -> bool {
 #[derive(Clone, Copy, Default)]
 struct TagScan {
     in_tag: bool,
+    /// Offset of the `<` opening the tag being scanned, so a row's
+    /// attributes *before* its `data-mock-row` marker are read too.
+    tag_start: usize,
     /// Raw-text element whose content is being scanned (`in_tag`
     /// false), or whose opening tag is being scanned (`in_tag`
     /// true, content starts when the tag closes).
@@ -638,6 +670,7 @@ fn find_attr_needle(html: &str, needle: &str, from: usize, scan: &mut TagScan) -
                     .is_some_and(|next| next.is_ascii_alphabetic())
             {
                 scan.in_tag = true;
+                scan.tag_start = index;
                 scan.raw_text = raw_text_element(bytes, index);
                 phase = TagPhase::TagName;
             }
@@ -770,7 +803,7 @@ pub(crate) fn mock_rows(
             format!("body exceeds {MAX_BODY_BYTES} byte parser cap"),
         ));
     }
-    if !html.contains("MOCK FIXTURE") {
+    if !has_mock_marker(html) {
         return Err(ErpError::layout(
             page,
             "no recognised layout (mock marker absent; real-layout extraction pending)",
@@ -793,7 +826,11 @@ pub(crate) fn mock_rows(
                 format!("mock {kind} row tag is unterminated"),
             ));
         };
-        let tag = after.get(..tag_end).unwrap_or_default();
+        // The whole tag, from its `<`: attributes printed before the
+        // marker (`<tr data-code="M1" data-mock-row="x">`) are the
+        // row's too, and a duplicate split across the marker is
+        // still a duplicate — neither may be silently dropped.
+        let tag = html.get(scan.tag_start..pos + tag_end).unwrap_or_default();
         // Page-total row cap (all kinds combined), charged before this
         // row's attributes are materialised.
         budget.charge_row(page, kind)?;
@@ -804,6 +841,7 @@ pub(crate) fn mock_rows(
         from = pos + tag_end + 1;
         scan = TagScan {
             in_tag: false,
+            tag_start: 0,
             raw_text: scan.raw_text,
         };
     }
@@ -883,24 +921,18 @@ pub(crate) fn mock_page_u32_required(page: &str, html: &str, key: &str) -> ErpRe
 pub(crate) fn mock_page_f32(page: &str, html: &str, key: &str) -> ErpResult<Option<f32>> {
     match mock_page_attr(html, key) {
         None => Ok(None),
-        Some(raw) => parse_non_negative_f32(&raw).map(Some).ok_or_else(|| {
-            ErpError::layout(
-                page,
-                format!("data-mock-{key} is not a number: {:?}", short(&raw)),
-            )
-        }),
+        Some(raw) => parse_non_negative_f32(&raw)
+            .map(Some)
+            .ok_or_else(|| ErpError::layout(page, format!("data-mock-{key} is not a number"))),
     }
 }
 
 pub(crate) fn mock_page_u32(page: &str, html: &str, key: &str) -> ErpResult<Option<u32>> {
     match mock_page_attr(html, key) {
         None => Ok(None),
-        Some(raw) => parse_count(&raw).map(Some).ok_or_else(|| {
-            ErpError::layout(
-                page,
-                format!("data-mock-{key} is not a count: {:?}", short(&raw)),
-            )
-        }),
+        Some(raw) => parse_count(&raw)
+            .map(Some)
+            .ok_or_else(|| ErpError::layout(page, format!("data-mock-{key} is not a count"))),
     }
 }
 
@@ -927,7 +959,7 @@ pub(crate) fn require_mock_marker(page: &str, html: &str) -> ErpResult<()> {
             format!("body exceeds {MAX_BODY_BYTES} byte parser cap"),
         ));
     }
-    if !html.contains("MOCK FIXTURE") {
+    if !has_mock_marker(html) {
         return Err(ErpError::layout(
             page,
             "no recognised layout (mock marker absent; real-layout extraction pending)",
@@ -1101,7 +1133,7 @@ fn decode_entities(text: &str) -> String {
     // seven `replace` calls allocated a full copy of the value per
     // entity kind. Decoding each entity exactly once also keeps
     // `&amp;lt;` as the literal text `&lt;`, never `<`.
-    const ENTITIES: [(&str, char); 7] = [
+    const ENTITIES: [(&str, char); 8] = [
         ("&lt;", '<'),
         ("&gt;", '>'),
         ("&quot;", '"'),
@@ -1109,6 +1141,7 @@ fn decode_entities(text: &str) -> String {
         ("&#39;", '\''),
         ("&#x27;", '\''),
         ("&amp;", '&'),
+        ("&nbsp;", '\u{a0}'),
     ];
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
@@ -1121,8 +1154,35 @@ fn decode_entities(text: &str) -> String {
                 rest = tail.get(entity.len()..).unwrap_or_default();
             }
             None => {
-                out.push('&');
-                rest = tail.get(1..).unwrap_or_default();
+                // Numeric entities (`&#84;`, `&#x54;`) decode too: a
+                // code printed that way must key identically to its
+                // plain spelling, not as a different course.
+                let numeric = tail
+                    .strip_prefix("&#")
+                    .and_then(|after| {
+                        after
+                            .find(';')
+                            .filter(|end| *end <= 8)
+                            .map(|end| (after, end))
+                    })
+                    .and_then(|(after, end)| {
+                        let code = after.get(..end)?;
+                        let value = match code.strip_prefix(['x', 'X']) {
+                            Some(hex) => u32::from_str_radix(hex, 16).ok()?,
+                            None => code.parse().ok()?,
+                        };
+                        char::from_u32(value).map(|ch| (ch, end + 3))
+                    });
+                match numeric {
+                    Some((ch, consumed)) => {
+                        out.push(ch);
+                        rest = tail.get(consumed..).unwrap_or_default();
+                    }
+                    None => {
+                        out.push('&');
+                        rest = tail.get(1..).unwrap_or_default();
+                    }
+                }
             }
         }
     }

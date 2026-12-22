@@ -269,7 +269,23 @@ async fn run_step(
     // finishes inside the spell restarts it, rather than the sweep stepping in
     // immediately behind the student's own fetch.
     loop {
-        schedule.activity.wait_idle().await;
+        // Wait for idle in quiet-length naps, re-checking the gates each
+        // time: activity that never goes idle (a hung fetch) must not keep
+        // the sweep alive — and blocking every later sweep — after the app
+        // left or Auto Refresh went off.
+        while schedule
+            .runtime
+            .timeout(QUIET_MS, schedule.activity.wait_idle())
+            .await
+            .is_err()
+        {
+            if !fetcher.settings().auto_refresh || !fetcher.on_screen() {
+                return Step::Stop("app left or auto refresh off".into());
+            }
+            if fetcher.background_sync_paused() {
+                return Step::Stop("background sync paused".into());
+            }
+        }
         let idle_since = schedule.activity.idle_since_ms();
         schedule.runtime.clock().sleep(QUIET_MS).await;
         // Gates re-checked inside the wait, not only after it: activity that

@@ -31,10 +31,16 @@ data class OdRecord(
             // "12 Dec 2026" are the same day, not a two-day range.
             val fromText = from.trim().replace(Regex("\\s+"), " ")
             val toText = to.trim().replace(Regex("\\s+"), " ")
+            // Same day in two spellings ("5 Dec 2026" / "2026-12-05")
+            // is one day, not a range. Unparseable dates (both keys
+            // Int.MIN_VALUE) never count as the same day.
+            val fromKey = odDateKey(fromText)
+            val sameDay = fromText == toText ||
+                (fromKey != Int.MIN_VALUE && fromKey == odDateKey(toText))
             return when {
                 fromText.isEmpty() && toText.isEmpty() -> "Dates not printed in ERP"
                 fromText.isEmpty() -> toText
-                toText.isEmpty() || fromText == toText -> fromText
+                toText.isEmpty() || sameDay -> fromText
                 else -> "$fromText – $toText"
             }
         }
@@ -277,13 +283,17 @@ const val MOCK_OD_SEMESTER = "Semester 3"
 internal fun odHeroSemester(currentSemester: String?, showingDemo: Boolean, gatedDemo: Boolean): String? =
     // A blank semester is no semester: claiming it would render "Approved
     // on-duty days in " and count every blank-semester record as current.
-    if (gatedDemo) {
-        null
-    } else {
-        // Collapsed too, so the hero never prints "Semester  3" with
-        // the ERP cell's padding preserved mid-name.
-        currentSemester?.trim()?.replace(Regex("\\s+"), " ")?.takeIf { it.isNotEmpty() }
-            ?: MOCK_OD_SEMESTER.takeIf { showingDemo }
+    when {
+        gatedDemo -> null
+        // Demo records on screen: the hero is about them, so the mock
+        // semester wins even if a current semester was also passed —
+        // otherwise it would count demo approvals against a semester
+        // they do not belong to and read "0 OD days" over the list.
+        showingDemo -> MOCK_OD_SEMESTER
+        else ->
+            // Collapsed too, so the hero never prints "Semester  3" with
+            // the ERP cell's padding preserved mid-name.
+            currentSemester?.trim()?.replace(Regex("\\s+"), " ")?.takeIf { it.isNotEmpty() }
     }
 
 /** Obviously fictional demo records until the ERP parser lands: approved, pending, rejected. */

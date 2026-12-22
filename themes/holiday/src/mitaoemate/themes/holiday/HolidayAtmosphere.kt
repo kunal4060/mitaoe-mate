@@ -5,7 +5,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
@@ -143,7 +143,9 @@ object HolidayAtmosphere : AtmosphereRenderer {
         val flakeCount = (MAX_FLAKES * snowDensity * clampedIntensity).roundToInt().coerceIn(0, MAX_FLAKES)
         val sparkleCount = (MAX_SPARKLES * sparkleAmount * clampedIntensity).roundToInt().coerceIn(0, MAX_SPARKLES)
 
-        var elapsedSec by remember { mutableFloatStateOf(0f) }
+        // Double: a Float clock loses sub-frame precision after ~a day in the
+        // foreground (ulp passes the frame dt), freezing/jittering the field.
+        var elapsedSec by remember { mutableDoubleStateOf(0.0) }
         // No frame loop when nothing can move (snow and sparkle both dialled to zero):
         // the frost glow is static, so per-frame state writes only redrew the full screen.
         val animating = !reduced && (flakeCount > 0 || sparkleCount > 0)
@@ -153,8 +155,10 @@ object HolidayAtmosphere : AtmosphereRenderer {
             while (true) {
                 withFrameNanos { now ->
                     if (lastNs != 0L) {
-                        val dt = ((now - lastNs) / 1_000_000_000f).coerceIn(0f, 0.05f)
-                        elapsedSec = (elapsedSec + dt) % 3600f
+                        val dt = ((now - lastNs) / 1_000_000_000.0).coerceIn(0.0, 0.05)
+                        // No modulo wrap: fall speeds share no common period, so
+                        // wrapping teleported every flake/sparkle once an hour.
+                        elapsedSec += dt
                     }
                     lastNs = now
                 }
@@ -192,7 +196,10 @@ object HolidayAtmosphere : AtmosphereRenderer {
                 )
             }
 
-            val t = if (reduced) 0f else elapsedSec
+            // Reduced motion freezes the clock (the frame loop above stops),
+            // so the field holds still where it is; snapping t to 0 teleported
+            // every flake/sparkle back to its start position on toggle.
+            val t = elapsedSec
             val alphaBoost = (0.45f + 0.55f * clampedIntensity).coerceIn(0f, 1f)
 
             if (flakeCount > 0) {
@@ -203,17 +210,15 @@ object HolidayAtmosphere : AtmosphereRenderer {
 
                 for (i in 0 until flakeCount) {
                     val flake = SNOW_FIELD[i]
-                    val yNorm = (flake.yFrac + t * flake.fallSpeed) % 1f
+                    val yNorm = ((flake.yFrac + t * flake.fallSpeed) % 1.0).toFloat()
                     val y = yNorm * spanH - marginPx
 
-                    val driftPx = if (reduced) 0f else t * (windStrength * 14f * (flake.depth + 1)).dp.toPx()
-                    val swayPx = if (reduced) {
-                        0f
-                    } else {
-                        sin(t * flake.swayFreq * TWO_PI + flake.phase) * flake.swayAmpDp.dp.toPx() * windScale
-                    }
+                    // Phase maths in Double, wrapped before narrowing: in Float
+                    // the unbounded drift/sine arguments jitter after hours.
+                    val driftPx = t * (windStrength * 14f * (flake.depth + 1)).dp.toPx()
+                    val swayPx = sin(t * flake.swayFreq * TWO_PI + flake.phase) * flake.swayAmpDp.dp.toPx() * windScale
                     val rawX = flake.xFrac * size.width + driftPx + swayPx
-                    val x = ((rawX + marginPx) % spanW + spanW) % spanW - marginPx
+                    val x = (((rawX + marginPx) % spanW + spanW) % spanW - marginPx).toFloat()
 
                     val radiusPx = flake.radiusDp.dp.toPx()
                     val baseAlpha = (flake.alpha * alphaBoost).coerceIn(0f, 0.85f)
@@ -228,7 +233,7 @@ object HolidayAtmosphere : AtmosphereRenderer {
                         drawCrystal(
                             center = center,
                             arm = radiusPx * 1.7f,
-                            angle = flake.phase + t * flake.swayFreq * 0.35f,
+                            angle = ((flake.phase + t * flake.swayFreq * 0.35f) % TWO_PI).toFloat(),
                             color = flakeRimColor.copy(alpha = (baseAlpha * if (dark) 1f else 0.9f).coerceAtMost(0.88f)),
                             strokeWidth = 0.9.dp.toPx(),
                         )
@@ -252,11 +257,7 @@ object HolidayAtmosphere : AtmosphereRenderer {
                 val goldBoost = (0.45f + 0.55f * goldLevel).coerceIn(0f, 1f)
                 for (i in 0 until sparkleCount) {
                     val sparkle = SPARKLE_FIELD[i]
-                    val wave = if (reduced) {
-                        0.5f + 0.5f * sin(sparkle.phase)
-                    } else {
-                        0.5f + 0.5f * sin(t * sparkle.twinkleFreq * TWO_PI + sparkle.phase)
-                    }
+                    val wave = (0.5 + 0.5 * sin(t * sparkle.twinkleFreq * TWO_PI + sparkle.phase)).toFloat()
                     // Squared sine wave makes sparkles linger softly and briefly glimmer like midnight champagne stars.
                     val pulse = 0.22f + 0.78f * (wave * wave)
                     val cx = sparkle.xFrac * size.width

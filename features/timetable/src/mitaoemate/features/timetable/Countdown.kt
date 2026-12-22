@@ -50,7 +50,9 @@ fun Countdown(targetMinute: Int, ends: Boolean, modifier: Modifier = Modifier, o
         if (s > 0 || (h == 0 && m == 0)) "$s ${if (s == 1) "second" else "seconds"}" else null,
     ).joinToString(" ")
     Row(
-        modifier.testTag("timetable.countdown").clearAndSetSemantics { contentDescription = "$prefix $spoken" },
+        // fitDown: at a large font scale "1:23:45 until it starts" measured
+        // wider than the card and clipped instead of shrinking to fit.
+        modifier.testTag("timetable.countdown").clearAndSetSemantics { contentDescription = "$prefix $spoken" }.fitDown(),
         verticalAlignment = Alignment.Bottom,
     ) {
         Text(value, Modifier.alignByBaseline(), maxLines = 1, style = MaterialTheme.typography.displayMediumEmphasized.nums())

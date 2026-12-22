@@ -16,6 +16,35 @@ package mitaoemate.features.vtop
 internal object VtopScripts {
     const val ORIGIN = "https://mitaoe.mastersofterp.in"
 
+    /**
+     * Cyrillic/Greek/small-cap look-alikes NFKD leaves ("P\u0430y" with a Cyrillic
+     * \u0430, "\u1d18\u1d00\u028f" in small caps): folded to the ASCII they read as, mirroring
+     * the native guard's fold, or the same pay label is refused by search and
+     * clickable in the page. Interpolated into ACTIVITY, PAGES and waitForMenu.
+     */
+    private const val MATE_FOLD_JS = """
+  const mateFoldMap = {
+    '\u0430':'a','\u0435':'e','\u043e':'o','\u0440':'p','\u0441':'c','\u0443':'y','\u0445':'x',
+    '\u043a':'k','\u043c':'m','\u043d':'h','\u0442':'t','\u0432':'b','\u0456':'i','\u0458':'j',
+    '\u0455':'s','\u04bb':'h','\u0501':'d','\u051d':'w',
+    '\u0410':'a','\u0412':'b','\u0415':'e','\u041a':'k','\u041c':'m','\u041d':'h','\u041e':'o',
+    '\u0420':'p','\u0421':'c','\u0422':'t','\u0425':'x','\u0406':'i','\u0408':'j','\u0405':'s','\u04ba':'h',
+    '\u03b1':'a','\u03b5':'e','\u03b7':'n','\u03b9':'i','\u03ba':'k','\u03bc':'m','\u03bd':'v',
+    '\u03bf':'o','\u03c1':'p','\u03c4':'t','\u03c5':'u','\u03c7':'x','\u03c9':'w',
+    '\u0391':'a','\u0392':'b','\u0395':'e','\u0397':'h','\u0399':'i','\u039a':'k','\u039c':'m',
+    '\u039d':'n','\u039f':'o','\u03a1':'p','\u03a4':'t','\u03a7':'x','\u0396':'z',
+    '\u1d00':'a','\u1d03':'b','\u1d04':'c','\u1d05':'d','\u1d07':'e','\ua730':'f','\u0262':'g',
+    '\u029c':'h','\u026a':'i','\u1d0a':'j','\u1d0b':'k','\u029f':'l','\u1d0d':'m','\u0274':'n',
+    '\u1d0f':'o','\u1d18':'p','\u0280':'r','\ua731':'s','\u1d1b':'t','\u1d1c':'u','\u1d20':'v',
+    '\u1d21':'w','\u028f':'y','\u1d22':'z',
+    '\u0251':'a','\u0261':'g','\u0131':'i','\u0142':'l','\u00f8':'o','\u0111':'d','\u0127':'h',
+    '\u0167':'t','\u212f':'e','\u210e':'h','\u2134':'o'
+  };
+  const mateFold = text => (text || '').replace(
+    /[\u00f8\u0111\u0127\u0131\u0142\u0167\u0250-\u02ff\u0391-\u03c9\u0400-\u04ff\u0500-\u052f\u1d00-\u1d2b\u210e\u212f\u2134\ua730-\ua731]/g,
+    ch => mateFoldMap[ch] || ch);
+"""
+
     /** Exposes the JS bridge shim (`callHandler`) over `window.mitaoemate.call`. */
     const val BRIDGE = """
 (function() {
@@ -27,16 +56,19 @@ internal object VtopScripts {
   // the claim would keep the fake. Reinstalling over our own locked bridge
   // simply fails in the catches below and leaves the genuine one in place.
   // Locking the property stops a later script replacing it.
+  // Captured, not read back at call time: a later page script overwriting
+  // window.mitaoemate must not be able to swallow the messages below.
+  const nativeBridge = window.mitaoemate;
   const bridge = {
     __mateBridge: true,
     callHandler: function(name) {
       try {
         const args = Array.prototype.slice.call(arguments, 1);
         // Android's origin-restricted message object, or iOS's handler shim.
-        if (typeof window.mitaoemate.postMessage === 'function') {
-          window.mitaoemate.postMessage(JSON.stringify([name].concat(args)));
+        if (typeof nativeBridge.postMessage === 'function') {
+          nativeBridge.postMessage(JSON.stringify([name].concat(args)));
         } else {
-          window.mitaoemate.call(name, JSON.stringify(args));
+          nativeBridge.call(name, JSON.stringify(args));
         }
       } catch (_) {}
       return Promise.resolve();
@@ -115,7 +147,8 @@ internal object VtopScripts {
 """
 
     /** Observes XHR/fetch activity and login redirects without altering arguments, results, or errors. */
-    const val ACTIVITY = """
+    // Not const: interpolates MATE_FOLD_JS.
+    val ACTIVITY = """
 (function() {
   if (location.origin !== 'https://mitaoe.mastersofterp.in' || window.__mateActivity) return;
   const id = String(performance.timeOrigin);
@@ -125,7 +158,7 @@ internal object VtopScripts {
   // ERP's own handlers run, and native code refuses them again if a click slips through.
   // Labels are normalised as Rust's EXCLUDED_MENU_LABELS check normalises them (ASCII
   // alphanumerics, lower-cased); keep this set in sync with VtopPaymentGuard.kt.
-  const mateNorm = text => (text || '').normalize('NFKD').replace(/[^a-z0-9]/gi, '').toLowerCase();
+${MATE_FOLD_JS}  const mateNorm = text => mateFold(text).normalize('NFKD').replace(/[^a-z0-9]/gi, '').toLowerCase();
   const matePayLabels = new Set(['onlinepayment', 'onlinepaymenthostel', 'pay', 'paynow',
     'payonline', 'payfees', 'feepayment', 'makepayment', 'proceedtopay', 'checkout',
     'epay', 'mpay', 'quickpay', 'instapay', 'payfee', 'feepay', 'feespay', 'onlinepay',
@@ -150,7 +183,7 @@ internal object VtopScripts {
       'easebuzz', 'cashfree', 'juspay'].some(prefix => label.startsWith(prefix) &&
       !(['feepay', 'feespay', 'onlinepay', 'hostelpay', 'billpay'].includes(prefix) &&
         label.slice(prefix.length) === 'able'))) return true;
-    const words = (text || '').replace(/([a-z])([A-Z])/g, '$1 $2')
+    const words = mateFold(text).replace(/([a-z])([A-Z])/g, '$1 $2')
       .split(/[^a-z0-9]+/i).map(word => word.toLowerCase());
     if (words.some(word => ['pay', 'payments', 'checkout', 'epay', 'mpay', 'quickpay',
       'instapay', 'billpay', 'paybill', 'paylink', 'gpay', 'googlepay', 'upi',
@@ -177,6 +210,9 @@ internal object VtopScripts {
     ...(el.querySelectorAll ? Array.from(el.querySelectorAll('img[alt], [aria-label]'))
       .flatMap(node => [node.getAttribute('alt'), node.getAttribute('aria-label')]) : [])
   ].some(mateIsPayLabel);
+  const matePayAttr = value =>
+    mateIsPayLabel((value || '').replace(/'[^']*'|"[^"]*"/g, ''));
+  const matePayHandler = el => matePayAttr(el?.getAttribute?.('onclick'));
   function mateBlockPayment(event) {
     event.preventDefault();
     event.stopPropagation();
@@ -212,7 +248,7 @@ internal object VtopScripts {
     if (segments.some(s => ['pay', 'payment', 'payments', 'checkout', 'gateway', 'upi',
       'gpay', 'stripe', 'paypal', 'adyen', 'bharatpe', 'mobikwik'].includes(s) ||
       (s.length > 3 && s.endsWith('pay')))) return true;
-    if (/(onlinepayment|paynow|billdesk|razorpay|ccavenue|easebuzz|sabpaisa|eazypay|cashfree|juspay|phonepe|instamojo|worldline|pinelabs|payment|checkout|googlepay|billpay|paybill|paylink|feepay|payfee|payonline|payfees|proceedtopay|freecharge|sbiepay)/.test(squashed)) return true;
+    if (/(onlinepayment|paynow|billdesk|razorpay|ccavenue|easebuzz|sabpaisa|eazypay|cashfree|juspay|phonepe|instamojo|worldline|pinelabs|payment|checkout|googlepay|billpay|paybill|paylink|feepay|payfee|payonline|payfees|proceedtopay|paygateway|freecharge|sbiepay)/.test(squashed)) return true;
     if (segments.some(s => ['hdfc', 'payu', 'paytm'].some(t => s.startsWith(t) || s.endsWith(t)))) return true;
     // Mirrors isPaymentLikeUrlTail (ExternalOpen.kt): the query/fragment tail is
     // segment-scanned only, so an SPA '#/checkout' or '?next=/payonline' click is
@@ -225,7 +261,7 @@ internal object VtopScripts {
       'hdfc', 'billdesk', 'razorpay', 'payu', 'ccavenue', 'easebuzz', 'sabpaisa',
       'eazypay', 'cashfree', 'juspay', 'paytm', 'phonepe', 'instamojo', 'worldline',
       'pinelabs', 'googlepay', 'billpay', 'paybill', 'paylink', 'feepay', 'payfee',
-      'payonline', 'payfees', 'proceedtopay', 'freecharge', 'sbiepay'];
+      'payonline', 'payfees', 'proceedtopay', 'paygateway', 'freecharge', 'sbiepay'];
     return tailSegments.some(s => tailExact.includes(s) || (s.length > 3 && s.endsWith('pay')) || s.includes('payment') ||
       s.includes('checkout') || s.includes('payonline') || s.includes('payfees') ||
       s.includes('proceedtopay') ||
@@ -248,7 +284,7 @@ internal object VtopScripts {
     const button = target?.closest(
       'button, input[type="submit"], input[type="button"], input[type="image"], ' +
       '[role="button"], a[onclick]');
-    if (button && mateHasPayLabel(button)) return mateBlockPayment(event);
+    if (button && (mateHasPayLabel(button) || matePayHandler(button))) return mateBlockPayment(event);
     if (link) {
       // The label, the data-url route and the href route are all judged: an
       // innocuous label on a payment endpoint (or a gateway href behind a
@@ -260,7 +296,7 @@ internal object VtopScripts {
         payRoute = (!!menu && matePayUrl(new URL(menu, location.href))) ||
           (!!href && !href.startsWith('#') && matePayUrl(new URL(link.href, location.href)));
       } catch (_) {}
-      if (mateHasPayLabel(link) || payRoute || matePingPay(link)) return mateBlockPayment(event);
+      if (mateHasPayLabel(link) || matePayHandler(link) || payRoute || matePingPay(link)) return mateBlockPayment(event);
     } else {
       const anchor = target?.closest('a[href]');
       if (anchor) {
@@ -269,7 +305,7 @@ internal object VtopScripts {
           // Same-origin too: ERP's own payment page is still a payment page.
           payLink = matePayUrl(new URL(anchor.href, location.href));
         } catch (_) {}
-        if (mateHasPayLabel(anchor) || payLink || matePingPay(anchor)) return mateBlockPayment(event);
+        if (mateHasPayLabel(anchor) || matePayHandler(anchor) || payLink || matePingPay(anchor)) return mateBlockPayment(event);
       }
     }
     // ERP's own Home icon loads the dashboard in place; report it as ''.
@@ -295,7 +331,7 @@ internal object VtopScripts {
       if (!/(^|\/)download/i.test(menu.split(/[?#]/)[0])) {
         window.__mateCurrentMenu = menu;
         window.__mateCurrentTitle = title;
-        try { window.flutter_inappwebview?.callHandler('vtopMenuChanged', menu, title); }
+        try { window.flutter_inappwebview?.callHandler('vtopMenuChanged', menu.slice(0, 2049), title); }
         catch (_) {}
       }
     }
@@ -326,7 +362,8 @@ internal object VtopScripts {
     } catch (_) { offErp = true; }
     // The form's own accessible name counts too (not its text: a filter form on a
     // fees page contains the Pay Now button's words without being that action).
-    if (offErp || payAction || mateHasPayLabel(event.submitter) ||
+    if (offErp || payAction || matePayAttr(form.getAttribute('onsubmit')) ||
+        mateHasPayLabel(event.submitter) ||
         mateIsPayLabel(form.getAttribute('aria-label')) ||
         mateIsPayLabel(form.getAttribute('title')) ||
         mateLabelledBy(form).some(mateIsPayLabel)) mateBlockPayment(event);
@@ -346,7 +383,8 @@ internal object VtopScripts {
       const url = new URL(this.getAttribute('action') || location.href, location.href);
       blocked = url.origin !== location.origin || matePayUrl(url);
     } catch (_) { blocked = true; }
-    if (blocked || mateIsPayLabel(this.getAttribute('aria-label')) ||
+    if (blocked || matePayAttr(this.getAttribute('onsubmit')) ||
+        mateIsPayLabel(this.getAttribute('aria-label')) ||
         mateIsPayLabel(this.getAttribute('title')) ||
         mateLabelledBy(this).some(mateIsPayLabel)) {
       try { window.flutter_inappwebview?.callHandler('vtopPaymentBlocked'); } catch (_) {}
@@ -422,13 +460,16 @@ internal object VtopScripts {
   }
   const originalFetch = window.fetch;
   if (originalFetch) window.fetch = function() {
-    if (matePayRequest(arguments[0])) {
+    const args = Array.prototype.slice.call(arguments);
+    if (typeof args[0] !== 'string' && !(args[0] instanceof Request) &&
+        !(args[0] instanceof URL)) args[0] = String(args[0]);
+    if (matePayRequest(args[0])) {
       mateRefusePayRequest();
       return Promise.reject(new TypeError('Payment is not available in MITAOE Mate'));
     }
-    const done = sameOrigin(arguments[0]) ? begin() : function() {};
+    const done = sameOrigin(args[0]) ? begin() : function() {};
     try {
-      const result = originalFetch.apply(this, arguments);
+      const result = originalFetch.apply(this, args);
       result.then(function(response) { done(); landed(response.url, response.status); }, done);
       return result;
     } catch (error) { done(); throw error; }
@@ -437,8 +478,10 @@ internal object VtopScripts {
   const send = XMLHttpRequest.prototype.send;
   const tracked = new WeakMap();
   XMLHttpRequest.prototype.open = function(method, url) {
-    const result = open.apply(this, arguments);
-    tracked.set(this, {same: sameOrigin(url), pay: matePayRequest(url)});
+    const args = Array.prototype.slice.call(arguments);
+    if (typeof args[1] !== 'string') args[1] = String(args[1]);
+    const result = open.apply(this, args);
+    tracked.set(this, {same: sameOrigin(args[1]), pay: matePayRequest(args[1])});
     return result;
   };
   XMLHttpRequest.prototype.send = function() {
@@ -459,11 +502,13 @@ internal object VtopScripts {
   };
   const mateBeacon = navigator.sendBeacon?.bind(navigator);
   if (mateBeacon) navigator.sendBeacon = function(url) {
-    if (matePayRequest(url)) {
+    const args = Array.prototype.slice.call(arguments);
+    if (typeof args[0] !== 'string') args[0] = String(args[0]);
+    if (matePayRequest(args[0])) {
       mateRefusePayRequest();
       return false;
     }
-    return mateBeacon.apply(navigator, arguments);
+    return mateBeacon.apply(navigator, args);
   };
   function ready() { notify('ready'); }
   document.addEventListener('DOMContentLoaded', ready, {once: true});
@@ -510,14 +555,21 @@ internal object VtopScripts {
     const links = Array.from(document.querySelectorAll('a[data-url]'))
       .filter(link => link.getAttribute('data-url') === target);
     if (!links.length) return;
+    // A disabled link click()s to nothing: reporting it found would clear the
+    // wait with no page opened and no failure notice. Keep waiting (it may
+    // enable) and let the timer answer honestly. The payment check below
+    // still judges every link carrying this URL, disabled or not.
+    const enabled = links.filter(link =>
+      link.getAttribute('aria-disabled') !== 'true' &&
+      !link.classList.contains('disabled') && !link.hasAttribute('disabled'));
     // Payment pages are never opened, even when asked for by URL (a recent page recorded
     // before the exclusion, say): found, refused with the notice, not a failure to open.
     // Every link carrying this URL is checked: the data-url is opaque, so an innocent
     // duplicate label cannot prove this is a different page from the payment one.
     // Mirrors isBlockedVtopTitle, standalone pay words included; every name the
     // link carries is checked, as in ACTIVITY (alt included).
-    const payLabel = text => {
-      const label = (text || '').normalize('NFKD').replace(/[^a-z0-9]/gi, '').toLowerCase();
+${MATE_FOLD_JS}    const payLabel = text => {
+      const label = mateFold(text).normalize('NFKD').replace(/[^a-z0-9]/gi, '').toLowerCase();
       if (!label) return false;
       if (label.includes('payment') || label.includes('checkout') ||
         ['pay', 'paynow', 'payonline', 'payfees', 'makepayment', 'proceedtopay',
@@ -533,7 +585,7 @@ internal object VtopScripts {
         'easebuzz', 'cashfree', 'juspay'].some(prefix => label.startsWith(prefix) &&
       !(['feepay', 'feespay', 'onlinepay', 'hostelpay', 'billpay'].includes(prefix) &&
         label.slice(prefix.length) === 'able'))) return true;
-      const words = (text || '').replace(/([a-z])([A-Z])/g, '$1 $2')
+      const words = mateFold(text).replace(/([a-z])([A-Z])/g, '$1 $2')
         .split(/[^a-z0-9]+/i).map(word => word.toLowerCase());
       if (words.some(word => ['pay', 'payments', 'checkout', 'epay', 'mpay', 'quickpay',
         'instapay', 'billpay', 'paybill', 'paylink', 'gpay', 'googlepay', 'upi',
@@ -582,7 +634,7 @@ internal object VtopScripts {
       if (segments.some(s => ['pay', 'payment', 'payments', 'checkout', 'gateway', 'upi',
         'gpay', 'stripe', 'paypal', 'adyen', 'bharatpe', 'mobikwik'].includes(s) ||
         (s.length > 3 && s.endsWith('pay')))) return true;
-      if (/(onlinepayment|paynow|billdesk|razorpay|ccavenue|easebuzz|sabpaisa|eazypay|cashfree|juspay|phonepe|instamojo|worldline|pinelabs|payment|checkout|googlepay|billpay|paybill|paylink|feepay|payfee|payonline|payfees|proceedtopay|freecharge|sbiepay)/.test(squashed)) return true;
+      if (/(onlinepayment|paynow|billdesk|razorpay|ccavenue|easebuzz|sabpaisa|eazypay|cashfree|juspay|phonepe|instamojo|worldline|pinelabs|payment|checkout|googlepay|billpay|paybill|paylink|feepay|payfee|payonline|payfees|proceedtopay|paygateway|freecharge|sbiepay)/.test(squashed)) return true;
       if (segments.some(s => ['hdfc', 'payu', 'paytm'].some(t => s.startsWith(t) || s.endsWith(t)))) return true;
       const tail = payDecode(parsed.search + parsed.hash);
       const tailSegments = tail.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
@@ -591,7 +643,7 @@ internal object VtopScripts {
         'hdfc', 'billdesk', 'razorpay', 'payu', 'ccavenue', 'easebuzz', 'sabpaisa',
         'eazypay', 'cashfree', 'juspay', 'paytm', 'phonepe', 'instamojo', 'worldline',
         'pinelabs', 'googlepay', 'billpay', 'paybill', 'paylink', 'feepay', 'payfee',
-        'payonline', 'payfees', 'proceedtopay', 'freecharge', 'sbiepay'];
+        'payonline', 'payfees', 'proceedtopay', 'paygateway', 'freecharge', 'sbiepay'];
       return tailSegments.some(s => tailExact.includes(s) || (s.length > 3 && s.endsWith('pay')) || s.includes('payment') ||
         s.includes('checkout') || s.includes('payonline') || s.includes('payfees') ||
         s.includes('proceedtopay') ||
@@ -604,8 +656,9 @@ internal object VtopScripts {
       finish(true);
       return;
     }
+    if (!enabled.length) return;
     finish(true);
-    links[0].click();
+    enabled[0].click();
   }
   window.__mateMenuObserver = () => { finished = true; observer.disconnect(); clearTimeout(timer); };
   // No documentElement yet is not a dead end: the timer still answers, and
@@ -618,7 +671,8 @@ internal object VtopScripts {
 })();
 """
 
-    const val PAGES = """
+    // Not const: interpolates MATE_FOLD_JS.
+    val PAGES = """
 (function() {
   if (location.origin !== 'https://mitaoe.mastersofterp.in') return [];
   const sidebar = document.getElementById('expandedSideBar');
@@ -633,8 +687,8 @@ internal object VtopScripts {
     'hostelpay', 'payhostel', 'billpay', 'paybill', 'paylink', 'gpay', 'googlepay',
     'upi', 'paytm', 'phonepe', 'razorpay', 'billdesk', 'ccavenue', 'easebuzz',
     'cashfree', 'juspay']);
-  const payLabel = text => {
-    const label = (text || '').normalize('NFKD').replace(/[^a-z0-9]/gi, '').toLowerCase();
+${MATE_FOLD_JS}  const payLabel = text => {
+    const label = mateFold(text).normalize('NFKD').replace(/[^a-z0-9]/gi, '').toLowerCase();
     if (!label) return false;
     if (excluded.has(label) || label.includes('payment') ||
         label.includes('checkout')) return true;
@@ -645,7 +699,7 @@ internal object VtopScripts {
       'easebuzz', 'cashfree', 'juspay'].some(prefix => label.startsWith(prefix) &&
       !(['feepay', 'feespay', 'onlinepay', 'hostelpay', 'billpay'].includes(prefix) &&
         label.slice(prefix.length) === 'able'))) return true;
-    const words = (text || '').replace(/([a-z])([A-Z])/g, '$1 $2')
+    const words = mateFold(text).replace(/([a-z])([A-Z])/g, '$1 $2')
       .split(/[^a-z0-9]+/i).map(word => word.toLowerCase());
     if (words.some(word => ['pay', 'payments', 'checkout', 'epay', 'mpay', 'quickpay',
       'instapay', 'billpay', 'paybill', 'paylink', 'gpay', 'googlepay', 'upi',
@@ -692,7 +746,7 @@ internal object VtopScripts {
     if (segments.some(s => ['pay', 'payment', 'payments', 'checkout', 'gateway', 'upi',
       'gpay', 'stripe', 'paypal', 'adyen', 'bharatpe', 'mobikwik'].includes(s) ||
       (s.length > 3 && s.endsWith('pay')))) return true;
-    if (/(onlinepayment|paynow|billdesk|razorpay|ccavenue|easebuzz|sabpaisa|eazypay|cashfree|juspay|phonepe|instamojo|worldline|pinelabs|payment|checkout|googlepay|billpay|paybill|paylink|feepay|payfee|payonline|payfees|proceedtopay|freecharge|sbiepay)/.test(squashed)) return true;
+    if (/(onlinepayment|paynow|billdesk|razorpay|ccavenue|easebuzz|sabpaisa|eazypay|cashfree|juspay|phonepe|instamojo|worldline|pinelabs|payment|checkout|googlepay|billpay|paybill|paylink|feepay|payfee|payonline|payfees|proceedtopay|paygateway|freecharge|sbiepay)/.test(squashed)) return true;
     if (segments.some(s => ['hdfc', 'payu', 'paytm'].some(t => s.startsWith(t) || s.endsWith(t)))) return true;
     const tail = payDecode(parsed.search + parsed.hash);
     const tailSegments = tail.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
@@ -701,7 +755,7 @@ internal object VtopScripts {
       'hdfc', 'billdesk', 'razorpay', 'payu', 'ccavenue', 'easebuzz', 'sabpaisa',
       'eazypay', 'cashfree', 'juspay', 'paytm', 'phonepe', 'instamojo', 'worldline',
       'pinelabs', 'googlepay', 'billpay', 'paybill', 'paylink', 'feepay', 'payfee',
-      'payonline', 'payfees', 'proceedtopay', 'freecharge', 'sbiepay'];
+      'payonline', 'payfees', 'proceedtopay', 'paygateway', 'freecharge', 'sbiepay'];
     return tailSegments.some(s => tailExact.includes(s) || (s.length > 3 && s.endsWith('pay')) || s.includes('payment') ||
       s.includes('checkout') || s.includes('payonline') || s.includes('payfees') ||
       s.includes('proceedtopay') ||

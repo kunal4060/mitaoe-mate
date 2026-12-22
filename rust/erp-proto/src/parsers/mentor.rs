@@ -60,7 +60,7 @@ pub fn parse_mentor(html: &str, fetched_at_unix: u64) -> ErpResult<MentorData> {
             format!("body exceeds {MAX_BODY_BYTES} byte parser cap"),
         ));
     }
-    let sections = if html.contains("MOCK FIXTURE") {
+    let sections = if crate::parsers::mock_html::has_mock_marker(html) {
         // Fixture fallback: the marker never appears on a real ERP
         // body, so its presence names the invented format outright.
         let mut budget = PageBudget::new();
@@ -733,7 +733,7 @@ fn parse_attrs(rest: &str) -> Vec<(String, String)> {
     let bytes = rest.as_bytes();
     let mut attrs: Vec<(String, String)> = Vec::new();
     let mut index = 0usize;
-    while index < bytes.len() && attrs.len() < MAX_ATTRS {
+    while index < bytes.len() {
         while bytes
             .get(index)
             .is_some_and(|byte| byte.is_ascii_whitespace() || *byte == b'/')
@@ -791,6 +791,25 @@ fn parse_attrs(rest: &str) -> Vec<(String, String)> {
             }
         }
         if name.is_empty() || attrs.iter().any(|(existing, _)| *existing == name) {
+            continue;
+        }
+        // Past the retention cap, security/scope attributes still
+        // land: a `type="hidden"`/`hidden`/`style` printed after 64
+        // filler attributes must not turn a secret into a field.
+        if attrs.len() >= MAX_ATTRS
+            && !matches!(
+                name.as_str(),
+                "type"
+                    | "hidden"
+                    | "style"
+                    | "id"
+                    | "href"
+                    | "for"
+                    | "value"
+                    | "checked"
+                    | "selected"
+            )
+        {
             continue;
         }
         if value.len() > MAX_ATTR_VALUE_BYTES + 1 {
@@ -993,7 +1012,11 @@ fn is_block(tag: &str) -> bool {
 /// controls print actions, not data; a checkbox/radio prints only
 /// through its label pairing (see `control_value`).
 fn input_value(node: &Node) -> Option<String> {
-    let kind = node.attr("type").unwrap_or("text").to_ascii_lowercase();
+    let kind = node
+        .attr("type")
+        .unwrap_or("text")
+        .trim()
+        .to_ascii_lowercase();
     match kind.as_str() {
         "hidden" | "password" | "submit" | "button" | "reset" | "file" | "image" | "checkbox"
         | "radio" => None,
@@ -1004,21 +1027,28 @@ fn input_value(node: &Node) -> Option<String> {
 fn select_value(node: &Node) -> String {
     let mut options: Vec<&Node> = Vec::new();
     collect_descendants(node, "option", &mut options);
-    let chosen = options
+    let chosen: Vec<&&Node> = options
         .iter()
-        .find(|option| option.attr("selected").is_some())
-        .or_else(|| options.first());
-    match chosen {
-        Some(option) => {
+        .filter(|option| option.attr("selected").is_some())
+        .collect();
+    let chosen = if chosen.is_empty() {
+        options.first().into_iter().collect()
+    } else {
+        chosen
+    };
+    chosen
+        .iter()
+        .map(|option| {
             let printed = text_of(option);
             if printed.is_empty() {
                 option.attr("value").unwrap_or_default().to_string()
             } else {
                 printed
             }
-        }
-        None => String::new(),
-    }
+        })
+        .filter(|value| !value.is_empty())
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// The value a labelled control prints, checkbox/radio included: a
@@ -1027,10 +1057,17 @@ fn select_value(node: &Node) -> String {
 fn control_value(node: &Node) -> Option<String> {
     match node.tag.as_str() {
         "input" => {
-            let kind = node.attr("type").unwrap_or("text").to_ascii_lowercase();
+            let kind = node
+                .attr("type")
+                .unwrap_or("text")
+                .trim()
+                .to_ascii_lowercase();
             match kind.as_str() {
                 "checkbox" => Some(if node.attr("checked").is_some() {
-                    node.attr("value").unwrap_or("Yes").to_string()
+                    node.attr("value")
+                        .filter(|value| !value.is_empty())
+                        .unwrap_or("Yes")
+                        .to_string()
                 } else {
                     "No".to_string()
                 }),
@@ -1562,7 +1599,7 @@ impl<'a> Extractor<'a> {
                 || (node.tag == "input"
                     && node
                         .attr("type")
-                        .is_some_and(|kind| kind.eq_ignore_ascii_case("hidden")))
+                        .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("hidden")))
         }) {
             next += 1;
         }
@@ -1600,16 +1637,34 @@ impl<'a> Extractor<'a> {
     /// The control a label names: one it wraps, or the element its
     /// `for` references inside the pane.
     fn label_control_value(&self, label: &Node) -> Option<String> {
-        for tag in ["input", "select", "textarea"] {
-            let mut controls = Vec::new();
-            collect_descendants(label, tag, &mut controls);
-            if let Some(control) = controls.first()
-                && let Some(value) = control_value(control)
-            {
+        // Wrapped controls in document order, skipping hidden /
+        // password ones (a hidden token input beside the real
+        // control must neither leak nor shadow its value).
+        fn collect_controls<'a>(node: &'a Node, out: &mut Vec<&'a Node>) {
+            for child in &node.children {
+                if matches!(child.tag.as_str(), "input" | "select" | "textarea") {
+                    out.push(child);
+                }
+                collect_controls(child, out);
+            }
+        }
+        let mut controls = Vec::new();
+        collect_controls(label, &mut controls);
+        for control in controls {
+            if control.is_hidden() {
+                continue;
+            }
+            if let Some(value) = control_value(control) {
                 return Some(collapse(&value));
             }
         }
         let node = self.by_id.get(label.attr("for")?)?;
+        // A hidden referenced element is not printed: its text is
+        // never the field value (`text_of` reads its root even when
+        // hidden, for the inactive-pane case).
+        if node.is_hidden() {
+            return Some(String::new());
+        }
         Some(match control_value(node) {
             Some(value) => collapse(&value),
             None => text_of(node),
@@ -1862,6 +1917,15 @@ const STRIPPED_LABEL_TOKENS: &[&str] = &[
     "token",
     "credential",
     "credentials",
+    "cvv",
+    "ifsc",
+    "iban",
+    "auth",
+    "bearer",
+    "jwt",
+    "cookie",
+    "pwd",
+    "pin",
 ];
 
 /// Glued spellings with no token boundary (`UserPassword`, `apiKey`
@@ -1875,6 +1939,9 @@ const STRIPPED_LABEL_MARKERS: &[&str] = &[
     "privatekey",
     "accesskey",
     "secretkey",
+    "cardnumber",
+    "bankaccount",
+    "sessionid",
 ];
 
 fn is_stripped_field(label: &str) -> bool {
@@ -1893,7 +1960,16 @@ fn is_stripped_field(label: &str) -> bool {
         matches!(pair, [first, second]
         if matches!(
             (first.as_str(), second.as_str()),
-            ("api", "key") | ("private", "key") | ("access", "key") | ("auth", "key")
+            ("api", "key")
+                | ("private", "key")
+                | ("access", "key")
+                | ("auth", "key")
+                | ("amount", "due")
+                | ("net", "banking")
+                | ("account", "number")
+                | ("account", "no")
+                | ("card", "number")
+                | ("card", "no")
         ))
     }) {
         return true;
@@ -1921,6 +1997,12 @@ impl Extractor<'_> {
             // still renders as a row), or a layout table wrapping
             // the real one.
             let cells = orphan_cells(table);
+            if cells.len() > MAX_CELLS_PER_ROW {
+                return Err(ErpError::layout(
+                    PAGE,
+                    "Mentor-Mentee table row exceeds parser size cap",
+                ));
+            }
             if !cells.is_empty() {
                 let texts: Vec<String> = cells.iter().map(|cell| text_of(cell)).collect();
                 return self.extract_pair_row(&cells, &texts);
@@ -1939,8 +2021,14 @@ impl Extractor<'_> {
                 .children
                 .iter()
                 .filter(|child| matches!(child.tag.as_str(), "td" | "th"))
-                .take(MAX_CELLS_PER_ROW)
                 .collect();
+            if cells.len() > MAX_CELLS_PER_ROW {
+                // Never silently drop columns of a mentor grid.
+                return Err(ErpError::layout(
+                    PAGE,
+                    "Mentor-Mentee table row exceeds parser size cap",
+                ));
+            }
             if cells.is_empty() {
                 continue;
             }
@@ -2086,7 +2174,7 @@ fn table_rows(table: &Node) -> Vec<&Node> {
 fn orphan_cells(table: &Node) -> Vec<&Node> {
     let mut cells = Vec::new();
     collect_orphan_cells(table, &mut cells);
-    cells.into_iter().take(MAX_CELLS_PER_ROW).collect()
+    cells
 }
 
 fn collect_orphan_cells<'a>(node: &'a Node, out: &mut Vec<&'a Node>) {

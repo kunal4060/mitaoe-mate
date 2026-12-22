@@ -69,6 +69,17 @@ fun isTrustedRemoteConfigUrl(raw: String, channel: InstallChannel): Boolean {
         (path == "/kunal4060/mitaoe-mate" || path.startsWith("/kunal4060/mitaoe-mate/"))
     val isErp = host == "mitaoe.mastersofterp.in"
     if (isPaymentLikeExternalUrl(url)) return false
+    // The generic test lets a bare "gateway" segment pass (an API/display
+    // gateway on an ordinary site), but on the ERP host itself that route is
+    // the fee-payment hand-off — the ERP-internal callers judge it strictly,
+    // and a remote-config notice naming it must not be the way around them.
+    // The tail counts too: "?next=/gateway" / "#/gateway" on the ERP is the
+    // same destination spelled as a redirect/SPA route.
+    if (isErp && (isPaymentLikeHostAndPath(host, path) ||
+            isPaymentLikeUrlTail(rest.substring(authorityEnd).removePrefix(path)))
+    ) {
+        return false
+    }
     return if (channel == InstallChannel.UNAVAILABLE) isErp else isPlayListing || isRepo || isErp
 }
 

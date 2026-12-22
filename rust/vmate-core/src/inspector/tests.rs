@@ -253,3 +253,41 @@ fn saved_waiting_and_running_steps_settle_and_blank_cache_reads_nothing() {
     assert!(!blank.poll());
     assert!(blank.runs(0, false, true).is_empty());
 }
+
+#[test]
+fn blank_cache_history_touches_nothing() {
+    // A caller before attach passes no cache dir: bytes/trim/save must
+    // not read or truncate a cwd-relative activity.jsonl.
+    assert_eq!(activity_bytes(String::new()), 0);
+    activity_trim(String::new(), 0);
+    activity_save(String::new(), 0);
+}
+
+#[test]
+fn saved_runs_newer_than_the_logs_still_show_first() {
+    let dir = temp_dir("runs-order");
+    // The log holds an old run; history holds a newer one whose log rolled.
+    let flow = |id: &str, t: i64| {
+        format!(
+            "{{\"ev\":\"start\",\"flow\":\"{id}\",\"msg\":\"marks.refresh start\",\"src\":\"flow\",\"step\":\"marks.refresh\",\"t\":{t}}}\n{{\"flow\":\"{id}\",\"msg\":\"response vtop.vitap.ac.in/vtop/doStudentMarkView 200 90ms\",\"src\":\"rust.network\",\"t\":{}}}\n{{\"flow\":\"{id}\",\"ms\":100,\"msg\":\"done\",\"outcome\":\"ok\",\"src\":\"core.fetch_marks\",\"t\":{}}}\n{{\"ev\":\"done\",\"flow\":\"{id}\",\"msg\":\"marks.refresh done\",\"outcome\":\"ok\",\"src\":\"flow\",\"step\":\"marks.refresh\",\"t\":{}}}\n",
+            t + 100,
+            t + 105,
+            t + 110
+        )
+    };
+    fs::write(dir.join("logs/app.jsonl"), flow("old", 1000)).unwrap();
+    fs::write(
+        dir.join("activity.jsonl"),
+        "{\"id\":\"new\",\"flows\":[\"new\"],\"title\":\"Marks\",\"trigger\":\"Opened\",\"t\":9000,\"steps\":[{\"label\":\"Marks\",\"state\":\"Done\",\"t\":9000,\"end\":9100,\"pages\":[],\"count\":1}]}\n",
+    )
+    .unwrap();
+    let view = LogView::open(&dir, 2000);
+    view.poll();
+    let shown: Vec<String> = view
+        .runs(0, false, true)
+        .into_iter()
+        .map(|r| r.id)
+        .collect();
+    assert_eq!(shown, ["new", "old"]);
+    let _ = fs::remove_dir_all(&dir);
+}

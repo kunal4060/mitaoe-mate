@@ -19,6 +19,8 @@ fun PressScale(
     val safeScale = if (scale.isFinite()) scale.coerceIn(0.8f, 1f) else 0.98f
     Box(
         modifier.tappable(onPress, role = Role.Button, haptic = true, pressedScale = safeScale / 0.97f)
-            .then(if (semanticsLabel != null) Modifier.semantics { contentDescription = semanticsLabel } else Modifier),
+            // Blank is no label (Surface guards the same way): an empty
+            // contentDescription left TalkBack a nameless button stop.
+            .then(semanticsLabel?.takeIf { it.isNotBlank() }?.let { label -> Modifier.semantics { contentDescription = label } } ?: Modifier),
     ) { content() }
 }

@@ -71,10 +71,12 @@ internal fun SemesterSummaryCard(courses: List<GradeCourse>, summary: SemesterSu
                 // segment shrinks to an untappable hairline.
                 val credits = summary.courseCredits.getOrNull(i)?.takeIf { it.isFinite() }?.coerceIn(0.0, 40.0) ?: 0.0
                 val flex = maxOf(5, (credits * 10).roundToInt())
-                val gradeLabel = course.grade.trim().takeIf { it.isNotEmpty() && it != "-" } ?: "none"
+                // Bounded: a drift-length grade/title must not become a
+                // megabyte TalkBack label or segment text.
+                val gradeLabel = course.grade.trim().take(16).takeIf { it.isNotEmpty() && it != "-" } ?: "none"
                 Box(
                     Modifier.weight(flex.toFloat())
-                        .tappable({ onCourse(i) }, "${course.title.ifBlank { course.code }.ifBlank { "Course" }}, grade $gradeLabel", Role.Button, pressedScale = 0.9f)
+                        .tappable({ onCourse(i) }, "${(course.title.ifBlank { course.code }.ifBlank { "Course" }).take(200)}, grade $gradeLabel", Role.Button, pressedScale = 0.9f)
                         // 9+30+9 = 48dp: the segment is a button and
                         // needs the minimum touch target height.
                         .padding(vertical = 9.dp)
@@ -84,7 +86,7 @@ internal fun SemesterSummaryCard(courses: List<GradeCourse>, summary: SemesterSu
                         Modifier.fillMaxWidth().height(30.dp).background(gradeTone(course.grade).base, connected(i, courses.size, outer, inner)),
                         contentAlignment = Alignment.Center,
                     ) {
-                        val grade = course.grade.trim().uppercase()
+                        val grade = course.grade.trim().take(16).uppercase()
                         // "-" is core's "no grade yet", not a grade to label the segment with.
                         // Width-capped with ellipsis: a multi-character
                         // grade in a narrow segment must not spill over

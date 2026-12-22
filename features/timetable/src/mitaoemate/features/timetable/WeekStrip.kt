@@ -93,7 +93,9 @@ fun WeekStrip(dates: List<Int>, today: Int, selectedDay: Int, position: () -> Fl
             val day = index + 1
             val selected = selectedDay == day
             val isToday = today == day
-            val count = classCounts.getOrElse(index) { 0 }
+            // A drifted negative count is no classes, not "-2 classes" in
+            // TalkBack with the exam dot drawn off the strip.
+            val count = classCounts.getOrElse(index) { 0 }.coerceAtLeast(0)
             val exam = day in examDays
             val free = count == 0 && !exam && !selected && !isToday
             val covered = pillEdges.covered(index)
@@ -126,7 +128,7 @@ fun WeekStrip(dates: List<Int>, today: Int, selectedDay: Int, position: () -> Fl
                                 0 -> "no classes"
                                 1 -> "1 class"
                                 else -> "$count classes"
-                            } + if (exam) ", exam" else ""
+                            } + (if (exam) ", exam" else "") + if (isToday) ", today" else ""
                     }
                     .testTag("timetable.day.$day")
                     .padding(vertical = 8.dp),

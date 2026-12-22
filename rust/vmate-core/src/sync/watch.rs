@@ -12,7 +12,7 @@ mod tests;
 use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 
 use futures::FutureExt;
 use futures::channel::oneshot;
@@ -26,7 +26,7 @@ use vmate_domain::policy::page_state::{
 };
 
 use super::PageFetcher;
-use super::flight::{FlightError, RunOpts};
+use super::flight::{FlightError, RunOpts, RunResult};
 use super::freshness::{flow_id, log};
 use crate::Core;
 use vmate_domain::policy::problem::CoreError;
@@ -330,6 +330,16 @@ fn line_fields(
     fields
 }
 
+/// The `updated_at` of the copy an event carries, if it carries one.
+fn event_updated_at(event: &PageEvent) -> Option<i64> {
+    match event {
+        PageEvent::CacheLoaded { data, .. }
+        | PageEvent::CacheReloaded { data, .. }
+        | PageEvent::FetchSucceeded { data, .. } => Some(data.updated_at),
+        _ => None,
+    }
+}
+
 /// Upper bound on queued snapshots per watch so a stalled listener cannot grow memory unboundedly.
 const MAX_PENDING_SNAPSHOTS: usize = 64;
 
@@ -342,6 +352,14 @@ struct Watching {
     generation: u64,
     ticket_id: u64,
     user: bool,
+}
+
+/// Who may apply a run's terminal event: its driver, or the takeover task of
+/// a driver dropped before the run ended (`ticket_id` of the orphaned run).
+#[derive(Clone, Copy)]
+enum Claim {
+    Driver(u64),
+    Orphan(u64),
 }
 
 struct WatchState {
@@ -357,6 +375,10 @@ struct WatchState {
     watching_gen: u64,
     /// While this watch is driving status events for an active [`Flight`] run.
     watching_flow: Option<Watching>,
+    /// `(ticket_id, user)` of a driver dropped before its run ended: a takeover
+    /// task (spawned by [`WatchingGuard`]) claims it to apply the terminal
+    /// event, unless a newer driver supersedes it first.
+    orphaned: Option<(u64, bool)>,
     tasks: Vec<async_executor::Task<()>>,
     shown: bool,
     closed: bool,
@@ -475,6 +497,7 @@ impl PageWatch {
             if state.closed {
                 return;
             }
+            let data_at = data.updated_at;
             let status = next(
                 state.status.clone(),
                 PageEvent::CacheReloaded {
@@ -485,15 +508,20 @@ impl PageWatch {
             // Same status, but this version's content never reached the listener
             // (a joined fetch whose cache read missed): deliver it now, or the
             // screen stays Ready with nothing to draw until the next version.
+            // Only when the reloaded copy is the shown version, though: an
+            // older copy (or another semester's, after a switch) must not be
+            // attached to the newer status just because the semester tag moved.
             let undelivered = content.is_some()
                 && matches!(
                     &status,
                     PageStatus::Ready { updated_at, .. }
-                        if state.delivered.as_ref() != Some(&(semester.clone(), *updated_at))
+                        if *updated_at == data_at
+                            && state.delivered.as_ref()
+                                != Some(&(semester.clone(), *updated_at))
                 );
             if status != state.status || undelivered {
                 state.status = status.clone();
-                self.enqueue(&mut state, status.clone(), semester, content);
+                self.enqueue(&mut state, status.clone(), semester, content, Some(data_at));
                 Some(status)
             } else {
                 None
@@ -540,6 +568,7 @@ impl PageWatch {
             }
             state.closed = true;
             state.watching_flow = None;
+            state.orphaned = None;
             state.pending.clear();
             state.assert_invariants();
             // No listener call after stop returns: wait out one already in flight,
@@ -579,6 +608,12 @@ impl PageWatch {
     #[cfg(test)]
     pub(crate) fn status(&self) -> PageStatus {
         self.lock().status.clone()
+    }
+
+    /// Test-only: whether a driver still owns the status.
+    #[cfg(test)]
+    pub(crate) fn watching(&self) -> bool {
+        self.lock().watching_flow.is_some()
     }
 
     /// Test-only: number of snapshots currently queued for delivery.
@@ -621,6 +656,7 @@ impl PageWatch {
                 pending: VecDeque::new(),
                 watching_gen: 0,
                 watching_flow: None,
+                orphaned: None,
                 tasks: Vec::new(),
                 shown: false,
                 closed: false,
@@ -918,6 +954,7 @@ impl PageWatch {
                 active.user |= user;
                 None
             } else {
+                state.orphaned = None;
                 state.watching_gen = state.watching_gen.saturating_add(1);
                 let generation = state.watching_gen;
                 state.watching_flow = Some(Watching {
@@ -932,7 +969,7 @@ impl PageWatch {
                 };
                 state.status = next(state.status.clone(), PageEvent::FetchStarted);
                 let status = state.status.clone();
-                self.enqueue(&mut state, status.clone(), None, None);
+                self.enqueue(&mut state, status.clone(), None, None, None);
                 Some((generation, what, status))
             };
             (run, acts, started_line)
@@ -959,8 +996,13 @@ impl PageWatch {
         };
         self.write_line(what, flow, &status, &[("trigger", trigger.to_owned())]);
         let _guard = WatchingGuard {
-            watch: self,
+            watch: Arc::downgrade(self),
             generation: watching_gen,
+            ticket_id: run.ticket_id,
+            flow: flow.to_owned(),
+            run_flow: run.flow.clone(),
+            result: run.result.clone(),
+            got: got.clone(),
         };
         if run.joined {
             let extra = [
@@ -986,6 +1028,21 @@ impl PageWatch {
         let Some(outcome) = outcome else {
             return Ok(());
         };
+        self.finish_run(Claim::Driver(watching_gen), flow, run.flow, got, outcome)
+            .await
+    }
+
+    /// Applies a finished run's terminal event under `claim` (the driver, or
+    /// the takeover of a dropped driver): fresh data, a settled spinner, or
+    /// the failure; the fetch's own error, if any.
+    async fn finish_run(
+        self: &Arc<Self>,
+        claim: Claim,
+        flow: &str,
+        run_flow: String,
+        got: FetchedSlot,
+        outcome: Result<(), FlightError>,
+    ) -> Result<(), CoreError> {
         match outcome {
             Ok(()) => {
                 // Keep `watching_flow` stamped across the unlocked disk read so we can atomically
@@ -997,17 +1054,16 @@ impl PageWatch {
                     .take()
                     .or_else(|| {
                         self.fetcher
-                            .cached_page_with_content(&self.page, &self.item, &run.flow)
+                            .cached_page_with_content(&self.page, &self.item, &run_flow)
                     });
                 let fetched = fetched.map(|(data, content)| {
                     let content = content.or_else(|| {
                         self.fetcher
-                            .cached_content(&self.page, &self.item, &run.flow)
+                            .cached_content(&self.page, &self.item, &run_flow)
                     });
                     (data, content)
                 });
-                let run_flow = run.flow;
-                self.finish_driver(watching_gen, flow, move |_state, _asked| match fetched {
+                self.finish_terminal(claim, flow, move |_state, _asked| match fetched {
                     Some((data, content)) => (
                         PageEvent::FetchSucceeded {
                             data,
@@ -1029,8 +1085,7 @@ impl PageWatch {
                 Ok(())
             }
             Err(FlightError::Cancelled) => {
-                let run_flow = run.flow;
-                self.finish_driver(watching_gen, flow, move |_state, _asked| {
+                self.finish_terminal(claim, flow, move |_state, _asked| {
                     (
                         PageEvent::FetchCancelled { flow: run_flow },
                         "cancelled",
@@ -1043,8 +1098,7 @@ impl PageWatch {
             }
             // Waited off screen past QueueDrop: the cached copy stays, no problem.
             Err(FlightError::Dropped) => {
-                let run_flow = run.flow;
-                self.finish_driver(watching_gen, flow, move |_state, _asked| {
+                self.finish_terminal(claim, flow, move |_state, _asked| {
                     (
                         PageEvent::FetchDropped { flow: run_flow },
                         "dropped",
@@ -1056,10 +1110,9 @@ impl PageWatch {
                 Ok(())
             }
             Err(FlightError::Failed(error)) => {
-                let run_flow = run.flow;
                 let problem_base = Problem::of(&error, &run_flow, false);
                 let error_kind = error.kind().to_owned();
-                self.finish_driver(watching_gen, flow, move |state, asked| {
+                self.finish_terminal(claim, flow, move |state, asked| {
                     let problem = Problem {
                         user_initiated: asked,
                         ..problem_base
@@ -1173,16 +1226,17 @@ impl PageWatch {
         let status = next(state.status.clone(), PageEvent::WaitingChanged(text));
         if status != state.status {
             state.status = status.clone();
-            self.enqueue(&mut state, status, None, None);
+            self.enqueue(&mut state, status, None, None, None);
         }
     }
 
-    /// Atomically clears `watching_flow` and applies the terminal event iff `watching_gen` is
-    /// still the active driver, preventing a superseded driver from overwriting a newer driver's
-    /// status after returning from an unlocked cache read.
-    fn finish_driver(
+    /// Atomically clears the claim and applies the terminal event iff `claim`
+    /// still owns the status, preventing a superseded driver (or a takeover a
+    /// newer driver superseded) from overwriting a newer driver's status
+    /// after returning from an unlocked cache read.
+    fn finish_terminal(
         &self,
-        watching_gen: u64,
+        claim: Claim,
         flow: &str,
         build: impl FnOnce(
             &WatchState,
@@ -1200,16 +1254,35 @@ impl PageWatch {
             if state.closed {
                 return;
             }
-            let Some(active) = state
-                .watching_flow
-                .take_if(|active| active.generation == watching_gen)
-            else {
-                return;
+            let asked = match claim {
+                Claim::Driver(generation) => {
+                    let Some(active) = state
+                        .watching_flow
+                        .take_if(|active| active.generation == generation)
+                    else {
+                        return;
+                    };
+                    active.user
+                }
+                Claim::Orphan(ticket_id) => {
+                    if state.watching_flow.is_some() {
+                        return;
+                    }
+                    let Some((orphan_ticket, user)) = state.orphaned.take() else {
+                        return;
+                    };
+                    if orphan_ticket != ticket_id {
+                        state.orphaned = Some((orphan_ticket, user));
+                        return;
+                    }
+                    user
+                }
             };
-            let (event, what, extra, semester, content) = build(&state, active.user);
+            let (event, what, extra, semester, content) = build(&state, asked);
+            let content_at = event_updated_at(&event);
             state.status = next(state.status.clone(), event);
             let status = state.status.clone();
-            self.enqueue(&mut state, status.clone(), semester, content);
+            self.enqueue(&mut state, status.clone(), semester, content, content_at);
             Some((what, status, extra))
         };
         if let Some((what, status, extra)) = logged {
@@ -1227,6 +1300,7 @@ impl PageWatch {
         semester: Option<String>,
         content: Option<PageContent>,
     ) {
+        let content_at = event_updated_at(&event);
         let status = {
             let mut state = self.lock();
             if state.closed {
@@ -1234,7 +1308,7 @@ impl PageWatch {
             }
             state.status = next(state.status.clone(), event);
             let status = state.status.clone();
-            self.enqueue(&mut state, status.clone(), semester, content);
+            self.enqueue(&mut state, status.clone(), semester, content, content_at);
             status
         };
         self.write_line(what, flow, &status, extra);
@@ -1270,19 +1344,48 @@ impl PageWatch {
     }
 
     /// Queues a snapshot for the single ordered delivery task, attaching decoded content only on
-    /// initial cached delivery or when `(semester, updated_at)` changed. Runs purely in memory
-    /// under `state` so no disk I/O, analytics, or JNI callback ever executes while locked.
+    /// initial cached delivery or when `(semester, updated_at)` changed. `content_at` is the
+    /// `updated_at` the content itself belongs to: content from an older copy (a stale fetch
+    /// finishing after a newer one landed, a cache reload behind the shown version) must not
+    /// ride a newer status — the screen would draw the old data under the new version, and
+    /// marking that version delivered would suppress the right content for good. Runs purely
+    /// in memory under `state` so no disk I/O, analytics, or JNI callback ever executes
+    /// while locked.
     fn enqueue(
         &self,
         state: &mut WatchState,
         status: PageStatus,
         semester: Option<String>,
         content: Option<PageContent>,
+        content_at: Option<i64>,
     ) {
+        // Evict before attaching/marking: clearing `delivered` for an evicted
+        // content snapshot after marking this snapshot's version delivered
+        // erased the new mark too, so the same content was sent again.
+        if state.pending.len() >= MAX_PENDING_SNAPSHOTS {
+            if let Some(pos) = state
+                .pending
+                .iter()
+                .position(|q| q.snapshot.content.is_none())
+            {
+                state.pending.remove(pos);
+            } else if state
+                .pending
+                .pop_front()
+                .is_some_and(|gone| gone.snapshot.content.is_some())
+            {
+                // Evicting a content snapshot: its version was marked
+                // delivered at enqueue, so forget that mark or no later
+                // snapshot/reload of the same version would ever attach
+                // the content again and the screen stays Ready with
+                // nothing to draw.
+                state.delivered = None;
+            }
+        }
         let attached = match &status {
             PageStatus::Ready { updated_at, .. } => {
                 let version = (semester, *updated_at);
-                if state.delivered.as_ref() == Some(&version) {
+                if state.delivered.as_ref() == Some(&version) || content_at != Some(*updated_at) {
                     None
                 } else {
                     if content.is_some() {
@@ -1298,28 +1401,6 @@ impl PageWatch {
         };
         state.seq = state.seq.saturating_add(1);
         let seq = state.seq;
-        if state.pending.len() >= MAX_PENDING_SNAPSHOTS {
-            if let Some(pos) = state
-                .pending
-                .iter()
-                .position(|q| q.snapshot.content.is_none())
-            {
-                state.pending.remove(pos);
-            } else {
-                // Evicting a content snapshot: its version was marked
-                // delivered at enqueue, so forget that mark or no later
-                // snapshot/reload of the same version would ever attach
-                // the content again and the screen stays Ready with
-                // nothing to draw.
-                if state
-                    .pending
-                    .pop_front()
-                    .is_some_and(|gone| gone.snapshot.content.is_some())
-                {
-                    state.delivered = None;
-                }
-            }
-        }
         state.pending.push_back(QueuedSnapshot {
             seq,
             snapshot: PageSnapshot {
@@ -1336,22 +1417,64 @@ impl PageWatch {
     }
 }
 
-/// Clears [`WatchState::watching_flow`] if the driver future is dropped before finishing.
-struct WatchingGuard<'a> {
-    watch: &'a PageWatch,
+/// If the driver future is dropped before its run ends (its caller cancelled
+/// it), the run still finishes in the queue: hand its terminal event to a
+/// takeover task, or the status would spin (Loading/Refreshing) forever with
+/// nobody left to settle it — a joiner on the same watch only returns the
+/// outcome, it does not drive the status.
+struct WatchingGuard {
+    watch: Weak<PageWatch>,
     generation: u64,
+    ticket_id: u64,
+    flow: String,
+    run_flow: String,
+    result: RunResult<()>,
+    got: FetchedSlot,
 }
 
-impl Drop for WatchingGuard<'_> {
+impl Drop for WatchingGuard {
     fn drop(&mut self) {
-        let mut state = self.watch.lock();
-        if state
-            .watching_flow
-            .as_ref()
-            .is_some_and(|active| active.generation == self.generation)
+        let Some(watch) = self.watch.upgrade() else {
+            return;
+        };
         {
-            state.watching_flow = None;
+            let mut state = watch.lock();
+            if state.closed
+                || state
+                    .watching_flow
+                    .as_ref()
+                    .is_none_or(|active| active.generation != self.generation)
+            {
+                return;
+            }
+            let active = state.watching_flow.take().expect("checked above");
+            state.orphaned = Some((self.ticket_id, active.user));
         }
+        let flow = self.flow.clone();
+        let run_flow = std::mem::take(&mut self.run_flow);
+        let result = self.result.clone();
+        let got = self.got.clone();
+        let ticket_id = self.ticket_id;
+        // The spawn name borrows while the task moves `flow` in for
+        // `finish_run`: hand the spawn its own copy (E0505 otherwise).
+        let spawn_flow = flow.clone();
+        watch
+            .fetcher
+            .schedule()
+            .runtime
+            .spawn(&spawn_flow, async move {
+                let outcome = futures_lite::future::or(async { Some(result.await) }, async {
+                    watch.closed_rx.recv().await.ok();
+                    None
+                })
+                .await;
+                if let Some(outcome) = outcome {
+                    let _ = watch
+                        .finish_run(Claim::Orphan(ticket_id), &flow, run_flow, got, outcome)
+                        .await;
+                }
+            })
+            .detach();
     }
 }
 

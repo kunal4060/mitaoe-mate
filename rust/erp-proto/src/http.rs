@@ -80,8 +80,46 @@ impl Request {
         self
     }
 
+    /// Adds a header. An invalid name (empty / non-token) or a value
+    /// carrying control bytes (CR/LF above all) is dropped, never
+    /// stored: header values here are partly server-derived
+    /// (Referer/page URLs), and re-emitting a CRLF-bearing value at
+    /// the transport is header injection (or a transport panic).
+    /// Same syntax rule as [`Response::within_caps`].
     pub fn header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
-        self.headers.push((name.into(), value.into()));
+        let (name, value) = (name.into(), value.into());
+        let valid_name = !name.is_empty()
+            && name.len() <= MAX_HEADER_NAME_BYTES
+            && name.bytes().all(|b| {
+                b.is_ascii_alphanumeric()
+                    || matches!(
+                        b,
+                        b'!' | b'#'
+                            | b'$'
+                            | b'%'
+                            | b'&'
+                            | b'\''
+                            | b'*'
+                            | b'+'
+                            | b'-'
+                            | b'.'
+                            | b'^'
+                            | b'_'
+                            | b'`'
+                            | b'|'
+                            | b'~'
+                    )
+            });
+        let valid_value = value.len() <= MAX_HEADER_VALUE_BYTES
+            && value
+                .bytes()
+                .all(|b| b == b'\t' || (0x20..=0x7e).contains(&b) || b >= 0x80);
+        // Count cap as well as syntax: server-derived header lists
+        // (e.g. forwarding a response's headers) must not grow a
+        // request without bound. Same ceiling as responses.
+        if valid_name && valid_value && self.headers.len() < MAX_RESPONSE_HEADERS {
+            self.headers.push((name, value));
+        }
         self
     }
 }
@@ -164,20 +202,55 @@ impl Response {
 
     /// True when this response is inside the caps for a fetch whose
     /// body limit is `body_limit` (one of the `MAX_*_BYTES`
-    /// constants): body size, header/cookie counts and header
-    /// name/value lengths. Transports enforce the same limits while
-    /// streaming; this catches a transport that did not.
+    /// constants): body size, header/cookie counts, header
+    /// name/value lengths, and header syntax. A name carrying
+    /// whitespace/control bytes (or a value/cookie carrying CR/LF)
+    /// is not a header a transport may hand onward — re-emitting it
+    /// anywhere would be header injection — so it fails the check
+    /// like an oversized one. Transports enforce the same limits
+    /// while streaming; this catches a transport that did not.
     pub fn within_caps(&self, body_limit: usize) -> bool {
+        // RFC 9110 token characters for a field name; a field value
+        // may carry HTAB and visible/obs-text bytes, never other
+        // controls (CR/LF above all).
+        let valid_name = |name: &str| {
+            !name.is_empty()
+                && name.len() <= MAX_HEADER_NAME_BYTES
+                && name.bytes().all(|b| {
+                    b.is_ascii_alphanumeric()
+                        || matches!(
+                            b,
+                            b'!' | b'#'
+                                | b'$'
+                                | b'%'
+                                | b'&'
+                                | b'\''
+                                | b'*'
+                                | b'+'
+                                | b'-'
+                                | b'.'
+                                | b'^'
+                                | b'_'
+                                | b'`'
+                                | b'|'
+                                | b'~'
+                        )
+                })
+        };
+        let valid_value = |value: &str| {
+            value.len() <= MAX_HEADER_VALUE_BYTES
+                && value
+                    .bytes()
+                    .all(|b| b == b'\t' || (0x20..=0x7e).contains(&b) || b >= 0x80)
+        };
         self.body.len() <= body_limit
             && self.headers.len() <= MAX_RESPONSE_HEADERS
             && self.set_cookies.len() <= MAX_RESPONSE_HEADERS
-            && self.headers.iter().all(|(name, value)| {
-                name.len() <= MAX_HEADER_NAME_BYTES && value.len() <= MAX_HEADER_VALUE_BYTES
-            })
             && self
-                .set_cookies
+                .headers
                 .iter()
-                .all(|cookie| cookie.len() <= MAX_HEADER_VALUE_BYTES)
+                .all(|(name, value)| valid_name(name) && valid_value(value))
+            && self.set_cookies.iter().all(|cookie| valid_value(cookie))
     }
 
     /// Body as text, lossy: ERP pages are HTML/JSON, and a stray byte must
@@ -265,9 +338,30 @@ mod tests {
             .collect();
         assert!(!many_headers.within_caps(MAX_RESPONSE_BODY_BYTES));
 
-        let mut long_cookie = ok;
+        let mut long_cookie = ok.clone();
         long_cookie.set_cookies = vec!["x".repeat(MAX_HEADER_VALUE_BYTES + 1)];
         assert!(!long_cookie.within_caps(MAX_RESPONSE_BODY_BYTES));
+
+        // Header injection shapes fail the cap check too: a name or
+        // value carrying CR/LF (or a name with whitespace) is not a
+        // header any layer may re-emit.
+        for (name, value) in [
+            ("X-Test\r\nInjected", "v"),
+            ("X Test", "v"),
+            ("", "v"),
+            ("X-Test", "v\r\nInjected: 1"),
+            ("X-Test", "v\u{0007}"),
+        ] {
+            let mut bad = ok.clone();
+            bad.headers = vec![(name.into(), value.into())];
+            assert!(
+                !bad.within_caps(MAX_RESPONSE_BODY_BYTES),
+                "header {name:?}: {value:?} must fail caps"
+            );
+        }
+        let mut bad_cookie = ok;
+        bad_cookie.set_cookies = vec!["sid=abc\r\nInjected: 1".into()];
+        assert!(!bad_cookie.within_caps(MAX_RESPONSE_BODY_BYTES));
     }
 
     #[test]
@@ -285,5 +379,27 @@ mod tests {
         assert!(!req.retry);
         assert!(req.retryable().retry);
         assert!(Request::get("https://example.invalid/").retry);
+    }
+
+    #[test]
+    fn request_header_drops_injection_shapes() {
+        let req = Request::get("https://example.invalid/")
+            .header("Referer", "https://example.invalid/ok")
+            .header("Referer", "https://example.invalid/\r\nCookie: injected")
+            .header("Bad Name", "v")
+            .header("", "v");
+        assert_eq!(
+            req.headers,
+            vec![(
+                "Referer".to_string(),
+                "https://example.invalid/ok".to_string()
+            )]
+        );
+        // Header count is capped too, not just syntax/length.
+        let mut req = Request::get("https://example.invalid/");
+        for i in 0..(MAX_RESPONSE_HEADERS + 50) {
+            req = req.header(format!("X-{i}"), "v");
+        }
+        assert_eq!(req.headers.len(), MAX_RESPONSE_HEADERS);
     }
 }

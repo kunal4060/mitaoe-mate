@@ -195,6 +195,20 @@ impl SyncHealth {
         }
     }
 
+    /// This health with a reachable miss count: an active count at/over
+    /// [`MISSES_TO_PAUSE`] is unreachable (that many misses pause), so it
+    /// clamps to one short of pausing. The one place that bound is
+    /// computed, so `parse`, `stored` and settings validation cannot
+    /// drift apart if the threshold ever changes.
+    pub(crate) fn reachable(self) -> Self {
+        match self {
+            Self::Active { otp_misses } => Self::Active {
+                otp_misses: otp_misses.min(MISSES_TO_PAUSE - 1),
+            },
+            paused => paused,
+        }
+    }
+
     /// Active again when paused for a reason `cleared` covers (the student fixed it).
     pub fn resumed_if(self, cleared: SyncResume) -> Self {
         match &self {
@@ -209,20 +223,25 @@ impl SyncHealth {
             Some(saved) => Self::Paused {
                 reason: PauseReason::parse(saved),
             },
-            // An active count at/over the pause threshold is unreachable
-            // (that many misses pause): clamp to one short of pausing, as
-            // settings validation does, so a tampered count cannot sit
+            // An active count at/over the pause threshold is unreachable:
+            // `reachable` clamps it, so a tampered count cannot sit
             // active forever or overflow the next increment's meaning.
             None => Self::Active {
-                otp_misses: u32::try_from(misses).unwrap_or(0).min(MISSES_TO_PAUSE - 1),
-            },
+                otp_misses: u32::try_from(misses).unwrap_or(0),
+            }
+            .reachable(),
         }
     }
 
     /// The saved values, as [`SyncHealth::parse`] reads them.
     pub fn stored(&self) -> (Option<String>, i32) {
-        match self {
-            Self::Active { otp_misses } => (None, i32::try_from(*otp_misses).unwrap_or(i32::MAX)),
+        match self.clone().reachable() {
+            // Clamped as `parse` clamps: an active count at/over the pause
+            // threshold is unreachable, and writing it raw would read back
+            // as a different (clamped) health than the one saved.
+            Self::Active { otp_misses } => {
+                (None, i32::try_from(otp_misses).unwrap_or(i32::MAX))
+            }
             Self::Paused { reason } => (Some(reason.id()), 0),
         }
     }

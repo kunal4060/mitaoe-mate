@@ -65,6 +65,9 @@ fn pause_reason_stored_roundtrip() {
     }
     let (saved, misses) = active(1).stored();
     assert_eq!(active(1), SyncHealth::parse(saved.as_deref(), misses));
+    // An unreachable active count saves as the clamped count parse reads.
+    assert_eq!(active(99).stored(), (None, 1));
+    assert_eq!(active(u32::MAX).stored(), (None, 1));
 }
 
 #[test]

@@ -5,7 +5,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
@@ -79,7 +79,10 @@ object NotebookAtmosphere : AtmosphereRenderer {
         val level = if (intensity.isFinite()) intensity.coerceIn(0f, 1f) else 0f
         val moteCount = (MAX_MOTES * level).roundToInt().coerceIn(0, MAX_MOTES)
 
-        var elapsed by remember { mutableFloatStateOf(0f) }
+        // Double and unmodulated: the old Float modulo 3600 teleported every mote
+        // once an hour (rise/sway cycles do not divide 3600), and Float dt additions
+        // lose precision over a long session.
+        var elapsed by remember { mutableDoubleStateOf(0.0) }
         // No frame loop when intensity rounds to zero motes: the dot grid is static.
         val animating = !reduced && moteCount > 0
         LaunchedEffect(animating) {
@@ -88,8 +91,8 @@ object NotebookAtmosphere : AtmosphereRenderer {
             while (true) {
                 withFrameNanos { now ->
                     if (last != 0L) {
-                        val dt = ((now - last) / 1_000_000_000f).coerceIn(0f, 0.05f)
-                        elapsed = (elapsed + dt) % 3600f
+                        val dt = ((now - last) / 1_000_000_000.0).coerceIn(0.0, 0.05)
+                        elapsed += dt
                     }
                     last = now
                 }
@@ -122,7 +125,9 @@ object NotebookAtmosphere : AtmosphereRenderer {
                 onDrawBehind {
                     if (dotColor.alpha > 0.004f) {
                         bands.forEachIndexed { i, points ->
-                            val fade = 1f - i / bands.size.toFloat()
+                            // Band-centre fade: the last band used to end at 1/6 alpha,
+                            // a visible cutoff row at the fade boundary.
+                            val fade = 1f - (i + 0.5f) / bands.size.toFloat()
                             drawPoints(points, PointMode.Points, dotColor.copy(alpha = dotColor.alpha * fade), dot, StrokeCap.Round)
                         }
                         // Margin sits on the start edge, so it mirrors in RTL.
@@ -134,20 +139,24 @@ object NotebookAtmosphere : AtmosphereRenderer {
                             strokeWidth = 1.dp.toPx(),
                         )
                     }
-                    val t = if (reduced) 0f else elapsed
+                    // elapsed freezes when reduced motion stops the frame loop, so
+                    // reading it unconditionally holds motes where they were instead
+                    // of snapping them back to their t=0 positions.
+                    val t = elapsed
                     for (i in 0 until moteCount) {
                         val mote = MOTE_FIELD[i]
-                        val yNorm = ((mote.yFrac - t * mote.riseSpeed) % 1f + 1f) % 1f
-                        val sway = if (reduced) 0f else sin(t * mote.swayFreq * TWO_PI + mote.phase) * mote.swayDp.dp.toPx()
-                        val center = Offset(mote.xFrac * size.width + sway, yNorm * size.height)
+                        val yNorm = ((mote.yFrac - t * mote.riseSpeed) % 1.0 + 1.0) % 1.0
+                        val sway = (sin(t * mote.swayFreq * TWO_PI + mote.phase) * mote.swayDp.dp.toPx()).toFloat()
+                        val center = Offset(mote.xFrac * size.width + sway, yNorm.toFloat() * size.height)
                         val a = mote.alpha * level * if (dark) 0.42f else 0.2f
                         if (mote.flake) {
+                            val dir = if (layoutDirection == LayoutDirection.Rtl) -1f else 1f
                             // Paper fleck / chalk chip: a short slanted dash catching the light.
                             val len = mote.sizeDp.dp.toPx() * 2.2f
                             drawLine(
                                 color = warm.copy(alpha = a * (0.5f + 0.5f * highlight)),
-                                start = Offset(center.x - len / 2f, center.y + len / 4f),
-                                end = Offset(center.x + len / 2f, center.y - len / 4f),
+                                start = Offset(center.x - dir * len / 2f, center.y + len / 4f),
+                                end = Offset(center.x + dir * len / 2f, center.y - len / 4f),
                                 strokeWidth = mote.sizeDp.dp.toPx() * 0.8f,
                                 cap = StrokeCap.Round,
                             )

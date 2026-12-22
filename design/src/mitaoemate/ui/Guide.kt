@@ -36,7 +36,10 @@ fun <T> rememberGuide(key: Any, cached: (Core) -> T?, fetch: suspend (Core, Stri
             if (core == null) {
                 // Same rule as a failed fetch below: a problem only when there is
                 // nothing to show (a retry after a cached copy loaded keeps it).
-                if (value == null) problem = Problem(ProblemKind.OFFLINE, "Couldn't load page", "Check your internet connection and try again.", f, retryable = true, userInitiated = true, scope = null)
+                // AppCore.await only throws on terminal boot failure (the deferred
+                // completes exceptionally once, never retries in-process): that is
+                // not an offline state, and a Retry button could never succeed.
+                if (value == null) problem = Problem(ProblemKind.UNEXPECTED, "Couldn't load page", "Please restart the app and try again.", f, retryable = false, userInitiated = true, scope = null)
                 return@flow
             }
             orNull { withContext(Dispatchers.IO) { latestCached(core) } }?.let { value = it }
@@ -44,8 +47,14 @@ fun <T> rememberGuide(key: Any, cached: (Core) -> T?, fetch: suspend (Core, Stri
                 .onSuccess { value = it }
                 .onFailure { e ->
                     if (value != null) return@onFailure
-                    problem = if (e is GuideError.NeedsUpdate) Problem(ProblemKind.UNEXPECTED, "Update the app", "This page needs a newer version of the app.", f, retryable = false, userInitiated = true, scope = null)
-                    else Problem(ProblemKind.OFFLINE, "Couldn't load page", "Check your internet connection and try again.", f, retryable = true, userInitiated = true, scope = null)
+                    // Only GuideError.Unreachable is a connectivity failure; any
+                    // other throw from the fetch lambda (a local parse/state bug)
+                    // was misreported as "check your internet".
+                    problem = when {
+                        e is GuideError.NeedsUpdate -> Problem(ProblemKind.UNEXPECTED, "Update the app", "This page needs a newer version of the app.", f, retryable = false, userInitiated = true, scope = null)
+                        e is GuideError -> Problem(ProblemKind.OFFLINE, "Couldn't load page", "Check your internet connection and try again.", f, retryable = true, userInitiated = true, scope = null)
+                        else -> Problem(ProblemKind.UNEXPECTED, "Couldn't load page", "Please try again. If this keeps happening, tap Details to report it.", f, retryable = true, userInitiated = true, scope = null)
+                    }
                 }
         }
     }

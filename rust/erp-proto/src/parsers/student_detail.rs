@@ -106,6 +106,12 @@ const OTHER_TABS: [&str; 6] = [
 ];
 
 pub fn parse_student_detail(html: &str, fetched_at_unix: u64) -> ErpResult<StudentDetailData> {
+    if html.len() > MAX_BODY_BYTES {
+        return Err(ErpError::layout(
+            PAGE,
+            format!("body exceeds {MAX_BODY_BYTES} byte parser cap"),
+        ));
+    }
     if html.contains("MOCK FIXTURE") {
         parse_mock_student_detail(html, fetched_at_unix)
     } else {
@@ -117,6 +123,24 @@ pub fn parse_student_detail(html: &str, fetched_at_unix: u64) -> ErpResult<Stude
 fn parse_mock_student_detail(html: &str, fetched_at_unix: u64) -> ErpResult<StudentDetailData> {
     let mut budget = PageBudget::new();
     let mut sections = parse_detail_sections(PAGE, html, "detail-section", &mut budget)?;
+    // The mock path strips payment/credential fields exactly like
+    // the real path: a fixture-shaped body must not be a way to
+    // cache a fee or a secret inside an identity section.
+    for section in &mut sections {
+        section
+            .fields
+            .retain(|field| !is_stripped_field(&field.label));
+        if section
+            .fields
+            .iter()
+            .all(|field| field.value.trim().is_empty())
+        {
+            return Err(ErpError::layout(
+                PAGE,
+                "identity tab section has no data-fields",
+            ));
+        }
+    }
     canonicalise_identity_tabs(&mut sections)?;
     Ok(StudentDetailData {
         sections,
@@ -255,9 +279,12 @@ fn any_tab(text: &str) -> Option<&'static str> {
 fn is_other_tab(text: &str) -> bool {
     let norm = norm_title(text);
     OTHER_TABS.iter().any(|tab| norm_title(tab) == norm)
-        // Any payment-headed panel, however the ERP spells it, closes
-        // the section: its rows are never read.
-        || norm.split(' ').any(|word| word == "payment")
+        // Any payment/fee-headed panel, however the ERP spells it
+        // (`Fee Details` singular included), closes the section:
+        // its rows are never read into the identity tab before it.
+        || norm
+            .split(' ')
+            .any(|word| matches!(word, "payment" | "fee" | "fees"))
 }
 
 /// Label as stored: printed text minus the label furniture (`Name :`,
@@ -286,14 +313,32 @@ const STRIPPED_LABEL_TOKENS: &[&str] = &[
     "transactions",
     "gateway",
     "checkout",
+    "amount",
+    "balance",
     "upi",
     "hdfc",
+    "bank",
+    "ifsc",
+    "account",
+    "invoice",
+    "billing",
+    "refund",
+    "cvv",
+    "username",
+    "userid",
+    "login",
     "password",
     "passwd",
     "passphrase",
     "passcode",
+    "passkey",
     "otp",
     "totp",
+    "pwd",
+    "auth",
+    "cookie",
+    "csrf",
+    "bearer",
     "secret",
     "token",
     "credential",
@@ -304,11 +349,78 @@ const STRIPPED_LABEL_MARKERS: &[&str] = &[
     "password",
     "passphrase",
     "passcode",
+    "passkey",
     "credential",
     "apikey",
     "privatekey",
     "accesskey",
     "secretkey",
+    // Glued spellings (`PaymentStatus`, `BankAccount`, `UserName`)
+    // token matching alone would let into an identity section.
+    "payment",
+    "transaction",
+    "receipt",
+    "checkout",
+    "gateway",
+    "bankaccount",
+    "accountnumber",
+    "accountno",
+    "ifsccode",
+    "feeamount",
+    "feespaid",
+    "feepaid",
+    "amountpaid",
+    "amountdue",
+    "payable",
+    "unpaid",
+    "upiid",
+    "creditcard",
+    "debitcard",
+    "cardnumber",
+    "username",
+    "userid",
+    "loginid",
+    "otpcode",
+    "sessionid",
+    "accesstoken",
+    "authtoken",
+    "sessiontoken",
+    "clientsecret",
+    "appsecret",
+    "sharedsecret",
+    "csrftoken",
+    "sessionkey",
+    "userpasswd",
+    "loginpassword",
+];
+
+/// Adjacent label-token pairs that name a payment/credential field
+/// (`API Key`, `User Name`, `Credit Card`, `Amount Due`, …), mirroring
+/// `profile`: neither token alone is stripped, so token matching
+/// alone let these into an identity section.
+const STRIPPED_LABEL_PAIRS: &[(&str, &str)] = &[
+    ("pass", "word"),
+    ("login", "pin"),
+    ("atm", "pin"),
+    ("security", "answer"),
+    ("api", "key"),
+    ("private", "key"),
+    ("access", "key"),
+    ("secret", "key"),
+    ("auth", "key"),
+    ("user", "name"),
+    ("user", "id"),
+    ("login", "id"),
+    ("session", "id"),
+    ("session", "token"),
+    ("credit", "card"),
+    ("debit", "card"),
+    ("card", "number"),
+    ("amount", "due"),
+    ("amount", "paid"),
+    ("amount", "payable"),
+    ("amount", "outstanding"),
+    ("amount", "balance"),
 ];
 
 fn is_stripped_field(label: &str) -> bool {
@@ -321,6 +433,12 @@ fn is_stripped_field(label: &str) -> bool {
         .iter()
         .any(|token| STRIPPED_LABEL_TOKENS.contains(&token.as_str()))
     {
+        return true;
+    }
+    if tokens.windows(2).any(|pair| {
+        matches!(pair, [first, second]
+            if STRIPPED_LABEL_PAIRS.contains(&(first.as_str(), second.as_str())))
+    }) {
         return true;
     }
     let glued: String = tokens.concat();
@@ -423,6 +541,11 @@ impl RealParser {
                 "label/value field contains control characters",
             ));
         }
+        // Same per-cell cap the row scanner applies: a dt/dd or
+        // input value must not bypass it into the cache.
+        if label.len() > 64 * 1024 || value.len() > 64 * 1024 {
+            return Err(ErpError::layout(PAGE, "label/value field exceeds size cap"));
+        }
         let section_fields = self
             .sections
             .get(i)
@@ -461,13 +584,21 @@ impl RealParser {
         }
         let texts: Vec<&str> = cells.iter().map(|cell| cell.text.as_str()).collect();
         let distinct: Vec<&str> = texts.iter().copied().filter(|t| !t.is_empty()).collect();
+        let all_same = distinct
+            .first()
+            .is_some_and(|first| distinct.iter().all(|t| t == first));
         if distinct.len() <= 1
-            || distinct
-                .first()
-                .is_some_and(|first| distinct.iter().all(|t| t == first))
+            || (all_same
+                && distinct.first().is_some_and(|title| {
+                    identity_tab(title).is_some()
+                        || is_other_tab(title)
+                        || matches!(*title, "-" | "--" | "–" | "—")
+                }))
         {
             // Title/filler row: a lone tab name anchors its panel,
-            // anything else is table furniture.
+            // anything else single-cell is table furniture. A
+            // multi-cell row whose cells merely agree (`City |
+            // City`) is data, not furniture, and falls through.
             if let Some(title) = distinct.first()
                 && (identity_tab(title).is_some() || is_other_tab(title))
             {
@@ -479,6 +610,17 @@ impl RealParser {
             // Chrome, search box, or another tab's panel (payment
             // included): dropped unread.
             return Ok(());
+        }
+        if cells.iter().any(|cell| cell.colspan > 1 || cell.rowspan > 1) {
+            // A merged label/value/grid cell repeats into pair
+            // positions and misaligns every following field; this
+            // parser does not carry merged cells, so fail loud
+            // instead of filing values under the wrong labels.
+            // (Merged title rows are handled above.)
+            return Err(ErpError::layout(
+                PAGE,
+                "identity tab row uses colspan/rowspan — refusing to guess field alignment",
+            ));
         }
         // Grid continuation: same width as the printed header, and
         // not label/value pairs (pair labels carry the `:` furniture
@@ -647,6 +789,8 @@ fn parse_real_student_detail(html: &str, fetched_at_unix: u64) -> ErpResult<Stud
 struct Cell {
     text: String,
     is_header: bool,
+    colspan: usize,
+    rowspan: usize,
 }
 
 enum Event {
@@ -688,13 +832,13 @@ fn scan_events(html: &str) -> ErpResult<Scan> {
         }
         let (name, closing) = tag_name(&lower, start);
         match (name, closing) {
-            ("script" | "style", false) => {
-                let close = format!("</{name}");
-                i = lower
-                    .get(start..)
-                    .unwrap_or_default()
-                    .find(&close)
-                    .map_or(bytes.len(), |end| start + end);
+            ("script" | "style" | "textarea" | "title" | "template" | "noscript", false) => {
+                // Raw-text/inert content is never identity markup:
+                // a templated or scripted fake panel invents no
+                // section. The close must sit at a tag delimiter
+                // (`</scriptx>` is script text, not a close).
+                i = find_raw_close(&lower, start, name).unwrap_or(bytes.len());
+                pending_dt = None;
             }
             ("input", false) => {
                 let Some(end) = tag_end(html, start) else {
@@ -730,6 +874,7 @@ fn scan_events(html: &str) -> ErpResult<Scan> {
                 let text = cell_text(html.get(body_start..body_end).unwrap_or_default());
                 if !text.is_empty() {
                     events.push(Event::Title(text, false));
+                    pending_dt = None;
                 }
                 i = body_end;
             }
@@ -741,6 +886,7 @@ fn scan_events(html: &str) -> ErpResult<Scan> {
                 let anchored = attr_value(tag, "id").and_then(|id| anchors.get(&id).copied());
                 if let Some(title) = anchored.or_else(|| pane_title(tag)) {
                     events.push(Event::Title(title.to_string(), true));
+                    pending_dt = None;
                 }
                 i = end + 1;
             }
@@ -765,6 +911,9 @@ fn scan_events(html: &str) -> ErpResult<Scan> {
                     html.get(body_start..body_end).unwrap_or_default(),
                     lower.get(body_start..body_end).unwrap_or_default(),
                 )?));
+                // A dt left pending across a row/heading must not
+                // pair with a dd in a later section.
+                pending_dt = None;
                 i = body_end;
             }
             ("dt", false) => {
@@ -829,6 +978,25 @@ fn element_text(
     ))
 }
 
+/// Offset of `</name` at a tag delimiter at/after `from` in the
+/// ASCII-lowercased body.
+fn find_raw_close(lower: &str, from: usize, name: &str) -> Option<usize> {
+    let needle = format!("</{name}");
+    let mut search = from;
+    while let Some(offset) = lower.get(search..).and_then(|tail| tail.find(&needle)) {
+        let at = search + offset;
+        if lower
+            .as_bytes()
+            .get(at + needle.len())
+            .is_none_or(|byte| byte.is_ascii_whitespace() || matches!(byte, b'/' | b'>'))
+        {
+            return Some(at);
+        }
+        search = at + needle.len();
+    }
+    None
+}
+
 /// Pane ids named by the tab strip itself: a link/button whose whole
 /// printed text is one of the 11 tab names and whose `href="#…"`,
 /// `data-target`/`data-bs-target` or `aria-controls` names a pane
@@ -860,13 +1028,13 @@ fn tab_link_anchors(html: &str, lower: &str) -> std::collections::HashMap<String
             continue;
         }
         let (name, closing) = tag_name(lower, start);
-        if !closing && matches!(name, "script" | "style") {
-            let close = format!("</{name}");
-            i = lower
-                .get(start..)
-                .unwrap_or_default()
-                .find(&close)
-                .map_or(lower.len(), |end| start + end);
+        if !closing
+            && matches!(
+                name,
+                "script" | "style" | "textarea" | "title" | "template" | "noscript"
+            )
+        {
+            i = find_raw_close(lower, start, name).unwrap_or(lower.len());
             continue;
         }
         if closing || !matches!(name, "a" | "button") {
@@ -943,11 +1111,18 @@ fn pane_title(tag: &str) -> Option<&'static str> {
         .filter(|c| c.is_ascii_alphanumeric())
         .map(|c| c.to_ascii_lowercase())
         .collect();
+    // A `tab`-bearing id: `tab` as its own token, not the inside of
+    // `table`/`stable`/`adjustable`, which are layout ids.
+    let id_has_tab_token = id_glued.match_indices("tab").any(|(at, _)| {
+        !id_glued
+            .get(at + 3..)
+            .is_some_and(|rest| rest.starts_with("le") || rest.starts_with("let"))
+    });
     let is_pane = class
         .split_whitespace()
         .any(|c| c.eq_ignore_ascii_case("tab-pane"))
         || role.eq_ignore_ascii_case("tabpanel")
-        || id_glued.contains("tab");
+        || id_has_tab_token;
     if !is_pane {
         return None;
     }
@@ -960,6 +1135,7 @@ fn pane_title(tag: &str) -> Option<&'static str> {
             .map(|c| c.to_ascii_lowercase())
             .collect::<String>()
     );
+    let mut matched: Option<&'static str> = None;
     for tab in ALL_TABS.iter() {
         let slug: String = tab
             .chars()
@@ -967,10 +1143,18 @@ fn pane_title(tag: &str) -> Option<&'static str> {
             .map(|c| c.to_ascii_lowercase())
             .collect();
         if haystack.contains(&slug) {
-            return Some(tab);
+            if matched.is_some() {
+                // A wrapper naming two tabs is ambiguous: anchor
+                // nothing identity-shaped. Returning an other-tab
+                // title closes the current section, so a Fees pane
+                // inside the wrapper cannot leak into the identity
+                // tab that happened to sort first.
+                return Some("Fees Details");
+            }
+            matched = Some(tab);
         }
     }
-    None
+    matched
 }
 
 /// Tag name at `<` (lowercased input) and whether it closes.
@@ -1002,35 +1186,110 @@ fn tag_end(html: &str, start: usize) -> Option<usize> {
 }
 
 /// One attribute's decoded value from a tag, name matched
-/// ASCII-case-insensitively, value kept verbatim.
+/// ASCII-case-insensitively at an attribute position only: the word
+/// inside a quoted value (`title=" id=fees"`) is not an attribute,
+/// and `data-id` is not `id`. First occurrence wins, as in HTML.
 fn attr_value(tag: &str, wanted: &str) -> Option<String> {
-    let lower = tag.to_ascii_lowercase();
-    let mut from = 0;
-    while let Some(rel) = lower.get(from..).unwrap_or_default().find(wanted) {
-        let at = from + rel;
-        let before = at
-            .checked_sub(1)
-            .and_then(|prev| lower.as_bytes().get(prev).copied());
-        let before_ok = at == 0
-            || before
-                .is_none_or(|byte| !byte.is_ascii_alphanumeric() && byte != b'-' && byte != b'_');
-        let rest = tag.get(at + wanted.len()..).unwrap_or_default();
-        let rest_trim = rest.trim_start();
-        if before_ok && let Some(value) = rest_trim.strip_prefix('=') {
-            let value = value.trim_start();
-            if let Some(quote) = value.chars().next().filter(|c| *c == '"' || *c == '\'') {
-                let inner = value.get(quote.len_utf8()..).unwrap_or_default();
-                let end = inner.find(quote).unwrap_or(inner.len());
-                return Some(decode_entities(inner.get(..end).unwrap_or_default()));
-            }
-            let end = value
-                .find(|c: char| c.is_whitespace() || c == '>' || c == '/')
-                .unwrap_or(value.len());
-            return Some(decode_entities(value.get(..end).unwrap_or_default()));
-        }
-        from = at + wanted.len();
+    parse_attrs(tag)
+        .into_iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case(wanted))
+        .map(|(_, value)| value)
+}
+
+/// Whether a tag carries a real attribute of this name (boolean
+/// attributes included; the word inside a quoted value is not one).
+fn has_attr(tag: &str, wanted: &str) -> bool {
+    parse_attrs(tag)
+        .iter()
+        .any(|(name, _)| name.eq_ignore_ascii_case(wanted))
+}
+
+/// Attributes of one tag as (name, entity-decoded value) pairs,
+/// parsed positionally so quoted values are skipped whole.
+fn parse_attrs(tag: &str) -> Vec<(String, String)> {
+    let bytes = tag.as_bytes();
+    let mut attrs = Vec::new();
+    let mut index = 0;
+    // Skip `<`, an optional `/`, and the tag name.
+    if bytes.get(index) == Some(&b'<') {
+        index += 1;
     }
-    None
+    if bytes.get(index) == Some(&b'/') {
+        index += 1;
+    }
+    while bytes
+        .get(index)
+        .is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'-')
+    {
+        index += 1;
+    }
+    while index < bytes.len() {
+        while bytes
+            .get(index)
+            .is_some_and(|byte| byte.is_ascii_whitespace() || *byte == b'/')
+        {
+            index += 1;
+        }
+        match bytes.get(index) {
+            None | Some(b'>') => break,
+            Some(_) => {}
+        }
+        let name_start = index;
+        while bytes
+            .get(index)
+            .is_some_and(|byte| !byte.is_ascii_whitespace() && !matches!(byte, b'=' | b'>' | b'/'))
+        {
+            index += 1;
+        }
+        if index == name_start {
+            index += 1;
+            continue;
+        }
+        let name = tag.get(name_start..index).unwrap_or_default().to_string();
+        while bytes
+            .get(index)
+            .is_some_and(|byte| byte.is_ascii_whitespace())
+        {
+            index += 1;
+        }
+        let mut value = String::new();
+        if bytes.get(index) == Some(&b'=') {
+            index += 1;
+            while bytes
+                .get(index)
+                .is_some_and(|byte| byte.is_ascii_whitespace())
+            {
+                index += 1;
+            }
+            match bytes.get(index) {
+                Some(quote @ (b'"' | b'\'')) => {
+                    let value_start = index + 1;
+                    let end = bytes
+                        .get(value_start..)
+                        .and_then(|tail| tail.iter().position(|byte| byte == quote))
+                        .map_or(bytes.len(), |offset| value_start + offset);
+                    value = decode_entities(tag.get(value_start..end).unwrap_or_default());
+                    index = (end + 1).min(bytes.len());
+                }
+                Some(_) => {
+                    let value_start = index;
+                    while bytes.get(index).is_some_and(|byte| {
+                        !byte.is_ascii_whitespace()
+                            && *byte != b'>'
+                            && !(*byte == b'/' && bytes.get(index + 1) == Some(&b'>'))
+                    }) {
+                        index += 1;
+                    }
+                    value = decode_entities(tag.get(value_start..index).unwrap_or_default());
+                }
+                None => {}
+            }
+        }
+        if attrs.len() < 256 {
+            attrs.push((name, value));
+        }
+    }
+    attrs
 }
 
 /// Cell texts of one row body; `colspan` repeats the cell so pair
@@ -1054,7 +1313,8 @@ fn row_cells(body: &str, lower: &str) -> ErpResult<Vec<Cell>> {
         let Some(open_end) = tag_end(body, start) else {
             break;
         };
-        let span = colspan(lower.get(start..open_end).unwrap_or_default());
+        let span = span_attr(lower.get(start..open_end).unwrap_or_default(), "colspan");
+        let rowspan = span_attr(lower.get(start..open_end).unwrap_or_default(), "rowspan");
         let cell_start = open_end + 1;
         let mut cell_end = lower.len();
         let mut j = cell_start;
@@ -1084,6 +1344,8 @@ fn row_cells(body: &str, lower: &str) -> ErpResult<Vec<Cell>> {
             cells.push(Cell {
                 text: text.clone(),
                 is_header: name == "th",
+                colspan: span,
+                rowspan,
             });
         }
         i = cell_end;
@@ -1091,19 +1353,17 @@ fn row_cells(body: &str, lower: &str) -> ErpResult<Vec<Cell>> {
     Ok(cells)
 }
 
-fn colspan(tag_lower: &str) -> usize {
-    let Some(pos) = tag_lower.find("colspan") else {
+fn span_attr(tag_lower: &str, attr: &str) -> usize {
+    // Attribute position only: `colspan=64` inside a quoted title or
+    // a `data-colspan` attribute must not repeat the cell.
+    let Some(value) = attr_value(tag_lower, attr) else {
         return 1;
     };
-    let rest = tag_lower
-        .get(pos + "colspan".len()..)
-        .unwrap_or_default()
-        .trim_start();
-    let Some(rest) = rest.strip_prefix('=') else {
-        return 1;
-    };
-    let rest = rest.trim_start().trim_start_matches(['"', '\'']);
-    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    let digits: String = value
+        .trim()
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
     digits.parse::<usize>().unwrap_or(1).clamp(1, 64)
 }
 
@@ -1124,17 +1384,19 @@ fn cell_text(html: &str) -> String {
                 if !closing && name == "input" {
                     let tag = html.get(i..end).unwrap_or_default();
                     let kind = attr_value(tag, "type").unwrap_or_default();
-                    if !matches!(
-                        kind.to_ascii_lowercase().as_str(),
-                        "hidden"
-                            | "submit"
-                            | "button"
-                            | "password"
-                            | "checkbox"
-                            | "radio"
-                            | "file"
-                            | "image"
-                            | "reset"
+                    // Allowlist, trimmed: a denylist read
+                    // `type="hidden "` (trailing space) and any
+                    // invented secret-bearing type as printed text.
+                    if matches!(
+                        kind.trim().to_ascii_lowercase().as_str(),
+                        "" | "text"
+                            | "email"
+                            | "tel"
+                            | "number"
+                            | "date"
+                            | "search"
+                            | "url"
+                            | "readonly"
                     ) && let Some(value) = attr_value(tag, "value")
                     {
                         out.push(' ');
@@ -1191,6 +1453,15 @@ fn selected_option_text(options_html: &str) -> String {
             break;
         };
         let start = i + rel;
+        // `<optionx>` is not an option.
+        if !lower
+            .as_bytes()
+            .get(start + "<option".len())
+            .is_none_or(|byte| byte.is_ascii_whitespace() || matches!(byte, b'/' | b'>'))
+        {
+            i = start + "<option".len();
+            continue;
+        }
         let Some(open_end) = tag_end(options_html, start) else {
             break;
         };
@@ -1208,11 +1479,10 @@ fn selected_option_text(options_html: &str) -> String {
                     .map_or(lower.len(), |next| body_start + next)
             });
         let text = cell_text(options_html.get(body_start..body_end).unwrap_or_default());
-        if lower
-            .get(start..=open_end)
-            .unwrap_or_default()
-            .contains("selected")
-        {
+        if has_attr(
+            options_html.get(start..=open_end).unwrap_or_default(),
+            "selected",
+        ) {
             return text;
         }
         if first.is_none() {
@@ -1339,5 +1609,37 @@ mod tests {
                  data-fields=\"Exam=Mock HSC\"></div>";
         let data = parse_student_detail(html, 0).expect("section parses");
         assert_eq!(data.sections.len(), 4);
+    }
+
+    #[test]
+    fn mock_fields_are_stripped_and_attr_values_are_positional() {
+        // A fee/secret field inside a mock identity section is
+        // stripped exactly as on the real path.
+        let html = "<!-- MOCK FIXTURE -->\
+            <div data-mock-row=\"detail-section\" data-title=\"Personal Details\" \
+                 data-fields=\"Name=Mock;Fee Amount=100;API Key=secret\"></div>\
+            <div data-mock-row=\"detail-section\" data-title=\"Parents Details\" \
+                 data-fields=\"Father Name=Mock Father\"></div>\
+            <div data-mock-row=\"detail-section\" data-title=\"Address Details\" \
+                 data-fields=\"City=Mock City\"></div>\
+            <div data-mock-row=\"detail-section\" data-title=\"Previous Education\" \
+                 data-fields=\"Exam=Mock HSC\"></div>";
+        let data = parse_student_detail(html, 0).expect("parses");
+        let labels: Vec<&str> = data.sections[0]
+            .fields
+            .iter()
+            .map(|field| field.label.as_str())
+            .collect();
+        assert_eq!(labels, vec!["Name"]);
+        // Quoted-value fakes name no attribute; `type="hidden "`
+        // (trailing space) is still a hidden input, never text.
+        assert_eq!(
+            attr_value("<div title=\" id=fees\" id=\"real\">", "id").as_deref(),
+            Some("real")
+        );
+        assert_eq!(cell_text("<input type=\"hidden \" value=\"secret\">"), "");
+        assert_eq!(cell_text("<input type=\"text\" value=\"Mock\">"), "Mock");
+        // A label/value row whose cells agree is data, not furniture.
+        assert!(!is_stripped_field("City"));
     }
 }

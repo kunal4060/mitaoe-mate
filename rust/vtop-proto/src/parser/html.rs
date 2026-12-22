@@ -263,6 +263,43 @@ impl<'a> Cursor<'a> {
     }
 
     fn skip_raw_text(&mut self, tag: &str) {
+        // `<plaintext>` turns the rest of the document into text.
+        if tag.eq_ignore_ascii_case("plaintext") {
+            self.pos = self.src.len();
+            return;
+        }
+        // Templates nest: only the matching close ends the outer one, or
+        // markup after an inner `</template>` would be read as real rows.
+        if tag.eq_ignore_ascii_case("template") {
+            let mut depth = 1usize;
+            while let Some(rel) = self.rest().find('<') {
+                let lt = self.pos + rel;
+                let after = self.src.get(lt + 1..).unwrap_or("");
+                let (closing, name) = match after.strip_prefix('/') {
+                    Some(rest) => (true, rest),
+                    None => (false, after),
+                };
+                let boundary = name
+                    .as_bytes()
+                    .get(8)
+                    .is_none_or(|b| matches!(*b, b'>' | b'/' | b' ' | b'\t' | b'\n' | b'\r' | 0x0C));
+                if boundary && name.get(..8).is_some_and(|n| n.eq_ignore_ascii_case("template")) {
+                    if closing {
+                        depth -= 1;
+                        if depth == 0 {
+                            self.pos = lt + 2 + 8;
+                            self.skip_until_gt();
+                            return;
+                        }
+                    } else {
+                        depth += 1;
+                    }
+                }
+                self.pos = lt + 1;
+            }
+            self.pos = self.src.len();
+            return;
+        }
         let tag_len = tag.len();
         while let Some(rel) = self.rest().find("</") {
             let close_start = self.pos + rel;
@@ -594,9 +631,23 @@ const fn is_html_space(c: char) -> bool {
 
 #[inline]
 fn is_raw_text_tag(name: &str) -> bool {
+    // Script/style are raw text; textarea/title are RCDATA (tags inside
+    // are literal text); template content lives in a separate fragment
+    // and is never rendered; noscript content is text while scripting is
+    // on; xmp/iframe/noembed/noframes are raw-text fallback elements.
+    // Markup inside any of them must never invent rows or links.
     match name.len() {
-        5 => name.eq_ignore_ascii_case("style"),
-        6 => name.eq_ignore_ascii_case("script"),
+        3 => name.eq_ignore_ascii_case("xmp"),
+        5 => name.eq_ignore_ascii_case("style") || name.eq_ignore_ascii_case("title"),
+        6 => name.eq_ignore_ascii_case("script") || name.eq_ignore_ascii_case("iframe"),
+        7 => name.eq_ignore_ascii_case("noembed"),
+        8 => {
+            name.eq_ignore_ascii_case("textarea")
+                || name.eq_ignore_ascii_case("template")
+                || name.eq_ignore_ascii_case("noscript")
+                || name.eq_ignore_ascii_case("noframes")
+        }
+        9 => name.eq_ignore_ascii_case("plaintext"),
         _ => false,
     }
 }
@@ -1128,23 +1179,22 @@ pub(crate) fn find_header(headers: &[String], exact: &[&str], contains: &[&str])
 /// elsewhere in the attribute or HTML never shift arguments.
 pub(crate) fn js_call_args(text: &str, fn_name: &str) -> Option<Vec<String>> {
     let decoded = decode_entities(text);
-    let needle_owned;
-    let needle = if fn_name.ends_with('(') {
-        fn_name
-    } else {
-        needle_owned = format!("{fn_name}(");
-        &needle_owned
-    };
+    // Callers pass the name with or without its `(`; whitespace may sit
+    // between the name and the parenthesis (`foo ('x')` is still a call).
+    let name = fn_name.strip_suffix('(').unwrap_or(fn_name);
     // The name must stand alone: `myfoo(` is not a call to `foo`, and an
     // earlier mention inside a longer identifier must not win.
     let is_ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'$';
     let bytes = decoded.as_bytes();
     let mut search_from = 0;
     let after = loop {
-        let rel = decoded.get(search_from..)?.find(needle)?;
+        let rel = decoded.get(search_from..)?.find(name)?;
         let at = search_from + rel;
-        if at == 0 || !bytes.get(at - 1).copied().is_some_and(is_ident) {
-            break decoded.get(at + needle.len()..)?;
+        let rest = decoded.get(at + name.len()..)?;
+        if (at == 0 || !bytes.get(at - 1).copied().is_some_and(is_ident))
+            && let Some(args) = rest.trim_start().strip_prefix('(')
+        {
+            break args;
         }
         search_from = at + 1;
     };
@@ -1157,20 +1207,55 @@ pub(crate) fn js_call_args(text: &str, fn_name: &str) -> Option<Vec<String>> {
     // nested call's `)` does not close this one.
     let mut saw_arg = false;
     let mut depth = 0usize;
-    for ch in after.chars() {
+    let mut chars = after.chars().peekable();
+    while let Some(ch) = chars.next() {
         if let Some(q) = quote {
             if escaped {
-                cur.push(match ch {
-                    'n' => '\n',
-                    't' => '\t',
-                    'r' => '\r',
-                    'b' => '\u{8}',
-                    'f' => '\u{c}',
-                    'v' => '\u{b}',
-                    '0' => '\0',
-                    other => other,
-                });
                 escaped = false;
+                match ch {
+                    'n' => cur.push('\n'),
+                    't' => cur.push('\t'),
+                    'r' => cur.push('\r'),
+                    'b' => cur.push('\u{8}'),
+                    'f' => cur.push('\u{c}'),
+                    'v' => cur.push('\u{b}'),
+                    '0' => cur.push('\0'),
+                    // A line continuation contributes nothing.
+                    '\n' => {}
+                    '\r' => {
+                        if chars.peek() == Some(&'\n') {
+                            chars.next();
+                        }
+                    }
+                    'x' | 'u' => {
+                        // `\xHH`, `\uHHHH` and `\u{H...}`; a malformed
+                        // escape keeps the letter, as before.
+                        let braced = ch == 'u' && chars.peek() == Some(&'{');
+                        let digits: String = if braced {
+                            chars.next();
+                            chars.by_ref().take_while(|c| *c != '}').collect()
+                        } else {
+                            let count = if ch == 'x' { 2 } else { 4 };
+                            let mut digits = String::new();
+                            while digits.len() < count
+                                && chars.peek().is_some_and(char::is_ascii_hexdigit)
+                            {
+                                digits.push(chars.next().unwrap_or_default());
+                            }
+                            digits
+                        };
+                        let want = if ch == 'x' { 2 } else { 4 };
+                        match u32::from_str_radix(&digits, 16)
+                            .ok()
+                            .filter(|_| braced || digits.len() == want)
+                            .and_then(char::from_u32)
+                        {
+                            Some(decoded) => cur.push(decoded),
+                            None => cur.push(ch),
+                        }
+                    }
+                    other => cur.push(other),
+                }
             } else if ch == '\\' {
                 escaped = true;
             } else if ch == q {
@@ -1203,7 +1288,8 @@ pub(crate) fn js_call_args(text: &str, fn_name: &str) -> Option<Vec<String>> {
             }
             ')' => {
                 let tail = cur.trim();
-                if saw_arg || !tail.is_empty() || !args.is_empty() {
+                // A trailing comma adds no argument: `foo('a',)` is one.
+                if saw_arg || !tail.is_empty() {
                     args.push(tail.to_owned());
                 }
                 closed = true;
@@ -1391,16 +1477,21 @@ pub(crate) fn push_decoded_entities(input: &str, out: &mut String) {
 
 fn decode_entity_body(entity: &str) -> Option<char> {
     if let Some(rest) = entity.strip_prefix('#') {
-        let code = if let Some(hex) = rest.strip_prefix('x').or_else(|| rest.strip_prefix('X')) {
-            if hex.is_empty() {
-                return None;
-            }
-            u32::from_str_radix(hex, 16).ok()?
+        // Digits only: `parse` would also accept a leading `+`, which is
+        // not a character reference. A value past the Unicode range (or
+        // past `u32`) is the replacement character, not literal text.
+        let (digits, radix) = match rest.strip_prefix('x').or_else(|| rest.strip_prefix('X')) {
+            Some(hex) => (hex, 16),
+            None => (rest, 10),
+        };
+        if digits.is_empty() || !digits.bytes().all(|b| (b as char).is_digit(radix)) {
+            return None;
+        }
+        let significant = digits.trim_start_matches('0');
+        let code = if significant.len() > 7 {
+            u32::MAX
         } else {
-            if rest.is_empty() {
-                return None;
-            }
-            rest.parse::<u32>().ok()?
+            u32::from_str_radix(significant, radix).unwrap_or(u32::MAX)
         };
         return Some(html5_numeric_char(code));
     }
@@ -1453,7 +1544,8 @@ fn decode_entity_body(entity: &str) -> Option<char> {
         "larr" => Some('\u{2190}'),
         "check" | "checkmark" => Some('\u{2713}'),
         "cross" => Some('\u{2717}'),
-        "star" => Some('\u{2605}'),
+        "star" => Some('\u{2606}'),
+        "bigstar" => Some('\u{2605}'),
         "eacute" => Some('\u{00E9}'),
         "egrave" => Some('\u{00E8}'),
         "agrave" => Some('\u{00E0}'),
@@ -1462,6 +1554,29 @@ fn decode_entity_body(entity: &str) -> Option<char> {
         "ouml" => Some('\u{00F6}'),
         "uuml" => Some('\u{00FC}'),
         "auml" => Some('\u{00E4}'),
+        "Tab" => Some('\t'),
+        "NewLine" => Some('\n'),
+        "colon" => Some(':'),
+        "sol" => Some('/'),
+        "percnt" => Some('%'),
+        "num" => Some('#'),
+        "commat" => Some('@'),
+        "excl" => Some('!'),
+        "quest" => Some('?'),
+        "semi" => Some(';'),
+        "equals" => Some('='),
+        "plus" => Some('+'),
+        "ast" => Some('*'),
+        "lpar" => Some('('),
+        "rpar" => Some(')'),
+        "lsqb" => Some('['),
+        "rsqb" => Some(']'),
+        "lcub" => Some('{'),
+        "rcub" => Some('}'),
+        "verbar" => Some('|'),
+        "period" => Some('.'),
+        "comma" => Some(','),
+        "hyphen" | "dash" => Some('\u{2010}'),
         _ => None,
     }
 }
@@ -1515,7 +1630,7 @@ pub(crate) fn small_uint_string(n: usize) -> String {
     }
 }
 
-/// The inner HTML's text with ends trimmed and every `\t` and `\n` removed
+/// The inner HTML's text with ends trimmed and every `\t`, `\r` and `\n` removed
 /// (inner spaces are preserved), borrowing without allocating when clean.
 #[inline]
 pub(crate) fn compact_text_cow(inner_html: &str) -> Cow<'_, str> {
@@ -1525,7 +1640,7 @@ pub(crate) fn compact_text_cow(inner_html: &str) -> Cow<'_, str> {
     for &b in bytes {
         match b {
             b'<' | b'&' => return compact_text_slow_cow(trimmed),
-            b'\t' | b'\n' => has_tab_nl = true,
+            b'\t' | b'\r' | b'\n' => has_tab_nl = true,
             _ => {}
         }
     }
@@ -1535,12 +1650,12 @@ pub(crate) fn compact_text_cow(inner_html: &str) -> Cow<'_, str> {
     Cow::Owned(strip_tab_nl(trimmed))
 }
 
-/// Copies `s` into a single `String` omitting `\t` and `\n`.
+/// Copies `s` into a single `String` omitting `\t`, `\r` and `\n`.
 fn strip_tab_nl(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut start = 0;
     for (i, &b) in s.as_bytes().iter().enumerate() {
-        if b == b'\t' || b == b'\n' {
+        if b == b'\t' || b == b'\r' || b == b'\n' {
             if let Some(chunk) = s.get(start..i) {
                 out.push_str(chunk);
             }
@@ -1553,7 +1668,7 @@ fn strip_tab_nl(s: &str) -> String {
     out
 }
 
-/// The inner HTML's text with ends trimmed and every `\t` and `\n` removed
+/// The inner HTML's text with ends trimmed and every `\t`, `\r` and `\n` removed
 /// (inner spaces are preserved).
 #[inline]
 pub(crate) fn compact_text(inner_html: &str) -> String {
@@ -1576,7 +1691,7 @@ fn compact_text_slow_cow(inner_html: &str) -> Cow<'_, str> {
                 has_amp = true;
                 break;
             }
-            if b == b'\t' || b == b'\n' {
+            if b == b'\t' || b == b'\r' || b == b'\n' {
                 has_tab_nl = true;
             }
         }
@@ -1610,7 +1725,7 @@ fn push_chunk_compact(chunk: &str, out: &mut String) {
     }
     let mut start = 0;
     for (i, &b) in chunk.as_bytes().iter().enumerate() {
-        if b == b'\t' || b == b'\n' {
+        if b == b'\t' || b == b'\r' || b == b'\n' {
             if let Some(part) = chunk.get(start..i) {
                 out.push_str(part);
             }
@@ -1653,7 +1768,7 @@ fn push_decoded_entities_no_tab_nl(input: &str, out: &mut String) {
             && let Some(entity) = input.get(after_amp..semi_idx)
             && let Some(decoded) = decode_entity_body(entity)
         {
-            if decoded != '\t' && decoded != '\n' {
+            if decoded != '\t' && decoded != '\r' && decoded != '\n' {
                 out.push(decoded);
             }
             pos = semi_idx + 1;
@@ -1668,7 +1783,7 @@ fn push_decoded_entities_no_tab_nl(input: &str, out: &mut String) {
 fn push_no_tab_nl(s: &str, out: &mut String) {
     let mut start = 0;
     for (i, &b) in s.as_bytes().iter().enumerate() {
-        if b == b'\t' || b == b'\n' {
+        if b == b'\t' || b == b'\r' || b == b'\n' {
             if let Some(part) = s.get(start..i) {
                 out.push_str(part);
             }
@@ -1941,6 +2056,53 @@ mod tests {
     }
 
     #[test]
+    fn raw_text_and_template_content_never_invents_markup() {
+        for element in [
+            "textarea",
+            "title",
+            "template",
+            "noscript",
+            "xmp",
+            "iframe",
+            "noembed",
+            "noframes",
+        ] {
+            let html = format!(
+                "<{element}><option value=\"9\">9</option></{element}>\
+                 <option value=\"20\">20</option>"
+            );
+            let mut values = Vec::new();
+            for_each_element(
+                &html,
+                |tag, _| tag.eq_ignore_ascii_case("option"),
+                |el| {
+                    if let Some(v) = el.attrs.get("value") {
+                        values.push(v.into_owned());
+                    }
+                },
+            );
+            assert_eq!(values, vec!["20"], "{element}");
+        }
+        // Nested templates: the inner close does not end the outer one.
+        let html = "<template><template></template><option value=\"9\">9</option></template>\
+                    <option value=\"20\">20</option>";
+        let mut values = Vec::new();
+        for_each_element(
+            html,
+            |tag, _| tag.eq_ignore_ascii_case("option"),
+            |el| {
+                if let Some(v) = el.attrs.get("value") {
+                    values.push(v.into_owned());
+                }
+            },
+        );
+        assert_eq!(values, vec!["20"]);
+        // Everything after <plaintext> is text.
+        assert_eq!(word_text("<plaintext><b>hi</b>"), "");
+        assert_eq!(decode_entities("a&Tab;b&NewLine;c&colon;d"), "a\tb\nc:d");
+    }
+
+    #[test]
     fn parses_quoted_unquoted_and_boolean_attributes() {
         let el = find_first(
             r#"<input type=hidden name="a>b" data-bookingId='L1' readonly disabled value="ok" />"#,
@@ -2040,6 +2202,19 @@ mod tests {
                 "x,y".to_string()
             ])
         );
+        // Whitespace before the parenthesis, a trailing comma, and
+        // `\xHH` / `\uHHHH` / `\u{...}` escapes in string arguments.
+        assert_eq!(
+            js_call_args(r"foo ('a',)", "foo"),
+            Some(vec!["a".to_string()])
+        );
+        assert_eq!(
+            js_call_args(r"foo('\x41B', '\u0043', '\u{44}')", "foo"),
+            Some(vec!["AB".to_string(), "C".to_string(), "D".to_string()])
+        );
+        assert_eq!(decode_entities("&star;&bigstar;"), "\u{2606}\u{2605}");
+        assert_eq!(decode_entities("&#+65;&#999999999;"), "&#+65;\u{FFFD}");
+        assert_eq!(compact_text("a\r\nb\tc"), "abc");
     }
 
     #[test]

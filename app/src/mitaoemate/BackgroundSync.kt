@@ -341,14 +341,20 @@ class SeenReceiver : android.content.BroadcastReceiver() {
                 // Dismiss first: the tap was "Mark as seen", and a notification
                 // that stays up while the core cold-boots reads as broken; the
                 // inbox count is the lesser residual if marking then fails.
-                contained { BackgroundSync.cancelNotifications(app) }
+                // Bounded, and the remainder below shrunk to match: this sat
+                // outside that bound, so a hung notification-manager call held
+                // goAsync past the broadcast window and lost the mark and the
+                // finish alike. 1 s + 7 s keeps the whole receiver inside it.
+                if (withTimeoutOrNull(1_000) { contained { BackgroundSync.cancelNotifications(app) } } == null) {
+                    Log.warn("notify", "dismissing notifications timed out")
+                }
                 // One bound for the whole remainder, inside the broadcast
                 // window goAsync is held to: settings load (15s gate) plus a
                 // hung core await (another 15s) in sequence could hold the
                 // pending result past it and lose both the mark and the
                 // finish. A terminal boot Error completes await()
                 // exceptionally — contained, not attempt.
-                val marked = withTimeoutOrNull(8_000) {
+                val marked = withTimeoutOrNull(7_000) {
                     // Wrapped, as in LiveUpdateReceiver: a settings-load
                     // failure is "unknown" and must not skip starting the
                     // core or marking seen. Throwable, not attempt's

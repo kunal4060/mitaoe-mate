@@ -150,10 +150,19 @@ fun AppTheme(
     val motion = remember(systemReduced, clean.motionId, resolved.motion) {
         if (systemReduced && clean.motionId != MOTION_REDUCED) StyleMotion(MOTION_REDUCED) else resolved.motion
     }
+    // LocalDesign must carry the same override: theme chrome reads
+    // design.motion directly (cyber/pixel switch thumbs, nothing press
+    // scale) without gating on isReducedMotion(), so providing the raw
+    // resolved design left those springing under system reduced motion
+    // even though MaterialTheme's scheme was reduced. config.motionId is
+    // untouched, so isReducedMotion()/Theme Studio still see the choice.
+    val providedDesign = remember(resolved, motion) {
+        if (motion === resolved.motion) resolved else resolved.copy(motion = motion)
+    }
     MaterialExpressiveTheme(scheme, motion, shapes, typography) {
         CompositionLocalProvider(
             LocalThemeRegistry provides registry,
-            LocalDesign provides resolved,
+            LocalDesign provides providedDesign,
             LocalColors provides remember(scheme, dark) { AppColors.of(scheme, dark) },
             LocalPalette provides appPalette,
             LocalType provides type,

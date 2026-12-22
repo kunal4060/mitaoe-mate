@@ -34,6 +34,28 @@ impl Debar {
             || words.contains("no longer debar")
             || words.contains("not currently debar")
             || words.contains("non debar")
+            // The same negation with "yet"/"been" between: "Not yet
+            // debarred" and "Never been debarred" debarred here.
+            || words.contains("not yet debar")
+            || words.contains("not been debar")
+            || words.contains("never been debar")
+            || words.contains("not ever debar")
+            // Lifted/revoked, or answered "No": the debarment is over
+            // or never was, not current.
+            || words.contains("debarment lifted")
+            || words.contains("debarment revoked")
+            || words.contains("debarment removed")
+            || words.contains("debarment cleared")
+            || words.contains("debarment withdrawn")
+            || words.contains("debarment cancelled")
+            || words.contains("debarment canceled")
+            || words.contains("debarred false")
+            || words.contains("debarment false")
+            // ("Debarred & No longer permitted" is still debarred.)
+            || (format!(" {words} ").contains(" debarred no ")
+                && !words.contains("debarred no longer"))
+            || format!(" {words} ").contains(" debarment nil ")
+            || format!(" {words} ").contains(" debarment none ")
         {
             return None;
         }
@@ -54,7 +76,13 @@ impl Debar {
                 && !words.contains("non permit")
                 && !words.contains("no longer permit")
                 && !words.contains("not at all permit")
-                && !words.contains("permission denied"),
+                && !words.contains("not yet permit")
+                && !words.contains("never permit")
+                && !words.contains("permission denied")
+                && !words.contains("permission refused")
+                && !words.contains("permission rejected")
+                && !format!(" {words} ").contains(" permitted no ")
+                && !words.contains("permitted false"),
             next_exam,
         })
     }
@@ -565,18 +593,25 @@ pub fn attendance_plans(
 impl From<AttendanceData> for Attendance {
     fn from(data: AttendanceData) -> Self {
         let course = |record: raw::AttendanceRecord| {
-            let attended = record
-                .classes_attended
-                .trim()
-                .parse::<i32>()
-                .unwrap_or(0)
-                .max(0);
-            let total = record
-                .total_classes
-                .trim()
-                .parse::<i32>()
-                .unwrap_or(0)
-                .max(0);
+            // "31.0" is 31 classes, not 0: a decimal-spelled count
+            // parsed as i32 failed and read as no classes at all.
+            let count = |raw: &str| {
+                let raw = raw.trim();
+                raw.parse::<i32>()
+                    .ok()
+                    .or_else(|| {
+                        raw.parse::<f64>().ok().and_then(|value| {
+                            (value.is_finite() && value.fract() == 0.0)
+                                .then(|| i32::try_from(value as i64).ok())
+                                .flatten()
+                                .filter(|_| value.abs() <= f64::from(i32::MAX))
+                        })
+                    })
+                    .unwrap_or(0)
+                    .max(0)
+            };
+            let attended = count(&record.classes_attended);
+            let total = count(&record.total_classes);
             let lab = vtop_proto::classify_course_type(&record.course_type)
                 == vtop_proto::CourseTypeKind::Lab;
             let reported: Option<f64> = record
@@ -690,17 +725,31 @@ impl AttendanceDetail {
                     slot: record.slot,
                     start: start.and_then(minutes),
                     end: end.and_then(minutes),
-                    status: match record
-                        .status
-                        .to_lowercase()
-                        .replace([' ', '-', '_'], "")
-                        .as_str()
-                    {
-                        "present" => Some(ClassStatus::Present),
-                        "onduty" | "od" => Some(ClassStatus::OnDuty),
-                        "absent" => Some(ClassStatus::Absent),
-                        "notposted" | "" => None,
-                        _ => Some(ClassStatus::Other),
+                    status: {
+                        // The leading word decides: "Absent (Medical)"
+                        // and "On Duty (OD)" are that status, not Other
+                        // (which neither counts nor breaks a streak).
+                        let lower = record.status.to_lowercase();
+                        let words: Vec<&str> = lower
+                            .split(|c: char| !c.is_alphanumeric())
+                            .filter(|word| !word.is_empty())
+                            .collect();
+                        match words.as_slice() {
+                            ["present", ..] | ["marked", "present", ..] => {
+                                Some(ClassStatus::Present)
+                            }
+                            ["on", "duty", ..]
+                            | ["onduty", ..]
+                            | ["od", ..]
+                            | ["marked", "on", "duty", ..] => Some(ClassStatus::OnDuty),
+                            // "Not Present" is an absence, not Other
+                            // (which neither counts nor breaks a streak).
+                            ["absent", ..] | ["marked", "absent", ..] | ["not", "present", ..] => {
+                                Some(ClassStatus::Absent)
+                            }
+                            ["not", "posted", ..] | ["notposted", ..] | [] => None,
+                            _ => Some(ClassStatus::Other),
+                        }
                     },
                     remark: record.remark,
                 })
@@ -745,7 +794,13 @@ pub fn history_day(raw: &str) -> Option<i32> {
         Some(month) => month,
         None => i64::from(vtop_proto::dates::parse_month_prefix_ci(month_part)?),
     };
-    let year: i64 = digits(parts.next()?)?;
+    let year_part = parts.next()?;
+    // The year is YYYY: a two-digit year read as year 25 (or a five-digit
+    // one as the far future) sorts the class millennia from its day.
+    if year_part.len() != 4 {
+        return None;
+    }
+    let year: i64 = digits(year_part)?;
     if parts.next().is_some() {
         return None;
     }

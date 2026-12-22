@@ -55,6 +55,10 @@ fun SemesterSheet(
     // sample list must stay labelled through that transition.
     val demo = AppStore.view.account.demo ||
         AppStore.view.account.username.equals("DEMO2026", ignoreCase = true)
+    // A blank-id row is not pickable: selecting it stores "" — the same value
+    // screens read as "no semester chosen" — so the pick silently vanished.
+    // Filtered here too so an all-blank list still gets the empty message.
+    val visible = semesters.filter { it.id.isNotBlank() }
     AppSheet(onDismiss, "semester.sheet", rememberAppSheetState(halfStop = true)) {
         Row(Modifier.fillMaxWidth().padding(start = 24.dp, end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
@@ -70,12 +74,12 @@ fun SemesterSheet(
             }
         }
         problem?.let { ProblemBanner(it, onDismissProblem, Modifier.padding(horizontal = 16.dp, vertical = 8.dp), onRetry = onRetryProblem) }
-        if (semesters.isEmpty() && loading) {
+        if (visible.isEmpty() && loading) {
             Row(Modifier.padding(24.dp).testTag("semester.sheet.loading"), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 LoadingIndicator(Modifier.size(28.dp))
                 Text("Loading semesters…", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-        } else if (semesters.isEmpty()) {
+        } else if (visible.isEmpty()) {
             // Also under a (dismissed) problem: an empty sheet must say so, not sit blank.
             Text(
                 if (demo) "No demo semesters available. Refresh to try again."
@@ -86,7 +90,7 @@ fun SemesterSheet(
         }
         // Full height, so the sheet's size never changes as it reaches the top: a list just shorter than the
         // screen left Material3's drag state "settling" after an expand, and it ate every tap on the rows.
-        SemesterList(semesters, selected, onSelect, Modifier.fillMaxHeight(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp))
+        SemesterList(visible, selected, onSelect, Modifier.fillMaxHeight(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp))
     }
 }
 
@@ -104,7 +108,7 @@ fun SemesterList(
         // ERP rows can repeat an id; LazyColumn keys must be unique or composition crashes.
         // Trimmed: a whitespace year grouped apart from its own year and
         // headed the section with a blank heading.
-        semesters.distinctBy { it.id }.groupBy { it.year.trim().ifEmpty { "Other" } }.forEach { (year, items) ->
+        semesters.filter { it.id.isNotBlank() }.distinctBy { it.id }.groupBy { it.year.trim().ifEmpty { "Other" } }.forEach { (year, items) ->
             item(key = "year.$year") {
                 Text(
                     year,

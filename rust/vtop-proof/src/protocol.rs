@@ -74,5 +74,10 @@ pub fn decode_scalar(hex_str: &str) -> ProofResult<Zeroizing<[u8; 32]>> {
     let mut out = Zeroizing::new([0u8; 32]);
     hex::decode_to_slice(hex_str, &mut *out)
         .map_err(|_| ProofError::Protocol("invalid reveal scalar hex".into()))?;
+    // A P-256 scalar is in `1..n`; zero and values at or above the curve
+    // order are not scalars the prover could have used, so reject them
+    // here instead of letting them travel to the transcript verifier.
+    p256::SecretKey::from_slice(&*out)
+        .map_err(|_| ProofError::Protocol("reveal scalar is not a valid P-256 scalar".into()))?;
     Ok(out)
 }

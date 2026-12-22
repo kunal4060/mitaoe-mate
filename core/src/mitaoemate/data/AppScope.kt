@@ -19,7 +19,10 @@ val AppScope: CoroutineScope = CoroutineScope(
     SupervisorJob() + Dispatchers.Main.immediate + CoroutineExceptionHandler { _, e ->
         // Class only: exception text can embed a bare secret/PII/path
         // the log scrubber cannot key on, and the log is shareable.
-        Log.warn("app", "uncaught coroutine error: ${e::class.simpleName}")
+        // Contained: a log pipeline that itself throws (its platform
+        // fallback is not total) must not turn a handled coroutine failure
+        // into a process crash from inside the exception handler.
+        runCatching { Log.warn("app", "uncaught coroutine error: ${e::class.simpleName}") }
     },
 )
 
@@ -36,6 +39,8 @@ suspend fun <T> offMain(src: String, what: String, flow: String? = null, block: 
     } catch (e: Throwable) {
         val missing = e.isMissingPlatformApi()
         if (e !is Exception && !missing) throw e
-        Log.warn(src, "$what ${if (missing) "unavailable" else "failed"}: ${e::class.simpleName}", flow)
+        // Contained, as in the handler above: offMain promises null, never
+        // a crash, and that promise includes its own logging.
+        runCatching { Log.warn(src, "$what ${if (missing) "unavailable" else "failed"}: ${e::class.simpleName}", flow) }
         null
     }

@@ -20,6 +20,7 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withTimeout
@@ -71,6 +72,20 @@ class LoadGateTest {
         assertNull(gate.getOrNull())
 
         // The timeout was that caller's only: a later load still publishes to everyone.
+        assertEquals("settings", gate.load { "settings" })
+        assertEquals("settings", gate.await())
+        assertEquals("settings", gate.ensureLoaded { "second" })
+    }
+
+    @Test
+    fun `cancelling an awaiter does not poison the gate`() = runBlocking {
+        val gate = LoadGate<String>()
+        val pending = pendingAwait(gate)
+        pending.cancel()
+        assertFailsWith<CancellationException> { pending.await() }
+        assertNull(gate.getOrNull())
+        // The cancelled caller was that caller's only: a later load still
+        // publishes, and ensureLoaded reuses it without a second open.
         assertEquals("settings", gate.load { "settings" })
         assertEquals("settings", gate.await())
         assertEquals("settings", gate.ensureLoaded { "second" })
@@ -139,8 +154,12 @@ class LoadGateTest {
             assertEquals(1, calls.load())
 
             // The timeout did not poison the gate: the stuck initializer still publishes.
+            // Poll for the publish instead of gate.await(): await is bounded by
+            // this gate's 100ms timeout, so a slow-to-resume initializer thread
+            // would fail the test on scheduling, not on the publish it proves.
             release.complete(Unit)
             withTimeout(2_000) {
+                while (gate.getOrNull() == null) delay(5)
                 assertEquals("settings", gate.await())
                 assertEquals("settings", gate.ensureLoaded { calls.incrementAndFetch(); "third" })
             }
@@ -189,6 +208,37 @@ class LoadGateTest {
     }
 
     @Test
+    fun `cancelling an ensureLoaded caller does not cancel the initializer`() = runBlocking {
+        val gate = LoadGate<String>()
+        val calls = AtomicInt(0)
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        try {
+            val caller = async(Dispatchers.IO) {
+                gate.ensureLoaded {
+                    calls.incrementAndFetch()
+                    entered.complete(Unit)
+                    runBlocking { release.await() }
+                    "settings"
+                }
+            }
+            withTimeout(2_000) { entered.await() }
+            caller.cancel()
+            assertFailsWith<CancellationException> { caller.await() }
+            // The initializer is detached: it still publishes for everyone else,
+            // and no second open runs for the next caller.
+            release.complete(Unit)
+            withTimeout(2_000) {
+                assertEquals("settings", gate.await())
+                assertEquals("settings", gate.ensureLoaded { calls.incrementAndFetch(); "second" })
+            }
+            assertEquals(1, calls.load())
+        } finally {
+            release.complete(Unit)
+        }
+    }
+
+    @Test
     fun `non-positive timeout is rejected at construction`() {
         assertFailsWith<IllegalArgumentException> { LoadGate<String>(timeoutMs = 0) }
         assertFailsWith<IllegalArgumentException> { LoadGate<String>(timeoutMs = -1) }
@@ -224,7 +274,10 @@ class LoadGateTest {
 
     @Test
     fun `a dispatcher that refuses the launch does not brick the gate`() = runBlocking {
-        val gate = LoadGate<String>(timeoutMs = 100)
+        // 500ms, not 100: the recovery ensureLoaded below must dispatch and
+        // publish inside this same gate timeout, and 100ms judges IO
+        // scheduling on a loaded machine, not the claim release.
+        val gate = LoadGate<String>(timeoutMs = 500)
         val calls = AtomicInt(0)
         val refusing = object : CoroutineDispatcher() {
             override fun dispatch(context: CoroutineContext, block: Runnable) {
@@ -247,7 +300,8 @@ class LoadGateTest {
 
     @Test
     fun `a dispatcher that refuses with CancellationException does not brick or cancel the caller`() = runBlocking {
-        val gate = LoadGate<String>(timeoutMs = 100)
+        // 500ms for the recovery load's dispatch, as above.
+        val gate = LoadGate<String>(timeoutMs = 500)
         val calls = AtomicInt(0)
         val refusing = object : CoroutineDispatcher() {
             override fun dispatch(context: CoroutineContext, block: Runnable) {
@@ -331,6 +385,10 @@ class LoadGateTest {
         assertFailsWith<IllegalArgumentException> { Settings.ensureLoaded("//files") }
         // A NUL could truncate the path in native handling; never a files dir.
         assertFailsWith<IllegalArgumentException> { Settings.load("/files\u0000/evil") }
+        assertFailsWith<IllegalArgumentException> { Settings.load("/files\n/evil") }
+        // Dot segments anywhere, not just ones resolving to the root.
+        assertFailsWith<IllegalArgumentException> { Settings.load("/a/./b") }
+        assertFailsWith<IllegalArgumentException> { Settings.load("/a/b/../c") }
     }
 
     @Test
@@ -353,5 +411,7 @@ class LoadGateTest {
             assertTrue(snapshot[key] is Boolean, key)
         }
         assertTrue(snapshot["downloadFolder"] in setOf("chosen", "default", "unasked"))
+        // The paused label is student-facing text; presence only, like the rest.
+        assertTrue(snapshot["syncPaused"] is Boolean)
     }
 }

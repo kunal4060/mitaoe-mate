@@ -108,25 +108,109 @@ impl Request {
     }
 
     pub fn header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
-        self.headers.push((name.into(), value.into()));
+        // Header names are tokens and values carry no controls: a name or
+        // value built from server- or user-supplied text (a pasted cookie
+        // header, a configured base URL) must not smuggle CR/LF and inject
+        // whole new headers into a transport that writes them raw. A name
+        // with nothing token-like left is dropped, not sent empty.
+        let name: String = name
+            .into()
+            .chars()
+            .filter(|c| {
+                c.is_ascii_alphanumeric()
+                    || matches!(
+                        c,
+                        '!' | '#'
+                            | '$'
+                            | '%'
+                            | '&'
+                            | '\''
+                            | '*'
+                            | '+'
+                            | '-'
+                            | '.'
+                            | '^'
+                            | '_'
+                            | '`'
+                            | '|'
+                            | '~'
+                    )
+            })
+            .collect();
+        if !name.is_empty() {
+            let value: String = value
+                .into()
+                .chars()
+                .filter(|c| !c.is_control() || *c == '\t')
+                .collect();
+            self.headers.push((name, value));
+        }
         self
     }
 }
 
 /// The URL as `Debug` may show it: no query/fragment (a download's query
-/// carries the CSRF token) and no userinfo (it can carry a password).
+/// carries the CSRF token), no userinfo (it can carry a password) and no
+/// `;jsessionid=…` path parameter (a session id is a cookie by another
+/// name).
 pub(crate) fn debug_url(url: &str) -> String {
     let url = url.split(['?', '#']).next().unwrap_or(url);
-    match url.split_once("://") {
+    let url = strip_jsessionid(url);
+    let url = url.as_str();
+    // Scheme-relative (`//user:pass@host/…`) carries userinfo too.
+    let split = url
+        .split_once("://")
+        .map(|(scheme, rest)| (Some(scheme), rest))
+        .or_else(|| url.strip_prefix("//").map(|rest| (None, rest)));
+    match split {
         Some((scheme, rest)) => {
             let authority_end = rest.find('/').unwrap_or(rest.len());
             let (authority, path) = rest.split_at_checked(authority_end).unwrap_or((rest, ""));
             match authority.rsplit_once('@') {
-                Some((_, host)) => format!("{scheme}://{host}{path}"),
+                Some((_, host)) => match scheme {
+                    Some(scheme) => format!("{scheme}://{host}{path}"),
+                    None => format!("//{host}{path}"),
+                },
                 None => url.to_string(),
             }
         }
-        None => url.to_string(),
+        // No scheme at all: `user:pass@host/…` still carries userinfo in
+        // its first segment.
+        None => {
+            let authority_end = url.find('/').unwrap_or(url.len());
+            let (authority, path) = url.split_at_checked(authority_end).unwrap_or((url, ""));
+            match authority.rsplit_once('@') {
+                Some((_, host)) => format!("{host}{path}"),
+                None => url.to_string(),
+            }
+        }
+    }
+}
+
+/// `url` with every `;jsessionid=…` path parameter removed.
+fn strip_jsessionid(url: &str) -> String {
+    let mut out = String::with_capacity(url.len());
+    let mut rest = url;
+    loop {
+        let Some(at) = rest.find(';') else {
+            out.push_str(rest);
+            return out;
+        };
+        let (before, after) = rest.split_at_checked(at).unwrap_or((rest, ""));
+        let param = after.get(1..).unwrap_or_default();
+        let value_end = param.find(['/', ';']).unwrap_or(param.len());
+        let (pair, tail) = param.split_at_checked(value_end).unwrap_or((param, ""));
+        if pair
+            .split_once('=')
+            .is_some_and(|(name, _)| name.eq_ignore_ascii_case("jsessionid"))
+        {
+            out.push_str(before);
+            rest = tail;
+        } else {
+            out.push_str(before);
+            out.push(';');
+            rest = param;
+        }
     }
 }
 
@@ -171,10 +255,11 @@ impl Response {
             .map(|(_, value)| value.as_str())
     }
 
-    /// Where a 3xx points, if it is one.
+    /// Where a redirect points, if this is one. Only the statuses a
+    /// client actually follows count: a `304` (or `300`/`305`/`306`)
+    /// carrying a stray `Location` is not a bounce anywhere.
     pub fn redirect(&self) -> Option<&str> {
-        (300..400)
-            .contains(&self.status)
+        matches!(self.status, 301 | 302 | 303 | 307 | 308)
             .then(|| self.header("location"))
             .flatten()
     }
@@ -442,8 +527,10 @@ pub fn cookie_pairs(cookie_header: &str) -> Vec<(String, String)> {
         // Names are tokens and values must not carry controls: pairs are
         // rejoined into a `Cookie` header, where a CR/LF would inject
         // whole new headers.
+        // An empty value is a real pair (`JSESSIONID=; Path=/` is how a
+        // server clears the cookie); dropping it would keep the stale
+        // value alive in any jar these pairs are merged into.
         if name.is_empty()
-            || value.is_empty()
             || is_cookie_attribute_name(name)
             || !name.bytes().all(|b| {
                 b.is_ascii_alphanumeric()
@@ -618,6 +705,15 @@ mod tests {
         assert_eq!(
             Response {
                 status: 200,
+                ..response.clone()
+            }
+            .redirect(),
+            None
+        );
+        // A 304 with a stray Location is not a bounce anywhere.
+        assert_eq!(
+            Response {
+                status: 304,
                 ..response
             }
             .redirect(),
@@ -684,6 +780,30 @@ mod tests {
             !shown.contains("secret") && !shown.contains("user"),
             "{shown}"
         );
+        let shown = format!("{:?}", Request::get("//user:secret@v.example/x?y=1"));
+        assert!(
+            !shown.contains("secret") && !shown.contains("user"),
+            "{shown}"
+        );
+        // No scheme, and a session id riding in the path, hide too.
+        let shown = format!("{:?}", Request::get("user:secret@v.example/x"));
+        assert!(!shown.contains("secret"), "{shown}");
+        let shown = format!(
+            "{:?}",
+            Request::get("https://v.example/vtop/content;jsessionid=secret")
+        );
+        assert!(!shown.contains("secret"), "{shown}");
+        assert!(shown.contains("/vtop/content"), "{shown}");
+        // A header built from supplied text cannot inject another header.
+        let request = Request::get("https://v.example/x")
+            .header("X-Test\r\nInjected: 1", "ok\r\nInjected: 2");
+        assert_eq!(request.headers.len(), 1);
+        assert!(
+            !request.headers[0].0.contains(['\r', '\n', ':', ' '])
+                && !request.headers[0].1.contains(['\r', '\n']),
+            "{:?}",
+            request.headers
+        );
         let request = Request::multipart(
             "https://vtop.example/m",
             &[(
@@ -705,6 +825,11 @@ mod tests {
                 ("SERVERID".to_string(), "x".to_string()),
                 ("jsessionid".to_string(), "b".to_string()),
             ]
+        );
+        // Clearing a cookie is an empty value, not no pair at all.
+        assert_eq!(
+            cookie_pairs("JSESSIONID=; Path=/"),
+            vec![("JSESSIONID".to_string(), String::new())]
         );
     }
 }

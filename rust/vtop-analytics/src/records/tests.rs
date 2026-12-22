@@ -1272,3 +1272,122 @@ fn shard78_round4_regressions() {
     });
     assert_eq!(timetable.updated_at, 0);
 }
+
+#[test]
+fn shard82_regressions() {
+    // "Not yet debarred" / "Never been debarred" do not debar, and
+    // "not yet permitted" is not permitted.
+    assert!(Debar::parse("CAT - II : Not yet debarred").is_none());
+    assert!(Debar::parse("Never been debarred").is_none());
+    assert!(Debar::parse("Not been debarred").is_none());
+    assert!(
+        !Debar::parse("FAT : Debarred & Not yet permitted")
+            .unwrap()
+            .permitted
+    );
+
+    // A two-digit (or five-digit) history year is drift, not year 25.
+    assert_eq!(history_day("19-11-25"), None);
+    assert_eq!(history_day("19-11-20255"), None);
+    assert!(history_day("19-11-2025").is_some());
+
+    // A status with a parenthetical is that status, not Other.
+    let lab = courses(vec![record("ELA", "22", "32", "79%")]).remove(0);
+    let full_row = |status: &str| raw::FullAttendanceRecord {
+        serial: "1".into(),
+        date: "12-11-2025".into(),
+        slot: "L10+L11".into(),
+        day_time: "WED / 11:00-12:40".into(),
+        status: status.into(),
+        remark: String::new(),
+    };
+    let d = AttendanceDetail::new(
+        lab,
+        FullAttendanceData {
+            records: vec![
+                full_row("Absent (Medical)"),
+                full_row("On Duty (OD)"),
+                full_row("Present"),
+            ],
+            semester_id: "AP2025262".into(),
+            update_time: 9,
+            course_id: "AM_SWE1002_00200".into(),
+            course_type: "ELA".into(),
+        },
+        Vec::new(),
+    );
+    assert_eq!((d.absent, d.on_duty, d.present), (1, 1, 1));
+}
+
+#[test]
+fn shard82_round2_regressions() {
+    // A non-digit semester year is not a year; empty course-name
+    // segments are not a code or a name.
+    let s = Semester::new("AP1".into(), "Winter Semester 2024-2X".into());
+    assert_eq!(s.year, "");
+    assert_eq!(
+        split_course_name(" - Data Structures", "CSE2001"),
+        ("CSE2001".to_string(), "Data Structures".to_string())
+    );
+    assert_eq!(
+        split_course_name("CSE2001 -  - Embedded Theory", "X"),
+        ("CSE2001".to_string(), "CSE2001".to_string())
+    );
+
+    // Lifted / answered-no debarments do not debar; "permitted: no"
+    // is not permitted.
+    assert!(Debar::parse("CAT - II : Debarment Lifted").is_none());
+    assert!(Debar::parse("CAT - II : Debarred: No").is_none());
+    assert!(
+        !Debar::parse("FAT : Debarred & Permitted: No")
+            .unwrap()
+            .permitted
+    );
+
+    // Decimal-spelled counts are counts, not zero.
+    let c = courses(vec![record("ETH", "31.0", "40.0", "78%")]).remove(0);
+    assert_eq!((c.attended, c.total), (31, 40));
+
+    // "Not Present" / "Marked Absent" are absences.
+    let lab = courses(vec![record("ELA", "22", "32", "79%")]).remove(0);
+    let full_row = |status: &str| raw::FullAttendanceRecord {
+        serial: "1".into(),
+        date: "12-11-2025".into(),
+        slot: "L10+L11".into(),
+        day_time: "WED / 11:00-12:40".into(),
+        status: status.into(),
+        remark: String::new(),
+    };
+    let d = AttendanceDetail::new(
+        lab,
+        FullAttendanceData {
+            records: vec![full_row("Not Present"), full_row("Marked Absent")],
+            semester_id: "AP2025262".into(),
+            update_time: 9,
+            course_id: "AM_SWE1002_00200".into(),
+            course_type: "ELA".into(),
+        },
+        Vec::new(),
+    );
+    assert_eq!(d.absent, 2);
+}
+
+#[test]
+fn shard82_round3_regressions() {
+    // A far year does not wrap to a plausible wrong day.
+    assert_eq!(epoch_day("10000000-01-01"), None);
+    assert_eq!(epoch_day("-10000000-01-01"), None);
+    assert!(epoch_day("2026-11-02").is_some());
+
+    // All-lowercase faculty names title-case like all-caps ones;
+    // mixed case (Md) is still kept as written.
+    assert_eq!(person_name("prashanth kumar - scope"), "Prashanth Kumar");
+    assert_eq!(person_name("md rafi"), "Md Rafi");
+    assert_eq!(person_name("Dr. Md Rafi - SCOPE"), "Dr. Md Rafi");
+
+    // A withdrawn/cancelled or answered-false debarment does not debar.
+    assert!(Debar::parse("CAT - II : Debarment Withdrawn").is_none());
+    assert!(Debar::parse("CAT - II : Debarment Cancelled").is_none());
+    assert!(Debar::parse("CAT - II : Debarred: False").is_none());
+    assert!(Debar::parse("CAT - II : Debarred & Permitted").is_some());
+}

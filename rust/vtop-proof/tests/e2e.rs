@@ -485,6 +485,9 @@ fn protocol_and_binding_helpers() {
     assert_eq!(*decode_scalar(&hex_str).unwrap(), raw);
     assert!(decode_scalar("abcd").is_err());
     assert!(decode_scalar(&"zz".repeat(32)).is_err());
+    // Zero and out-of-range values are hex, but not P-256 scalars.
+    assert!(decode_scalar(&"00".repeat(32)).is_err());
+    assert!(decode_scalar(&"ff".repeat(32)).is_err());
 
     // JSESSIONID extraction.
     assert_eq!(

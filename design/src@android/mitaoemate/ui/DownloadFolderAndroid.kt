@@ -6,6 +6,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import mitaoemate.data.Downloads
 
 internal actual const val DOWNLOAD_DEFAULT_LABEL: String = Downloads.DEFAULT_LABEL
@@ -22,15 +23,21 @@ internal actual fun rememberDownloadFolderPicker(
     // the dialog/prompt, then the second picker was still there to pick or
     // cancel over it. One launch until its result lands.
     val launched = remember { mutableStateOf(false) }
+    // Latest callbacks, not the first composition's: the returned lambda can
+    // be kept across recompositions (and the launch-failure path below reads
+    // it directly), so a stale onCancelled could settle a dialog that has
+    // since been replaced.
+    val latestDone = rememberUpdatedState(onDone)
+    val latestCancelled = rememberUpdatedState(onCancelled)
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree: Uri? ->
         launched.value = false
         // Cancelling the system picker is not "done": onDone would close the dialog
         // (Settings) or settle the first-save prompt as if a folder had been chosen.
         if (tree != null) {
             chooseDownloadFolder(tree)
-            onDone()
+            latestDone.value()
         } else {
-            onCancelled()
+            latestCancelled.value()
         }
     }
     return {
@@ -42,7 +49,7 @@ internal actual fun rememberDownloadFolderPicker(
                 // No picker is coming (activity finishing): report it as a
                 // cancellation instead of crashing the click or wedging the row.
                 launched.value = false
-                onCancelled()
+                latestCancelled.value()
             }
         }
     }

@@ -79,7 +79,9 @@ private fun present(src: String, make: () -> UIViewController): Boolean {
         postMain { present(src, make) }
         return true
     }
-    val top = topViewController() ?: run {
+    val top = topViewController()?.takeUnless { it.isBeingDismissed } ?: run {
+        // Presenting from a controller on its way out is a UIKit no-op with a
+        // console warning; reporting success would be a share that never appeared.
         Log.warn(src, "open failed: no screen")
         return false
     }
@@ -308,10 +310,14 @@ private object IosPlatformPdf : PlatformPdf {
 
     override fun print(path: String) = onMain {
         val url = fileUrl(path, listOf("$cacheDir/share")) ?: return@onMain
+        val top = topViewController()?.takeUnless { it.isBeingDismissed } ?: return@onMain
         UIPrintInteractionController.sharedPrintController().apply {
             printInfo = UIPrintInfo.printInfo().apply { jobName = path.substringAfterLast('/').substringBeforeLast('.') }
             printingItem = url
-            presentAnimated(true, completionHandler = null)
+            // On iPad the print sheet is a popover and must point somewhere,
+            // as in present(); presentAnimated alone does not appear there.
+            val rect = top.view.bounds.useContents { CGRectMake(size.width / 2, size.height / 2, 0.0, 0.0) }
+            presentFromRect(rect, inView = top.view, animated = true, completionHandler = null)
         }
     }
 

@@ -267,13 +267,15 @@ impl RemoteQuerySet {
         }
     }
 
+    /// Applies the modifications; returns the query ids the server
+    /// removed, so their cached results are dropped too.
     fn transition(
         &mut self,
         start_version: StateVersion,
         end_version: StateVersion,
         modifications: Vec<StateModification<Value>>,
         subscribed: &BTreeMap<QueryId, QueryToken>,
-    ) -> Result<(), ReconnectProtocolReason> {
+    ) -> Result<Vec<QueryId>, ReconnectProtocolReason> {
         if start_version != self.version {
             tracing::error!(
                 "INTERNAL BUG: Protocol Error start_version {:?} is different from self.version \
@@ -296,6 +298,7 @@ impl RemoteQuerySet {
             );
             return Err("EndVersionRegression".into());
         }
+        let mut removed = Vec::new();
         for modification in modifications {
             match modification {
                 StateModification::QueryUpdated {
@@ -336,11 +339,12 @@ impl RemoteQuerySet {
                 }
                 StateModification::QueryRemoved { query_id } => {
                     self.remote_query_set.remove(&query_id);
+                    removed.push(query_id);
                 }
             }
         }
         self.version = end_version;
-        Ok(())
+        Ok(removed)
     }
 }
 
@@ -503,12 +507,15 @@ impl BaseConvexClient {
                 // Observe only once applied: a rejected transition (start
                 // version mismatch) must not advance the timestamp the next
                 // `Connect` claims to have seen.
-                self.remote_query_set.transition(
+                let removed = self.remote_query_set.transition(
                     start_version,
                     end_version,
                     modifications,
                     &self.state.query_id_to_token,
                 )?;
+                for query_id in removed {
+                    self.state.latest_results.results.remove(&query_id);
+                }
                 self.observe_timestamp(end_version.ts);
                 self.request_manager
                     .remove_and_notify_completed(end_version.ts);
@@ -614,9 +621,18 @@ impl BaseConvexClient {
 
     fn sync_latest_results(&mut self) {
         let remote = &self.remote_query_set.remote_query_set;
-        self.state.latest_results.results.retain(|id, _| {
-            remote.contains_key(id) && self.state.query_id_to_token.contains_key(id)
-        });
+        // A cached result survives a transition that does not mention
+        // its query: after a reconnect the server may send no
+        // modification for a query whose result is unchanged since
+        // the timestamp the `Connect` claimed, and the cache is then
+        // the only copy a subscriber joining that query can be
+        // served (joining sends nothing). Only unsubscribing and a
+        // server `QueryRemoved` (handled in `receive_message`) drop
+        // a result.
+        self.state
+            .latest_results
+            .results
+            .retain(|id, _| self.state.query_id_to_token.contains_key(id));
         for (query_id, result) in remote {
             if !self.state.query_id_to_token.contains_key(query_id) {
                 // It's possible that we've already unsubscribed to this query but

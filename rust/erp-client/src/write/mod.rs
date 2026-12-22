@@ -330,13 +330,20 @@ pub struct FieldOption {
     pub label: String,
     pub selected: bool,
     pub disabled: bool,
+    /// Served `required` on this control itself. Matters for
+    /// checkbox groups: HTML requires each required checkbox to
+    /// be checked, not just one of the group. Always false for
+    /// `<option>`s (required lives on the `<select>`).
+    pub required: bool,
     /// `<optgroup label>`, when grouped.
     pub group: Option<String>,
 }
 
 /// One visible field as served. The UI renders exactly this:
 /// label verbatim, options verbatim, required as served.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// `Debug` redacts the served prefilled value (it can be the
+/// student's own data); the struct fields stay readable for the UI.
+#[derive(Clone, PartialEq, Eq)]
 pub struct WriteField {
     pub name: String,
     pub kind: FieldKind,
@@ -367,6 +374,22 @@ pub struct WriteField {
 impl WriteField {
     pub fn display_label(&self) -> &str {
         self.label.as_deref().unwrap_or(&self.name)
+    }
+}
+
+impl fmt::Debug for WriteField {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WriteField")
+            .field("name", &self.name)
+            .field("kind", &self.kind)
+            .field("label", &self.label)
+            .field("required", &self.required)
+            .field("disabled", &self.disabled)
+            .field("read_only", &self.read_only)
+            .field("prefilled", &self.prefilled.as_ref().map(|_| "<redacted>"))
+            .field("options", &self.options.len())
+            .field("accept", &self.accept)
+            .finish_non_exhaustive()
     }
 }
 
@@ -432,7 +455,7 @@ impl<A: WriteActionKind> DiscoveredForm<A> {
 }
 
 /// One file the student picked. Bytes are held only until the
-/// one POST; `Debug` shows name/size, never content.
+/// one POST; `Debug` shows size only, never name or content.
 pub struct UploadFile {
     pub file_name: String,
     pub content_type: Option<String>,
@@ -441,8 +464,9 @@ pub struct UploadFile {
 
 impl fmt::Debug for UploadFile {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Document names are the student's own data too: size only.
         f.debug_struct("UploadFile")
-            .field("file_name", &self.file_name)
+            .field("file_name", &"<redacted>")
             .field("bytes", &self.bytes.len())
             .finish_non_exhaustive()
     }
@@ -557,8 +581,9 @@ impl<A: WriteActionKind> fmt::Debug for Draft<A> {
 }
 
 /// One line of the confirmation summary: exactly what will be
-/// sent for this field, in served-label terms.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// sent for this field, in served-label terms. `Debug` redacts
+/// `display`: the summary is shown to the student, never logged.
+#[derive(Clone, PartialEq, Eq)]
 pub struct SummaryEntry {
     pub field_name: String,
     pub label: String,
@@ -567,15 +592,37 @@ pub struct SummaryEntry {
     pub display: String,
 }
 
+impl fmt::Debug for SummaryEntry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SummaryEntry")
+            .field("field_name", &self.field_name)
+            .field("label", &self.label)
+            .field("display", &"<redacted>")
+            .finish()
+    }
+}
+
 /// What the student confirms: the action, every field's exact
 /// display value, and the submit button. Derived from the same
-/// values the frozen request body was built from.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// values the frozen request body was built from. `Debug`
+/// redacts every display value (see [`SummaryEntry`]).
+#[derive(Clone, PartialEq, Eq)]
 pub struct ConfirmationSummary {
     pub action_label: &'static str,
     pub entries: Vec<SummaryEntry>,
     pub hidden_field_count: usize,
     pub submit_button_label: Option<String>,
+}
+
+impl fmt::Debug for ConfirmationSummary {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ConfirmationSummary")
+            .field("action_label", &self.action_label)
+            .field("entries", &self.entries)
+            .field("hidden_field_count", &self.hidden_field_count)
+            .field("submit_button_label", &self.submit_button_label)
+            .finish()
+    }
 }
 
 /// A validated, frozen submission awaiting the student's final
@@ -645,7 +692,12 @@ impl<A: WriteActionKind> Confirmation<A> {
         session: &S,
         now_unix: u64,
     ) -> Result<WriteOutcome, WriteError> {
-        if now_unix.saturating_sub(self.prepared_at_unix) > MAX_CONFIRMATION_AGE_SECS {
+        // A clock that moved backwards (or a prepared_at in the
+        // future) is stale too: saturating_sub would call it age 0
+        // forever.
+        if now_unix < self.prepared_at_unix
+            || now_unix - self.prepared_at_unix > MAX_CONFIRMATION_AGE_SECS
+        {
             return Err(WriteError::ConfirmationStale {
                 action: A::DESCRIPTOR.menu_label,
             });
@@ -675,7 +727,9 @@ fn classify_write_response(response: &Response) -> WriteOutcome {
     if response.status == 401 || response.status == 403 {
         return WriteOutcome::SessionExpiredOutcomeUnknown;
     }
-    if (500..600).contains(&response.status) {
+    // 408: the server timed out waiting — the POST may already
+    // have been applied, exactly like a 5xx. Never "rejected".
+    if response.status == 408 || (500..600).contains(&response.status) {
         return WriteOutcome::OutcomeUnknown;
     }
     if let Some(html) = response.body_text()
@@ -802,11 +856,18 @@ pub fn discover_write_form<A: WriteActionKind>(
         }
     };
 
+    // The page URL itself must be on-pin: an empty/missing action
+    // posts back to it, and it travels as the Referer either way.
+    // Canonicalise through the pin (strips any fragment) instead
+    // of trusting the caller's string verbatim.
+    let page_url = origin
+        .resolve(page_url, page_url)
+        .ok_or(WriteError::OffPinAction { action })?;
     let action_url = match &form.action {
         Some(raw) if !raw.trim().is_empty() => origin
-            .resolve(page_url, raw)
+            .resolve(&page_url, raw)
             .ok_or(WriteError::OffPinAction { action })?,
-        _ => page_url.to_string(),
+        _ => page_url.clone(),
     };
 
     let mut fields: Vec<WriteField> = Vec::new();
@@ -825,6 +886,12 @@ pub fn discover_write_form<A: WriteActionKind>(
             );
             if mergeable {
                 existing.required |= field.required;
+                // Disabled is per-control: the group is disabled
+                // only when every control in it is. Keeping the
+                // first control's flag would drop enabled options
+                // (or offer a group whose options are all disabled
+                // individually — those stay disabled per-option).
+                existing.disabled &= field.disabled;
                 existing.options.extend(field.options);
                 if existing.options.len() > 1 && matches!(existing.kind, FieldKind::Checkbox { .. })
                 {
@@ -856,7 +923,9 @@ pub fn discover_write_form<A: WriteActionKind>(
                 let disabled = *fieldset_disabled || has_attr(attrs, "disabled");
                 match input_type.as_str() {
                     "hidden" => {
-                        if let Some(name) = name {
+                        // Browsers never submit a disabled control,
+                        // hidden included.
+                        if let Some(name) = name.filter(|_| !disabled) {
                             hidden_fields.push((
                                 name.to_string(),
                                 attr(attrs, "value").unwrap_or_default().to_string(),
@@ -868,11 +937,23 @@ pub fn discover_write_form<A: WriteActionKind>(
                     "password" => {
                         return Err(WriteError::PasswordFieldPresent { action });
                     }
-                    "submit" => submit_buttons.push(SubmitButton {
-                        name: name.map(str::to_string),
-                        value: attr(attrs, "value").unwrap_or_default().to_string(),
-                        label: collapse(attr(attrs, "value").unwrap_or("Submit")),
-                    }),
+                    "submit" => {
+                        // A disabled submit button cannot be the
+                        // clicked one (the <button> branch already
+                        // honoured this; <input> did not).
+                        if !disabled && has_submit_override(attrs) {
+                            return Err(submit_override_error(action));
+                        }
+                        if disabled {
+                            skipped_controls += 1;
+                        } else {
+                            submit_buttons.push(SubmitButton {
+                                name: name.map(str::to_string),
+                                value: attr(attrs, "value").unwrap_or_default().to_string(),
+                                label: collapse(attr(attrs, "value").unwrap_or("Submit")),
+                            });
+                        }
+                    }
                     "button" | "reset" => skipped_controls += 1,
                     "image" | "color" | "range" => {
                         return Err(WriteError::UnsupportedControl {
@@ -916,6 +997,7 @@ pub fn discover_write_form<A: WriteActionKind>(
                                 label: option_label,
                                 selected: has_attr(attrs, "checked"),
                                 disabled,
+                                required: is_required(attrs),
                                 group: None,
                             }],
                             accept: None,
@@ -1065,6 +1147,9 @@ pub fn discover_write_form<A: WriteActionKind>(
                     .trim()
                     .to_ascii_lowercase();
                 if button_type == "submit" && !fieldset_disabled && !has_attr(attrs, "disabled") {
+                    if has_submit_override(attrs) {
+                        return Err(submit_override_error(action));
+                    }
                     submit_buttons.push(SubmitButton {
                         name: attr(attrs, "name")
                             .filter(|n| !n.trim().is_empty())
@@ -1079,10 +1164,24 @@ pub fn discover_write_form<A: WriteActionKind>(
         }
     }
 
-    if fields.len() > MAX_WRITE_FIELDS {
+    if fields.len() > MAX_WRITE_FIELDS
+        || hidden_fields.len() > MAX_WRITE_FIELDS
+        || submit_buttons.len() > MAX_WRITE_FIELDS
+    {
         return Err(WriteError::Drift {
             action,
             detail: "form serves too many fields".to_string(),
+        });
+    }
+    // Hidden values travel verbatim; cap their total at discovery
+    // instead of building an over-cap body at prepare time.
+    let hidden_bytes = hidden_fields.iter().fold(0usize, |total, (name, value)| {
+        total.saturating_add(name.len()).saturating_add(value.len())
+    });
+    if hidden_bytes > MAX_WRITE_BODY_BYTES {
+        return Err(WriteError::Drift {
+            action,
+            detail: "form serves too much hidden data".to_string(),
         });
     }
     for field in &fields {
@@ -1096,6 +1195,7 @@ pub fn discover_write_form<A: WriteActionKind>(
         // submittable: loud, capture fixes the label shape.
         // Radio/checkbox groups carry per-option labels instead.
         if field.required
+            && !field.disabled
             && field.label.is_none()
             && !matches!(field.kind, FieldKind::Radio | FieldKind::Checkbox { .. })
         {
@@ -1105,6 +1205,7 @@ pub fn discover_write_form<A: WriteActionKind>(
             });
         }
         if field.required
+            && !field.disabled
             && matches!(field.kind, FieldKind::Select { .. } | FieldKind::Radio)
             && field.options.iter().all(|option| option.disabled)
         {
@@ -1116,6 +1217,18 @@ pub fn discover_write_form<A: WriteActionKind>(
                 ),
             });
         }
+    }
+
+    // No enabled submit control: the served shape is not a
+    // submittable form yet (e.g. a first-step selector page like
+    // half-captured Feedback, or every button disabled).
+    // Inventing an implicit submission would send a POST the
+    // page never offered; loud instead.
+    if submit_buttons.is_empty() {
+        return Err(WriteError::Drift {
+            action,
+            detail: "form serves no enabled submit control; capture required".to_string(),
+        });
     }
 
     let discovered = DiscoveredForm {
@@ -1132,6 +1245,26 @@ pub fn discover_write_form<A: WriteActionKind>(
     };
     A::validate_form(&discovered)?;
     Ok(discovered)
+}
+
+/// `formaction`/`formmethod`/`formenctype` on the clicked submit
+/// control override the form's own target/method/encoding in a
+/// browser. The seam models only the form's, so an enabled submit
+/// control carrying an override is loud drift — posting to the
+/// form action anyway could send the payload somewhere the
+/// served page never pointed this button (or miss where it did).
+fn has_submit_override(attrs: &Attrs) -> bool {
+    ["formaction", "formmethod", "formenctype"]
+        .iter()
+        .any(|key| has_attr(attrs, key))
+}
+
+fn submit_override_error(action: &'static str) -> WriteError {
+    WriteError::Drift {
+        action,
+        detail: "a submit control overrides the form action/method/enctype                  (formaction/formmethod/formenctype); capture required"
+            .to_string(),
+    }
 }
 
 fn is_required(attrs: &Attrs) -> bool {
@@ -1195,6 +1328,130 @@ fn base_field(
     }
 }
 
+type OpenSelect = Option<(Attrs, Vec<FieldOption>, Option<String>, bool)>;
+type OpenOption = Option<(Attrs, String, Option<(String, bool)>)>;
+type OpenTextArea = Option<(Attrs, String, Option<String>, bool)>;
+type OpenButton = Option<(Attrs, String, bool)>;
+type Orphans = Vec<(String, RawControl)>;
+
+/// One `<option>`: the `label` attribute wins over its text as
+/// the shown label (the value still defaults to the text), and a
+/// disabled `<optgroup>` disables every option inside it.
+fn make_option(attrs: &Attrs, text: &str, group: Option<(String, bool)>) -> FieldOption {
+    let text_label = collapse(text);
+    let label = attr(attrs, "label")
+        .map(collapse)
+        .filter(|label| !label.is_empty())
+        .unwrap_or_else(|| text_label.clone());
+    let (group_label, group_disabled) = match group {
+        Some((label, disabled)) => (Some(label), disabled),
+        None => (None, false),
+    };
+    FieldOption {
+        value: attr(attrs, "value")
+            .map(str::to_string)
+            .unwrap_or(text_label),
+        label,
+        selected: has_attr(attrs, "selected"),
+        disabled: has_attr(attrs, "disabled") || group_disabled,
+        required: false,
+        group: group_label,
+    }
+}
+
+/// Place a control: in the open form, or — when it carries a
+/// `form="id"` association naming a different (or no open) form —
+/// as an orphan to attach to that form, as browsers submit it.
+/// Dropping an associated required control would submit without it.
+fn push_control(current: &mut Option<RawForm>, orphans: &mut Orphans, control: RawControl) {
+    let form_attr = match &control {
+        RawControl::Input { attrs, .. }
+        | RawControl::TextArea { attrs, .. }
+        | RawControl::Select { attrs, .. }
+        | RawControl::Button { attrs, .. } => attr(attrs, "form")
+            .filter(|id| !id.trim().is_empty())
+            .map(str::to_string),
+    };
+    match (current.as_mut(), form_attr) {
+        (Some(form), None) => form.controls.push(control),
+        (Some(form), Some(id)) if form.id.as_deref() == Some(id.as_str()) => {
+            form.controls.push(control);
+        }
+        (_, Some(id)) => orphans.push((id, control)),
+        (None, None) => {}
+    }
+}
+
+fn finish_option(open_select: &mut OpenSelect, open_option: &mut OpenOption) {
+    if let Some((attrs, text, group)) = open_option.take()
+        && let Some((_, options, _, _)) = open_select.as_mut()
+    {
+        options.push(make_option(&attrs, &text, group));
+    }
+}
+
+fn finish_select(
+    current: &mut Option<RawForm>,
+    orphans: &mut Orphans,
+    open_select: &mut OpenSelect,
+    open_option: &mut OpenOption,
+    open_group: &mut Option<(String, bool)>,
+) {
+    finish_option(open_select, open_option);
+    *open_group = None;
+    if let Some((attrs, options, wrapping_label, fieldset_disabled)) = open_select.take() {
+        push_control(
+            current,
+            orphans,
+            RawControl::Select {
+                attrs,
+                options,
+                wrapping_label,
+                fieldset_disabled,
+            },
+        );
+    }
+}
+
+/// Close every still-open control into the form. An unclosed
+/// `<select>`/`<textarea>`/`<button>` at `</form>` or EOF is a
+/// real control a browser submits; dropping it would submit the
+/// form without a field the student never saw.
+fn flush_open_controls(
+    current: &mut Option<RawForm>,
+    orphans: &mut Orphans,
+    open_select: &mut OpenSelect,
+    open_option: &mut OpenOption,
+    open_group: &mut Option<(String, bool)>,
+    open_textarea: &mut OpenTextArea,
+    open_button: &mut OpenButton,
+) {
+    finish_select(current, orphans, open_select, open_option, open_group);
+    if let Some((attrs, text, wrapping_label, fieldset_disabled)) = open_textarea.take() {
+        push_control(
+            current,
+            orphans,
+            RawControl::TextArea {
+                attrs,
+                text,
+                wrapping_label,
+                fieldset_disabled,
+            },
+        );
+    }
+    if let Some((attrs, text, fieldset_disabled)) = open_button.take() {
+        push_control(
+            current,
+            orphans,
+            RawControl::Button {
+                attrs,
+                text,
+                fieldset_disabled,
+            },
+        );
+    }
+}
+
 /// Linear scan into raw forms + page-wide `label for=` pairs.
 /// Script/style bodies are already skipped by [`scan`].
 fn scan_forms(html: &str) -> (Vec<RawForm>, Vec<(String, String)>) {
@@ -1202,21 +1459,23 @@ fn scan_forms(html: &str) -> (Vec<RawForm>, Vec<(String, String)>) {
     let mut forms: Vec<RawForm> = Vec::new();
     let mut labels: Vec<(String, String)> = Vec::new();
     let mut current: Option<RawForm> = None;
-    // Wrapping-label stack: (for_id, text-so-far, control indices
+    let mut orphans: Orphans = Vec::new();
+    // Wrapping-label stack: (for_id, text-so-far, control counts
+    // in the open form / orphans when the label opened; controls
     // seen inside are patched on label close by position).
-    let mut label_stack: Vec<(Option<String>, String, usize)> = Vec::new();
+    let mut label_stack: Vec<(Option<String>, String, usize, usize)> = Vec::new();
     let mut fieldset_stack: Vec<bool> = Vec::new();
     // Open select/option/textarea/button text capture.
-    let mut open_select: Option<(Attrs, Vec<FieldOption>, Option<String>, bool)> = None;
-    let mut open_option: Option<(Attrs, String, Option<String>)> = None;
-    let mut open_group: Option<String> = None;
-    let mut open_textarea: Option<(Attrs, String, Option<String>, bool)> = None;
-    let mut open_button: Option<(Attrs, String, bool)> = None;
+    let mut open_select: OpenSelect = None;
+    let mut open_option: OpenOption = None;
+    let mut open_group: Option<(String, bool)> = None;
+    let mut open_textarea: OpenTextArea = None;
+    let mut open_button: OpenButton = None;
 
-    fn wrapping(label_stack: &[(Option<String>, String, usize)]) -> Option<String> {
+    fn wrapping(label_stack: &[(Option<String>, String, usize, usize)]) -> Option<String> {
         label_stack
             .last()
-            .map(|(_, text, _)| collapse(text))
+            .map(|(_, text, _, _)| collapse(text))
             .filter(|text| !text.is_empty())
     }
 
@@ -1224,17 +1483,20 @@ fn scan_forms(html: &str) -> (Vec<RawForm>, Vec<(String, String)>) {
         match event {
             Event::StartTag { name, attrs, .. } => match name.as_str() {
                 "form" => {
-                    if let Some(form) = current.take() {
-                        forms.push(form);
+                    // A nested <form> start tag is ignored by
+                    // browsers: its controls belong to the outer
+                    // form. Splitting it out could turn an outer
+                    // GET form's controls into a submittable POST.
+                    if current.is_none() {
+                        current = Some(RawForm {
+                            action: attr(attrs, "action").map(str::to_string),
+                            method: attr(attrs, "method").map(str::to_string),
+                            enctype: attr(attrs, "enctype").map(str::to_string),
+                            id: attr(attrs, "id").map(str::to_string),
+                            name: attr(attrs, "name").map(str::to_string),
+                            controls: Vec::new(),
+                        });
                     }
-                    current = Some(RawForm {
-                        action: attr(attrs, "action").map(str::to_string),
-                        method: attr(attrs, "method").map(str::to_string),
-                        enctype: attr(attrs, "enctype").map(str::to_string),
-                        id: attr(attrs, "id").map(str::to_string),
-                        name: attr(attrs, "name").map(str::to_string),
-                        controls: Vec::new(),
-                    });
                 }
                 "label" => {
                     let control_count = current.as_ref().map_or(0, |f| f.controls.len());
@@ -1242,21 +1504,35 @@ fn scan_forms(html: &str) -> (Vec<RawForm>, Vec<(String, String)>) {
                         attr(attrs, "for").map(str::to_string),
                         String::new(),
                         control_count,
+                        orphans.len(),
                     ));
                 }
                 "fieldset" => {
                     fieldset_stack.push(has_attr(attrs, "disabled"));
                 }
                 "input" => {
-                    if let Some(form) = current.as_mut() {
-                        form.controls.push(RawControl::Input {
+                    push_control(
+                        &mut current,
+                        &mut orphans,
+                        RawControl::Input {
                             attrs: attrs.clone(),
                             wrapping_label: wrapping(&label_stack),
                             fieldset_disabled: fieldset_stack.iter().any(|disabled| *disabled),
-                        });
-                    }
+                        },
+                    );
                 }
                 "select" => {
+                    // A second <select> while one is open closes
+                    // the first in a browser; never overwrite it.
+                    flush_open_controls(
+                        &mut current,
+                        &mut orphans,
+                        &mut open_select,
+                        &mut open_option,
+                        &mut open_group,
+                        &mut open_textarea,
+                        &mut open_button,
+                    );
                     open_select = Some((
                         attrs.clone(),
                         Vec::new(),
@@ -1265,26 +1541,26 @@ fn scan_forms(html: &str) -> (Vec<RawForm>, Vec<(String, String)>) {
                     ));
                 }
                 "optgroup" => {
-                    open_group = attr(attrs, "label").map(collapse);
+                    finish_option(&mut open_select, &mut open_option);
+                    open_group = Some((
+                        attr(attrs, "label").map(collapse).unwrap_or_default(),
+                        has_attr(attrs, "disabled"),
+                    ));
                 }
                 "option" => {
-                    if let Some((prev_attrs, prev_text, prev_group)) = open_option.take()
-                        && let Some((_, options, _, _)) = open_select.as_mut()
-                    {
-                        let label = collapse(&prev_text);
-                        options.push(FieldOption {
-                            value: attr(&prev_attrs, "value")
-                                .map(str::to_string)
-                                .unwrap_or_else(|| label.clone()),
-                            label,
-                            selected: has_attr(&prev_attrs, "selected"),
-                            disabled: has_attr(&prev_attrs, "disabled"),
-                            group: prev_group,
-                        });
-                    }
+                    finish_option(&mut open_select, &mut open_option);
                     open_option = Some((attrs.clone(), String::new(), open_group.clone()));
                 }
                 "textarea" => {
+                    flush_open_controls(
+                        &mut current,
+                        &mut orphans,
+                        &mut open_select,
+                        &mut open_option,
+                        &mut open_group,
+                        &mut open_textarea,
+                        &mut open_button,
+                    );
                     open_textarea = Some((
                         attrs.clone(),
                         String::new(),
@@ -1293,6 +1569,15 @@ fn scan_forms(html: &str) -> (Vec<RawForm>, Vec<(String, String)>) {
                     ));
                 }
                 "button" => {
+                    flush_open_controls(
+                        &mut current,
+                        &mut orphans,
+                        &mut open_select,
+                        &mut open_option,
+                        &mut open_group,
+                        &mut open_textarea,
+                        &mut open_button,
+                    );
                     open_button = Some((
                         attrs.clone(),
                         String::new(),
@@ -1303,12 +1588,25 @@ fn scan_forms(html: &str) -> (Vec<RawForm>, Vec<(String, String)>) {
             },
             Event::EndTag { name } => match name.as_str() {
                 "form" => {
+                    flush_open_controls(
+                        &mut current,
+                        &mut orphans,
+                        &mut open_select,
+                        &mut open_option,
+                        &mut open_group,
+                        &mut open_textarea,
+                        &mut open_button,
+                    );
                     if let Some(form) = current.take() {
                         forms.push(form);
                     }
+                    // Unclosed label/fieldset state must not leak
+                    // into the next form on the page.
+                    label_stack.clear();
+                    fieldset_stack.clear();
                 }
                 "label" => {
-                    if let Some((for_id, text, control_count)) = label_stack.pop() {
+                    if let Some((for_id, text, control_count, orphan_count)) = label_stack.pop() {
                         let text = collapse(&text);
                         if let Some(for_id) = for_id
                             && !text.is_empty()
@@ -1318,20 +1616,24 @@ fn scan_forms(html: &str) -> (Vec<RawForm>, Vec<(String, String)>) {
                         // Controls inside the label get its full
                         // text (the option label usually follows
                         // the input, so it is only complete now).
-                        if !text.is_empty()
-                            && let Some(form) = current.as_mut()
-                        {
-                            for control in form.controls.iter_mut().skip(control_count) {
-                                match control {
-                                    RawControl::Input { wrapping_label, .. }
-                                    | RawControl::TextArea { wrapping_label, .. }
-                                    | RawControl::Select { wrapping_label, .. } => {
-                                        if wrapping_label.is_none() {
-                                            *wrapping_label = Some(text.clone());
-                                        }
+                        if !text.is_empty() {
+                            let patch = |control: &mut RawControl| match control {
+                                RawControl::Input { wrapping_label, .. }
+                                | RawControl::TextArea { wrapping_label, .. }
+                                | RawControl::Select { wrapping_label, .. } => {
+                                    if wrapping_label.is_none() {
+                                        *wrapping_label = Some(text.clone());
                                     }
-                                    RawControl::Button { .. } => {}
                                 }
+                                RawControl::Button { .. } => {}
+                            };
+                            if let Some(form) = current.as_mut() {
+                                for control in form.controls.iter_mut().skip(control_count) {
+                                    patch(control);
+                                }
+                            }
+                            for (_, control) in orphans.iter_mut().skip(orphan_count) {
+                                patch(control);
                             }
                         }
                     }
@@ -1339,76 +1641,58 @@ fn scan_forms(html: &str) -> (Vec<RawForm>, Vec<(String, String)>) {
                 "fieldset" => {
                     fieldset_stack.pop();
                 }
-                "option" => {
-                    if let Some((attrs, text, group)) = open_option.take()
-                        && let Some((_, options, _, _)) = open_select.as_mut()
-                    {
-                        let label = collapse(&text);
-                        options.push(FieldOption {
-                            value: attr(&attrs, "value")
-                                .map(str::to_string)
-                                .unwrap_or_else(|| label.clone()),
-                            label,
-                            selected: has_attr(&attrs, "selected"),
-                            disabled: has_attr(&attrs, "disabled"),
-                            group,
-                        });
-                    }
+                "option" => finish_option(&mut open_select, &mut open_option),
+                "optgroup" => {
+                    finish_option(&mut open_select, &mut open_option);
+                    open_group = None;
                 }
-                "optgroup" => open_group = None,
-                "select" => {
-                    if let Some((opt_attrs, opt_text, opt_group)) = open_option.take()
-                        && let Some((_, options, _, _)) = open_select.as_mut()
-                    {
-                        let label = collapse(&opt_text);
-                        options.push(FieldOption {
-                            value: attr(&opt_attrs, "value")
-                                .map(str::to_string)
-                                .unwrap_or_else(|| label.clone()),
-                            label,
-                            selected: has_attr(&opt_attrs, "selected"),
-                            disabled: has_attr(&opt_attrs, "disabled"),
-                            group: opt_group,
-                        });
-                    }
-                    if let Some((attrs, options, wrapping_label, disabled)) = open_select.take()
-                        && let Some(form) = current.as_mut()
-                    {
-                        form.controls.push(RawControl::Select {
-                            attrs,
-                            options,
-                            wrapping_label,
-                            fieldset_disabled: disabled,
-                        });
-                    }
-                }
+                "select" => finish_select(
+                    &mut current,
+                    &mut orphans,
+                    &mut open_select,
+                    &mut open_option,
+                    &mut open_group,
+                ),
                 "textarea" => {
-                    if let Some((attrs, text, wrapping_label, disabled)) = open_textarea.take()
-                        && let Some(form) = current.as_mut()
+                    if let Some((attrs, text, wrapping_label, fieldset_disabled)) =
+                        open_textarea.take()
                     {
-                        form.controls.push(RawControl::TextArea {
-                            attrs,
-                            text,
-                            wrapping_label,
-                            fieldset_disabled: disabled,
-                        });
+                        push_control(
+                            &mut current,
+                            &mut orphans,
+                            RawControl::TextArea {
+                                attrs,
+                                text,
+                                wrapping_label,
+                                fieldset_disabled,
+                            },
+                        );
                     }
                 }
                 "button" => {
-                    if let Some((attrs, text, disabled)) = open_button.take()
-                        && let Some(form) = current.as_mut()
-                    {
-                        form.controls.push(RawControl::Button {
-                            attrs,
-                            text,
-                            fieldset_disabled: disabled,
-                        });
+                    if let Some((attrs, text, fieldset_disabled)) = open_button.take() {
+                        push_control(
+                            &mut current,
+                            &mut orphans,
+                            RawControl::Button {
+                                attrs,
+                                text,
+                                fieldset_disabled,
+                            },
+                        );
                     }
                 }
                 _ => {}
             },
             Event::Text(text) => {
-                if let Some((_, label_text, _)) = label_stack.last_mut() {
+                // Option/textarea/button text is the control's
+                // own content, not its wrapping label: including
+                // it would label a select with all its options.
+                if open_select.is_none()
+                    && open_textarea.is_none()
+                    && open_button.is_none()
+                    && let Some((_, label_text, _, _)) = label_stack.last_mut()
+                {
                     label_text.push_str(text);
                     label_text.push(' ');
                 }
@@ -1424,8 +1708,27 @@ fn scan_forms(html: &str) -> (Vec<RawForm>, Vec<(String, String)>) {
             }
         }
     }
+    flush_open_controls(
+        &mut current,
+        &mut orphans,
+        &mut open_select,
+        &mut open_option,
+        &mut open_group,
+        &mut open_textarea,
+        &mut open_button,
+    );
     if let Some(form) = current.take() {
         forms.push(form);
+    }
+    // Attach form="id" controls to the form they name (first
+    // match, as browsers resolve duplicate ids).
+    for (form_id, control) in orphans {
+        if let Some(form) = forms
+            .iter_mut()
+            .find(|form| form.id.as_deref() == Some(form_id.as_str()))
+        {
+            form.controls.push(control);
+        }
     }
     (forms, labels)
 }
@@ -1523,28 +1826,38 @@ impl<A: WriteActionKind> DiscoveredForm<A> {
         }
 
         // Submit button: exactly the clicked one, as a browser
-        // sends it. Several named buttons = the draft must say
-        // which; one named button is included; unnamed/none
-        // sends nothing extra.
-        let named_buttons: Vec<&SubmitButton> = self
-            .submit_buttons
-            .iter()
-            .filter(|button| button.name.is_some())
-            .collect();
+        // sends it. More than one served button (named or not) =
+        // the draft must say which named one was tapped; guessing
+        // the only named one could send e.g. Delete's value when
+        // an unnamed Save was tapped. Two buttons sharing one
+        // name with different values cannot be told apart by
+        // name at all: loud, never first-match.
         let chosen_button: Option<&SubmitButton> = match &draft.submit_button {
-            Some(name) => Some(
-                named_buttons
+            Some(name) => {
+                let matches: Vec<&SubmitButton> = self
+                    .submit_buttons
                     .iter()
-                    .copied()
-                    .find(|button| button.name.as_deref() == Some(name.as_str()))
-                    .ok_or_else(|| WriteError::UnknownSubmitButton {
-                        action,
-                        name: name.clone(),
-                    })?,
-            ),
-            None => match named_buttons.as_slice() {
+                    .filter(|button| button.name.as_deref() == Some(name.as_str()))
+                    .collect();
+                match matches.as_slice() {
+                    [] => {
+                        return Err(WriteError::UnknownSubmitButton {
+                            action,
+                            name: name.clone(),
+                        });
+                    }
+                    [only] => Some(*only),
+                    many => {
+                        return Err(WriteError::SubmitButtonChoiceRequired {
+                            action,
+                            count: many.len(),
+                        });
+                    }
+                }
+            }
+            None => match self.submit_buttons.as_slice() {
                 [] => None,
-                [only] => Some(*only),
+                [only] => Some(only),
                 many => {
                     return Err(WriteError::SubmitButtonChoiceRequired {
                         action,
@@ -1583,6 +1896,26 @@ fn build_request<A: WriteActionKind>(
 ) -> Result<Request, WriteError> {
     let action = A::DESCRIPTOR.menu_label;
     let mut request = if form.multipart {
+        // A part name carrying a quote/control cannot be written
+        // into Content-Disposition as served; stripping characters
+        // would silently send a different field name than the
+        // summary showed. Loud instead.
+        let bad_name = parts.iter().any(|part| {
+            let name = match part {
+                Part::Text { name, .. } | Part::File { name, .. } | Part::EmptyFile { name } => {
+                    name
+                }
+            };
+            name.chars().any(|c| c.is_control() || c == '"')
+        });
+        if bad_name {
+            return Err(WriteError::Drift {
+                action,
+                detail: "a field name cannot be represented in a multipart body; \
+                         capture required"
+                    .to_string(),
+            });
+        }
         let boundary = pick_boundary(&parts);
         let mut body: Vec<u8> = Vec::new();
         for part in &parts {
@@ -1639,15 +1972,21 @@ fn build_request<A: WriteActionKind>(
             retry: false,
         }
     } else {
-        let pairs: Vec<(String, String)> = parts
-            .into_iter()
-            .map(|part| match part {
-                Part::Text { name, value } => (name, value),
-                // File parts cannot exist here: discovery refuses
-                // file fields in non-multipart forms.
-                Part::File { name, .. } | Part::EmptyFile { name } => (name, String::new()),
-            })
-            .collect();
+        // File parts cannot exist here (discovery refuses file
+        // fields in non-multipart forms); if one ever did, refuse
+        // loudly rather than silently sending an empty value.
+        let mut pairs: Vec<(String, String)> = Vec::with_capacity(parts.len());
+        for part in parts {
+            match part {
+                Part::Text { name, value } => pairs.push((name, value)),
+                Part::File { .. } | Part::EmptyFile { .. } => {
+                    return Err(WriteError::Drift {
+                        action,
+                        detail: "file part in a non-multipart form; capture required".to_string(),
+                    });
+                }
+            }
+        }
         let refs: Vec<(&str, &str)> = pairs
             .iter()
             .map(|(name, value)| (name.as_str(), value.as_str()))
@@ -1668,19 +2007,41 @@ fn build_request<A: WriteActionKind>(
 
 /// Deterministic boundary that does not occur in any part.
 fn pick_boundary(parts: &[Part]) -> String {
-    let mut candidate = "----mitaoe-mate-write-boundary".to_string();
-    loop {
+    // The boundary must not occur anywhere in the body it
+    // delimits — part names and file names included, not just
+    // values/file bytes. Candidates stay bounded (RFC 2046 caps
+    // a boundary at 70 chars): a crafted file full of the base
+    // string plus a long run of one repeated character must not
+    // push the candidate past the cap.
+    for attempt in 0u32.. {
+        let candidate = if attempt == 0 {
+            "----mitaoe-mate-write-boundary".to_string()
+        } else {
+            format!("----mitaoe-mate-write-boundary-{attempt}")
+        };
         let needle = candidate.as_bytes();
         let collides = parts.iter().any(|part| match part {
-            Part::Text { value, .. } => contains_bytes(value.as_bytes(), needle),
-            Part::File { bytes, .. } => contains_bytes(bytes, needle),
-            Part::EmptyFile { .. } => false,
+            Part::Text { name, value } => {
+                contains_bytes(name.as_bytes(), needle)
+                    || contains_bytes(value.as_bytes(), needle)
+            }
+            Part::File {
+                name,
+                file_name,
+                bytes,
+                ..
+            } => {
+                contains_bytes(name.as_bytes(), needle)
+                    || contains_bytes(file_name.as_bytes(), needle)
+                    || contains_bytes(bytes, needle)
+            }
+            Part::EmptyFile { name } => contains_bytes(name.as_bytes(), needle),
         });
         if !collides {
             return candidate;
         }
-        candidate.push('x');
     }
+    unreachable!("boundary attempts are unbounded")
 }
 
 fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
@@ -1694,6 +2055,18 @@ fn disposition_escape(raw: &str) -> String {
     raw.chars()
         .filter(|c| !c.is_control() && *c != '"')
         .collect()
+}
+
+/// The served option for a chosen value, preferring an enabled
+/// one when a value is served twice (disabled + enabled): the
+/// student can only have picked the enabled row, and its label
+/// is the one the summary must show.
+fn find_option<'a>(field: &'a WriteField, value: &str) -> Option<&'a FieldOption> {
+    field
+        .options
+        .iter()
+        .find(|option| option.value == value && !option.disabled)
+        .or_else(|| field.options.iter().find(|option| option.value == value))
 }
 
 /// Validate one field's draft value (or served default) and
@@ -1715,10 +2088,6 @@ fn build_field_parts<A: WriteActionKind>(
         label: label.clone(),
     };
 
-    if field.pattern.is_some() && value.is_some() {
-        return Err(WriteError::UnsupportedConstraint { action, label });
-    }
-
     match &field.kind {
         FieldKind::Text { .. } | FieldKind::TextArea => {
             let text = match value {
@@ -1726,15 +2095,25 @@ fn build_field_parts<A: WriteActionKind>(
                 Some(_) => return Err(wrong_kind()),
                 None => field.prefilled.clone().unwrap_or_default(),
             };
-            if field.read_only
-                && let Some(served) = &field.prefilled
-                && &text != served
-            {
+            // Read-only means the served value (empty when none
+            // was served) is the only submittable one.
+            if field.read_only && text != field.prefilled.clone().unwrap_or_default() {
                 return Err(WriteError::ConstraintViolated {
                     action,
                     label,
                     constraint: "field is read-only as served".to_string(),
                 });
+            }
+            // A served pattern this build cannot evaluate refuses
+            // any non-empty effective value — including a served
+            // prefill the draft merely omitted. (Pattern applies
+            // to text inputs; browsers ignore it elsewhere, and
+            // an empty value is pattern-valid.)
+            if matches!(field.kind, FieldKind::Text { .. })
+                && field.pattern.is_some()
+                && !text.is_empty()
+            {
+                return Err(WriteError::UnsupportedConstraint { action, label });
             }
             if field.required && text.is_empty() {
                 return Err(missing());
@@ -1769,7 +2148,7 @@ fn build_field_parts<A: WriteActionKind>(
             if let FieldKind::Text { input_type } = &field.kind
                 && !text.is_empty()
             {
-                validate_text_format::<A>(input_type, &text, &label)?;
+                validate_text_format::<A>(field, input_type, &text, &label)?;
             }
             Ok((
                 vec![Part::Text {
@@ -1794,10 +2173,11 @@ fn build_field_parts<A: WriteActionKind>(
                     return Err(missing());
                 }
                 // Optional, nothing selected as served: a browser
-                // submits the first option for select, nothing
-                // for radio.
+                // submits the first selectable option for select
+                // (a disabled first option is not selectable),
+                // nothing for radio.
                 if matches!(field.kind, FieldKind::Select { .. })
-                    && let Some(first) = field.options.first()
+                    && let Some(first) = field.options.iter().find(|option| !option.disabled)
                 {
                     return Ok((
                         vec![Part::Text {
@@ -1809,11 +2189,8 @@ fn build_field_parts<A: WriteActionKind>(
                 }
                 return Ok((Vec::new(), String::new()));
             };
-            let option = field
-                .options
-                .iter()
-                .find(|option| option.value == chosen)
-                .ok_or_else(|| WriteError::ChoiceNotServed {
+            let option =
+                find_option(field, &chosen).ok_or_else(|| WriteError::ChoiceNotServed {
                     action,
                     label: label.clone(),
                 })?;
@@ -1843,17 +2220,45 @@ fn build_field_parts<A: WriteActionKind>(
                     .map(|option| option.value.clone())
                     .collect(),
             };
-            if field.required && chosen.is_empty() {
+            // Required means at least one real choice: a lone
+            // empty placeholder value does not satisfy it (the
+            // single-choice branch already refused that).
+            if field.required && chosen.iter().all(|choice| choice.is_empty()) {
                 return Err(missing());
+            }
+            // Checkbox required is per-control in HTML: every
+            // enabled required checkbox must itself be checked.
+            // The merged group flag alone would let one ticked box
+            // satisfy a second required declaration.
+            if matches!(field.kind, FieldKind::Checkbox { .. })
+                && field.options.iter().any(|option| {
+                    option.required && !option.disabled && !chosen.contains(&option.value)
+                })
+            {
+                return Err(missing());
+            }
+            // A draft naming the same value twice would send the
+            // field twice for one ticked box: refuse, never
+            // silently dedupe. (Served selected defaults are the
+            // ERP's own shape and travel as served.)
+            if value.is_some() {
+                let mut seen: Vec<&str> = Vec::with_capacity(chosen.len());
+                for choice in &chosen {
+                    if seen.contains(&choice.as_str()) {
+                        return Err(WriteError::ConstraintViolated {
+                            action,
+                            label: label.clone(),
+                            constraint: "the same choice was selected twice".to_string(),
+                        });
+                    }
+                    seen.push(choice.as_str());
+                }
             }
             let mut parts = Vec::new();
             let mut displays = Vec::new();
             for choice in &chosen {
-                let option = field
-                    .options
-                    .iter()
-                    .find(|option| &option.value == choice)
-                    .ok_or_else(|| WriteError::ChoiceNotServed {
+                let option =
+                    find_option(field, choice).ok_or_else(|| WriteError::ChoiceNotServed {
                         action,
                         label: label.clone(),
                     })?;
@@ -1872,16 +2277,17 @@ fn build_field_parts<A: WriteActionKind>(
             let checked = match value {
                 Some(FieldValue::Checked(checked)) => *checked,
                 Some(FieldValue::Choice(choice)) => {
-                    // Accept the served option value as "checked".
-                    field
-                        .options
-                        .iter()
-                        .any(|option| &option.value == choice)
-                        .then_some(true)
-                        .ok_or_else(|| WriteError::ChoiceNotServed {
-                            action,
-                            label: label.clone(),
-                        })?
+                    // Accept the served (enabled) option value as
+                    // "checked"; a disabled option cannot be ticked.
+                    match find_option(field, choice) {
+                        Some(option) if !option.disabled => true,
+                        _ => {
+                            return Err(WriteError::ChoiceNotServed {
+                                action,
+                                label: label.clone(),
+                            });
+                        }
+                    }
                 }
                 Some(_) => return Err(wrong_kind()),
                 None => field.options.iter().any(|option| option.selected),
@@ -1986,8 +2392,29 @@ fn build_file_part<A: WriteActionKind>(
             action,
             label: label.clone(),
         })?;
+    // Normalise "type/subtype; parameters" to the bare mime type
+    // a browser sends for a picked file. A value that is not
+    // exactly token/token (e.g. a bare "pdf") is not a mime type:
+    // it must neither satisfy the served accept list nor travel
+    // as a bogus Content-Type header.
+    let normalised_mime = file
+        .content_type
+        .as_deref()
+        .map(|mime| mime.split(';').next().unwrap_or_default().trim())
+        .filter(|mime| {
+            let token = |part: &str| {
+                !part.is_empty()
+                    && part.chars().all(|c| {
+                        c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '+' | '_')
+                    })
+            };
+            match mime.split_once('/') {
+                Some((kind, subtype)) => token(kind) && token(subtype),
+                None => false,
+            }
+        });
     if let Some(accept) = &field.accept
-        && !accept_matches(accept, &file_name, file.content_type.as_deref())
+        && !accept_matches(accept, &file_name, normalised_mime)
     {
         return Err(WriteError::FileTypeNotAccepted {
             action,
@@ -1995,16 +2422,7 @@ fn build_file_part<A: WriteActionKind>(
             accept: accept.clone(),
         });
     }
-    let content_type = file
-        .content_type
-        .as_deref()
-        .map(str::trim)
-        .filter(|mime| {
-            !mime.is_empty()
-                && mime
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '-' | '.' | '+' | '_'))
-        })
+    let content_type = normalised_mime
         .unwrap_or("application/octet-stream")
         .to_string();
     let display = format!("{file_name} ({} bytes)", file.bytes.len());
@@ -2039,29 +2457,93 @@ fn sanitise_file_name(raw: &str) -> Option<String> {
 /// mime tokens match the picked file's type (exact or `type/*`).
 fn accept_matches(accept: &str, file_name: &str, content_type: Option<&str>) -> bool {
     let lower_name = file_name.to_ascii_lowercase();
+    // A picked file's type may carry parameters; compare bare.
+    let mime = content_type.map(|mime| {
+        mime.split(';')
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase()
+    });
     accept.split(',').map(str::trim).any(|token| {
         if token.is_empty() {
             return false;
         }
-        if let Some(extension) = token.strip_prefix('.') {
-            return lower_name.ends_with(&format!(".{}", extension.to_ascii_lowercase()));
+        if token == "*/*" || token == "*" {
+            return true;
         }
-        let Some(mime) = content_type else {
+        if let Some(extension) = token.strip_prefix('.') {
+            // A bare "." token matches nothing a browser would.
+            return !extension.is_empty()
+                && lower_name.ends_with(&format!(".{}", extension.to_ascii_lowercase()));
+        }
+        let Some(mime) = &mime else {
             return false;
         };
-        let mime = mime.trim().to_ascii_lowercase();
         let token = token.to_ascii_lowercase();
         if let Some(prefix) = token.strip_suffix("/*") {
             mime.starts_with(&format!("{prefix}/"))
         } else {
-            mime == token
+            mime == &token
         }
     })
 }
 
-/// Light format checks for typed inputs a browser would block.
-/// Anything stricter is capture's job, not a guess here.
+/// A real calendar date in `YYYY-MM-DD` shape, as (y, m, d).
+fn parse_date(text: &str) -> Option<(u32, u32, u32)> {
+    let bytes = text.as_bytes();
+    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+        return None;
+    }
+    let digits = |part: &str| -> Option<u32> {
+        part.chars()
+            .all(|c| c.is_ascii_digit())
+            .then(|| part.parse().ok())
+            .flatten()
+    };
+    let (year, month, day) = (
+        digits(text.get(0..4)?)?,
+        digits(text.get(5..7)?)?,
+        digits(text.get(8..10)?)?,
+    );
+    if year == 0 || !(1..=12).contains(&month) {
+        return None;
+    }
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days = match month {
+        2 if leap => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    };
+    (1..=days).contains(&day).then_some((year, month, day))
+}
+
+fn valid_time(text: &str) -> bool {
+    let (main, fraction_ok) = match text.split_once('.') {
+        Some((main, fraction)) => (
+            main,
+            !fraction.is_empty() && fraction.chars().all(|c| c.is_ascii_digit()),
+        ),
+        None => (text, true),
+    };
+    let parts: Vec<&str> = main.split(':').collect();
+    let two_digits = |part: &str, max: u32| {
+        part.len() == 2
+            && part.chars().all(|c| c.is_ascii_digit())
+            && part.parse::<u32>().is_ok_and(|value| value <= max)
+    };
+    fraction_ok
+        && (parts.len() == 2 || parts.len() == 3)
+        && two_digits(parts[0], 23)
+        && two_digits(parts[1], 59)
+        && (parts.len() == 2 || two_digits(parts[2], 59))
+}
+
+/// Format + served min/max checks for typed inputs a browser
+/// would block. Anything stricter is capture's job, not a guess.
 fn validate_text_format<A: WriteActionKind>(
+    field: &WriteField,
     input_type: &str,
     text: &str,
     label: &str,
@@ -2074,22 +2556,112 @@ fn validate_text_format<A: WriteActionKind>(
     };
     match input_type {
         "number" => {
-            if text.parse::<f64>().is_err() {
-                return Err(violated("served as a number field"));
+            // f64 parsing alone accepts NaN/inf spellings a
+            // browser number field can never hold.
+            let value: f64 = text
+                .parse()
+                .ok()
+                .filter(|value: &f64| value.is_finite())
+                .ok_or_else(|| violated("served as a number field"))?;
+            if let Some(min) = field.min.as_deref().and_then(|min| min.parse::<f64>().ok())
+                && min.is_finite()
+                && value < min
+            {
+                return Err(violated("below the served minimum"));
+            }
+            if let Some(max) = field.max.as_deref().and_then(|max| max.parse::<f64>().ok())
+                && max.is_finite()
+                && value > max
+            {
+                return Err(violated("above the served maximum"));
             }
         }
         "date" => {
-            let parts: Vec<&str> = text.split('-').collect();
-            let ok = parts.len() == 3
-                && parts
-                    .iter()
-                    .all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit()));
-            if !ok {
-                return Err(violated("served as a date field (YYYY-MM-DD)"));
+            let date =
+                parse_date(text).ok_or_else(|| violated("served as a date field (YYYY-MM-DD)"))?;
+            if let Some(min) = field.min.as_deref().and_then(parse_date)
+                && date < min
+            {
+                return Err(violated("before the served minimum date"));
+            }
+            if let Some(max) = field.max.as_deref().and_then(parse_date)
+                && date > max
+            {
+                return Err(violated("after the served maximum date"));
             }
         }
-        "email" if !text.contains('@') => {
-            return Err(violated("served as an email field"));
+        "month" => {
+            let valid = text.len() == 7
+                && text.as_bytes()[4] == b'-'
+                && text[..4].chars().all(|c| c.is_ascii_digit())
+                && text[5..]
+                    .parse::<u32>()
+                    .is_ok_and(|month| (1..=12).contains(&month));
+            if !valid {
+                return Err(violated("served as a month field (YYYY-MM)"));
+            }
+        }
+        "week" => {
+            let valid = text.len() == 8
+                && text.as_bytes()[4] == b'-'
+                && text.as_bytes()[5] == b'W'
+                && text[..4].chars().all(|c| c.is_ascii_digit())
+                && text[6..]
+                    .parse::<u32>()
+                    .is_ok_and(|week| (1..=53).contains(&week));
+            if !valid {
+                return Err(violated("served as a week field (YYYY-Www)"));
+            }
+        }
+        "time" => {
+            if !valid_time(text) {
+                return Err(violated("served as a time field (HH:MM)"));
+            }
+        }
+        "datetime-local" => {
+            let valid = text
+                .split_once('T')
+                .is_some_and(|(date, time)| parse_date(date).is_some() && valid_time(time));
+            if !valid {
+                return Err(violated("served as a date-time field"));
+            }
+        }
+        "email" => {
+            let valid = !text.chars().any(|c| c.is_whitespace() || c.is_control())
+                && match text.split_once('@') {
+                    Some((local, domain)) => {
+                        !local.is_empty()
+                            && !domain.is_empty()
+                            && !domain.contains('@')
+                            && domain.split('.').all(|part| {
+                                !part.is_empty()
+                                    && !part.starts_with('-')
+                                    && !part.ends_with('-')
+                                    && part.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+                            })
+                    }
+                    None => false,
+                };
+            if !valid {
+                return Err(violated("served as an email field"));
+            }
+        }
+        "url" => {
+            let valid = !text.chars().any(|c| c.is_whitespace() || c.is_control())
+                && text.split_once(':').is_some_and(|(scheme, rest)| {
+                    !scheme.is_empty()
+                        && scheme
+                            .chars()
+                            .next()
+                            .is_some_and(|c| c.is_ascii_alphabetic())
+                        && scheme
+                            .chars()
+                            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+                        && !rest.is_empty()
+                });
+            if !valid {
+                return Err(violated("served as a URL field"));
+            }
         }
         _ => {}
     }
@@ -2371,7 +2943,9 @@ pub const WRITE_REGISTRY: &[WriteRegistryEntry] = &[
 pub fn visible_write_registry(menu: &MenuMap) -> Vec<&'static WriteRegistryEntry> {
     WRITE_REGISTRY
         .iter()
-        .filter(|entry| entry.visible_in(menu))
+        // Defence in depth: a payment label must never be offered
+        // even if one were ever added to the registry by mistake.
+        .filter(|entry| !entry.descriptor.is_payment_excluded() && entry.visible_in(menu))
         .collect()
 }
 
@@ -2380,7 +2954,7 @@ pub fn visible_write_registry(menu: &MenuMap) -> Vec<&'static WriteRegistryEntry
 pub fn visible_write_action_seams(menu: &MenuMap) -> Vec<&'static WriteActionSeam> {
     WRITE_ACTION_SEAMS
         .iter()
-        .filter(|seam| seam.visible_in(menu))
+        .filter(|seam| !seam.descriptor.is_payment_excluded() && seam.visible_in(menu))
         .collect()
 }
 
@@ -2796,5 +3370,305 @@ mod tests {
             confirmation.summary().submit_button_label.as_deref(),
             Some("Send")
         );
+        // One named + one unnamed button is still a choice: the
+        // unnamed one might be what was tapped.
+        let html = r#"<form method="post" action="/enc-mock/s">
+          <label>Mock Purpose <input type="text" name="fld_purpose" required></label>
+          <input type="submit" value="Save">
+          <input type="submit" name="fld_send" value="Send">
+        </form>"#;
+        let form = discover(html).expect("form");
+        let mut draft = Draft::new();
+        draft.set_text("fld_purpose", "mock purpose");
+        assert!(matches!(
+            form.prepare(draft, WriteMode::Real, NOW),
+            Err(WriteError::SubmitButtonChoiceRequired { count: 2, .. })
+        ));
+        // Two buttons sharing one name cannot be told apart.
+        let html = r#"<form method="post" action="/enc-mock/s">
+          <label>Mock Purpose <input type="text" name="fld_purpose" required></label>
+          <input type="submit" name="fld_act" value="Save">
+          <input type="submit" name="fld_act" value="Delete">
+        </form>"#;
+        let form = discover(html).expect("form");
+        let mut draft = Draft::new();
+        draft.set_text("fld_purpose", "mock purpose");
+        draft.set_submit_button("fld_act");
+        assert!(matches!(
+            form.prepare(draft, WriteMode::Real, NOW),
+            Err(WriteError::SubmitButtonChoiceRequired { count: 2, .. })
+        ));
+    }
+
+    #[test]
+    fn debug_never_carries_typed_or_prefilled_values() {
+        let form = discover(generic_form_html()).expect("form");
+        let note = form.field("fld_note").expect("note");
+        assert!(!format!("{note:?}").contains("prefilled note"));
+        assert_eq!(
+            note.label.as_deref(),
+            Some("Mock Note"),
+            "textarea content is not its wrapping label"
+        );
+        let confirmation = form
+            .prepare(filled_draft(), WriteMode::Real, NOW)
+            .expect("prepare");
+        let shown = format!("{:?} {:?}", confirmation.summary(), confirmation);
+        assert!(!shown.contains("mock purpose"), "{shown}");
+        let file = UploadFile {
+            file_name: "secret-document.pdf".to_string(),
+            content_type: None,
+            bytes: vec![1, 2, 3],
+        };
+        assert!(!format!("{file:?}").contains("secret-document"));
+    }
+
+    #[tokio::test]
+    async fn disabled_hidden_and_submit_never_travel() {
+        let html = r#"<form method="post" action="/enc-mock/s">
+          <input type="hidden" name="fld_token" value="live-token">
+          <input type="hidden" name="fld_dead" value="dead-token" disabled>
+          <label>Mock Purpose <input type="text" name="fld_purpose" required></label>
+          <input type="submit" name="fld_dead_btn" value="Delete" disabled>
+          <input type="submit" name="fld_send" value="Send">
+        </form>"#;
+        let form = discover(html).expect("form");
+        assert_eq!(form.hidden_field_count(), 1);
+        assert_eq!(form.submit_buttons.len(), 1);
+        let mut draft = Draft::new();
+        draft.set_text("fld_purpose", "mock purpose");
+        let session = MockWriteSession::new();
+        session.push_html(200, "<p>ok</p>");
+        form.prepare(draft, WriteMode::Real, NOW)
+            .expect("prepare")
+            .submit(&session, NOW)
+            .await
+            .expect("submit");
+        assert_eq!(
+            session.only_body(),
+            "fld_token=live-token&fld_purpose=mock+purpose&fld_send=Send"
+        );
+    }
+
+    #[test]
+    fn empty_action_still_requires_on_pin_page_url() {
+        let html = r#"<form method="post">
+          <label>Mock Purpose <input type="text" name="fld_purpose" required></label>
+          <input type="submit" value="Send">
+        </form>"#;
+        assert!(matches!(
+            discover_write_form::<bonafide::Bonafide>(
+                html,
+                "https://evil.example/steal",
+                &Origin::erp()
+            ),
+            Err(WriteError::OffPinAction { .. })
+        ));
+        assert!(discover(html).is_ok());
+    }
+
+    #[test]
+    fn scanner_keeps_unclosed_nested_and_associated_controls() {
+        // Unclosed select at </form>, disabled optgroup, and a
+        // form="id" control outside the form element.
+        let html = r#"<form id="mockForm" method="post" action="/enc-mock/s">
+          <label>Mock Choice <select name="fld_choice" required>
+            <optgroup label="Closed" disabled>
+              <option value="opt_closed">Closed Option</option>
+            </optgroup>
+            <option value="opt_open" label="Open Label">Open Text</option>
+          <input type="submit" value="Send">
+        </form>
+        <label>Mock Extra <input type="text" name="fld_extra" form="mockForm"></label>"#;
+        let form = discover(html).expect("form");
+        let choice = form.field("fld_choice").expect("unclosed select kept");
+        assert_eq!(choice.label.as_deref(), Some("Mock Choice"));
+        assert!(choice.options[0].disabled, "optgroup disabled");
+        assert_eq!(choice.options[1].label, "Open Label");
+        assert!(form.field("fld_extra").is_some(), "form= control attached");
+        let mut draft = Draft::new();
+        draft.set_choice("fld_choice", "opt_closed");
+        assert!(form.prepare(draft, WriteMode::Real, NOW).is_err());
+
+        // A nested form start is ignored: outer GET wins, so no
+        // POST form is discovered from the inner tag.
+        let nested = r#"<form method="get" action="/enc-mock/search">
+          <form method="post" action="/enc-mock/s">
+          <label>Mock Purpose <input type="text" name="fld_purpose" required></label>
+        </form>"#;
+        assert!(matches!(
+            discover(nested),
+            Err(WriteError::NoPostForm { .. })
+        ));
+    }
+
+    #[test]
+    fn readonly_pattern_and_typed_constraints_are_enforced() {
+        // Read-only with no served value cannot be filled in.
+        let html = r#"<form method="post" action="/enc-mock/s">
+          <label>Mock Code <input type="text" name="fld_code" readonly></label>
+          <input type="submit" value="Send">
+        </form>"#;
+        let form = discover(html).expect("form");
+        let mut draft = Draft::new();
+        draft.set_text("fld_code", "forged");
+        assert!(form.prepare(draft, WriteMode::Real, NOW).is_err());
+
+        // Pattern refuses a served prefill even when omitted.
+        let html = r#"<form method="post" action="/enc-mock/s">
+          <label>Mock Code <input type="text" name="fld_code" pattern="[0-9]+" value="123"></label>
+          <input type="submit" value="Send">
+        </form>"#;
+        let form = discover(html).expect("form");
+        assert!(matches!(
+            form.prepare(Draft::new(), WriteMode::Real, NOW),
+            Err(WriteError::UnsupportedConstraint { .. })
+        ));
+
+        // Number finiteness + served min/max; real calendar dates.
+        let html = r#"<form method="post" action="/enc-mock/s">
+          <label>Mock Count <input type="number" name="fld_count" min="2" max="5" required></label>
+          <label>Mock Day <input type="date" name="fld_day" min="2027-01-01" required></label>
+          <input type="submit" value="Send">
+        </form>"#;
+        let form = discover(html).expect("form");
+        for (count, day) in [
+            ("NaN", "2027-02-01"),
+            ("inf", "2027-02-01"),
+            ("1", "2027-02-01"),
+            ("6", "2027-02-01"),
+            ("3", "2027-02-31"),
+            ("3", "2026-12-31"),
+            ("3", "2027-2-01"),
+        ] {
+            let mut draft = Draft::new();
+            draft.set_text("fld_count", count);
+            draft.set_text("fld_day", day);
+            assert!(
+                form.prepare(draft, WriteMode::Real, NOW).is_err(),
+                "{count} {day} must refuse"
+            );
+        }
+        let mut draft = Draft::new();
+        draft.set_text("fld_count", "3");
+        draft.set_text("fld_day", "2028-02-29");
+        assert!(form.prepare(draft, WriteMode::Real, NOW).is_ok());
+    }
+
+    #[test]
+    fn multiple_choice_duplicates_and_empty_required_refuse() {
+        let html = r#"<form method="post" action="/enc-mock/s">
+          <label>Mock Picks <select name="fld_picks" multiple required>
+            <option value="">-- Select --</option>
+            <option value="a">A</option>
+            <option value="b">B</option>
+          </select></label>
+          <input type="submit" value="Send">
+        </form>"#;
+        let form = discover(html).expect("form");
+        for picks in [vec!["".to_string()], vec!["a".into(), "a".into()]] {
+            let mut draft = Draft::new();
+            draft.set_choices("fld_picks", picks);
+            assert!(form.prepare(draft, WriteMode::Real, NOW).is_err());
+        }
+        let mut draft = Draft::new();
+        draft.set_choices("fld_picks", vec!["a".into(), "b".into()]);
+        assert!(form.prepare(draft, WriteMode::Real, NOW).is_ok());
+    }
+
+    #[tokio::test]
+    async fn future_prepared_confirmation_is_stale_and_408_is_unknown() {
+        let form = discover(generic_form_html()).expect("form");
+        let session = MockWriteSession::new();
+        let error = form
+            .prepare(filled_draft(), WriteMode::Real, NOW + 10_000)
+            .expect("prepare")
+            .submit(&session, NOW)
+            .await
+            .expect_err("future confirmation is stale");
+        assert!(matches!(error, WriteError::ConfirmationStale { .. }));
+        assert_eq!(session.request_count(), 0);
+
+        let session = MockWriteSession::new();
+        session.push_html(408, "<p>timeout</p>");
+        let outcome = form
+            .prepare(filled_draft(), WriteMode::Real, NOW)
+            .expect("prepare")
+            .submit(&session, NOW)
+            .await
+            .expect("submit");
+        assert_eq!(outcome, WriteOutcome::OutcomeUnknown);
+    }
+
+    #[test]
+    fn no_submit_and_submit_overrides_are_loud() {
+        // No submit control at all: never invent a submission.
+        assert!(matches!(
+            discover(
+                "<form method='post' action='/enc-mock/s'>                 <label>Mock Purpose <input type='text' name='fld_purpose' required></label></form>"
+            ),
+            Err(WriteError::Drift { .. })
+        ));
+        // Only a disabled submit control: same.
+        assert!(matches!(
+            discover(
+                "<form method='post' action='/enc-mock/s'>                 <label>Mock Purpose <input type='text' name='fld_purpose' required></label>                 <input type='submit' value='Send' disabled></form>"
+            ),
+            Err(WriteError::Drift { .. })
+        ));
+        // formaction/formmethod/formenctype on an enabled submit
+        // control override the form in a browser: loud, whether
+        // the override points off-pin or elsewhere on-pin.
+        for html in [
+            "<form method='post' action='/enc-mock/s'>             <label>Mock Purpose <input type='text' name='fld_purpose' required></label>             <input type='submit' value='Send' formaction='https://evil.example/steal'></form>",
+            "<form method='post' action='/enc-mock/s'>             <label>Mock Purpose <input type='text' name='fld_purpose' required></label>             <button type='submit' formaction='/enc-mock/other'>Send</button></form>",
+            "<form method='post' action='/enc-mock/s'>             <label>Mock Purpose <input type='text' name='fld_purpose' required></label>             <input type='submit' value='Send' formmethod='get'></form>",
+            "<form method='post' action='/enc-mock/s'>             <label>Mock Purpose <input type='text' name='fld_purpose' required></label>             <input type='submit' value='Send' formenctype='text/plain'></form>",
+        ] {
+            assert!(
+                matches!(discover(html), Err(WriteError::Drift { .. })),
+                "{html}"
+            );
+        }
+        // A disabled override button cannot be clicked: the
+        // enabled plain submit still discovers.
+        assert!(
+            discover(
+                "<form method='post' action='/enc-mock/s'>                 <label>Mock Purpose <input type='text' name='fld_purpose' required></label>                 <input type='submit' value='Delete' formaction='/enc-mock/delete' disabled>                 <input type='submit' value='Send'></form>"
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn each_required_checkbox_must_be_checked() {
+        let html = r#"<form method="post" action="/enc-mock/s">
+          <label><input type="checkbox" name="fld_declare" value="a" required> Mock A</label>
+          <label><input type="checkbox" name="fld_declare" value="b" required> Mock B</label>
+          <label><input type="checkbox" name="fld_declare" value="c"> Mock C</label>
+          <input type="submit" value="Send">
+        </form>"#;
+        let form = discover(html).expect("form");
+        // One of two required declarations ticked: browser blocks.
+        let mut draft = Draft::new();
+        draft.set_choices("fld_declare", vec!["a".into(), "c".into()]);
+        assert!(matches!(
+            form.prepare(draft, WriteMode::Real, NOW),
+            Err(WriteError::MissingRequired { .. })
+        ));
+        let mut draft = Draft::new();
+        draft.set_choices("fld_declare", vec!["a".into(), "b".into()]);
+        assert!(form.prepare(draft, WriteMode::Real, NOW).is_ok());
+    }
+
+    #[test]
+    fn accept_wildcard_and_mime_parameters_match() {
+        assert!(accept_matches("*/*", "mock.bin", None));
+        assert!(accept_matches(
+            "application/pdf",
+            "mock.pdf",
+            Some("application/pdf; charset=binary")
+        ));
+        assert!(!accept_matches(".", "mock.", None));
     }
 }

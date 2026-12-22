@@ -651,3 +651,80 @@ fn ok_status_is_exactly_a_3_digit_2xx_or_3xx() {
         assert!(!PageHit::is_ok_status(bad), "{bad}");
     }
 }
+
+#[test]
+fn fallback_and_flow_ms_are_not_invented() {
+    // Direct failed and nothing answered after it: no switch happened
+    // that the log can show, least of all "switched to Direct".
+    let lines = parse(
+        r#"
+{"t":100,"l":"WARN","src":"rust.route","flow":"f1","msg":"route failed; skipped for 5 min","route":"Direct"}
+"#,
+    );
+    assert_eq!(fallback_of(&lines), None);
+    // An end line without ms: the last span's ms is not the flow's ms.
+    let flows = group_flows(&parse(
+        r#"
+{"ev":"start","flow":"f2","msg":"marks.refresh start","src":"flow","step":"marks.refresh","t":1000}
+{"flow":"f2","ms":9000,"msg":"done","outcome":"ok","src":"core.fetch_marks","t":10000}
+{"ev":"done","flow":"f2","msg":"marks.refresh done","outcome":"ok","src":"flow","step":"marks.refresh","t":10001}
+"#,
+    ));
+    assert_eq!(flows[0].summary(0).ms, None);
+    assert!(!flows[0].summary(0).slow);
+}
+
+#[test]
+fn unknown_route_names_no_source_and_outage_vitian_failure_is_a_fallback() {
+    let lines = parse(
+        r#"
+{"t":100,"src":"rust.route","flow":"u1","msg":"route used","route":"carrier-pigeon"}
+"#,
+    );
+    assert_eq!(route_kind_of(&lines), None);
+    assert_eq!(source_of(&lines), None);
+    let outage = parse(
+        r#"
+{"t":100,"src":"core.fetch_marks","flow":"o2","msg":"vtop failed: asking vitian"}
+{"t":140,"src":"core.fetch_marks","flow":"o2","msg":"vitian failed"}
+"#,
+    );
+    assert_eq!(
+        fallback_of(&outage).as_deref(),
+        Some("VITian failed — fell back to VTOP")
+    );
+    // A session id in a matrix parameter never becomes the page label.
+    let hit = hit_of("response vtop.vitap.ac.in/vtop/somePage;jsessionid=SECRET 200 5ms").unwrap();
+    assert_eq!(hit.name, "somePage");
+}
+
+#[test]
+fn a_run_waiting_for_the_otp_has_no_end_yet() {
+    let list = runs(
+        r#"
+        {"ev":"start","flow":"a","msg":"marks.refresh start","src":"flow","step":"marks.refresh","t":1000}
+        {"flow":"a","ms":1,"msg":"done","outcome":"OtpRequired","src":"core.fetch_marks","t":1001}
+        {"ev":"failed","flow":"a","msg":"marks.refresh failed","outcome":"OtpRequired","src":"flow","step":"marks.refresh","t":1002}
+        "#,
+        0,
+    );
+    assert!(list[0].waiting);
+    assert_eq!(list[0].end_t, None);
+}
+
+#[test]
+fn blank_flow_ids_group_nothing_and_padded_levels_parse() {
+    // Blank ids are not one shared flow: unrelated blank-id lines must
+    // not merge into an invented flow/run.
+    let lines = parse(
+        r#"
+{"t":100,"l":" warn ","src":"core.fetch_marks","flow":"","msg":"done","outcome":"Offline"}
+{"t":200,"src":"core.fetch_exams","flow":"  ","msg":"done","outcome":"ok"}
+{"t":300,"src":"flow","flow":"real","msg":"marks.refresh start","ev":"start","step":"marks.refresh"}
+"#,
+    );
+    assert_eq!(lines[0].level, LogLevel::Warn);
+    let flows = group_flows(&lines);
+    assert_eq!(flows.len(), 1);
+    assert_eq!(flows[0].id, "real");
+}

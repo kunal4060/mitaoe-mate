@@ -65,7 +65,8 @@ fun AttendanceWatch(records: List<AttendanceCourse>) {
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
                 Text(title ?: label, style = MaterialTheme.typography.titleSmallEmphasized, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(if (title != null) "Lowest: $label · $percent" else listOf(c.name, code).firstOrNull { it.isNotBlank() && it != label }.orEmpty(), style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                val sub = if (title != null) "Lowest: $label · $percent" else listOf(c.name, code).firstOrNull { it.isNotBlank() && it != label }.orEmpty()
+                if (sub.isNotEmpty()) Text(sub, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             if (title == null) {
                 Spacer(Modifier.width(8.dp))
@@ -88,7 +89,9 @@ fun AttendanceWatch(records: List<AttendanceCourse>) {
         Card(shape = AppTheme.shapes.extraLarge, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
             Column(Modifier.fillMaxWidth().padding(16.dp)) {
                 if (watch.isEmpty()) {
-                    course(counted.first(), title = "All courses at or above 75%")
+                    // A no-classes-yet course has no standing, so it must not hide
+                    // behind an "all courses" claim it cannot support.
+                    course(counted.first(), title = if (records.any { noClassesYet(it) }) "Counted courses at or above 75%" else "All courses at or above 75%")
                 } else {
                     watch.take(MAX).forEachIndexed { i, c ->
                         if (i > 0) Spacer(Modifier.height(12.dp))

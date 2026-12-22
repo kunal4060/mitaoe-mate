@@ -74,7 +74,7 @@ private fun InspectorScreenContent() {
         ) {
             item(key = "head", contentType = "head") {
                 Column(Modifier.padding(bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    list?.let { LiveLine(it, filtered = query.isNotBlank() || min != LogLevel.TRACE, Modifier.padding(horizontal = 12.dp)) }
+                    list?.let { LiveLine(it, filtered = needle.isNotBlank() || min != LogLevel.TRACE, Modifier.padding(horizontal = 12.dp)) }
                     PillSearch(query, "Search flows, lines, fields", "inspector.search", Modifier.padding(horizontal = 8.dp)) { query = it }
                     ChipRow {
                         LEVELS.forEach { (level, label) -> PickChip(min == level, label, "inspector.level.${level.name.lowercase()}") { min = level } }
@@ -105,7 +105,10 @@ private fun InspectorScreenContent() {
             // Running first, as bandOf promises: groupBy keeps first-encounter order, so a
             // long-running flow started before today's finished ones would otherwise put
             // the Running band below them. The partition is stable within each side.
-            val ordered = shown.flows.filter { it.state == FlowState.RUNNING } + shown.flows.filterNot { it.state == FlowState.RUNNING }
+            // distinctBy id, as Activity: duplicate ids in a torn log would
+            // collide on the LazyColumn item key and crash the list.
+            val flows = shown.flows.distinctBy { it.id }
+            val ordered = flows.filter { it.state == FlowState.RUNNING } + flows.filterNot { it.state == FlowState.RUNNING }
             ordered.groupBy { bandOf(it, now) }.entries.forEachIndexed { gi, (band, members) ->
                 item(key = "band.${band.first}", contentType = "band") { BandHeader(band.second, members, gi == 0) }
                 members.forEachIndexed { i, f ->

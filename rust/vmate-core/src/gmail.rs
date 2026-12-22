@@ -208,7 +208,11 @@ pub fn gmail_parse_client(bytes: Vec<u8>) -> Result<GmailClient, GmailError> {
         .and_then(Value::as_str)
         .unwrap_or_default()
         .trim();
-    if !id.ends_with(CLIENT_SUFFIX) || id.len() <= CLIENT_SUFFIX.len() {
+    if !id.ends_with(CLIENT_SUFFIX)
+        || id.len() <= CLIENT_SUFFIX.len()
+        || id.len() > 256
+        || id.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
         return Err(GmailError::BadClientId {
             reason: "This file is missing a valid Google client ID. Download it again from Google Cloud."
                 .into(),
@@ -220,13 +224,30 @@ pub fn gmail_parse_client(bytes: Vec<u8>) -> Result<GmailClient, GmailError> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
+    if secret
+        .as_deref()
+        .is_some_and(|s| s.len() > 512 || s.chars().any(char::is_control))
+    {
+        return Err(GmailError::BadFile {
+            reason: "This file isn't a Google sign-in file downloaded from Google Cloud.".into(),
+        });
+    }
     let project = installed
         .get("project_id")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("Google Cloud project")
-        .to_owned();
+        // Byte-bounded like `gmail_connect`'s check: taking 256
+        // *chars* of multibyte text produced a project the connect
+        // step then refused as over-long, so a file this parser
+        // accepted could never connect.
+        .chars()
+        .scan(0_usize, |used, ch| {
+            *used += ch.len_utf8();
+            (*used <= 256).then_some(ch)
+        })
+        .collect();
     Ok(GmailClient {
         id: id.to_owned(),
         secret,
@@ -260,13 +281,23 @@ impl Core {
     pub async fn gmail_connect(
         &self,
         flow: String,
-        client: GmailClient,
+        mut client: GmailClient,
         regno: String,
     ) -> Result<GmailAccount, GmailError> {
+        // Normalise first, then validate and use the normalised
+        // values: validating a trimmed id but sending/sealing the
+        // untrimmed one would start OAuth with an id Google does
+        // not recognise (and seal it for every later refresh).
+        client.id = client.id.trim().to_owned();
+        client.secret = client
+            .secret
+            .map(|secret| secret.trim().to_owned())
+            .filter(|secret| !secret.is_empty());
+        client.project = client.project.trim().to_owned();
         // The parse step is UI-side; enforce the same shape here so a
         // direct FFI caller cannot start OAuth with a non-Google id or
         // unbounded secret/project text that then gets sealed.
-        let id = client.id.trim();
+        let id = client.id.as_str();
         if !id.ends_with(CLIENT_SUFFIX)
             || id.len() <= CLIENT_SUFFIX.len()
             || id.len() > 256
@@ -321,18 +352,22 @@ impl Core {
                 if self.settings().otp_source == Some(OtpSource::Gmail) {
                     self.settings.set(SettingChange::OtpSource { value: None });
                 }
+                // Best-effort, but never silent: a sealed account
+                // that survives disconnect resurrects on the next
+                // launch (with its grant revoked only best-effort
+                // too), so a failed removal is retried once and
+                // logged loud either way it ends.
                 if let Some(secrets) = &self.shared.secrets {
-                    #[expect(
-                        clippy::let_underscore_must_use,
-                        reason = "removing the sealed file on disconnect is best-effort"
-                    )]
-                    let _ = secrets.remove(SECRET_NAME.into());
-                } else {
-                    #[expect(
-                        clippy::let_underscore_must_use,
-                        reason = "the sealed file may already be absent on disconnect"
-                    )]
-                    let _ = self.shared.fs.remove_file(&self.at(SECRET_FILE));
+                    if let Err(error) = secrets.remove(SECRET_NAME.into()) {
+                        warn!(%error, "gmail secret not removed on disconnect, retrying");
+                        if let Err(error) = secrets.remove(SECRET_NAME.into()) {
+                            warn!(%error, "gmail secret still present after disconnect");
+                        }
+                    }
+                } else if let Err(error) = self.shared.fs.remove_file(&self.at(SECRET_FILE))
+                    && error.kind() != std::io::ErrorKind::NotFound
+                {
+                    warn!(%error, "gmail secret file not removed on disconnect");
                 }
                 existing
             };
@@ -456,29 +491,44 @@ impl Core {
                 return state.account.clone();
             }
         }
-        let loaded = self.shared.secrets.as_ref().and_then(|secrets| {
-            match secrets.open(SECRET_NAME.into()) {
-                Ok(Some(bytes)) if !bytes.is_empty() => {
+        // A secret-box *error* (keystore not yet unlocked after a
+        // reboot, a transient platform failure) is not "no account":
+        // caching it as loaded would show Gmail disconnected for the
+        // whole session. Only a definitive answer — absent, empty,
+        // or undecodable sealed bytes — is cached; an error retries
+        // on the next load.
+        let (loaded, definitive) = match self.shared.secrets.as_ref() {
+            Some(secrets) => match secrets.open(SECRET_NAME.into()) {
+                Ok(Some(bytes)) if !bytes.is_empty() => (
                     serde_json::from_slice::<StoredGmailAccount>(&bytes)
                         .ok()
-                        .map(CachedGmailAccount::from)
-                }
-                Ok(_) => None,
+                        .map(CachedGmailAccount::from),
+                    true,
+                ),
+                Ok(_) => (None, true),
                 Err(error) => {
                     warn!(%error, "gmail secret not opened");
-                    None
+                    (None, false)
                 }
-            }
-        });
+            },
+            None => (None, true),
+        };
         let mut state = self.shared.gmail();
-        if !state.loaded {
+        if !state.loaded && definitive {
             state.account = loaded;
             state.loaded = true;
         }
         state.account.clone()
     }
 
-    fn gmail_save(&self, account: &CachedGmailAccount) {
+    /// Keeps `account` in memory/shell and seals it. Returns whether
+    /// it was actually persisted: a connect that only lives in RAM
+    /// must not report success (it would vanish on restart with
+    /// Gmail still selected as the OTP source), while a token
+    /// refresh may ignore the answer — the access token works this
+    /// session and the sealed refresh token still refreshes next
+    /// launch.
+    fn gmail_save(&self, account: &CachedGmailAccount) -> bool {
         {
             let mut state = self.shared.gmail();
             state.loaded = true;
@@ -488,16 +538,22 @@ impl Core {
             account.to_public(self.shared.runtime.clock().now_ms()),
         ));
         let Some(secrets) = &self.shared.secrets else {
-            return;
+            warn!("gmail account not saved: no secret box");
+            return false;
         };
         let stored = StoredGmailAccount::from(account);
         match serde_json::to_vec(&stored) {
-            Ok(bytes) => {
-                if let Err(error) = secrets.seal(SECRET_NAME.into(), bytes) {
+            Ok(bytes) => match secrets.seal(SECRET_NAME.into(), bytes) {
+                Ok(()) => true,
+                Err(error) => {
                     warn!(%error, "gmail secret not saved");
+                    false
                 }
+            },
+            Err(error) => {
+                warn!(%error, "gmail account not serialized");
+                false
             }
-            Err(error) => warn!(%error, "gmail account not serialized"),
         }
     }
 
@@ -639,8 +695,9 @@ impl Core {
                     }
                     state.generation = state.generation.wrapping_add(1);
                 }
-                let delete_after = self
-                    .gmail_load()
+                let previous = self.gmail_load();
+                let delete_after = previous
+                    .as_ref()
                     .is_none_or(|prev| prev.delete_after_reading);
                 let cached = CachedGmailAccount {
                     email,
@@ -654,7 +711,25 @@ impl Core {
                     grant_ends_at_ms: ends,
                     ended: false,
                 };
-                self.gmail_save(&cached);
+                if !self.gmail_save(&cached) {
+                    // Not persisted: reporting connected would lose
+                    // the account on restart (Gmail still selected
+                    // as OTP source). Restore whatever was connected
+                    // before — its sealed copy is still on disk —
+                    // and fail; the caller revokes the new grant.
+                    {
+                        let mut state = self.shared.gmail();
+                        state.loaded = true;
+                        state.account = previous.clone();
+                    }
+                    self.events.shell.set_gmail(previous.as_ref().map(|prev| {
+                        prev.to_public(self.shared.runtime.clock().now_ms())
+                    }));
+                    return Err(GmailError::Offline {
+                        reason: "Couldn't save the Gmail connection on this phone. Try again."
+                            .into(),
+                    });
+                }
                 // Inside the lock with the save: a disconnect landing
                 // between them would clear the account and the source,
                 // and this would then re-select Gmail with no account.
@@ -689,6 +764,12 @@ impl Core {
         let now_ms = self.shared.runtime.clock().now_ms();
         if account.needs_reconnect(now_ms) {
             return Err(GmailError::ended());
+        }
+        // A negative window start is no window at all: converting
+        // it to 0 would search the whole mailbox and accept a stale
+        // OTP from a long-finished sign-in.
+        if since_ms < 0 {
+            return Ok(None);
         }
         let issued_at_secs = u64::try_from(since_ms / 1000).unwrap_or(0);
         let tried_set: HashSet<String> = tried.iter().cloned().collect();
@@ -962,7 +1043,10 @@ fn accept_redirect(
         let error = find("error");
         let code = find("code");
         let state_ok = find("state") == Some(expected_state);
-        let done = code.is_some() && state_ok;
+        // An empty `code=` is no code: treating it as done would
+        // exchange an empty string and report Google's refusal
+        // instead of the malformed redirect it is.
+        let done = code.is_some_and(|code| !code.is_empty()) && state_ok;
         // Only Google's answer to this sign-in (matching `state`) ends it: a
         // stray local request to the loopback port must not kill a sign-in
         // still in progress in the browser.

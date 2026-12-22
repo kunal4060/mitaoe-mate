@@ -41,20 +41,27 @@ fun MonthEvents(month: CalendarMonth, today: Int, modifier: Modifier = Modifier)
         )
         return
     }
-    val firstOfMonth = month.days.minOfOrNull { it.day } ?: return
+    // Whole calendar month, not the listed span: a partial parse truncated
+    // at the head or tail made an event starting in the missing head read
+    // as "starts before this month", and today in the missing tail lost
+    // the Next chip for the current month.
+    val firstOfMonth = month.days.minOfOrNull { it.day }?.let { fullMonthRange(it).first } ?: return
     // Date order is not guaranteed by the parser; sort, and "next" is the earliest
     // not-yet-finished event, not whichever row happened to come first. By
     // index, not equality: two identical rows must not both claim "Next".
-    val events = month.events.sortedWith(compareBy({ it.first }, { it.last }, { it.title }))
+    // Effective end: an inverted range renders as a single day at its
+    // first (EventRow), so past/next must judge that day too, not the
+    // earlier last that dimmed a future event and skipped it as next.
+    val events = month.events.sortedWith(compareBy({ it.first }, { maxOf(it.first, it.last) }, { it.title }))
     // "Next" only in the month containing today: browsing a future
     // month, its first upcoming event is not the next event overall
     // (an earlier one may sit in a month before it), and the chip
     // would claim otherwise.
-    val lastOfMonth = month.days.maxOf { it.day }
-    val next = if (today in firstOfMonth..lastOfMonth) events.indexOfFirst { it.last >= today } else -1
+    val lastOfMonth = fullMonthRange(month.days.maxOf { it.day }).last
+    val next = if (today in firstOfMonth..lastOfMonth) events.indexOfFirst { maxOf(it.first, it.last) >= today } else -1
     Column(modifier.fillMaxWidth().clip(MaterialTheme.shapes.extraLarge), verticalArrangement = Arrangement.spacedBy(3.dp)) {
         events.forEachIndexed { i, event ->
-            EventRow(event, startsBefore = event.first < firstOfMonth, past = event.last < today, today = today.takeIf { i == next })
+            EventRow(event, startsBefore = event.first < firstOfMonth, past = maxOf(event.first, event.last) < today, today = today.takeIf { i == next })
         }
     }
 }
@@ -96,7 +103,9 @@ private fun EventRow(event: CalendarEvent, startsBefore: Boolean, past: Boolean,
             }
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
-                Text(displayTitle(event.title), style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                // Blank title: name the mark, as DayLine/MonthGrid do,
+                // instead of an unlabelled row.
+                Text(displayTitle(event.title.ifBlank { markLabel(event.mark) }), style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 if (subtitle.isNotEmpty()) {
                     Text(subtitle, Modifier.padding(top = 2.dp), style = MaterialTheme.typography.bodySmall.nums(color = scheme.onSurfaceVariant))
                 }
@@ -121,7 +130,9 @@ private fun EventRow(event: CalendarEvent, startsBefore: Boolean, past: Boolean,
         if (mixed) {
             Spacer(Modifier.height(Space.sm))
             Column(Modifier.padding(start = DATE_WIDTH + 14.dp), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
-                event.parts.forEach { PartLine(it) }
+                // Date order, like the events above: part rows need not
+                // arrive sorted either.
+                event.parts.sortedWith(compareBy({ it.first }, { maxOf(it.first, it.last) }, { it.title })).forEach { PartLine(it) }
             }
         }
     }
@@ -146,7 +157,7 @@ private fun PartLine(part: CalendarEventPart) {
         Dot(size = 6.dp, color = if (hollow(part.mark)) Color.Transparent else tone.base, ring = if (hollow(part.mark)) tone.base else null)
         Spacer(Modifier.width(Space.sm))
         Text(days, Modifier.widthIn(min = 96.dp, max = 150.dp), style = MaterialTheme.typography.labelMediumSemiBold.nums(color = scheme.onSurfaceVariant))
-        Text(displayTitle(part.title), style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Text(displayTitle(part.title.ifBlank { markLabel(part.mark) }), style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
 }
 

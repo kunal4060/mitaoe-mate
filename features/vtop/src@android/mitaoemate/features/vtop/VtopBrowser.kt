@@ -93,6 +93,10 @@ internal class VtopBrowser(
     private var startUrl: String? = null
     private var pageStart = 0L
     private var reopen: VtopPage? = null
+    // A reopen armed for the Home load open()/reload() is about to make; a
+    // manual Home instead clears the reopen, so a stale target from a failed
+    // reload cannot yank the student off the Home they just asked for.
+    private var reopenArmedHome = false
     // A payment refusal whose notice must survive the step back (or Home) that follows it:
     // that navigation's onPageStarted would otherwise clear the error before it is read.
     private var blockedNotice: String? = null
@@ -114,6 +118,9 @@ internal class VtopBrowser(
     // reports before the new document's ready still count, as they may be
     // that document's own load activity.
     private var activityDocId: String? = null
+    // False on a WebView too old for the origin-restricted bridge: menu
+    // clicks still work, but no result ever reports back.
+    private var bridgeSupported = false
 
     override val busy get() = pageLoading || requests > 0
 
@@ -256,6 +263,7 @@ internal class VtopBrowser(
             web.destroy()
         }
         view = null
+        bridgeSupported = false
         assets = null
         userAgent = ""
         hasContent = false
@@ -272,6 +280,8 @@ internal class VtopBrowser(
         address = null
         blockedNotice = null
         blockedRecoveryUrl = null
+        reopenArmedHome = false
+        innerAtTop = true
         purgeBlockedPages()
     }
 
@@ -291,14 +301,9 @@ internal class VtopBrowser(
      * behind an innocuous label ("Fees") is still a payment page. Menu urls are
      * data-url values, usually relative, so resolve them against ERP first.
      */
-    private fun paymentLikeMenuUrl(url: String): Boolean {
-        val absolute = when {
-            url.startsWith("https://", ignoreCase = true) || url.startsWith("http://", ignoreCase = true) -> url
-            url.startsWith("//") -> "https:$url"
-            else -> VtopScripts.ORIGIN + "/" + url.trimStart('/')
-        }
-        return isPaymentLikeVtopUrl(absolute)
-    }
+    // The common guard's route check, not a copy: the copy here did not trim,
+    // so a padded menu url was judged by a different route than search/recents.
+    private fun paymentLikeMenuUrl(url: String): Boolean = isPaymentLikeVtopMenuUrl(url)
 
     private fun isBlockedPage(page: VtopPage): Boolean =
         isBlockedVtopPage(page) || paymentLikeMenuUrl(page.url)
@@ -360,6 +365,7 @@ internal class VtopBrowser(
         // Signed in again: back to the page shown, not Home — never a payment page.
         purgeBlockedPages()
         reopen = page
+        reopenArmedHome = true
         pendingOpen = view == null
         home(reload = true)
     }
@@ -378,12 +384,20 @@ internal class VtopBrowser(
         menuRequest = null
         menuTarget = null
         restoring = null
+        // Only the Home load open()/reload() armed may reopen the page shown;
+        // every other Home is the student asking for Home itself.
+        if (reload && reopenArmedHome) reopenArmedHome = false else {
+            reopen = null
+            reopenArmedHome = false
+        }
         val epoch = ++navEpoch
         error = null
         if (!reload) {
+            val askedUrl = view.url
             view.evaluateJavascript(VtopScripts.HOME) { opened ->
-                // A menu visit in between wins over this stale Home result.
-                if (this.view !== view || epoch != navEpoch) return@evaluateJavascript
+                // A menu visit (epoch) or a full-document move (URL) in between
+                // wins over this stale Home result.
+                if (this.view !== view || epoch != navEpoch || view.url != askedUrl) return@evaluateJavascript
                 if (opened == "true") visited("", "") else home(reload = true)
             }
             return
@@ -420,8 +434,10 @@ internal class VtopBrowser(
         // route, about:blank) goes Home instead of being requested again.
         val current = view.url
         if (current == null || !isVtop(Uri.parse(current)) || isPaymentLikeVtopUrl(current)) {
+            reopenArmedHome = true
             home(reload = true)
         } else {
+            reopenArmedHome = false
             view.reload()
         }
     }
@@ -467,7 +483,7 @@ internal class VtopBrowser(
     override fun pages(done: (List<VtopPage>) -> Unit) {
         // Payment pages are never listed, from the cache or the page: the script excludes
         // them and this filter refuses them again if one slips through.
-        sidebar?.filterNot(::isBlockedPage)?.takeIf { it.isNotEmpty() }?.let {
+        sidebar?.filterNot(::isBlockedPage)?.filterNot { isVtopDownloadMenuUrl(it.url) }?.takeIf { it.isNotEmpty() }?.let {
             sidebar = it
             return done(it)
         }
@@ -488,7 +504,7 @@ internal class VtopBrowser(
                     o.optString("title").take(200),
                     o.optString("section").take(200),
                 ).takeIf { isMenuUrl(it.url) && it.title.isNotEmpty() }
-            }.filterNot(::isBlockedPage)
+            }.filterNot(::isBlockedPage).filterNot { isVtopDownloadMenuUrl(it.url) }
             // Cache only if the student is still on the page this was read from.
             if (pages.isNotEmpty() && epoch == navEpoch) sidebar = pages
             done(pages)
@@ -527,6 +543,13 @@ internal class VtopBrowser(
             menuTarget = null
             return paymentBlocked("openMenu")
         }
+        // A download menu item is not a page to open (search refuses it too).
+        if (isVtopDownloadMenuUrl(url)) {
+            cancelMenuWait()
+            menuRequest = null
+            menuTarget = null
+            return menuFailed()
+        }
         if (!isMenuUrl(url)) return menuFailed()
         if (view.url?.let { isVtop(Uri.parse(it)) } != true) return menuFailed()
         navEpoch++
@@ -534,7 +557,11 @@ internal class VtopBrowser(
         menuRequest = request
         menuTarget = url
         view.evaluateJavascript(VtopScripts.waitForMenu(url, request), null)
-        view.postDelayed({ if (this.view === view && menuRequest == request) menuFailed() }, 11_000)
+        // Without the bridge the result never reports back, so the timer
+        // would fail an open that actually worked; only arm it with one.
+        if (bridgeSupported) {
+            view.postDelayed({ if (this.view === view && menuRequest == request) menuFailed() }, 11_000)
+        }
     }
 
     /**
@@ -594,6 +621,7 @@ internal class VtopBrowser(
         if (backPending) return done(true)
         backPending = true
         val epoch = navEpoch
+        val askedUrl = view.url
         // Token, not epoch: if the student navigates (epoch moves) and the
         // script callback is lost with the old document, this timer must
         // still clear the flag or every later Back is swallowed forever.
@@ -616,7 +644,7 @@ internal class VtopBrowser(
             if (sequence != backSequence) return@evaluateJavascript done(true)
             backPending = false
             if (this.view !== view) return@evaluateJavascript done(true)
-            if (epoch != navEpoch) return@evaluateJavascript done(true)
+            if (epoch != navEpoch || view.url != askedUrl) return@evaluateJavascript done(true)
             if (closed == "true") return@evaluateJavascript done(true)
             // Back never lands on a payment page, even one recorded before the exclusion.
             purgeBlockedPages()
@@ -654,7 +682,7 @@ internal class VtopBrowser(
             menuTarget = null
         }
         if (reopen != null && reopen?.url != url) reopen = null
-        if (url.contains("/download", ignoreCase = true)) return
+        if (isVtopDownloadMenuUrl(url)) return
         // Menu urls are ERP-relative ('' is Home). An absolute off-ERP or
         // non-web url is not a menu page and is never recorded, reopened
         // or offered as a recent.
@@ -718,8 +746,16 @@ internal class VtopBrowser(
             showToast("Download failed", "Please try the download again.", tone = ToastTone.Error)
             return
         }
+        // As on iOS: no path, no control/bidi characters (a name carrying an
+        // RLO could display as a different file type in the toast), capped
+        // without splitting a surrogate pair.
         val name = URLUtil.guessFileName(url, disposition, mime)
-            .substringAfterLast('/').substringAfterLast('\\').take(120)
+            .substringAfterLast('/').substringAfterLast('\\')
+            .filter {
+                it.code >= 0x20 && it.code !in 0x7f..0x9f && it.code != 0x061c &&
+                    it.code !in 0x200e..0x200f && it.code !in 0x202a..0x202e && it.code !in 0x2066..0x2069
+            }
+            .trim().take(120).dropLastWhile { it.isHighSurrogate() }.trim()
             .ifBlank { "download" }
         // Cookies and the referer go to ERP itself only. A download anywhere else — an external
         // link, a redirect, a frame — gets neither: the referer alone can carry ERP's query
@@ -736,17 +772,21 @@ internal class VtopBrowser(
         Log.info(SRC, "download started", flow, mapOf("path" to pathOf(url), "mime" to mime.orEmpty(), "erp" to erp.toString()))
         showToast("Downloading", "$name is saving to your download folder.")
         AppScope.launch {
+            // The hop gate also refuses plain-http/unsafe hops; only a
+            // payment-like hop may raise the payment notice.
+            var hopPayment = false
             attempt {
                 Docs.downloadUrl(context, url, cookie.orEmpty(), referer, userAgent, name, mime, "erp", flow) { hop ->
                     // Every redirect hop re-gated, not just the first URL.
-                    isPaymentLikeVtopUrl(hop) || isPaymentLikeExternalUrl(hop) ||
-                        (!isVtop(Uri.parse(hop)) && !isSafeExternalUrl(hop))
+                    val payment = isPaymentLikeVtopUrl(hop) || isPaymentLikeExternalUrl(hop)
+                    if (payment) hopPayment = true
+                    payment || (!isVtop(Uri.parse(hop)) && !isSafeExternalUrl(hop))
                 }
             }.fold(
                 { showToast("Download finished", "$name is in Docs.", tone = ToastTone.Success) },
                 { e ->
                     // A redirect onto a gateway: that hop was never fetched.
-                    if (e is DocDownloadBlockedException) {
+                    if (e is DocDownloadBlockedException && hopPayment) {
                         paymentBlocked("download-redirect")
                     } else {
                         Log.warn(SRC, "download failed: ${e::class.simpleName}", flow, mapOf("path" to pathOf(url)))
@@ -767,9 +807,11 @@ internal class VtopBrowser(
      */
     private fun WebView.installBridge() {
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+            bridgeSupported = false
             Log.warn(SRC, "bridge unsupported by this WebView", flow)
             return
         }
+        bridgeSupported = true
         WebViewCompat.addWebMessageListener(this, "mitaoemate", setOf(VtopScripts.ORIGIN)) { web, message, sourceOrigin, isMainFrame, _ ->
             if (this@VtopBrowser.view !== web || !isMainFrame || !isVtop(sourceOrigin)) return@addWebMessageListener
             if (message.type != WebMessageCompat.TYPE_STRING) return@addWebMessageListener

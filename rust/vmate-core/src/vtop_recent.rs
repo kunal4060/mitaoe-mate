@@ -44,6 +44,126 @@ struct StoredRecent {
     pages: Vec<VtopRecentPage>,
 }
 
+/// `text` with full-width ASCII and accented Latin letters folded to plain
+/// ASCII, mirroring the Kotlin guard's `foldVtopLabel`: "Ｐａｙ Ｎｏｗ" and
+/// "Páy Now" are the pay action they read as, not a label with its letters
+/// filtered away before the checks below ever see them.
+fn fold_label(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        // Mathematical/circled letter blocks are the same letters in a
+        // display font (math-bold or circled letters):
+        // filtering them away left "py"/"" and the pay action read back.
+        let code = ch as u32;
+        let math = [
+            (0x1d400, 0x1d419, b'A'),
+            (0x1d41a, 0x1d433, b'a'),
+            (0x1d434, 0x1d44d, b'A'),
+            (0x1d44e, 0x1d467, b'a'),
+            (0x1d468, 0x1d481, b'A'),
+            (0x1d482, 0x1d49b, b'a'),
+            (0x1d5a0, 0x1d5b9, b'A'),
+            (0x1d5ba, 0x1d5d3, b'a'),
+            (0x1d5d4, 0x1d5ed, b'A'),
+            (0x1d5ee, 0x1d607, b'a'),
+            (0x1d608, 0x1d621, b'A'),
+            (0x1d622, 0x1d63b, b'a'),
+            (0x1d63c, 0x1d655, b'A'),
+            (0x1d656, 0x1d66f, b'a'),
+            (0x1d670, 0x1d689, b'A'),
+            (0x1d68a, 0x1d6a3, b'a'),
+            (0x24b6, 0x24cf, b'A'),
+            (0x24d0, 0x24e9, b'a'),
+            (0xff21, 0xff3a, b'A'),
+            (0xff41, 0xff5a, b'a'),
+        ]
+        .iter()
+        .find_map(|&(lo, hi, base)| {
+            (lo..=hi)
+                .contains(&code)
+                .then(|| (base + (code - lo) as u8) as char)
+        });
+        if let Some(ascii) = math {
+            out.push(ascii);
+            continue;
+        }
+        match ch {
+            'Ａ'..='Ｚ' => out.push((b'A' + (ch as u32 - 'Ａ' as u32) as u8) as char),
+            'ａ'..='ｚ' => out.push((b'a' + (ch as u32 - 'ａ' as u32) as u8) as char),
+            '０'..='９' => out.push((b'0' + (ch as u32 - '０' as u32) as u8) as char),
+            'À'..='Å' | 'à'..='å' => out.push('a'),
+            'Æ' | 'æ' => out.push_str("ae"),
+            'Ç' | 'ç' | 'Č' | 'č' => out.push('c'),
+            'È'..='Ë' | 'è'..='ë' => out.push('e'),
+            'Ð' | 'ð' => out.push('d'),
+            'Ğ' | 'ğ' => out.push('g'),
+            'Ì'..='Ï' | 'ì'..='ï' | 'İ' | 'ı' => out.push('i'),
+            'Ñ' | 'ñ' => out.push('n'),
+            'Ò'..='Ö' | 'ò'..='ö' | 'Ø' | 'ø' => out.push('o'),
+            'Œ' | 'œ' => out.push_str("oe"),
+            'Š' | 'š' | 'Ş' | 'ş' => out.push('s'),
+            'Ù'..='Ü' | 'ù'..='ü' => out.push('u'),
+            'Ý' | 'ý' | 'ÿ' => out.push('y'),
+            'Þ' | 'þ' => out.push_str("th"),
+            'ß' => out.push_str("ss"),
+            'Ž' | 'ž' => out.push('z'),
+            // Latin Extended-A diacritics the first table missed: a macron-a
+            // (macron) filtered to "py" and slipped every check below.
+            'Ā' | 'ā' | 'Ă' | 'ă' | 'Ą' | 'ą' => out.push('a'),
+            'Ć' | 'ć' | 'Ĉ' | 'ĉ' | 'Ċ' | 'ċ' => out.push('c'),
+            'Ď' | 'ď' | 'Đ' | 'đ' => out.push('d'),
+            'Ē' | 'ē' | 'Ĕ' | 'ĕ' | 'Ė' | 'ė' | 'Ę' | 'ę' | 'Ě' | 'ě' => out.push('e'),
+            'Ĝ' | 'ĝ' | 'Ġ' | 'ġ' | 'Ģ' | 'ģ' => out.push('g'),
+            'Ĥ' | 'ĥ' | 'Ħ' | 'ħ' => out.push('h'),
+            'Ĩ' | 'ĩ' | 'Ī' | 'ī' | 'Ĭ' | 'ĭ' | 'Į' | 'į' => out.push('i'),
+            'Ĵ' | 'ĵ' => out.push('j'),
+            'Ķ' | 'ķ' => out.push('k'),
+            'Ĺ' | 'ĺ' | 'Ļ' | 'ļ' | 'Ľ' | 'ľ' | 'Ŀ' | 'ŀ' | 'Ł' | 'ł' => out.push('l'),
+            'Ń' | 'ń' | 'Ņ' | 'ņ' | 'Ň' | 'ň' | 'Ŋ' | 'ŋ' => out.push('n'),
+            'Ō' | 'ō' | 'Ŏ' | 'ŏ' | 'Ő' | 'ő' => out.push('o'),
+            'Ŕ' | 'ŕ' | 'Ŗ' | 'ŗ' | 'Ř' | 'ř' => out.push('r'),
+            'Ś' | 'ś' | 'Ŝ' | 'ŝ' => out.push('s'),
+            'Ť' | 'ť' | 'Ŧ' | 'ŧ' => out.push('t'),
+            'Ũ' | 'ũ' | 'Ū' | 'ū' | 'Ŭ' | 'ŭ' | 'Ů' | 'ů' | 'Ű' | 'ű' | 'Ų' | 'ų' => {
+                out.push('u')
+            }
+            'Ŵ' | 'ŵ' => out.push('w'),
+            'Ŷ' | 'ŷ' => out.push('y'),
+            'Ź' | 'ź' | 'Ż' | 'ż' => out.push('z'),
+            // Cyrillic/Greek homoglyphs of Latin letters (a Cyrillic a in
+            // Cyrillic a): visually the pay action, filtered to "py" before.
+            'А' | 'а' | 'α' | 'Α' => out.push('a'),
+            'В' | 'в' | 'Β' => out.push('b'),
+            'С' | 'с' | 'ϲ' => out.push('c'),
+            'Е' | 'е' | 'ε' | 'Ε' => out.push('e'),
+            'Н' | 'н' | 'Η' => out.push('h'),
+            'І' | 'і' | 'ι' | 'Ι' | 'ї' | 'Ї' => out.push('i'),
+            'Ј' | 'ј' => out.push('j'),
+            'К' | 'к' | 'κ' | 'Κ' => out.push('k'),
+            'М' | 'м' | 'Μ' => out.push('m'),
+            'Ν' | 'ν' => out.push('n'),
+            'О' | 'о' | 'ο' | 'Ο' => out.push('o'),
+            'Р' | 'р' | 'ρ' | 'Ρ' => out.push('p'),
+            'Ѕ' | 'ѕ' => out.push('s'),
+            'Т' | 'т' | 'τ' | 'Τ' => out.push('t'),
+            'υ' | 'Υ' => out.push('u'),
+            'Х' | 'х' | 'χ' | 'Χ' => out.push('x'),
+            'У' | 'у' => out.push('y'),
+            'Ζ' | 'ζ' => out.push('z'),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn norm_label(text: &str) -> String {
+    fold_label(text)
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect::<String>()
+        .to_ascii_lowercase()
+}
+
 /// True when `page` is an ERP payment page, which is never recorded or offered again.
 /// The excluded-label check catches the menu items verbatim; the wider net catches the
 /// same page stored under a drifted title ("Online Payments", "Pay Fees Online", a
@@ -51,12 +171,6 @@ struct StoredRecent {
 /// wide only ever costs a recent-page shortcut, never a read-only fees page, whose
 /// labels ("Fees Details", the amount-due heading "Fees Payable") name no payment action.
 fn is_payment_page(page: &VtopRecentPage) -> bool {
-    fn norm(text: &str) -> String {
-        text.chars()
-            .filter(|c| c.is_ascii_alphanumeric())
-            .collect::<String>()
-            .to_ascii_lowercase()
-    }
     if is_excluded_menu_label(&page.section, &page.title) {
         return true;
     }
@@ -64,13 +178,7 @@ fn is_payment_page(page: &VtopRecentPage) -> bool {
     // plain title ("Hostel" under "PayOnline") is the same page, and judging
     // the section by a shorter word list let exactly that read back.
     fn is_payment_label(text: &str) -> bool {
-        fn norm(text: &str) -> String {
-            text.chars()
-                .filter(|c| c.is_ascii_alphanumeric())
-                .collect::<String>()
-                .to_ascii_lowercase()
-        }
-        let label = norm(text);
+        let label = norm_label(text);
         // Pay-action labels with no "payment" in them ("Pay Now", "Proceed to
         // Pay", and the checkout/epay/mpay/quickpay/instapay names) are the
         // same route under a shorter name — the Kotlin/JS guards refuse them
@@ -114,6 +222,35 @@ fn is_payment_page(page: &VtopRecentPage) -> bool {
             "paylink",
             "gpay",
             "googlepay",
+            // A payment method or gateway named on its own ("Paytm",
+            // "PhonePe") is the pay action with the verb left off; the
+            // Kotlin guard's exact/prefix lists carry these, so a stored
+            // one must not read back here either. ("upi" is exact/word
+            // only there, never a prefix, so it lives in the word list.)
+            "paytm",
+            "phonepe",
+            "razorpay",
+            "billdesk",
+            "ccavenue",
+            "easebuzz",
+            "cashfree",
+            "juspay",
+            // The URL token list below already names these gateways; as a
+            // bare title/section ("PayU", "Stripe", "SabPaisa") they read
+            // back before, since no "pay" word or fee/online substring
+            // fires for them.
+            "payu",
+            "stripe",
+            "paypal",
+            "adyen",
+            "bharatpe",
+            "mobikwik",
+            "sabpaisa",
+            "instamojo",
+            "worldline",
+            "pinelabs",
+            "freecharge",
+            "sbiepay",
         ];
         // The exact amount-due headings above ("feespayable" and friends):
         // exempt from the prefix rule, and from the pay+fee/online
@@ -142,7 +279,7 @@ fn is_payment_page(page: &VtopRecentPage) -> bool {
         fn words(text: &str) -> Vec<String> {
             let mut out = Vec::new();
             let mut word = String::new();
-            for ch in text.chars() {
+            for ch in fold_label(text).chars() {
                 if !ch.is_ascii_alphanumeric() {
                     if !word.is_empty() {
                         out.push(std::mem::take(&mut word));
@@ -163,22 +300,47 @@ fn is_payment_page(page: &VtopRecentPage) -> bool {
             out
         }
         if words(text).iter().any(|word| {
-            matches!(
-                word.as_str(),
-                "pay"
-                    | "payment"
-                    | "payments"
-                    | "checkout"
-                    | "epay"
-                    | "mpay"
-                    | "quickpay"
-                    | "instapay"
-                    | "billpay"
-                    | "paybill"
-                    | "paylink"
-                    | "gpay"
-                    | "googlepay"
-            )
+            // A compound word ending in "pay" ("AutoPay", "SamsungPay",
+            // "EazyPay") is the pay-brand shape, as in the URL segment
+            // test below; "payable"/"payroll" do not end in "pay".
+            (word.len() > 3 && word.ends_with("pay"))
+                || matches!(
+                    word.as_str(),
+                    "pay"
+                        | "payment"
+                        | "payments"
+                        | "checkout"
+                        | "epay"
+                        | "mpay"
+                        | "quickpay"
+                        | "instapay"
+                        | "billpay"
+                        | "paybill"
+                        | "paylink"
+                        | "gpay"
+                        | "googlepay"
+                        | "upi"
+                        | "paytm"
+                        | "phonepe"
+                        | "razorpay"
+                        | "billdesk"
+                        | "ccavenue"
+                        | "easebuzz"
+                        | "cashfree"
+                        | "juspay"
+                        | "payu"
+                        | "stripe"
+                        | "paypal"
+                        | "adyen"
+                        | "bharatpe"
+                        | "mobikwik"
+                        | "sabpaisa"
+                        | "instamojo"
+                        | "worldline"
+                        | "pinelabs"
+                        | "freecharge"
+                        | "sbiepay"
+                )
         }) {
             return true;
         }
@@ -218,10 +380,17 @@ fn is_payment_page(page: &VtopRecentPage) -> bool {
                         }
                     })
                     .flatten()
-                    .filter(|byte| (0x20..=0x7e).contains(byte));
+                    .filter(|byte| (0x20..=0x7e).contains(byte) || matches!(byte, 0 | 9 | 10 | 13));
                 match hex {
                     Some(byte) => {
-                        out.push(byte as char);
+                        // A percent-encoded tab/newline/NUL is a separator
+                        // to the URL parser/server, not glue: "pa%09yment"
+                        // must not squish past the segment/token checks.
+                        out.push(if (0x20..=0x7e).contains(&byte) {
+                            byte as char
+                        } else {
+                            ' '
+                        });
                         i += 3;
                     }
                     None => {
@@ -246,7 +415,18 @@ fn is_payment_page(page: &VtopRecentPage) -> bool {
         }
         current
     }
-    let decoded = percent_decoded(&page.url).to_ascii_lowercase();
+    // Browsers strip ASCII tab/newline anywhere in a URL before parsing
+    // it, so a literal tab glues, it does not separate: `gate<TAB>way`
+    // and `u<TAB>pi` open the gateway/UPI route they spell. (The
+    // percent-encoded form above separates instead, and the squashed
+    // token scan still catches `pa%09yment`.) Strip them before judging,
+    // or the segment-exact names slip past split into halves.
+    let url: String = page
+        .url
+        .chars()
+        .filter(|c| !matches!(c, '\t' | '\r' | '\n'))
+        .collect();
+    let decoded = fold_label(&percent_decoded(&url)).to_ascii_lowercase();
     let segments: Vec<&str> = decoded
         .split(|c: char| !c.is_ascii_alphanumeric())
         .filter(|segment| !segment.is_empty())
@@ -264,7 +444,7 @@ fn is_payment_page(page: &VtopRecentPage) -> bool {
     }) {
         return true;
     }
-    let squashed = norm(&decoded);
+    let squashed = norm_label(&decoded);
     const TOKENS: &[&str] = &[
         "onlinepayment",
         "paynow",
@@ -329,11 +509,26 @@ pub(crate) fn is_payment_like_url(url: &str) -> bool {
 /// payment page stored as `…/x/` cannot leave its `…/x` twin offered
 /// under an innocent title. Path/query case stays: those can differ.
 fn url_key(url: &str) -> String {
-    let url = url.trim().split('#').next().unwrap_or_default();
-    let url = url.trim_end_matches('/');
+    // Browsers strip ASCII tab/newline anywhere in a URL, so the tabbed
+    // spelling is the same page as the plain one (see `is_payment_page`).
+    let stripped: String = url
+        .chars()
+        .filter(|c| !matches!(c, '\t' | '\r' | '\n'))
+        .collect();
+    // Fragment and an empty query name the same page; the query itself is
+    // kept verbatim (order/case can select a different page).
+    let url = stripped.trim().split('#').next().unwrap_or_default();
+    let (main, query) = match url.split_once('?') {
+        Some((main, query)) if !query.is_empty() => (main, Some(query)),
+        Some((main, _)) => (main, None),
+        None => (url, None),
+    };
+    // Browsers treat backslashes as slashes in special-scheme URLs, so
+    // `https:\\erp\opaque` is the same page as its slash spelling.
+    let main = main.replace('\\', "/");
     let decoded = {
-        let bytes = url.as_bytes();
-        let mut out = String::with_capacity(url.len());
+        let bytes = main.as_bytes();
+        let mut out = String::with_capacity(main.len());
         let mut i = 0;
         while i < bytes.len() {
             let unreserved = (bytes.get(i) == Some(&b'%') && i + 2 < bytes.len())
@@ -349,15 +544,16 @@ fn url_key(url: &str) -> String {
                 })
                 .flatten()
                 .filter(|byte| {
-                    byte.is_ascii_alphanumeric() || matches!(*byte, b'-' | b'.' | b'_' | b'~')
+                    byte.is_ascii_alphanumeric()
+                        || matches!(*byte, b'-' | b'.' | b'_' | b'~' | b'/' | b'\\')
                 });
             match unreserved {
                 Some(byte) => {
-                    out.push(byte as char);
+                    out.push(if byte == b'\\' { '/' } else { byte as char });
                     i += 3;
                 }
                 None => {
-                    let ch = url
+                    let ch = main
                         .get(i..)
                         .and_then(|tail| tail.chars().next())
                         .unwrap_or_default();
@@ -368,20 +564,71 @@ fn url_key(url: &str) -> String {
         }
         out
     };
-    match decoded.split_once("://") {
-        Some((scheme, rest)) => {
-            let (host, tail) = match rest.find('/') {
-                Some(at) => rest.split_at(at),
-                None => (rest, ""),
-            };
-            format!(
-                "{}://{}{}",
-                scheme.to_ascii_lowercase(),
-                host.to_ascii_lowercase(),
-                tail
-            )
+    // Dot segments resolve the way the server/browser resolves them, so
+    // `/x/../opaque` and `/./opaque` cannot leave an innocent twin of a
+    // payment page behind. Empty segments collapse likewise.
+    fn normalise_path(path: &str) -> String {
+        let absolute = path.starts_with('/');
+        let mut segments: Vec<&str> = Vec::new();
+        for segment in path.split('/') {
+            match segment {
+                "" | "." => {}
+                ".." => {
+                    if segments.last().is_some_and(|last| *last != "..") {
+                        segments.pop();
+                    } else if !absolute {
+                        segments.push(segment);
+                    }
+                }
+                _ => segments.push(segment),
+            }
         }
-        None => decoded,
+        let joined = segments.join("/");
+        if absolute && !joined.is_empty() {
+            format!("/{joined}")
+        } else if absolute {
+            String::new()
+        } else {
+            joined
+        }
+    }
+    // Scheme-relative and http spellings open the same page in the web
+    // view; userinfo, a default port and a trailing-dot host do not make
+    // a different page either.
+    let (scheme, rest) = match decoded.split_once("://") {
+        Some((scheme, rest)) => (scheme.to_ascii_lowercase(), rest.to_owned()),
+        None => match decoded.strip_prefix("//") {
+            Some(rest) => ("https".to_owned(), rest.to_owned()),
+            None => (String::new(), decoded.clone()),
+        },
+    };
+    let key = if scheme.is_empty() {
+        normalise_path(&rest)
+    } else {
+        let scheme = if scheme == "http" { "https" } else { &scheme };
+        let (authority, path) = match rest.find('/') {
+            Some(at) => rest.split_at(at),
+            None => (rest.as_str(), ""),
+        };
+        let authority = authority.rsplit('@').next().unwrap_or_default();
+        let host = if let Some(close) = authority.find(']') {
+            let (host, port) = authority.split_at(close + 1);
+            match port {
+                "" | ":80" | ":443" => host,
+                _ => authority,
+            }
+        } else {
+            match authority.rsplit_once(':') {
+                Some((host, "80" | "443")) => host,
+                _ => authority,
+            }
+        };
+        let host = host.trim_end_matches('.').to_ascii_lowercase();
+        format!("{scheme}://{host}{}", normalise_path(path))
+    };
+    match query {
+        Some(query) => format!("{key}?{query}"),
+        None => key,
     }
 }
 

@@ -22,7 +22,7 @@ use vtop_verifier::{AppState, router};
 async fn main() {
     vmate_server::init_tracing();
 
-    let config = match Config::from_env() {
+    let mut config = match Config::from_env() {
         Ok(config) => config,
         Err(error) => {
             eprintln!("vtop-verifier: {error}");
@@ -48,10 +48,13 @@ async fn main() {
             std::process::exit(1);
         }
     };
+    // Move the token and URL into the client instead of cloning them:
+    // one copy of the bearer token in memory, not two for the process's
+    // whole life.
     let convex = Arc::new(HttpConvex {
         http,
-        base_url: config.convex_url.clone(),
-        token: config.token.clone(),
+        base_url: std::mem::take(&mut config.convex_url),
+        token: std::mem::take(&mut config.token),
     });
     let state = Arc::new(AppState::new(&config, convex));
     let listen = config.listen;
@@ -61,6 +64,7 @@ async fn main() {
         queue_wait_secs = config.queue_wait.as_secs(),
         "starting vtop-verifier on {listen}"
     );
+    drop(config);
 
     let listener = match vmate_server::bind_dual_stack(listen).await {
         Ok(listener) => listener,

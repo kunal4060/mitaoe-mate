@@ -104,7 +104,7 @@ internal fun Calculator(course: AttendanceCourse, plans: List<AttendancePlan>, m
     // later refresh that posts new absences resurrects the old OD count,
     // and marked days that have left the plan linger invisibly (still
     // holding Reset on, or reappearing as "also marked later").
-    LaunchedEffect(absences) { if (od > absences) od = absences }
+    LaunchedEffect(absences, od) { if (od !in 0..absences) od = od.coerceIn(0, absences) }
     // Same for a drifted negative saved stepper: the sums above already
     // ignore it, but the stepper itself must not sit at -5 with its
     // minus disabled and plus crawling back to 0.
@@ -283,7 +283,8 @@ internal fun Calculator(course: AttendanceCourse, plans: List<AttendancePlan>, m
                 }
                 val tone = when {
                     must == null -> tones.danger
-                    canMiss == 0 -> tones.warning
+                    // No open classes and the goal already met is not a warning.
+                    canMiss == 0 && open > 0 -> tones.warning
                     else -> tones.success
                 }
                 if (open > 0) OpenStrip(open, must ?: open, tone, Modifier.padding(bottom = Space.lg))
@@ -395,7 +396,9 @@ private fun MarkDays(days: List<PlanDay>, going: List<Int>, picked: List<Int>, g
         Column(Modifier.weight(1f)) {
             Text(
                 listOfNotNull("attending $goingClasses".takeIf { goingClasses > 0 }, "missing $pickedClasses".takeIf { pickedClasses > 0 })
-                    .joinToString(", ").replaceFirstChar { it.uppercase() }.ifEmpty { "Days you'll attend or miss" },
+                    .joinToString(", ").replaceFirstChar { it.uppercase() }
+                    // Marks on 0-class days count no classes, but they are still marks.
+                    .ifEmpty { if (going.isNotEmpty() || picked.isNotEmpty()) "Marked days" else "Days you'll attend or miss" },
                 style = MaterialTheme.typography.titleSmall,
             )
             // The week window starts at the first class day, which after

@@ -20,8 +20,8 @@ use std::collections::HashSet;
 use serde::{Deserialize, Serialize};
 
 use crate::common::{
-    SourceStamp, check_row_width, is_safe_https_url, opt_cell, require_cell, source_stamp,
-    split_feed,
+    SourceStamp, bounded_name, check_row_width, duplicate_key, duplicate_url_key,
+    is_safe_https_url, opt_cell, require_cell, source_stamp, split_feed,
 };
 use crate::error::{PublicError, PublicResult};
 
@@ -41,12 +41,23 @@ pub enum ContactKind {
 
 impl ContactKind {
     pub fn parse(raw: &str) -> Self {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "college-office" | "college office" | "office" => ContactKind::CollegeOffice,
+        // Hyphen/space and whitespace-run shapes of one label
+        // compare equal, as the calendar/exam kind parsers already
+        // read them: `student  support` (extraction double-spacing)
+        // was an `Other` kind `by_kind(StudentSupport)` never found.
+        let normalised = raw
+            .trim()
+            .to_ascii_lowercase()
+            .replace('-', " ")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        match normalised.as_str() {
+            "college office" | "office" => ContactKind::CollegeOffice,
             "department" => ContactKind::Department,
-            "student-support" | "student support" | "support" => ContactKind::StudentSupport,
+            "student support" | "support" => ContactKind::StudentSupport,
             "scholarships" | "scholarship" => ContactKind::Scholarships,
-            "learning-platform" | "learning platform" | "moodle" => ContactKind::LearningPlatform,
+            "learning platform" | "moodle" => ContactKind::LearningPlatform,
             _ => ContactKind::Other(raw.trim().to_string()),
         }
     }
@@ -83,10 +94,10 @@ impl SupportContact {
         let mut warnings = Vec::new();
         if let Some(url) = &self.url {
             let lower = url.to_ascii_lowercase();
-            if lower.contains("yourdost") {
+            if mentions_yourdost(url) {
                 warnings.push(format!(
                     "{}: no published MITAOE YourDost URL is known — do not link a guessed URL",
-                    self.name
+                    bounded_name(&self.name)
                 ));
             }
             // The parser refuses refused schemes, but a deserialised
@@ -98,12 +109,12 @@ impl SupportContact {
             if lower.starts_with("http://") && is_allowed_contact_url(url) {
                 warnings.push(format!(
                     "{}: insecure http:// link — link out with a warning, never embed",
-                    self.name
+                    bounded_name(&self.name)
                 ));
             } else if !is_allowed_contact_url(url) {
                 warnings.push(format!(
                     "{}: link is not a safe https URL — do not open it",
-                    self.name
+                    bounded_name(&self.name)
                 ));
             }
         }
@@ -132,18 +143,20 @@ impl ContactsHub {
         if query.trim().len() > 256 {
             return Vec::new();
         }
-        let needle = query.trim().to_ascii_lowercase();
+        // Unicode lower-casing: an ASCII-only needle never matched
+        // a non-ASCII name printed in another case (`CAFÉ`).
+        let needle = query.trim().to_lowercase();
         if needle.is_empty() {
             return self.contacts.iter().collect();
         }
         self.contacts
             .iter()
             .filter(|c| {
-                c.name.to_ascii_lowercase().contains(&needle)
-                    || c.kind.label().to_ascii_lowercase().contains(&needle)
+                c.name.to_lowercase().contains(&needle)
+                    || c.kind.label().to_lowercase().contains(&needle)
                     || c.note
                         .as_deref()
-                        .is_some_and(|n| n.to_ascii_lowercase().contains(&needle))
+                        .is_some_and(|n| n.to_lowercase().contains(&needle))
             })
             .collect()
     }
@@ -171,7 +184,7 @@ pub fn parse_contacts(text: &str, fetched_at_unix: u64) -> PublicResult<Contacts
     // (name, kind, email, phone, url, note).
     type ContactKey = (
         String,
-        ContactKind,
+        String,
         Option<String>,
         Option<String>,
         Option<String>,
@@ -193,7 +206,7 @@ pub fn parse_contacts(text: &str, fetched_at_unix: u64) -> PublicResult<Contacts
                 FEED,
                 format!(
                     "contact {:?} publishes no email, phone or URL",
-                    contact.name
+                    bounded_name(&contact.name)
                 ),
             ));
         }
@@ -206,7 +219,10 @@ pub fn parse_contacts(text: &str, fetched_at_unix: u64) -> PublicResult<Contacts
             // a warning (see `link_warnings`), not a parse failure.
             return Err(PublicError::validation(
                 FEED,
-                format!("contact {:?} URL uses a refused scheme", contact.name),
+                format!(
+                    "contact {:?} URL uses a refused scheme",
+                    bounded_name(&contact.name)
+                ),
             ));
         }
         if let Some(phone) = &contact.phone
@@ -214,7 +230,10 @@ pub fn parse_contacts(text: &str, fetched_at_unix: u64) -> PublicResult<Contacts
         {
             return Err(PublicError::layout(
                 FEED,
-                format!("contact {:?} phone is not a phone number", contact.name),
+                format!(
+                    "contact {:?} phone is not a phone number",
+                    bounded_name(&contact.name)
+                ),
             ));
         }
         if let Some(email) = &contact.email
@@ -223,25 +242,40 @@ pub fn parse_contacts(text: &str, fetched_at_unix: u64) -> PublicResult<Contacts
             return Err(PublicError::layout(
                 FEED,
                 format!(
-                    "contact {:?} email is not an email: {email:?}",
-                    contact.name
+                    "contact {:?} email is not an email: {:?}",
+                    bounded_name(&contact.name),
+                    bounded_name(email)
                 ),
             ));
         }
         // The same directory row printed twice is extraction drift:
         // it renders (and searches) twice. The same name with a
-        // different channel/kind is a different row and stays.
+        // different channel/kind is a different row and stays. The
+        // phone keys on its digits: `+91 00000 00001` and
+        // `+91-00000-00001` are one channel printed two ways, and
+        // an exact-text key let both copies through.
         if !seen_contacts.insert((
-            contact.name.to_ascii_lowercase(),
-            contact.kind.clone(),
+            duplicate_key(&contact.name),
+            // Canonical kind key: `Other("Student Support")` in
+            // another case/spacing is the same kind.
+            duplicate_key(contact.kind.label()),
             contact.email.as_deref().map(str::to_ascii_lowercase),
-            contact.phone.clone(),
-            contact.url.clone(),
-            contact.note.as_deref().map(str::to_ascii_lowercase),
+            contact.phone.as_deref().map(|phone| {
+                // Digits only, international prefix normalised:
+                // `+91 …`, `91 …` and `0091 …` are one channel;
+                // keeping the `+` let the same row through twice.
+                let digits: String = phone.chars().filter(char::is_ascii_digit).collect();
+                digits
+                    .strip_prefix("00")
+                    .map(str::to_string)
+                    .unwrap_or(digits)
+            }),
+            contact.url.as_deref().map(duplicate_url_key),
+            contact.note.as_deref().map(duplicate_key),
         )) {
             return Err(PublicError::validation(
                 FEED,
-                format!("duplicate contact row: {:?}", contact.name),
+                format!("duplicate contact row: {:?}", bounded_name(&contact.name)),
             ));
         }
         contacts.push(contact);
@@ -283,10 +317,75 @@ fn is_plausible_email(email: &str) -> bool {
                 && !label.ends_with('-')
                 && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
         })
-        && domain
-            .rsplit('.')
-            .next()
-            .is_some_and(|tld| !tld.chars().all(|c| c.is_ascii_digit()))
+        && domain.rsplit('.').next().is_some_and(|tld| {
+            // A real TLD is at least two letters (punycode
+            // `xn--…` starts with letters and may carry digits):
+            // `a@example.c` and `a@example.123abc` are not
+            // reachable published channels.
+            tld.len() >= 2
+                && tld.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+                && tld
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-')
+                && !tld.chars().all(|c| c.is_ascii_digit())
+        })
+}
+
+/// True when a URL names YourDost in any print shape: percent-encoded
+/// (`%79ourdost`), separated (`your-dost`, `your.dost`) or plain. A
+/// raw substring check let the encoded/separated shapes through
+/// unwarned, and the UI would link a guessed URL the guard exists
+/// to flag. Decoding is bounded (three passes, printable ASCII
+/// only) and the compare squashes separators, mirroring the
+/// payment-URL guard in `common`.
+fn mentions_yourdost(url: &str) -> bool {
+    fn percent_decoded(text: &str) -> String {
+        let bytes = text.as_bytes();
+        let mut out = String::with_capacity(text.len());
+        let mut i = 0;
+        while i < bytes.len() {
+            let hex = match (bytes.get(i), bytes.get(i + 1), bytes.get(i + 2)) {
+                (Some(b'%'), Some(&hi), Some(&lo)) => {
+                    let digit = |byte: u8| (byte as char).to_digit(16);
+                    match (digit(hi), digit(lo)) {
+                        (Some(hi), Some(lo)) => u8::try_from(hi * 16 + lo).ok(),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            }
+            .filter(|byte| (0x20..=0x7e).contains(byte));
+            match hex {
+                Some(byte) => {
+                    out.push(byte as char);
+                    i += 3;
+                }
+                None => {
+                    let ch = text
+                        .get(i..)
+                        .and_then(|rest| rest.chars().next())
+                        .unwrap_or_default();
+                    out.push(ch);
+                    i += ch.len_utf8().max(1);
+                }
+            }
+        }
+        out
+    }
+    let mut decoded = url.to_string();
+    for _ in 0..3 {
+        let next = percent_decoded(&decoded);
+        if next == decoded {
+            break;
+        }
+        decoded = next;
+    }
+    let squashed: String = decoded
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect::<String>()
+        .to_ascii_lowercase();
+    squashed.contains("yourdost")
 }
 
 /// Contact links may be https, the documented insecure-http OPAC
@@ -323,6 +422,12 @@ fn is_allowed_contact_url(url: &str) -> bool {
 /// parentheses, or separator-only edges (`---1234567---`), which a
 /// character allowlist alone waved through as a reachable channel.
 fn is_plausible_phone(phone: &str) -> bool {
+    // Length bound like the email guard's: 7 digits spread over
+    // thousands of separators is not a printed phone number, and
+    // a corrupt copy is not capped by the parser's cell limit.
+    if phone.len() > 32 {
+        return false;
+    }
     let digits = phone.chars().filter(char::is_ascii_digit).count();
     if !(7..=15).contains(&digits) {
         return false;
@@ -358,4 +463,99 @@ fn is_plausible_phone(phone: &str) -> bool {
         }
     }
     depth == 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encoded_or_separated_yourdost_url_is_still_flagged() {
+        // A raw `contains("yourdost")` missed the percent-encoded
+        // and separated print shapes, so a guessed YourDost link
+        // reached the UI with no warning at all.
+        for url in [
+            "https://example.invalid/yourdost",
+            "https://example.invalid/%79ourdost",
+            "https://example.invalid/your-dost",
+            "https://your.dost.example.invalid/",
+        ] {
+            let contact = SupportContact {
+                name: "Mock Counselling".to_string(),
+                kind: ContactKind::StudentSupport,
+                email: None,
+                phone: None,
+                url: Some(url.to_string()),
+                note: None,
+            };
+            assert!(
+                contact
+                    .link_warnings()
+                    .iter()
+                    .any(|warning| warning.contains("YourDost")),
+                "{url}"
+            );
+        }
+    }
+
+    #[test]
+    fn kind_spacing_url_case_and_channel_shapes_are_read_honestly() {
+        assert_eq!(
+            ContactKind::parse("student  support"),
+            ContactKind::StudentSupport
+        );
+        assert_eq!(
+            ContactKind::parse("College - Office"),
+            ContactKind::CollegeOffice
+        );
+        // Host case / default port do not duplicate a contact row.
+        let duplicate = parse_contacts(
+            "Source: Mock [MOCK]\nPublished: 2099-07-01\n\
+             Mock Office | college-office | | | https://EXAMPLE.invalid:443/office |\n\
+             Mock Office | college-office | | | https://example.invalid/office |\n",
+            0,
+        );
+        assert!(duplicate.is_err(), "url-case duplicate refused");
+        // Channel shapes: separator-stuffed phone, one-letter and
+        // digit-led TLDs are not reachable published channels.
+        assert!(!is_plausible_phone(&format!("1{}234567", "-".repeat(100))));
+        assert!(!is_plausible_email("mock@example.c"));
+        assert!(!is_plausible_email("mock@example.123abc"));
+        assert!(is_plausible_email("mock@example.invalid"));
+        // A corrupt name must not inject lines into a warning.
+        let contact = SupportContact {
+            name: "Mock\n\u{202e}evil".to_string(),
+            kind: ContactKind::StudentSupport,
+            email: None,
+            phone: None,
+            url: Some("javascript:alert(1)".to_string()),
+            note: None,
+        };
+        let warnings = contact.link_warnings();
+        assert!(
+            warnings
+                .iter()
+                .all(|w| !w.contains('\n') && !w.contains('\u{202e}')),
+            "{warnings:?}"
+        );
+    }
+
+    #[test]
+    fn phone_print_shape_does_not_duplicate_a_contact() {
+        let duplicate = parse_contacts(
+            "Source: Mock [MOCK]\nPublished: 2099-07-01\n\
+             Mock Office | college-office | | +91 00000 00001 | |\n\
+             Mock Office | college-office | | +91-00000-00001 | |\n",
+            0,
+        );
+        assert!(duplicate.is_err(), "phone-format duplicate refused");
+        // `+91` / `0091` / bare country code are one channel.
+        let duplicate = parse_contacts(
+            "Source: Mock [MOCK]\nPublished: 2099-07-01\n\
+             Mock Office | college-office | | +91 00000 00001 | |\n\
+             Mock Office | college-office | | 0091 00000 00001 | |\n",
+            0,
+        );
+        assert!(duplicate.is_err(), "country-prefix duplicate refused");
+    }
 }

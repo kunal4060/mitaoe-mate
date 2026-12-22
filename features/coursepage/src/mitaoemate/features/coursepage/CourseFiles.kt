@@ -61,8 +61,12 @@ internal suspend fun openCourseFile(
                 opener.open("docs", doc.id, doc.name)
                 return@flow
             }
-            Docs.opened(doc.id)
-            if (!platform.openExternal(doc, f)) {
+            // Only a file a viewer actually took counts as opened (as in the
+            // docs feature): marking it first put a never-opened file at the
+            // top of Docs' "Recently opened" when no viewer existed.
+            if (platform.openExternal(doc, f)) {
+                Docs.opened(doc.id)
+            } else {
                 showToast("Saved to Docs", "No app on this phone opens this file.")
             }
         }
@@ -73,19 +77,28 @@ internal suspend fun openCourseFile(
 
 /**
  * File name for the staged copy Android hands to a viewer. A kept doc's name can
- * carry a path, controls, unpaired surrogates, or exceed the filesystem's
+ * carry a path, controls (incl. C1 and bidi overrides, which can make the name
+ * display as a different extension in the viewer — Docs.fileNameOf strips the
+ * same set), unpaired surrogates, or exceed the filesystem's
  * 255-BYTE limit — a 100-character Devanagari name is ~300 bytes, so the cap is
  * on UTF-8 bytes (120, as before in spirit), never splitting a code point, and
  * the extension survives (the viewer is picked by it).
  */
 internal fun stagedCourseFileName(file: String): String {
     val raw = file.substringAfterLast('/').substringAfterLast('\\')
-        .map { if (it.code < 32 || it.code == 127) '_' else it }.joinToString("")
+        .map { if (it.code < 32 || it.code in 127..159 || it.code in 0x202A..0x202E || it.code in 0x2066..0x2069) '_' else it }.joinToString("")
         .replaceUnpairedSurrogates()
-        .takeIf { it.isNotBlank() && it != "." && it != ".." } ?: "document"
+        // Trailing dots/spaces ride in from a corrupt index entry ("notes.pdf ",
+        // "..."): the viewer is picked by extension, and "..." is no name at
+        // all. Docs.fileNameOf trims the same edges when saving.
+        .trim().trimEnd('.', ' ')
+        .takeIf { it.isNotBlank() } ?: "document"
     if (raw.encodeToByteArray().size <= 120) return raw
     val dot = raw.lastIndexOf('.')
-    val ext = if (dot > 0) raw.substring(dot + 1).takeIf { it.isNotEmpty() && it.length <= 10 } else null
+    // 16, as in Docs.fileNameOf: a kept ".webarchive"-length extension
+    // (11-16 chars) was dropped here, and some viewers refuse the file
+    // without it even though the intent carries the MIME type.
+    val ext = if (dot > 0) raw.substring(dot + 1).takeIf { it.isNotEmpty() && it.length <= 16 } else null
     val stem = if (ext != null) raw.substring(0, dot) else raw
     val suffix = ext?.let { ".$it" }.orEmpty()
     val truncated = truncateUtf8(stem, 120 - suffix.encodeToByteArray().size)

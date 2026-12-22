@@ -17,8 +17,9 @@ use std::collections::HashSet;
 use serde::{Deserialize, Serialize};
 
 use crate::common::{
-    SourceStamp, check_row_width, is_iso_date, is_safe_https_url, opt_cell, parse_flexible_date,
-    parse_rupees_to_paise, require_cell, source_stamp, split_feed, valid_comma_grouping,
+    SourceStamp, check_row_width, duplicate_key, duplicate_url_key, is_iso_date,
+    is_safe_https_url, opt_cell, parse_flexible_date, parse_rupees_to_paise, require_cell,
+    source_stamp, split_feed, valid_comma_grouping,
 };
 use crate::error::{PublicError, PublicResult};
 
@@ -94,11 +95,25 @@ pub fn parse_salary_band(raw: &str) -> SalaryBand {
     // checks below look for `per month` / ` to ` verbatim, so
     // `per\u{a0}month` or `per\tmonth` would otherwise lose its
     // period and stay unparsed. The verbatim text is untouched.
-    let lower = verbatim
+    let mut lower = verbatim
         .to_ascii_lowercase()
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
+    // One sentence-ending period after a word/parenthesis
+    // (`6-9 LPA.`, `50k per month.`, `6-9 LPA (CTC).`) is print
+    // punctuation, not part of the band: left in, it broke the
+    // suffix/marker stripping and a disclosed salary counted as
+    // undisclosed. A period after a digit (`6.`) stays, as the
+    // malformed print it is.
+    if lower.ends_with('.')
+        && lower
+            .chars()
+            .nth_back(1)
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == ')')
+    {
+        lower.pop();
+    }
     let undisclosed = matches!(
         lower.as_str(),
         "" | "-" | "not disclosed" | "undisclosed" | "n/a" | "na"
@@ -556,6 +571,8 @@ fn bounded_name(name: &str) -> String {
                     '\u{061c}'
                         | '\u{180e}'
                         | '\u{200b}'..='\u{200f}'
+                        | '\u{2028}'
+                        | '\u{2029}'
                         | '\u{202a}'..='\u{202e}'
                         | '\u{2060}'..='\u{2064}'
                         | '\u{2066}'..='\u{2069}'
@@ -584,12 +601,12 @@ pub fn parse_alumni_jobs(text: &str, fetched_at_unix: u64) -> PublicResult<Alumn
         return Err(PublicError::layout(FEED, "no job rows found"));
     }
     let mut jobs = Vec::new();
-    // (title, company, location, salary, posted-on, url), lower-cased.
+    // (title, company, location, salary bounds, posted-on, url).
     type JobKey = (
         String,
         String,
         Option<String>,
-        String,
+        (Option<i64>, Option<i64>),
         Option<String>,
         Option<String>,
     );
@@ -625,14 +642,20 @@ pub fn parse_alumni_jobs(text: &str, fetched_at_unix: u64) -> PublicResult<Alumn
         // The same listing printed twice is extraction drift: it
         // renders twice and double-counts in `jobs_reaching`. The
         // same role at a different location/company is a different
-        // listing and stays.
+        // listing and stays. The salary keys on its parsed bounds,
+        // not the verbatim print: `6-9 LPA` and `6–9 LPA` are one
+        // band in two dash shapes, and a verbatim key let both
+        // copies through.
         if !seen_jobs.insert((
-            job.title.to_ascii_lowercase(),
-            job.company.to_ascii_lowercase(),
-            job.location.as_deref().map(str::to_ascii_lowercase),
-            job.salary.verbatim.to_ascii_lowercase(),
+            duplicate_key(&job.title),
+            duplicate_key(&job.company),
+            job.location.as_deref().map(duplicate_key),
+            (
+                job.salary.min_paise_per_annum,
+                job.salary.max_paise_per_annum,
+            ),
             job.posted_on.clone(),
-            job.url.clone(),
+            job.url.as_deref().map(duplicate_url_key),
         )) {
             return Err(PublicError::validation(
                 FEED,
@@ -671,6 +694,20 @@ mod tests {
             parse_salary_band("INR 6 INR 5 LPA").min_paise_per_annum,
             None
         );
+    }
+
+    #[test]
+    fn sentence_ending_period_does_not_hide_the_band() {
+        for printed in ["6-9 LPA.", "6-9 LPA (CTC)."] {
+            let band = parse_salary_band(printed);
+            assert_eq!(band.min_paise_per_annum, Some(60_000_000), "{printed}");
+            assert_eq!(band.max_paise_per_annum, Some(90_000_000), "{printed}");
+        }
+        assert_eq!(
+            parse_salary_band("50k per month.").min_paise_per_annum,
+            Some(60_000_000)
+        );
+        assert_eq!(parse_salary_band("6.").min_paise_per_annum, None);
     }
 
     #[test]
@@ -889,6 +926,39 @@ mod tests {
             error.len() < 300,
             "bounded error, got {} bytes",
             error.len()
+        );
+    }
+
+    #[test]
+    fn salary_dash_shape_does_not_duplicate_a_listing() {
+        // `6-9 LPA` vs `6–9 LPA` keyed on the verbatim print, so
+        // the repeated listing rendered and counted twice.
+        let duplicate = parse_alumni_jobs(
+            "Source: Mock [MOCK]\nPublished: 2099-09-01\n\
+             Mock Engineer | Mock Co | Pune | 6-9 LPA | 2099-08-28 |\n\
+             Mock Engineer | Mock Co | Pune | 6\u{2013}9 LPA | 2099-08-28 |\n",
+            0,
+        );
+        assert!(duplicate.is_err(), "dash-shape duplicate refused");
+    }
+
+    #[test]
+    fn url_host_case_does_not_duplicate_a_listing() {
+        // Scheme/host case and a default port name the same
+        // listing; an exact-text URL key let both copies render
+        // and double-count in `jobs_reaching`.
+        let duplicate = parse_alumni_jobs(
+            "Source: Mock [MOCK]\nPublished: 2099-09-01\n\
+             Mock Engineer | Mock Co | Pune | 6-9 LPA | 2099-08-28 | https://EXAMPLE.invalid:443/job\n\
+             Mock Engineer | Mock Co | Pune | 6-9 LPA | 2099-08-28 | https://example.invalid/job\n",
+            0,
+        );
+        assert!(duplicate.is_err(), "url-case duplicate refused");
+        // Decimal-comma band from the shard brief, pinned here:
+        // `6,5 LPA` is 6.5 lakh, never 65.
+        assert_eq!(
+            parse_salary_band("6,5 LPA").min_paise_per_annum,
+            Some(65_000_000)
         );
     }
 

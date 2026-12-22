@@ -57,16 +57,23 @@ fun ClassItem(
     val scheme = MaterialTheme.colorScheme
     val tones = AppTheme.tones
     val live = state == ClassState.Now
-    val muted = state == ClassState.Done && !showPosted || off || note != null
+    val noteText = note?.takeIf { it.isNotBlank() }
+    val muted = state == ClassState.Done && !showPosted || off || noteText != null
     val text = if (muted) scheme.onSurfaceVariant else scheme.onSurface
     val tone = if (labFat) tones.warning else if (slot.kind == ClassKind.LAB) tones.lab else tones.accentTone
     val rail = if (state == ClassState.Done) tones.accent else scheme.outlineVariant
-    val through = if (live && minuteNow != null && slot.end > slot.start) {
+    // Reduced motion: the elapsed fill steps with the minute instead of
+    // animating, as the node below already does for its ping and pop.
+    val reducedMotion = isReducedMotion()
+    val throughFraction = if (live && minuteNow != null && slot.end > slot.start) {
+        ((minuteNow.toLong() - slot.start) / (slot.end.toLong() - slot.start)).toFloat().coerceIn(0f, 1f)
+    } else 0f
+    val through = if (live && minuteNow != null && slot.end > slot.start && !reducedMotion) {
         animateFloatAsState(
-            ((minuteNow - slot.start).toFloat() / (slot.end - slot.start)).coerceIn(0f, 1f),
+            throughFraction,
             MaterialTheme.motionScheme.slowSpatialSpec(),
         ).value
-    } else 0f
+    } else throughFraction
     val liveFill = tones.accentTone.subtle
     val liveProgress = tones.accent.copy(alpha = 0.16f)
     Row(
@@ -77,7 +84,7 @@ fun ClassItem(
                 // Row mirrors in RTL (time column at the right); drawBehind x is physical.
                 val railCentre = (timeWidth + RailGap + RailX).toPx()
                 val railLeft = if (layoutDirection == LayoutDirection.Rtl) size.width - railCentre - 1.dp.toPx() else railCentre - 1.dp.toPx()
-                drawRect(rail, Offset(railLeft, top), Size(2.dp.toPx(), bottom - top))
+                drawRect(rail, Offset(railLeft, top), Size(2.dp.toPx(), (bottom - top).coerceAtLeast(0f)))
             }
             .then(if (gapAfter) Modifier.padding(bottom = ListItemDefaults.SegmentedGap) else Modifier),
     ) {
@@ -111,9 +118,9 @@ fun ClassItem(
                         Text(slot.code, maxLines = 1, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
                     }
                     val attendance = record?.takeIf { !labFat }
-                    if (attendance != null || showPosted || labFat || lastClass || clash || note != null) {
+                    if (attendance != null || showPosted || labFat || lastClass || clash || noteText != null) {
                         if (slot.name.isNotBlank() && slot.code.isNotBlank()) Spacer(Modifier.height(8.dp))
-                        ClassTags(labFat = labFat, lastClass = lastClass, clash = clash, note = note) {
+                        ClassTags(labFat = labFat, lastClass = lastClass, clash = clash, note = noteText) {
                             if (attendance != null) AttendancePill(attendance, Modifier.testTag("timetable.attendance"))
                             if (showPosted) when (posted) {
                                 ClassStatus.PRESENT -> StatusChip("Present", tones.success)
@@ -241,13 +248,14 @@ private val NodeCentre = NodeTop + NodeSize / 2
 private fun Countdown(state: ClassState, slot: ClassSlot, minuteNow: Int?, showPosted: Boolean) {
     val scheme = MaterialTheme.colorScheme
     // No space in "1h30m", so it shrinks less to the clock's width.
-    fun span(m: Int) = compactMinutes(m.coerceAtLeast(0)).replace(" ", "")
+    fun span(m: Long) = compactMinutes(m.coerceIn(0, Int.MAX_VALUE.toLong()).toInt()).replace(" ", "")
     val (text, accent) = when {
         showPosted || state == ClassState.Done && minuteNow != null -> return
-        state == ClassState.Now && minuteNow != null -> "${span(slot.end - minuteNow)} left" to true
-        state == ClassState.Next && minuteNow != null -> "in ${span(slot.start - minuteNow)}" to true
-        state == ClassState.Later && minuteNow != null -> "in ${span(slot.start - minuteNow)}" to false
-        else -> span(slot.end - slot.start) to false
+        state == ClassState.Now && minuteNow != null -> "${span(slot.end.toLong() - minuteNow)} left" to true
+        state == ClassState.Next && minuteNow != null -> "in ${span(slot.start.toLong() - minuteNow)}" to true
+        state == ClassState.Later && minuteNow != null -> "in ${span(slot.start.toLong() - minuteNow)}" to false
+        slot.end <= slot.start -> return // no honest duration for a reversed/zero slot
+        else -> span(slot.end.toLong() - slot.start) to false
     }
     Text(
         text,

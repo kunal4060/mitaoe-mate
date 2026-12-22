@@ -13,7 +13,9 @@ import kotlinx.coroutines.launch
 import mitaoemate.core.PageActivity
 import mitaoemate.core.PageId
 import mitaoemate.core.Profile
+import mitaoemate.data.AppStore
 import mitaoemate.data.PageState
+import mitaoemate.data.username
 import mitaoemate.data.rememberPage
 import mitaoemate.observability.Log
 import mitaoemate.observability.StateRegistry
@@ -35,7 +37,9 @@ fun ProfileScreen() {
     // page still refreshing or a stale one whose refresh failed.
     val synced = (page.state as? PageState.Ready)?.activity == PageActivity.Idle
     val scope = rememberCoroutineScope()
-    var tab by rememberSaveable { mutableStateOf(Tab.Profile) }
+    // Keyed on the account: a Mentor tab left open for one student must
+    // not greet the next account signed in under this composition.
+    var tab by rememberSaveable(AppStore.view.account.username) { mutableStateOf(Tab.Profile) }
     PageScaffold(
         page.state,
         { page.refresh("pull") },
@@ -43,10 +47,28 @@ fun ProfileScreen() {
         // (contacts/details/mentor present, name and registration blank) must
         // still show what arrived instead of hiding it behind "No profile yet".
         isEmpty = {
+            // Judged on what ProfileTab/MentorTab would actually draw, not
+            // raw list presence: a shell of blank contacts, a hollow parent
+            // or an empty mentor record used to suppress this state and
+            // show a blank hero with two empty tabs instead.
             it.name.isBlank() && it.registrationNumber.isBlank() && it.program.isBlank() &&
-                it.school.isBlank() && it.hostel == null && it.contacts.isEmpty() &&
-                it.addresses.isEmpty() && it.parents.isEmpty() && it.details.isEmpty() &&
-                it.mentor == null && it.photo.isNullOrBlank()
+                it.school.isBlank() &&
+                it.hostel?.let { h -> h.title.isNotBlank() || !h.line.isNullOrBlank() } != true &&
+                it.contacts.none { c -> c.value.isNotBlank() } &&
+                it.addresses.none { a -> a.text.isNotBlank() } &&
+                it.parents.none { p ->
+                    !p.name.isNullOrBlank() || !p.occupation.isNullOrBlank() ||
+                        p.contacts.any { c -> c.value.isNotBlank() } ||
+                        p.more.any { fld -> fld.value.isNotBlank() || fld.raw.isNotBlank() }
+                } &&
+                it.details.none { s -> s.groups.any { g -> g.fields.any { fld -> fld.value.isNotBlank() || fld.raw.isNotBlank() } } } &&
+                it.mentor?.let { m ->
+                    !m.name.isNullOrBlank() || m.messages.any { msg -> msg.body.isNotBlank() } ||
+                        m.contacts.any { c -> c.value.isNotBlank() } || !m.cabin.isNullOrBlank() ||
+                        m.lines.any { l -> l.isNotBlank() } ||
+                        m.more.any { fld -> fld.value.isNotBlank() || fld.raw.isNotBlank() }
+                } != true &&
+                it.photo.isNullOrBlank()
         },
         empty = {
             Column {
@@ -93,7 +115,8 @@ fun ProfileScreen() {
                 label = { it.name },
                 icon = { if (it == Tab.Profile) Lucide.CircleUser else Lucide.Users },
                 labelOnSelected = true,
-                badge = { if (it == Tab.Mentor) profile.mentor?.messages?.size ?: 0 else 0 },
+                // Same count MentorTab draws: blank-body rows are not messages.
+                badge = { if (it == Tab.Mentor) profile.mentor?.messages?.count { m -> m.body.isNotBlank() } ?: 0 else 0 },
                 modifier = Modifier.padding(start = Space.sm, top = Space.xs, end = Space.sm, bottom = Space.sm),
             )
             HorizontalPager(pager, Modifier.weight(1f).testTag("profile.pager"), key = { Tab.entries[it].name }) { i ->

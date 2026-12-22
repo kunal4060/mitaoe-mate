@@ -467,8 +467,9 @@ fn real_check_sem_iii_codes_summary_and_verbatim_spelling() {
     // spelling carried verbatim (never "corrected"). Per-subject
     // counts below are mock, chosen to sum to the real summary.
     let rows = [
-        ("2301286T", "ENVORONMENTAL SCIENCE", "Theory", 20, 18, 2),
-        ("2301287T", "Mock Subject B", "Theory", 20, 18, 2),
+        ("2301286T", "Mock Subject A", "Theory", 20, 18, 2),
+        // Same code/spelling pairing as fixtures_real_attendance.rs.
+        ("2301287T", "ENVORONMENTAL SCIENCE", "Theory", 20, 18, 2),
         ("2310212T", "Mock Subject C", "Theory", 20, 17, 3),
         ("2310214L", "Mock Lab D", "Lab", 15, 14, 1),
         ("2310218L", "Mock Lab E", "Lab", 15, 13, 2),
@@ -514,7 +515,7 @@ fn real_check_sem_iii_codes_summary_and_verbatim_spelling() {
         ],
         "full digit+T/L code is the identity; 2310218L != 2310218T"
     );
-    assert_eq!(data.courses[0].course_name, "ENVORONMENTAL SCIENCE");
+    assert_eq!(data.courses[1].course_name, "ENVORONMENTAL SCIENCE");
     assert_eq!(data.courses[3].course_type, CourseType::Lab);
     assert_eq!(data.courses[5].course_type, CourseType::Theory);
 }

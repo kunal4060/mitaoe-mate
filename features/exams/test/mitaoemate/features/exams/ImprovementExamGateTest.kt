@@ -55,4 +55,25 @@ class ImprovementExamGateTest {
                 .contains("Check the ERP"),
         )
     }
+
+    @Test
+    fun blankPaymentGuidanceStillSaysWhetherThePostWentOut() {
+        val sent = improvementExamOutcomeText(
+            ImprovementExamOutcomeUi.PaymentRequired("  ", postSent = true),
+        )
+        assertTrue(sent.contains("was sent"))
+        assertTrue(sent.contains("ERP portal"))
+        val notSent = improvementExamOutcomeText(
+            ImprovementExamOutcomeUi.PaymentRequired("", postSent = false),
+        )
+        assertTrue(notSent.contains("before this can be submitted"))
+        assertTrue(notSent.contains("ERP portal"))
+    }
+
+    @Test
+    fun notSentClaimsNoCause() {
+        val text = improvementExamOutcomeText(ImprovementExamOutcomeUi.NotSent)
+        assertTrue(text.contains("Nothing was sent"))
+        assertFalse(text.contains("network"))
+    }
 }

@@ -30,8 +30,9 @@ fn section(title: &str, fields: &str) -> String {
 
 fn assert_mentor_layout<T: std::fmt::Debug>(result: Result<T, ErpError>) {
     match result {
-        Err(ErpError::UnrecognisedLayout { page, .. }) => {
+        Err(ErpError::UnrecognisedLayout { page, detail }) => {
             assert_eq!(page, "mentor", "drift must name the mentor page");
+            assert!(!detail.is_empty(), "drift must say what drifted");
         }
         other => panic!("expected mentor layout drift, got {other:?}"),
     }

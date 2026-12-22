@@ -5,7 +5,10 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.TextOverflow
 import mitaoemate.ui.system.isReducedMotion
 
 /**
@@ -16,6 +19,17 @@ import mitaoemate.ui.system.isReducedMotion
  * animates to 0 and the final frame prints the Double as given.
  */
 internal fun countUpTarget(value: Double): Float = value.toFloat().takeIf { it.isFinite() } ?: 0f
+
+/**
+ * Bounded rendering of a count-up value: fixed2() expands a drift-scale
+ * finite Double (1e308) into a 309-digit string, so past 1e15 the
+ * scientific form stands, as in creditsLabel/neededLabel.
+ */
+internal fun countUpText(value: Double): String = when {
+    !value.isFinite() -> "—"
+    value >= 1e15 || value <= -1e15 -> value.toString()
+    else -> value.fixed2()
+}
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -44,10 +58,9 @@ internal fun CountUp(value: Double, style: TextStyle, modifier: Modifier = Modif
         }
     }
     // The last frame lands exactly on the value, not the float's rounding of it.
-    val text = when {
-        !value.isFinite() -> "—"
-        counting && countable -> shown.value.toDouble().fixed2()
-        else -> value.fixed2()
-    }
-    Text(text, modifier, style = style, color = color, maxLines = 1)
+    val text = if (counting && countable) countUpText(shown.value.toDouble()) else countUpText(value)
+    // Semantics carry the final value only: mid-animation the visible
+    // text is an intermediate figure, and a screen reader landing on
+    // it would announce that as the real GPA/CGPA.
+    Text(text, modifier.clearAndSetSemantics { this.text = AnnotatedString(countUpText(value)) }, style = style, color = color, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
 }

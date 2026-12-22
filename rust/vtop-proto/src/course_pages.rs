@@ -109,11 +109,23 @@ pub fn plain_id<'a>(value: &'a str, label: &str) -> VtopResult<&'a str> {
 }
 
 /// A file from the course page: its name as VTOP sends it, and the bytes.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct CourseFile {
     pub file_name: String,
     pub content_type: String,
     pub bytes: Vec<u8>,
+}
+
+// Manual `Debug`: the derived one would dump the whole file into any log
+// line that formats a `CourseFile`.
+impl std::fmt::Debug for CourseFile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CourseFile")
+            .field("file_name", &self.file_name)
+            .field("content_type", &self.content_type)
+            .field("bytes", &format_args!("{} bytes", self.bytes.len()))
+            .finish()
+    }
 }
 
 /// VTOP's response headers for a course page download: what a browser
@@ -172,27 +184,59 @@ pub fn file_head(response: &Response) -> VtopResult<CourseFileInfo> {
 /// A `;` inside the quoted name is part of it, and the RFC 5987
 /// `filename*=UTF-8''…` form (percent-encoded) is read too.
 pub fn file_name_from_disposition(header: &str) -> String {
-    let name = disposition_param(header, "filename*")
-        .and_then(|value| percent_decode(value.rsplit('\'').next().unwrap_or_default()))
-        // An empty `filename*` carries no name; it must not shadow a
-        // usable plain `filename` sent alongside it.
-        .filter(|name| !name.trim().is_empty())
-        .or_else(|| disposition_param(header, "filename"));
-    name.map_or_default(|name| {
-        let base = name
-            .trim()
-            .rsplit(['/', '\\'])
-            .next()
+    // An empty or unusable `filename*` (`..`, `/`) carries no name; it
+    // must not shadow a usable plain `filename` sent alongside it.
+    let starred = disposition_param(header, "filename*")
+        .and_then(|value| percent_decode(rfc5987_value(&value)))
+        .map(|name| clean_file_name(&name))
+        .filter(|name| !name.is_empty());
+    starred.unwrap_or_else(|| {
+        disposition_param(header, "filename")
+            .map(|name| clean_file_name(&name))
             .unwrap_or_default()
-            .trim();
-        // `.`/`..` are directory references, not file names, and control
-        // characters (a decoded `%00`/`%0A`) have no place in one either:
-        // a caller joining this onto a download directory must stay in it.
-        if matches!(base, "." | "..") {
-            return String::new();
-        }
-        base.chars().filter(|c| !c.is_control()).collect()
     })
+}
+
+/// The percent-encoded part of an RFC 5987 `charset'lang'value`; a value
+/// without both quotes is taken whole, and an apostrophe inside the name
+/// itself (`UTF-8''O'Brien.pdf`) is part of the name.
+fn rfc5987_value(value: &str) -> &str {
+    let mut parts = value.splitn(3, '\'');
+    match (parts.next(), parts.next(), parts.next()) {
+        (Some(_), Some(_), Some(rest)) => rest,
+        _ => value,
+    }
+}
+
+fn clean_file_name(name: &str) -> String {
+    let base = name
+        .trim()
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or_default()
+        .trim();
+    // `.`/`..` are directory references, not file names, and control
+    // characters (a decoded `%00`/`%0A`) have no place in one either:
+    // a caller joining this onto a download directory must stay in it.
+    // Strip the controls first, then check: `..%00` is not `..` until
+    // the NUL is removed, and must not become `..` afterwards. Bidi
+    // override/isolate marks go too: they are not `is_control`, and one
+    // in a name displays a different extension than the file really has.
+    let cleaned: String = base
+        .chars()
+        .filter(|c| {
+            !c.is_control()
+                && !matches!(
+                    c,
+                    '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+                )
+        })
+        .collect();
+    let cleaned = cleaned.trim();
+    if matches!(cleaned, "." | "..") {
+        return String::new();
+    }
+    cleaned.to_string()
 }
 
 /// One `name=value` parameter of a disposition header; a quoted value may
@@ -523,6 +567,16 @@ mod tests {
             file_name_from_disposition("attachment; filename*=UTF-8''; filename=\"Unit 1.pdf\""),
             "Unit 1.pdf"
         );
+        // An unusable `filename*` must not shadow the plain name either.
+        assert_eq!(
+            file_name_from_disposition("attachment; filename*=UTF-8''..; filename=\"Unit 1.pdf\""),
+            "Unit 1.pdf"
+        );
+        // An apostrophe inside the RFC 5987 name is part of the name.
+        assert_eq!(
+            file_name_from_disposition("attachment; filename*=UTF-8''O'Brien.pdf"),
+            "O'Brien.pdf"
+        );
         assert_eq!(
             file_name_from_disposition("attachment; filename=\"..\""),
             ""
@@ -534,6 +588,25 @@ mod tests {
         assert_eq!(
             file_name_from_disposition("attachment; filename*=UTF-8''a%00b%0Ac.pdf"),
             "abc.pdf"
+        );
+        // A control character must not smuggle a directory reference past
+        // the `.`/`..` check by being stripped after it.
+        assert_eq!(
+            file_name_from_disposition("attachment; filename*=UTF-8''..%00"),
+            ""
+        );
+        assert_eq!(
+            file_name_from_disposition("attachment; filename*=UTF-8''.%0A"),
+            ""
+        );
+        assert_eq!(
+            file_name_from_disposition("attachment; filename=\"..\u{0}\""),
+            ""
+        );
+        // A bidi override must not display a spoofed extension.
+        assert_eq!(
+            file_name_from_disposition("attachment; filename=\"a\u{202e}gpj.exe\""),
+            "agpj.exe"
         );
         // An HTML error page is one whatever case VTOP sends.
         let html = answer(
@@ -551,5 +624,16 @@ mod tests {
         let shown = format!("{:?} {:?}", signed(), file(&signed(), &path, NOW));
         assert!(!shown.contains("1f0c-9a5b"), "{shown}");
         assert!(shown.contains("/vtop/courseSyllabusDownload/"), "{shown}");
+        // A downloaded file's bytes stay out of Debug output too.
+        let shown = format!(
+            "{:?}",
+            CourseFile {
+                file_name: "Unit 1.pdf".into(),
+                content_type: "application/pdf".into(),
+                bytes: b"SECRET-FILE-BYTES".to_vec(),
+            }
+        );
+        assert!(!shown.contains("SECRET"), "{shown}");
+        assert!(shown.contains("17 bytes"), "{shown}");
     }
 }

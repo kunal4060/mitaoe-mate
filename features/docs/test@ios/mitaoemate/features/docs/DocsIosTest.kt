@@ -36,11 +36,13 @@ class DocsIosTest {
     /** A 100×200 page, red in its top left quarter. */
     private fun writePdf(rotation: Long) {
         val url = NSURL.fileURLWithPath(path)
-        UIGraphicsPDFRenderer(CGRectMake(0.0, 0.0, 100.0, 200.0)).writePDFToURL(url, withActions = { context ->
+        // Asserted: an ignored false here surfaced later as a nil-document
+        // crash in pageAtIndex, not as the write failure it was.
+        assertTrue(UIGraphicsPDFRenderer(CGRectMake(0.0, 0.0, 100.0, 200.0)).writePDFToURL(url, withActions = { context ->
             context!!.beginPage()
             UIColor.redColor.setFill()
             UIRectFill(CGRectMake(0.0, 0.0, 50.0, 100.0))
-        }, error = null)
+        }, error = null))
         val pdf = PDFDocument(uRL = url)
         pdf.pageAtIndex(0u)!!.setRotation(rotation)
         assertTrue(pdf.writeToURL(url))
@@ -65,6 +67,10 @@ class DocsIosTest {
     @Test fun turnedPdfPagesKeepTheirShape() = assertEquals(2f to listOf(false, true, false, false), corners(90))
 
     @Test fun brokenPdfsFail() {
+        // The path is shared across tests: a stale valid PDF left by an
+        // earlier test (delete failed silently) made the missing-file
+        // case open fine instead of failing.
+        deleteFileIfExists(path)
         assertFails { IosPdfDocument(path) }
         writeFileBytes(path, "not a pdf".encodeToByteArray())
         assertFails { IosPdfDocument(path) }
@@ -75,7 +81,11 @@ class DocsIosTest {
         val png = UIGraphicsImageRenderer(CGSizeMake(5000.0, 50.0), format).PNGDataWithActions {}
         val bytes = png.bytes!!.readBytes(png.length.toInt())
         writeFileBytes(path, bytes)
-        assertEquals(4096, decodeImage(bytes) { path }.width)
+        val decoded = decodeImage(bytes) { path }
+        assertEquals(4096, decoded.width)
+        // Height shrinks with the width (5000×50 at 4096 wide is ~41 high):
+        // width alone passed even if the aspect was not preserved.
+        assertTrue(decoded.height in 40..41, "height ${decoded.height}")
         writeFileBytes(path, ByteArray(10))
         assertFails { decodeImage(ByteArray(10)) { path } }
     }

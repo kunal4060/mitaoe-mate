@@ -22,6 +22,13 @@ class DocsSharedTypeTest {
         // hide the extension from this gate either.
         assertTrue(isSharedDocType("menu.xlsx ", "application/octet-stream"))
         assertTrue(isSharedDocType("photo.jpg.", "application/octet-stream"))
+        // A MIME with parameters still names its type.
+        assertTrue(isSharedDocType("pass.pdf", "application/pdf;charset=binary"))
+        // Case and surrounding space in either signal are spelling, not type.
+        assertTrue(isSharedDocType("MENU.XLSX", " Application/Vnd.Ms-Excel "))
+        assertTrue(isSharedDocType("photo.svg", "image/svg+xml"))
+        // A wildcard MIME is no signal: the extension decides, as with octet-stream.
+        assertTrue(isSharedDocType("menu.xlsx", "*/*"))
     }
 
     @Test
@@ -40,5 +47,13 @@ class DocsSharedTypeTest {
         assertFalse(isSharedDocType("Document", "application/octet-stream"))
         assertFalse(isSharedDocType("Document", null))
         assertFalse(isSharedDocType("Document", "image/*"))
+        // Allowed categories must still agree with each other.
+        assertFalse(isSharedDocType("menu.xlsx", "application/pdf"))
+        // A path-shaped display name is judged by its last segment.
+        assertFalse(isSharedDocType("photos/evil.apk", "image/png"))
+        assertFalse(isSharedDocType("photos\\evil.apk", "image/png"))
+        assertFalse(isSharedDocType("Document", "*/*"))
+        // An image type with no subtype names nothing verifiable.
+        assertFalse(isSharedDocType("Document", "image/"))
     }
 }

@@ -44,17 +44,21 @@ impl VtopClient {
         let class_id = plain_id(class_id, "class id")?;
         let signed = self.signed("get_course_plan").await?;
         let request = course_pages::course_plan(&signed, semester, class_id, self.clock.now_unix());
-        self.open_course_file("get_course_page_file", request).await
+        self.open_course_file("get_course_plan", request).await
     }
 
     /// [`Self::course_page_file`] for a downloader outside this client
-    /// (Android's DownloadManager, straight to VTOP): signs in if needed,
+    /// (Android's DownloadManager, straight to VTOP): validates a
+    /// restored session if needed,
     /// then asks VTOP for the file's name and type with a `HEAD`,
     /// so the downloader can save it under that name.
     pub async fn course_page_file_link(&self, path: &CourseFilePath) -> VtopResult<FileLink> {
         let signed = self.signed("get_course_page_file").await?;
-        self.file_link(course_pages::file(&signed, path, self.clock.now_unix()))
-            .await
+        self.file_link(
+            "get_course_page_file_info",
+            course_pages::file(&signed, path, self.clock.now_unix()),
+        )
+        .await
     }
 
     /// [`Self::course_plan`] as [`Self::course_page_file_link`].
@@ -65,20 +69,16 @@ impl VtopClient {
     ) -> VtopResult<FileLink> {
         let class_id = plain_id(class_id, "class id")?;
         let signed = self.signed("get_course_plan").await?;
-        self.file_link(course_pages::course_plan(
-            &signed,
-            semester,
-            class_id,
-            self.clock.now_unix(),
-        ))
+        self.file_link(
+            "get_course_plan_info",
+            course_pages::course_plan(&signed, semester, class_id, self.clock.now_unix()),
+        )
         .await
     }
 
-    pub(super) async fn file_link(&self, request: Request) -> VtopResult<FileLink> {
+    pub(super) async fn file_link(&self, context: &str, request: Request) -> VtopResult<FileLink> {
         let url = request.url.clone();
-        let (_, info) = self
-            .send_course_file("get_course_page_file_info", request, true)
-            .await?;
+        let (_, info) = self.send_course_file(context, request, true).await?;
         let cookie = self.cookie_header().ok_or(VtopError::SessionExpired)?;
         Ok(FileLink {
             url,
@@ -110,7 +110,7 @@ impl VtopClient {
         let signed = self.signed("get_course_plan_info").await?;
         let request = course_pages::course_plan(&signed, semester, class_id, self.clock.now_unix());
         let (_, info) = self
-            .send_course_file("get_course_page_file_info", request, true)
+            .send_course_file("get_course_plan_info", request, true)
             .await?;
         Ok(info)
     }
@@ -124,6 +124,7 @@ impl VtopClient {
     ) -> VtopResult<CourseFileDownload> {
         let (response, info) = self.send_course_file(context, request, false).await?;
         Ok(CourseFileDownload {
+            context: context.to_string(),
             file_name: info.file_name(),
             content_type: info.content_type,
             response,
@@ -190,6 +191,7 @@ pub struct FileLink {
 /// A course page file on its way: VTOP's name and type, then the body.
 #[derive(Debug)]
 struct CourseFileDownload {
+    context: String,
     file_name: String,
     content_type: String,
     response: HopResponse,
@@ -204,7 +206,7 @@ impl CourseFileDownload {
             .response
             .bytes_limited(64 * 1024 * 1024)
             .await
-            .map_err(|error| send_error("get_course_page_file.bytes", error))?;
+            .map_err(|error| send_error(&format!("{}.bytes", self.context), error))?;
         Ok(CourseFile {
             file_name: self.file_name,
             content_type: self.content_type,

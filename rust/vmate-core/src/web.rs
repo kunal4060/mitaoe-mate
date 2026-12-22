@@ -22,6 +22,11 @@ impl Core {
         traced("web_session", &flow, async {
             if force {
                 let slot = self.current()?;
+                // The demo account has no VTOP session and asks the ERP
+                // nothing: refuse before `relogin`, whose login would send
+                // the demo credentials to the real VTOP. `signed_in!`
+                // refuses too, but only after this forced sign-in ran.
+                crate::demo::refuse(&slot.read().await.account)?;
                 let seen = slot.read().await.logins;
                 self.relogin(&slot, seen).await?;
             }

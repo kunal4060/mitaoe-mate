@@ -58,6 +58,12 @@ fun seededColorScheme(
     val primaryFixed = pTone(0.90f, (sat * 0.78f).coerceAtMost(0.85f))
     val secondaryFixed = sTone(0.90f)
     val tertiaryFixed = tTone(0.90f)
+    // on*FixedVariant text pairs with the darker FixedDim tone in M3, so its
+    // readable floor below is measured against dim, not Fixed: floored against
+    // Fixed (L 0.90) a saturated-yellow variant read only ~4.1:1 on dim (0.80).
+    val primaryFixedDim = pTone(0.80f, (sat * 0.78f).coerceAtMost(0.85f))
+    val secondaryFixedDim = sTone(0.80f)
+    val tertiaryFixedDim = tTone(0.80f)
 
     val scheme = if (!dark) {
         // Contrast floor (DESIGN-REVIEW P1 #9): a fixed HSL lightness is not a fixed luminance —
@@ -115,17 +121,17 @@ fun seededColorScheme(
             surfaceContainerHigh = nTone(0.915f),
             surfaceContainerHighest = nTone(0.89f),
             primaryFixed = primaryFixed,
-            primaryFixedDim = pTone(0.80f, (sat * 0.78f).coerceAtMost(0.85f)),
+            primaryFixedDim = primaryFixedDim,
             onPrimaryFixed = readableTone(hsl[0], sat, 0.10f, primaryFixed, darken = true),
-            onPrimaryFixedVariant = readableTone(hsl[0], sat, 0.30f, primaryFixed, darken = true),
+            onPrimaryFixedVariant = readableTone(hsl[0], sat, 0.30f, primaryFixedDim, darken = true),
             secondaryFixed = secondaryFixed,
-            secondaryFixedDim = sTone(0.80f),
+            secondaryFixedDim = secondaryFixedDim,
             onSecondaryFixed = readableTone(secHsl[0], secHsl[1], 0.10f, secondaryFixed, darken = true),
-            onSecondaryFixedVariant = readableTone(secHsl[0], secHsl[1], 0.30f, secondaryFixed, darken = true),
+            onSecondaryFixedVariant = readableTone(secHsl[0], secHsl[1], 0.30f, secondaryFixedDim, darken = true),
             tertiaryFixed = tertiaryFixed,
-            tertiaryFixedDim = tTone(0.80f),
+            tertiaryFixedDim = tertiaryFixedDim,
             onTertiaryFixed = readableTone(tertHsl[0], tertHsl[1], 0.10f, tertiaryFixed, darken = true),
-            onTertiaryFixedVariant = readableTone(tertHsl[0], tertHsl[1], 0.30f, tertiaryFixed, darken = true),
+            onTertiaryFixedVariant = readableTone(tertHsl[0], tertHsl[1], 0.30f, tertiaryFixedDim, darken = true),
         )
     } else {
         // Dark accents already clear 4.5:1 for every hue (worst 6.69:1); the same floor
@@ -194,17 +200,17 @@ fun seededColorScheme(
             surfaceContainerHigh = high,
             surfaceContainerHighest = highest,
             primaryFixed = primaryFixed,
-            primaryFixedDim = pTone(0.80f, (sat * 0.78f).coerceAtMost(0.85f)),
+            primaryFixedDim = primaryFixedDim,
             onPrimaryFixed = readableTone(hsl[0], sat, 0.10f, primaryFixed, darken = true),
-            onPrimaryFixedVariant = readableTone(hsl[0], sat, 0.30f, primaryFixed, darken = true),
+            onPrimaryFixedVariant = readableTone(hsl[0], sat, 0.30f, primaryFixedDim, darken = true),
             secondaryFixed = secondaryFixed,
-            secondaryFixedDim = sTone(0.80f),
+            secondaryFixedDim = secondaryFixedDim,
             onSecondaryFixed = readableTone(secHsl[0], secHsl[1], 0.10f, secondaryFixed, darken = true),
-            onSecondaryFixedVariant = readableTone(secHsl[0], secHsl[1], 0.30f, secondaryFixed, darken = true),
+            onSecondaryFixedVariant = readableTone(secHsl[0], secHsl[1], 0.30f, secondaryFixedDim, darken = true),
             tertiaryFixed = tertiaryFixed,
-            tertiaryFixedDim = tTone(0.80f),
+            tertiaryFixedDim = tertiaryFixedDim,
             onTertiaryFixed = readableTone(tertHsl[0], tertHsl[1], 0.10f, tertiaryFixed, darken = true),
-            onTertiaryFixedVariant = readableTone(tertHsl[0], tertHsl[1], 0.30f, tertiaryFixed, darken = true),
+            onTertiaryFixedVariant = readableTone(tertHsl[0], tertHsl[1], 0.30f, tertiaryFixedDim, darken = true),
         )
     }
 
@@ -267,6 +273,10 @@ private fun fromHsl(hIn: Float, sIn: Float, lIn: Float): Color {
 internal fun contrastRatio(a: Color, b: Color): Float {
     val la = a.luminance()
     val lb = b.luminance()
+    // A NaN-component colour has NaN luminance; NaN ratio made readableTone's
+    // floor check false and returned the unadjusted tone. Report no contrast
+    // so the floor loop walks to its bound instead.
+    if (la.isNaN() || lb.isNaN()) return 1f
     return (max(la, lb) + 0.05f) / (min(la, lb) + 0.05f)
 }
 

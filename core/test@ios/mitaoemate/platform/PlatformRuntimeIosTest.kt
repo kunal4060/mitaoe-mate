@@ -12,6 +12,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import platform.Foundation.NSFileManager
 import platform.Foundation.NSTemporaryDirectory
 import platform.Foundation.NSUUID
 import mitaoemate.data.IosPdf
@@ -64,12 +65,18 @@ class PlatformRuntimeIosTest {
                 assertTrue(fileExists("$filesDir/$path"))
                 assertContentEquals(bytes, readFileBytes(path))
             }
-            assertTrue(deleteFileIfExists(path.substringBefore('/')))
+            // deleteFileIfExists is file-only by design (it refuses a
+            // directory tree, matching Android): the file goes through it,
+            // the now-empty folder through NSFileManager.
+            assertFalse(deleteFileIfExists(path.substringBefore('/')))
+            assertTrue(deleteFileIfExists(path))
             assertFalse(fileExists(path))
             assertFalse(deleteFileIfExists(path))
+            assertTrue(NSFileManager.defaultManager.removeItemAtPath("$filesDir/${path.substringBefore('/')}", null))
+            assertFalse(fileExists(path.substringBefore('/')))
         } finally {
             // A failed assert must not leak the folder into Documents.
-            runCatching { deleteFileIfExists(path.substringBefore('/')) }
+            runCatching { NSFileManager.defaultManager.removeItemAtPath("$filesDir/${path.substringBefore('/')}", null) }
         }
     }
 
@@ -88,6 +95,7 @@ class PlatformRuntimeIosTest {
         try {
             IosPdf.write(path, "Grades", listOf("22BCE0001"), listOf(PdfTable("Fall", listOf("No", "Course"), listOf(1f, 3f), rows)))
             val pdf = assertNotNull(readFileBytes(path), "IosPdf.write left no file at $path")
+            assertTrue(pdf.size >= 4, "IosPdf.write left ${pdf.size} bytes at $path")
             assertEquals("%PDF", pdf.decodeToString(0, 4))
             assertEquals(3, Regex("/Type\\s*/Page\\b").findAll(pdf.decodeToString()).count())
         } finally {

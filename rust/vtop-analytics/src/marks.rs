@@ -111,7 +111,9 @@ pub fn note_posted(data: &MarksData, seen: &mut HashMap<String, i64>) -> bool {
             if assessment.scored.is_some() || assessment.band == ScoreBand::Absent {
                 seen.entry(id).or_insert_with(|| {
                     added = true;
-                    data.update_time as i64
+                    // Saturate, never wrap: a drift-scale u64 cast to
+                    // i64 went negative and read as seen in 1970.
+                    i64::try_from(data.update_time).unwrap_or(i64::MAX)
                 });
             }
         }
@@ -184,15 +186,17 @@ impl Marks {
                         .iter()
                         .enumerate()
                         .filter(|(_, a)| a.scored.is_some() || a.band == ScoreBand::Absent)
-                        .max_by_key(|(_, a)| a.posted_at.unwrap_or(0))
+                        .max_by_key(|(_, a)| a.posted_at.unwrap_or(i64::MIN))
                         .map(|(i, _)| i as i32);
                 }
                 course
             })
             .collect();
         Self {
-            semester_id: data.semester_id,
-            updated_at: data.update_time as i64,
+            // Trimmed like every other id: a padded semester id
+            // never equals the selected one downstream.
+            semester_id: data.semester_id.trim().to_string(),
+            updated_at: i64::try_from(data.update_time).unwrap_or(i64::MAX),
             courses,
         }
     }
@@ -224,12 +228,14 @@ impl MarksCourse {
         let percent = (!unknown && max_weighted > 0.0)
             .then_some(weighted / max_weighted * 100.0)
             .filter(|p| p.is_finite());
-        // Ties (one fetch saw them all) go to the last in order.
+        // Ties (one fetch saw them all) go to the last in order. An
+        // unseen assessment is oldest, not epoch 0: at 0 it tied with
+        // (and, listed later, stole `latest` from) one first seen at 0.
         let latest = assessments
             .iter()
             .enumerate()
             .filter(|(_, a)| a.scored.is_some() || a.band == ScoreBand::Absent)
-            .max_by_key(|(_, a)| a.posted_at.unwrap_or(0))
+            .max_by_key(|(_, a)| a.posted_at.unwrap_or(i64::MIN))
             .map(|(i, _)| i as i32);
         Self {
             key,
@@ -410,29 +416,81 @@ fn totals(assessments: &[Assessment]) -> (f64, f64, bool) {
     // associative, so the same rows permuted must not move the total
     // by a last bit (the old title-keyed map summed sorted).
     known.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    // Saturate, never overflow to infinity (as in
+    // `grades_plan::weighted_total`): an infinite sum round2s to a
+    // printed weighted total of 0 and the percent to NaN, hiding
+    // two drift-scale components entirely.
     let (gained, possible) = known
         .iter()
         .fold((0.0, 0.0), |(gained, possible), &(g, p)| {
-            (gained + g, possible + p)
+            ((gained + g).min(f64::MAX), (possible + p).min(f64::MAX))
         });
     (gained, possible, unknown)
 }
 
-/// Whether attempt `a` beats `b`: the higher share of its weightage
-/// (cross-multiplied, no division), then the higher gained; on a tie
-/// the base row beats its re-evaluation, so listing order cannot
-/// change the total. A zero weightage has no share and loses to any
-/// real one.
+/// Whether attempt `a` beats `b`: the higher share of its weightage,
+/// then the higher gained; on a tie the base row beats its
+/// re-evaluation, so listing order cannot change the total. A zero
+/// weightage has no share and loses to any real one.
 pub(crate) fn better_attempt(a: (usize, f64, f64, bool), b: (usize, f64, f64, bool)) -> bool {
     let share = |(_, gained, possible, _): (usize, f64, f64, bool)| {
         (possible > 0.0).then_some((gained, possible))
     };
     match (share(a), share(b)) {
-        (Some((ag, ap)), Some((bg, bp))) if ag * bp != bg * ap => ag * bp > bg * ap,
+        (Some((ag, ap)), Some((bg, bp))) => match cmp_share(ag, ap, bg, bp) {
+            std::cmp::Ordering::Greater => true,
+            std::cmp::Ordering::Less => false,
+            std::cmp::Ordering::Equal if a.1 != b.1 => a.1 > b.1,
+            std::cmp::Ordering::Equal => !a.3 && b.3,
+        },
         (Some(_), None) => true,
         (None, Some(_)) => false,
         _ if a.1 != b.1 => a.1 > b.1,
         _ => !a.3 && b.3,
+    }
+}
+
+/// `ag/ap` against `bg/bp`, exactly. Cross-multiplying in f64
+/// overflowed both products to infinity at drift scale (1.5e308 of
+/// 1.7e308 then beat 1e308 of 1e308 on gained alone, though its
+/// share is lower), so the products are compared as integer
+/// mantissas (53 bits each, 106 in u128) with their exponents.
+fn cmp_share(ag: f64, ap: f64, bg: f64, bp: f64) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    // Callers pass gained >= 0 and possible > 0, all finite.
+    match (ag <= 0.0, bg <= 0.0) {
+        (true, true) => return Ordering::Equal,
+        (true, false) => return Ordering::Less,
+        (false, true) => return Ordering::Greater,
+        (false, false) => {}
+    }
+    // (mantissa, exponent) with value = mantissa * 2^exponent.
+    let parts = |value: f64| -> (u128, i32) {
+        let bits = value.to_bits();
+        let exponent = ((bits >> 52) & 0x7ff) as i32;
+        let fraction = u128::from(bits & ((1u64 << 52) - 1));
+        if exponent == 0 {
+            (fraction, -1074)
+        } else {
+            (fraction | (1u128 << 52), exponent - 1023 - 52)
+        }
+    };
+    let product = |x: f64, y: f64| {
+        let ((xm, xe), (ym, ye)) = (parts(x), parts(y));
+        (xm * ym, xe + ye)
+    };
+    let (lm, le) = product(ag, bp);
+    let (rm, re) = product(bg, ap);
+    // Magnitude first: exponent + bit length. On a tie, mantissas
+    // normalised to the top of u128 compare exactly.
+    let magnitude =
+        |(mantissa, exponent): (u128, i32)| exponent + (128 - mantissa.leading_zeros() as i32);
+    match magnitude((lm, le)).cmp(&magnitude((rm, re))) {
+        Ordering::Equal => {
+            let normalise = |mantissa: u128| mantissa << mantissa.leading_zeros();
+            normalise(lm).cmp(&normalise(rm))
+        }
+        order => order,
     }
 }
 
@@ -533,3 +591,71 @@ fn title_case(raw: &str) -> String {
 
 #[cfg(test)]
 mod tests;
+
+// Inline, not in marks/tests.rs: that file is outside this round's
+// shard, these cover this round's fixes in this file.
+#[cfg(test)]
+mod round2_tests {
+    use super::*;
+
+    fn assessment(title: &str, weighted: f64, weightage: f64) -> Assessment {
+        Assessment {
+            title: title.into(),
+            scored: Some(1.0),
+            max: 1.0,
+            weightage: Some(weightage),
+            weighted: Some(weighted),
+            reported_weighted: Some(weighted),
+            percent: Some(100.0),
+            band: ScoreBand::Strong,
+            status: String::new(),
+            remark: None,
+            reevaluation: false,
+            posted_at: None,
+        }
+    }
+
+    #[test]
+    fn semester_id_is_trimmed() {
+        let marks = Marks::new(
+            MarksData {
+                records: Vec::new(),
+                semester_id: " AP1 ".into(),
+                update_time: 0,
+            },
+            &HashMap::new(),
+        );
+        assert_eq!(marks.semester_id, "AP1");
+    }
+
+    #[test]
+    fn drift_scale_attempts_and_totals_do_not_overflow() {
+        // 1.5e308/1.7e308 (~88%) must not beat 1e308/1e308 (100%):
+        // f64 cross-products both overflowed to infinity and the
+        // higher gained won.
+        assert!(!better_attempt(
+            (0, 1.5e308, 1.7e308, true),
+            (0, 1e308, 1e308, false)
+        ));
+        assert!(better_attempt(
+            (0, 1e308, 1e308, true),
+            (0, 1.5e308, 1.7e308, false)
+        ));
+        // Equal shares at different scales still tie to the base.
+        assert!(better_attempt(
+            (0, 1e308, 2e307, false),
+            (0, 5e307, 1e307, true)
+        ));
+        assert!(!better_attempt(
+            (0, 5e307, 1e307, true),
+            (0, 1e308, 2e307, false)
+        ));
+        // Two drift-scale components saturate, never sum to an
+        // infinity that prints as a weighted total of 0.
+        let (gained, possible, unknown) = totals(&[
+            assessment("A", 1.5e308, 1.5e308),
+            assessment("B", 1.5e308, 1.5e308),
+        ]);
+        assert_eq!((gained, possible, unknown), (f64::MAX, f64::MAX, false));
+    }
+}

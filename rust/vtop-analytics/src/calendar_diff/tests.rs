@@ -81,6 +81,23 @@ fn whitespace_only_keys_identify_nothing() {
 }
 
 #[test]
+fn padded_keys_are_the_same_key() {
+    // " a " wanted against an "a" row is the same event (rewritten
+    // trimmed once), not a delete plus a fresh insert; two padded
+    // spellings of one wanted key insert once.
+    let diff = calendar_diff(
+        vec![row(1, Some(ev("a", 500, "a")))],
+        vec![ev(" a ", 500, "a")],
+        100,
+    );
+    assert!(diff.insert.is_empty());
+    assert_eq!(diff.update, vec![row(1, Some(ev("a", 500, "a")))]);
+    assert!(diff.delete.is_empty());
+    let diff = calendar_diff(vec![], vec![ev("x", 500, "x"), ev(" x ", 500, "x")], 100);
+    assert_eq!(diff.insert, vec![ev("x", 500, "x")]);
+}
+
+#[test]
 fn end_before_start_is_a_retraction_not_an_insert() {
     let mut broken = ev("x", 500, "x");
     broken.end = 400;

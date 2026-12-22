@@ -26,8 +26,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::calendar::{AcademicCalendar, CalendarEventKind};
 use crate::common::{
-    SourceStamp, academic_year_start, check_row_width, is_iso_date, opt_cell, parse_flexible_date,
-    parse_time_of_day, require_cell, source_stamp, split_feed,
+    SourceStamp, academic_year_start, bounded_name, check_row_width, duplicate_key, is_iso_date,
+    opt_cell, parse_flexible_date, parse_time_of_day, require_cell, source_stamp, split_feed,
 };
 use crate::error::{PublicError, PublicResult};
 
@@ -143,8 +143,11 @@ impl ExamTimetable {
         if self.slots.iter().any(|s| !is_iso_date(&s.date)) {
             return None;
         }
-        let first = self.slots.iter().map(|s| s.date.as_str()).min()?;
-        let last = self.slots.iter().map(|s| s.date.as_str()).max()?;
+        // Trimmed, as the alumni sort already compares: a corrupt
+        // padded date (` 2099-10-05`) sorted below every real date
+        // and printed its padding into the stamp's range.
+        let first = self.slots.iter().map(|s| s.date.trim()).min()?;
+        let last = self.slots.iter().map(|s| s.date.trim()).max()?;
         Some((first, last))
     }
 
@@ -159,7 +162,8 @@ impl ExamTimetable {
             .collect();
         slots.sort_by(|a, b| {
             a.date
-                .cmp(&b.date)
+                .trim()
+                .cmp(b.date.trim())
                 .then(a.start_min.cmp(&b.start_min))
                 .then(a.end_min.cmp(&b.end_min))
         });
@@ -176,7 +180,9 @@ impl ExamTimetable {
         };
         format!(
             "{} timetable · {range} · {}",
-            self.exam.label(),
+            // A corrupt exam label must not pour newlines/bidi
+            // overrides into the on-screen stamp.
+            bounded_name(self.exam.label()),
             self.source.display_line()
         )
     }
@@ -201,7 +207,10 @@ pub fn parse_exam_timetable(text: &str, fetched_at_unix: u64) -> PublicResult<Ex
     {
         return Err(PublicError::layout(
             FEED,
-            format!("academic year {year:?} carries no start year"),
+            format!(
+                "academic year {:?} carries no start year",
+                bounded_name(year)
+            ),
         ));
     }
     if rows.is_empty() {
@@ -215,7 +224,10 @@ pub fn parse_exam_timetable(text: &str, fetched_at_unix: u64) -> PublicResult<Ex
         check_row_width(FEED, row, 6)?;
         let date_raw = require_cell(FEED, row, 0, "date")?;
         let date = parse_flexible_date(date_raw).ok_or_else(|| {
-            PublicError::layout(FEED, format!("date is not a date: {date_raw:?}"))
+            PublicError::layout(
+                FEED,
+                format!("date is not a date: {:?}", bounded_name(date_raw)),
+            )
         })?;
         let time_label = require_cell(FEED, row, 1, "time")?.to_string();
         let (start_min, end_min) = parse_exam_time_range(&time_label);
@@ -224,7 +236,10 @@ pub fn parse_exam_timetable(text: &str, fetched_at_unix: u64) -> PublicResult<Ex
         {
             return Err(PublicError::validation(
                 FEED,
-                format!("exam on {date} ends at/before it starts ({time_label:?})"),
+                format!(
+                    "exam on {date} ends at/before it starts ({:?})",
+                    bounded_name(&time_label)
+                ),
             ));
         }
         slots.push(ExamSlot {
@@ -286,22 +301,28 @@ pub fn parse_exam_timetable(text: &str, fetched_at_unix: u64) -> PublicResult<Ex
             slot.date.clone(),
             slot.start_min,
             slot.end_min,
+            // Whitespace-collapsed keys, as the other parsers'
+            // duplicate guards use: extraction double-spacing in
+            // the name/venue (or an unparseable time label) let the
+            // same paper through twice.
             if slot.start_min.is_some() {
                 String::new()
             } else {
-                slot.time_label.to_ascii_lowercase()
+                duplicate_key(&slot.time_label)
             },
-            slot.course_code.to_ascii_lowercase(),
-            slot.course_name.as_deref().map(str::to_ascii_lowercase),
-            slot.semester.as_deref().map(str::to_ascii_lowercase),
-            slot.venue.as_deref().map(str::to_ascii_lowercase),
+            duplicate_key(&slot.course_code),
+            slot.course_name.as_deref().map(duplicate_key),
+            slot.semester.as_deref().map(duplicate_key),
+            slot.venue.as_deref().map(duplicate_key),
         );
         if !seen_slots.insert(key) {
             return Err(PublicError::validation(
                 FEED,
                 format!(
                     "duplicate exam slot: {} {} {:?}",
-                    slot.date, slot.course_code, slot.time_label
+                    slot.date,
+                    bounded_name(&slot.course_code),
+                    bounded_name(&slot.time_label)
                 ),
             ));
         }
@@ -438,21 +459,31 @@ fn flip_half_day(minutes: u16) -> u16 {
 /// the cluster — is replaced, so even a cluster within reach of both
 /// semesters' windows cannot hide both.
 pub fn apply_supersession(calendar: &mut AcademicCalendar, timetable: &ExamTimetable) -> usize {
+    // A printed academic year with no start year (`banana`,
+    // `2099-99`) is refused by both parsers; a corrupt cached copy
+    // carrying one must not supersede either. The old exact-text
+    // fallback let two copies of the same garbage label match each
+    // other and hide a window neither feed could honestly claim.
+    for year in [&calendar.academic_year, &timetable.academic_year]
+        .into_iter()
+        .flatten()
+    {
+        if academic_year_start(year).is_none() {
+            return 0;
+        }
+    }
     if let (Some(calendar_year), Some(timetable_year)) =
         (&calendar.academic_year, &timetable.academic_year)
     {
         // Compare by start year: `2026-27` and `2026-2027` are the
         // same year in two print shapes, and a shape mismatch must
-        // not leave a stale provisional window standing. Unparseable
-        // labels fall back to exact text compare.
+        // not leave a stale provisional window standing.
         let same_year = match (
             academic_year_start(calendar_year),
             academic_year_start(timetable_year),
         ) {
             (Some(a), Some(b)) => a == b,
-            _ => calendar_year
-                .trim()
-                .eq_ignore_ascii_case(timetable_year.trim()),
+            _ => false,
         };
         if !same_year {
             return 0;
@@ -557,7 +588,10 @@ fn iso_days(text: &str) -> Option<i64> {
     if !is_iso_date(text) {
         return None;
     }
-    let mut parts = text.split('-');
+    // `is_iso_date` tolerates padding; the split must too, or a
+    // padded corrupt date failed the year parse and the window it
+    // belonged to was never superseded.
+    let mut parts = text.trim().split('-');
     let year: i64 = parts.next()?.parse().ok()?;
     let month: i64 = parts.next()?.parse().ok()?;
     let day: i64 = parts.next()?.parse().ok()?;
@@ -644,6 +678,53 @@ mod tests {
             0
         );
         assert!(calendar.events.iter().all(|event| !event.superseded));
+    }
+
+    #[test]
+    fn double_spaced_repeat_is_the_same_paper() {
+        let duplicate = parse_exam_timetable(
+            "Source: Mock [MOCK]\nPublished: 2099-09-01\nExam: MSE\n\
+             2099-10-05 | Slot  1 | MOCK301 | Mock  Course | 5 | Hall  A\n\
+             2099-10-05 | Slot 1 | mock301 | Mock Course | 5 | Hall A\n",
+            NOW,
+        );
+        assert!(duplicate.is_err(), "double-spaced duplicate refused");
+    }
+
+    #[test]
+    fn padded_corrupt_dates_still_range_and_supersede_by_their_date() {
+        // `is_iso_date` tolerates padding, but the range compare
+        // and the epoch-day split did not: a padded slot date
+        // sorted first whatever its day and hid no window.
+        let mut calendar = two_semester_calendar();
+        calendar.events[0].start = " 2099-09-21 ".to_string();
+        let mut timetable = mse_timetable_dates(&["2099-10-05", "2099-10-06"]);
+        timetable.slots[1].date = " 2099-10-06 ".to_string();
+        assert_eq!(timetable.date_range(), Some(("2099-10-05", "2099-10-06")));
+        assert_eq!(apply_supersession(&mut calendar, &timetable), 1);
+        assert!(calendar.events[0].superseded);
+        assert!(!calendar.events[1].superseded, "even semester stands");
+    }
+
+    #[test]
+    fn corrupt_academic_year_garbage_supersedes_nothing() {
+        // Both parsers refuse a year label with no start year, but
+        // a corrupt cached pair carrying the *same* garbage used to
+        // match by exact text and hide the window.
+        let mut calendar = two_semester_calendar();
+        calendar.academic_year = Some("banana".to_string());
+        let mut timetable = mse_timetable("2099-10-05");
+        timetable.academic_year = Some("banana".to_string());
+        assert_eq!(apply_supersession(&mut calendar, &timetable), 0);
+        assert!(!calendar.events[0].superseded);
+        // One-sided garbage is refused too, even with no year on
+        // the other side to compare against.
+        let mut calendar = two_semester_calendar();
+        calendar.academic_year = Some("2099-99".to_string());
+        let mut timetable = mse_timetable("2099-10-05");
+        timetable.academic_year = None;
+        assert_eq!(apply_supersession(&mut calendar, &timetable), 0);
+        assert!(!calendar.events[0].superseded);
     }
 
     #[test]

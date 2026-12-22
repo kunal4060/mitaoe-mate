@@ -18,7 +18,12 @@ pub fn nav_tabs_normalize(ids: Vec<String>) -> Vec<String> {
 /// Pins `id` before "more" when "more" is last; unchanged when already pinned or full.
 #[cfg_attr(feature = "ffi", boltffi::export)]
 pub fn nav_tabs_add(tabs: Vec<String>, id: String) -> Vec<String> {
-    if tabs.contains(&id) || tabs.len() >= NAV_TABS_MAX {
+    // Normalise first: the rules hold after every edit, even when the caller
+    // hands back a list that was never cleaned (duplicates, blanks, no
+    // "more", over the cap) or an id with padding.
+    let tabs = normalize_nav_tabs(tabs);
+    let id = id.trim();
+    if id.is_empty() || tabs.iter().any(|tab| tab == id) || tabs.len() >= NAV_TABS_MAX {
         return tabs;
     }
     let at = match tabs.iter().position(|tab| tab == NAV_TABS_MORE) {
@@ -26,29 +31,33 @@ pub fn nav_tabs_add(tabs: Vec<String>, id: String) -> Vec<String> {
         _ => tabs.len(),
     };
     let mut next = tabs;
-    next.insert(at, id);
+    next.insert(at, id.to_owned());
     normalize_nav_tabs(next)
 }
 
 /// Unpins `id`; "more" can't be removed.
 #[cfg_attr(feature = "ffi", boltffi::export)]
 pub fn nav_tabs_remove(tabs: Vec<String>, id: String) -> Vec<String> {
+    let tabs = normalize_nav_tabs(tabs);
+    let id = id.trim();
     if id == NAV_TABS_MORE {
         return tabs;
     }
-    tabs.into_iter().filter(|tab| *tab != id).collect()
+    normalize_nav_tabs(tabs.into_iter().filter(|tab| tab != id))
 }
 
 /// Moves `id` to index `to` (clamped).
 #[cfg_attr(feature = "ffi", boltffi::export)]
 pub fn nav_tabs_move(tabs: Vec<String>, id: String, to: i32) -> Vec<String> {
-    if !tabs.contains(&id) {
+    let tabs = normalize_nav_tabs(tabs);
+    let id = id.trim();
+    if !tabs.iter().any(|tab| tab == id) {
         return tabs;
     }
-    let mut rest: Vec<String> = tabs.into_iter().filter(|tab| *tab != id).collect();
+    let mut rest: Vec<String> = tabs.into_iter().filter(|tab| tab != id).collect();
     let at = usize::try_from(to).unwrap_or(0).min(rest.len());
-    rest.insert(at, id);
-    rest
+    rest.insert(at, id.to_owned());
+    normalize_nav_tabs(rest)
 }
 
 #[cfg(test)]

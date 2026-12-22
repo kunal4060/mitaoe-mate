@@ -46,7 +46,7 @@ impl CourseCols {
         let serial = find_header(
             headers,
             &[
-                "sl.no", "sl. no", "sl no", "s.no", "s no", "sno", "serial", "#",
+                "sl.no", "sl. no", "sl no", "s.no", "s no", "sno", "sr.no", "sr. no", "sr no", "serial", "#",
             ],
             &["sl.no", "sl no", "serial"],
         );
@@ -172,7 +172,7 @@ impl MarkCols {
         let serial = find_header(
             headers,
             &[
-                "sl.no", "sl. no", "sl no", "s.no", "s no", "sno", "serial", "#",
+                "sl.no", "sl. no", "sl no", "s.no", "s no", "sno", "sr.no", "sr. no", "sr no", "serial", "#",
             ],
             &["sl.no", "sl no", "serial"],
         );
@@ -399,6 +399,22 @@ pub fn in_fixed_order(mut marks: Vec<MarksRecordEach>) -> Vec<MarksRecordEach> {
     marks
 }
 
+/// A total row's title, in the wordings VTOP uses. It is not another
+/// assessment; counting it would double the marks.
+fn is_total_title(title: &str) -> bool {
+    let title = title.trim().trim_end_matches(':').trim();
+    [
+        "total",
+        "grand total",
+        "total marks",
+        "total mark",
+        "grand total marks",
+        "grand total mark",
+    ]
+    .iter()
+    .any(|total| title.eq_ignore_ascii_case(total))
+}
+
 fn mark_rows(container: &str) -> Vec<MarksRecordEach> {
     let mut rows = Vec::with_capacity(8);
     let mut cols = MarkCols::default();
@@ -421,12 +437,16 @@ fn mark_rows(container: &str) -> Vec<MarksRecordEach> {
         // No serial column (dropped, its place claimed by the title):
         // the title alone names the row; it is renumbered in fixed order.
         if let Some(serial) = cols.serial
-            && compact_cell(cells.get(serial)).parse::<u32>().is_err()
+            && compact_cell(cells.get(serial))
+                .trim_end_matches('.')
+                .parse::<u32>()
+                .is_err()
         {
             return;
         }
         let markstitle = compact_cell(cells.get(cols.mark_title));
-        if markstitle.is_empty() {
+        if markstitle.is_empty() || is_total_title(&markstitle) {
+            // A total row is not another assessment.
             return;
         }
         rows.push(MarksRecordEach {
@@ -452,9 +472,31 @@ pub fn parse_marks(html: &str, sem: &str, now_unix: u64) -> MarksData {
         if cells.is_empty() {
             return;
         }
-        if let Some(nested_cell) = cells.iter().copied().find(|cell| contains_table(cell)) {
-            let parsed_marks = mark_rows(nested_cell);
-            if records.is_empty() {
+        if cells.iter().any(|cell| contains_table(cell)) {
+            // Every nested table in the row counts, not just the first.
+            let parsed_marks: Vec<MarksRecordEach> = cells
+                .iter()
+                .copied()
+                .filter(|cell| contains_table(cell))
+                .flat_map(mark_rows)
+                .collect();
+            let parsed_marks = in_fixed_order(parsed_marks);
+            // A row that is itself a course row and also carries its mark
+            // table belongs to that course, not to the previous one.
+            let serial_ok = cols.serial.is_none_or(|serial| {
+                compact_cell(cells.get(serial))
+                    .trim_end_matches('.')
+                    .parse::<u32>()
+                    .is_ok()
+            });
+            let course_like = cells.len() >= 4
+                && serial_ok
+                && (!compact_cell(cells.get(cols.course_code)).is_empty()
+                    || !compact_cell(cells.get(cols.course_title)).is_empty())
+                && cells.iter().filter(|cell| !contains_table(cell)).count() >= 4;
+            if course_like {
+                records.push(course_row(cells, cols));
+            } else if records.is_empty() {
                 records.push(course_row(&[], cols));
             }
             if let Some(last) = records.last_mut() {
@@ -480,7 +522,10 @@ pub fn parse_marks(html: &str, sem: &str, now_unix: u64) -> MarksData {
             return;
         }
         if let Some(serial) = cols.serial
-            && compact_cell(cells.get(serial)).parse::<u32>().is_err()
+            && compact_cell(cells.get(serial))
+                .trim_end_matches('.')
+                .parse::<u32>()
+                .is_err()
         {
             return;
         }
@@ -586,7 +631,7 @@ mod tests {
                       <td>1</td><td>Quiz 1</td><td>10</td><td>10</td><td>Present</td><td>9</td><td>9.00</td><td>Nice</td>
                     </tr>
                     <tr>
-                      <td></td><td>Total</td><td>10</td><td>10</td><td></td><td>9</td><td>9.00</td><td></td>
+                      <td>9.</td><td>Total</td><td>10</td><td>10</td><td></td><td>9</td><td>9.00</td><td></td>
                     </tr>
                     <tr>
                       <td>2</td><td></td><td>10</td><td>10</td><td>Present</td><td>0</td><td>0</td><td></td>
@@ -686,6 +731,16 @@ mod tests {
             ),
             std::cmp::Ordering::Less
         );
+    }
+
+    #[test]
+    fn total_title_wordings_are_not_assessments() {
+        for title in ["Total", "Grand Total", "Total Marks", "total marks:", "GRAND TOTAL MARKS"] {
+            assert!(is_total_title(title), "{title}");
+        }
+        for title in ["CAT-1", "Total Quality Quiz", "Totals"] {
+            assert!(!is_total_title(title), "{title}");
+        }
     }
 
     #[test]

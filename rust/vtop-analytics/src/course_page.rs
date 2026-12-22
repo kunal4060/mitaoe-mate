@@ -137,26 +137,29 @@ impl CourseView {
         self.updated_at = self
             .updated_at
             .min(i64::try_from(detail.update_time).unwrap_or(i64::MAX));
+        // Paths and ids trimmed like every other VTOP cell here:
+        // a padded download path is a broken link, and a padded
+        // class id never equals the selected one downstream.
         self.plan = Some(CoursePlan {
-            class_id: detail.class.class_id,
-            syllabus_path: detail.syllabus_path,
-            general_materials_path: detail.general_materials_path,
-            all_materials_path: detail.all_materials_path,
+            class_id: detail.class.class_id.trim().to_string(),
+            syllabus_path: detail.syllabus_path.trim().to_string(),
+            general_materials_path: detail.general_materials_path.trim().to_string(),
+            all_materials_path: detail.all_materials_path.trim().to_string(),
             has_course_plan: detail.has_course_plan,
             lectures: detail
                 .lectures
                 .into_iter()
                 .map(|lecture| Lecture {
                     day: records::epoch_day(&lecture.date),
-                    serial: lecture.serial,
-                    weekday: lecture.day,
+                    serial: lecture.serial.trim().to_string(),
+                    weekday: lecture.day.trim().to_string(),
                     topic: lecture.topic.trim().to_string(),
                     materials: lecture
                         .materials
                         .into_iter()
                         .map(|material| Material {
                             label: material_label(&material.label),
-                            path: material.path,
+                            path: material.path.trim().to_string(),
                         })
                         .collect(),
                 })
@@ -176,7 +179,14 @@ impl From<CoursePageCourses> for CoursePage {
                 .iter_mut()
                 .find(|group| !part.code.is_empty() && group.code.eq_ignore_ascii_case(&part.code))
             {
-                Some(group) => group.parts.push(part),
+                Some(group) => {
+                    // A first part with a blank title must not leave
+                    // the group untitled when a later part is named.
+                    if group.title.is_empty() {
+                        group.title = part.title.clone();
+                    }
+                    group.parts.push(part);
+                }
                 None => groups.push(CourseGroup {
                     code: part.code.clone(),
                     title: part.title.clone(),
@@ -185,7 +195,7 @@ impl From<CoursePageCourses> for CoursePage {
             }
         }
         Self {
-            semester_id: data.semester_id,
+            semester_id: data.semester_id.trim().to_string(),
             updated_at: i64::try_from(data.update_time).unwrap_or(i64::MAX),
             groups,
         }
@@ -197,7 +207,7 @@ impl From<CoursePageCourse> for CoursePart {
         Self {
             label: vtop_proto::course_type_label(&course.course_type),
             lab: is_lab(&course.course_type),
-            id: course.id,
+            id: course.id.trim().to_string(),
             code: course.code.trim().to_string(),
             title: course.title.trim().to_string(),
         }

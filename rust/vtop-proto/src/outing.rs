@@ -108,12 +108,17 @@ pub fn read_pass(response: &Response) -> VtopResult<Vec<u8>> {
     if is_login_url(&response.url) || response.redirect().is_some_and(is_login_url) {
         return Err(VtopError::SessionExpired);
     }
+    if response.status == 429 {
+        return Err(VtopError::VtopUnavailable(
+            "VTOP is busy right now. Please try again in a bit.".into(),
+        ));
+    }
     if !(200..=299).contains(&response.status) {
         return Err(vtop_outage_error(response.status).unwrap_or_else(|| {
             VtopError::VtopServerError("VTOP returned an error. Please try again.".into())
         }));
     }
-    if !response.body.starts_with(b"%PDF") {
+    if !response.body.starts_with(b"%PDF-") {
         return Err(VtopError::VtopServerError(
             "Couldn't download the outing pass. Please try again.".into(),
         ));
@@ -176,12 +181,30 @@ impl Apply {
                 // The form's student fields go back in the save request;
                 // a page naming somebody else must not apply for them
                 // under this session's authorizedID.
-                if student.registration_number.trim() != s.registration_number.trim() {
+                if !student
+                    .registration_number
+                    .trim()
+                    .eq_ignore_ascii_case(s.registration_number.trim())
+                {
                     return Err(Err(invalid(
                         "VTOP's outing form does not match your registration number",
                     )));
                 }
                 let (place, purpose) = check_general_outing(&form, application).map_err(Err)?;
+                // The dates too, against the same rules the sheets check:
+                // a caller that skipped them must not send VTOP a past,
+                // too-soon or return-before-leaving application.
+                check_general_dates(
+                    &form,
+                    if vacation {
+                        OutingKind::Vacation
+                    } else {
+                        OutingKind::General
+                    },
+                    application,
+                    self.now_unix,
+                )
+                .map_err(Err)?;
                 self.before = Some(form.records.len());
                 let mut fields = student_fields(&s.registration_number, student, "LeaveId");
                 fields.extend([
@@ -209,13 +232,32 @@ impl Apply {
                 // The form's student fields go back in the save request;
                 // a page naming somebody else must not apply for them
                 // under this session's authorizedID.
-                if student.registration_number.trim() != s.registration_number.trim() {
+                if !student
+                    .registration_number
+                    .trim()
+                    .eq_ignore_ascii_case(s.registration_number.trim())
+                {
                     return Err(Err(invalid(
                         "VTOP's outing form does not match your registration number",
                     )));
                 }
-                let today_ist = ist_day_from_secs(self.now_unix as i64);
+                let today_ist =
+                    ist_day_from_secs(i64::try_from(self.now_unix).unwrap_or(i64::MAX));
                 let purpose = check_weekend_outing(&form, application, today_ist).map_err(Err)?;
+                // And the day itself is one VTOP offers (weekday and how
+                // far ahead), as the sheets check before applying.
+                if check_weekend(
+                    &form.rules(),
+                    &application.purpose,
+                    Some(application.date.day_number()),
+                    application.contact_number.as_str(),
+                    today_ist,
+                )
+                .day
+                .is_some()
+                {
+                    return Err(Err(invalid("Pick a weekend outing date VTOP offers.")));
+                }
                 self.before = Some(form.records.len());
                 let mut fields = student_fields(&s.registration_number, student, "BookingId");
                 fields.extend([
@@ -297,20 +339,41 @@ impl Machine for Cancel {
             return Step::Done(Ok(hostel::parse_cancel_response(&page, self.id.as_str())));
         }
         let id = self.id.as_str();
-        let cancellable = match self.kind {
-            OutingKind::General => hostel::parse_general_outing(&page, self.now_unix)
-                .records
-                .iter()
-                .any(|r| r.cancel_id == id),
-            OutingKind::Vacation => hostel::parse_vacation_outing(&page, self.now_unix)
-                .records
-                .iter()
-                .any(|r| r.cancel_id == id),
-            OutingKind::Weekend => hostel::parse_weekend_outing(&page, self.now_unix)
-                .records
-                .iter()
-                .any(|r| r.cancel_id == id),
+        // The list must be this student's, as on apply: a session that
+        // changed hands must not cancel the other student's request
+        // under this one's authorizedID.
+        let (student_reg, cancellable) = match self.kind {
+            OutingKind::General => {
+                let form = hostel::parse_general_outing(&page, self.now_unix);
+                (
+                    form.student.map(|student| student.registration_number),
+                    form.records.iter().any(|r| r.cancel_id == id),
+                )
+            }
+            OutingKind::Vacation => {
+                let form = hostel::parse_vacation_outing(&page, self.now_unix);
+                (
+                    form.student.map(|student| student.registration_number),
+                    form.records.iter().any(|r| r.cancel_id == id),
+                )
+            }
+            OutingKind::Weekend => {
+                let form = hostel::parse_weekend_outing(&page, self.now_unix);
+                (
+                    form.student.map(|student| student.registration_number),
+                    form.records.iter().any(|r| r.cancel_id == id),
+                )
+            }
         };
+        if let Some(student_reg) = student_reg
+            && !student_reg
+                .trim()
+                .eq_ignore_ascii_case(self.signed.registration_number.trim())
+        {
+            return Step::Done(Err(invalid(
+                "VTOP's outing form does not match your registration number",
+            )));
+        }
         if !cancellable {
             return Step::Done(Err(invalid(
                 "VTOP no longer lets this request be cancelled",
@@ -370,6 +433,57 @@ pub fn check_weekend_outing(
         return Err(invalid("Pick a time slot from VTOP's list."));
     }
     Ok(purpose)
+}
+
+/// The leaving/returning dates of a general or vacation application
+/// against the form's rules ([`check_general`]), as one error for the
+/// first problem found.
+fn check_general_dates(
+    form: &GeneralOutingData,
+    kind: OutingKind,
+    application: &GeneralOutingApplication,
+    now_unix: u64,
+) -> VtopResult<()> {
+    let at = |date: &OutingDate, time: OutingTime| {
+        date.day_number() * 1440 + i64::from(time.hour()) * 60 + i64::from(time.minute())
+    };
+    // Minutes since 1970-01-01 00:00 in India, as `check_general` takes.
+    let now = i64::try_from(
+        (i128::try_from(now_unix).unwrap_or(i128::MAX)
+            + i128::from(crate::dates::IST_OFFSET_SECS))
+        .div_euclid(60),
+    )
+    .unwrap_or(i64::MAX);
+    let problems = check_general(
+        &form.rules(kind),
+        &application.place,
+        &application.purpose,
+        at(&application.out_date, application.out_time),
+        at(&application.in_date, application.in_time),
+        now,
+    );
+    match (problems.leaving, problems.returning) {
+        (Some(LeavingProblem::TooFarAhead { .. }), _) => {
+            Err(invalid("That leaving date is further ahead than VTOP allows."))
+        }
+        (Some(LeavingProblem::OutsideHours), _) => Err(invalid(
+            "Pick a leaving time within VTOP's allowed hours.",
+        )),
+        (Some(LeavingProblem::TooSoon { .. }), _) => Err(invalid(match kind {
+            OutingKind::Vacation => "That leaving time has already passed.",
+            _ => "A general outing has to be applied for at least a day before leaving.",
+        })),
+        (_, Some(ReturningProblem::OutsideHours)) => Err(invalid(
+            "Pick a return time within VTOP's allowed hours.",
+        )),
+        (_, Some(ReturningProblem::NotAfterLeaving)) => {
+            Err(invalid("The return has to be after leaving."))
+        }
+        (_, Some(ReturningProblem::TooLong { .. })) => {
+            Err(invalid("That trip is longer than VTOP allows."))
+        }
+        (None, None) => Ok(()),
+    }
 }
 
 /// How long before leaving a general outing has to be applied for
@@ -579,7 +693,9 @@ impl WeekendOutingData {
 pub fn weekend_days(weekdays: &[u8], today: i64) -> Vec<u8> {
     // Tomorrow's weekday without `today + 1`, which overflows at i64::MAX.
     let tomorrow = (weekday(today).sun0() + 1) % 7;
-    let mut days = weekdays.to_vec();
+    // A cached or hand-built rule can carry values past Saturday; they are
+    // not weekdays and must not reach a picker that indexes by them.
+    let mut days: Vec<u8> = weekdays.iter().copied().filter(|day| *day <= 6).collect();
     if USUAL_WEEKEND_DAYS.contains(&tomorrow) {
         days.push(tomorrow);
     }
@@ -871,6 +987,51 @@ mod tests {
     }
 
     #[test]
+    fn apply_dates_are_checked_against_the_form_rules() {
+        // Now: 11-Oct-2026 10:00 IST (day 20737).
+        let now_unix = ((20_737_i64 * 1440 + 600 - 330) * 60) as u64;
+        let form = general_form();
+        let application = |out: &str, back: &str| GeneralOutingApplication {
+            place: "Home".into(),
+            purpose: "Visit".into(),
+            out_date: OutingDate::parse(out).unwrap(),
+            out_time: OutingTime::new(10, 0).unwrap(),
+            in_date: OutingDate::parse(back).unwrap(),
+            in_time: OutingTime::new(18, 0).unwrap(),
+        };
+        // Exactly a day's notice, back the same evening: fine.
+        assert!(
+            check_general_dates(
+                &form,
+                OutingKind::General,
+                &application("12-Oct-2026", "12-Oct-2026"),
+                now_unix
+            )
+            .is_ok()
+        );
+        // Leaving today is inside the notice period.
+        assert!(
+            check_general_dates(
+                &form,
+                OutingKind::General,
+                &application("11-Oct-2026", "12-Oct-2026"),
+                now_unix
+            )
+            .is_err()
+        );
+        // Back before leaving never reaches VTOP.
+        assert!(
+            check_general_dates(
+                &form,
+                OutingKind::General,
+                &application("13-Oct-2026", "12-Oct-2026"),
+                now_unix
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
     fn general_and_vacation_trip_limits() {
         let form = GeneralOutingData {
             max_days_ahead: 30,
@@ -1019,6 +1180,8 @@ mod tests {
             [sunday + 1, sunday + 8]
         );
         assert!(weekend_dates(&form(vec![]).rules(), sunday + 1).is_empty());
+        // Values past Saturday are not weekdays.
+        assert_eq!(weekend_days(&[7, 0, 255], sunday), [0, 1]);
         let check = |day| check_weekend(&sundays.rules(), "Movie", day, " 9876543210 ", sunday);
         assert_eq!(check(Some(sunday + 7)).day, None);
         assert_eq!(check(Some(sunday)).day, Some(DayProblem::NotOffered));

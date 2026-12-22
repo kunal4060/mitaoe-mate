@@ -61,13 +61,26 @@ data class OdFormFieldSchema(
      */
     val isUnknownRequired: Boolean
         get() {
-            if (!required || readOnly) return false
+            if (!required) return false
+            // Mirrors the Rust rule exactly: read-only exempts only a
+            // field the app can faithfully re-send as served. An
+            // unsupported (e.g. captcha/payment) or option-less
+            // required field blocks even read-only — e.g. OD Event
+            // served disabled with empty options must still block
+            // loudly, never reach Ready and fail only at submit.
             return when (kind) {
                 OdFieldKind.Unsupported -> true
                 OdFieldKind.Select, OdFieldKind.MultiSelect, OdFieldKind.Radio ->
-                    options.all { it.value.isEmpty() } || label.isNullOrBlank()
-                OdFieldKind.CheckboxGroup -> options.isEmpty() || label.isNullOrBlank()
-                else -> label.isNullOrBlank()
+                    options.all { it.value.isEmpty() } ||
+                        (label.isNullOrBlank() && !readOnly)
+                // All-empty option values render no chips, so the field
+                // could never be filled: unknown, not merely missing.
+                // (Fail-closed divergence from the Rust mirror, which
+                // only checks options.isEmpty() here.)
+                OdFieldKind.CheckboxGroup ->
+                    options.all { it.value.isEmpty() } ||
+                        (label.isNullOrBlank() && !readOnly)
+                else -> label.isNullOrBlank() && !readOnly
             }
         }
 }
@@ -79,10 +92,26 @@ data class OdApplyFormSchema(
     val submitLabel: String? = null,
 ) {
     val unknownRequiredFields: List<String>
-        get() = fields.filter { it.isUnknownRequired }.map { it.displayLabel }
+        get() =
+            // A schema with no fields at all is a discovery failure
+            // (the Rust discovery refuses it as a layout error), not a
+            // form that is Ready to submit empty: block loudly.
+            if (fields.isEmpty()) {
+                listOf("the form fields")
+            } else {
+                fields.filter { it.isUnknownRequired }.map { it.displayLabel }
+            }
 
     val hasAttachment: Boolean get() = fields.any { it.kind == OdFieldKind.File }
 }
+
+/**
+ * Attachment picks that count: a blank picked name is no pick. Without
+ * this, a host reporting "" for a cancelled/failed pick would satisfy
+ * a required document field and submit with nothing attached.
+ */
+internal fun pickedAttachmentNames(names: Map<String, String>): Map<String, String> =
+    names.filterValues { it.isNotBlank() }
 
 /** Demo mode never submits; the disabled button says so in these words. */
 internal const val OD_DEMO_SUBMIT_LABEL = "Demo mode — submit disabled"
@@ -128,11 +157,36 @@ internal fun odApplySubmitState(
         .filter { it.required && !it.readOnly }
         .filter { field ->
             when (field.kind) {
-                OdFieldKind.Checkbox -> checked[field.name] != true &&
-                    field.prefilled == null
+                // An explicit unchecked state wins over the served
+                // prefill: unchecking a prefilled required checkbox
+                // must block again, not stay Ready on the prefill.
+                OdFieldKind.Checkbox ->
+                    if (field.name in checked) {
+                        checked[field.name] != true
+                    } else {
+                        field.prefilled == null
+                    }
                 OdFieldKind.File -> field.name !in attachments
-                OdFieldKind.MultiSelect, OdFieldKind.CheckboxGroup ->
-                    values[field.name].isNullOrBlank() && field.prefilledChoices.isEmpty()
+                // A choice counts only if it is still one of the served
+                // options: a stale prefilled value the form no longer
+                // offers would pass here, show no chip selected, and
+                // only fail in the Rust submit validation. An explicit
+                // blank entry is the student clearing the field, so it
+                // overrides any prefilled choices.
+                OdFieldKind.Select, OdFieldKind.Radio -> {
+                    val chosen = values[field.name] ?: field.prefilled
+                    chosen.isNullOrBlank() ||
+                        field.options.none { it.value == chosen }
+                }
+                OdFieldKind.MultiSelect, OdFieldKind.CheckboxGroup -> {
+                    val choices = if (field.name in values) {
+                        listOfNotNull(values[field.name]?.takeIf { it.isNotBlank() })
+                    } else {
+                        field.prefilledChoices
+                    }
+                    choices.isEmpty() ||
+                        choices.any { choice -> field.options.none { it.value == choice } }
+                }
                 else -> (values[field.name] ?: field.prefilled).isNullOrBlank()
             }
         }

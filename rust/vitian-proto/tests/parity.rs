@@ -605,3 +605,76 @@ fn mentor() {
         ]
     );
 }
+
+/// Round 3 shard 60: exact repeats (a duplicated group merged by
+/// the wire layer) publish once; a conflicting or identity-less
+/// row refuses the whole page instead of overwriting a good one.
+#[test]
+fn duplicates_publish_once_and_blank_rows_refuse_the_page() {
+    // Attendance: exact repeat once, conflicting repeat refused,
+    // blank course id refused.
+    let mut resp = vitian_attendance();
+    let repeat = resp.view_attendance_cal[0].clone();
+    resp.view_attendance_cal.push(repeat);
+    let (page, metas) = map_attendance(&resp, &registered(), FALL, None, 1).expect("fall");
+    assert_eq!(page.records.len(), 2);
+    assert_eq!(metas.len(), 2);
+
+    let mut resp = vitian_attendance();
+    let mut conflict = resp.view_attendance_cal[0].clone();
+    conflict.attendance_percentage.0 = "1".into();
+    resp.view_attendance_cal.push(conflict);
+    assert!(map_attendance(&resp, &registered(), FALL, None, 1).is_none());
+
+    let mut resp = vitian_attendance();
+    resp.view_attendance_cal[0].course_id.0 = String::new();
+    assert!(map_attendance(&resp, &registered(), FALL, None, 1).is_none());
+
+    // Timetable: the same class row twice is one class.
+    let mut value = vitian_timetable();
+    let friday = value["timeTable"]["FRI"][0].clone();
+    value["timeTable"]["FRI"]
+        .as_array_mut()
+        .expect("rows")
+        .push(friday);
+    let page = map_timetable(&read(value), &registered(), FALL, None, 1).expect("fall");
+    assert_eq!(page.slots.len(), 8);
+
+    // Marks: the same course twice is one record; a blank course
+    // code refuses the page.
+    let mut resp = vitian_marks();
+    let repeat = resp.0[0].1[0].clone();
+    resp.0[0].1.push(repeat);
+    let page = map_marks(&resp, FALL, None, 1).expect("fall");
+    assert_eq!(page.records.len(), 2);
+    let mut resp = vitian_marks();
+    resp.0[0].1[0].course_code.0 = String::new();
+    assert!(map_marks(&resp, FALL, None, 1).is_none());
+
+    // Exams: the same paper twice is one sitting; papers under a
+    // blank exam name refuse the schedule.
+    let paper = json!({"courseCode": "CSE4007", "courseTitle": "Course", "courseType": "ETH",
+        "classId": format!("{FALL}000055"), "slot": "B2", "examDate": "19-Nov-2026",
+        "examSession": "FN1", "examTime": "10:00 AM - 01:00 PM", "venue": "CB-504",
+        "seatNo": "30/R1C6/09:30 AM"});
+    let page = map_exam_schedule(
+        &read(json!({"FAT": [paper.clone(), paper.clone()]})),
+        FALL,
+        None,
+        1,
+    )
+    .expect("fall");
+    assert_eq!(page.exams[0].records.len(), 1);
+    assert!(
+        map_exam_schedule(&read(json!({"": [paper]})), FALL, None, 1).is_none(),
+        "blank exam name"
+    );
+
+    // Full attendance: a dateless/statusless row refuses the page.
+    let resp: AttendanceCalculatorResponse = read(json!({"attendanceDetail": [
+        {"attendanceDate": "", "attendanceDay": "TUE", "attendanceSlot": "B2",
+         "classTime": "04:00 PM - 04:50 PM", "attendanceStatus": "P",
+         "attendanceStatusDescription": "Present"}
+    ]}));
+    assert!(map_full_attendance(&resp, FALL, "AM_CSE4007_00100", "ETH", None, 1).is_none());
+}

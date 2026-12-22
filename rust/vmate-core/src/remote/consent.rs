@@ -175,7 +175,19 @@ fn server_host(server: &str) -> String {
 fn server_identity_ok(server: &str) -> bool {
     if server.is_empty()
         || server.ends_with(':')
-        || server.chars().any(|c| c.is_control() || c.is_whitespace())
+        || server.chars().any(|c| {
+            c.is_control()
+                || c.is_whitespace()
+                || matches!(
+                    c,
+                    '\u{061c}'
+                        | '\u{180e}'
+                        | '\u{200b}'..='\u{200f}'
+                        | '\u{202a}'..='\u{202e}'
+                        | '\u{2060}'..='\u{206f}'
+                        | '\u{feff}'
+                )
+        })
     {
         return false;
     }
@@ -439,7 +451,16 @@ pub(crate) fn load(core: &Core) {
     // that form, and so it cannot keep the remembered tick lit, or be re-persisted
     // (secret and all) by the next remember/forget. The student is simply asked again.
     let path = core.at(FILE);
-    let on_disk = core.shared.fs.read_bytes(&path).ok();
+    // Capped: the grants are a few KB at most, so an oversized file is corrupt
+    // or tampered — reading it whole at every start would OOM before the
+    // cleaning rewrite below could ever replace it. It loads as no grants and
+    // is rewritten cleaned, like a corrupt file; other read errors keep the
+    // file untouched (a transient failure must not destroy saved grants).
+    let on_disk = match core.shared.fs.read_capped_with_stamp(&path, 256 * 1024) {
+        Ok((bytes, _stamp)) => Some(bytes),
+        Err(error) if error.kind() == std::io::ErrorKind::InvalidData => Some(Vec::new()),
+        Err(_) => None,
+    };
     let remembered: std::collections::BTreeSet<ConsentScope> = on_disk
         .as_deref()
         .and_then(|bytes| {
@@ -502,8 +523,13 @@ pub(crate) fn forget(shared: &Shared) {
         && let Err(error) = shared.fs.remove_file(&path)
         && error.kind() != std::io::ErrorKind::NotFound
     {
-        // Memory is forgotten regardless; `Core::forget`'s sweep retries the removal.
-        warn!(%error, "consent file not removed");
+        // Memory is forgotten regardless; `Core::forget`'s sweep retries the
+        // removal. Until it lands, overwrite the grants with none, so a restart
+        // before the sweep cannot resurrect the previous student's consent.
+        let empty = StoredConsent::default();
+        if let Err(error) = persist_stored(&shared.fs, Some(&path), &empty) {
+            warn!(%error, "consent file not removed or emptied");
+        }
     }
 }
 
@@ -1148,9 +1174,22 @@ impl Core {
             let epoch = self.shared.consent().account_epoch;
             let _write = self.shared.consent_write();
             account_epoch_unchanged(&self.shared, epoch)?;
-            match self.shared.fs.remove_file(&self.at(FILE)) {
+            // The file `load` read (and every remember writes), not merely the
+            // one beside this core: removing a different path would leave the
+            // loaded grants on disk to resurrect at the next load.
+            let path = self
+                .shared
+                .consent()
+                .path
+                .clone()
+                .unwrap_or_else(|| self.at(FILE));
+            match self.shared.fs.remove_file(&path) {
                 Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                    return Err(error.into());
+                    // As in `forget`: an overwrite with no grants is as good as
+                    // a removal, and may land where the removal could not.
+                    let empty = StoredConsent::default();
+                    persist_stored(&self.shared.fs, Some(&path), &empty)
+                        .map_err(|_| CoreError::from(error))?;
                 }
                 _ => {}
             }

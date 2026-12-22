@@ -504,3 +504,126 @@ fn no_counted_class_shows_no_advice() {
         })
     );
 }
+
+#[test]
+fn corrupt_class_and_paper_times_never_show_live_or_wake_in_the_past() {
+    // A cache slot with an unbounded end and a paper starting past
+    // midnight: neither is live, the tab is not Exams, and no wake is
+    // in the past or days out.
+    let mut bad = class(540, "Maths");
+    bad.end = i32::MAX;
+    let mut late = paper("Chem", D, Some(1500));
+    late.end = Some(100_000);
+    let inputs = Inputs {
+        days: Some(vec![(D, vec![bad])]),
+        exams: Some(vec![ExamGroup {
+            name: "CAT-I".into(),
+            papers: vec![late],
+        }]),
+        ..inputs()
+    };
+    let now = now_of(at(D, 1430), &inputs);
+    assert_eq!(now.live_class, None);
+    assert_eq!(now.exam_now, None);
+    assert_ne!(now.tab, NowTab::Exams);
+    assert!(now.papers_ahead.unwrap().is_empty());
+    assert!(now.wake_at_ms.is_none_or(|w| w > at(D, 1430)));
+}
+
+#[test]
+fn tomorrows_first_class_after_midnight_wakes_at_midnight_not_in_the_past() {
+    // 23:50, tomorrow's first class at 00:00: its 30-minute lead is
+    // already past, so the wake is midnight, not 23:30 re-armed forever.
+    let inputs = Inputs {
+        days: Some(vec![(D, vec![]), (D + 1, vec![class(0, "Maths")])]),
+        exams: None,
+        settings: Settings {
+            class_mode: false,
+            ..inputs().settings.clone()
+        },
+        ..inputs()
+    };
+    let now = now_of(at(D, 1430), &inputs);
+    assert_eq!(now.live_class, None);
+    assert_eq!(now.wake_at_ms, Some(at(D, DAY)));
+}
+
+#[test]
+fn duplicate_outing_requests_emit_one_update_per_key() {
+    let request = |standing, highlight: Option<&str>| OutingRequest {
+        key: "1".into(),
+        kind: OutingKind::General,
+        place: String::new(),
+        purpose: String::new(),
+        status: String::new(),
+        standing,
+        status_label: String::new(),
+        when: Vec::new(),
+        highlight: highlight.map(str::to_owned),
+        pass_id: None,
+        cancel_id: None,
+    };
+    // The same key twice, disagreeing: only the last copy speaks.
+    let (updates, _) = outing_updates(
+        None,
+        vec![
+            request(OutingStanding::Pending, Some("TOMORROW")),
+            request(OutingStanding::Pending, None),
+        ],
+        true,
+    );
+    assert!(matches!(&updates[..], [OutingUpdate::Hide { key }] if key == "general.1"));
+}
+
+#[test]
+fn an_endless_paper_stays_ahead_while_it_sits_and_same_day_marks_both_show() {
+    // No end from VTOP: at start+30 the paper is sitting, not already over.
+    let mut endless = paper("Chem", D, Some(840));
+    endless.end = None;
+    let inputs = Inputs {
+        exams: Some(vec![ExamGroup {
+            name: "CAT-I".into(),
+            papers: vec![endless],
+        }]),
+        ..inputs()
+    };
+    let ahead = now_of(at(D, 870), &inputs).papers_ahead.unwrap();
+    assert_eq!(ahead.len(), 1);
+    // Two different marked titles on one date are two calendar events,
+    // and sharing both dates does not split either title's run.
+    let marked = vec![
+        (
+            D,
+            CalendarMark::Exam,
+            "CAT-I".to_owned(),
+            "CAT-I".to_owned(),
+        ),
+        (
+            D,
+            CalendarMark::Holiday,
+            "Fest".to_owned(),
+            "Holiday".to_owned(),
+        ),
+        (
+            D + 1,
+            CalendarMark::Exam,
+            "CAT-I".to_owned(),
+            "CAT-I".to_owned(),
+        ),
+        (
+            D + 1,
+            CalendarMark::Holiday,
+            "Fest".to_owned(),
+            "Holiday".to_owned(),
+        ),
+    ];
+    let events = calendar_events(D, &[], &[], marked);
+    let titles: Vec<&str> = events.iter().map(|e| e.title.as_str()).collect();
+    assert_eq!(titles, ["CAT-I", "Fest"]);
+    assert!(
+        events
+            .iter()
+            .all(|e| (e.end - e.start) / DAY_MS == 2),
+        "each run covers both days"
+    );
+}

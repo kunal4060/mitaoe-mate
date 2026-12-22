@@ -71,6 +71,7 @@ import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
@@ -649,6 +650,7 @@ object LiquidGlassControlRenderer : ControlRenderer {
         )
         val contentColor = if (phase == ActionPhase.Done) scheme.surface else scheme.onPrimary
         val pillShape = design.shapes.pill
+        val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
         val tintAlpha = (0.88f + glass.tint * 0.06f).coerceIn(0.88f, 0.94f)
 
         val label = when (phase) {
@@ -657,7 +659,7 @@ object LiquidGlassControlRenderer : ControlRenderer {
             ActionPhase.Done -> doneLabel
         }
 
-        // Merge verb: idle shows main glass pill + floating circular arrow droplet 8.dp to the right
+        // Merge verb: idle shows main glass pill + floating circular arrow droplet 8.dp on the trailing side
         // joined by a concave liquid bridge; Busy/Done melts the droplet smoothly into the pill.
         Layout(
             modifier = modifier
@@ -683,7 +685,8 @@ object LiquidGlassControlRenderer : ControlRenderer {
                     modifier = Modifier
                         .defaultMinSize(minHeight = size.min)
                         .graphicsLayer {
-                            transformOrigin = TransformOrigin(1f, 0.5f)
+                            // Bulge toward the droplet: trailing edge is the left edge in RTL.
+                            transformOrigin = TransformOrigin(if (rtl) 0f else 1f, 0.5f)
                             scaleX = 1f + 0.035f * absorb
                             scaleY = 1f - 0.02f * absorb
                         },
@@ -714,14 +717,13 @@ object LiquidGlassControlRenderer : ControlRenderer {
                                         Icon(it, contentDescription = null, modifier = Modifier.size(18.dp))
                                     }
                                 }
-                                Text(label, maxLines = 1)
+                                Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
                 }
 
                 // 1: Surface-tension bridge spanning the gap, tapering into the shrinking droplet
-                val bridgeRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
                 Canvas(Modifier) {
                     drawLiquidBridge(
                         tint = baseTint,
@@ -731,7 +733,7 @@ object LiquidGlassControlRenderer : ControlRenderer {
                         rim = glass.rim,
                         // placeRelative mirrors the bridge position in RTL but not its
                         // drawing, so the pill/droplet ends swap sides there.
-                        mirror = bridgeRtl,
+                        mirror = rtl,
                     )
                 }
 
@@ -984,7 +986,7 @@ object LiquidGlassControlRenderer : ControlRenderer {
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     icon?.let { Icon(it, contentDescription = null, modifier = Modifier.size(16.dp)) }
-                    Text(label, style = MaterialTheme.typography.labelLarge, maxLines = 1)
+                    Text(label, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
@@ -1198,6 +1200,9 @@ private fun GlassProgressTrackImpl(
     val liquidStart = lerp(color, Color.White, if (dark) 0.06f else 0.12f)
     val liquidTip = lerp(color, Color.White, if (dark) 0.20f else 0.16f)
     val tickInk = if (dark) Color.White.copy(alpha = 0.94f) else scheme.onSurface.copy(alpha = 0.84f)
+    // Preserve caller translucency: forcing alpha made a transparent fill render opaque grey.
+    val colorAlpha = if (color.alpha.isFinite()) color.alpha.coerceIn(0f, 1f) else 0f
+    val haloAlpha = (if (haloColor.alpha.isFinite()) haloColor.alpha.coerceIn(0f, 1f) else 0f) * 0.88f
 
     // Negative/NaN height: Modifier.height throws / NaN geometry (Nothing clamps).
     val safeHeight = if (height.value.isFinite()) height.coerceIn(0.dp, 24.dp) else 8.dp
@@ -1236,7 +1241,7 @@ private fun GlassProgressTrackImpl(
             val fillW = rawFillW.coerceAtLeast(min(h, size.width))
             drawRoundRect(
                 brush = Brush.horizontalGradient(
-                    colors = listOf(liquidStart.copy(alpha = 0.90f), color, liquidTip),
+                    colors = listOf(liquidStart.copy(alpha = colorAlpha * 0.90f), color, liquidTip),
                     startX = 0f,
                     endX = fillW.coerceAtLeast(1f),
                 ),
@@ -1297,7 +1302,7 @@ private fun GlassProgressTrackImpl(
             val padX = 2.dp.toPx()
             val x = (size.width * t.coerceIn(0f, 1f)).coerceIn(padX, (size.width - padX).coerceAtLeast(padX))
             val cap = 1.5.dp.toPx()
-            drawLine(haloColor.copy(alpha = 0.88f), Offset(x, cap), Offset(x, size.height - cap), 5.5.dp.toPx(), StrokeCap.Round)
+            drawLine(haloColor.copy(alpha = haloAlpha), Offset(x, cap), Offset(x, size.height - cap), 5.5.dp.toPx(), StrokeCap.Round)
             drawLine(tickInk, Offset(x, cap), Offset(x, size.height - cap), 2.4.dp.toPx(), StrokeCap.Round)
             drawLine(
                 color = Color.White.copy(alpha = if (dark) 0.65f else 0.78f),
@@ -1313,7 +1318,7 @@ private fun GlassProgressTrackImpl(
             val rad = 4.dp.toPx()
             val cx = (size.width * m.coerceIn(0f, 1f)).coerceIn(r, (size.width - r).coerceAtLeast(r))
             val cy = size.height * 0.5f
-            drawCircle(haloColor.copy(alpha = 0.88f), rad + 1.8.dp.toPx(), Offset(cx, cy))
+            drawCircle(haloColor.copy(alpha = haloAlpha), rad + 1.8.dp.toPx(), Offset(cx, cy))
             drawCircle(tickInk, rad, Offset(cx, cy))
             drawCircle(Color.White.copy(alpha = 0.85f), rad * 0.36f, Offset(cx - rad * 0.28f, cy - rad * 0.28f))
         }
@@ -1541,7 +1546,7 @@ private fun GlassSwitchImpl(
                 .minimumInteractiveComponentSize()
                 .graphicsLayer { alpha = if (enabled) 1f else 0.55f }
                 .then(toggle)
-                .pointerInput(interactive, rtl) {
+                .pointerInput(interactive, rtl, density) {
                     if (!interactive) return@pointerInput
                     detectHorizontalDragGestures(
                         onDragStart = { dragging = true; dragProgress = progress.value.coerceIn(0f, 1f) },
@@ -1649,6 +1654,7 @@ private fun GlassSliderImpl(
 
         var trackWidthPx by remember { mutableFloatStateOf(1f) }
         var active by remember { mutableStateOf(false) }
+        var focused by remember { mutableStateOf(false) }
         val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
         // Disabling mid-drag restarts pointerInput without onDragCancel;
         // a stranded active=true re-swells the lens on re-enable.
@@ -1718,6 +1724,14 @@ private fun GlassSliderImpl(
                         }
                     }
                 }
+                .onFocusChanged { focused = it.isFocused }
+                .then(
+                    if (focused && enabled) {
+                        Modifier.border(2.dp, scheme.primary, RoundedCornerShape(12.dp))
+                    } else {
+                        Modifier
+                    },
+                )
                 .sliderKeys(enabled, rtl) { delta ->
                     val target = valueAt(fraction + delta, lo, hi)
                     if (target != clampedValue) {
@@ -1728,14 +1742,14 @@ private fun GlassSliderImpl(
                 // Tap + horizontal drag only: the previous any-direction drag consumed
                 // vertical gestures, so scrolling a page by dragging on the slider
                 // changed the value instead of scrolling.
-                .pointerInput(enabled, rtl) {
+                .pointerInput(enabled, rtl, maxThumbHalfPx) {
                     if (!enabled) return@pointerInput
                     detectTapGestures { offset ->
                         dispatchForX(offset.x)
                         latestOnFinished?.invoke()
                     }
                 }
-                .pointerInput(enabled, rtl) {
+                .pointerInput(enabled, rtl, maxThumbHalfPx) {
                     if (!enabled) return@pointerInput
                     detectHorizontalDragGestures(
                         onDragStart = { offset ->
@@ -1849,6 +1863,7 @@ private fun GlassSlideToConfirmImpl(
         var dragging by remember { mutableStateOf(false) }
         var dragProgress by remember { mutableFloatStateOf(0f) }
         var crossedThreshold by remember { mutableStateOf(false) }
+        var focused by remember { mutableStateOf(false) }
         // One confirm per arming: until the parent flips `confirmed` (or the
         // reset below re-arms after a rejection), a second slide or TalkBack
         // double-tap must not fire onConfirm again (same latch as Expressive).
@@ -1942,7 +1957,8 @@ private fun GlassSlideToConfirmImpl(
                 .graphicsLayer { alpha = if (enabled || confirmed) 1f else 0.45f }
                 .semantics(mergeDescendants = true) {
                     contentDescription = if (confirmed) confirmedLabel else label
-                    if (!enabled) disabled()
+                    // Confirmed is a completed state at full alpha, not a disabled action.
+                    if (!enabled && !confirmed) disabled()
                     // TalkBack path: the slide gesture alone is not operable (DESIGN-REVIEW P2 #17).
                     // Role.Button so it is announced as a button; onClick label null, else
                     // TalkBack repeats the contentDescription as the action.
@@ -1954,6 +1970,14 @@ private fun GlassSlideToConfirmImpl(
                         }
                     }
                 }
+                .onFocusChanged { focused = it.isFocused }
+                .then(
+                    if (focused && enabled && !confirmed) {
+                        Modifier.border(2.dp, scheme.primary, pillShape)
+                    } else {
+                        Modifier
+                    },
+                )
                 .confirmKeys(enabled, confirmed) { if (fire()) scope.launch { resetIfUnconfirmed() } }
                 .onSizeChanged { trackWidthPx = it.width.toFloat().coerceAtLeast(1f) },
             lensBoost = 0.04f,
@@ -2026,7 +2050,7 @@ private fun GlassSlideToConfirmImpl(
                         shape = pillShape
                         clip = false
                     }
-                    .pointerInput(enabled, confirmed, rtl) {
+                    .pointerInput(enabled, confirmed, rtl, density) {
                         if (!enabled || confirmed) return@pointerInput
                         detectHorizontalDragGestures(
                             onDragStart = {
@@ -2078,7 +2102,10 @@ private fun GlassSlideToConfirmImpl(
                             },
                         ) { change, dragAmount ->
                             change.consume()
-                            val currentTravel = (trackWidthPx - thumbPx - padPx * 2f).coerceAtLeast(1f)
+                            // Denominator matches the swollen lens thumb (56dp): captured thumbPx
+                            // was the resting 46dp and stale inside pointerInput, so the knob
+                            // lagged the finger while dragging (same fix as the glass switch).
+                            val currentTravel = (trackWidthPx - with(density) { 56.dp.toPx() } - padPx * 2f).coerceAtLeast(1f)
                             // Accumulate synchronously: queued snapTo launches can run after
                             // onDragEnd, which must decide from the final position, and a stale
                             // snap must not cancel the settle animation.

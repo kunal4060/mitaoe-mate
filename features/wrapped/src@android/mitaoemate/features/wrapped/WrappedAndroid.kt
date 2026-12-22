@@ -22,6 +22,6 @@ internal actual fun rememberCloseWrapped(): () -> Unit {
 
 private tailrec fun Context.activity(): Activity? = when (this) {
     is Activity -> this
-    is ContextWrapper -> baseContext.activity()
+    is ContextWrapper -> baseContext?.activity()
     else -> null
 }

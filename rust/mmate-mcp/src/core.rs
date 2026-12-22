@@ -103,10 +103,21 @@ impl Freshness {
 }
 
 /// One tool's data plus its freshness stamp.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Clone, Serialize)]
 pub struct Snapshot {
     pub data: Value,
     pub freshness: Freshness,
+}
+
+/// Redacted: `data` is the student's ERP payload; a stray `{:?}`
+/// in a log must not dump it. Freshness is safe to show.
+impl std::fmt::Debug for Snapshot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Snapshot")
+            .field("data", &"<redacted>")
+            .field("freshness", &self.freshness)
+            .finish()
+    }
 }
 
 impl Snapshot {
@@ -318,7 +329,13 @@ impl CoreData for MockCore {
             entries.retain(|entry| entry["course_code"].as_str() == Some(code.as_str()));
         }
         // Tool contract is newest first; limit then keeps the newest.
-        entries.sort_by(|a, b| b["date"].as_str().cmp(&a["date"].as_str()));
+        // Slot breaks same-day ties (later first), as the cache core
+        // orders them: date-only sorting left the 09:00 entry ahead
+        // of the 10:00 one on the same day.
+        entries.sort_by(|a, b| {
+            (b["date"].as_str(), b["slot"].as_str())
+                .cmp(&(a["date"].as_str(), a["slot"].as_str()))
+        });
         if let Some(limit) = args.limit {
             entries.truncate(limit as usize);
         }

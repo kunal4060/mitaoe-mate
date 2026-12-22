@@ -36,6 +36,13 @@ use crate::error::ErpError;
 /// through this same gate.
 pub const AUTOMATIC_CREDENTIAL_REPLAY: bool = false;
 
+/// Longest lockout wait the gate will treat as a known duration.
+/// A longer printed/persisted wait (unit mix-up, corrupt capture or
+/// cache file) becomes unknown-duration instead: still blocked, but
+/// with the student-confirms-unlocked exit rather than a lock with
+/// no way out.
+const MAX_KNOWN_LOCKOUT_SECS: u64 = 31 * 24 * 60 * 60;
+
 /// What kind of failure happened, at the granularity the UI and the
 /// attempt gate need. The seven RED-TEAM-2 P0-4 kinds come first;
 /// `PasswordExpired`, `Server` and `Other` keep the classification total
@@ -321,6 +328,28 @@ impl AttemptGate {
         self.in_flight
     }
 
+    /// Bounds state that could only come from a corrupt/tampered
+    /// persisted gate: `record_failure` never writes a cooldown
+    /// longer than [`Backoff::AUTH`]'s cap or a known lockout longer
+    /// than [`MAX_KNOWN_LOCKOUT_SECS`], so anything beyond those
+    /// horizons from `now_unix` is not a state this gate produced.
+    /// Without this, a persisted `cooldown_until_unix = u64::MAX`
+    /// (or a lock until then) blocks login permanently with no exit
+    /// — `clear_lockout_after_user_confirms` only exits
+    /// unknown-duration locks. Clamping keeps the block (a full cap
+    /// of cooldown; an unknown-duration lock) and restores the exit.
+    fn sanitize_absurd_state(&mut self, now_unix: u64) {
+        if let LockState::Until { until_unix } = self.lock
+            && until_unix > now_unix.saturating_add(MAX_KNOWN_LOCKOUT_SECS)
+        {
+            self.lock = LockState::UnknownDuration;
+        }
+        let horizon = now_unix.saturating_add(Backoff::AUTH.cap_secs);
+        if self.cooldown_until_unix > horizon {
+            self.cooldown_until_unix = horizon;
+        }
+    }
+
     /// Begins the one permitted login attempt, or refuses with a typed
     /// reason. `user_initiated` must be true: a background/silent login
     /// is refused outright in v1.
@@ -337,6 +366,7 @@ impl AttemptGate {
         if self.in_flight {
             return Err(GateRefusal::AttemptInFlight);
         }
+        self.sanitize_absurd_state(now_unix);
         match self.lock {
             LockState::Until { until_unix } if now_unix < until_unix => {
                 return Err(GateRefusal::LockedOut {
@@ -368,7 +398,10 @@ impl AttemptGate {
     }
 
     /// True when `permit` is this gate's in-flight attempt.
-    fn owns(&self, permit: &AttemptPermit) -> bool {
+    /// `pub(crate)` so [`crate::login_flow`] can apply the same
+    /// ownership check to its own per-attempt state before recording:
+    /// a foreign/stale permit must mutate nothing anywhere.
+    pub(crate) fn owns(&self, permit: &AttemptPermit) -> bool {
         self.in_flight && permit.gate_id == self.gate_id && permit.seq == self.in_flight_seq
     }
 
@@ -414,11 +447,8 @@ impl AttemptGate {
         self.in_flight = false;
         self.in_flight_seq = 0;
         if kind == FailureKind::LockedOut {
-            // An absurd printed wait (unit mix-up, corrupt capture) must
-            // not lock the gate for centuries with no exit: beyond the
-            // cap it becomes unknown-duration, which still blocks login
-            // but has the user-confirms-unlocked exit.
-            const MAX_KNOWN_LOCKOUT_SECS: u64 = 31 * 24 * 60 * 60;
+            // An absurd printed wait must not lock the gate for
+            // centuries with no exit (see MAX_KNOWN_LOCKOUT_SECS).
             self.lock = match retry_after_secs {
                 Some(secs) if secs <= MAX_KNOWN_LOCKOUT_SECS => LockState::Until {
                     until_unix: now_unix.saturating_add(secs),
@@ -441,6 +471,9 @@ impl AttemptGate {
     /// unlocked. Starts a fresh auth cooldown so confirmation cannot
     /// become an instant replay either.
     pub fn clear_lockout_after_user_confirms(&mut self, now_unix: u64) {
+        // Also the exit for an absurd persisted known-duration lock:
+        // sanitize first so it becomes unknown-duration, then clear.
+        self.sanitize_absurd_state(now_unix);
         if self.lock == LockState::UnknownDuration {
             self.lock = LockState::NotLocked;
             // Never shorten a longer cooldown already running.
@@ -454,6 +487,7 @@ impl AttemptGate {
     /// — the ERP may have counted it — so it is treated conservatively:
     /// no longer in flight, but a base cooldown applies.
     pub fn recover_after_restart(&mut self, now_unix: u64) {
+        self.sanitize_absurd_state(now_unix);
         if self.in_flight {
             self.in_flight = false;
             self.in_flight_seq = 0;
@@ -485,10 +519,20 @@ pub fn check_identifier(raw: &str) -> IdentifierCheck {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         IdentifierCheck::Empty
+    } else if trimmed.chars().any(|c| {
+        c.is_whitespace()
+            || c.is_control()
+            // Zero-width / bidi format chars are paste artefacts
+            // too, but `is_control` (Cc only) misses them.
+            || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}' | '\u{feff}')
+    }) {
+        // Whitespace/control first: "a b@example" is a paste artefact
+        // before it is an email lookalike, and the whitespace warning
+        // is the actionable one. (Control chars are not whitespace,
+        // but they ride the same warning: neither belongs in an ID.)
+        IdentifierCheck::ContainsWhitespace
     } else if trimmed.contains('@') {
         IdentifierCheck::LooksLikeEmail
-    } else if trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
-        IdentifierCheck::ContainsWhitespace
     } else {
         IdentifierCheck::Ok
     }
@@ -765,6 +809,38 @@ mod tests {
     }
 
     #[test]
+    fn absurd_persisted_cooldown_and_lock_keep_an_exit() {
+        // Corrupt/tampered persisted state this gate never writes:
+        // cooldown and known lock both at u64::MAX. Login must stay
+        // blocked, but bounded — never permanently with no exit.
+        let mut gate = AttemptGate::new();
+        gate.cooldown_until_unix = u64::MAX;
+        gate.lock = LockState::Until {
+            until_unix: u64::MAX,
+        };
+        assert_eq!(
+            gate.begin(true, 1_000).err(),
+            Some(GateRefusal::LockedOut { until_unix: None }),
+            "absurd known lock becomes unknown-duration (has an exit)"
+        );
+        assert_eq!(gate.cooldown_until_unix(), 1_000 + Backoff::AUTH.cap_secs);
+        gate.clear_lockout_after_user_confirms(1_000);
+        assert_eq!(gate.lock_state(), LockState::NotLocked);
+        // The clamped cooldown still runs its full cap, then login
+        // is possible again.
+        assert_eq!(
+            gate.begin(true, 1_000).err(),
+            Some(GateRefusal::CoolingDown {
+                until_unix: 1_000 + Backoff::AUTH.cap_secs
+            })
+        );
+        let permit = gate
+            .begin(true, 1_000 + Backoff::AUTH.cap_secs)
+            .expect("bounded cooldown elapses");
+        gate.record_success(permit);
+    }
+
+    #[test]
     fn identifier_check_warns_without_transforming() {
         assert_eq!(check_identifier("  MOCK0000001 "), IdentifierCheck::Ok);
         assert_eq!(check_identifier(""), IdentifierCheck::Empty);
@@ -775,6 +851,15 @@ mod tests {
         );
         assert_eq!(
             check_identifier("MOCK 0001"),
+            IdentifierCheck::ContainsWhitespace
+        );
+        // Both faults at once: the paste-artefact warning wins.
+        assert_eq!(
+            check_identifier("mock student@example.invalid"),
+            IdentifierCheck::ContainsWhitespace
+        );
+        assert_eq!(
+            check_identifier("MOCK\u{200b}0001"),
             IdentifierCheck::ContainsWhitespace
         );
         // Case preserved: never upper-cased like the copied VTOP code.

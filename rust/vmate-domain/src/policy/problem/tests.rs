@@ -44,14 +44,27 @@ fn every_core_error_has_a_kind() {
         K::InviteRequired
     );
     assert_eq!(kind(other("parse error")), K::Unexpected);
-    // Kotlin's non-CoreException case; ForwardingOff took that branch too.
+    // ForwardingOff's reason is the known fix in student words; it must
+    // reach the student, not the generic unexpected text.
     let off = CoreError::ForwardingOff {
-        kind: ForwardingOffKind::NotSetUp,
-        reason: "off".into(),
+        kind: ForwardingOffKind::NeedsSignIn,
+        reason: "Sign in again to reconnect mail forwarding.".into(),
     };
     let off = Problem::of(&off, "f1", false);
     assert_eq!(off.kind, K::Unexpected);
-    assert_eq!(off.title, "Something went wrong");
+    assert_eq!(off.title, "Mail forwarding is off");
+    assert_eq!(off.message, "Sign in again to reconnect mail forwarding.");
+    assert!(!off.retryable, "forwarding off does not heal by retrying");
+    // A blank reason falls back to the kind's own guidance.
+    let blank = Problem::of(
+        &CoreError::ForwardingOff {
+            kind: ForwardingOffKind::AddressDeleted,
+            reason: "  ".into(),
+        },
+        "f1",
+        false,
+    );
+    assert!(blank.message.contains("Set up mail forwarding again"));
     let paused = CoreError::FeaturePaused {
         scope: "vtop_login".into(),
         title: "Sign-in paused on this version".into(),

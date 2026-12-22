@@ -36,7 +36,7 @@ internal val WEEKDAYS = listOf("Monday", "Tuesday", "Wednesday", "Thursday", "Fr
 
 /** Weekday name for a slot day (0 = Monday); a drifted day never renders as a leading ", 9:00". */
 internal fun weekdayName(day: Int): String =
-    WEEKDAYS.getOrElse(day) { if (day >= WEEKDAYS.size) "Day ${day + 1}" else "Unknown day" }
+    WEEKDAYS.getOrElse(day) { if (day >= WEEKDAYS.size) "Day ${day.toLong() + 1}" else "Unknown day" }
 
 /**
  * "4 credits" / "1 credit" / "1.5 credits", or null when there is no honest
@@ -107,9 +107,14 @@ fun ClassSheet(
             val big = CornerSize(AppTheme.shapes.cornerRadius(20.dp))
             val small = CornerSize(AppTheme.shapes.cornerRadius(6.dp))
             val credits = creditsText(slot.credits)
+            // No honest duration for a reversed/zero slot, and none past a
+            // day: "-1 hr" / "35791394 hr" from drifted times is not a class
+            // length (the list and focus card already omit it the same way).
+            val duration = (slot.end.toLong() - slot.start).takeIf { it in 1L..24 * 60L }
+                ?.let { " · ${formatMinutes(it.toInt())}" }.orEmpty()
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 val wide = Modifier.fillMaxWidth()
-                tile(Lucide.Clock, "When", "${weekdayName(slot.day)}, ${clock(slot.start, h24)} – ${clock(slot.end, h24)} · ${formatMinutes(slot.end - slot.start)}", RoundedCornerShape(big, big, small, small), wide)
+                tile(Lucide.Clock, "When", "${weekdayName(slot.day)}, ${clock(slot.start, h24)} – ${clock(slot.end, h24)}$duration", RoundedCornerShape(big, big, small, small), wide)
                 if (slot.room.isNotBlank() || slot.block.isNotBlank()) {
                     tile(
                         Lucide.MapPin, "Where",
@@ -188,7 +193,7 @@ internal fun attendanceBoxTitle(record: AttendanceCourse, skips: Boolean): Strin
     // Debarred outranks the advice ("Can skip N") and the no-classes reading.
     record.debarred -> "Debarred"
     noClassesYet(record) -> "No classes yet"
-    skips -> record.advice
+    skips -> record.advice.ifBlank { "Attendance" }
     else -> "Attendance"
 }
 

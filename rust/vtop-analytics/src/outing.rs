@@ -272,7 +272,9 @@ pub fn general_return_last_day(rules: GeneralOutingRules, day: i32) -> i32 {
     rules
         .shared()
         .last_return_day(i64::from(day))
-        .map_or(day.saturating_add(OPEN_PICKER_DAYS), |last| last as i32)
+        .map_or(day.saturating_add(OPEN_PICKER_DAYS), |last| {
+            last.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
+        })
 }
 
 impl From<OutingApplyResult> for OutingResult {

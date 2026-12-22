@@ -11,7 +11,7 @@ package mitaoemate.features.write
  * form-discovery pattern — served form verbatim, confirmation
  * summary, one confirmation = one POST, unknown outcome never
  * retried (docs/WRITE-ACTIONS-CAPTURE-22DEC.md and the per-action
- * `docs/*-WRITE*.md` capture docs). This file invents no form
+ * the docs WRITE capture files capture docs). This file invents no form
  * field, option or wording for any action.
  *
  * Capture states are the 22 Dec 2026 capture
@@ -62,7 +62,11 @@ sealed interface WriteActionAvailability {
     /** The page served header/sidebar only, body blank. */
     data class BlankBody(val reason: String) : WriteActionAvailability
 
-    /** Pending = listed honestly, never openable/submittable. */
+    /**
+     * Capture-state only: false once the form is captured, even though
+     * wiring may still block opening and submitting. Never an enable
+     * signal — [WriteAction.canOpen] and [WriteAction.canSubmit] govern.
+     */
     val isPending: Boolean get() = this !is FormCaptured
 }
 
@@ -145,6 +149,11 @@ const val WRITE_HUB_MENU_EMPTY_NOTE =
 const val WRITE_HUB_PAYMENT_NOTE =
     "Payment is never done in the app: fee payment stays on the ERP " +
         "portal, and no payment action is listed here."
+const val WRITE_HUB_MENU_UNKNOWN_TITLE = "ERP menu not loaded yet"
+const val WRITE_HUB_MENU_UNKNOWN_NOTE =
+    "Your account's ERP menu hasn't been loaded, so no apply/submit " +
+        "action is listed yet. The app never guesses a form your " +
+        "account may not offer."
 
 /**
  * Payment-adjacent ERP menu labels that must never become hub
@@ -165,6 +174,11 @@ internal val EXCLUDED_PAYMENT_LABELS = listOf(
  * would put payment in the app, so this errs closed.
  */
 fun isExcludedPaymentLabel(label: String): Boolean {
+    // A letter outside a-z (a homoglyph or accented lookalike) would
+    // vanish in the normalisation below, so a payment label spelled
+    // with one would slip past every stem check. ERP menu labels are
+    // plain ASCII; anything else is excluded, never listed.
+    if (label.any { it.isLetter() && it !in 'a'..'z' && it !in 'A'..'Z' }) return true
     val normalized = label.lowercase()
         .replace(Regex("[^a-z0-9]+"), " ")
         .trim()
@@ -176,11 +190,23 @@ fun isExcludedPaymentLabel(label: String): Boolean {
         return true
     }
     val words = normalized.split(" ").toSet()
-    return words.any { it in PAYMENT_WORDS }
+    if (words.any { it in PAYMENT_WORDS }) return true
+    // Concatenated labels ("OnlinePayment", "PayNow", "ExamFee",
+    // "FeePayment") contain no separate payment word, so the word
+    // check alone let them through. Check the spaceless form for
+    // payment stems too. "fee" needs the "feedback" carve-out:
+    // Feedback Submission is a real hub action, not a fee.
+    val compact = normalized.replace(" ", "")
+    if (PAYMENT_STEMS.any { it in compact }) return true
+    return "fee" in compact.replace("feedback", "")
 }
 
 private val PAYMENT_WORDS = setOf(
     "pay", "payment", "payments", "fee", "fees", "billing", "checkout",
+)
+
+private val PAYMENT_STEMS = listOf(
+    "pay", "fees", "billing", "checkout",
 )
 
 /**
@@ -339,22 +365,46 @@ fun visibleWriteActions(
 ): List<WriteAction> {
     if (menuPaths == null) return emptyList()
     val present = menuPaths.map(::normaliseMenuPath).toSet()
-    return catalog.filter { normaliseMenuPath(it.menuPathKey) in present }
+    // The default catalog is payment-checked at init, but a caller
+    // may supply its own catalog: a payment entry in it must stay
+    // unlistable here too, not merely absent from today's catalog.
+    return catalog.filter {
+        !isExcludedPaymentLabel(it.title) && !isExcludedPaymentLabel(it.menuLabel) &&
+            normaliseMenuPath(it.menuPathKey) in present
+    }
 }
 
+// ERP HTML carries non-breaking and other unicode spaces inside menu
+// labels; the whitespace regex and trim do not fold those, so a real
+// menu path carrying one would never match its catalog key and the
+// action would stay hidden even though the account's menu offers it.
+private val UNICODE_SPACES = setOf(
+    '\u00A0', '\u1680', '\u2000', '\u2001', '\u2002', '\u2003', '\u2004',
+    '\u2005', '\u2006', '\u2007', '\u2008', '\u2009', '\u200A', '\u202F',
+    '\u205F', '\u3000',
+)
+
 private fun normaliseMenuPath(path: String): String =
-    path.lowercase()
+    UNICODE_SPACES.fold(path) { acc, space -> acc.replace(space, ' ') }
+        .lowercase()
         .split(">")
         .joinToString(" > ") { segment ->
             segment.trim().replace(Regex("\\s+"), " ")
         }
 
-/** Catalog grouped for display: group order, catalog order inside. */
+/**
+ * Catalog grouped for display: group order, catalog order inside.
+ * Payment entries are dropped here as well, so no rendering path
+ * can list one even from a caller-supplied catalog.
+ */
 fun writeActionsByGroup(
     catalog: List<WriteAction> = writeActionCatalog,
 ): List<Pair<WriteActionGroup, List<WriteAction>>> =
     WriteActionGroup.entries.mapNotNull { group ->
-        catalog.filter { it.group == group }
+        catalog.filter {
+            it.group == group &&
+                !isExcludedPaymentLabel(it.title) && !isExcludedPaymentLabel(it.menuLabel)
+        }
             .takeIf { it.isNotEmpty() }
             ?.let { group to it }
     }

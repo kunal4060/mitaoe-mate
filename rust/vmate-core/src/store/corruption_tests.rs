@@ -1,4 +1,4 @@
-//! SQLite-style table-driven corruption matrix across all 9 persisted file types, plus
+//! SQLite-style table-driven corruption matrix across all 11 persisted file types, plus
 //! `InMemoryFs` power-loss crash, `ENOSPC` fault injection, and simulated restart tests.
 
 use std::fs;
@@ -486,7 +486,7 @@ const MATRIX: &[PersistedFileCase] = &[
     },
 ];
 
-/// Single table-driven SQLite-style corruption matrix over all 9 persisted file categories.
+/// Single table-driven SQLite-style corruption matrix over all 11 persisted file categories.
 #[test]
 fn corruption_matrix_recovers_cleanly_across_all_persisted_files() {
     let mut mem_harness = MatrixHarness::InMemory {

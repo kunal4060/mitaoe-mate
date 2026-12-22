@@ -15,7 +15,7 @@ dependencies:
   - androidx.graphics:graphics-shapes:1.1.0
 
 dependencies@android:
-  # Notification permission launcher (BackgroundSyncSetting, rememberSwitchEffects).
+  # Notification permission launcher (SettingsAndroid, rememberSwitchEffects).
   - androidx.activity:activity-compose:1.13.0
   # SettingsAndroid.kt imports androidx.annotation.StyleRes directly; it
   # previously arrived only transitively. Same 1.11.0 core declares.

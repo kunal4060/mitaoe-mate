@@ -358,8 +358,12 @@ internal fun formatFixed(v: Double, decimals: Int): String {
     if (!v.isFinite()) return "—"
     if (abs(v) >= 1e15) return v.toString()
     if (decimals <= 0) return v.roundToLong().toString()
+    // Past 15 places (or a scaled value near Long.MAX_VALUE) the factor
+    // overflows / roundToLong saturates and prints a fabricated figure.
+    if (decimals > 15) return v.toString()
     var factor = 1L
     repeat(decimals) { factor *= 10L }
+    if (abs(v) * factor >= Long.MAX_VALUE.toDouble()) return v.toString()
     val scaled = (abs(v) * factor).roundToLong()
     val whole = scaled / factor
     val frac = (scaled % factor).toString().padStart(decimals, '0')
@@ -373,7 +377,7 @@ internal fun count(n: Int, one: String, many: String = one + "s") = "$n ${if (n 
 
 // Minutes to rounded hours in Long: a saturated minutes total plus 30
 // wrapped Int hours negative.
-internal fun hoursRounded(minutes: Int): Int = ((minutes.toLong() + 30L) / 60L).toInt()
+internal fun hoursRounded(minutes: Int): Int = ((minutes.coerceAtLeast(0).toLong() + 30L) / 60L).toInt()
 
 /**
  * Whether MITAOE's SGPA/CGPA formula, grade scale and credit-earning rules are sourced.
@@ -410,7 +414,8 @@ private val SEMESTER_NUMBER = Regex("(?i)^semester\\s+([A-Za-z0-9][^\\s(]*)")
 internal fun shortName(semester: String): String {
     val trimmed = semester.trim().replace(Regex("\\s+"), " ")
     SEMESTER_NUMBER.find(trimmed)?.let { return "Sem ${it.groupValues[1]}" }
-    return trimmed.substringBefore(' ')
+    // A blank name headed the opening slide with just ", wrapped".
+    return trimmed.substringBefore(' ').ifEmpty { "Semester" }
 }
 
 /**
@@ -419,7 +424,7 @@ internal fun shortName(semester: String): String {
  * initial and year otherwise ("Winter Semester 2026-27" -> "W26").
  */
 internal fun semesterBadge(semester: String, year: Int): String {
-    val yy = (year % 100).toString().padStart(2, '0')
+    val yy = year.mod(100).toString().padStart(2, '0')
     SEMESTER_NUMBER.find(semester.trim())?.let { return "${it.groupValues[1]}·$yy" }
     return shortName(semester).take(1).uppercase() + yy
 }
@@ -460,19 +465,23 @@ internal fun WrappedReport.shownTitle(privacy: Privacy): WrappedTitle = shownTra
  * repeat those terms as if they were MITAOE's: they are shown generically instead.
  */
 internal fun genericExamLabel(text: String): String = text
-    .replace(Regex("""\bLab FAT\b"""), "Lab final")
-    .replace(Regex("""\bCAT[- ]?II\b"""), "Assessment 2")
-    .replace(Regex("""\bCAT[- ]?I\b"""), "Assessment 1")
-    .replace(Regex("""\bCAT[- ]?2\b"""), "Assessment 2")
-    .replace(Regex("""\bCAT[- ]?1\b"""), "Assessment 1")
+    .replace(Regex("""(?i)\bLab\s+FAT\b"""), "Lab final")
+    .replace(Regex("""(?i)\bCAT\s*[-–—]?\s*III\b"""), "Assessment 3")
+    .replace(Regex("""(?i)\bCAT\s*[-–—]?\s*II\b"""), "Assessment 2")
+    .replace(Regex("""(?i)\bCAT\s*[-–—]?\s*I\b"""), "Assessment 1")
+    .replace(Regex("""(?i)\bCAT\s*[-–—]?\s*3\b"""), "Assessment 3")
+    .replace(Regex("""(?i)\bCAT\s*[-–—]?\s*2\b"""), "Assessment 2")
+    .replace(Regex("""(?i)\bCAT\s*[-–—]?\s*1\b"""), "Assessment 1")
     .replace(Regex("""\bCATs\b"""), "assessments")
     .replace(Regex("""\bCAT\b"""), "assessment")
     .replace(Regex("""\bFATs\b"""), "final exams")
     .replace(Regex("""\bFAT\b"""), "final exam")
-    .replace(Regex("""\bFFCS\b"""), "timetable")
-    .replace(Regex("""\bS grades\b"""), "top grades")
-    .replace(Regex("""\bS grade\b"""), "top grade")
-    .replace(Regex("""\bVTOP\b"""), "ERP")
+    // Case-insensitive where the term cannot be an ordinary word: a drifted
+    // lowercase "s-grade"/"vtop" repeated the upstream vocabulary as MITAOE's.
+    .replace(Regex("""(?i)\bFFCS\b"""), "timetable")
+    .replace(Regex("""(?i)\bS[- ]grades\b"""), "top grades")
+    .replace(Regex("""(?i)\bS[- ]grade\b"""), "top grade")
+    .replace(Regex("""(?i)\bVTOP\b"""), "ERP")
     // Early means starting before 9:00 (classes.rs EARLY_BEFORE), not at 8:00 sharp.
     .replace("8 AM classes", "before-9 classes")
     .replace("8 AM timetable-Regret", "Early-start timetable-regret")

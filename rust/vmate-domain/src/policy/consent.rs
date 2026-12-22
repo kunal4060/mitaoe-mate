@@ -10,7 +10,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use super::handover_board::{HandoverAsk, HandoverStatus, KeyKind};
+use super::handover_board::{HandoverAsk, HandoverAsker, HandoverStatus, KeyKind};
 
 /// How long an answer covers its exact scope in the rest of its flow (one screen's pages).
 pub const FLOW_GRANT_S: i64 = 120;
@@ -98,18 +98,56 @@ fn clean_action(action: &str) -> String {
                 && !matches!(
                     c,
                     '\u{00ad}'
+                        | '\u{034f}'
                         | '\u{061c}'
+                        | '\u{115f}'..='\u{1160}'
+                        | '\u{17b4}'..='\u{17b5}'
                         | '\u{180e}'
                         | '\u{200b}'..='\u{200f}'
                         | '\u{2028}'..='\u{202e}'
                         | '\u{2060}'..='\u{206f}'
+                        | '\u{2800}'
+                        | '\u{fe00}'..='\u{fe0f}'
                         | '\u{feff}'
                         | '\u{fff9}'..='\u{fffb}'
+                        | '\u{fffc}'
+                        | '\u{e0001}'
+                        | '\u{e0020}'..='\u{e007f}'
+                        | '\u{e0100}'..='\u{e01ef}'
                 )
         })
         .collect::<String>()
         .trim()
         .to_owned()
+}
+
+/// A handover ask as the approve sheet may show it, whatever path built it
+/// (FCM data is cleaned in `push_asker`; a `sessions:pending` listing is
+/// server-supplied too): the label cannot break the layout or visually
+/// reorder who is asking, only an IP-shaped address is shown as one, and the
+/// server is the canonical origin — never a credential-bearing URL.
+fn clean_handover_ask(mut ask: HandoverAsk) -> HandoverAsk {
+    ask.request_id = ask.request_id.trim().to_owned();
+    ask.server = host(&ask.server);
+    ask.asker = ask.asker.and_then(clean_asker);
+    ask
+}
+
+/// One asker as the sheet may show it; None when the label cleans to blank.
+fn clean_asker(mut asker: HandoverAsker) -> Option<HandoverAsker> {
+    asker.key_label = clean_action(&asker.key_label)
+        .chars()
+        .take(128)
+        .collect::<String>()
+        .trim()
+        .to_owned();
+    if let Some(ip) = asker.ip.as_mut() {
+        ip.address = ip.address.trim().to_owned();
+        if ip.address.len() > 45 || ip.address.parse::<std::net::IpAddr>().is_err() {
+            asker.ip = None;
+        }
+    }
+    (!asker.key_label.is_empty()).then_some(asker)
 }
 
 /// Whether a canonical server identity actually names a server. An empty identity,
@@ -886,6 +924,16 @@ impl ConsentMachine {
                 save_remembered: false,
             };
         };
+        if flow.is_empty() || !scope_ok(scope) {
+            // `begin_cookie_check` never opens a leader for these; if one is
+            // somehow finished anyway, its yes records and sends nothing.
+            return CookieCheckFinished {
+                leader_decision: Denied(DeniedWhy::Error),
+                waiter_decision: Denied(DeniedWhy::Error),
+                waiter_ids,
+                save_remembered: false,
+            };
+        }
         let send = matches!(answer, CookieAnswer::Allow { .. });
         self.answered.insert(key.clone(), (now_s, send));
         let save_remembered = if let CookieAnswer::Allow { remember: true } = answer
@@ -1049,6 +1097,7 @@ impl ConsentMachine {
 
     /// Opens a handover approve sheet, resolving any replaced asking prompt as denied.
     pub fn open_handover_prompt(&mut self, flow: &str, ask: HandoverAsk) -> OpenedPrompt {
+        let ask = clean_handover_ask(ask);
         let id = self.alloc_id();
         let via = ask.asker.as_ref().map_or("-", |a| match a.via {
             KeyKind::Browser => "browser",
@@ -1135,13 +1184,31 @@ impl ConsentMachine {
         // finished outcome.
         if let Some(prompt) = self.handover_prompt.as_mut()
             && prompt.phase == HandoverSheetPhase::Sending
-            && prompt.ask.request_id == request_id
+            && prompt.ask.request_id == request_id.trim()
         {
+            // A Fetching status may carry the asker the sheet opened
+            // without (or fresher than it had): show who the session is
+            // actually going to, cleaned like an opening ask. A blank
+            // label never erases a known asker.
+            if let HandoverStatus::Fetching {
+                asker: Some(asker),
+            } = status
+                && let Some(asker) = clean_asker(asker.clone())
+            {
+                prompt.ask.asker = Some(asker);
+            }
             prompt.phase = match status {
                 HandoverStatus::Fetching { .. } => HandoverSheetPhase::Sending,
                 HandoverStatus::Sent => HandoverSheetPhase::Sent,
                 HandoverStatus::Failed { reason } => HandoverSheetPhase::Failed {
-                    reason: reason.clone(),
+                    // Shown to the student: no layout-breaking or
+                    // visually-reordering characters, and a bounded length.
+                    reason: clean_action(reason)
+                        .chars()
+                        .take(256)
+                        .collect::<String>()
+                        .trim()
+                        .to_owned(),
                 },
             };
         }
@@ -1310,9 +1377,8 @@ impl ConsentMachine {
         if self
             .handover_prompt
             .as_ref()
-            .is_some_and(|p| p.phase == HandoverSheetPhase::Asking)
+            .is_some_and(|p| p.phase == HandoverSheetPhase::Asking && p.awaiting_answer)
             && let Some(prompt) = self.handover_prompt.take()
-            && prompt.awaiting_answer
         {
             effects.push(ConsentEffect::ResolveHandover {
                 prompt_id: prompt.id,

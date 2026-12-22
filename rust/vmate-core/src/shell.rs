@@ -135,16 +135,27 @@ impl ShellHub {
         self.hub().wakes.iter().any(|wake| !wake.is_closed())
     }
 
-    /// A new watch's wake, already woken so it hears the view now.
-    fn subscribe(&self) -> async_channel::Receiver<()> {
+    /// A new watch's wake, already woken so it hears the view now. The
+    /// sender comes back too, so the watch can take its wake out on stop:
+    /// left in, stopped watches piled up until the next update pruned the
+    /// closed ones, and `watching` kept answering true for a watch whose
+    /// task had not been dropped by the executor yet.
+    fn subscribe(&self) -> (async_channel::Sender<()>, async_channel::Receiver<()>) {
         let (wake, woken) = async_channel::bounded(1);
         #[expect(
             clippy::let_underscore_must_use,
             reason = "a new channel with room for one"
         )]
         let _ = wake.try_send(());
-        self.hub().wakes.push(wake);
-        woken
+        self.hub().wakes.push(wake.clone());
+        (wake, woken)
+    }
+
+    /// Takes a stopped watch's wake out (see [`ShellHub::subscribe`]).
+    fn forget_wake(&self, wake: &async_channel::Sender<()>) {
+        self.hub()
+            .wakes
+            .retain(|watched| !watched.same_channel(wake));
     }
 }
 
@@ -164,6 +175,8 @@ struct Gate {
 pub struct ShellWatch {
     task: Mutex<Option<async_executor::Task<()>>>,
     gate: Arc<(Mutex<Gate>, Condvar)>,
+    hub: Arc<ShellHub>,
+    wake: async_channel::Sender<()>,
 }
 
 impl ShellWatch {
@@ -181,6 +194,7 @@ impl ShellWatch {
                 gate = delivered.wait(gate).unwrap_or_else(PoisonError::into_inner);
             }
         }
+        self.hub.forget_wake(&self.wake);
         let task = self
             .task
             .lock()
@@ -201,13 +215,14 @@ impl Core {
     /// watch stops or goes.
     pub fn watch_shell(&self, listener: Arc<dyn ShellListener>) -> Arc<ShellWatch> {
         let hub = self.events.shell.clone();
-        let woken = hub.subscribe();
+        let (wake, woken) = hub.subscribe();
         let gate = Arc::new((Mutex::new(Gate::default()), Condvar::new()));
         let task_gate = gate.clone();
+        let task_hub = hub.clone();
         let task = self.schedule.runtime.spawn("shell", async move {
             let mut sent = None;
             while woken.recv().await.is_ok() {
-                let view = hub.view();
+                let view = task_hub.view();
                 if sent.is_some_and(|version| version >= view.version) {
                     continue;
                 }
@@ -233,6 +248,8 @@ impl Core {
         Arc::new(ShellWatch {
             task: Mutex::new(Some(task)),
             gate,
+            hub,
+            wake,
         })
     }
 }
@@ -249,7 +266,12 @@ impl Core {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .replace(watch);
-        if let Some(task) = last.and_then(|last| last.task.lock().unwrap().take()) {
+        if let Some(task) = last.and_then(|last| {
+            last.task
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take()
+        }) {
             futures_lite::future::block_on(task.cancel());
         }
     }

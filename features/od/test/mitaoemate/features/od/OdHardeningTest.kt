@@ -87,6 +87,16 @@ class OdHardeningTest {
             "12 Dec 2026",
             record("a", "", from = "12  Dec 2026", to = " 12 Dec 2026 ").period,
         )
+        // Same day in two spellings is one day, not a range; two
+        // different unparseable strings still print as a range.
+        assertEquals(
+            "5 Dec 2026",
+            record("a", "", from = "5 Dec 2026", to = "2026-12-05").period,
+        )
+        assertEquals(
+            "someday – later",
+            record("a", "", from = "someday", to = "later").period,
+        )
         assertEquals("Not printed in ERP", odDaysLabel(0))
         assertEquals("Not printed in ERP", odDaysLabel(-1))
         assertEquals("1 day", odDaysLabel(1))

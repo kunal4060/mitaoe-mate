@@ -155,6 +155,8 @@ struct Scan {
     line_buf: String,
     attr_codes: Vec<String>,
     truncated: bool,
+    elem_stack: Vec<(String, bool)>,
+    hidden_depth: usize,
 }
 
 struct RowState {
@@ -166,6 +168,7 @@ struct RowState {
 struct CellState {
     buf: String,
     colspan: usize,
+    rowspan: usize,
     depth: usize,
     oversized: bool,
 }
@@ -186,6 +189,8 @@ impl Scan {
             line_buf: String::new(),
             attr_codes: Vec::new(),
             truncated: false,
+            elem_stack: Vec::new(),
+            hidden_depth: 0,
         }
     }
 
@@ -213,7 +218,7 @@ impl Scan {
         if let Some(cell) = self.cell.take()
             && let Some(row) = &mut self.row
         {
-            if cell.oversized || row.cells.len() >= MAX_CELLS_PER_ROW {
+            if cell.oversized || cell.rowspan != 1 || row.cells.len() >= MAX_CELLS_PER_ROW {
                 row.oversized = true;
             }
             if row.cells.len() < MAX_CELLS_PER_ROW {
@@ -377,10 +382,12 @@ fn scan_html(html: &str, scan: &mut Scan) -> ErpResult<()> {
     let mut index = 0;
     while index < bytes.len() {
         let Some(lt) = find_byte(bytes, index, b'<') else {
-            scan.feed_text(html.get(index..).unwrap_or_default());
+            if scan.hidden_depth == 0 {
+                scan.feed_text(html.get(index..).unwrap_or_default());
+            }
             break;
         };
-        if lt > index {
+        if lt > index && scan.hidden_depth == 0 {
             scan.feed_text(html.get(index..lt).unwrap_or_default());
         }
         let rest = html.get(lt..).unwrap_or_default();
@@ -403,7 +410,9 @@ fn scan_html(html: &str, scan: &mut Scan) -> ErpResult<()> {
                 scan.truncated = true;
                 break;
             }
-            scan.feed_text("<");
+            if scan.hidden_depth == 0 {
+                scan.feed_text("<");
+            }
             index = lt + 1;
             continue;
         };
@@ -423,9 +432,97 @@ fn scan_html(html: &str, scan: &mut Scan) -> ErpResult<()> {
             }
             continue;
         }
+        const VOID: [&str; 14] = [
+            "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param",
+            "source", "track", "wbr",
+        ];
+        if tag.closing {
+            let was_hidden = scan.hidden_depth > 0;
+            if let Some(position) = scan
+                .elem_stack
+                .iter()
+                .rposition(|(name, _)| *name == tag.name)
+            {
+                scan.hidden_depth -= scan
+                    .elem_stack
+                    .get(position..)
+                    .unwrap_or_default()
+                    .iter()
+                    .filter(|(_, hidden)| *hidden)
+                    .count();
+                scan.elem_stack.truncate(position);
+            }
+            if was_hidden {
+                continue;
+            }
+        } else {
+            let self_hidden = is_hidden_attrs(&tag.attrs);
+            if scan.hidden_depth > 0 || self_hidden {
+                if !tag.self_closing && !VOID.contains(&tag.name.as_str()) {
+                    if scan.elem_stack.len() >= 512 {
+                        return Err(ErpError::layout(
+                            PAGE,
+                            "element nesting exceeds parser cap",
+                        ));
+                    }
+                    scan.elem_stack.push((tag.name.clone(), self_hidden));
+                    if self_hidden {
+                        scan.hidden_depth += 1;
+                    }
+                }
+                continue;
+            }
+            if !tag.self_closing && !VOID.contains(&tag.name.as_str()) {
+                if scan.elem_stack.len() >= 512 {
+                    return Err(ErpError::layout(
+                        PAGE,
+                        "element nesting exceeds parser cap",
+                    ));
+                }
+                scan.elem_stack.push((tag.name.clone(), false));
+            }
+        }
         handle_tag(scan, &tag)?;
     }
     Ok(())
+}
+
+fn is_hidden_attrs(raw: &str) -> bool {
+    let attrs = parse_attrs(raw);
+    if attrs.iter().any(|(name, _)| name == "hidden") {
+        return true;
+    }
+    if let Some((_, style)) = attrs.iter().find(|(name, _)| name == "style") {
+        let compact: String = style
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .map(|c| c.to_ascii_lowercase())
+            .collect();
+        if compact.contains("display:none") || compact.contains("visibility:hidden") {
+            return true;
+        }
+    }
+    attrs.iter().any(|(name, value)| {
+        name == "class"
+            && value.split_whitespace().any(|token| {
+                matches!(
+                    token.to_ascii_lowercase().as_str(),
+                    "d-none" | "sr-only" | "visually-hidden" | "hidden"
+                )
+            })
+    })
+}
+
+fn attr_rowspan(raw: &str) -> usize {
+    match parse_attrs(raw).iter().find(|(name, _)| name == "rowspan") {
+        None => 1,
+        Some((_, value)) => value
+            .trim()
+            .parse::<usize>()
+            .ok()
+            .filter(|span| *span > 0)
+            .unwrap_or(usize::MAX),
+    }
 }
 
 struct Tag {
@@ -594,6 +691,7 @@ fn handle_tag(scan: &mut Scan, tag: &Tag) -> ErpResult<()> {
                 scan.cell = Some(CellState {
                     buf: String::new(),
                     colspan: attr_usize(&tag.attrs, "colspan").unwrap_or(1),
+                    rowspan: attr_rowspan(&tag.attrs),
                     depth: scan.table_depth,
                     oversized: false,
                 });
@@ -617,7 +715,17 @@ fn handle_tag(scan: &mut Scan, tag: &Tag) -> ErpResult<()> {
 fn is_raw_text_tag(name: &str) -> bool {
     matches!(
         name,
-        "script" | "style" | "textarea" | "title" | "xmp" | "iframe" | "noembed" | "noframes"
+        "script"
+            | "style"
+            | "textarea"
+            | "title"
+            | "xmp"
+            | "iframe"
+            | "noembed"
+            | "noframes"
+            | "template"
+            | "noscript"
+            | "select"
     )
 }
 
@@ -749,12 +857,26 @@ fn collect_attr_codes(scan: &mut Scan, tag: &Tag) {
         "subject-code",
     ];
     let attrs = parse_attrs(&tag.attrs);
+    if tag.name == "input"
+        && attrs.iter().any(|(name, value)| {
+            name == "type" && value.trim().eq_ignore_ascii_case("password")
+        })
+    {
+        return;
+    }
     for (name, value) in &attrs {
         if CODE_ATTRS.contains(&name.as_str()) && !value.trim().is_empty() {
             scan.attr_codes.push(value.trim().to_string());
         }
     }
-    if tag.name == "input" {
+    // Only a hidden field carries identity this way (see doc
+    // above): a password/text input named for the code holds a
+    // credential or user typing, never the popup identity.
+    let hidden_input = tag.name == "input"
+        && attrs
+            .iter()
+            .any(|(name, value)| name == "type" && value.trim().eq_ignore_ascii_case("hidden"));
+    if hidden_input {
         let field_named = attrs.iter().any(|(name, value)| {
             (name == "name" || name == "id")
                 && CODE_FIELDS.contains(&value.trim().to_ascii_lowercase().as_str())
@@ -1022,10 +1144,26 @@ fn resolve_identity(scan: &Scan) -> ErpResult<(String, Option<String>)> {
             ));
         }
     };
-    let name = explicit_names
-        .into_iter()
-        .next()
-        .or_else(|| derived_names.into_iter().next());
+    // Names follow the code's rule: agreeing repeats are one
+    // name, conflicting prints are ambiguous — withheld (`None`)
+    // rather than first-wins, which could label this course's
+    // history with another course's name.
+    let unanimous = |names: Vec<String>| -> Option<String> {
+        let mut found: Option<String> = None;
+        for name in names {
+            match &found {
+                None => found = Some(name),
+                Some(existing) if *existing == name => {}
+                Some(_) => return None,
+            }
+        }
+        found
+    };
+    let name = if explicit_names.is_empty() {
+        unanimous(derived_names)
+    } else {
+        unanimous(explicit_names)
+    };
     Ok((code, name))
 }
 

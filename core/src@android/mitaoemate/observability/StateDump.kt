@@ -24,9 +24,15 @@ object StateDump {
 
     /** One dump at a time: two broadcasts raced two threads over the same state.json and tore it. */
     private val writeLock = Any()
+    private val registered = java.util.concurrent.atomic.AtomicBoolean()
 
     internal fun register(context: Context, settings: () -> Map<String, Any?>) {
+        // Application context only: registering on (and capturing) an
+        // activity would leak it for the process lifetime, and a second
+        // register would stack another receiver dumping the same file.
+        val context = context.applicationContext
         if (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE == 0) return
+        if (!registered.compareAndSet(false, true)) return
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(c: Context, intent: Intent) {
                 val pending = goAsync()
@@ -74,7 +80,14 @@ object StateDump {
                 ),
             )
         val text = json.toString(2)
-        file.writeText(text)
-        Log.info("state", "state dumped", fields = mapOf("path" to file.path, "bytes" to "${text.length}", "pages" to "${json.getJSONObject("pages").length()}"))
+        // Write-then-rename: a reader (mise run state) must never see a torn
+        // half-written dump; the lock only serializes writers.
+        val tmp = File(file.parentFile, "${file.name}.tmp")
+        tmp.writeText(text)
+        if (!tmp.renameTo(file)) {
+            tmp.delete()
+            error("state dump rename failed")
+        }
+        Log.info("state", "state dumped", fields = mapOf("path" to file.path, "bytes" to "${text.toByteArray(Charsets.UTF_8).size}", "pages" to "${json.getJSONObject("pages").length()}"))
     }
 }

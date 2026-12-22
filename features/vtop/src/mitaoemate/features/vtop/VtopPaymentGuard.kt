@@ -36,10 +36,27 @@ internal fun normalizeVtopLabel(label: String): String =
 /**
  * [label] with full-width ASCII and accented Latin letters folded to plain ASCII, so
  * "Ｐａｙ Ｎｏｗ" and "Páy Now" are the pay action they read as, not a label with its
- * letters filtered away. The scripts fold the same way with NFKD.
+ * letters filtered away. The scripts fold the same way with NFKD — which also folds
+ * Latin Extended ("Pāy", "Ṗay"), so the native fold must too, or the same label is
+ * refused in the page and listed by search. Cyrillic/Greek look-alikes ("Pаy" with a
+ * Cyrillic а) fold as well: NFKD leaves them, but they read as the pay action.
  */
 private fun foldVtopLabel(label: String): String = buildString(label.length) {
-    for (ch in label) {
+    var i = 0
+    while (i < label.length) {
+        val ch = label[i]
+        // Mathematical alphanumeric letters ("𝐏𝐚𝐲") are surrogate pairs; NFKD
+        // folds them in the scripts, so decode the pair here too.
+        if (ch.isHighSurrogate() && i + 1 < label.length && label[i + 1].isLowSurrogate()) {
+            val codePoint = 0x10000 + ((ch.code - 0xD800) shl 10) + (label[i + 1].code - 0xDC00)
+            val folded = foldMathVtopLetter(codePoint)
+            if (folded != null) {
+                append(folded)
+                i += 2
+                continue
+            }
+        }
+        i++
         append(
             when (ch) {
                 in 'Ａ'..'Ｚ' -> ('A' + (ch - 'Ａ')).toString()
@@ -61,9 +78,212 @@ private fun foldVtopLabel(label: String): String = buildString(label.length) {
                 'Þ', 'þ' -> "th"
                 'ß' -> "ss"
                 'Ž', 'ž' -> "z"
-                else -> ch.toString()
+                else -> foldExtendedVtopLetter(ch.code) ?: ch.toString()
             },
         )
+    }
+}
+
+/** Latin Extended-A/Additional base letters and Cyrillic/Greek look-alikes, by code point. */
+private fun foldExtendedVtopLetter(code: Int): String? = when (code) {
+    // Latin Extended-A (Ā..ſ): each run is one base letter with its marks.
+    in 0x100..0x105 -> "a"
+    in 0x106..0x10D -> "c"
+    in 0x10E..0x111 -> "d"
+    in 0x112..0x11B -> "e"
+    in 0x11C..0x123 -> "g"
+    in 0x124..0x127 -> "h"
+    in 0x128..0x131 -> "i"
+    in 0x132..0x133 -> "ij"
+    in 0x134..0x135 -> "j"
+    in 0x136..0x138 -> "k"
+    in 0x139..0x142 -> "l"
+    in 0x143..0x14B -> "n"
+    in 0x14C..0x151 -> "o"
+    in 0x152..0x153 -> "oe"
+    in 0x154..0x159 -> "r"
+    in 0x15A..0x161 -> "s"
+    in 0x162..0x167 -> "t"
+    in 0x168..0x173 -> "u"
+    in 0x174..0x175 -> "w"
+    in 0x176..0x178 -> "y"
+    in 0x179..0x17E -> "z"
+    0x17F -> "s"
+    // Latin Extended Additional (Ạ..ỿ), same runs.
+    in 0x1E00..0x1E01, in 0x1E9A..0x1E9A, in 0x1EA0..0x1EB7 -> "a"
+    in 0x1E02..0x1E07 -> "b"
+    in 0x1E08..0x1E09 -> "c"
+    in 0x1E0A..0x1E13 -> "d"
+    in 0x1E14..0x1E1D, in 0x1EB8..0x1EC7 -> "e"
+    in 0x1E1E..0x1E1F -> "f"
+    in 0x1E20..0x1E21 -> "g"
+    in 0x1E22..0x1E2B, 0x1E96 -> "h"
+    in 0x1E2C..0x1E2F, in 0x1EC8..0x1ECB -> "i"
+    in 0x1E30..0x1E35 -> "k"
+    in 0x1E36..0x1E3D -> "l"
+    in 0x1EFA..0x1EFB -> "ll"
+    in 0x1E3E..0x1E43 -> "m"
+    in 0x1E44..0x1E4B -> "n"
+    in 0x1E4C..0x1E53, in 0x1ECC..0x1EE3 -> "o"
+    in 0x1E54..0x1E57 -> "p"
+    in 0x1E58..0x1E5F -> "r"
+    in 0x1E60..0x1E69, in 0x1E9B..0x1E9E -> "s"
+    in 0x1E6A..0x1E71, 0x1E97 -> "t"
+    in 0x1E72..0x1E7B, in 0x1EE4..0x1EF1 -> "u"
+    in 0x1E7C..0x1E7F, in 0x1EFC..0x1EFD -> "v"
+    in 0x1E80..0x1E89, 0x1E98 -> "w"
+    in 0x1E8A..0x1E8D -> "x"
+    in 0x1E8E..0x1E8F, 0x1E99, in 0x1EF2..0x1EF9, in 0x1EFE..0x1EFF -> "y"
+    in 0x1E90..0x1E95 -> "z"
+    // Cyrillic and Greek letters that read as ASCII (А В Е К М Н О Р С Т Х а е о р с у х…).
+    0x391, 0x3B1, 0x410, 0x430 -> "a"
+    0x392, 0x412 -> "b"
+    0x421, 0x441 -> "c"
+    0x501 -> "d"
+    0x395, 0x3B5, 0x415, 0x435 -> "e"
+    0x397, 0x41D, 0x43D, 0x4BA, 0x4BB -> "h"
+    0x399, 0x3B9, 0x406, 0x456 -> "i"
+    0x408, 0x458 -> "j"
+    0x39A, 0x3BA, 0x41A, 0x43A -> "k"
+    0x39C, 0x41C, 0x43C -> "m"
+    0x39D, 0x3B7 -> "n"
+    0x39F, 0x3BF, 0x41E, 0x43E -> "o"
+    0x3A1, 0x3C1, 0x420, 0x440 -> "p"
+    0x405, 0x455 -> "s"
+    0x3A4, 0x3C4, 0x422, 0x442 -> "t"
+    0x3C5 -> "u"
+    0x3BD -> "v"
+    0x3C9, 0x51D -> "w"
+    0x3A7, 0x3C7, 0x425, 0x445 -> "x"
+    0x423, 0x443 -> "y"
+    0x396 -> "z"
+    // Circled/parenthesized letters ("ⓟⓐⓨ", "⒫⒜⒴") and small-cap/modifier
+    // spellings ("ᴘᴀʏ"), which NFKD also folds in the scripts.
+    in 0x24B6..0x24CF -> ('a' + (code - 0x24B6)).toString()
+    in 0x24D0..0x24E9 -> ('a' + (code - 0x24D0)).toString()
+    in 0x249C..0x24B5 -> ('a' + (code - 0x249C)).toString()
+    0x1D00, 0x1D43 -> "a"
+    0x1D03, 0x1D47 -> "b"
+    0x1D04, 0x1D9C -> "c"
+    0x1D05, 0x1D48 -> "d"
+    0x1D07, 0x1D49, 0x212F -> "e"
+    0xA730, 0x1DA0 -> "f"
+    0x262, 0x1D4D -> "g"
+    0x29C, 0x2B0, 0x210E -> "h"
+    0x1D09, 0x2071 -> "i"
+    0x1D0A, 0x2B2 -> "j"
+    0x1D0B, 0x1D4F -> "k"
+    0x29F, 0x2E1 -> "l"
+    0x1D0D, 0x1D50 -> "m"
+    0x274, 0x207F -> "n"
+    0x1D0F, 0x1D52, 0x2134 -> "o"
+    0x1D18, 0x1D56 -> "p"
+    0x280, 0x1D19, 0x2B3 -> "r"
+    0xA731, 0x2E2 -> "s"
+    0x1D1B, 0x1D57 -> "t"
+    0x1D1C, 0x1D58 -> "u"
+    0x1D20, 0x1D5B -> "v"
+    0x1D21, 0x2B7 -> "w"
+    0x2E3 -> "x"
+    0x28F, 0x2B8 -> "y"
+    0x1D22, 0x1DBB -> "z"
+    // IPA letters that read as ASCII ("Pɑy" is the pay action; filtering ɑ
+    // away left "py" and listed it), the Cyrillic/Greek look-alikes the runs
+    // above missed (в, β, μ, ϲ), modifier capitals ("ᴾᴬʸ", which NFKD folds
+    // in the scripts), roman numerals ("payⅿent"), letterlike symbols
+    // ("℗ay") and ligatures, for the same script parity.
+    0x250, 0x251, 0x252 -> "a"
+    0x432, 0x3B2 -> "b"
+    0x3F2, 0x3F9 -> "c"
+    0x259, 0x25B, 0x25C -> "e"
+    0x254, 0x275 -> "o"
+    0x28A, 0x3BC -> "u"
+    0x1D2C -> "a"
+    0x1D2E -> "b"
+    0x1D30 -> "d"
+    0x1D31 -> "e"
+    0x1D33 -> "g"
+    0x1D34 -> "h"
+    0x1D35 -> "i"
+    0x1D36 -> "j"
+    0x1D37 -> "k"
+    0x1D38 -> "l"
+    0x1D39 -> "m"
+    0x1D3A -> "n"
+    0x1D3C -> "o"
+    0x1D3E -> "p"
+    0x1D3F -> "r"
+    0x1D40 -> "t"
+    0x1D41 -> "u"
+    0x2C7D -> "v"
+    0x1D42 -> "w"
+    0x2160, 0x2170 -> "i"
+    0x2161, 0x2171 -> "ii"
+    0x2162, 0x2172 -> "iii"
+    0x2163, 0x2173 -> "iv"
+    0x2164, 0x2174 -> "v"
+    0x2165, 0x2175 -> "vi"
+    0x2166, 0x2176 -> "vii"
+    0x2167, 0x2177 -> "viii"
+    0x2168, 0x2178 -> "ix"
+    0x2169, 0x2179 -> "x"
+    0x216A, 0x217A -> "xi"
+    0x216B, 0x217B -> "xii"
+    0x216C, 0x217C -> "l"
+    0x216D, 0x217D -> "c"
+    0x216E, 0x217E -> "d"
+    0x216F, 0x217F -> "m"
+    0x212B -> "a"
+    0x212C -> "b"
+    0x2102, 0x212D -> "c"
+    0x2145, 0x2146 -> "d"
+    0x2130, 0x2147 -> "e"
+    0x2131 -> "f"
+    0x210D -> "h"
+    0x2110, 0x2111, 0x2148 -> "i"
+    0x2149 -> "j"
+    0x212A -> "k"
+    0x2112 -> "l"
+    0x2115 -> "n"
+    0x2126 -> "o"
+    0x2117, 0x2118, 0x2119 -> "p"
+    0x211A -> "q"
+    0x211B, 0x211C, 0x211D -> "r"
+    0x2124 -> "z"
+    0xFB00 -> "ff"
+    0xFB01 -> "fi"
+    0xFB02 -> "fl"
+    0xFB03 -> "ffi"
+    0xFB04 -> "ffl"
+    0xFB05, 0xFB06 -> "st"
+    else -> null
+}
+
+/** A mathematical alphanumeric letter/digit ("𝐏", "𝗉", "𝟏") as plain ASCII, or null. */
+private fun foldMathVtopLetter(codePoint: Int): String? {
+    // Thirteen styled alphabets of 52 (A-Z then a-z), bold through monospace.
+    val alphabets = intArrayOf(
+        0x1D400, 0x1D434, 0x1D468, 0x1D49C, 0x1D4D0, 0x1D504, 0x1D538,
+        0x1D56C, 0x1D5A0, 0x1D5D4, 0x1D608, 0x1D63C, 0x1D670,
+    )
+    for (start in alphabets) {
+        val offset = codePoint - start
+        if (offset in 0..51) return ('a' + offset % 26).toString()
+    }
+    // Five styled digit blocks of ten.
+    if (codePoint in 0x1D7CE..0x1D7FF) return ('0' + (codePoint - 0x1D7CE) % 10).toString()
+    // Squared and negative-circled letters ("🅿ay"), which NFKD folds in the
+    // scripts; the negative-squared set exists for A/B/O/P only. Regional
+    // indicators spell the same label as flag emoji.
+    if (codePoint in 0x1F130..0x1F149) return ('a' + (codePoint - 0x1F130)).toString()
+    if (codePoint in 0x1F150..0x1F169) return ('a' + (codePoint - 0x1F150)).toString()
+    if (codePoint in 0x1F1E6..0x1F1FF) return ('a' + (codePoint - 0x1F1E6)).toString()
+    return when (codePoint) {
+        0x1F170 -> "a"
+        0x1F171 -> "b"
+        0x1F17E -> "o"
+        0x1F17F -> "p"
+        else -> null
     }
 }
 
@@ -139,11 +359,34 @@ internal fun isBlockedVtopTitle(title: String): Boolean {
                 !(prefix in PAYABLE_PREFIXES && normalized.removePrefix(prefix) == "able")
         }
     ) return true
+    // Flat compounds with a word glued in front ("upipay", "hostelfeepay",
+    // "cardpay", "pleasepaynow", "payviaupi", "viapaytm") have no boundary
+    // for the prefix/word rules to split on and slipped through: a label
+    // ending in the pay verb, carrying a pay-action token anywhere, or
+    // ending in a payment method is the same route. No ordinary title ends
+    // in "pay"/"upi" ("display" ends in "lay", "company" in "pany",
+    // "payroll"/"payable" do not end in "pay"), and the gateway names are
+    // distinctive enough to match anywhere, as in the URL token scan.
+    if (normalized.length > 3 &&
+        (normalized.endsWith("pay") || normalized.endsWith("upi") || normalized.endsWith("remit"))
+    ) return true
+    if (PAY_ACTION_TOKENS.any { it in normalized }) return true
+    // The same action under its fee-office names: remittance and challan
+    // generation are how Indian ERPs label the payment page, and net
+    // banking is the method with the verb left off.
+    if ("challan" in normalized || "netbanking" in normalized || "internetbanking" in normalized) return true
     val words = titleWords(title)
     if (words.any { it in PAY_ACTION_WORDS }) return true
     // "Paying Fees" is the action; "Paying Guest" (hostel information) is not.
     return words.zipWithNext().any { (first, second) -> first == "paying" && (second == "fee" || second == "fees") }
 }
+
+/** Pay-action tokens that block anywhere in a flat compound, not only at its start. */
+private val PAY_ACTION_TOKENS = listOf(
+    "paynow", "payonline", "payfee", "payfees", "payhostel", "paybill",
+    "paylink", "payingfee", "googlepay", "paytm", "phonepe", "billdesk",
+    "ccavenue", "easebuzz", "cashfree",
+)
 
 /**
  * Prefixes whose "pay" can be the start of the adjective "payable" ("Fees Payable",
@@ -159,7 +402,7 @@ private val PAY_ACTION_PREFIXES = listOf(
     "payfee", "feepay", "feespay", "onlinepay", "hostelpay", "payhostel",
     "billpay", "paybill", "paylink", "gpay", "googlepay",
     "paytm", "phonepe", "razorpay", "billdesk", "ccavenue", "easebuzz",
-    "cashfree", "juspay",
+    "cashfree", "juspay", "remit", "challan", "echallan",
 )
 
 /** Standalone (or camel-case) words that name the pay action wherever they sit in a title. */
@@ -168,9 +411,17 @@ private val PAY_ACTION_WORDS = setOf(
     "billpay", "paybill", "paylink", "gpay", "googlepay", "upi",
     "paytm", "phonepe", "razorpay", "billdesk", "ccavenue", "easebuzz",
     "cashfree", "juspay",
+    // Fee-office names and bank-transfer methods, named on their own.
+    "remit", "remittance", "challan", "echallan", "neft", "rtgs", "imps",
 )
 
-/** [title]'s words, split on punctuation and camel-case boundaries, lower-cased. */
+/**
+ * [title]'s words, split on punctuation, camel-case, acronym and
+ * letter/digit boundaries, lower-cased. The digit split keeps "Pay123",
+ * "123Pay" and "Pay2Fee" from hiding the verb inside one alphanumeric
+ * token; the acronym split (an upper-case run ending before a lower-case
+ * letter) keeps "XPayNow"/"UPIPay" from doing the same.
+ */
 private fun titleWords(title: String): List<String> {
     val words = mutableListOf<String>()
     val word = StringBuilder()
@@ -178,10 +429,19 @@ private fun titleWords(title: String): List<String> {
         if (word.isNotEmpty()) words += word.toString().lowercase()
         word.clear()
     }
-    for (ch in foldVtopLabel(title)) {
+    val folded = foldVtopLabel(title)
+    for (i in folded.indices) {
+        val ch = folded[i]
+        val prev = word.lastOrNull()
         when {
             ch !in 'a'..'z' && ch !in 'A'..'Z' && ch !in '0'..'9' -> flush()
-            ch in 'A'..'Z' && word.isNotEmpty() && word.last() in 'a'..'z' -> {
+            prev != null && (
+                (ch in 'A'..'Z' && prev in 'a'..'z') ||
+                    (ch in 'A'..'Z' && prev in 'A'..'Z' &&
+                        folded.getOrNull(i + 1)?.let { it in 'a'..'z' } == true) ||
+                    (ch in '0'..'9' && prev !in '0'..'9') ||
+                    (ch !in '0'..'9' && prev in '0'..'9')
+                ) -> {
                 flush()
                 word.append(ch)
             }
@@ -251,8 +511,41 @@ internal fun isSafeVtopMenuUrl(url: String): Boolean {
  * mentions a download is still the fees page.
  */
 internal fun isVtopDownloadMenuUrl(url: String): Boolean {
-    val path = url.substringBefore('?').substringBefore('#').lowercase()
+    // Judge the path the server/browser resolves, not its spelling: a
+    // percent-encoded ("%64ownloadPdf", "student%2fdownload") or backslash
+    // ("student\download") route is the same download with the slash or the
+    // "d" disguised, and used to be listed and recorded as a page.
+    val path = percentDecodedVtopPath(url.substringBefore('?').substringBefore('#'))
+        .replace('\\', '/').lowercase()
     return path.startsWith("download") || "/download" in path
+}
+
+/** [path] with `%XX` escapes decoded repeatedly (bounded), printable ASCII only. */
+private fun percentDecodedVtopPath(path: String): String {
+    var current = path
+    repeat(3) {
+        if ('%' !in current) return current
+        val out = StringBuilder(current.length)
+        var i = 0
+        while (i < current.length) {
+            val hex = if (current[i] == '%' && i + 2 < current.length) {
+                current.substring(i + 1, i + 3).toIntOrNull(16)
+            } else {
+                null
+            }
+            if (hex != null && hex in 0x20..0x7E) {
+                out.append(hex.toChar())
+                i += 3
+            } else {
+                out.append(current[i])
+                i++
+            }
+        }
+        val next = out.toString()
+        if (next == current) return current
+        current = next
+    }
+    return current
 }
 
 /**
@@ -369,7 +662,10 @@ internal fun vtopNavigation(
 
 /** True when [url]'s authority carries userinfo (`https://anything@host/…`). */
 private fun hasUserinfo(url: String): Boolean {
-    val authority = url.substringAfter("://", "").substringBefore('/').substringBefore('?').substringBefore('#')
+    // A backslash ends the authority in a browser ("https://erp\@evil" is ERP's
+    // own path), so an "@" after one is not userinfo.
+    val authority = url.substringAfter("://", "").substringBefore('/').substringBefore('\\')
+        .substringBefore('?').substringBefore('#')
     return '@' in authority
 }
 

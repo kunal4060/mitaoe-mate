@@ -100,6 +100,10 @@ impl Backend for ConvexClient {
 #[derive(Default)]
 pub(crate) struct State {
     backend: Option<Arc<dyn Backend>>,
+    /// The server `backend` was created for (None only for a test double):
+    /// a call bound to a server must not be dispatched on a client created
+    /// for another one while a switch is half-landed.
+    backend_server: Option<String>,
     auth: AuthMachine,
     renewal: Renewal,
     /// The calls in [`Core::wait_server_identity`], woken when the identity may have come.
@@ -114,6 +118,7 @@ pub(crate) struct State {
 impl State {
     pub(crate) fn set_backend_for_sim(&mut self, backend: Arc<dyn Backend>) {
         self.backend = Some(backend);
+        self.backend_server = None;
     }
 }
 
@@ -259,6 +264,8 @@ impl Core {
                 watch_gen: stamp.generation,
                 stopped: Arc::new(AtomicBool::new(false)),
                 active: Mutex::new(None),
+                subscribing: AtomicBool::new(false),
+                resume_pending: AtomicBool::new(false),
             });
             {
                 let mut state = self.shared.backend_state();

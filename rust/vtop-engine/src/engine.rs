@@ -78,10 +78,15 @@ const MAX_CREDENTIAL_LEN: usize = 256;
 /// vault whose every sign-in fails before VTOP is asked, and reporting
 /// that as a retryable failure keeps the dead vault in place.
 fn usable_credentials(username: &str, password: &str) -> bool {
+    // Controls are checked on the raw username, as the client's
+    // `Username` parse does: a legacy vault's trailing tab/newline
+    // trims away here but is refused there, so checking the trimmed
+    // form kept a dead vault retrying as a transient failure.
+    let raw_has_control = username.chars().any(char::is_control);
     let username = username.trim();
     !username.is_empty()
         && username.len() <= MAX_CREDENTIAL_LEN
-        && !username.chars().any(char::is_control)
+        && !raw_has_control
         && !password.trim().is_empty()
         && password.len() <= MAX_CREDENTIAL_LEN
 }
@@ -209,8 +214,23 @@ pub async fn session(
             "cookies and sealedSession are alternatives; send one.",
         ));
     }
-    let (session, expected) = match (&check.cookies, &check.sealed_session, &check.account) {
-        (Some(cookies), _, _) if !cookies.trim().is_empty() => (cookies_only(cookies), None),
+    // `expected` is the owner the caller named, `cached` whether the
+    // session came out of a seal: only a cached one is handed back
+    // unchecked when VTOP cannot be asked.
+    let (session, expected, cached) = match (&check.cookies, &check.sealed_session, &check.account)
+    {
+        (Some(cookies), _, account) if !cookies.trim().is_empty() => (
+            cookies_only(cookies),
+            // An account named beside fresh cookies is an expected-owner
+            // check, not decoration: ignoring it vouched for another
+            // student's session under the named account. A blank one
+            // names nobody.
+            account
+                .as_deref()
+                .map(account_id)
+                .filter(|account| !account.is_empty()),
+            false,
+        ),
         (_, Some(sealed), Some(account)) => {
             let account = account_id(account);
             match state
@@ -229,6 +249,7 @@ pub async fn session(
                         ..cookies_only(&session.cookies)
                     },
                     Some(account),
+                    true,
                 ),
                 Err(_) => return Ok(Json(checked(SessionStatus::Expired)).into_response()),
             }
@@ -274,8 +295,8 @@ pub async fn session(
             tracing::info!("engine: cannot check a session: {}", log_reason(&reason));
             SessionChecked {
                 // Only a cached session is handed out unchecked.
-                csrf_token: expected.as_ref().and(session.csrf_token.clone()),
-                cookies: expected.map(|_| session.cookies),
+                csrf_token: cached.then(|| session.csrf_token.clone()).flatten(),
+                cookies: cached.then_some(session.cookies),
                 ..checked(SessionStatus::Unknown)
             }
         }
@@ -473,17 +494,20 @@ async fn resume(state: &AppState, account: &str, sealed: &str, code: &str) -> Lo
         }
         .into();
     };
-    if pending.tried.iter().any(|tried| tried == code) {
-        return otp_needed(state, account, &pending);
-    }
     // Bound guessing and sealed-state growth on the honest path: a handful
     // of older mails is plausible, dozens of distinct wrong codes is not.
+    // The cap is checked first: at it the sign-in is dead even for a code
+    // already tried, and answering `otp_needed` would keep the caller
+    // waiting on a sign-in that can never resume.
     if pending.tried.len() >= MAX_TRIED_OTPS {
         return LoginOutcome::Failed {
             code: Some("login_expired".into()),
             reason: "too many OTP codes were turned down".into(),
         }
         .into();
+    }
+    if pending.tried.iter().any(|tried| tried == code) {
+        return otp_needed(state, account, &pending);
     }
     match state.forwarded_login.submit(&pending.session, code).await {
         Err(LoginError::OtpRejected(session)) => {

@@ -107,6 +107,65 @@ class OdApplyFormTest {
     }
 
     @Test
+    fun readOnlyDoesNotExemptUnsupportedOrOptionlessRequired() {
+        // Mirrors the Rust gate: read-only exempts only a field the
+        // app can re-send as served. OD Event served disabled with
+        // empty options, or a read-only unsupported control, must
+        // still block loudly instead of reaching Ready.
+        val readOnlyEmptyEvent = schema.copy(
+            fields = schema.fields + OdFormFieldSchema(
+                name = "f_event",
+                label = "OD Event",
+                kind = OdFieldKind.Select,
+                required = true,
+                readOnly = true,
+                options = emptyList(),
+            ),
+        )
+        assertEquals(listOf("OD Event"), readOnlyEmptyEvent.unknownRequiredFields)
+        assertEquals(
+            OdApplySubmitState.BlockedUnknownRequired(listOf("OD Event")),
+            odApplySubmitState(readOnlyEmptyEvent, filled, demoMode = false),
+        )
+        val readOnlyUnsupported = schema.copy(
+            fields = schema.fields + OdFormFieldSchema(
+                name = "f_captcha",
+                label = "Captcha",
+                kind = OdFieldKind.Unsupported,
+                required = true,
+                readOnly = true,
+            ),
+        )
+        assertEquals(listOf("Captcha"), readOnlyUnsupported.unknownRequiredFields)
+        // A read-only field the app can re-send as served (blank
+        // label, plain text) does not block.
+        val readOnlyText = schema.copy(
+            fields = schema.fields + OdFormFieldSchema(
+                name = "f_session",
+                label = null,
+                kind = OdFieldKind.Text,
+                required = true,
+                readOnly = true,
+                prefilled = "2026-27",
+            ),
+        )
+        assertEquals(emptyList(), readOnlyText.unknownRequiredFields)
+        // No fields at all is a discovery failure, never Ready to
+        // submit an empty form.
+        val empty = OdApplyFormSchema(formId = 2, fields = emptyList())
+        assertEquals(listOf("the form fields"), empty.unknownRequiredFields)
+        assertEquals(
+            OdApplySubmitState.BlockedUnknownRequired(listOf("the form fields")),
+            odApplySubmitState(empty, emptyMap(), demoMode = false),
+        )
+        // A blank picked attachment name is no pick.
+        assertEquals(
+            mapOf("f_proof" to "proof.pdf"),
+            pickedAttachmentNames(mapOf("f_proof" to "proof.pdf", "f_other" to "  ")),
+        )
+    }
+
+    @Test
     fun missingRequiredFieldsAreNamed() {
         assertEquals(
             OdApplySubmitState.MissingRequired(listOf("From Date", "OD Type", "Reason")),
@@ -131,6 +190,76 @@ class OdApplyFormTest {
                 demoMode = false,
             ),
         )
+    }
+
+    @Test
+    fun explicitUncheckAndStaleChoicesBlockAgain() {
+        val withCheckbox = schema.copy(
+            fields = schema.fields + OdFormFieldSchema(
+                name = "f_declare",
+                label = "Declaration",
+                kind = OdFieldKind.Checkbox,
+                required = true,
+                prefilled = "yes",
+            ),
+        )
+        // Prefilled (served checked) counts while untouched...
+        assertEquals(
+            OdApplySubmitState.Ready,
+            odApplySubmitState(withCheckbox, filled, demoMode = false),
+        )
+        // ...but the student unchecking it blocks again; the prefill
+        // must not keep the form Ready.
+        assertEquals(
+            OdApplySubmitState.MissingRequired(listOf("Declaration")),
+            odApplySubmitState(
+                withCheckbox, filled,
+                checked = mapOf("f_declare" to false), demoMode = false,
+            ),
+        )
+        // A stale prefilled choice the form no longer offers is not
+        // Ready: no chip would show selected and Rust would reject it.
+        val stale = schema.copy(
+            fields = schema.fields.map {
+                if (it.name == "f_type") it.copy(prefilled = "GONE") else it
+            },
+        )
+        assertEquals(
+            OdApplySubmitState.MissingRequired(listOf("OD Type")),
+            odApplySubmitState(stale, filled - "f_type", demoMode = false),
+        )
+        // Clearing a prefilled multi-choice (explicit blank) blocks;
+        // untouched prefilled choices count only if still offered.
+        val multi = schema.copy(
+            fields = schema.fields + OdFormFieldSchema(
+                name = "f_days",
+                label = "Days",
+                kind = OdFieldKind.CheckboxGroup,
+                required = true,
+                prefilledChoices = listOf("MON"),
+                options = listOf(OdFieldOption("MON", "Monday")),
+            ),
+        )
+        assertEquals(
+            OdApplySubmitState.Ready,
+            odApplySubmitState(multi, filled, demoMode = false),
+        )
+        assertEquals(
+            OdApplySubmitState.MissingRequired(listOf("Days")),
+            odApplySubmitState(multi, filled + ("f_days" to ""), demoMode = false),
+        )
+        // A required checkbox group whose options all have empty
+        // values renders no chips: unknown-required, not missing.
+        val emptyGroup = schema.copy(
+            fields = schema.fields + OdFormFieldSchema(
+                name = "f_days",
+                label = "Days",
+                kind = OdFieldKind.CheckboxGroup,
+                required = true,
+                options = listOf(OdFieldOption("", "Select")),
+            ),
+        )
+        assertEquals(listOf("Days"), emptyGroup.unknownRequiredFields)
     }
 
     @Test

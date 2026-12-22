@@ -65,7 +65,7 @@ fn replay_reveal_json_corpus() {
     for (name, data) in corpus_files("reveal_json") {
         let text = String::from_utf8_lossy(&data);
         let parsed = RevealMessage::from_json(&text).and_then(|msg| msg.scalar());
-        if name.starts_with("valid") {
+        if name == "valid.json" || name.starts_with("valid_") {
             assert!(parsed.is_ok(), "{name} should decode cleanly: {parsed:?}");
         } else {
             assert!(parsed.is_err(), "{name} should be rejected: {parsed:?}");

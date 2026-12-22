@@ -3,6 +3,12 @@ package mitaoemate.features.settings
 import androidx.compose.material3.ColorScheme
 import androidx.compose.runtime.Composable
 
+/**
+ * Asks for notification permission; [onResult] always fires exactly once with
+ * whether notifications may post (on Android before 13 there is no runtime
+ * permission, so that is true without a prompt — [api33Only] must never
+ * suppress the callback a caller waits on to refresh).
+ */
 @Composable
 internal expect fun rememberNotificationPermissionRequester(
     api33Only: Boolean = false,

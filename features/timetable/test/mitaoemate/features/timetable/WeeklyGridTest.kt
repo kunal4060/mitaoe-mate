@@ -4,7 +4,9 @@ import androidx.compose.ui.unit.Dp
 import kotlin.math.abs
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import mitaoemate.core.CalendarMark
 import mitaoemate.core.ClassDay
 import mitaoemate.core.ClassKind
 import mitaoemate.core.ClassStatus
@@ -300,5 +302,30 @@ class WeeklyGridTest {
         assertEquals(9 * 60 to 10 * 60, weeklyGridRange(emptyList(), emptyList()))
         val late = slot(day = 0, start = 23 * 60 + 30, end = 23 * 60 + 59, code = "LATE")
         assertEquals(23 * 60 to 24 * 60, weeklyGridRange(listOf(late), emptyList()))
+    }
+
+    @Test
+    fun examDayWithoutTitleStillNotesExam() {
+        // A missing/blank calendar title must not erase the exam note (or leave
+        // a blank note row); a real title shows, flagged as an exam note so the
+        // header colours it as a warning, not the holiday green.
+        assertEquals("Exam" to true, weeklyDayNote(CalendarMark.EXAM, null))
+        assertEquals("Exam" to true, weeklyDayNote(CalendarMark.EXAM, "  "))
+        assertEquals("CAT-1" to true, weeklyDayNote(CalendarMark.EXAM, "CAT-1"))
+        assertEquals("Holiday" to false, weeklyDayNote(CalendarMark.HOLIDAY, "Ignored"))
+        assertEquals("No class" to false, weeklyDayNote(CalendarMark.NO_CLASSES, null))
+        assertNull(weeklyDayNote(CalendarMark.LAB_FAT, "Lab FAT"))
+        assertNull(weeklyDayNote(null, "Exam"))
+    }
+
+    @Test
+    fun blockOnlyLocationIsInSemanticsLabel() {
+        // Room blank, block present: the location is still said, as the agenda
+        // badge shows it, instead of the block reading as location-less.
+        val blockOnly = ClassSlot(0, 540, 590, "PHY", "Physics", ClassKind.LAB, "", "CB", "L1", "", null)
+        assertEquals(
+            "Mon 5, Physics, lab, 9:00 AM to 9:50 AM, CB",
+            gridBlockSemanticsLabel("Mon 5", blockOnly, labFat = false, live = false, clash = false, off = false, h24 = false),
+        )
     }
 }

@@ -144,6 +144,8 @@ internal fun DrawScope.drawJewelInterior(tint: Color, solid: Boolean, dark: Bool
     val h = size.height
     if (w <= 2f || h <= 2f) return
     val minDim = size.minDimension
+    // coerceIn passes NaN through into every alpha below.
+    val safeRim = rim.finiteOr(0f).coerceIn(0f, 1.5f)
     if (solid) {
         drawRect(
             brush = Brush.radialGradient(
@@ -160,8 +162,8 @@ internal fun DrawScope.drawJewelInterior(tint: Color, solid: Boolean, dark: Bool
     drawRect(
         brush = Brush.radialGradient(
             colorStops = arrayOf(
-                0.0f to Color.White.copy(alpha = ((if (dark) 0.26f else 0.40f) * rim).coerceIn(0f, 0.48f)),
-                0.45f to Color.White.copy(alpha = ((if (dark) 0.07f else 0.12f) * rim).coerceIn(0f, 0.18f)),
+                0.0f to Color.White.copy(alpha = ((if (dark) 0.26f else 0.40f) * safeRim).coerceIn(0f, 0.48f)),
+                0.45f to Color.White.copy(alpha = ((if (dark) 0.07f else 0.12f) * safeRim).coerceIn(0f, 0.18f)),
                 1.0f to Color.Transparent,
             ),
             center = Offset(w * 0.24f, h * 0.18f),
@@ -171,7 +173,7 @@ internal fun DrawScope.drawJewelInterior(tint: Color, solid: Boolean, dark: Bool
     drawOval(
         brush = Brush.verticalGradient(
             colors = listOf(
-                Color.White.copy(alpha = ((if (dark) 0.22f else 0.36f) * rim).coerceIn(0f, 0.44f)),
+                Color.White.copy(alpha = ((if (dark) 0.22f else 0.36f) * safeRim).coerceIn(0f, 0.44f)),
                 Color.Transparent,
             ),
             startY = h * 0.05f,
@@ -184,7 +186,7 @@ internal fun DrawScope.drawJewelInterior(tint: Color, solid: Boolean, dark: Bool
     drawRect(
         brush = Brush.radialGradient(
             colors = listOf(
-                causticColor.copy(alpha = ((if (dark) 0.18f else 0.30f) * rim).coerceIn(0f, 0.38f)),
+                causticColor.copy(alpha = ((if (dark) 0.18f else 0.30f) * safeRim).coerceIn(0f, 0.38f)),
                 Color.Transparent,
             ),
             center = Offset(w * 0.72f, h * 0.84f),
@@ -209,10 +211,13 @@ internal fun DrawScope.drawLiquidBridge(
     val w = size.width
     val h = size.height
     if (w <= 1f || h <= 1f) return
-    val surge = sin(PI.toFloat() * merge.coerceIn(0f, 1f))
+    // Non-finite inputs would put NaN in the path/alpha (coerceIn passes NaN).
+    val safeMerge = merge.finiteOr(0f)
+    val safeRim = rim.finiteOr(0f)
+    val surge = sin(PI.toFloat() * safeMerge.coerceIn(0f, 1f))
     val cy = h * 0.5f
     val pillHalf = h * 0.44f
-    val dropletHalf = minOf(h * 0.44f, dropHalf * 0.92f).coerceAtLeast(h * 0.12f)
+    val dropletHalf = minOf(h * 0.44f, dropHalf.finiteOr(0f) * 0.92f).coerceAtLeast(h * 0.12f)
     val leftHalf = if (mirror) dropletHalf else pillHalf
     val rightHalf = if (mirror) pillHalf else dropletHalf
     val neckHalf = h * (0.13f + 0.27f * surge)
@@ -227,13 +232,13 @@ internal fun DrawScope.drawLiquidBridge(
         cubicTo(w * 0.64f, cy + neckHalf, w * 0.36f, cy + neckHalf, 0f, cy + leftHalf)
         close()
     }
-    val fade = 1f - smoothFade(merge, 0.7f, 1f)
-    drawPath(body, color = tint.copy(alpha = (tintAlpha * fade).coerceIn(0f, 0.92f)))
+    val fade = 1f - smoothFade(safeMerge, 0.7f, 1f)
+    drawPath(body, color = tint.copy(alpha = (tintAlpha.finiteOr(0f) * fade).coerceIn(0f, 0.92f)))
     drawPath(
         body,
         brush = Brush.verticalGradient(
             colorStops = arrayOf(
-                0.0f to Color.White.copy(alpha = (0.30f * rim * fade).coerceIn(0f, 0.42f)),
+                0.0f to Color.White.copy(alpha = (0.30f * safeRim * fade).coerceIn(0f, 0.42f)),
                 0.5f to Color.Transparent,
                 1.0f to Color.Black.copy(alpha = 0.06f * fade),
             ),
@@ -241,12 +246,13 @@ internal fun DrawScope.drawLiquidBridge(
     )
     drawPath(
         upper,
-        color = Color.White.copy(alpha = (0.55f * rim * fade).coerceIn(0f, 0.7f)),
+        color = Color.White.copy(alpha = (0.55f * safeRim * fade).coerceIn(0f, 0.7f)),
         style = Stroke(width = 0.9.dp.toPx()),
     )
 }
 
 private fun smoothFade(x: Float, from: Float, to: Float): Float {
+    if (!x.isFinite() || to <= from) return 0f
     val t = ((x - from) / (to - from)).coerceIn(0f, 1f)
     return t * t * (3f - 2f * t)
 }

@@ -107,6 +107,23 @@ pub enum GmailError {
     Ended { reason: String },
 }
 
+/// Only a short OAuth-shaped code survives; anything else is `"unknown"`,
+/// so arbitrary text never rides into `id()`, logs or telemetry keys —
+/// including a directly constructed [`GmailError::SignInRefused`].
+fn clean_code(code: &str) -> &str {
+    let code = code.trim();
+    if !code.is_empty()
+        && code.len() <= 64
+        && code
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+    {
+        code
+    } else {
+        "unknown"
+    }
+}
+
 impl GmailError {
     pub fn id(&self) -> String {
         match self {
@@ -122,7 +139,7 @@ impl GmailError {
             Self::WrongAccount { .. } => "wrong_account".into(),
             Self::GmailOff { .. } => "gmail_off".into(),
             Self::NotConnected { .. } => "not_connected".into(),
-            Self::SignInRefused { code, .. } => code.clone(),
+            Self::SignInRefused { code, .. } => clean_code(code).into(),
             Self::BadState { .. } => "bad_state".into(),
             Self::Timeout { .. } => "timeout".into(),
             Self::Unauthorized { .. } => "unauthorized".into(),
@@ -159,6 +176,10 @@ impl GmailError {
     }
 
     pub fn sign_in_refused(error: &str) -> Self {
+        // `error` is a redirect parameter, not ours: keep only a short
+        // OAuth-shaped code, so arbitrary text never rides into `id()`,
+        // logs or telemetry keys.
+        let error = clean_code(error);
         let reason = match error {
             "access_denied" => {
                 "Google denied access. Make sure your college email is added as a test user (step 4 of the guide), then try again."
@@ -254,5 +275,17 @@ mod tests {
             "Google sign-in didn't finish. Please try again."
         );
         assert!(!refused.to_string().contains("invalid_request"));
+
+        // Arbitrary redirect text is not kept as an error code.
+        let injected = GmailError::sign_in_refused("x\nsecret=hunter2");
+        assert_eq!(injected.id(), "unknown");
+        assert!(!format!("{injected:?}").contains("hunter2"));
+
+        // A directly constructed variant cannot smuggle arbitrary text into id().
+        let direct = GmailError::SignInRefused {
+            code: "x\nsecret=hunter2".into(),
+            reason: "r".into(),
+        };
+        assert_eq!(direct.id(), "unknown");
     }
 }

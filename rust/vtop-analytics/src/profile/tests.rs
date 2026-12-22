@@ -323,3 +323,154 @@ fn label_words_not_substrings_and_duplicates_kept() {
     assert_eq!(nice_case("ÉLODIE"), "Élodie");
     assert_eq!(details_title("INFORMATION"), "More details");
 }
+
+#[test]
+fn shard82_regressions() {
+    // One-word spellings of the same identifiers stay masked.
+    for label in [
+        "Birthdate",
+        "DateofBirth",
+        "AccountNumber",
+        "DrivingLicence Number",
+        "SocialSecurity Number",
+    ] {
+        assert!(is_secret(label), "{label}");
+    }
+    // "Department Name" is not the mentor's name.
+    let m = Mentor::of(MentorData {
+        details: vec![
+            field("Department Name", "Computer Science"),
+            field("Faculty Name", "Dr. A B"),
+        ],
+        messages: Vec::new(),
+        update_time: 3,
+    });
+    assert_eq!(m.name.as_deref(), Some("Dr. A B"));
+    assert_eq!(m.lines, ["Computer Science"]);
+    assert!(m.more.is_empty());
+}
+
+#[test]
+fn shard82_round2_regressions() {
+    // One-word / variant spellings of the same identifiers stay masked.
+    for label in ["Birthday", "Birth Day", "TaxID", "SSNNumber", "SSNNo"] {
+        assert!(is_secret(label), "{label}");
+    }
+    assert!(!is_secret("SSNAGAR"));
+    assert_eq!(details_title("MISINFORMATION"), "Misinformation details");
+    assert_eq!(nice_label("FACULTY (VIT) ID)"), "Faculty (VIT) ID)");
+    assert_eq!(initials("(Kunal) Ugale"), "KU");
+
+    // A family bank-details group is not a parent; an address group's
+    // mobile is a contact, not an address line or dropped; a personal
+    // email is a contact wherever it is filed.
+    let mut p = profile();
+    for section in &mut p.sections {
+        if section.title.contains("FAMILY") {
+            section.groups.push(group(
+                "BANK DETAILS",
+                vec![field("BANK NAME", "SAMPLE BANK")],
+            ));
+        }
+        for group in &mut section.groups {
+            if group.title == "CURRENT ADDRESS" {
+                group.fields.push(field("MOBILE NUMBER", "9111111111"));
+            }
+            if group.title.is_empty() && section.title.contains("PERSONAL") {
+                group.fields.push(field("EMAIL", "personal@example.com"));
+            }
+        }
+    }
+    let p = Profile::new(p, None);
+    assert_eq!(p.parents.len(), 1);
+    assert!(
+        p.details
+            .iter()
+            .flat_map(|s| &s.groups)
+            .flat_map(|g| &g.fields)
+            .any(|f| f.value == "Sample Bank"),
+        "bank details stay in details"
+    );
+    assert!(
+        !p.addresses[0].text.contains("9111111111"),
+        "{}",
+        p.addresses[0].text
+    );
+    assert!(
+        p.contacts.iter().any(|c| c.value == "9111111111"),
+        "{:?}",
+        p.contacts.iter().map(|c| &c.label).collect::<Vec<_>>()
+    );
+    assert!(p.contacts.iter().any(|c| c.value == "personal@example.com"));
+
+    // Mentor name/designation in caps read like the parent's.
+    let m = Mentor::of(MentorData {
+        details: vec![
+            field("Faculty Name", "PRASHANTH KUMAR"),
+            field("Faculty Designation", "ASSISTANT PROFESSOR"),
+        ],
+        messages: Vec::new(),
+        update_time: 3,
+    });
+    assert_eq!(m.name.as_deref(), Some("Prashanth Kumar"));
+    assert_eq!(m.lines, ["Assistant Professor"]);
+
+    // Label punctuation variants still match.
+    assert_eq!(
+        field_value(&[group("", vec![field("ROOM NO", "101")])], "ROOM NO.").as_deref(),
+        Some("101")
+    );
+}
+
+#[test]
+fn shard82_round3_regressions() {
+    // Credentials are secret fields: shown masked, never copyable.
+    for label in [
+        "Password",
+        "Pass Word",
+        "Passcode",
+        "OTP",
+        "OTPNo",
+        "CVV",
+        "Secret Key",
+    ] {
+        assert!(is_secret(label), "{label}");
+    }
+    assert!(!is_secret("Secretary Name"));
+
+    // A secret field filed in the address group is not printed as an
+    // address line, and one in a mentor message is not its meta/body.
+    let text = address(&group(
+        "CURRENT ADDRESS",
+        vec![
+            field("STREET", "SAMPLE STREET"),
+            field("AADHAR NUMBER", "123412341234"),
+            field("DATE OF BIRTH", "01-JAN-2000"),
+        ],
+    ));
+    assert!(text.contains("Sample Street"), "{text}");
+    assert!(!text.contains("123412341234") && !text.contains("2000"), "{text}");
+    let m = Mentor::of(MentorData {
+        details: vec![field("Faculty Name", "Dr. A B")],
+        messages: vec![vtop_proto::types::MentorMessage {
+            fields: vec![
+                field("Message", "Meet me"),
+                field("PAN Card", "ABCDE1234F"),
+            ],
+        }],
+        update_time: 3,
+    });
+    assert_eq!(m.messages[0].body, "Meet me");
+    assert!(m.messages[0].meta.is_empty(), "{:?}", m.messages[0].meta);
+
+    // An organisation's name is not the parent's name.
+    let father = Parent::of(&group(
+        "FATHER DETAILS",
+        vec![
+            field("COMPANY NAME", "SAMPLE LTD"),
+            field("FATHER NAME", "RAVI SHARMA"),
+        ],
+    ));
+    assert_eq!(father.name.as_deref(), Some("Ravi Sharma"));
+    assert_eq!(father.more.len(), 1, "company name stays in more");
+}

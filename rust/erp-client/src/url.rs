@@ -47,6 +47,9 @@ impl Origin {
     /// accepted — there is no constructor for "some other host", so
     /// no configuration mistake can point credentials elsewhere.
     pub fn parse(raw: &str) -> Result<Self, String> {
+        if raw.contains('#') {
+            return Err("origin must not carry a fragment".to_string());
+        }
         let parts = split_url(raw).ok_or_else(|| "malformed origin".to_string())?;
         if !parts.path.is_empty() && parts.path != "/" {
             return Err("origin must not carry a path".to_string());
@@ -155,7 +158,10 @@ impl Origin {
 
     /// Path component of an on-pin URL (for cookie path matching).
     pub fn path_of(&self, url: &str) -> String {
-        split_url(url).map_or_else(|| "/".to_string(), |parts| parts.path)
+        // Normalised, matching `resolve`: cookie path checks must
+        // see the same path that will actually be sent, dot
+        // segments included.
+        split_url(url).map_or_else(|| "/".to_string(), |parts| normalise_path(&parts.path))
     }
 }
 
@@ -193,13 +199,11 @@ fn split_url(url: &str) -> Option<UrlParts> {
         return None;
     }
     let rest = rest.split('#').next().unwrap_or_default();
-    let (authority, path_query) = match rest.find('/') {
-        Some(idx) => (
-            rest.get(..idx).unwrap_or_default(),
-            rest.get(idx..).unwrap_or_default(),
-        ),
-        None => (rest, ""),
-    };
+    let authority_end = rest.find(['/', '?']).unwrap_or(rest.len());
+    let (authority, path_query) = (
+        rest.get(..authority_end).unwrap_or_default(),
+        rest.get(authority_end..).unwrap_or_default(),
+    );
     if authority.is_empty() || authority.contains('@') || authority.contains(' ') {
         return None;
     }
@@ -253,12 +257,15 @@ fn encode_spaces(text: &str) -> String {
 fn normalise_path(path: &str) -> String {
     let mut segments: Vec<&str> = Vec::new();
     for segment in path.split('/') {
-        match segment {
-            "" | "." => {}
-            ".." => {
+        // Percent-encoded dots are dot segments to many servers;
+        // normalise them too so the checked path is the sent path.
+        let lower = segment.to_ascii_lowercase();
+        match lower.as_str() {
+            "" | "." | "%2e" => {}
+            ".." | ".%2e" | "%2e." | "%2e%2e" => {
                 segments.pop();
             }
-            other => segments.push(other),
+            _ => segments.push(segment),
         }
     }
     let mut out = String::from("/");
@@ -309,6 +316,16 @@ mod tests {
                 .resolve(page, "https://mitaoe.mastersofterp.in/a?b=c#frag")
                 .as_deref(),
             Some("https://mitaoe.mastersofterp.in/a?b=c")
+        );
+        assert_eq!(
+            origin
+                .resolve(page, "https://mitaoe.mastersofterp.in?x=1")
+                .as_deref(),
+            Some("https://mitaoe.mastersofterp.in/?x=1")
+        );
+        assert_eq!(
+            origin.resolve(page, "/a/%2e%2e/b").as_deref(),
+            Some("https://mitaoe.mastersofterp.in/b")
         );
         for href in [
             "https://other.mastersofterp.in/enc",

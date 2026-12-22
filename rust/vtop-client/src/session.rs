@@ -49,6 +49,15 @@ fn parse_max_age(value: &str) -> Option<u64> {
     })
 }
 
+/// Whether `host` (lower case, from `url_parts`) is loopback: a secure
+/// context even over plain HTTP, as in browsers.
+fn is_loopback_host(host: &str) -> bool {
+    host == "localhost"
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
 /// One stored cookie. `Debug` hides the value, so the jar's `Debug` is safe too.
 #[derive(Clone)]
 struct Cookie {
@@ -140,6 +149,14 @@ impl Cookie {
                     // (a local test server), which stays allowed.
                     if domain.is_empty()
                         || (domain != host && !domain.contains('.'))
+                        // An IP literal has no subdomains: `Domain=0.0.1`
+                        // from 127.0.0.1 suffix-matches 10.0.0.1, and
+                        // `Domain=127.0.0.1` from a name ending in that
+                        // literal would be sent to the loopback address
+                        // itself. Either side being an IP means exact.
+                        || ((host.parse::<std::net::IpAddr>().is_ok()
+                            || domain.parse::<std::net::IpAddr>().is_ok())
+                            && domain != host)
                         || (host != domain && !host.ends_with(&format!(".{domain}")))
                         // India's second-level public suffixes: `Domain=ac.in`
                         // from `vtop.vitap.ac.in` would otherwise be sent to
@@ -156,8 +173,11 @@ impl Cookie {
                     {
                         return None;
                     }
+                    // An exact IP `Domain` stays host-only, or suffix
+                    // matching would send it to names under the literal
+                    // (`sub.127.0.0.1`) as if they were subdomains.
+                    cookie.host_only = domain.parse::<std::net::IpAddr>().is_ok();
                     cookie.domain = domain;
-                    cookie.host_only = false;
                 }
                 "path"
                     if value.starts_with('/')
@@ -167,7 +187,13 @@ impl Cookie {
                 }
                 "secure" => cookie.secure = true,
                 "max-age" => {
-                    max_age = parse_max_age(value).map(|seconds| now.saturating_add(seconds))
+                    // An invalid value is ignored, as an invalid
+                    // `Expires` is: overwriting with `None` would let
+                    // `Max-Age=0; Max-Age=soon` resurrect a cookie the
+                    // server just deleted.
+                    if let Some(seconds) = parse_max_age(value) {
+                        max_age = Some(now.saturating_add(seconds));
+                    }
                 }
                 "expires" => {
                     if let Some(at) = parse_cookie_date(value) {
@@ -186,7 +212,7 @@ impl Cookie {
         // fixation on the later HTTPS origin; loopback is a secure
         // context, as in browsers), and the `__Secure-`/`__Host-` prefixes
         // keep their RFC 6265bis meaning instead of being mere names.
-        let loopback = matches!(host, "localhost" | "127.0.0.1" | "::1");
+        let loopback = is_loopback_host(host);
         if cookie.secure && !https && !loopback {
             return None;
         }
@@ -220,7 +246,11 @@ impl Cookie {
             || path
                 .strip_prefix(self.path.as_str())
                 .is_some_and(|rest| self.path.ends_with('/') || rest.starts_with('/'));
-        domain && path && (https || !self.secure) && !self.expired(now)
+        // Loopback is a secure context, as in browsers: a `Secure`
+        // cookie planted over `http://127.0.0.1` (allowed above) must
+        // also be sent back there, or a local mock's session cookie
+        // is stored and then never presented.
+        domain && path && (https || !self.secure || is_loopback_host(host)) && !self.expired(now)
     }
 }
 
@@ -291,8 +321,18 @@ pub(crate) fn deleted_cookie_name(set_cookie: &str, now: u64) -> Option<&str> {
     for attribute in parts {
         let (key, value) = attribute.split_once('=').unwrap_or((attribute, ""));
         match key.trim().to_ascii_lowercase().as_str() {
-            "max-age" => max_age = parse_max_age(value.trim()),
-            "expires" => expires = parse_cookie_date(value.trim()),
+            // Invalid values are ignored, not clearing an earlier
+            // valid one (see `Cookie::parse`).
+            "max-age" => {
+                if let Some(seconds) = parse_max_age(value.trim()) {
+                    max_age = Some(seconds);
+                }
+            }
+            "expires" => {
+                if let Some(at) = parse_cookie_date(value.trim()) {
+                    expires = Some(at);
+                }
+            }
             _ => {}
         }
     }
@@ -597,6 +637,13 @@ impl SessionManager {
     /// so the session falls back to anonymous.
     pub fn set_authenticated(&mut self, authenticated: bool) {
         self.external_cookie_header = None;
+        if !authenticated {
+            // The registration number belongs to the signed-in session:
+            // keeping it would pair the previous student with whatever
+            // cookies/CSRF a later sign-in or OTP challenge holds (a
+            // snapshot taken then would resurrect them).
+            self.registration_number = None;
+        }
         let csrf_token = self.csrf_token();
         self.state = match (authenticated, csrf_token) {
             (true, Some(csrf_token)) => AuthState::Authenticated { csrf_token },
@@ -637,8 +684,13 @@ impl SessionManager {
     /// adds the cookie pairs to the jar.
     pub fn set_external_cookie_header(&mut self, cookie: String) {
         self.external_cookie_header = Some(cookie);
-        let csrf_token = self.csrf_token();
-        self.state = AuthState::Restored { csrf_token };
+        // These cookies are unchecked and may be another student's: the
+        // previous session's CSRF token and registration number must not
+        // ride along, or a snapshot would pair them with these cookies
+        // and a resume would trust it as that student signed in.
+        // Callers that hold a checked token/number set them after this.
+        self.registration_number = None;
+        self.state = AuthState::Restored { csrf_token: None };
     }
 
     pub fn external_cookie_header(&self) -> Option<&str> {
@@ -753,6 +805,32 @@ mod tests {
         session.set_cookie_external(false);
         assert!(session.is_authenticated());
         assert_eq!(session.external_cookie_header(), None);
+    }
+
+    #[test]
+    fn signing_out_or_importing_cookies_drops_the_previous_student() {
+        let mut session = SessionManager::new();
+        session.set_csrf_token("csrf-a".to_string());
+        session.set_registration_number(
+            crate::inputs::RegistrationNumber::parse("22BCE0001").unwrap(),
+        );
+        session.set_authenticated(true);
+        assert!(session.registration_number().is_some());
+        // Sign-out / an OTP challenge for whoever signs in next must not
+        // keep naming the previous student.
+        session.set_authenticated(false);
+        assert!(session.registration_number().is_none());
+
+        session.set_registration_number(
+            crate::inputs::RegistrationNumber::parse("22BCE0001").unwrap(),
+        );
+        session.set_authenticated(true);
+        // Unchecked external cookies may be another student's: neither
+        // the old number nor the old CSRF token pairs with them.
+        session.set_external_cookie_header("JSESSIONID=other".to_string());
+        assert!(session.is_cookie_external());
+        assert!(session.registration_number().is_none());
+        assert!(session.csrf_token().is_none());
     }
 
     #[test]
@@ -977,6 +1055,45 @@ mod tests {
                 .is_some_and(
                     |header| header.contains("JSESSIONID=real") && !header.contains("shadow")
                 )
+        );
+    }
+
+    #[test]
+    fn ip_cookies_do_not_suffix_match_and_bad_max_age_keeps_deletion() {
+        let jar = ResettableJar::default();
+        // `Domain=0.0.1` from 127.0.0.1 must not ride to 10.0.0.1, and
+        // an exact IP domain must not ride to names under the literal.
+        jar.add_cookie_str("LEAK=x; Domain=0.0.1; Path=/", "https://127.0.0.1/");
+        jar.add_cookie_str("SID=s; Domain=127.0.0.1; Path=/", "https://127.0.0.1/");
+        assert_eq!(jar.header_for("https://10.0.0.1/"), None);
+        assert_eq!(jar.header_for("https://sub.127.0.0.1/"), None);
+        assert_eq!(
+            jar.header_for("https://127.0.0.1/").as_deref(),
+            Some("SID=s")
+        );
+        // A name ending in an IP literal cannot plant a cookie for the
+        // address itself.
+        jar.add_cookie_str("LEAK2=y; Domain=127.0.0.1; Path=/", "https://x.127.0.0.1/");
+        assert_eq!(
+            jar.header_for("https://127.0.0.1/").as_deref(),
+            Some("SID=s")
+        );
+        // An invalid later `Max-Age` does not resurrect a deletion.
+        jar.add_cookie_str(
+            "SID=gone; Path=/; Max-Age=0; Max-Age=soon",
+            "https://127.0.0.1/",
+        );
+        assert_eq!(jar.header_for("https://127.0.0.1/"), None);
+        assert_eq!(
+            deleted_cookie_name("SID=gone; Max-Age=0; Max-Age=soon", 1_800_000_000),
+            Some("SID")
+        );
+        // A `Secure` cookie planted over loopback HTTP is sent back
+        // there (a secure context), but not over plain HTTP elsewhere.
+        jar.add_cookie_str("LOCAL=l; Path=/; Secure", "http://127.0.0.1/");
+        assert_eq!(
+            jar.header_for("http://127.0.0.1/").as_deref(),
+            Some("LOCAL=l")
         );
     }
 

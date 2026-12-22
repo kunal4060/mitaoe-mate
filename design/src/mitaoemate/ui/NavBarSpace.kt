@@ -9,5 +9,11 @@ import androidx.compose.runtime.*
  * offset lambda so following the bar only relayouts.
  */
 object NavBarSpace {
-    var px by mutableIntStateOf(0)
+    private val state = mutableIntStateOf(0)
+
+    // Clamped at the source: a negative write (a bar top measured past the
+    // window bottom) pushed toasts/pills down over the bar they sit above.
+    var px: Int
+        get() = state.intValue
+        set(value) { state.intValue = value.coerceAtLeast(0) }
 }

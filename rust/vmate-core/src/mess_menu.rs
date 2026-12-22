@@ -314,6 +314,49 @@ impl Core {
         tables: Option<Vec<MessTable>>,
         sheet: Option<String>,
     ) -> Result<Vec<Doc>, CoreError> {
+        if self.is_demo_preview() {
+            return Err(crate::demo::unavailable());
+        }
+        // A document the index no longer holds must refuse here:
+        // `doc_set_mess_menu` on a missing id is a silent no-op, so the
+        // table write below overwrote the current menu's kept sheets
+        // with a ghost document's and still reported success.
+        let Some(_name) = self
+            .docs(flow.clone())
+            .into_iter()
+            .find(|doc| doc.id == doc_id)
+            .map(|doc| doc.name)
+        else {
+            return Err(CoreError::Other {
+                reason: "That document isn't in Docs anymore.".into(),
+            });
+        };
+        let (now_year, now_month, _) = ymd(self.schedule.runtime.clock().now_ms());
+        // The year the table will be stored under, settled before the
+        // validation below so the menu is judged as it will be read
+        // back: parsing without a year kept dates the stored year then
+        // filtered out, and the import claimed success while the Mess
+        // screen fell back to showing the file.
+        let year = tables.as_ref().map(|tables| {
+            mess_menu_year(detect_mess_menu_month(tables), &_name, now_year, now_month)
+        });
+        // Decoded tables that are not a menu must not be marked as the
+        // menu and reported as success: the Mess screen would fall back
+        // to showing the file while the import claimed it worked. The
+        // preview already refuses these; refuse here too, before the
+        // index moves. A picked sheet the menu does not hold (or any
+        // sheet for a document menu) is not saved as the choice either.
+        let sheet = match &tables {
+            Some(tables) => {
+                let menu = parse_mess_menu(tables.clone(), year).map_err(|_| {
+                    CoreError::Other {
+                        reason: "This spreadsheet doesn't look like a mess menu.".into(),
+                    }
+                })?;
+                sheet.filter(|name| menu.sheets.iter().any(|s| &s.name == name))
+            }
+            None => None,
+        };
         // Index first: on a persist failure nothing below runs, so the mess table
         // never points at a document the index does not mark as the menu.
         // The previous menu is remembered so a table-write failure below
@@ -321,12 +364,6 @@ impl Core {
         // marked as the menu with the old (or no) table under it.
         let previous = self.docs_active_mess_menu(flow.clone()).map(|doc| doc.id);
         let docs = self.doc_set_mess_menu(flow.clone(), doc_id.clone(), true)?;
-        let name = docs
-            .iter()
-            .find(|d| d.id == doc_id)
-            .map(|d| d.name.clone())
-            .unwrap_or_default();
-        let (now_year, now_month, _) = ymd(self.schedule.runtime.clock().now_ms());
         // The table write is part of the result: swallowing its failure
         // reported success while the Mess screen read the previous (or no)
         // table for the document the index now marks as the menu.
@@ -343,7 +380,7 @@ impl Core {
             let mut stored: StoredMess = self.read(FILE).unwrap_or_default();
             stored.table = tables.map(|tables| StoredTable {
                 doc: doc_id.clone(),
-                year: mess_menu_year(detect_mess_menu_month(&tables), &name, now_year, now_month),
+                year: year.unwrap_or(now_year),
                 sheets: tables.into_iter().map(StoredSheet::from).collect(),
             });
             stored.snoozed_on = None;
@@ -386,6 +423,11 @@ impl Core {
 
     /// "Later" on the month's end, tapped at `at_ms`: hidden for the rest of that day.
     pub fn mess_snooze(&self, flow: String, at_ms: i64) {
+        // Demo preview is pure RAM: a snooze there must not write the
+        // real student's `docs/mess.json` (it is not a diverted file).
+        if self.is_demo_preview() {
+            return;
+        }
         #[expect(
             clippy::let_underscore_must_use,
             reason = "traced_sync already logs the error"
@@ -396,7 +438,18 @@ impl Core {
                 .docs_write
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let mut stored: StoredMess = self.read(FILE).unwrap_or_default();
+            // A present-but-unreadable file is not an empty one: writing
+            // the default over it would destroy the kept menu table to
+            // record a snooze. Keep the file, skip the snooze.
+            let mut stored: StoredMess = match self.read(FILE) {
+                Some(stored) => stored,
+                None if self.shared.fs.exists(&self.at(FILE)) => {
+                    return Err(CoreError::Other {
+                        reason: "mess menu file unreadable; snooze not saved".into(),
+                    });
+                }
+                None => StoredMess::default(),
+            };
             stored.snoozed_on = Some(ist(at_ms).0);
             self.shared.fs.create_dir_all(&self.at("docs"))?;
             self.write_plain(FILE, &stored);

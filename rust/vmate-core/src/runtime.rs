@@ -492,12 +492,12 @@ impl ManualClock {
 
     /// Blocks until `count` sleeps wait on this clock, so an advance can't land before them.
     pub(crate) fn wait_for_sleepers(&self, count: usize) {
-        let (lock, changed) = &*self.state;
-        let state = lock.lock().unwrap();
+        let changed = &self.state.1;
+        let state = self.lock();
         drop(
             changed
                 .wait_while(state, |state| state.sleepers.len() < count)
-                .unwrap(),
+                .unwrap_or_else(PoisonError::into_inner),
         );
     }
 

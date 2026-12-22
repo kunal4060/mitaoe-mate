@@ -1153,3 +1153,123 @@ fn erp_fees_and_notices_have_no_watch_row_yet() {
         );
     }
 }
+
+#[test]
+fn dropped_driver_still_settles_the_status() {
+    // A task-driven refresh drives the status and a pull joins the same run;
+    // then the driver task is dropped mid-run (its caller cancelled it). The
+    // joiner only returns the outcome, so without a takeover nobody applies
+    // the terminal event and the page spins in Refreshing forever.
+    let lab = lab();
+    lab.fake.saved(Some(at(50)));
+    lab.fake
+        .schedule
+        .mark_fetched(&lab.fake.run_key(PageId::Marks, ""));
+    let (watch, statuses) = lab.open();
+    block_on(watch.opened.clone());
+    until(&statuses, is_ready_at(50));
+
+    lab.fake.answer(200);
+    let gate = lab.fake.gated();
+    let driver_watch = watch.clone();
+    let driver = lab.fake.schedule.runtime.spawn("f.driver", async move {
+        let _ = driver_watch
+            .refresh("f.driver".into(), "button".into(), false)
+            .await;
+    });
+    while !watch.watching() {
+        std::thread::yield_now();
+    }
+    let marks = lab.fake.run_key(PageId::Marks, "");
+    let joined = lab.fake.schedule.flight.watch_joined(&marks);
+    let watch_pull = watch.clone();
+    let pull = std::thread::spawn(move || {
+        block_on(watch_pull.refresh("f.pull".into(), "pull".into(), true))
+    });
+    block_on(joined.recv()).unwrap();
+    drop(driver);
+    while watch.watching() {
+        std::thread::yield_now();
+    }
+    gate.close();
+    pull.join().unwrap().unwrap();
+    until(&statuses, is_ready_at(200));
+    assert_eq!(lab.fake.fetches(), 1);
+    watch.stop();
+}
+
+#[test]
+fn older_content_never_rides_a_newer_status() {
+    // A stale fetch finishing after a newer copy landed (or a cache reload
+    // behind the shown version): its content must not be attached to the
+    // newer status, or the screen draws old data under the new version and
+    // that version is marked delivered, suppressing the right content.
+    let lab = lab();
+    lab.fake.saved(Some(at(100)));
+    lab.fake
+        .schedule
+        .mark_fetched(&lab.fake.run_key(PageId::Marks, ""));
+    let (tx, snapshots) = async_channel::unbounded();
+    let watch = PageWatch::open(
+        lab.fetcher.clone(),
+        "f.open",
+        PageId::Marks,
+        "",
+        Arc::new(HeardSnapshots(tx)),
+    );
+    block_on(watch.opened.clone());
+    let first = block_on(snapshots.recv()).unwrap();
+    assert!(matches!(
+        first.content,
+        Some(PageContent::Marks { ref data }) if data.updated_at == 100
+    ));
+
+    let ready100 = PageStatus::Ready {
+        updated_at: 100,
+        count: Some(1),
+        flow: "f".into(),
+        activity: PageActivity::Idle,
+    };
+    let content_at = |updated_at: i64| {
+        Some(PageContent::Marks {
+            data: vtop_analytics::marks::Marks {
+                semester_id: String::new(),
+                courses: Vec::new(),
+                updated_at,
+            },
+        })
+    };
+    {
+        let mut state = watch.lock();
+        watch.enqueue(
+            &mut state,
+            ready100.clone(),
+            Some("other".into()),
+            content_at(50),
+            Some(50),
+        );
+    }
+    let stale = block_on(snapshots.recv()).unwrap();
+    assert!(
+        stale.content.is_none(),
+        "older content attached to the newer status: {:?}",
+        stale.content
+    );
+    // The matching version still attaches (the semester tag moved).
+    {
+        let mut state = watch.lock();
+        watch.enqueue(
+            &mut state,
+            ready100,
+            Some("other".into()),
+            content_at(100),
+            Some(100),
+        );
+    }
+    let fresh = block_on(snapshots.recv()).unwrap();
+    assert!(matches!(
+        fresh.content,
+        Some(PageContent::Marks { ref data }) if data.updated_at == 100
+    ));
+    watch.stop();
+}

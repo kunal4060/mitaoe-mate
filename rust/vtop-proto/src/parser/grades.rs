@@ -59,7 +59,7 @@ impl GradeViewCols {
         let serial = find_header(
             headers,
             &[
-                "sl.no", "sl. no", "sl no", "s.no", "s no", "sno", "serial", "#",
+                "sl.no", "sl. no", "sl no", "s.no", "s no", "sno", "sr.no", "sr. no", "sr no", "serial", "#",
             ],
             &["sl.no", "sl no", "serial"],
         );
@@ -186,7 +186,7 @@ impl DetailMarkCols {
         let serial = find_header(
             headers,
             &[
-                "sl.no", "sl. no", "sl no", "s.no", "s no", "sno", "serial", "#",
+                "sl.no", "sl. no", "sl no", "s.no", "s no", "sno", "sr.no", "sr. no", "sr no", "serial", "#",
             ],
             &["sl.no", "sl no", "serial"],
         );
@@ -247,21 +247,13 @@ fn clean_grade_range_cell(cell: Option<&&str>) -> String {
 }
 
 fn strip_colon_trimmed(s: &str) -> String {
-    let s = s.trim();
-    if !s.contains(':') {
-        return s.to_owned();
+    // Only the separator colon after the label goes; a colon inside the
+    // value itself (a class number, a time) is part of the value.
+    let mut s = s.trim();
+    while let Some(rest) = s.strip_prefix(':') {
+        s = rest.trim_start();
     }
-    let mut out = String::with_capacity(s.len());
-    for part in s.split(':') {
-        out.push_str(part);
-    }
-    let end = out.trim_end().len();
-    out.truncate(end);
-    let lead = out.len() - out.trim_start().len();
-    if lead > 0 {
-        out.drain(..lead);
-    }
-    out
+    s.trim_end().to_owned()
 }
 
 fn looks_like_grade_range(input: &str) -> bool {
@@ -359,11 +351,15 @@ fn parse_grade_ranges_from_cells(
         if parsed.len() >= 6 {
             return Some(parsed);
         }
+        // The headers say which column is which grade; falling through to
+        // the positional scan below would relabel them in column order.
+        return None;
     }
 
     // Prefer a contiguous 7-grade run starting at the first range cell so
-    // inserted/removed prefix columns never shift grade labels.
-    let mut first_partial: Option<Vec<GradeRange>> = None;
+    // inserted/removed prefix columns never shift grade labels. A shorter
+    // run is not taken from an arbitrary start: with the S cell empty the
+    // first range is A's, and labelling it S would shift every grade.
     for start in 0..cells.len() {
         let first_txt = clean_grade_range_cell(cells.get(start));
         if first_txt.is_empty() || !looks_like_grade_range(&first_txt) {
@@ -372,9 +368,6 @@ fn parse_grade_ranges_from_cells(
         let parsed = collect_grade_ranges_from_start(cells, start);
         if parsed.len() == 7 {
             return Some(parsed);
-        }
-        if parsed.len() >= 6 && first_partial.is_none() {
-            first_partial = Some(parsed);
         }
     }
 
@@ -386,14 +379,30 @@ fn parse_grade_ranges_from_cells(
         }
     }
 
-    first_partial
+    None
+}
+
+/// A total row's title, in the wordings VTOP uses. It is not another
+/// assessment; counting it would double the marks.
+fn is_total_title(title: &str) -> bool {
+    let title = title.trim().trim_end_matches(':').trim();
+    [
+        "total",
+        "grand total",
+        "total marks",
+        "total mark",
+        "grand total marks",
+        "grand total mark",
+    ]
+    .iter()
+    .any(|total| title.eq_ignore_ascii_case(total))
 }
 
 fn extract_td_total(tds: &[&str]) -> Option<String> {
     let (last, prefix) = tds.split_last()?;
     let has_total = prefix.iter().any(|td| {
         let norm = normalize_header(td);
-        norm == "total" || norm == "grand total"
+        norm == "total" || norm == "grand total" || norm == "total marks" || norm == "grand total marks"
     });
     if !has_total {
         return None;
@@ -420,6 +429,13 @@ pub fn parse_grade_view(html: &str, sem: &str, now_unix: u64) -> GradeViewData {
                 if let Some(id) = option.attrs.get("value") {
                     let id_trim = id.trim();
                     if id_trim.is_empty() {
+                        return;
+                    }
+                    // The same semester option listed twice is one semester.
+                    if semesters
+                        .iter()
+                        .any(|seen: &SemesterInfo| seen.id == id_trim)
+                    {
                         return;
                     }
                     semesters.push(SemesterInfo {
@@ -456,11 +472,11 @@ pub fn parse_grade_view(html: &str, sem: &str, now_unix: u64) -> GradeViewData {
                     .map_or(Cow::Borrowed(""), |c| word_text_cow(c))
             },
         );
-        if cols.serial.is_some() && serial.parse::<u32>().is_err() {
+        if cols.serial.is_some() && serial.trim_end_matches('.').parse::<u32>().is_err() {
             return;
         }
 
-        courses.push(GradeCourseRecord {
+        let record = GradeCourseRecord {
             serial: serial.into_owned(),
             course_code: word_cell(cells.get(cols.course_code)),
             course_title: opt_word_cell(cells, cols.course_title),
@@ -469,7 +485,25 @@ pub fn parse_grade_view(html: &str, sem: &str, now_unix: u64) -> GradeViewData {
             grand_total: opt_word_cell(cells, cols.grand_total),
             grade: opt_word_cell(cells, cols.grade),
             course_id,
+        };
+        // A details link in some other table, with no course named, is
+        // not a graded course; an exact copy is the same course.
+        if record.course_code.is_empty() && record.course_title.is_empty() {
+            return;
+        }
+        let duplicate = courses.iter().any(|seen: &GradeCourseRecord| {
+            seen.serial == record.serial
+                && seen.course_code == record.course_code
+                && seen.course_title == record.course_title
+                && seen.course_type == record.course_type
+                && seen.grading_type == record.grading_type
+                && seen.grand_total == record.grand_total
+                && seen.grade == record.grade
+                && seen.course_id == record.course_id
         });
+        if !duplicate {
+            courses.push(record);
+        }
     });
 
     GradeViewData {
@@ -481,8 +515,9 @@ pub fn parse_grade_view(html: &str, sem: &str, now_unix: u64) -> GradeViewData {
 }
 
 struct ClassTableScan<'a> {
-    first_th: Option<&'a str>,
-    second_th: Option<&'a str>,
+    /// Every `<th>` in document order, so a title header above the
+    /// Class Number row does not hide it.
+    ths: Vec<&'a str>,
     parsed_grand_total: String,
     table_marks: Vec<GradeDetailMark>,
     mark_cols: DetailMarkCols,
@@ -502,8 +537,7 @@ struct ClassTableScan<'a> {
 impl<'a> ClassTableScan<'a> {
     fn new() -> Self {
         Self {
-            first_th: None,
-            second_th: None,
+            ths: Vec::new(),
             parsed_grand_total: String::new(),
             table_marks: Vec::new(),
             mark_cols: DetailMarkCols::default(),
@@ -534,11 +568,7 @@ impl<'a> ClassTableScan<'a> {
         let slice = src.get(s..end).unwrap_or("");
         self.row_cells.push(slice);
         if self.cell_is_th {
-            if self.first_th.is_none() {
-                self.first_th = Some(slice);
-            } else if self.second_th.is_none() {
-                self.second_th = Some(slice);
-            }
+            self.ths.push(slice);
             self.row_ths.push(slice);
         } else {
             self.row_tds.push(slice);
@@ -567,14 +597,15 @@ impl<'a> ClassTableScan<'a> {
                     } else {
                         &self.outputs
                     };
-                if word_cell(src.get(cols.mark_title)).is_empty() {
+                let title = word_cell(src.get(cols.mark_title));
+                if title.is_empty() || is_total_title(&title) {
                     // A total/spacer row of <output>s, not a mark.
                 } else {
                     self.table_marks.push(GradeDetailMark {
                         serial: cols
                             .serial
                             .map_or_else(String::new, |i| word_cell(src.get(i))),
-                        mark_title: word_cell(src.get(cols.mark_title)),
+                        mark_title: title,
                         max_mark: opt_word_cell(src, cols.max_mark),
                         weightage: opt_word_cell(src, cols.weightage),
                         status: opt_word_cell(src, cols.status),
@@ -592,8 +623,9 @@ impl<'a> ClassTableScan<'a> {
                     |i| word_cell(self.row_tds.get(i)),
                 );
                 let mark_title = word_cell(self.row_tds.get(cols.mark_title));
-                if (cols.serial.is_none() || serial.parse::<u32>().is_ok())
+                if (cols.serial.is_none() || serial.trim_end_matches('.').parse::<u32>().is_ok())
                     && !mark_title.is_empty()
+                    && !is_total_title(&mark_title)
                 {
                     self.table_marks.push(GradeDetailMark {
                         serial,
@@ -611,9 +643,21 @@ impl<'a> ClassTableScan<'a> {
                 let has_total = self
                     .row_ths
                     .iter()
-                    .any(|th| th.contains("Total") || word_text_cow(th).contains("Total"));
+                    .any(|th| word_text_cow(th).to_ascii_lowercase().contains("total"));
                 if has_total && let Some(last) = self.row_ths.last() {
-                    self.parsed_grand_total = word_text(last);
+                    // The value is the last header only when it is a number
+                    // (or `Total : 13.50` in one cell); a trailing remark
+                    // header is not the grand total.
+                    let text = word_text(last);
+                    let value = text
+                        .rsplit_once(':')
+                        .map_or(text.as_str(), |(_, tail)| tail.trim());
+                    if value
+                        .parse::<f64>()
+                        .is_ok_and(|total| total.is_finite() && total >= 0.0)
+                    {
+                        self.parsed_grand_total = value.to_owned();
+                    }
                 }
             } else if self.outputs.is_empty()
                 && self.row_ths.is_empty()
@@ -728,6 +772,10 @@ pub fn parse_grade_view_details(
     let mut class_types = Vec::<String>::new();
     let mut class_totals = Vec::<String>::new();
     let mut per_class_marks = Vec::<(String, Vec<GradeDetailMark>)>::new();
+    // (class number, course type, grand total, marks) of each class
+    // table kept, so a duplicated table does not double its marks.
+    let mut seen_class_tables =
+        Vec::<(String, String, String, Vec<GradeDetailMark>)>::new();
 
     for_each_element(
         html,
@@ -776,7 +824,9 @@ pub fn parse_grade_view_details(
                                     }
                                 },
                             );
-                            if cleaned_spans.len() >= 7 {
+                            // Exactly seven: with more, which span is S is
+                            // guesswork and every label could shift.
+                            if cleaned_spans.len() == 7 {
                                 grade_ranges = GRADE_LABELS
                                     .iter()
                                     .zip(cleaned_spans)
@@ -800,20 +850,54 @@ pub fn parse_grade_view_details(
             let mut scan = ClassTableScan::new();
             scan.scan(table.inner);
 
-            let (Some(th0), Some(th1)) = (scan.first_th, scan.second_th) else {
+            // The Class Number header, wherever it sits among the
+            // table's headers; the Course Type header follows it.
+            let Some(class_at) = scan
+                .ths
+                .iter()
+                .position(|th| word_text_cow(th).contains("Class Number"))
+            else {
                 return;
             };
-            let header_line = word_text_cow(th0);
-            if !header_line.contains("Class Number") {
-                return;
-            }
+            let header_line = word_text_cow(scan.ths[class_at]);
             let parsed_class_number = header_line
                 .split_once("Class Number")
                 .map_or_else(String::new, |(_, tail)| strip_colon_trimmed(tail));
-            let parsed_class_course_type = word_text_cow(th1)
-                .split_once("Course Type")
-                .map_or_else(String::new, |(_, tail)| strip_colon_trimmed(tail));
+            let parsed_class_course_type = scan
+                .ths
+                .get(class_at + 1)
+                .map_or_else(String::new, |th1| {
+                    word_text_cow(th1)
+                        .split_once("Course Type")
+                        .map_or_else(String::new, |(_, tail)| strip_colon_trimmed(tail))
+                });
 
+            let duplicate = seen_class_tables.iter().any(
+                |(number, kind, total, seen_marks)| {
+                    *number == parsed_class_number
+                        && *kind == parsed_class_course_type
+                        && *total == scan.parsed_grand_total
+                        && seen_marks.len() == scan.table_marks.len()
+                        && seen_marks.iter().zip(&scan.table_marks).all(|(a, b)| {
+                            a.serial == b.serial
+                                && a.mark_title == b.mark_title
+                                && a.max_mark == b.max_mark
+                                && a.weightage == b.weightage
+                                && a.status == b.status
+                                && a.scored_mark == b.scored_mark
+                                && a.weightage_mark == b.weightage_mark
+                        })
+                },
+            );
+            if duplicate {
+                return;
+            }
+            seen_class_tables.push((
+                parsed_class_number.clone(),
+                parsed_class_course_type.clone(),
+                scan.parsed_grand_total.clone(),
+                scan.table_marks.clone(),
+            ));
             if !parsed_class_number.is_empty() {
                 class_numbers.push(parsed_class_number);
             }
@@ -964,6 +1048,26 @@ mod tests {
     }
 
     #[test]
+    fn grade_details_survives_a_title_header_and_total_marks_row() {
+        let table = r#"
+          <table class="table">
+            <tr><th colspan="2">Grade Details</th></tr>
+            <tr><th>Class Number : AP2026001</th><th>Course Type : ETH</th></tr>
+            <tr>
+              <th>Sr.No.</th><th>Mark Title</th><th>Max. Mark</th>
+              <th>Weightage %</th><th>Status</th><th>Scored Mark</th><th>Weightage Mark</th>
+            </tr>
+            <tr><td>1</td><td>CAT-1</td><td>50</td><td>15</td><td>Present</td><td>45</td><td>13.50</td></tr>
+            <tr><td>2</td><td>Total Marks</td><td>50</td><td>15</td><td></td><td>45</td><td>13.50</td></tr>
+          </table>"#;
+        let data = parse_grade_view_details(&format!("{table}{table}"), "S", "C", 0);
+        assert_eq!(data.class_number, "AP2026001");
+        assert_eq!(data.class_course_type, "ETH");
+        assert_eq!(data.marks.len(), 1);
+        assert_eq!(data.marks[0].mark_title, "CAT-1");
+    }
+
+    #[test]
     fn grade_details_handles_shifted_and_header_reordered_grade_ranges() {
         // Case 1: Extra prefix columns with NO S..F header row -> scans from first range cell.
         let shifted_no_header = r#"
@@ -1002,6 +1106,26 @@ mod tests {
         assert_eq!(d2.grade_ranges[0].range, ">= 90");
         assert_eq!(d2.grade_ranges[6].grade, "F");
         assert_eq!(d2.grade_ranges[6].range, "< 45");
+    }
+
+    #[test]
+    fn grade_ranges_with_a_missing_first_grade_are_not_relabelled() {
+        // Extra prefix columns and an empty S cell: the first range shown
+        // is A's, so no ranges are reported rather than A labelled as S.
+        let html = r#"
+        <table>
+          <tr><th colspan="13">Range of Grades</th></tr>
+          <tr>
+            <td>Sl</td><td>Course</td><td>Class</td><td>Type</td><td>Mean</td><td>SD</td>
+            <td></td><td>&gt;= 81 &lt; 91</td><td>&gt;= 71 &lt; 81</td>
+            <td>&gt;= 61 &lt; 71</td><td>&gt;= 55 &lt; 61</td><td>&gt;= 50 &lt; 55</td><td>&lt; 50</td>
+          </tr>
+        </table>"#;
+        assert!(
+            parse_grade_view_details(html, "S", "C", 0)
+                .grade_ranges
+                .is_empty()
+        );
     }
 
     #[test]

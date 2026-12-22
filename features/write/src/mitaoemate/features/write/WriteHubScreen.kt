@@ -71,7 +71,11 @@ fun WriteHubScreen(
                 modifier = Modifier
                     .padding(horizontal = 16.dp, vertical = 8.dp)
                     .testTag("write.hub_intro"),
-                title = "Form capture pending",
+                // Not "Form capture pending": a listed action may
+                // already be captured (OD Apply) or the menu may not
+                // be loaded at all. What is true in every state is
+                // that nothing here can be submitted yet.
+                title = "Not submittable yet",
             )
         }
         if (visible.isEmpty()) {
@@ -79,11 +83,22 @@ fun WriteHubScreen(
                 Callout(
                     icon = Lucide.Info,
                     tone = tones.warning,
-                    text = WRITE_HUB_MENU_EMPTY_NOTE,
+                    // null menu = not discovered yet, which is not
+                    // the same claim as a loaded menu carrying no
+                    // hub action; say which one it is.
+                    text = if (menuPaths == null) {
+                        WRITE_HUB_MENU_UNKNOWN_NOTE
+                    } else {
+                        WRITE_HUB_MENU_EMPTY_NOTE
+                    },
                     modifier = Modifier
                         .padding(horizontal = 16.dp, vertical = 8.dp)
                         .testTag("write.hub_menu_empty"),
-                    title = WRITE_HUB_MENU_EMPTY_TITLE,
+                    title = if (menuPaths == null) {
+                        WRITE_HUB_MENU_UNKNOWN_TITLE
+                    } else {
+                        WRITE_HUB_MENU_EMPTY_TITLE
+                    },
                 )
             }
         }
@@ -98,7 +113,11 @@ fun WriteHubScreen(
                             supporting = action.stateNote,
                             // Capture state pending/wiring pending:
                             // no open, no submit, demo or real alike.
-                            enabled = action.canOpen,
+                            // Hard-disabled while onClick is null: if
+                            // canOpen ever flips before a click target
+                            // is wired here, the row must not present
+                            // as tappable and then do nothing.
+                            enabled = false,
                             onClick = null,
                             trailing = {
                                 StatusChip(action.stateLabel, tones.warning)

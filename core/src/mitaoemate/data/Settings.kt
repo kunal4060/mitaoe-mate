@@ -167,10 +167,20 @@ object Settings {
         // report false and publish nothing, or apply's callers act on a
         // toggle that never stuck and the published flow hides the old
         // value a retry (BackgroundSync's flag-clear) keys on.
-        val result = runCatching { s.set(change) }
-        result.onFailure { warn("write failed: ${it::class.simpleName}") }
-        val written = result.getOrNull() ?: run {
-            if (result.isSuccess) warn("write refused or not saved")
+        // Not runCatching: it also swallowed a CancellationException that
+        // arrived because this caller was cancelled during the native write,
+        // reporting a plain false to a scope that had already gone.
+        val written = try {
+            s.set(change)
+        } catch (e: CancellationException) {
+            if (!currentCoroutineContext().isActive) throw e
+            warn("write failed: ${e::class.simpleName}")
+            return false
+        } catch (e: Throwable) {
+            warn("write failed: ${e::class.simpleName}")
+            return false
+        } ?: run {
+            warn("write refused or not saved")
             return false
         }
         // The write landed in Rust; a publish failure here must not report false (the
@@ -182,6 +192,9 @@ object Settings {
             // been published by refresh or its own shell push, and [written]
             // would resurrect the pre-reset snapshot over it.
             publishLatest(s, fallback = written, fallbackVersion = versionBeforeWrite)
+        } catch (e: CancellationException) {
+            if (!currentCoroutineContext().isActive) throw e
+            warn("write landed, publish failed: ${e::class.simpleName}")
         } catch (e: Throwable) {
             warn("write landed, publish failed: ${e::class.simpleName}")
         }

@@ -86,7 +86,7 @@ fun FeesScreen(data: FeesData = demoFees) {
     // never netted, so an excess on one row cannot mask another
     // row's outstanding amount here either.
     val cleared = data.isCleared
-    val nextDueDate = if (cleared) null else data.nextDueDate?.trim()?.takeIf { it.isNotEmpty() }
+    val nextDueDate = if (cleared) null else data.nextDueDate?.collapseWhitespace()?.takeIf { it.isNotEmpty() }
     val overdue = nextDueDate?.let { feeDueDay(it)?.let { due -> due < today } } == true
     Column(Modifier.fillMaxSize()) {
         // Above the list, not its first item: the label must stay
@@ -143,7 +143,7 @@ fun FeesScreen(data: FeesData = demoFees) {
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
                             Text(
-                                "${data.kind.trim().ifBlank { "Fees" }} ledger · as printed in ERP",
+                                "${data.kind.collapseWhitespace().ifBlank { "Fees" }} ledger · as printed in ERP",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = tones.accentTone.onSubtle,
                             )
@@ -166,7 +166,10 @@ fun FeesScreen(data: FeesData = demoFees) {
                             when {
                                 cleared -> "Paid"
                                 overdue -> "Overdue"
-                                data.paidPaiseTotal > 0 -> "Partially paid"
+                                // Rows fully paid but not cleared (an
+                                // instalment amount is unknown/due) is
+                                // not "partially paid".
+                                data.outstandingPaise > 0L && data.paidPaiseTotal > 0 -> "Partially paid"
                                 else -> "Due"
                             },
                             when {
@@ -249,7 +252,10 @@ fun FeesScreen(data: FeesData = demoFees) {
                                         row.statusChipLabel(),
                                         when {
                                             row.isCancelled -> tones.danger
-                                            row.outstandingPaise > 0L -> tones.warning
+                                            // != 0, matching statusChipLabel: a
+                                            // negative (corrupt) outstanding
+                                            // must not wear the success tone.
+                                            row.outstandingPaise != 0L -> tones.warning
                                             else -> tones.success
                                         },
                                         icon = if (row.isCancelled) Lucide.Ban else null,
@@ -295,8 +301,8 @@ fun FeesScreen(data: FeesData = demoFees) {
             if (data.instalments.isNotEmpty()) item("fees.instalments") {
                 ListGroup("Instalments") {
                     data.instalments.forEachIndexed { index, instalment ->
-                        val label = instalment.label?.trim()?.takeIf { it.isNotEmpty() } ?: "Instalment"
-                        val dueDate = instalment.dueDate?.trim()?.takeIf { it.isNotEmpty() }
+                        val label = instalment.label?.collapseWhitespace()?.takeIf { it.isNotEmpty() } ?: "Instalment"
+                        val dueDate = instalment.dueDate?.collapseWhitespace()?.takeIf { it.isNotEmpty() }
                         val fineDue = (instalment.finePaise ?: 0L) > 0L
                         val rowOverdue = instalment.hasAmountDue &&
                             dueDate?.let { feeDueDay(it)?.let { due -> due < today } } == true
@@ -308,7 +314,14 @@ fun FeesScreen(data: FeesData = demoFees) {
                                 append(
                                     when {
                                         dueDate == null -> "Due date not printed in ERP"
-                                        instalment.isSettled -> "Nothing due · was due $dueDate"
+                                        // Settled early: a future date was
+                                        // not "was due" yet.
+                                        instalment.isSettled ->
+                                            if (feeDueDay(dueDate)?.let { it < today } == true) {
+                                                "Nothing due · was due $dueDate"
+                                            } else {
+                                                "Nothing due · due $dueDate"
+                                            }
                                         else -> "Due $dueDate"
                                     },
                                 )
@@ -339,7 +352,10 @@ fun FeesScreen(data: FeesData = demoFees) {
                                             // and a printed fine beside it
                                             // is still due.
                                             instalment.isSettled -> "Nothing due"
-                                            fineDue && (instalment.payablePaise ?: 0L) <= 0L ->
+                                            // Payable unknown (null) is more
+                                            // than a fine: chip stays Due.
+                                            fineDue &&
+                                                instalment.payablePaise?.let { it <= 0L } == true ->
                                                 if (rowOverdue) "Fine overdue" else "Fine due"
                                             rowOverdue -> "Overdue"
                                             else -> "Due"
@@ -376,6 +392,15 @@ fun FeesScreen(data: FeesData = demoFees) {
         }
     }
 }
+
+/**
+ * Served text for one line: trimmed, internal whitespace runs
+ * (tabs/newlines a parser can leave in a cell) collapsed to one
+ * space — as receiptLabel/displayCategory already render. Without
+ * it a due date or instalment label could break the hero/row
+ * layout across lines.
+ */
+private fun String.collapseWhitespace(): String = trim().replace(Regex("\\s+"), " ")
 
 /** Under a cancelled row: why its printed amounts count nowhere. */
 internal const val CANCELLED_FEE_NOTE = "Cancelled receipt — void, excluded from totals"

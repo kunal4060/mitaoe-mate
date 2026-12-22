@@ -10,6 +10,8 @@ import platform.Foundation.NSDate
 import platform.Foundation.NSDateFormatter
 import platform.Foundation.NSDocumentDirectory
 import platform.Foundation.NSFileManager
+import platform.Foundation.NSFileType
+import platform.Foundation.NSFileTypeDirectory
 import platform.Foundation.NSLocale
 import platform.Foundation.NSLog
 import platform.Foundation.NSProcessInfo
@@ -151,7 +153,15 @@ private class LockedMap<K, V> : AbstractMutableMap<K, V>() {
 
 actual fun filesDirPath(): String? = filesDir
 
-actual fun deleteFileIfExists(path: String): Boolean = NSFileManager.defaultManager.removeItemAtPath(absolutePath(path), error = null)
+// A file, never a directory tree: removeItemAtPath deletes a directory
+// recursively, where Android's File.delete refuses a non-empty one — a
+// staging-shaped directory in Docs would otherwise lose everything in it.
+actual fun deleteFileIfExists(path: String): Boolean {
+    val absolute = absolutePath(path)
+    val type = NSFileManager.defaultManager.attributesOfItemAtPath(absolute, error = null)?.get(NSFileType)
+    if (type == NSFileTypeDirectory) return false
+    return NSFileManager.defaultManager.removeItemAtPath(absolute, error = null)
+}
 
 actual fun fileExists(path: String): Boolean = NSFileManager.defaultManager.fileExistsAtPath(absolutePath(path))
 

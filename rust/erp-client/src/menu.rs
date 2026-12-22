@@ -23,7 +23,7 @@
 //! never by heading. Kunal's decision: no payment in the app,
 //! ever; fees are read-only display.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use erp_proto::error::ErpError;
@@ -67,7 +67,8 @@ pub fn is_menu_heading(label: &str) -> bool {
 /// Section context is tracked by [`MenuMap::discover`]; this flat
 /// list serves tab/row discovery on a parent page.
 pub fn discover_anchors(html: &str, page_url: &str, origin: &Origin) -> Vec<Anchor> {
-    let events = scan(html);
+    let mut events = scan(html);
+    close_nested_anchors(&mut events);
     let mut anchors = Vec::new();
     let mut current: Option<(String, String)> = None; // (href, label-so-far)
     for event in &events {
@@ -98,7 +99,38 @@ pub fn discover_anchors(html: &str, page_url: &str, origin: &Origin) -> Vec<Anch
             _ => {}
         }
     }
+    // An anchor left unclosed at EOF is still an anchor in a browser.
+    if let Some((href, raw_label)) = current.take() {
+        let label = raw_label.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !label.is_empty() && !is_excluded_menu_label("", &label) && !is_menu_heading(&label) {
+            anchors.push(Anchor { label, href });
+        }
+    }
     anchors
+}
+
+/// A browser closes an open `<a>` when a new one starts; mirror
+/// that so the outer anchor is kept, not silently overwritten by
+/// the inner one (which could carry a different href).
+fn close_nested_anchors(events: &mut Vec<Event>) {
+    let mut open = false;
+    let mut out: Vec<Event> = Vec::with_capacity(events.len());
+    for event in events.drain(..) {
+        match &event {
+            Event::StartTag { name, .. } if name == "a" => {
+                if open {
+                    out.push(Event::EndTag {
+                        name: "a".to_string(),
+                    });
+                }
+                open = true;
+            }
+            Event::EndTag { name } if name == "a" => open = false,
+            _ => {}
+        }
+        out.push(event);
+    }
+    *events = out;
 }
 
 /// Find one anchor by label on a parent page (tab label, row
@@ -119,14 +151,28 @@ pub fn resolve_anchor<'a>(
             "menu heading is never navigated: {label}"
         )));
     }
-    if let Some(anchor) = anchors.iter().find(|a| a.label == label) {
-        return Ok(anchor);
-    }
+    // Exact first, then normalised — but the same label served
+    // twice with different hrefs is ambiguous (the MenuMap rule):
+    // first-one-wins could navigate to the wrong page.
     let wanted = normalise_label(label);
-    anchors
-        .iter()
-        .find(|a| normalise_label(&a.label) == wanted)
-        .ok_or_else(|| ErpError::layout("menu", format!("label not found: {label}")))
+    let exact: Vec<&Anchor> = anchors.iter().filter(|a| a.label == label).collect();
+    let matches: Vec<&Anchor> = if exact.is_empty() {
+        anchors
+            .iter()
+            .filter(|a| normalise_label(&a.label) == wanted)
+            .collect()
+    } else {
+        exact
+    };
+    match matches.as_slice() {
+        [only] => Ok(*only),
+        [] => Err(ErpError::layout("menu", format!("label not found: {label}"))),
+        [first, rest @ ..] if rest.iter().all(|a| a.href == first.href) => Ok(*first),
+        _ => Err(ErpError::layout(
+            "menu",
+            format!("label is ambiguous on the page: {label}"),
+        )),
+    }
 }
 
 /// This session's label → href map. In-memory only; see module
@@ -173,7 +219,12 @@ impl MenuMap {
     /// the portal jumps to its first child (`Student Related` →
     /// `Online Payment`).
     pub fn discover(html: &str, page_url: &str, origin: &Origin) -> Self {
-        let events = scan(html);
+        let mut events = scan(html);
+        close_nested_anchors(&mut events);
+        // A browser closes an unclosed anchor at EOF; do the same.
+        events.push(Event::EndTag {
+            name: "a".to_string(),
+        });
         let sections: Vec<String> = MENU_SECTIONS
             .iter()
             .map(|(section, _, _)| normalise_label(section))
@@ -190,6 +241,9 @@ impl MenuMap {
         // Label-only fallback candidates: normalised label -> href,
         // poisoned (None) when two different hrefs share the label.
         let mut fallback: HashMap<String, Option<String>> = HashMap::new();
+        // Exact paths served twice with different hrefs are
+        // ambiguous: poisoned, never last-one-wins.
+        let mut ambiguous: HashSet<(String, String, String)> = HashSet::new();
 
         // A heading (plain text or anchor label) moves the path
         // context; it is never stored as a navigable item.
@@ -244,14 +298,25 @@ impl MenuMap {
                             current_subsection.0.clone(),
                             normalise_label(&label),
                         );
-                        if !map.by_path.contains_key(&key) {
+                        if ambiguous.contains(&key) {
+                            // Already poisoned; stays unresolvable.
+                        } else if let Some(existing) = map.by_path.get(&key) {
+                            if *existing != href {
+                                map.by_path.remove(&key);
+                                // Label removal is deferred to one
+                                // pass below: retaining per
+                                // duplicate is quadratic on a
+                                // pathological menu page.
+                                ambiguous.insert(key.clone());
+                            }
+                        } else {
                             map.labels.push((
                                 current_section.1.clone(),
                                 current_subsection.1.clone(),
                                 label.clone(),
                             ));
+                            map.by_path.insert(key, href.clone());
                         }
-                        map.by_path.insert(key, href.clone());
                         let label_key = normalise_label(&label);
                         match fallback.get(&label_key) {
                             None => {
@@ -281,6 +346,15 @@ impl MenuMap {
                 }
                 _ => {}
             }
+        }
+        if !ambiguous.is_empty() {
+            map.labels.retain(|(s, ss, l)| {
+                !ambiguous.contains(&(
+                    normalise_label(s),
+                    normalise_label(ss),
+                    normalise_label(l),
+                ))
+            });
         }
         for (label, href) in fallback {
             if let Some(href) = href {
@@ -374,11 +448,14 @@ impl MenuMap {
             )
             .collect();
         let anchors = discover_anchors(html, page_url, origin);
-        let hits = anchors
+        // Distinct labels: the same known label twice (a repeated
+        // footer/tab link) is one signal, not a session.
+        let hits: HashSet<String> = anchors
             .iter()
-            .filter(|a| known.contains(&normalise_label(&a.label)))
-            .count();
-        hits >= 2
+            .map(|a| normalise_label(&a.label))
+            .filter(|label| known.contains(label))
+            .collect();
+        hits.len() >= 2
     }
 }
 
@@ -544,6 +621,39 @@ mod tests {
         let shown = format!("{map:?}");
         assert!(!shown.contains("enc-a"), "{shown}");
         assert!(shown.contains("OD Apply by Student"), "{shown}");
+    }
+
+    #[test]
+    fn duplicate_path_with_different_hrefs_is_ambiguous() {
+        let origin = Origin::erp();
+        let html = "<div>Academic</div><div>Student Related</div>            <a href='/enc-a/one'>My Time Table</a>            <a href='/enc-a/two'>My Time Table</a>";
+        let map = MenuMap::discover(html, PAGE, &origin);
+        assert!(
+            map.resolve("Academic", "Student Related", "My Time Table")
+                .is_err()
+        );
+        assert!(!MenuMap::page_looks_signed_in(
+            "<a href='/x'>ADMIT CARD</a><a href='/y'>ADMIT CARD</a>",
+            PAGE,
+            &origin
+        ));
+    }
+
+    #[test]
+    fn resolve_anchor_refuses_ambiguous_duplicate_labels() {
+        let origin = Origin::erp();
+        let anchors = discover_anchors(
+            "<a href='/enc/one'>ADMIT CARD</a><a href='/enc/two'>ADMIT CARD</a>",
+            PAGE,
+            &origin,
+        );
+        assert!(resolve_anchor(&anchors, "Examination", "ADMIT CARD").is_err());
+        let same = discover_anchors(
+            "<a href='/enc/one'>ADMIT CARD</a><a href='/enc/one'>ADMIT CARD</a>",
+            PAGE,
+            &origin,
+        );
+        assert!(resolve_anchor(&same, "Examination", "ADMIT CARD").is_ok());
     }
 
     #[test]

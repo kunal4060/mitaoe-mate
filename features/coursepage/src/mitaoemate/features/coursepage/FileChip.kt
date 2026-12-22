@@ -26,7 +26,7 @@ internal fun FileChip(icon: ImageVector, label: String, busy: Boolean, onPress: 
         modifier.semantics { if (busy) stateDescription = "Downloading" },
         leadingIcon = {
             AnimatedContent(busy, transitionSpec = { (fadeIn(motion.fastEffectsSpec()) + scaleIn(motion.fastSpatialSpec())) togetherWith fadeOut(motion.fastEffectsSpec()) }, label = "file-chip") { loading ->
-                if (loading) LoadingIndicator(Modifier.size(AssistChipDefaults.IconSize), if (solid) onFill else LoadingIndicatorDefaults.indicatorColor)
+                if (loading) LoadingIndicator(Modifier.size(AssistChipDefaults.IconSize), if (tonal && solid) onFill else LoadingIndicatorDefaults.indicatorColor)
                 else Icon(icon, null, Modifier.size(AssistChipDefaults.IconSize))
             }
         },

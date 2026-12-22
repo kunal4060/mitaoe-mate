@@ -45,7 +45,12 @@ object AndroidSecretPort : SecretPort {
             val cipher = Cipher.getInstance(CIPHER).apply {
                 init(Cipher.ENCRYPT_MODE, key(alias, create = true) ?: error("no key"))
             }
-            cipher.iv + cipher.doFinal(plain)
+            // open() splits at exactly IV bytes: a provider returning a
+            // different IV length would write a blob nothing can reopen,
+            // so refuse instead of persisting unreadable sealed data.
+            val iv = cipher.iv
+            check(iv != null && iv.size == IV) { "unexpected IV length" }
+            iv + cipher.doFinal(plain)
         } catch (e: Exception) {
             Log.warn("secrets", "secret not sealed: ${e::class.simpleName}")
             throw SecretError.Unavailable(e::class.simpleName ?: "Exception")

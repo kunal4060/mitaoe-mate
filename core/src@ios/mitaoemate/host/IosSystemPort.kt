@@ -103,13 +103,16 @@ class IosSystemPort(private val onCleanup: (PlatformCleanup) -> Unit = {}) : Sys
      */
     override fun trustRoots(): List<ByteArray> = memScoped {
         val out = alloc<SecTrustRefVar>()
-        val policy = SecPolicyCreateBasicX509()
+        // CFRelease(null) crashes, and index -1 on an empty chain would too:
+        // either failure is just "no root found", as below.
+        val policy = SecPolicyCreateBasicX509() ?: return emptyList()
         SecTrustCreateWithCertificates(vtopIntermediate, policy, out.ptr)
         CFRelease(policy)
         val trust = out.value ?: return emptyList()
         SecTrustSetNetworkFetchAllowed(trust, false)
-        val root = if (SecTrustEvaluateWithError(trust, null)) {
-            SecTrustGetCertificateAtIndex(trust, SecTrustGetCertificateCount(trust) - 1)
+        val count = SecTrustGetCertificateCount(trust)
+        val root = if (count > 0 && SecTrustEvaluateWithError(trust, null)) {
+            SecTrustGetCertificateAtIndex(trust, count - 1)
         } else {
             null
         }
@@ -120,7 +123,12 @@ class IosSystemPort(private val onCleanup: (PlatformCleanup) -> Unit = {}) : Sys
     }
 
     override fun onPlatformCleanup(kind: PlatformCleanup) {
-        if (kind == PlatformCleanup.CLEAR_WEB_VIEW_COOKIES) IosCookiePort.clear()
+        // A throw clearing cookies must not skip onCleanup: on student-forgotten
+        // that is what takes the forgotten student's surfaces down.
+        if (kind == PlatformCleanup.CLEAR_WEB_VIEW_COOKIES) {
+            runCatching { IosCookiePort.clear() }
+                .onFailure { Log.warn("host", "cookie clear failed: ${it::class.simpleName}") }
+        }
         runCatching { onCleanup(kind) }
             .onFailure { Log.warn("host", "platform cleanup $kind failed: ${it::class.simpleName}") }
     }

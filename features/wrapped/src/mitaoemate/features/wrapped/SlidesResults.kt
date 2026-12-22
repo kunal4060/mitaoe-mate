@@ -17,16 +17,24 @@ import mitaoemate.ui.isoWeekday
 @OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalLayoutApi::class)
 internal fun marksSlide(r: WrappedReport): Slide? {
     val m = r.marks
-    val best = m?.bestCat
-    val course = m?.bestCourse?.takeIf { it.isNotBlank() }
-    val change = m?.catChange?.takeIf { it > 0 }
-    val rise = m?.mostImproved
-    val a = r.assessments
+    // Drift guards: a percent outside 0..100, a non-positive "rise" or a
+    // non-positive assessment total is not a fact to print with a + sign.
+    val best = m?.bestCat?.takeIf { it.percent in 0..100 && it.exam.isNotBlank() && it.course.isNotBlank() }
+    // Course and its percent as one pair: course alone does not smart-cast
+    // the nullable marks, so reading m.bestCoursePercent under a course
+    // check did not compile.
+    val course = m?.let { marks ->
+        marks.bestCourse?.takeIf { it.isNotBlank() && marks.bestCoursePercent in 0..100 }
+            ?.let { it to marks.bestCoursePercent }
+    }
+    val change = m?.catChange?.takeIf { it in 1..100 }
+    val rise = m?.mostImproved?.takeIf { it.points in 1..100 && it.course.isNotBlank() }
+    val a = r.assessments?.takeIf { it.total > 0 }
     val f = r.fullMarks
     if (best == null && course == null && change == null && rise == null && a == null) return null
     val tile = when {
         best != null -> Tile(Ink.Lab, "${best.percent}%", "best assessment", key = true, grades = true)
-        course != null -> Tile(Ink.Lab, "${m.bestCoursePercent}%", "best course by marks", key = true, grades = true)
+        course != null -> Tile(Ink.Lab, "${course.second}%", "best course by marks", key = true, grades = true)
         change != null -> Tile(Ink.Lab, "+$change", "points between assessments", key = true, grades = true)
         rise != null -> Tile(Ink.Lab, "+${rise.points}", "points in ${titled(rise.course)}", key = true, grades = true)
         else -> null
@@ -47,18 +55,25 @@ internal fun marksSlide(r: WrappedReport): Slide? {
             } else H("Your marks", fits(34f, 28f))
             Spacer(Modifier.weight(1f).heightIn(min = 10.dp))
             val rows = listOfNotNull(
-                course?.let { Triple("${m.bestCoursePercent}%", "Best course by marks", titled(it)) },
+                course?.let { (name, percent) -> Triple("$percent%", "Best course by marks", titled(name)) },
                 change?.let { Triple("+$it", "points between assessments, on average", rise?.let { s -> "Most in ${titled(s.course)}, up ${s.points}" }) },
                 // The biggest jump shows even when the average fell.
                 rise?.takeIf { change == null }?.let { Triple("+${it.points}", "points between assessments, your biggest jump", titled(it.course)) },
                 a?.let { all ->
-                    val full = f?.count ?: 0
-                    Triple("$full", (if (full == 1) "full mark" else "full marks") + " of ${count(all.total, "assessment")}", f?.topCourse?.takeIf { it.isNotBlank() && full > 1 }?.let { "${f.topCount} in ${titled(it)}" })
+                    // Full marks are a subset of the assessments; a count past
+                    // the total (or a top count past the full count) is drift,
+                    // not "5 full marks of 3 assessments". Missing full-marks
+                    // data is not a sourced zero either: no row, rather than
+                    // inventing "0 full marks".
+                    f?.takeIf { it.count in 0..all.total }?.let { valid ->
+                        val full = valid.count
+                        Triple("$full", (if (full == 1) "full mark" else "full marks") + " of ${count(all.total, "assessment")}", valid.topCourse?.takeIf { it.isNotBlank() && full > 1 && valid.topCount in 2..full }?.let { "${valid.topCount} in ${titled(it)}" })
+                    }
                 },
             )
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { rows.forEach { (value, line, name) -> Wide(value, line, name) } }
             if (a != null && a.byKind.isNotEmpty()) FlowRow(Modifier.fillMaxWidth().padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                a.byKind.take(if (LocalFrame.current.compact) 2 else 3).forEach { Chip("${it.count} ${genericExamLabel(it.kind)}") }
+                a.byKind.filter { it.count > 0 && it.kind.isNotBlank() }.take(if (LocalFrame.current.compact) 2 else 3).forEach { Chip("${it.count} ${genericExamLabel(it.kind)}") }
             }
         }
     }
@@ -82,16 +97,26 @@ private fun Wide(value: String, line: String, name: String?) {
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 internal fun examsSlide(r: WrappedReport): Slide? {
-    val e = r.exams?.takeIf { it.cats + it.fats > 0 } ?: return null
-    val c = r.crunch
-    val total = e.cats + e.fats
+    // Long total: two drift-scale i32 counts wrapped the Int sum negative
+    // (or to a small positive that contradicted the shapes below it), and a
+    // negative half made the headline disagree with the parts printed.
+    val e = r.exams?.takeIf { it.cats >= 0 && it.fats >= 0 && it.cats.toLong() + it.fats.toLong() > 0L } ?: return null
+    // Bounded: a drift-scale day list composed that many weighted columns
+    // (and 6dp gaps past the frame width) instead of a crunch chart.
+    // An all-zero window is not a crunch week, and a last day that is not
+    // the chart's last day would label the dots with the wrong range.
+    val c = r.crunch?.takeIf {
+        it.byDay.isNotEmpty() && it.byDay.size <= 31 && it.byDay.any { day -> day > 0 } &&
+            it.lastDay.toLong() == it.firstDay.toLong() + it.byDay.size - 1L
+    }
+    val total = e.cats.toLong() + e.fats.toLong()
     val hours = hoursRounded(e.minutes)
-    val venue = e.topVenue?.takeIf { it.isNotBlank() && it != "-" }
+    val venue = e.topVenue?.trim()?.takeIf { it.isNotEmpty() && it != "-" }
     val weekday = { d: Int -> isoWeekday(d) - 1 }
-    return Slide("exams", Ink.Danger, tiles = listOf(Tile(Ink.Danger, "$total", (if (total == 1) "exam" else "exams") + if (hours > 0) ", $hours h in halls" else "")), fixed = false) {
+    return Slide("exams", Ink.Danger, tiles = listOf(Tile(Ink.Danger, "$total", (if (total == 1L) "exam" else "exams") + if (hours > 0) ", $hours h in halls" else "")), fixed = false) {
         val ink = LocalInks.current
         Flow {
-            BigBeside("$total", fits(124f, 100f), if (total == 1) "exam\nsat" else "exams\nsat")
+            BigBeside("$total", fits(124f, 100f), if (total == 1L) "exam\nsat" else "exams\nsat")
             P(
                 listOfNotNull(
                     e.cats.takeIf { it > 0 }?.let { count(it, "internal assessment") },
@@ -123,16 +148,24 @@ internal fun examsSlide(r: WrappedReport): Slide? {
             }
             if (c != null) {
                 Label("Crunch week, ${day(c.firstDay)} to ${day(c.lastDay)}", 14f)
-                val most = c.byDay.maxOrNull()?.coerceAtLeast(1) ?: 1
-                val busiest = if (most > 1) c.byDay.indexOf(most) else -1
+                // repeat(negative) throws, and a drift-scale day count composed
+                // that many dots: clamp each day to a drawable, honest range
+                // (no real day holds more papers than this) before drawing.
+                val byDay = c.byDay.map { it.coerceIn(0, 20) }
+                val most = byDay.maxOrNull()?.coerceAtLeast(1) ?: 1
+                val busiest = if (most > 1) byDay.indexOf(most) else -1
                 BoxWithConstraints(Modifier.fillMaxWidth().weight(1f).padding(top = 8.dp).heightIn(min = 72.dp, max = 150.dp)) {
-                    val dot = minOf((maxHeight - 34.dp) / most - 6.dp, 30.dp).coerceAtLeast(12.dp)
+                    // The 4dp floor overflowed the box once most passed ~8:
+                    // dots plus 6dp gaps ran over the label and the row
+                    // below. Tighten the gap and let dots shrink instead.
+                    val gap = if (most > 6) 2.dp else 6.dp
+                    val dot = ((maxHeight - 34.dp - gap * most) / most).coerceIn(1.dp, 30.dp)
                     Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.Bottom) {
-                        c.byDay.forEachIndexed { i, n ->
+                        byDay.forEachIndexed { i, n ->
                             val on = i == busiest
                             Column(
                                 Modifier.weight(1f).then(if (on) Modifier.background(ink.shape.copy(alpha = 0.22f), MaterialTheme.shapes.extraLarge).padding(vertical = 8.dp) else Modifier.padding(vertical = 8.dp)),
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(gap),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                             ) {
                                 repeat(n) { Box(Modifier.size(dot).background(ink.shape, MaterialShapes.Cookie9Sided.toShape())) }
@@ -148,9 +181,12 @@ internal fun examsSlide(r: WrappedReport): Slide? {
             } else Spacer(Modifier.weight(1f))
             MiniRow(
                 listOfNotNull(
-                    c?.mostInADay?.takeIf { it > 1 }?.let { "$it in a day" to "${WEEKDAYS[weekday(c.mostDay)].take(3)} ${day(c.mostDay)}" },
+                    // Only if it agrees with the chart above it: a drifted
+                    // mostInADay printed "5 in a day" over single-dot days.
+                    c?.mostInADay?.takeIf { it in 2..20 && it == c.byDay.maxOrNull() && c.byDay.getOrNull(c.mostDay - c.firstDay) == it }?.let { "$it in a day" to "${WEEKDAYS[weekday(c.mostDay)].take(3)} ${day(c.mostDay)}" },
                     venue?.let { it to "most of your papers" },
-                    c?.takeIf { venue == null || it.mostInADay <= 1 }?.let { count(it.examDays, "day") to "with an exam" },
+                    // Exam days cannot outnumber the chart's dotted days.
+                    c?.takeIf { (venue == null || it.mostInADay <= 1) && it.examDays in 1..it.byDay.count { day -> day > 0 } }?.let { count(it.examDays, "day") to "with an exam" },
                 ).take(2),
                 Modifier.padding(top = 10.dp),
                 columns = 2,
@@ -162,16 +198,21 @@ internal fun examsSlide(r: WrappedReport): Slide? {
 @OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalLayoutApi::class)
 internal fun gradesSlide(r: WrappedReport): Slide? {
     val g = r.grades ?: return null
-    val s = g.sCount.takeIf { it > 0 }
-    val mix = g.mix.filter { it.count > 0 }
+    val mix = g.mix.filter { it.count > 0 && it.grade.isNotBlank() }
+    // A grade mix has a handful of kinds; a drift-scale list composed that
+    // many weighted bar segments instead of a mix.
+    if (mix.size > 12) return null
     // Long sum: each count is an i32 parse, so an Int sum of
     // drift-scale grade counts wraps negative ("-3 grades"), as
     // GradeMix's bar total already guards.
     val mixTotal = mix.sumOf { it.count.toLong() }
+    // Top grades are part of the mix: a count past its total contradicts
+    // the bar under it, so it is dropped rather than printed.
+    val s = g.sCount.takeIf { it > 0 && (mix.isEmpty() || it.toLong() <= mixTotal) }
     // Unsourced GPA semantics stay gated (see GPA_SEMANTICS_SOURCED): without a grade
     // mix there is nothing honest left to show, and credits earned are not asserted.
     if (!GPA_SEMANTICS_SOURCED && mix.isEmpty()) return null
-    val earned = if (GPA_SEMANTICS_SOURCED) r.cgpa?.creditsSemester?.takeIf { it > 0 && degreeSlide(r) == null } else null
+    val earned = if (GPA_SEMANTICS_SOURCED) r.cgpa?.creditsSemester?.takeIf { it.isFinite() && it > 0 && degreeSlide(r) == null } else null
     val tile = when {
         GPA_SEMANTICS_SOURCED -> Tile(Ink.Success, gpa(g.gpa), "GPA" + (s?.let { ", ${count(it, "top grade")}" } ?: ""), key = true, grades = true)
         s != null -> Tile(Ink.Success, "$s", if (s == 1) "top grade" else "top grades", key = true, grades = true)
@@ -202,21 +243,29 @@ internal fun gradesSlide(r: WrappedReport): Slide? {
 
 internal fun previousSlide(r: WrappedReport): Slide? {
     val p = r.previous ?: return null
-    val attendance = p.attendanceChange?.let { change -> r.attendance?.let { it.percent to change } }
-    val gpaPair = p.gpaChange?.takeIf { GPA_SEMANTICS_SOURCED && degreeSlide(r) == null }?.let { change -> r.grades?.let { it.gpa to change } }
+    // Only improvements, as the slide's wording asserts: a zero/negative or
+    // non-finite change, or a before-percent below zero, is drift.
+    val attendance = p.attendanceChange?.takeIf { it > 0 }?.let { change ->
+        r.attendance?.takeIf { it.percent in 0..100 && it.percent - change >= 0 }?.let { it.percent to change }
+    }
+    val gpaPair = p.gpaChange?.takeIf { GPA_SEMANTICS_SOURCED && it.isFinite() && it > 0 && degreeSlide(r) == null }
+        // A change past the current GPA printed a negative before-GPA,
+        // as the attendance pair above already guards.
+        ?.let { change -> r.grades?.takeIf { it.gpa.isFinite() && it.gpa - change >= 0 }?.let { it.gpa to change } }
     if (attendance == null && gpaPair == null) return null
     val tile = when {
-        attendance != null -> Tile(Ink.Success, "+${attendance.second}%", "attendance on last semester")
+        // Percentage points, not a relative percent.
+        attendance != null -> Tile(Ink.Success, "+${attendance.second} pts", "attendance on last semester")
         gpaPair != null -> Tile(Ink.Success, "+${gpa(gpaPair.second)}", "GPA on last semester", grades = true)
         else -> return null
     }
-    val then = shortName(p.semesterName)
-    val now = shortName(r.semesterName)
+    val then = shortName(p.semesterName).ifBlank { "Last semester" }
+    val now = shortName(r.semesterName).ifBlank { "This semester" }
     return Slide("last_semester", Ink.Success, grades = gpaPair != null, tiles = listOf(tile), shareable = { hide -> !hide.grades || attendance != null }, fixed = false) { c ->
         val gpaShown = gpaPair?.takeIf { !c.hide }
         val ink = LocalInks.current
         Flow {
-            Label("Better than ${p.semesterName}")
+            Label(if (p.semesterName.isBlank()) "Better than last semester" else "Better than ${p.semesterName.trim()}")
             if (attendance != null) {
                 BigBeside("+${attendance.second}", fits(120f, 96f), "points of\nattendance", headingSize = fits(28f, 24f))
             } else if (gpaShown != null) {
@@ -238,8 +287,9 @@ internal fun previousSlide(r: WrappedReport): Slide? {
                 val a = r.attendance
                 MiniRow(
                     listOfNotNull(
-                        a?.let { "${it.attended}" to "classes attended this semester" },
-                        r.streak?.let { "${it.length}" to "in a row, your longest run" } ?: r.time?.let { "${hoursRounded(it.minutes)} h" to "in class" },
+                        a?.takeIf { it.attended > 0 }?.let { "${it.attended}" to "classes attended this semester" },
+                        r.streak?.takeIf { it.length > 0 }?.let { "${it.length}" to "in a row, your longest run" }
+                            ?: r.time?.takeIf { hoursRounded(it.minutes) > 0 }?.let { "${hoursRounded(it.minutes)} h" to "in class" },
                     ),
                     Modifier.padding(top = 14.dp),
                     columns = 2,

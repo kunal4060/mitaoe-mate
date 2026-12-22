@@ -19,8 +19,8 @@ import androidx.compose.ui.unit.dp
 import mitaoemate.ui.AppTheme
 import mitaoemate.ui.Space
 import mitaoemate.ui.Tone
+import mitaoemate.ui.dayOfMonth
 import mitaoemate.ui.formatDay
-import mitaoemate.ui.isoWeekday
 import mitaoemate.ui.nums
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -50,7 +50,14 @@ internal fun PlanCalendar(
                         Text(d, Modifier.weight(1f), style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant, textAlign = TextAlign.Center)
                     }
                 }
-                val leading = isoWeekday(first) - 1
+                // firstOfMonth clamps at Int.MIN_VALUE, so `first` can
+                // sit mid-month (dom > 1) for that extreme month: offset
+                // by dom - 1 in Long throughout (as ClassCalendar's
+                // Month does), or the grid labels the 24th "1", shifts
+                // every weekday, and taps a day under the wrong number.
+                // Normal months have dom == 1 (no offset).
+                val dom = dayOfMonth(first)
+                val leading = ((first.toLong() - (dom - 1) + 3L).mod(7L)).toInt()
                 val length = daysInMonth(first)
                 for (week in 0 until (leading + length + 6) / 7) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -59,7 +66,7 @@ internal fun PlanCalendar(
                             // Long: first + n wraps past Int.MAX_VALUE for
                             // a corrupt extreme month, and the wrapped day
                             // could match a real open day and tap it.
-                            val day = (first.toLong() + n)
+                            val day = (first.toLong() + n - (dom - 1))
                                 .takeIf { it in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong() }
                                 ?.toInt()?.takeIf { n in 0 until length && it in open }
                             val usable = day != null
@@ -78,7 +85,7 @@ internal fun PlanCalendar(
                                             Modifier.clip(shape).clickable(role = Role.Button) { onTap(d) }.testTag("$tag.$d")
                                                 .semantics(mergeDescendants = true) {
                                                     contentDescription = formatDay(d, "EEEE d MMMM") +
-                                                        (labelOf(d)?.let { ", $it" } ?: "")
+                                                        (labelOf(d)?.trim()?.takeIf { it.isNotEmpty() }?.let { ", $it" } ?: "")
                                                     selected = tone != null
                                                 }
                                         } ?: Modifier.clearAndSetSemantics { },

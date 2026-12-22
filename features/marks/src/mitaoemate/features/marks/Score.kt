@@ -122,9 +122,16 @@ internal fun foldReevaluations(components: List<ComponentScore>): List<Component
 internal fun marksTotals(components: List<ComponentScore>): MarksTotals {
     val folded = foldReevaluations(components)
     val posted = folded.filter { it.posted }
+    // Sum in a listing-independent order (as the Rust core does):
+    // float addition is not associative, so the same rows permuted
+    // must not move a total by a last bit (1e16 + 1 + 1 loses both
+    // 1s; 1 + 1 + 1e16 keeps them).
+    val summed = posted.sortedWith(
+        compareBy<ComponentScore> { it.obtained!! }.thenBy { it.validMax ?: 0.0 },
+    )
     return MarksTotals(
-        obtained = posted.sumOf { it.obtained!! },
-        max = posted.sumOf { it.validMax ?: 0.0 },
+        obtained = summed.sumOf { it.obtained!! },
+        max = summed.sumOf { it.validMax ?: 0.0 },
         posted = posted.size,
         absent = folded.count { it.absent },
         components = folded.size,
@@ -147,6 +154,12 @@ private fun ComponentScore.betterThan(other: ComponentScore): Boolean {
     val mine = percent
     val theirs = other.percent
     if (mine != null && theirs != null) return mine > theirs
+    // A known share beats an unknown one (as the Rust core's
+    // better_attempt does): a posted attempt with no usable Max
+    // cannot be judged better on obtained alone — 15 with no max
+    // may be 15% — so it must not displace a known 10/20 and turn
+    // a known percent unknown.
+    if (mine != null || theirs != null) return mine != null
     return (obtained ?: Double.NEGATIVE_INFINITY) > (other.obtained ?: Double.NEGATIVE_INFINITY)
 }
 
@@ -214,7 +227,27 @@ internal val MarksCourse.totals: MarksTotals
     get() = marksTotals(componentScores)
 
 /** Band from the posted components' summed obtained/max. */
-internal val MarksCourse.displayBand: ScoreBand get() = bandOf(totals.percent)
+internal val MarksCourse.displayBand: ScoreBand get() = totals.displayBand
+
+internal val MarksTotals.displayBand: ScoreBand
+    get() {
+        val t = this
+        val percent = t.percent
+        if (percent != null) return bandOf(percent)
+        // Percent is null on overflow too: a finite max with an obtained
+        // sum past Double range (or a ratio past it) is the strongest
+        // possible score, as the component band already reads it — not
+        // "not posted". An infinite max stays unknown (the true ratio
+        // could be 50%), as does a corrupt/unknown-max course.
+        return if (t.percentKnown && t.posted > 0 &&
+            t.max.isFinite() && t.max > 0.0 && t.obtained > 0.0 &&
+            (t.obtained.isInfinite() || (t.obtained / t.max * 100.0).isInfinite())
+        ) {
+            ScoreBand.STRONG
+        } else {
+            ScoreBand.NOT_POSTED
+        }
+    }
 
 private fun bandOf(percent: Double?): ScoreBand = when {
     // A posted component whose obtained/max overflows to +Infinity is
@@ -256,14 +289,33 @@ internal fun String.baseKey(): String {
     // so its re-evaluation never folded (or folded into a stranger).
     // The Rust core's `normalized` folds the same way.
     val out = StringBuilder(stripped.length)
-    for (c in stripped) {
-        if (c.isKeyChar()) {
+    var j = 0
+    while (j < stripped.length) {
+        val c = stripped[j]
+        // A supplementary-plane letter (Deseret, CJK ext, maths
+        // alphanumerics) is a surrogate pair: neither half is a
+        // letter alone, so per-Char folding erased it and merged
+        // distinct titles, while the Rust core keeps the scalar.
+        // Keep a well-formed pair whole, as ClassHeader does.
+        val pair = c.isHighSurrogate() && j + 1 < stripped.length &&
+            stripped[j + 1].isLowSurrogate() &&
+            isSupplementaryKeyChar(c, stripped[j + 1])
+        if (pair || c.isKeyChar()) {
             out.append(c)
+            if (pair) out.append(stripped[++j])
         } else if (out.isNotEmpty() && out.last() != ' ') {
             out.append(' ')
         }
+        j++
     }
-    return out.toString().trim()
+    val key = out.toString().trim()
+    if (key.isNotEmpty()) return key
+    // A symbol-only title ("★") folds to no key at all, and an empty key
+    // never folds its re-evaluation in (foldReevaluations guards on it),
+    // double-counting the component. Fall back to the phrase-stripped
+    // title itself: "★" and "★ (Re-evaluation)" share it, distinct
+    // symbols stay distinct. A title that was only the phrase stays "".
+    return stripped.toString().trim().replace(Regex("\\s+"), " ")
 }
 
 /**
@@ -275,17 +327,44 @@ internal fun String.baseKey(): String {
  * could fold into the wrong base.
  */
 private fun Char.isKeyChar(): Boolean =
-    isLetterOrDigit() || category == CharCategory.LETTER_NUMBER || category == CharCategory.OTHER_NUMBER
+    isLetterOrDigit() || category == CharCategory.LETTER_NUMBER || category == CharCategory.OTHER_NUMBER ||
+        // Combining marks are part of the letter they shape: Rust's
+        // alphabetic includes Indic vowel signs (Other_Alphabetic), but
+        // isLetterOrDigit drops every matra/virama, so "परीक्षा" keyed as
+        // "प र क ष" and titles differing only in a matra merged into one
+        // key — a re-evaluation could fold into the wrong base.
+        category == CharCategory.NON_SPACING_MARK ||
+        category == CharCategory.COMBINING_SPACING_MARK ||
+        category == CharCategory.ENCLOSING_MARK
+
+/**
+ * Supplementary-plane alphanumeric ranges (Deseret, maths
+ * alphanumerics, CJK extensions): below the symbol/emoji planes
+ * (U+1F000+) and in the ideograph planes. Emoji pairs still fold
+ * to a space, as the Rust core folds them.
+ */
+private fun isSupplementaryKeyChar(high: Char, low: Char): Boolean {
+    val codePoint = 0x10000 + ((high.code - 0xD800) shl 10) + (low.code - 0xDC00)
+    return codePoint < 0x1F000 || codePoint in 0x20000..0x2FA1F || codePoint in 0x30000..0x323AF
+}
 
 /** End index of a "re…evaluation" phrase starting at [start], else -1. */
 private fun reevaluationEnd(lower: String, start: Int): Int {
     if (!lower.startsWith("re", start)) return -1
-    if (start > 0 && lower[start - 1].isKeyChar()) return -1
+    if (start > 0 && (lower[start - 1].isKeyChar() ||
+            (lower[start - 1].isLowSurrogate() && start > 1 &&
+                lower[start - 2].isHighSurrogate() &&
+                isSupplementaryKeyChar(lower[start - 2], lower[start - 1])))
+    ) return -1
     var i = start + 2
     while (i < lower.length && (lower[i] == ' ' || lower[i] == '-')) i++
     if (!lower.startsWith("evaluation", i)) return -1
     val end = i + "evaluation".length
-    if (end < lower.length && lower[end].isKeyChar()) return -1
+    if (end < lower.length && (lower[end].isKeyChar() ||
+            (lower[end].isHighSurrogate() && end + 1 < lower.length &&
+                lower[end + 1].isLowSurrogate() &&
+                isSupplementaryKeyChar(lower[end], lower[end + 1])))
+    ) return -1
     return end
 }
 

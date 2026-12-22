@@ -2,6 +2,7 @@ package mitaoemate.features.profile
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import kotlinx.coroutines.launch
 import mitaoemate.core.Profile
 import mitaoemate.data.AppScope
@@ -59,17 +60,33 @@ internal enum class ErpPhotoAutoApplyDecision {
  */
 internal fun erpPhotoFingerprint(photo: String?): Long? {
     if (photo.isNullOrBlank()) return null
+    // Bounded work: this runs in composition, and a max-size photo is ~22M
+    // base64 chars — hashing every one on the main thread janked the screen
+    // for a value that only gates one attempt. Beyond the cap, head+tail
+    // plus the total length stand in for the whole.
+    val sampled = if (photo.length <= MAX_FINGERPRINT_CHARS) photo
+        else photo.substring(0, MAX_FINGERPRINT_CHARS / 2) +
+            photo.substring(photo.length - MAX_FINGERPRINT_CHARS / 2)
     // FNV-1a 64 over the non-whitespace characters, length mixed in last.
     var hash = -3750763034362895579L
     var length = 0L
-    for (char in photo) {
+    for (char in sampled) {
         if (char.isWhitespace()) continue
         hash = (hash xor char.code.toLong()) * 1099511628211L
         length++
     }
-    if (length == 0L) return null
-    return (hash xor length) * 1099511628211L
+    if (length == 0L) {
+        // Non-blank photo whose sampled ends are all whitespace: still a
+        // delivered photo, not the placeholder.
+        return if (sampled === photo) null
+            else (hash xor photo.length.toLong()) * 1099511628211L
+    }
+    val total = if (sampled === photo) 0L else photo.length.toLong()
+    return (hash xor length xor total) * 1099511628211L
 }
+
+/** Cap on characters hashed for one fingerprint; see [erpPhotoFingerprint]. */
+private const val MAX_FINGERPRINT_CHARS = 262_144
 
 /**
  * The auto-apply gate for one synced profile, judged from plain values so
@@ -88,7 +105,7 @@ internal fun erpPhotoAutoApplyDecision(
     username.isNullOrBlank() -> ErpPhotoAutoApplyDecision.RefusedSignedOut
     // The demo username refuses even if the standing flag lags it, matching
     // the account screens' demo check.
-    demo || username.equals(DEMO_USERNAME, ignoreCase = true) -> ErpPhotoAutoApplyDecision.RefusedDemo
+    demo || username?.trim().equals(DEMO_USERNAME, ignoreCase = true) -> ErpPhotoAutoApplyDecision.RefusedDemo
     fingerprint == null -> ErpPhotoAutoApplyDecision.Placeholder
     hasAvatar -> ErpPhotoAutoApplyDecision.AvatarAlreadySet
     alreadyAttempted -> ErpPhotoAutoApplyDecision.AlreadyAttempted
@@ -107,15 +124,15 @@ internal class ErpPhotoAutoApplyGate {
     private var observedUsername: String? = null
 
     fun alreadyAttempted(username: String, fingerprint: Long): Boolean =
-        (username.lowercase() to fingerprint) in attempted
+        (username.trim().lowercase() to fingerprint) in attempted
 
     fun markAttempted(username: String, fingerprint: Long) {
-        attempted += username.lowercase() to fingerprint
+        attempted += username.trim().lowercase() to fingerprint
     }
 
     /** Forgets one student's attempts (their sign-out/switch teardown). */
     fun forget(username: String) {
-        attempted.removeAll { it.first == username.lowercase() }
+        attempted.removeAll { it.first == username.trim().lowercase() }
     }
 
     /**
@@ -128,7 +145,7 @@ internal class ErpPhotoAutoApplyGate {
      */
     fun observeAccount(username: String?, demo: Boolean): Boolean {
         val previous = observedUsername
-        val current = username?.takeIf { it.isNotBlank() && !demo && !it.equals(DEMO_USERNAME, ignoreCase = true) }
+        val current = username?.trim()?.takeIf { it.isNotEmpty() && !demo && !it.equals(DEMO_USERNAME, ignoreCase = true) }
         observedUsername = current
         if (previous == null || previous.equals(current, ignoreCase = true)) return false
         forget(previous)
@@ -169,12 +186,9 @@ private object ErpPhotoAutoApplyState {
  *
  * [applyErpPhoto] is the design module's avatar seam — the same save the
  * avatar menu's "Use ERP photo" runs, with its size/decode caps, owner and
- * demo checks, and generation token. It is injected because that seam
- * (`rememberSaveErpAvatar` + `AvatarPhoto.beginChange`) is currently
- * `internal` to design and unreachable from this feature; until design
- * exposes a public wrapper (`suspend (String) -> Unit` over base64), the
- * caller passes null and the placeholder stands, exactly as it does until
- * the real photo element is confirmed. Nothing here downloads a photo or
+ * demo checks, and generation token — injected as design's public
+ * `rememberApplyErpPhoto` wrapper. A null seam (no caller passes one today)
+ * leaves the placeholder standing. Nothing here downloads a photo or
  * records one: the bytes go straight to the seam, and logs carry no photo,
  * fingerprint, or username.
  */
@@ -188,8 +202,10 @@ internal fun ErpPhotoAutoApply(
     val username = account.username
     val demo = account.demo
     val photo: String? = profile.photo
-    val fingerprint = erpPhotoFingerprint(photo)
-    val hasAvatar = Settings.current.avatarPath != null
+    val fingerprint = remember(photo) { erpPhotoFingerprint(photo) }
+    // A blank stored path is no avatar (nothing renders from it); treating
+    // it as set blocked auto-apply forever behind the placeholder.
+    val hasAvatar = !Settings.current.avatarPath.isNullOrBlank()
     LaunchedEffect(username, demo, fingerprint, hasAvatar, synced, applyErpPhoto) {
         ErpPhotoAutoApplyState.ensureWatching()
         val gate = ErpPhotoAutoApplyState.gate
@@ -216,15 +232,22 @@ internal fun ErpPhotoAutoApply(
         // same photo must not fire the seam twice, and a failed save is
         // not retried until the photo or account changes.
         gate.markAttempted(owner, fingerprint ?: return@LaunchedEffect)
-        attempt {
-            flow("profile.photo.auto") { id ->
-                applyErpPhoto(bytes)
-                Log.info("ui.profile", "photo auto-applied from ERP", id)
+        // On AppScope, not this effect: leaving the screen, or a refresh
+        // flipping `synced` off mid-decode, cancels the effect — and with
+        // the attempt already marked, that cancellation silently spent the
+        // one attempt without ever applying. The seam's owner/demo checks
+        // still refuse a save whose account moved on underneath it.
+        AppScope.launch {
+            attempt {
+                flow("profile.photo.auto") { id ->
+                    applyErpPhoto(bytes)
+                    Log.info("ui.profile", "photo auto-applied from ERP", id)
+                }
+            }.onFailure {
+                // Background work: no toast, the initials placeholder stands and
+                // the menu's manual "Use ERP photo" remains available.
+                Log.warn("ui.profile", "erp photo auto-apply failed: ${it::class.simpleName}")
             }
-        }.onFailure {
-            // Background work: no toast, the initials placeholder stands and
-            // the menu's manual "Use ERP photo" remains available.
-            Log.warn("ui.profile", "erp photo auto-apply failed: ${it::class.simpleName}")
         }
     }
 }

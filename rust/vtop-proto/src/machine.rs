@@ -18,11 +18,21 @@
 use crate::error::{VtopError, VtopResult};
 use crate::http::{Request, Response, vtop_outage_error};
 
-/// What a machine wants next.
-#[derive(Debug)]
+/// What a machine wants next. `Debug` never shows a `Done` value: it can
+/// be a whole signed-in page, CSRF token and all.
 pub enum Step<T> {
     Send(Request),
     Done(VtopResult<T>),
+}
+
+impl<T> std::fmt::Debug for Step<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Send(request) => f.debug_tuple("Send").field(request).finish(),
+            Self::Done(Ok(_)) => f.write_str("Done(Ok(..))"),
+            Self::Done(Err(error)) => f.debug_tuple("Done").field(&Err::<(), _>(error)).finish(),
+        }
+    }
 }
 
 /// One page or action, driven to completion by [`Step`]s.
@@ -73,7 +83,9 @@ pub struct Signed {
 
 impl Signed {
     pub fn url(&self, path: &str) -> String {
-        format!("{}{path}", self.base_url)
+        // `base_url` is a public field; a trailing slash on it must not
+        // turn every path into `//vtop/…`.
+        format!("{}{path}", self.base_url.trim_end_matches('/'))
     }
 }
 
@@ -144,6 +156,11 @@ pub fn signed_page(response: &Response) -> VtopResult<String> {
             }
             Ok(html)
         }
+        // Rate-limited is not a dead session: re-signing in at once only
+        // makes it worse.
+        429 => Err(VtopError::VtopUnavailable(
+            "VTOP is busy right now. Please try again in a bit.".into(),
+        )),
         400..=499 => Err(VtopError::SessionExpired),
         status => Err(VtopError::VtopServerError(format!(
             "VTOP returned HTTP {status}"
@@ -153,7 +170,10 @@ pub fn signed_page(response: &Response) -> VtopResult<String> {
 
 /// VTOP returns HTTP 200 with a `#msgBox` modal when a menu endpoint moved or
 /// was turned off ("This menu is not available at present!!!"). Failing here
-/// keeps parsers from overwriting cached data with an empty page.
+/// keeps parsers from overwriting cached data with an empty page. Only that
+/// message fails the page: the same modal carries other information (an
+/// action's confirmation, say), and failing those pages would report an
+/// action that went through as an error and invite a duplicate retry.
 fn unavailable_menu_message(html: &str) -> Option<String> {
     if !html.contains("msgBoxInfoText") {
         return None;
@@ -161,7 +181,9 @@ fn unavailable_menu_message(html: &str) -> Option<String> {
     let el =
         crate::parser::html::find_first(html, |_, attrs| attrs.eq_attr("id", "msgBoxInfoText"))?;
     let text = crate::parser::word_text(el.inner);
-    (!text.is_empty()).then_some(text)
+    text.to_ascii_lowercase()
+        .contains("not available")
+        .then_some(text)
 }
 
 /// Whether `url` (absolute, scheme-relative or a path) is VTOP's login page.
@@ -236,6 +258,23 @@ mod tests {
             signed_page(&answer(500, page, None)),
             Err(VtopError::VtopServerError(_))
         ));
+        assert!(matches!(
+            signed_page(&answer(429, page, None)),
+            Err(VtopError::VtopUnavailable(_))
+        ));
+    }
+
+    #[test]
+    fn step_debug_never_shows_the_done_value() {
+        // A Done page carries the CSRF token; Debug must not.
+        let step: Step<String> = Step::Done(Ok("<input name=_csrf value=secret>".into()));
+        assert_eq!(format!("{step:?}"), "Done(Ok(..))");
+        let signed = Signed {
+            base_url: "https://vtop.example/".into(),
+            csrf: "c".into(),
+            registration_number: "22BCE0001".into(),
+        };
+        assert_eq!(signed.url("/vtop/content"), "https://vtop.example/vtop/content");
     }
 
     #[test]
@@ -282,6 +321,14 @@ mod tests {
                 "This menu is not available at present!!!".into()
             ))
         );
+        // The same modal carrying a confirmation is not a dead menu: the
+        // page (and the action it confirms) stands.
+        let confirmed = Response {
+            body: br#"<div class="modal" id="msgBox"><span id="msgBoxInfoText">Request submitted successfully</span></div>"#
+                .to_vec(),
+            ..response
+        };
+        assert!(signed_page(&confirmed).is_ok());
     }
 
     #[test]

@@ -61,7 +61,7 @@ internal fun PaperContainerImpl(
     } else {
         inkLine(scheme, dark, ink).copy(alpha = if (role == SurfaceRole.Panel) 0.62f else 0.85f)
     }
-    val edgeWidth = inkWidth(
+    val rawEdgeWidth = inkWidth(
         design,
         when (role) {
             SurfaceRole.Card, SurfaceRole.Dialog, SurfaceRole.Toast -> 1.1f
@@ -70,6 +70,10 @@ internal fun PaperContainerImpl(
             SurfaceRole.TopBar, SurfaceRole.Input -> 0.8f
         } * if (borderColor != null) 1.15f else 1f,
     )
+    // An explicit borderColor is a caller decision (error, selection): the
+    // global border scale at zero must not silently drop it, as StampBadge
+    // below already honours it.
+    val edgeWidth = if (borderColor != null) rawEdgeWidth.coerceAtLeast(0.6.dp) else rawEdgeWidth
     val sheetBelow = if (dark) {
         Color.Black.copy(alpha = 0.42f * design.config.shadowScaleSafe.coerceAtMost(1.5f))
     } else {
@@ -131,11 +135,15 @@ internal fun PaperContainerImpl(
                 shadePath.close()
             }
             onDrawBehind {
-                if (ruled) {
+                // gap 0 (zero density) or an unbounded/huge height would
+                // loop forever drawing ruling lines.
+                if (ruled && gap > 0f && size.width.isFinite() && size.height.isFinite()) {
                     var y = first
-                    while (y < size.height - hair) {
+                    var linesDrawn = 0
+                    while (y < size.height - hair && linesDrawn < 2_000) {
                         drawLine(rule, Offset(0f, y), Offset(size.width, y), hair)
                         y += gap
+                        linesDrawn++
                     }
                     val mx = if (rtl) size.width - marginX else marginX
                     drawLine(margin, Offset(mx, 0f), Offset(mx, size.height), 1.dp.toPx())
@@ -246,7 +254,10 @@ internal fun RuledHeaderImpl(modifier: Modifier) {
     val starPath = remember { Path() }
 
     Canvas(modifier.fillMaxWidth().height(6.dp)) {
-        if (size.width <= 0f) return@Canvas
+        // The margin tick sits 26dp from the start edge and Canvas does not
+        // clip: on a narrower strip it (and the star dots) would paint
+        // outside the header bounds over neighbouring UI.
+        if (size.width < 32.dp.toPx()) return@Canvas
         val inset = 16.dp.toPx()
         val cx = size.width / 2f
         val cy = size.height / 2f

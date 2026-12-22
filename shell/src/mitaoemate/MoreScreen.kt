@@ -245,10 +245,12 @@ internal fun appVersionLabel(rawName: String, code: Long): String? {
     // zero-width marks in place (a name of only those rendered as an invisible
     // version, and "unspecified" plus a ZWSP slipped the placeholder check below),
     // left Unicode spaces uncollapsed, and kept unpaired low surrogates.
+    // One combined trim, as in wrappedSemesterName: trimming spaces first, then a cut
+    // surrogate pair's high half, left the space before that pair in place, so the
+    // label rendered with a double space before the code.
     val name = collapseDisplayText(rawName)
         .take(32)
-        .trimEnd()
-        .trimEnd { it.isHighSurrogate() }
+        .trimEnd { it.isWhitespace() || it.isHighSurrogate() }
     if (name.isEmpty() || name.equals("unspecified", ignoreCase = true)) return null
     return if (code in 1L until Long.MAX_VALUE) "$name ($code)" else name
 }

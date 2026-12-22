@@ -9,7 +9,7 @@ pub enum InviteFailureKind {
     Offline,
     /// Trying again may work.
     Retry,
-    /// Only a new VTOP sign-in helps: the saved one no longer works.
+    /// Only a new ERP sign-in helps: the saved one no longer works.
     SignInAgain,
 }
 
@@ -136,7 +136,12 @@ pub fn next(phase: AppPhase, event: SessionEvent) -> AppPhase {
         },
         SessionEvent::Account { user } => match phase {
             AppPhase::BootFailed { .. } => phase,
-            _ => match user {
+            // A blank username is nobody signed in, never a signed-in
+            // phase with an empty identity.
+            _ => match user
+                .map(|user| user.trim().to_owned())
+                .filter(|user| !user.is_empty())
+            {
                 None => AppPhase::SignedOut,
                 Some(incoming) => {
                     // The same student (their status changed): where they are stays.
@@ -528,6 +533,24 @@ mod tests {
             }
         ));
         assert_eq!(AppPhase::SignedOut, next(revoked, out()));
+        // A blank account is signed out; a padded spelling of the same
+        // student does not restart their phase.
+        assert_eq!(
+            AppPhase::SignedOut,
+            next(
+                AppPhase::Ready { user: "u".into() },
+                SessionEvent::Account {
+                    user: Some("   ".into())
+                }
+            )
+        );
+        assert_eq!(
+            AppPhase::Ready { user: "u".into() },
+            next(
+                AppPhase::Ready { user: "u".into() },
+                account("  U  ")
+            )
+        );
         // SignedOut ignores AccessGate.
         assert_eq!(
             AppPhase::SignedOut,

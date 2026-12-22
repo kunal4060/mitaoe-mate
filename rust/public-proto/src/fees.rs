@@ -29,8 +29,8 @@ use std::collections::HashSet;
 use serde::{Deserialize, Serialize};
 
 use crate::common::{
-    SourceStamp, academic_year_start, check_row_width, format_inr, is_iso_date, is_safe_https_url,
-    opt_cell, parse_rupees_to_paise, require_cell, source_stamp, split_feed,
+    SourceStamp, academic_year_start, check_row_width, duplicate_key, format_inr, is_iso_date,
+    is_safe_https_url, opt_cell, parse_rupees_to_paise, require_cell, source_stamp, split_feed,
 };
 use crate::error::{PublicError, PublicResult};
 
@@ -177,6 +177,8 @@ impl FeeStructure {
                         '\u{061c}'
                             | '\u{180e}'
                             | '\u{200b}'..='\u{200f}'
+                            | '\u{2028}'
+                            | '\u{2029}'
                             | '\u{202a}'..='\u{202e}'
                             | '\u{2060}'..='\u{2064}'
                             | '\u{2066}'..='\u{2069}'
@@ -186,6 +188,13 @@ impl FeeStructure {
             || self
                 .source
                 .source_url
+                .as_deref()
+                .is_some_and(|url| !is_safe_https_url(url))
+            // The scholarships link-out is validated by the parser;
+            // a corrupt copy must not carry a payment/unsafe URL
+            // past an estimate that vouches for the structure.
+            || self
+                .scholarships_url
                 .as_deref()
                 .is_some_and(|url| !is_safe_https_url(url))
         {
@@ -208,10 +217,31 @@ impl FeeStructure {
         // Duplicate matching categories (parser-refused, but possible
         // in a corrupt deserialised structure) are ambiguous: never
         // silently resolve to the first row's amount.
-        let mut matches = self
-            .categories
-            .iter()
-            .filter(|c| c.category.eq_ignore_ascii_case(category.trim()));
+        // Whitespace-collapsed compare, as the parser's duplicate
+        // guard now keys: a category printed with extraction
+        // double-spacing must still match its single-spaced query,
+        // and two corrupt rows differing only in spacing are the
+        // ambiguous duplicate the check below refuses. Word-wise,
+        // so a corrupt over-long category name is never copied to
+        // compare it.
+        let wanted: Vec<&str> = category.split_whitespace().collect();
+        let mut matches = self.categories.iter().filter(|c| {
+            // An empty query matches nothing: it used to match a
+            // corrupt whitespace-only category name and estimate
+            // from it. Word compare is Unicode case-insensitive,
+            // as the parser's duplicate key already is: an
+            // ASCII-only compare missed `CAFÉ` for `café` while
+            // the duplicate guard treated them as one category.
+            if wanted.is_empty() {
+                return false;
+            }
+            let mut words = c.category.split_whitespace();
+            wanted.iter().all(|word| {
+                words
+                    .next()
+                    .is_some_and(|printed| eq_unicode_lowercase(printed, word))
+            }) && words.next().is_none()
+        });
         let row = matches.next().ok_or_else(|| {
             // Errors are displayed/logged: joining every listed name
             // poured the whole (feed-controlled, up to 10k rows of
@@ -284,6 +314,21 @@ impl FeeStructure {
     }
 }
 
+/// Unicode case-insensitive equality without allocating a
+/// lower-cased copy of either side (a corrupt category name is
+/// not length-capped).
+fn eq_unicode_lowercase(a: &str, b: &str) -> bool {
+    let mut a_chars = a.chars().flat_map(char::to_lowercase);
+    let mut b_chars = b.chars().flat_map(char::to_lowercase);
+    loop {
+        match (a_chars.next(), b_chars.next()) {
+            (None, None) => return true,
+            (Some(x), Some(y)) if x == y => {}
+            _ => return false,
+        }
+    }
+}
+
 /// Parses a published fee structure. Refuses: no source/date stamp, no
 /// printed total, components that do not sum to the printed total (a
 /// structure that does not add up is shown to nobody), and category
@@ -333,7 +378,7 @@ pub fn parse_fee_structure(text: &str, fetched_at_unix: u64) -> PublicResult<Fee
                         ),
                     )
                 })?;
-                if !seen_components.insert(name.to_ascii_lowercase()) {
+                if !seen_components.insert(duplicate_key(&name)) {
                     return Err(PublicError::validation(
                         FEED,
                         format!("component {:?} is listed twice", bounded_name(&name)),
@@ -370,7 +415,7 @@ pub fn parse_fee_structure(text: &str, fetched_at_unix: u64) -> PublicResult<Fee
                     })?),
                     None => None,
                 };
-                if !seen_categories.insert(category.to_ascii_lowercase()) {
+                if !seen_categories.insert(duplicate_key(&category)) {
                     return Err(PublicError::validation(
                         FEED,
                         format!("category {:?} is listed twice", bounded_name(&category)),
@@ -485,6 +530,8 @@ fn bounded_name(name: &str) -> String {
                     '\u{061c}'
                         | '\u{180e}'
                         | '\u{200b}'..='\u{200f}'
+                        | '\u{2028}'
+                        | '\u{2029}'
                         | '\u{202a}'..='\u{202e}'
                         | '\u{2060}'..='\u{2064}'
                         | '\u{2066}'..='\u{2069}'
@@ -618,6 +665,13 @@ mod tests {
         let mut structure = parse_fee_structure(&body(Some("2026-27")), 0).expect("parses");
         structure.source.source_url = Some("javascript:alert(1)".to_string());
         assert!(structure.estimate("Open").is_err(), "unsafe source url");
+
+        let mut structure = parse_fee_structure(&body(Some("2026-27")), 0).expect("parses");
+        structure.scholarships_url = Some("https://example.invalid/pay".to_string());
+        assert!(
+            structure.estimate("Open").is_err(),
+            "payment scholarships url"
+        );
 
         // `Published:` is mandatory for fees and the source label is
         // guarded in the parser; a corrupt copy missing either must
@@ -754,6 +808,52 @@ mod tests {
             "bounded error, got {} bytes",
             error.len()
         );
+    }
+
+    #[test]
+    fn double_spaced_category_is_one_category() {
+        // Extraction double-spacing bypassed the duplicate guard
+        // (two rows, first silently wins) and missed the
+        // single-spaced estimate query for the printed row.
+        let duplicate = parse_fee_structure(
+            "Source: Mock fee structure [MOCK]\nPublished: 2026-04-01\n\
+             Total: 1000\ncategory | Open  Category | 1000 | |\n\
+             category | Open Category | 500 | |\n",
+            0,
+        );
+        assert!(duplicate.is_err(), "double-spaced duplicate refused");
+
+        let structure = parse_fee_structure(
+            "Source: Mock fee structure [MOCK]\nPublished: 2026-04-01\n\
+             Total: 1000\ncategory | Open  Category | 1000 | |\n",
+            0,
+        )
+        .expect("parses");
+        assert_eq!(
+            structure
+                .estimate("open category")
+                .expect("estimate")
+                .amount_paise,
+            100_000
+        );
+    }
+
+    #[test]
+    fn estimate_category_match_is_unicode_and_empty_matches_nothing() {
+        let mut structure = parse_fee_structure(&body(None), 0).expect("parses");
+        structure.categories[0].category = "Mock CAFÉ".to_string();
+        assert_eq!(
+            structure
+                .estimate("mock café")
+                .expect("unicode case-insensitive match")
+                .amount_paise,
+            100_000
+        );
+        // An empty query must not resolve to a corrupt
+        // whitespace-only category row.
+        structure.categories[0].category = "   ".to_string();
+        assert!(structure.estimate("").is_err(), "empty category query");
+        assert!(structure.estimate("   ").is_err(), "blank category query");
     }
 
     #[test]

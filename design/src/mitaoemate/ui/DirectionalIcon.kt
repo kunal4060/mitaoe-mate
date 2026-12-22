@@ -29,7 +29,14 @@ fun ImageVector.autoMirrored(): ImageVector {
     // PlatformLock, not synchronized: this is common code and synchronized is
     // JVM-only, so the iOS targets would not compile.
     return withPlatformLock(mirroredCacheLock) {
-        mirroredCache[this]?.let { return@withPlatformLock it }
+        // Refresh recency on a hit (remove + reinsert moves it to the
+        // newest end): eviction below takes the first key, so without
+        // this the earliest-inserted glyph — a hot chevron — was the
+        // first evicted and rebuilt under the lock on its next frame.
+        mirroredCache.remove(this)?.let {
+            mirroredCache[this] = it
+            return@withPlatformLock it
+        }
         // Evict only the oldest entry: clearing the whole cache for one new glyph
         // made the next frame rebuild every hot mirrored icon (chevrons included)
         // under the lock, a jank spike for a single cache miss.

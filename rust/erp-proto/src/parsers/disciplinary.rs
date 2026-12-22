@@ -397,6 +397,8 @@ impl TableBuilder {
 struct Scanner {
     tables: Vec<Table>,
     open: Vec<TableBuilder>,
+    elem_stack: Vec<(String, bool)>,
+    hidden_depth: usize,
     first_disciplinary_text: Option<usize>,
     total_cells: usize,
     total_rows: usize,
@@ -404,10 +406,18 @@ struct Scanner {
 
 impl Scanner {
     fn text(&mut self, chunk: &str, at: usize) -> Result<(), RealFail> {
-        if chunk.is_empty() {
+        self.text_inner(chunk, at, true)
+    }
+
+    /// `landmark` is false for control values (an input's `value`
+    /// attribute): a search box prefilled "disciplinary" is not
+    /// the tab label/heading the grid selection anchors on.
+    fn text_inner(&mut self, chunk: &str, at: usize, landmark: bool) -> Result<(), RealFail> {
+        if chunk.is_empty() || self.hidden_depth > 0 {
             return Ok(());
         }
-        if self.first_disciplinary_text.is_none() && contains_ci(chunk, "disciplinary") {
+        if landmark && self.first_disciplinary_text.is_none() && contains_ci(chunk, "disciplinary")
+        {
             self.first_disciplinary_text = Some(at);
         }
         let decoded = decode_entities(chunk);
@@ -559,11 +569,37 @@ fn contains_ci(haystack: &str, needle: &str) -> bool {
         .any(|window| window.eq_ignore_ascii_case(needle))
 }
 
+fn is_hidden_attrs(attrs: &Attrs) -> bool {
+    if attrs.get("hidden").is_some() {
+        return true;
+    }
+    if let Some(style) = attrs.get("style") {
+        let compact: String = style
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .map(|c| c.to_ascii_lowercase())
+            .collect();
+        if compact.contains("display:none") || compact.contains("visibility:hidden") {
+            return true;
+        }
+    }
+    attrs.get("class").is_some_and(|class| {
+        class.split_whitespace().any(|token| {
+            matches!(
+                token.to_ascii_lowercase().as_str(),
+                "d-none" | "sr-only" | "visually-hidden" | "hidden"
+            )
+        })
+    })
+}
+
 fn scan_page(html: &str) -> Result<ScannedPage, RealFail> {
     let bytes = html.as_bytes();
     let mut scanner = Scanner {
         tables: Vec::new(),
         open: Vec::new(),
+        elem_stack: Vec::new(),
+        hidden_depth: 0,
         first_disciplinary_text: None,
         total_cells: 0,
         total_rows: 0,
@@ -614,9 +650,60 @@ fn scan_page(html: &str) -> Result<ScannedPage, RealFail> {
         let tag = tail.get(..tag_len).unwrap_or_default();
         let (name, attrs) = parse_tag(tag);
         index += tag_len;
+        const VOID: [&str; 14] = [
+            "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param",
+            "source", "track", "wbr",
+        ];
         if closing {
-            handle_close(&mut scanner, &name);
+            let was_hidden = scanner.hidden_depth > 0;
+            if let Some(position) = scanner
+                .elem_stack
+                .iter()
+                .rposition(|(tag, _)| *tag == name)
+            {
+                scanner.hidden_depth -= scanner
+                    .elem_stack
+                    .get(position..)
+                    .unwrap_or_default()
+                    .iter()
+                    .filter(|(_, hidden)| *hidden)
+                    .count();
+                scanner.elem_stack.truncate(position);
+            }
+            if !was_hidden {
+                handle_close(&mut scanner, &name);
+            }
             continue;
+        }
+        // Hidden content is not printed content: a hidden grid
+        // must not candidate, and hidden rows are not records.
+        // Raw-text/select/textarea bodies are still skipped or
+        // gated by `text` below, so they need no stack entry.
+        let rawish = matches!(
+            name.as_str(),
+            "script" | "style" | "title" | "xmp" | "iframe" | "noembed" | "noframes" | "template"
+                | "noscript" | "textarea" | "select"
+        );
+        if !rawish {
+            let self_hidden = is_hidden_attrs(&attrs);
+            if scanner.hidden_depth > 0 || self_hidden {
+                if !VOID.contains(&name.as_str()) {
+                    if scanner.elem_stack.len() >= 512 {
+                        return Err(drift("element nesting exceeds parser cap"));
+                    }
+                    scanner.elem_stack.push((name.clone(), self_hidden));
+                    if self_hidden {
+                        scanner.hidden_depth += 1;
+                    }
+                }
+                continue;
+            }
+            if !VOID.contains(&name.as_str()) {
+                if scanner.elem_stack.len() >= 512 {
+                    return Err(drift("element nesting exceeds parser cap"));
+                }
+                scanner.elem_stack.push((name.clone(), false));
+            }
         }
         match name.as_str() {
             // Raw-text content is not page content: a table drawn in
@@ -624,7 +711,8 @@ fn scan_page(html: &str) -> Result<ScannedPage, RealFail> {
             // content can be a cell value, so it is captured.
             // A self-closing slash does not close these in HTML:
             // <script/> still swallows raw text to </script>.
-            "script" | "style" | "title" | "xmp" | "iframe" | "noembed" | "noframes" => {
+            "script" | "style" | "title" | "xmp" | "iframe" | "noembed" | "noframes"
+            | "template" | "noscript" => {
                 index = skip_raw_text(html, index, &name)?;
             }
             "textarea" => {
@@ -665,14 +753,31 @@ fn scan_page(html: &str) -> Result<ScannedPage, RealFail> {
             }
             "br" => scanner.text(" ", index)?,
             "input" => {
-                // A read-only textbox prints its value in the cell;
-                // hidden fields are form state, not printed data.
-                let hidden = attrs
-                    .get("type")
-                    .is_some_and(|kind| kind.eq_ignore_ascii_case("hidden"));
-                if !hidden && let Some(value) = attrs.get("value") {
+                // A read-only textbox prints its value in the cell.
+                // Only text-like inputs carry printed data: hidden
+                // fields are form state, a password value is a
+                // credential, and checkbox/radio/button/file values
+                // are control state — none may reach a record.
+                let text_like = attrs.get("type").is_none_or(|kind| {
+                    [
+                        "text",
+                        "search",
+                        "tel",
+                        "url",
+                        "email",
+                        "number",
+                        "date",
+                        "month",
+                        "week",
+                        "time",
+                        "datetime-local",
+                    ]
+                    .iter()
+                    .any(|text| kind.trim().eq_ignore_ascii_case(text))
+                });
+                if text_like && let Some(value) = attrs.get("value") {
                     let value = value.to_string();
-                    scanner.text(&value, index)?;
+                    scanner.text_inner(&value, index, false)?;
                 }
             }
             _ => {}
@@ -900,17 +1005,16 @@ fn parse_tag(tag: &str) -> (String, Attrs) {
             }
         }
         let wanted = [
-            "id", "class", "name", "title", "colspan", "rowspan", "type", "value",
+            "id", "class", "name", "title", "colspan", "rowspan", "type", "value", "hidden",
+            "style",
         ]
         .iter()
         .any(|key| attr_name.eq_ignore_ascii_case(key));
-        if wanted
-            && attrs.get(&attr_name.to_ascii_lowercase()).is_none()
-            && let Some(value) = value
-        {
-            attrs
-                .entries
-                .push((attr_name.to_ascii_lowercase(), decode_entities(value)));
+        if wanted && attrs.get(&attr_name.to_ascii_lowercase()).is_none() {
+            attrs.entries.push((
+                attr_name.to_ascii_lowercase(),
+                decode_entities(value.unwrap_or_default()),
+            ));
         }
     }
     (name, attrs)

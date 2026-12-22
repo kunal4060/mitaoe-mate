@@ -9,11 +9,14 @@ import androidx.appfunctions.AppFunctionServiceEntryPoint
 import androidx.compose.runtime.*
 import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.Sparkles
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import mitaoemate.core.AssistantAsk
 import mitaoemate.core.SettingChange
 import mitaoemate.data.AppCore
+import mitaoemate.data.AppScope
 import mitaoemate.data.Settings
 import mitaoemate.observability.Log
 import mitaoemate.observability.flow
@@ -134,7 +137,20 @@ abstract class AssistantFunctions : AppFunctionService() {
 
     /** Rust's answer to [ask] (none: "null") from the app's cache, off the main thread; refused while the setting is off. */
     private suspend fun read(name: String, ask: suspend () -> AssistantAsk?): String = flow("assistant.$name") { f ->
-        Settings.load(applicationContext)
+        // ensureLoaded, not the synchronous load(): load blocks on the gate's init
+        // lock with no bound when a detached load is already in flight (a hung
+        // initializer then hangs the assistant call forever), and rethrows a
+        // poisoned load's Error raw. ensureLoaded is bounded by the gate's 15 s;
+        // a failure is a plain error to the assistant, never a permission refusal
+        // (the setting's real value is unknown) and never the default-off guess.
+        try {
+            Settings.ensureLoaded(applicationContext)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            Log.warn("assistant", "settings unavailable: ${e::class.simpleName}", f)
+            error("MITAOE Mate settings unavailable")
+        }
         if (!Settings.current.assistant) {
             Log.info("assistant", "refused: off", f)
             throw AppFunctionPermissionRequiredException("Turn on Assistant in MITAOE Mate settings first.")
@@ -165,13 +181,29 @@ abstract class AssistantFunctions : AppFunctionService() {
 @Composable
 fun AssistantSetting() {
     if (android.os.Build.VERSION.SDK_INT < 36) return
-    val scope = rememberCoroutineScope()
     val haptics = rememberHaptics()
-    val onNow = Settings.current.assistant
+    // Pending tap shown at once (CalendarSync's pattern): the write is async,
+    // so without it a quick second tap read the pre-toggle value and repeated
+    // the first tap instead of toggling back — for a consent switch, that
+    // could leave Assistant on after the student tapped it off. Cleared when
+    // the saved value catches up, or at once if the write fails / already
+    // holds the target (saved then never changes to clear it).
+    var pending by remember { mutableStateOf<Boolean?>(null) }
+    val saved = Settings.current.assistant
+    LaunchedEffect(saved) { if (pending == saved) pending = null }
+    val onNow = pending ?: saved
     val set = { on: Boolean ->
-        Settings.set(SettingChange.Assistant(on))
         haptics.toggle(on)
-        scope.logAction("settings.assistant", "ui.settings", "assistant ${if (on) "on" else "off"}")
+        pending = on
+        AppScope.launch {
+            if (!Settings.apply(SettingChange.Assistant(on))) {
+                if (pending == on) pending = null
+                Log.warn("assistant", "toggle write failed: setting unchanged")
+                return@launch
+            }
+            if (pending == on && Settings.current.assistant == on) pending = null
+            AppScope.logAction("settings.assistant", "ui.settings", "assistant ${if (on) "on" else "off"}")
+        }
     }
     ListGroup("Assistant", footer = "Uses only data saved on your phone and can't change anything on ERP. Works with supported assistants like Gemini.") {
         GroupItem(

@@ -298,9 +298,14 @@ object LiveUpdates {
                 val kinds = drawable.filter { settings.liveUpdateEnabled(it) }.ifEmpty { drawable }
                 fun slot(start: Int, name: String, block: String, room: String, code: String) = ClassSlot(0, start, start + 50, "", name, ClassKind.THEORY, room, block, code, "", null)
                 // Isolated: one kind's posting throw must not hide the other's preview.
+                // A kind not previewed is cancelled, not left: previewing both, then
+                // switching one off and previewing again left that kind's fake update
+                // up (the exam one for up to its 2 h timeout) with the feature off.
                 if (LiveUpdateKind.TIMETABLE in kinds) isolated("live.preview", "class") { post(app, manager, LiveClass(slot(600, "Data Structures", "AB1", "204", "A1"), true, slot(660, "Operating Systems", "CB", "312", "B1"), at - 25 * min, at + 25 * min, ClassAdvice("Attend 3", true)), at) }
+                else isolated("live.preview", "class cancel") { manager.cancel(CLASS_ID) }
                 val paper = ScheduledPaper("B1.theory", "B1", "Operating Systems", ClassKind.THEORY, "ETH", "B1", null, 600, 690, 585, "FN", "AB1-204", "R6 · C6", "36")
                 if (LiveUpdateKind.EXAMS in kinds) isolated("live.preview", "exam") { postExam(app, manager, ExamNow(NowPaper("CAT-II", paper, 0, 690, at + 20 * min, at + 110 * min), at - 40 * min), at) }
+                else isolated("live.preview", "exam cancel") { manager.cancel(EXAM_ID) }
             }
         }
     }
@@ -330,8 +335,12 @@ object LiveUpdates {
             advice,
             place(slot),
             cleanClassText(slot.slot, 40),
-            "${clock(slot.start, h24)} – ${clock(slot.end, h24)}",
-            c.then?.let { "then ${cleanClassText(it.name, 80) ?: "Class"} at ${clock(it.start, h24)}" + (place(it)?.let { p -> " in $p" } ?: "") },
+            timeRange(slot.start, slot.end, h24),
+            c.then?.let { next ->
+                time(next.start, h24)?.let { startText ->
+                    "then ${cleanClassText(next.name, 80) ?: "Class"} at $startText" + (place(next)?.let { p -> " in $p" } ?: "")
+                }
+            },
         ).joinToString(" · "))
         val length = spanMinutes(c.fromMs, c.toMs)
         val bar = Notification.ProgressStyle.Segment(length)
@@ -353,7 +362,7 @@ object LiveUpdates {
             .setContentText(text)
             .setSubText(if (c.onNow) "In class now" else "Next class")
             .setStyle(style)
-            .setShortCriticalText(place(slot) ?: clock(slot.start, h24))
+            .setShortCriticalText(place(slot) ?: time(slot.start, h24) ?: name)
             .setWhen(whenMs(c.toMs, at))
             .setShowWhen(true)
             .setUsesChronometer(true)
@@ -408,11 +417,14 @@ object LiveUpdates {
             .setProgressPoints(points)
             .setProgress(progressMinutes(e.fromMs, at, lead + length))
             .setStyledByProgress(true)
+        val endMinute = p.end
         val text = listOfNotNull(
             venue,
             p.paper.seat?.let { seat -> cleanClassText(seat, 40)?.let { "Seat $it" } },
-            "${clock(start, h24)} – ${clock(p.end ?: start, h24)}",
-            p.paper.reporting?.takeIf { !started }?.let { "report by ${clock(it, h24)}" },
+            // No end minute from ERP: the start alone, never a fabricated
+            // "10:00 – 10:00" range claiming the paper ends when it starts.
+            if (endMinute != null) timeRange(start, endMinute, h24) else time(start, h24),
+            p.paper.reporting?.takeIf { !started }?.let { reporting -> time(reporting, h24)?.let { "report by $it" } },
         ).joinToString(" · ")
         val n = Notification.Builder(context, CHANNEL)
             .setSmallIcon(R.drawable.ic_notification)
@@ -420,7 +432,7 @@ object LiveUpdates {
             .setContentText(text)
             .setSubText(if (started) "Exam in progress" else "Exam soon")
             .setStyle(style)
-            .setShortCriticalText(venue ?: clock(start, h24))
+            .setShortCriticalText(venue ?: time(start, h24) ?: exam)
             .setWhen(whenMs(if (started) endMs else startMs, at))
             .setShowWhen(true)
             .setUsesChronometer(true)
@@ -437,6 +449,18 @@ object LiveUpdates {
 
     private fun place(slot: ClassSlot): String? =
         listOfNotNull(cleanClassText(slot.block, 40), cleanClassText(slot.room, 40)).joinToString(" ").ifEmpty { null }
+
+    // ERP minutes are untrusted display data, as in ClassTile: clock() wraps
+    // out-of-day values modulo 24 h, so a corrupt 25:70 would render as a
+    // plausible but false 01:10. Drop the time instead (1440 is midnight).
+    private fun time(minutes: Int, h24: Boolean): String? =
+        if (minutes in 0..1440) clock(minutes % 1440, h24) else null
+
+    private fun timeRange(start: Int, end: Int, h24: Boolean): String? {
+        val from = time(start, h24) ?: return null
+        val to = time(end, h24) ?: return null
+        return "$from – $to"
+    }
 
     // SINGLE_TOP with CLEAR_TOP: deliver to the running MainActivity via onNewIntent,
     // preserving its nav stack. CLEAR_TOP alone finishes and recreates a

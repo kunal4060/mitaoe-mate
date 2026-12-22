@@ -170,6 +170,12 @@ impl Core {
         traced("submit_otp", &flow, async {
             let slot = self.current()?;
             let mut session = slot.write().await;
+            // The demo account has no VTOP challenge to answer: without this,
+            // a stray code (auto-fill, a stale prompt) fell into
+            // `fresh_challenge` and tried the reserved demo credentials on
+            // VTOP — and in the RAM preview a rejection there wrote the demo
+            // account over the real student's saved one.
+            demo::refuse(&session.account)?;
             if session.client.otp_issued_at().is_none() {
                 // Another call (auto-fill, the prompt) already got in with a code.
                 // A rejected password never counts, however authenticated the
@@ -224,6 +230,9 @@ impl Core {
         traced("resend_otp", &flow, async {
             let slot = self.current()?;
             let mut session = slot.write().await;
+            // As in `submit_otp`: no demo challenge exists to resend, and
+            // signing in afresh would try the demo credentials on VTOP.
+            demo::refuse(&session.account)?;
             // A code accepted elsewhere (auto-fill, another route) already
             // signed this session in: resending must not restart it and mail
             // a new code, as `submit_otp`'s already-signed-in answer.
@@ -273,7 +282,9 @@ impl Core {
         traced("cancel_otp", &flow, async {
             let slot = self.current()?;
             let mut session = slot.write().await;
-            if session.is_awaiting_otp() {
+            // The demo session is never restarted for an OTP it cannot have;
+            // closing its prompt below is the whole cancel.
+            if session.is_awaiting_otp() && !demo::is(&session.account) {
                 session.restart(&self.shared)?;
                 info!("pending otp dropped");
             }
@@ -407,6 +418,9 @@ impl Core {
         slot: &Arc<Slot>,
         session: &mut Session,
     ) -> Result<(), CoreError> {
+        // Defence in depth behind the OTP entry points: the reserved demo
+        // credentials are never tried on VTOP, and its session not restarted.
+        demo::refuse(&session.account)?;
         warn!("no otp challenge left to answer; signing in again");
         session.restart(&self.shared)?;
         match self.log_in(slot, session).await {
@@ -477,6 +491,9 @@ impl Core {
     /// meanwhile; VTOP's OTP opens the prompt (`OtpRequired`), and its no marks the password
     /// rejected ([`Core::reject_password`]).
     async fn log_in(&self, slot: &Arc<Slot>, session: &mut Session) -> Result<(), CoreError> {
+        // The one sign-in-again choke point (`sign_in_again`,
+        // `fresh_challenge`): the demo account never signs in to VTOP.
+        demo::refuse(&session.account)?;
         self.is_current(slot).ok_or(CoreError::NotSignedIn)?;
         // A paused sign-in never retries in the background: repeated failures lock the account.
         self.require_scope(SCOPE_VTOP_LOGIN)?;
@@ -508,6 +525,12 @@ impl Core {
     /// username.
     pub(crate) async fn keep_regno(&self, slot: &Arc<Slot>) {
         let session = slot.read().await;
+        // The demo username is not a regno VTOP gave: in the RAM preview it
+        // differs from the real student's saved regno, so saving it here
+        // would run `save`'s another-student teardown over their files.
+        if demo::is(&session.account) {
+            return;
+        }
         // Don't persist or announce a half-done sign-in before VTOP accepts its OTP.
         if session.is_awaiting_otp() {
             return;
@@ -525,6 +548,14 @@ impl Core {
     }
 
     pub(crate) fn save(&self, slot: &Arc<Slot>, session: &Session) {
+        // The preview is 100% RAM: its session is the installed one, so the
+        // current-slot check below cannot tell it from a real sign-in, and
+        // `save_held` would forget the real student's files and write the
+        // demo account/session over theirs. Never save in a preview.
+        if self.is_demo_preview() {
+            warn!("save refused in demo preview");
+            return;
+        }
         // Seal password outside `locks.account` so Keystore JNI never runs while holding a lock.
         let sealed = self.prepare_sealed(&session.account.password);
         // Captured before the writes: the cookie activation below lands only while
@@ -740,6 +771,11 @@ impl Core {
     /// again, its prompt closes (the calls waiting on it end) and, unless it was signed out or
     /// replaced meanwhile, the saved account says so.
     pub(crate) fn reject_password(&self, slot: &Arc<Slot>, session: &mut Session) {
+        // VTOP never judged the demo password; writing it rejected would
+        // overwrite the real student's account from inside the preview.
+        if demo::is(&session.account) {
+            return;
+        }
         warn!("VTOP rejected the saved password; no more sign-ins with it");
         session.mark_password_rejected();
         self.write_account_of(slot, &session.account, true);

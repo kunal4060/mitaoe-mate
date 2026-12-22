@@ -119,7 +119,9 @@ class DownloadsIosTest {
             assertTrue(NSFileManager.defaultManager.fileExistsAtPath(dir))
             assertEquals(stagingBefore, stagingNames())
         } finally {
-            deleteFileIfExists(dir)
+            // deleteFileIfExists refuses directories by design; remove the
+            // tree directly or every run leaks it into the temp folder.
+            NSFileManager.defaultManager.removeItemAtPath(dir, null)
         }
     }
 }

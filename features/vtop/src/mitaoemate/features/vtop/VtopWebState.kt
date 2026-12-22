@@ -67,7 +67,13 @@ internal data class VtopWebState(
     val nextRequestId: Long = 1L,
 ) {
     fun reduce(event: VtopWebEvent, nowMs: Long): VtopWebTransition = when (event) {
-        VtopWebEvent.Open -> startPrepare(FLOW_OPEN, force = false)
+        // Open is the first dispatch only: a repeat must not cancel a relogin
+        // prepare (force) and downgrade it to a plain session check.
+        VtopWebEvent.Open -> if (phase is VtopWebPhase.Preparing && phase.requestId == 0L) {
+            startPrepare(FLOW_OPEN, force = false)
+        } else {
+            noOp()
+        }
 
         VtopWebEvent.Retry -> when (phase) {
             is VtopWebPhase.Failed, is VtopWebPhase.Crashed -> startPrepare(FLOW_OPEN, force = false)
@@ -99,8 +105,9 @@ internal data class VtopWebState(
             }
         }
 
-        VtopWebEvent.ConfirmRelogin -> when (phase) {
-            is VtopWebPhase.Active -> startPrepare(FLOW_RELOGIN, force = true)
+        VtopWebEvent.ConfirmRelogin -> when {
+            phase is VtopWebPhase.Active && phase.recovery == VtopRecovery.PromptRelogin ->
+                startPrepare(FLOW_RELOGIN, force = true)
             else -> noOp()
         }
 

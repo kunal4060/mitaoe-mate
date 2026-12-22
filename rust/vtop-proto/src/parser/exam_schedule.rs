@@ -23,7 +23,7 @@ type Columns = [Option<usize>; FIELDS];
 /// order of [`USUAL`].
 const LABELS: [(&[&str], &[&str]); FIELDS] = [
     (
-        &["s.no", "s. no", "sl.no", "sl. no", "sl no", "sr.no", "#"],
+        &["s.no", "s. no", "sl.no", "sl. no", "sl no", "sr.no", "sr. no", "sr no", "#"],
         &["serial"],
     ),
     (&["course code"], &["course code"]),
@@ -68,7 +68,7 @@ fn header_columns(cells: &[&str]) -> Option<Columns> {
     let headers: Vec<String> = cells.iter().map(|cell| normalize_header(cell)).collect();
     let columns = LABELS.map(|(exact, contains)| find_header(&headers, exact, contains));
     let code = columns[COURSE_CODE]?;
-    if columns[EXAM_DATE].or(columns[VENUE]) == Some(code) {
+    if columns[EXAM_DATE] == Some(code) || columns[VENUE] == Some(code) {
         // One cell of prose that mentions both.
         return None;
     }
@@ -145,7 +145,7 @@ fn starts_with_ignore_case(text: &str, prefix: &str) -> bool {
 /// "Note: ...", "* Notes ..." or "Total ...".
 fn is_footer(title: &str) -> bool {
     let title = title.trim_start_matches(['*', ' ']);
-    ["note", "total"].iter().any(|word| {
+    ["note", "notes", "total", "totals"].iter().any(|word| {
         starts_with_ignore_case(title, word)
             && !title
                 .chars()
@@ -217,8 +217,49 @@ pub fn parse_schedule(html: &str, sem: &str, now_unix: u64) -> ExamScheduleData 
         }
     });
 
+    // A group title repeated where its table continues (a split or
+    // duplicated table) is the same group, and an exact copy of a
+    // record inside it is the same exam, not another one.
+    let mut merged: Vec<PerExamScheduleRecord> = Vec::with_capacity(exams.len());
+    for group in exams {
+        let continues_last = merged
+            .last()
+            .is_some_and(|last| last.exam_type == group.exam_type);
+        if continues_last {
+            if let Some(last) = merged.last_mut() {
+                last.records.extend(group.records);
+            }
+        } else {
+            merged.push(group);
+        }
+    }
+    for group in &mut merged {
+        let mut unique: Vec<ExamScheduleRecord> = Vec::with_capacity(group.records.len());
+        for record in std::mem::take(&mut group.records) {
+            let duplicate = unique.iter().any(|seen| {
+                seen.serial == record.serial
+                    && seen.slot == record.slot
+                    && seen.course_name == record.course_name
+                    && seen.course_code == record.course_code
+                    && seen.course_type == record.course_type
+                    && seen.course_id == record.course_id
+                    && seen.exam_date == record.exam_date
+                    && seen.exam_session == record.exam_session
+                    && seen.reporting_time == record.reporting_time
+                    && seen.exam_time == record.exam_time
+                    && seen.venue == record.venue
+                    && seen.seat_location == record.seat_location
+                    && seen.seat_no == record.seat_no
+            });
+            if !duplicate {
+                unique.push(record);
+            }
+        }
+        group.records = unique;
+    }
+
     ExamScheduleData {
-        exams,
+        exams: merged,
         semester_id: sem.to_string(),
         update_time: now_unix,
     }
@@ -390,6 +431,8 @@ mod tests {
             td(&["Total", "2"]),
             td(&["<b>Note:</b> carry your ID card"]),
             td(&["* Note : be on time"]),
+            td(&["Notes: carry your ID card"]),
+            td(&["Totals: 2"]),
         ]);
         assert_eq!(groups(&exams), [("CAT1", 1), ("FAT", 1)]);
     }
@@ -402,6 +445,20 @@ mod tests {
 
         let exams = parse(&[td(&EXAM)]);
         assert_eq!(groups(&exams), [("", 1)]);
+        assert_exam(&exams[0].records[0]);
+    }
+
+    #[test]
+    fn a_continued_group_and_duplicated_record_are_not_doubled() {
+        let exams = parse(&[
+            td(&HEADER),
+            group("CAT1"),
+            td(&EXAM),
+            group("CAT1"),
+            td(&HEADER),
+            td(&EXAM),
+        ]);
+        assert_eq!(groups(&exams), [("CAT1", 1)]);
         assert_exam(&exams[0].records[0]);
     }
 

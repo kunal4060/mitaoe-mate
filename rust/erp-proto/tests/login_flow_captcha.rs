@@ -120,7 +120,10 @@ fn calibrated_flow_prefills_and_counts_one_auto_attempt() {
 fn wrong_auto_answer_disables_auto_for_rest_of_login() {
     let mut flow = calibrated_flow();
     let solver = CountingSolver::solved(990);
-    let _ = flow.on_captcha_challenge(1, &solver, &image());
+    assert!(matches!(
+        flow.on_captcha_challenge(1, &solver, &image()),
+        ChallengeOutcome::AutoFilled { .. }
+    ));
     let permit = flow.submit(true, 1_000, "AB12").expect("auto submit");
     flow.record_failure(permit, FailureKind::CaptchaWrong, None, 1_000);
     assert!(flow.auto_disabled_after_wrong());
@@ -176,7 +179,12 @@ fn low_confidence_and_unsupported_fall_back_to_manual() {
 fn edited_auto_answer_is_a_manual_attempt() {
     let mut flow = calibrated_flow();
     let solver = CountingSolver::solved(960);
-    let _ = flow.on_captcha_challenge(1, &solver, &image());
+    // The pre-fill must actually happen, else this test passes
+    // vacuously as a plain manual attempt with nothing edited.
+    assert!(matches!(
+        flow.on_captcha_challenge(1, &solver, &image()),
+        ChallengeOutcome::AutoFilled { .. }
+    ));
     // Student corrected the pre-fill: not an auto attempt.
     let permit = flow.submit(true, 1_000, "AB13").expect("edited submit");
     assert_eq!(flow.auto_attempts_used(), 0);
@@ -222,7 +230,10 @@ fn gate_refusal_and_non_user_submit_spend_no_auto_attempt() {
 fn reset_for_new_login_resets_auto_but_never_the_gate() {
     let mut flow = calibrated_flow();
     let solver = CountingSolver::solved(990);
-    let _ = flow.on_captcha_challenge(1, &solver, &image());
+    assert!(matches!(
+        flow.on_captcha_challenge(1, &solver, &image()),
+        ChallengeOutcome::AutoFilled { .. }
+    ));
     let permit = flow.submit(true, 1_000, "AB12").expect("auto submit");
     flow.record_failure(permit, FailureKind::CaptchaWrong, None, 1_000);
     assert!(flow.auto_disabled_after_wrong());

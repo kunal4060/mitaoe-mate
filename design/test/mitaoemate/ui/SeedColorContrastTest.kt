@@ -122,7 +122,10 @@ class SeedColorContrastTest {
         assertEquals(turnedTone(0, SEED_HUES[0], dark = false), turnedTone(0, Double.NaN, dark = false))
         assertEquals(turnedTone(0, SEED_HUES[0], dark = true), turnedTone(0, Double.POSITIVE_INFINITY, dark = true))
         assertEquals(turnedTone(3, 200.0, dark = false), turnedTone(99, 200.0, dark = false))
-        // Finite hues wrap: 720+10 harmonizes exactly like 10.
+        // The low clamp too: a negative index must not index the tone table raw.
+        assertEquals(turnedTone(0, 200.0, dark = false), turnedTone(-1, 200.0, dark = false))
+        // Finite hues wrap: 720+10 harmonizes exactly like 10, as does -350.
         assertEquals(turnedTone(1, 10.0, dark = false), turnedTone(1, 730.0, dark = false))
+        assertEquals(turnedTone(1, 10.0, dark = false), turnedTone(1, -350.0, dark = false))
     }
 }

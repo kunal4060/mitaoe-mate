@@ -38,8 +38,13 @@ fun rememberPillEdges(position: () -> Float): PillEdges {
             val p = at()
             if (p.isFinite()) {
                 val clamped = p.coerceIn(-1_000_000f, 1_000_000f)
-                edges.left.snapTo(clamped)
-                edges.right.snapTo(clamped + 1f)
+                // Child jobs, one per edge (the collector below does the same):
+                // a snapTo in this effect itself can be cancelled by the
+                // collector's retarget job, and that CancellationException
+                // would skip the right edge's snap — leaving the pill the
+                // wrong width until the next position change.
+                launch { edges.left.snapTo(clamped) }
+                launch { edges.right.snapTo(clamped + 1f) }
             }
         }
     }
@@ -65,8 +70,18 @@ fun rememberPillEdges(position: () -> Float): PillEdges {
                 rightJob = launch { edges.right.snapTo(p + 1f) }
             } else {
                 val forward = p > edges.left.value
-                leftJob = launch { edges.left.animateTo(p, if (forward) PillTrail else PillLead) }
-                rightJob = launch { edges.right.animateTo(p + 1f, if (forward) PillLead else PillTrail) }
+                // Re-check inside the job: it may only start after reduced
+                // motion turned on and the snap above already ran, and an
+                // animateTo started then would spring despite the setting
+                // (the snap cannot cancel a job that had not begun).
+                leftJob = launch {
+                    if (latestReduced) edges.left.snapTo(p)
+                    else edges.left.animateTo(p, if (forward) PillTrail else PillLead)
+                }
+                rightJob = launch {
+                    if (latestReduced) edges.right.snapTo(p + 1f)
+                    else edges.right.animateTo(p + 1f, if (forward) PillLead else PillTrail)
+                }
             }
         }
     }

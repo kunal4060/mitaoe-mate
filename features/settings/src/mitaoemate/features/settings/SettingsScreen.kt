@@ -81,16 +81,34 @@ fun SettingsScreen() {
     val currentUser = LocalUser.current
     // Keyed on the account itself (like the profile below): the old accountVersion key was
     // never incremented anywhere, so this never re-read after an account change.
-    val user by produceState(currentUser, currentUser) {
-        value = orNull { coreFlow("settings.user", Core::signedInUser) }
+    // key(currentUser): produceState keeps its old value when only its keys
+    // change, so an account switch flashed the previous account's identity
+    // and profile until the reload landed. The Result wrapper separates a
+    // failed read (keep the frame-1 identity) from a successful signed-out /
+    // no-profile answer (clear it): orNull alone conflated the two, and the
+    // header kept claiming "Signed in" with a stale name/photo/registration
+    // after sign-out or a cleared profile.
+    val user by key(currentUser) {
+        produceState(currentUser, currentUser) {
+            orNull { Result.success(coreFlow("settings.user", Core::signedInUser)) }
+                ?.let { value = it.getOrNull() }
+        }
     }
     val initialProfile = remember(currentUser) { lastSettingsProfile?.takeIf { it.first == currentUser }?.second }
-    val profile by produceState(initialProfile, currentUser) {
-        val loaded = orNull { coreFlow("settings.profile", Core::cachedProfile) }
-            ?.let { p -> p.name.ifBlank { null }?.let { Triple(it, p.photo, p.registrationNumber) } }
-        if (loaded != null) {
-            lastSettingsProfile = currentUser to loaded
-            value = loaded
+    val profile by key(currentUser) {
+        produceState(initialProfile, currentUser) {
+            val loaded = orNull { Result.success(coreFlow("settings.profile", Core::cachedProfile)) }
+            if (loaded != null) {
+                val triple = loaded.getOrNull()
+                    ?.let { p -> p.name.ifBlank { null }?.let { Triple(it, p.photo, p.registrationNumber) } }
+                if (triple != null) {
+                    lastSettingsProfile = currentUser to triple
+                    value = triple
+                } else {
+                    if (lastSettingsProfile?.first == currentUser) lastSettingsProfile = null
+                    value = null
+                }
+            }
         }
     }
     val env = LocalSettingsEnv.current
@@ -105,12 +123,12 @@ fun SettingsScreen() {
         if (caps.liveUpdates && env.liveUpdatesSupported() && s.liveUpdates && !promotable) add(Need("Allow Live updates", "Allow Live updates in Android settings so they appear on your lock screen and status bar", "live_updates") { openLiveUpdates() })
     }
     val rows = rememberSettingsRows(SettingsPage.MAIN)
-    val groups = remember(rows) { rows.groups() }
+    val groups = remember(rows) { rows.groups().keyedGroups() }
     val onSwitch = rememberSwitchEffects()
 
     Page("Settings", SETTINGS) { padding ->
         LazyColumn(contentPadding = padding) {
-            item { ProfileHeader(user ?: LocalUser.current, profile?.first, profile?.second, profile?.third) }
+            item { ProfileHeader(user, profile?.first, profile?.second, profile?.third) }
             if (needs.isNotEmpty()) item { NeedsYou(needs) }
             item {
                 val demo = AppStore.view.account.demo
@@ -131,10 +149,26 @@ fun SettingsScreen() {
                     )
                 }
             }
-            items(groups, key = { it.groupKey() }) { SettingsGroup(it, { id -> SettingsCustomRow(id) }, onSwitch) }
+            items(groups, key = { it.first }) { SettingsGroup(it.second, { id -> SettingsCustomRow(id) }, onSwitch) }
         }
     }
 
+}
+
+/**
+ * Groups paired with their LazyColumn key. groupKey() alone can repeat if
+ * Rust ever emits two sections with the same head and first row, and a
+ * duplicate LazyColumn key crashes composition; later duplicates get an
+ * occurrence suffix instead.
+ */
+private fun List<List<SettingRow>>.keyedGroups(): List<Pair<String, List<SettingRow>>> {
+    val seen = mutableMapOf<String, Int>()
+    return map { group ->
+        val base = group.groupKey()
+        val occurrence = seen.getOrDefault(base, 0)
+        seen[base] = occurrence + 1
+        (if (occurrence == 0) base else "$base#$occurrence") to group
+    }
 }
 
 @Composable
@@ -151,11 +185,11 @@ fun SettingsPageScreen(page: SettingsPage) {
     }
     val title = rememberSettingsRows(SettingsPage.MAIN).firstNotNullOfOrNull { (it as? SettingRow.Page)?.takeIf { row -> row.page == page }?.item?.label }
     val rows = rememberSettingsRows(page)
-    val groups = remember(rows) { rows.groups() }
+    val groups = remember(rows) { rows.groups().keyedGroups() }
     val onSwitch = rememberSwitchEffects()
     Page(title ?: "Settings", "settings.${page.name.lowercase()}") { padding ->
         LazyColumn(contentPadding = padding) {
-            items(groups, key = { it.groupKey() }) { SettingsGroup(it, { id -> SettingsCustomRow(id) }, onSwitch) }
+            items(groups, key = { it.first }) { SettingsGroup(it.second, { id -> SettingsCustomRow(id) }, onSwitch) }
         }
     }
 }
@@ -361,6 +395,10 @@ private fun SignOutButton() {
             "Sign out",
             {
                 confirm = false
+                // Drop the cached name/photo/registration with the account:
+                // keyed by user it never showed for another account, but it
+                // also never left process memory after sign-out.
+                lastSettingsProfile = null
                 signOut()
             },
             icon = Lucide.LogOut.autoMirrored(),
@@ -464,11 +502,20 @@ fun InsightsSetting() {
  * (which receives these rows) ever shows it; delete this once the rows themselves are
  * renamed. Demo rows also say "demo/sample" where the legacy text implied real ERP data.
  */
-private fun String.erpCopy(): String = replace("VTOP's", "ERP's")
-    .replace("VTOP", "ERP")
-    .replace("VIT-AP", "MITAOE")
-    .replace("VITian", "MITAOE Mate")
-    .replace("Vitian", "MITAOE Mate")
+// Case-insensitive with word boundaries: the exact-case replaces let
+// "vitian"/"vit-ap"/"VITIAN" legacy copy through untouched, while a plain
+// substring replace would corrupt any word merely containing the letters.
+private val legacyVtopPossessive = Regex("(?i)\\bVTOP's\\b")
+private val legacyVtop = Regex("(?i)\\bVTOP\\b")
+private val legacyVitAp = Regex("(?i)\\bVIT-AP\\b")
+private val legacyVitians = Regex("(?i)\\bVITians\\b")
+private val legacyVitian = Regex("(?i)\\bVITian\\b")
+
+private fun String.erpCopy(): String = replace(legacyVtopPossessive, "ERP's")
+    .replace(legacyVtop, "ERP")
+    .replace(legacyVitAp, "MITAOE")
+    .replace(legacyVitians, "MITAOE Mates")
+    .replace(legacyVitian, "MITAOE Mate")
 
 private fun RowItem.erpCopy(demo: Boolean, developerUnlocked: Boolean): RowItem {
     val detail = when {

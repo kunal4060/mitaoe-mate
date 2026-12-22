@@ -102,11 +102,12 @@ fn outing_standing_str(standing: OutingStanding) -> &'static str {
 
 fn format_hhmm(minutes: i32) -> String {
     // 1440 is a real end-of-day (an exam/reporting end), not 00:00.
-    if (0..=1440).contains(&minutes) {
-        return format!("{:02}:{:02}", minutes / 60, minutes % 60);
-    }
-    let clamped = minutes.rem_euclid(1440);
-    format!("{:02}:{:02}", clamped / 60, clamped % 60)
+    // Out-of-day values keep their magnitude (25:00, -01:00) instead of
+    // wrapping into a plausible-looking time of day.
+    let minutes = i64::from(minutes);
+    let sign = if minutes < 0 { "-" } else { "" };
+    let abs = minutes.abs();
+    format!("{sign}{:02}:{:02}", abs / 60, abs % 60)
 }
 
 fn weekday_name_mon0(mon0: i32) -> &'static str {
@@ -396,7 +397,10 @@ pub struct GradeCountAnalytics {
 pub struct GradesAnalytics {
     pub gpa: Option<f64>,
     pub letter: Option<String>,
-    pub credits: f64,
+    /// Credits counted toward the GPA; absent when grade history (the
+    /// only source of course credits) could not be fetched, rather
+    /// than a real-looking 0.
+    pub credits: Option<f64>,
     pub total_courses: usize,
     pub passed_courses: i32,
     pub failed_courses: i32,
@@ -422,6 +426,7 @@ pub fn enrich_grades(
     history: Option<GradeHistoryData>,
 ) -> Enriched<GradeViewData, GradesAnalytics> {
     let grades = Grades::new(data.clone(), &data.semester_id);
+    let history_present = history.is_some();
     let history = history.map(GradeHistory::from);
     let summary = semester_summary(grades.courses.clone(), history);
     let (passed_courses, failed_courses) = pass_fail_counts(&summary.counts);
@@ -456,7 +461,13 @@ pub fn enrich_grades(
         // The letter of the GPA as shown: 8.995 displays as 9.0, and its
         // letter must not be the one for 8.995.
         letter: finite_opt(summary.gpa).map(|gpa| letter_for(round2(gpa)).to_string()),
-        credits: finite(summary.credits),
+        credits: if courses.is_empty() {
+            Some(0.0)
+        } else if history_present {
+            Some(finite(summary.credits))
+        } else {
+            None
+        },
         total_courses: courses.len(),
         passed_courses,
         failed_courses,
@@ -582,6 +593,8 @@ pub fn enrich_grade_history(
         .map(|session| {
             let counts_raw = grade_counts(session.courses.iter().map(|c| c.grade.as_str()));
             let (passed, failed) = pass_fail_counts(&counts_raw);
+            // Saturating like `weighted_gpa`'s total: drift-scale credits
+            // sum past f64::MAX, and `finite` would report that as 0.
             let credits: f64 = session
                 .courses
                 .iter()
@@ -593,7 +606,7 @@ pub fn enrich_grade_history(
                         && credit > 0.0)
                         .then_some(credit)
                 })
-                .sum();
+                .fold(0.0, |total, credit| (total + credit).min(f64::MAX));
             GradeSessionAnalytics {
                 month: session.month,
                 label: session.label,
@@ -733,15 +746,16 @@ pub fn enrich_timetable(
     let planned = plan_courses(&data);
     // Saturate like the planner's own total: two drift-scale courses
     // sum past f64::MAX, and `finite` would report that as 0 credits.
+    // Negative credits are drift, not a deduction from the total.
     let total_credits: f64 = planned.iter().fold(0.0, |total, course| {
-        (total + finite(course.credits)).min(f64::MAX)
+        (total + finite(course.credits).max(0.0)).min(f64::MAX)
     });
     let courses = planned
         .into_iter()
         .map(|course| PlannedCourseSummary {
             code: course.code,
             name: course.name,
-            credits: finite(course.credits),
+            credits: finite(course.credits).max(0.0),
         })
         .collect();
     let days = Weekday::ALL
@@ -859,7 +873,9 @@ pub fn enrich_marks(data: MarksData) -> Enriched<MarksData, MarksAnalytics> {
             slot: course.slot,
             weighted: finite(course.weighted),
             max_weighted: finite(course.max_weighted),
-            remaining_weightage: round2((100.0 - course.max_weighted).max(0.0)),
+            // Clamped both ways: a negative/non-finite max_weighted
+            // (reported as 0 above) must not yield over 100 remaining.
+            remaining_weightage: round2((100.0 - finite(course.max_weighted)).clamp(0.0, 100.0)),
             percent: finite_opt(course.percent).map(round2),
             band: score_band_str(course.band),
             assessments: course
@@ -966,10 +982,6 @@ pub fn enrich_exam_schedule(
 ) -> Enriched<ExamScheduleData, ExamScheduleAnalytics> {
     let now_ist = ist_at(now_unix.saturating_mul(1000));
     let exams = Exams::new(data.clone(), now_ist);
-    let next_group = exams
-        .groups
-        .get(exams.opens as usize)
-        .map(|group| group.name.clone());
     let next_paper = exams
         .groups
         .iter()
@@ -1004,6 +1016,11 @@ pub fn enrich_exam_schedule(
             seat: paper.seat.clone(),
             seat_no: paper.seat_no.clone(),
         });
+    // The group of that paper, so the two never disagree when group
+    // order and paper dates do. Not `exams.opens`: that index falls
+    // back to the last dated group once every paper is done (so the
+    // app opens there), which would name a finished group as next.
+    let next_group = next_paper.as_ref().map(|paper| paper.exam.clone());
     let groups = exams
         .groups
         .iter()
@@ -1205,16 +1222,16 @@ fn parse_dmy_day(raw: &str) -> Option<i32> {
 }
 
 pub fn enrich_biometric(data: BiometricData) -> Enriched<BiometricData, BiometricDayAnalytics> {
-    let day = parse_dmy_day(&data.requested_date)
-        .or_else(|| {
-            data.records
-                .first()
-                .and_then(|record| parse_dmy_day(&record.punch_date))
-        })
-        .unwrap_or(0);
-    let view = BiometricDay::new(day, &data);
+    let day = parse_dmy_day(&data.requested_date).or_else(|| {
+        data.records
+            .first()
+            .and_then(|record| parse_dmy_day(&record.punch_date))
+    });
+    let view = BiometricDay::new(day.unwrap_or(0), &data);
     let analytics = BiometricDayAnalytics {
-        complete: view.complete,
+        // An unreadable date falls back to day 0, which every fetch is
+        // after: that must not read as a complete day.
+        complete: day.is_some() && view.complete,
         entries: view.entries,
         exits: view.exits,
         total_punches: view.punches.len(),
@@ -1478,12 +1495,58 @@ mod tests {
             assert_eq!(parse_dmy_day(bad), None, "{bad}");
         }
         assert_eq!(format_hhmm(1440), "24:00");
+        assert_eq!(format_hhmm(1500), "25:00");
+        assert_eq!(format_hhmm(-60), "-01:00");
         assert_eq!(round2(f64::NAN), 0.0);
         assert_eq!(round2(1e308), 1e308);
         assert_eq!(finite(f64::INFINITY), 0.0);
         assert_eq!(finite_opt(Some(f64::NAN)), None);
         assert_eq!(finite_opt(Some(f64::INFINITY)).map(round2), None);
         assert!(!round2(-0.001).is_sign_negative());
+    }
+
+    #[test]
+    fn finished_exams_have_no_next_group_and_unknown_biometric_day_is_not_complete() {
+        let exams = ExamScheduleData {
+            semester_id: "AP2026271".into(),
+            update_time: 100,
+            exams: vec![PerExamScheduleRecord {
+                exam_type: "FAT".into(),
+                records: vec![ExamScheduleRecord {
+                    serial: "1".into(),
+                    slot: "A1".into(),
+                    course_name: "Data Structures".into(),
+                    course_code: "CSE2001".into(),
+                    course_type: "ETH".into(),
+                    course_id: "C1".into(),
+                    exam_date: "15-Dec-2026".into(),
+                    exam_session: "FN".into(),
+                    reporting_time: "09:15 AM".into(),
+                    exam_time: "09:30 AM - 12:30 PM".into(),
+                    venue: "AB1-101".into(),
+                    seat_location: "R6C6".into(),
+                    seat_no: "12".into(),
+                }],
+            }],
+        };
+        // The day after the only paper: no next group, no next paper.
+        let json = to_json(&enrich_exam_schedule(exams, ist_unix("2026-12-16", 12, 0)));
+        assert_eq!(json["analytics"]["next_group"], Value::Null);
+        assert_eq!(json["analytics"]["next_paper"], Value::Null);
+
+        let bio = BiometricData {
+            requested_date: "not-a-date".into(),
+            update_time: ist_unix("2026-07-19", 1, 0) as u64,
+            records: vec![BiometricRecord {
+                serial: "1".into(),
+                punch_date: "also-not-a-date".into(),
+                punch_time: "08:05:00".into(),
+                venue: "AB1-FACE-IN-2".into(),
+            }],
+        };
+        let bio_json = to_json(&enrich_biometric(bio));
+        assert_eq!(bio_json["analytics"]["complete"], false);
+        assert_eq!(bio_json["analytics"]["total_punches"], 1);
     }
 
     #[test]
@@ -1804,10 +1867,11 @@ mod tests {
         assert_eq!(analytics["courses"][0]["grade_points"], 10.0);
         assert_eq!(analytics["courses"][3]["grade_points"], Value::Null);
 
-        // Without history, GPA is null but grade counts & pass/fail remain exact.
+        // Without history, GPA and credits are null (unknown, not zero)
+        // but grade counts & pass/fail remain exact.
         let without_history = to_json(&enrich_grades(grades, None));
         assert_eq!(without_history["analytics"]["gpa"], Value::Null);
-        assert_eq!(without_history["analytics"]["credits"], 0.0);
+        assert_eq!(without_history["analytics"]["credits"], Value::Null);
         assert_eq!(without_history["analytics"]["passed_courses"], 3);
         assert_eq!(without_history["analytics"]["failed_courses"], 1);
 
@@ -1817,6 +1881,17 @@ mod tests {
         assert_eq!(history_json["analytics"]["failed_courses"], 1);
         assert_eq!(history_json["analytics"]["sessions"][0]["gpa"], 7.44);
         assert_eq!(history_json["analytics"]["sessions"][0]["credits"], 9.0);
+
+        // Drift-scale credits saturate instead of overflowing to a
+        // reported 0.
+        let mut huge = sample_history();
+        huge.records[0].credits = "1e308".into();
+        huge.records[1].credits = "1e308".into();
+        let huge_json = to_json(&enrich_grade_history(huge));
+        assert_eq!(
+            huge_json["analytics"]["sessions"][0]["credits"].as_f64(),
+            Some(f64::MAX)
+        );
     }
 
     #[test]

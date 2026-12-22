@@ -356,6 +356,34 @@ fn cap_log_text(text: &str) -> Cow<'_, str> {
     ))
 }
 
+/// One field value scrubbed for the line: text under a secret name goes
+/// whole (as `Fields`/`kotlin_fields` already arrange, so no producer is
+/// the only line of defence), other text is value-scrubbed, a numeric
+/// secret (`otp = 123456`, `pin = 4321`) is still a secret, and nested
+/// arrays/objects are scrubbed entry by entry instead of riding through
+/// as opaque values. Bools stay (flags).
+fn scrub_value(key: &str, value: Value) -> Value {
+    match value {
+        Value::String(_) | Value::Number(_) if secret_name(key) => REDACTED.into(),
+        Value::String(text) => Value::String(cap_log_text(&scrub_text(&text)).into_owned()),
+        Value::Array(items) => Value::Array(
+            items
+                .into_iter()
+                .map(|item| scrub_value(key, item))
+                .collect(),
+        ),
+        Value::Object(map) => Value::Object(
+            map.into_iter()
+                .map(|(key, value)| {
+                    let value = scrub_value(&key, value);
+                    (cap_log_text(&scrub_text(&key)).into_owned(), value)
+                })
+                .collect(),
+        ),
+        other => other,
+    }
+}
+
 fn format_line(
     level: &str,
     src: &str,
@@ -376,18 +404,30 @@ fn format_line(
     let src = cap_log_text(&scrub_text(src)).into_owned();
     let msg = cap_log_text(&scrub_text(msg)).into_owned();
     // Field count capped too: a Kotlin caller handing over a huge map
-    // must not make one line unbounded field by field.
+    // must not make one line unbounded field by field. The identity
+    // fields a line is grouped by (`flow`, per-instance `regno`) survive
+    // the cap ahead of arbitrary fields — dropping `regno` here would
+    // silently substitute the global one below — and spoofed
+    // `t`/`l`/`src`/`msg` fields neither eat cap slots nor reach the
+    // sink text as a second, fake identity.
+    let mut fields = fields;
+    let identity: Vec<(String, Value)> = ["flow", "regno"]
+        .into_iter()
+        .filter_map(|key| fields.remove(key).map(|value| (key.to_string(), value)))
+        .collect();
+    for key in ["t", "l", "src", "msg"] {
+        fields.remove(key);
+    }
+    let keep = 64_usize.saturating_sub(identity.len());
     let fields: Map<String, Value> = fields
         .into_iter()
-        .take(64)
+        .take(keep)
+        .chain(identity)
         .map(|(key, value)| {
-            let value = match value {
-                Value::String(text) => Value::String(cap_log_text(&scrub_text(&text)).into_owned()),
-                // A numeric secret (`otp = 123456`, `pin = 4321`) is still a
-                // secret: name-based redaction must not stop at text values.
-                Value::Number(_) if secret_name(&key) => Value::String(REDACTED.into()),
-                other => other,
-            };
+            let value = scrub_value(&key, value);
+            // Keys are text reaching the line too: a key carrying a handle
+            // or an assignment must not ride around the value scrub.
+            let key = cap_log_text(&scrub_text(&key)).into_owned();
             (key, value)
         })
         .collect();
@@ -400,7 +440,10 @@ fn format_line(
     if !fields.contains_key("regno") {
         let regno = locked(&REGNO).clone();
         if let Some(regno) = regno {
-            line.insert("regno".into(), regno.into());
+            line.insert(
+                "regno".into(),
+                cap_log_text(&scrub_text(&regno)).into_owned().into(),
+            );
         }
     }
     let mut sink_text = String::with_capacity(
@@ -448,8 +491,11 @@ fn sink_call(call: impl FnOnce()) {
 }
 
 fn emit(sink: &dyn LogSink, level: &str, src: &str, msg: &str, fields: Map<String, Value>) {
-    let (sink_text, line) = format_line(level, src, msg, fields);
-    sink_call(|| sink.log(level, &sink_text));
+    // The level reaches both sinks verbatim and a host caller supplies it:
+    // scrub and cap it like every other text on the line.
+    let level = cap_log_text(&scrub_text(level)).into_owned();
+    let (sink_text, line) = format_line(&level, src, msg, fields);
+    sink_call(|| sink.log(&level, &sink_text));
     let Ok(mut encoded) = serde_json::to_vec(&Value::Object(line)) else {
         return;
     };
@@ -497,10 +543,32 @@ fn emit(sink: &dyn LogSink, level: &str, src: &str, msg: &str, fields: Map<Strin
                     }
                 }
             }
+        } else if log.file.set_len(0).is_ok() {
+            // Rotation failed (the rolled path is a directory, the folder
+            // is not writable): writing on regardless grew the file past
+            // the cap without bound. Truncating the open file keeps the
+            // bound and keeps logging; history is what rotation would
+            // have rolled away anyway.
+            log.bytes_written = 0;
+        } else {
+            // Neither rotate nor truncate: drop the line rather than
+            // grow past the cap.
+            return;
         }
     }
-    if log.file.write_all(&encoded).is_ok() {
-        log.bytes_written = log.bytes_written.saturating_add(encoded.len() as u64);
+    match log.file.write_all(&encoded) {
+        Ok(()) => {
+            log.bytes_written = log.bytes_written.saturating_add(encoded.len() as u64);
+        }
+        Err(_) => {
+            // A partial write left half a JSON line in the file, which the
+            // next line would merge into: roll back to the last whole line.
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a failed rollback only loses that line's cleanliness"
+            )]
+            let _ = log.file.set_len(log.bytes_written);
+        }
     }
 }
 
@@ -524,7 +592,7 @@ struct SpanData {
 }
 
 /// Field name parts whose text values never reach a log line.
-const SECRET_PARTS: [&str; 41] = [
+const SECRET_PARTS: [&str; 44] = [
     "cookie",
     "password",
     "passwd",
@@ -569,6 +637,12 @@ const SECRET_PARTS: [&str; 41] = [
     "birth",
     "address",
     "contact",
+    // `pass` is the password abbreviation the split sees in `pass_word` /
+    // `passWord` (neither contains `password`); a passport number and a
+    // CVV are never diagnostics. Bools under these names still stay.
+    "pass",
+    "passport",
+    "cvv",
 ];
 
 /// Parts that make a `..._code` name an ordinary code (`status_code`, `error_code`).
@@ -990,6 +1064,25 @@ fn scrub_text(text: &str) -> Cow<'_, str> {
             // (or the colon) on the next line, and stopping at the
             // newline left that value in the log whole.
             let mut j = i;
+            // A form-array suffix (`password[0]=…`, `password[]=…`) is part
+            // of the name, not a separator: stopping at `[` left the value
+            // to be scanned as ordinary text. Only a short plain index is
+            // skipped, so a stray bracket cannot swallow the assignment.
+            if bytes.get(j) == Some(&b'[') {
+                let mut k = j + 1;
+                while k < bytes.len()
+                    && k - j <= 32
+                    && (bytes
+                        .get(k)
+                        .is_some_and(|byte| byte.is_ascii_alphanumeric())
+                        || matches!(bytes.get(k), Some(b'_' | b'-' | b'"' | b'\'')))
+                {
+                    k += 1;
+                }
+                if bytes.get(k) == Some(&b']') {
+                    j = k + 1;
+                }
+            }
             if j + 1 < bytes.len()
                 && bytes.get(j) == Some(&b'\\')
                 && matches!(bytes.get(j + 1), Some(b'"' | b'\''))
@@ -1001,7 +1094,13 @@ fn scrub_text(text: &str) -> Cow<'_, str> {
             while j < bytes.len() && matches!(bytes.get(j), Some(b' ' | b'\t' | b'\r' | b'\n')) {
                 j += 1;
             }
-            if j < bytes.len() && matches!(bytes.get(j), Some(b'=' | b':')) && secret_name(name) {
+            // `>` is the XML-element spelling (`<password>hunter2</password>`
+            // in a server body quoted by an error); prose comparisons
+            // (`otp > 3`) lose the compared value, the cheap side.
+            if j < bytes.len()
+                && matches!(bytes.get(j), Some(b'=' | b':' | b'>'))
+                && secret_name(name)
+            {
                 let mut k = j + 1;
                 if bytes.get(j) == Some(&b'=') && k < bytes.len() && bytes.get(k) == Some(&b'>') {
                     k += 1;
@@ -1174,11 +1273,27 @@ fn scrub_text(text: &str) -> Cow<'_, str> {
                         b.is_ascii_hexdigit()
                     }
                 });
-            let email = token
-                .split_once('@')
-                .is_some_and(|(_, host)| host.contains('.') && !host.ends_with('.'));
+            // Same handle rule as the letter-led branch: no dot required, so a
+            // digit-led UPI handle (`12345@okaxis`) goes too, while a short
+            // host (`123@2x`) stays.
+            let email = token.split_once('@').is_some_and(|(local, host)| {
+                let host = host.trim_end_matches(['.', '-']);
+                !local.is_empty()
+                    && host.len() >= 3
+                    && host
+                        .as_bytes()
+                        .first()
+                        .is_some_and(|byte| byte.is_ascii_alphabetic())
+            });
             let long_hex = token.len() >= 32 && token.bytes().all(|b| b.is_ascii_hexdigit());
-            if uuid || email || long_hex {
+            // A digit-led blob is the same credential as a letter-led one;
+            // without this the digit run alone was judged and the rest rode
+            // through as an ordinary identifier.
+            let long_mixed = token.len() >= 40
+                && token.bytes().any(|b| b.is_ascii_digit())
+                && token.bytes().any(|b| b.is_ascii_uppercase())
+                && token.bytes().any(|b| b.is_ascii_lowercase());
+            if uuid || email || long_hex || long_mixed {
                 out.extend_from_slice(REDACTED.as_bytes());
                 changed = true;
                 i = end;
@@ -1412,17 +1527,22 @@ impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for Pipeline {
 
     fn on_enter(&self, id: &Id, ctx: Context<'_, S>) {
         let Some(span) = ctx.span(id) else { return };
-        let ext = span.extensions();
-        match ext
-            .get::<SpanData>()
-            .and_then(|data| data.fields.get("src"))
-        {
-            Some(Value::String(name)) if !name.is_empty() => {
-                sink_call(|| self.sink.trace_begin(name))
+        let name = {
+            let ext = span.extensions();
+            match ext
+                .get::<SpanData>()
+                .and_then(|data| data.fields.get("src"))
+            {
+                Some(Value::String(name)) if !name.is_empty() => name.clone(),
+                Some(Value::String(_)) | None => span.name().to_string(),
+                Some(other) => plain(other),
             }
-            Some(Value::String(_)) | None => sink_call(|| self.sink.trace_begin(span.name())),
-            Some(other) => sink_call(|| self.sink.trace_begin(&plain(other))),
-        }
+        };
+        // The trace name reaches the platform sink like a log line's `src`:
+        // scrub and cap it the same way instead of handing it over raw
+        // (and the extensions guard is dropped before the sink call).
+        let name = cap_log_text(&scrub_text(&name)).into_owned();
+        sink_call(|| self.sink.trace_begin(&name));
     }
 
     fn on_exit(&self, _id: &Id, _ctx: Context<'_, S>) {

@@ -45,7 +45,9 @@ fun FreeDayCard(
     val tones = AppTheme.tones
     val scheme = MaterialTheme.colorScheme
     val papers = d.day.papers
-    val exam = papers.firstOrNull()
+    // The hero names the day's first paper: list order is the producer's, so an
+    // unsorted list would headline the afternoon paper and hide the morning start.
+    val exam = papers.sortedWith(compareBy({ it.start == null }, { it.start ?: Int.MAX_VALUE })).firstOrNull()
     val off = d.freeReason
     val mark = if (exam != null) CalendarMark.EXAM else off?.mark
     val (icon, tone) = when (mark) {
@@ -62,7 +64,12 @@ fun FreeDayCard(
     }
     val eyebrow = when (mark) {
         CalendarMark.HOLIDAY -> if (d.day.named) "Holiday" else null
-        CalendarMark.EXAM -> if (exam != null) listOfNotNull(exam.name.takeIf { it.isNotBlank() }, exam.start?.let { clock(it, h24) }).joinToString(" · ") else "Exam · no classes"
+        CalendarMark.EXAM -> if (exam != null) listOfNotNull(
+            // The title already falls back to the paper name when the course is blank;
+            // repeating it in the eyebrow said the same thing twice.
+            exam.name.takeIf { it.isNotBlank() && exam.course.isNotBlank() && !it.trim().equals(exam.course.trim(), ignoreCase = true) },
+            exam.start?.let { clock(it, h24) },
+        ).joinToString(" · ").ifBlank { "Exam" } else "Exam · no classes"
         null -> null
         else -> "No classes"
     }

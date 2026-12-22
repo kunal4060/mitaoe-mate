@@ -80,7 +80,9 @@ internal fun VtopSearch(pages: List<VtopPage>?, recent: List<VtopPage>, onSelect
                 textFieldState = field,
                 searchBarState = rememberSearchBarState(SearchBarValue.Expanded),
                 // Keyboard search opens the only match; with several, the list stays.
-                onSearch = { if (matches.size == 1) onSelect(matches.single()) },
+                // Only once the menu has answered: while it loads, matches are
+                // recents alone and the one match may not be the only page.
+                onSearch = { if (pages != null && matches.size == 1) onSelect(matches.single()) },
                 // Placeholder is not a label: it leaves the semantics tree once
                 // text is entered, and the field then announces only its value.
                 modifier = Modifier.fillMaxWidth().padding(horizontal = Space.page).clip(AppTheme.shapes.pill)

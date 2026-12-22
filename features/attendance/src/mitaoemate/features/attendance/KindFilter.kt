@@ -17,7 +17,7 @@ internal fun KindFilter(selected: Kind, counts: Map<Kind, Int>, onSelect: (Kind)
     onSelect,
     tag = "attendance.filter",
     key = { it.name.lowercase() },
-    label = { "${it.name} ${counts[it] ?: 0}" },
+    label = { "${it.name} ${(counts[it] ?: 0).coerceAtLeast(0)}" },
     icon = { when (it) { Kind.All -> Lucide.LayoutGrid; Kind.Theory -> Lucide.BookOpen; Kind.Lab -> Lucide.FlaskConical } },
     labelOnSelected = true,
     position = position,

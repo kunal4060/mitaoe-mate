@@ -46,23 +46,38 @@ impl Transport for NetTransport {
             let has_id = headers
                 .iter()
                 .any(|h| h.name.eq_ignore_ascii_case("x-request-id"));
-            if let (false, Some(flow)) = (has_id, FLOW.with_borrow(Clone::clone)) {
+            if let (false, Some(flow)) = (
+                has_id,
+                FLOW.with_borrow(Clone::clone)
+                    .filter(|flow| !flow.is_empty()),
+            ) {
                 headers.push(header(("x-request-id".to_string(), flow)));
             }
+            // Round up, never to 0: the host stack reads 0 ms as no
+            // timeout, so truncating a sub-millisecond finite timeout
+            // would silently make it infinite.
             let millis = |duration: std::time::Duration| {
-                u32::try_from(duration.as_millis()).unwrap_or(u32::MAX)
+                let ms =
+                    duration.as_millis() + u128::from(duration.subsec_nanos() % 1_000_000 != 0);
+                u32::try_from(ms).unwrap_or(u32::MAX)
             };
-            let request = HttpRequest {
-                method: hop.method,
-                url: hop.url,
-                headers,
-                body: hop.body,
-                timeout_ms: millis(hop.timeout),
-                connect_timeout_ms: millis(hop.connect_timeout),
-                download_to: hop
-                    .download_to
-                    .map(|path| path.to_string_lossy().into_owned()),
-            };
+            let request =
+                HttpRequest {
+                    method: hop.method,
+                    url: hop.url,
+                    headers,
+                    body: hop.body,
+                    timeout_ms: millis(hop.timeout),
+                    connect_timeout_ms: millis(hop.connect_timeout),
+                    // A lossy path would silently download to a different file
+                    // than the caller asked for; refuse a non-UTF-8 one instead.
+                    download_to: match hop.download_to {
+                        Some(path) => Some(path.to_str().map(str::to_owned).ok_or_else(|| {
+                            Core::Other("download path is not valid UTF-8".into())
+                        })?),
+                        None => None,
+                    },
+                };
             let response = self
                 .0
                 .http_send(request)

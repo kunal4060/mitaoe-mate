@@ -47,6 +47,7 @@ import mitaoemate.ui.AppTheme
 import mitaoemate.data.AppScope
 import mitaoemate.data.AppStore
 import mitaoemate.data.Settings
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import mitaoemate.core.SettingChange
@@ -102,28 +103,59 @@ fun AppearanceGroup() {
     // fire-and-forget set() left it showing a value Rust never saved (store
     // load failure, or disk-full where Rust returns the old snapshot and
     // apply() still reports true), so verify against the published snapshot.
-    // The rollback lambda guards on still being the latest pending value, so
-    // an older write finishing cannot drop a newer tap's pending value.
-    fun writeVerified(change: SettingChange, landed: () -> Boolean, rollback: () -> Unit) {
+    // Rollback is generation-guarded, not value-guarded: tap A, then B, then
+    // A again and the first A's failure still saw pending == A, so it dropped
+    // the third tap's pending value and the control flipped to the stored
+    // value until the third write landed.
+    val writeGenerations = remember { mutableMapOf<String, Int>() }
+    fun nextGeneration(key: String): Int {
+        val generation = (writeGenerations[key] ?: 0) + 1
+        writeGenerations[key] = generation
+        return generation
+    }
+    fun isLatestWrite(key: String, generation: Int): Boolean =
+        writeGenerations[key] == generation
+    fun writeVerified(key: String, change: SettingChange, landed: () -> Boolean, rollback: () -> Unit) {
+        val generation = nextGeneration(key)
         AppScope.launch {
-            if (!Settings.apply(change) || !landed()) rollback()
+            // A throwing write/verify is a failed write: uncaught, it left
+            // the pending value showing a choice nothing saved, for good.
+            val ok = try {
+                Settings.apply(change) && landed()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                false
+            }
+            if (!ok && isLatestWrite(key, generation)) rollback()
+        }
+    }
+    suspend fun refreshWidgetsSafely() {
+        try {
+            env.refreshWidgets()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.warn("ui.settings", "widget refresh failed: ${e::class.simpleName}")
         }
     }
     fun setHaptics(next: Boolean) {
         pendingHaptics = next
         writeVerified(
+            "haptics",
             SettingChange.Haptics(next),
             landed = { AppStore.flow.value.settings.haptics == next },
-            rollback = { if (pendingHaptics == next) pendingHaptics = null },
+            rollback = { pendingHaptics = null },
         )
         haptics.toggle(next)
     }
     fun pickColor(choice: String) {
         pendingColor = choice
         writeVerified(
+            "color",
             SettingChange.ColorChoice(choice),
             landed = { AppStore.flow.value.settings.colorChoice == choice },
-            rollback = { if (pendingColor == choice) pendingColor = null },
+            rollback = { pendingColor = null },
         )
         Log.info("ui.settings", "colors $choice")
     }
@@ -149,7 +181,7 @@ fun AppearanceGroup() {
     val themePalette = registry.palette(activeConfig.paletteId)
     val colourOverride = seedArgb != null || themePalette != null
     ListGroup(null) {
-        GroupSegment(Modifier.testTag("settings.design_style.row")) {
+        if (registry.presets.isNotEmpty()) GroupSegment(Modifier.testTag("settings.design_style.row")) {
             Label("Design style", Lucide.Sparkles)
             val styleScroll = rememberScrollState()
             val styleDensity = LocalDensity.current
@@ -180,9 +212,10 @@ fun AppearanceGroup() {
                             val sent = DesignConfig.decode(encoded)
                             pendingDesign = sent
                             writeVerified(
+                                "design",
                                 SettingChange.DesignConfig(encoded),
                                 landed = { DesignConfig.decode(AppStore.flow.value.settings.designConfig) == sent },
-                                rollback = { if (pendingDesign == sent) pendingDesign = null },
+                                rollback = { pendingDesign = null },
                             )
                             ThemeEffects.triggerForConfig(next, preset.previewAccent)
                             Log.info("ui.settings", "design_style ${preset.id}")
@@ -219,7 +252,17 @@ fun AppearanceGroup() {
             val dark = when {
                 seedArgb != null -> remember(seedArgb, pureBlack) { seededColorScheme(Color(seedArgb), true, pureBlack).first }
                 themePalette != null -> remember(themePalette, pureBlack) { themePalette.resolve(true, pureBlack).first }
-                else -> (if (wallpaper) rememberDynamicColorScheme(true) else null)
+                // Pure black blackens the wallpaper scheme's backgrounds in
+                // AppTheme too; the preview must show that scheme, not the
+                // un-blackened dynamic one.
+                else -> (if (wallpaper) rememberDynamicColorScheme(true)?.let {
+                    if (pureBlack) it.copy(
+                        background = Color.Black,
+                        surface = Color.Black,
+                        surfaceDim = Color.Black,
+                        surfaceContainerLowest = Color.Black,
+                    ) else it
+                } else null)
                     ?: remember(palette, pureBlack) { appColorScheme(true, palette, pureBlack) }
             }
             Row(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -234,11 +277,25 @@ fun AppearanceGroup() {
                                 .selectable(selected, role = Role.RadioButton) {
                                     haptics.tick()
                                     pendingTheme = mode
+                                    val generation = nextGeneration("theme")
                                     AppScope.launch {
-                                        val landed = Settings.apply(SettingChange.ThemeMode(mode)) &&
-                                            AppStore.flow.value.settings.themeMode == mode
-                                        if (!landed && pendingTheme == mode) pendingTheme = null
-                                        env.refreshWidgets()
+                                        // A throw is a failed write (see writeVerified):
+                                        // pending must roll back, not stick.
+                                        val landed = try {
+                                            Settings.apply(SettingChange.ThemeMode(mode)) &&
+                                                AppStore.flow.value.settings.themeMode == mode
+                                        } catch (e: CancellationException) {
+                                            throw e
+                                        } catch (e: Exception) {
+                                            false
+                                        }
+                                        // Generation, not value (A-B-A taps), and a
+                                        // superseded write does not refresh widgets
+                                        // over the newer tap's refresh.
+                                        if (isLatestWrite("theme", generation)) {
+                                            if (!landed) pendingTheme = null
+                                            refreshWidgetsSafely()
+                                        }
                                     }
                                     Log.info("ui.settings", "theme ${mode.name.lowercase()}")
                                 }
@@ -276,11 +333,20 @@ fun AppearanceGroup() {
         val setPureBlack: (Boolean) -> Unit = { next ->
             haptics.toggle(next)
             pendingPureBlack = next
+            val generation = nextGeneration("pureBlack")
             AppScope.launch {
-                val landed = Settings.apply(SettingChange.PureBlack(next)) &&
-                    AppStore.flow.value.settings.pureBlack == next
-                if (!landed && pendingPureBlack == next) pendingPureBlack = null
-                env.refreshWidgets()
+                val landed = try {
+                    Settings.apply(SettingChange.PureBlack(next)) &&
+                        AppStore.flow.value.settings.pureBlack == next
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    false
+                }
+                if (isLatestWrite("pureBlack", generation)) {
+                    if (!landed) pendingPureBlack = null
+                    refreshWidgetsSafely()
+                }
             }
         }
         GroupItem(
@@ -306,9 +372,10 @@ fun AppearanceGroup() {
             trailing = { ItemSwitch(hapticsOn, { setHaptics(!(pendingHaptics ?: s.haptics)) }, label = "Haptics") },
             on = hapticsOn,
         )
-        GroupSegment(Modifier.testTag("settings.display_size.row")) {
+        val displayChoices = remember { displaySizeChoices() }
+        if (displayChoices.isNotEmpty()) GroupSegment(Modifier.testTag("settings.display_size.row")) {
             Label("Display size", Lucide.ZoomIn)
-            val choices = remember { displaySizeChoices() }
+            val choices = displayChoices
             // Unknown stored percent renders at Rust's default (100), not at
             // choices.first() (System) — mark what is actually applied. No
             // choices at all draws no control instead of crashing on first().
@@ -321,9 +388,10 @@ fun AppearanceGroup() {
                 onSelect = { choice ->
                     pendingDisplay = choice.percent
                     writeVerified(
+                        "display",
                         SettingChange.DisplaySize(choice.percent),
                         landed = { AppStore.flow.value.settings.displaySize == choice.percent },
-                        rollback = { if (pendingDisplay == choice.percent) pendingDisplay = null },
+                        rollback = { pendingDisplay = null },
                     )
                     Log.info("ui.settings", "display size ${choice.percent}")
                 },
@@ -368,7 +436,8 @@ fun AppearanceGroup() {
                 }
             }
         }
-        if (caps.appIconChange) {
+        val iconChoices = if (caps.appIconChange) appIconChoices() else emptyList()
+        if (iconChoices.isNotEmpty()) {
             GroupSegment {
                 Label("App icon", Lucide.Smile)
                 val loadedIcon = rememberCurrentAppIcon()
@@ -381,6 +450,10 @@ fun AppearanceGroup() {
                 // the optimistic A showed an icon the launcher never took.
                 var confirmedIcon by remember { mutableStateOf<AppIcon?>(null) }
                 var iconApplySucceeded by remember { mutableStateOf(false) }
+                // Tap generation: A-B-A taps made the first A's completion see
+                // icon == A again, so it toasted/rolled back for a tap that a
+                // newer A tap had already superseded.
+                var iconGeneration by remember { mutableStateOf(0) }
                 // The current icon loads async; a tap before it lands must not be
                 // overwritten when the (now stale) loaded value arrives. The
                 // loaded value is still the confirmed one until an apply
@@ -394,7 +467,7 @@ fun AppearanceGroup() {
                     Modifier.fillMaxWidth().selectableGroup().horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    appIconChoices().forEach { i ->
+                    iconChoices.forEach { i ->
                         Swatch(i.name, "settings.icon.${i.name.lowercase()}", i == icon, ring = RoundedCornerShape(21.dp), onClick = {
                             if (i != icon) {
                                 iconTouched = true
@@ -406,9 +479,18 @@ fun AppearanceGroup() {
                                 // waits for the platform result instead of claiming
                                 // success before PackageManager has answered.
                                 val priorJob = iconJob
+                                val generation = ++iconGeneration
                                 iconJob = AppScope.launch {
                                     priorJob?.join()
-                                    val applied = applyIcon(i)
+                                    // A throwing applier is a failed apply: uncaught,
+                                    // the optimistic icon stuck with no toast/rollback.
+                                    val applied = try {
+                                        applyIcon(i)
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (e: Exception) {
+                                        false
+                                    }
                                     // Record a verified apply even if a newer tap
                                     // already moved the selection: it is the
                                     // confirmed icon that tap rolls back to.
@@ -416,7 +498,7 @@ fun AppearanceGroup() {
                                         confirmedIcon = i
                                         iconApplySucceeded = true
                                     }
-                                    if (icon != i) return@launch
+                                    if (generation != iconGeneration || icon != i) return@launch
                                     if (applied) {
                                         Log.info("ui.settings", "icon ${i.name.lowercase()}")
                                         showToast("App icon changed", "Your home screen may take a moment to show it.")
@@ -441,14 +523,17 @@ fun AppearanceGroup() {
                 }
             }
         }
+        // No resolvable tab: no blank supporting line and no empty preview
+        // pill under the row (the bar itself falls back to its defaults).
+        val tabLabels = env.navTabs().mapNotNull { env.featureById(it)?.label }
         GroupItem(
             "Tabs in the bar",
             "settings.tabs",
             Lucide.PanelBottom,
-            env.navTabs().mapNotNull { env.featureById(it)?.label }.joinToString(", "),
+            tabLabels.joinToString(", ").takeIf { it.isNotEmpty() },
             onClick = { nav.push(Route.Tabs) },
             trailing = { Chevron() },
-            below = { BarPreview(Modifier.padding(top = 7.dp)) },
+            below = if (tabLabels.isEmpty()) null else ({ BarPreview(Modifier.padding(top = 7.dp)) }),
         )
     }
 }
@@ -476,7 +561,9 @@ private val cookieMorph by lazy { Morph(MaterialShapes.Circle, MaterialShapes.Co
 
 private class MorphShape(private val morph: Morph, private val progress: Float) : Shape {
     override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline {
-        val path = morph.toComposePath(progress)
+        // The spatial spring overshoots 0..1; Morph's progress is only
+        // defined inside it, so clamp instead of extrapolating the shape.
+        val path = morph.toComposePath(progress.coerceIn(0f, 1f))
         path.transform(Matrix().apply { scale(size.width, size.height) })
         return Outline.Generic(path)
     }

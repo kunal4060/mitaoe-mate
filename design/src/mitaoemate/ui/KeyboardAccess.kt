@@ -66,14 +66,17 @@ fun Modifier.confirmKeys(enabled: Boolean, confirmed: Boolean, onConfirm: () -> 
             // while disabled left the flag set, and the next arming's first
             // Enter was swallowed as a repeat.
             if (event.type == KeyEventType.KeyUp) when (event.key) {
-                Key.Enter, Key.NumPadEnter -> enterHeld = false
+                // DirectionCenter is the D-pad/remote confirm key (NavBar
+                // activates on it too); without it a remote could focus the
+                // track but never confirm.
+                Key.Enter, Key.NumPadEnter, Key.DirectionCenter -> enterHeld = false
                 Key.Spacebar -> spaceHeld = false
                 else -> Unit
             }
             return@onPreviewKeyEvent false
         }
         when (event.key) {
-            Key.Enter, Key.NumPadEnter -> {
+            Key.Enter, Key.NumPadEnter, Key.DirectionCenter -> {
                 if (event.type == KeyEventType.KeyDown && !enterHeld) {
                     enterHeld = true
                     latestOnConfirm()

@@ -59,12 +59,54 @@ struct AskerWire {
 enum ViaWire {
     Extension,
     Mcp,
+    /// A via from a newer server: the asker is unknown, not a reason to fail
+    /// the whole pending list (every waiting request with it).
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Deserialize)]
 struct AskerIpWire {
     address: String,
     seen: bool,
+}
+
+/// A server-sent label as the student may read it on the approve sheet or in
+/// Settings: control, bidi-format and zero-width characters stripped (the push
+/// path cleans its asker the same way in the domain; `sessions:pending` did
+/// not, so a key named with a bidi override could spoof who is asking),
+/// trimmed and bounded.
+fn clean_label(text: &str, max_chars: usize) -> String {
+    text.chars()
+        .filter(|c| {
+            !c.is_control()
+                && !matches!(
+                    c,
+                    '\u{061c}'
+                        | '\u{180e}'
+                        | '\u{200b}'..='\u{200f}'
+                        | '\u{202a}'..='\u{202e}'
+                        | '\u{2060}'..='\u{206f}'
+                        | '\u{feff}'
+                )
+        })
+        .take(max_chars)
+        .collect::<String>()
+        .trim()
+        .to_owned()
+}
+
+/// A name the student typed for a connected app, or why it cannot be saved:
+/// checked here so the server's `BadRequest` is never worded as a pairing-code
+/// problem for a rename.
+fn checked_name(name: &str) -> Result<&str, CoreError> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > 256 || clean_label(name, 256) != name {
+        return Err(CoreError::Other {
+            reason: "Enter a name for this connected app.".into(),
+        });
+    }
+    Ok(name)
 }
 
 impl From<SessionRequestWire> for SessionRequest {
@@ -74,16 +116,30 @@ impl From<SessionRequestWire> for SessionRequest {
             asked_at: wire.asked_at,
             expires_at: wire.expires_at,
             want_credentials: wire.want_credentials,
-            asker: wire.asker.map(|asker| HandoverAsker {
-                key_label: asker.key_label,
-                via: match asker.via {
+            asker: wire.asker.and_then(|asker| {
+                let key_label = clean_label(&asker.key_label, 128);
+                // As on the push path, an asker naming nobody is no asker; one
+                // arriving by a via this build doesn't know is likewise shown
+                // as unknown, never guessed into a kind it may not be.
+                if key_label.is_empty() {
+                    return None;
+                }
+                let via = match asker.via {
                     ViaWire::Extension => KeyKind::Browser,
                     ViaWire::Mcp => KeyKind::Mcp,
-                },
-                ip: (asker.ip).map(|ip| AskerIp {
-                    address: ip.address,
-                    seen: ip.seen,
-                }),
+                    ViaWire::Unknown => return None,
+                };
+                Some(HandoverAsker {
+                    key_label,
+                    via,
+                    ip: asker.ip.and_then(|ip| {
+                        let address = clean_label(&ip.address, 64);
+                        (!address.is_empty()).then_some(AskerIp {
+                            address,
+                            seen: ip.seen,
+                        })
+                    }),
+                })
             }),
         }
     }
@@ -107,7 +163,12 @@ fn elsewhere(phones: &[PhoneWire], keys: &[KeyView]) -> Vec<KeyPhone> {
         .map(|phone| KeyPhone {
             owner: KeyOwner::Phone {
                 id: phone.id.clone(),
-                label: phone.label.clone(),
+                // Server-sent and shown in Settings: cleaned like a key label.
+                label: phone
+                    .label
+                    .as_deref()
+                    .map(|label| clean_label(label, 128))
+                    .filter(|label| !label.is_empty()),
                 seen_at: phone.seen_at,
             },
             keys: count(Some(&phone.id)),
@@ -193,7 +254,7 @@ impl From<KeyView> for AccessKey {
                 })
                 .collect(),
             id: view.id,
-            label: view.label,
+            label: clean_label(&view.label, 256),
             outings: view.outings,
             session: view.session,
             created_at: view.created_at,
@@ -206,6 +267,12 @@ impl From<KeyView> for AccessKey {
 /// way the edge reads it: case, dashes and spaces ignored, `O` as `0`, `I`/`L` as `1`. None when
 /// it is not one.
 pub fn pair_code(text: String) -> Option<String> {
+    // Typed or scanned input: a code (or a link carrying one) is short, so
+    // anything far longer is not one — refuse it instead of collecting a
+    // normalised copy of an unbounded string.
+    if text.len() > 2048 {
+        return None;
+    }
     let text = text.trim();
     let text = text.rsplit_once('#').map_or(text, |(_, code)| code);
     let code: String = text
@@ -254,6 +321,17 @@ pub(crate) fn refused(error: EdgeError) -> CoreError {
     CoreError::Other {
         reason: reason.into(),
     }
+}
+
+/// [`refused`] for a call with no pairing code in it: its `BadRequest`
+/// wording would blame a code the student never typed.
+fn refused_plain(error: EdgeError) -> CoreError {
+    if error.is(&ServerCode::BadRequest) {
+        return CoreError::Other {
+            reason: "That connected-app change didn't work. Try again.".into(),
+        };
+    }
+    refused(error)
 }
 
 /// Connected-apps calls; each takes the caller's flow id first.
@@ -355,11 +433,15 @@ impl Core {
         name: String,
     ) -> Result<(), CoreError> {
         traced("rename_key", &flow, async {
+            // An empty/unusable label would only earn the server's
+            // BadRequest, which `refused` words as a pairing-code problem —
+            // say the real one.
+            let name = checked_name(&name)?;
             let (path, action) = ("keys:rename", "Rename a connected app");
-            let body = json!({ "id": id, "label": name.trim() });
+            let body = json!({ "id": id, "label": name });
             self.account_call(&flow, Kind::Mutation, path, action, true, body)
                 .await?
-                .map_err(refused)?;
+                .map_err(refused_plain)?;
             info!("key renamed");
             Ok(())
         })
@@ -385,7 +467,7 @@ impl Core {
             let body = json!({ "id": id });
             self.account_call(&flow, Kind::Mutation, path, action, true, body)
                 .await?
-                .map_err(refused)?;
+                .map_err(refused_plain)?;
             info!("key revoked");
             Ok(())
         })
@@ -412,7 +494,7 @@ impl Core {
             let answer = self
                 .account_call(&flow, Kind::Mutation, path, action, true, body)
                 .await?
-                .map_err(refused)?;
+                .map_err(refused_plain)?;
             let Moved { moved } = serde_json::from_value(answer).map_err(unexpected)?;
             info!(moved, "keys moved");
             Ok(moved)
@@ -436,7 +518,7 @@ impl Core {
             let body = json!({ "id": id, "outings": outings });
             self.account_call(&flow, Kind::Mutation, path, action, true, body)
                 .await?
-                .map_err(refused)?;
+                .map_err(refused_plain)?;
             info!(outings, "key outings");
             Ok(())
         })
@@ -463,7 +545,7 @@ impl Core {
             let body = json!({ "id": id, "session": session });
             self.account_call(&flow, Kind::Mutation, path, action, true, body)
                 .await?
-                .map_err(refused)?;
+                .map_err(refused_plain)?;
             info!(session, "key session");
             Ok(())
         })
@@ -484,7 +566,8 @@ impl Core {
             let requests = match answer {
                 Err(error) if error.is(&ServerCode::Unauthenticated) => Vec::new(),
                 answer => {
-                    serde_json::from_value::<Vec<SessionRequestWire>>(answer.map_err(refused)?)
+                    let answer = answer.map_err(refused_plain)?;
+                    serde_json::from_value::<Vec<SessionRequestWire>>(answer)
                         .map_err(|error| {
                             warn!(%error, "unexpected pending session requests payload");
                             CoreError::Other {
@@ -495,6 +578,17 @@ impl Core {
                         })?
                         .into_iter()
                         .map(SessionRequest::from)
+                        // A request id is a token the board and the answer key
+                        // on; one carrying whitespace/control characters or of
+                        // unbounded length is not a request this phone answers.
+                        .filter(|request| {
+                            !request.request_id.is_empty()
+                                && request.request_id.len() <= 256
+                                && !request
+                                    .request_id
+                                    .chars()
+                                    .any(|c| c.is_whitespace() || c.is_control())
+                        })
                         .collect()
                 }
             };
@@ -517,16 +611,62 @@ impl Core {
         request_id: &str,
     ) -> Result<(), CoreError> {
         let mut approved = false;
+        let mut approved_server: Option<String> = None;
         let session = match self.current() {
             Err(error) => Err(error),
             Ok(_) => {
                 let ask = self.handover_ask(flow, request_id).await;
-                let session = (self.handover_cookies(flow, ask).await)
-                    .and_then(|cookies| cookies.ok_or(CoreError::NotSignedIn));
-                approved = session != Err(CoreError::ConsentDenied);
-                session
+                approved_server = Some(ask.server.clone());
+                let approved_server = ask.server.clone();
+                // Signed out while the ask was read: no sheet was shown, so
+                // no status is owed for it (`approved` stays false).
+                match self.current() {
+                    Err(error) => Err(error),
+                    Ok(_) => {
+                        let session = (self.handover_cookies(flow, ask).await)
+                            .and_then(|cookies| cookies.ok_or(CoreError::NotSignedIn));
+                        approved = session != Err(CoreError::ConsentDenied);
+                        // The yes named `approved_server`; if the configured
+                        // server changed while the sheet was up or the session
+                        // was fetched, the cookies must not go to the new one.
+                        match session {
+                            Ok(cookies)
+                                if consent::host(&self.forwarding_server())
+                                    != approved_server =>
+                            {
+                                Err(CoreError::Other {
+                                    reason: "The server changed while connecting, so your VTOP session was not sent."
+                                        .into(),
+                                })
+                            }
+                            session => session,
+                        }
+                    }
+                }
             }
         };
+        // The request (and any approval) named `approved_server`; if the
+        // configured server changed meanwhile, no answer at all goes to the
+        // new one — not even the error form, which still carries the
+        // request id (a token) to a server it was never issued by.
+        if let Some(server) = &approved_server
+            && consent::host(&self.forwarding_server()) != *server
+        {
+            let reason = "The server changed while connecting, so your VTOP session was not sent.";
+            if approved {
+                consent::handover_status(
+                    &self.shared,
+                    flow,
+                    request_id,
+                    HandoverStatus::Failed {
+                        reason: reason.into(),
+                    },
+                );
+            }
+            return Err(CoreError::Other {
+                reason: reason.into(),
+            });
+        }
         let delivered = self.answer_with(flow, request_id, session).await;
         if approved {
             let status = match &delivered {
@@ -565,12 +705,32 @@ impl Core {
     }
 
     async fn pair_app_with(&self, flow: &str, code: &str) -> Result<Option<PairApp>, CoreError> {
+        // Read as the edge reads it, here: a code that is not one never
+        // reaches the server.
+        let Some(code) = pair_code(code.to_owned()) else {
+            return Err(CoreError::Other {
+                reason: "Check the 10-character code shown in the browser extension or app and try again."
+                    .into(),
+            });
+        };
         let answer = self
             .device_call(flow, Kind::Query, "pair:info", json!({ "code": code }))
             .await
             .map_err(refused)?;
         let app = match serde_json::from_value(answer).map_err(unexpected)? {
-            PairInfo::Mcp { name, host } => Some(PairApp { name, host }),
+            PairInfo::Mcp { name, host } => {
+                // Server-sent and shown on the approve sheet: cleaned like an
+                // asker label, or a bidi override could spoof who is asking.
+                // One naming nobody after cleaning is an error, never the
+                // browser-code answer (`None`) it would be mistaken for.
+                let (name, host) = (clean_label(&name, 128), clean_label(&host, 256));
+                if name.is_empty() || host.is_empty() {
+                    return Err(CoreError::Other {
+                        reason: "Couldn't read that pairing code. Try again.".into(),
+                    });
+                }
+                Some(PairApp { name, host })
+            }
             PairInfo::Browser | PairInfo::Other => None,
         };
         info!(mcp = app.is_some(), "pair code checked");
@@ -595,6 +755,15 @@ impl Core {
         pair_code: Option<String>,
         name: Option<String>,
     ) -> Result<NewKey, CoreError> {
+        // A code that is not one is refused here, before the identity proof
+        // could ask the student to share their session for a doomed call.
+        let pair_code = match pair_code {
+            Some(code) => Some(pair_code(code).ok_or_else(|| CoreError::Other {
+                reason: "Check the 10-character code shown in the browser extension or app and try again."
+                    .into(),
+            })?),
+            None => None,
+        };
         let paired = pair_code.is_some();
         let mut body = json!({
             "label": if paired { BROWSER_LABEL } else { MCP_LABEL },
@@ -608,7 +777,7 @@ impl Core {
             .map(str::trim)
             .filter(|name| !name.is_empty())
         {
-            crate::json_set(&mut body, "name", json!(name));
+            crate::json_set(&mut body, "name", json!(checked_name(name)?));
         }
         // The JWT links this phone to the account, so the key is always this phone's.
         let answer = self
@@ -627,11 +796,21 @@ impl Core {
         request_id: &str,
         session: Result<String, CoreError>,
     ) -> Result<Delivered, CoreError> {
-        let (body, failed) = match session {
-            Ok(cookies) => (
-                json!({ "requestId": request_id, "cookies": cookie_list(&cookies) }),
+        // A session header that parses to no cookies at all is no session:
+        // sending an empty list would report `Sent` for a handover the
+        // connected app cannot use.
+        let (body, failed) = match session.map(|cookies| cookie_list(&cookies)) {
+            Ok(cookies) if !cookies.is_empty() => (
+                json!({ "requestId": request_id, "cookies": cookies }),
                 None,
             ),
+            Ok(_) => {
+                let error = CoreError::NotSignedIn;
+                (
+                    json!({ "requestId": request_id, "error": why_not(&error) }),
+                    Some(error),
+                )
+            }
             Err(error) => (
                 json!({ "requestId": request_id, "error": why_not(&error) }),
                 Some(error),
@@ -657,8 +836,11 @@ impl Core {
         let late = answer.as_ref().ok().and_then(|a| a["late"].as_bool());
         info!(sent = failed.is_none(), late, "session request answered");
         match (failed, answer) {
-            (Some(error), _) => Err(error),
-            (None, answer) => answer.map_err(refused).map(|_| {
+            // The failure was not sent after all: say so, instead of
+            // returning it as if the server had heard why.
+            (Some(_), Err(delivery)) => Err(delivery.into()),
+            (Some(error), Ok(_)) => Err(error),
+            (None, answer) => answer.map_err(refused_plain).map(|_| {
                 if late == Some(true) {
                     Delivered::Late
                 } else {

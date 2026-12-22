@@ -66,6 +66,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -726,6 +727,8 @@ internal fun CyberSwitch(
         Modifier.toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onCheckedChange)
     } else {
         Modifier.semantics {
+            // Read-only switch: still announce role + state to TalkBack.
+            role = Role.Switch
             toggleableState = if (checked) ToggleableState.On else ToggleableState.Off
             if (!enabled) disabled()
         }
@@ -834,6 +837,7 @@ internal fun CyberSlider(
     val latestOnFinished by rememberUpdatedState(onValueChangeFinished)
     val latestRange by rememberUpdatedState(valueRange)
     var widthPx by remember { mutableFloatStateOf(1f) }
+    var focused by remember { mutableStateOf(false) }
     val thumbPx = with(LocalDensity.current) { 16.dp.toPx() }
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
 
@@ -869,6 +873,7 @@ internal fun CyberSlider(
                     }
                 }
             }
+            .onFocusChanged { focused = it.isFocused }
             .sliderKeys(enabled, rtl) { delta ->
                 val target = cyberSliderValue(fraction + delta, rangeStart, safeEnd)
                 if (target != clampedValue) {
@@ -932,6 +937,18 @@ internal fun CyberSlider(
                     glow = glow,
                 )
                 drawLine(laser, Offset(thumbPx / 2f, thumbH * 0.28f), Offset(thumbPx / 2f, thumbH * 0.72f), 2.dp.toPx())
+                // Visible keyboard focus: volt bracket frame outside the thumb
+                // (sliderKeys makes it focusable; without this focus is invisible).
+                if (focused && enabled) {
+                    val out = 3.dp.toPx()
+                    translate(left = -out, top = -out) {
+                        drawPath(
+                            cyberChamferPath(thumbPx + out * 2f, thumbH + out * 2f, t.cut(5f).toPx(), asymmetric = true, inset = 1.dp.toPx()),
+                            ink.volt,
+                            style = Stroke(width = 2.dp.toPx(), join = StrokeJoin.Miter),
+                        )
+                    }
+                }
             }
         }
     }
@@ -965,6 +982,7 @@ internal fun CyberSlideToConfirm(
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     var dragging by remember { mutableStateOf(false) }
     var dragGen by remember { mutableStateOf(0) }
+    var focused by remember { mutableStateOf(false) }
     // True while the confirm settle animation runs: a second drag in that window
     // must neither snap-cancel the settle nor fire onConfirm a second time.
     var settling by remember { mutableStateOf(false) }
@@ -1061,13 +1079,15 @@ internal fun CyberSlideToConfirm(
                     }
                 }
             }
+            .onFocusChanged { focused = it.isFocused }
             .confirmKeys(enabled, confirmed) { if (fire()) scope.launch { resetIfUnconfirmed() } }
             .hudFrame(
                 fill = if (confirmed) tones.success.subtle else s.surfaceContainerLow,
-                rim = accent.copy(alpha = 0.55f),
+                // Visible keyboard focus: volt rim (confirmKeys is focusable).
+                rim = if (focused && enabled && !confirmed) ink.volt else accent.copy(alpha = 0.55f),
                 cut = cut,
                 asymmetric = true,
-                rimWidth = t.rim(),
+                rimWidth = if (focused && enabled && !confirmed) 2.dp else t.rim(),
                 glow = glow * 0.6f,
                 tickA = ink.cyanTick(t),
                 tickB = ink.magentaTick(t),
@@ -1165,11 +1185,21 @@ internal fun CyberSlideToConfirm(
                                             flash.snapTo(1f)
                                             flash.animateTo(0f, tween(durationMillis = 260, easing = LinearEasing))
                                         }
-                                        if (fire()) resetIfUnconfirmed()
+                                        fire()
+                                        // Always schedule the reset: if the assist path
+                                        // already fired and its reset was skipped while
+                                        // this drag ran, gating on fire() here left the
+                                        // thumb parked at the end, latch stuck.
+                                        resetIfUnconfirmed()
                                     } else {
                                         settle(0f, fast = false)
-                                        // A re-drag below the threshold after firing re-arms.
-                                        if (!latestConfirmed) fired = false
+                                        // If the assist path already fired during this
+                                        // drag, re-arming now would let a second
+                                        // confirm through while the first is still
+                                        // being processed; wait out the same
+                                        // rejection window instead. The delayed
+                                        // reset also covers a reset skipped mid-drag.
+                                        if (fired && !latestConfirmed) resetIfUnconfirmed()
                                     }
                                 } finally {
                                     settling = false
@@ -1184,7 +1214,9 @@ internal fun CyberSlideToConfirm(
                             // the gesture): settle to the confirmed end, not back to 0.
                             scope.launch {
                                 settle(if (latestConfirmed) 1f else 0f, fast = false)
-                                if (!latestConfirmed) fired = false
+                                // Same latch rule as drag-end: an assist confirm
+                                // fired mid-drag keeps its rejection window.
+                                if (fired && !latestConfirmed) resetIfUnconfirmed()
                             }
                         },
                     ) { _, drag ->
@@ -1276,7 +1308,9 @@ internal fun CyberProgressTrack(
                     val skew = cellH
                     val cellW = maxOf(cellH * 0.9f, 5.dp.toPx())
                     val pitch = cellW + gap
-                    val count = (ceil(inW / pitch).toInt() + 1).coerceIn(1, 120)
+                    // Cap must cover wide (tablet/foldable) tracks: at 120 cells a
+                    // ~1000dp track ran out of cells and 100% still looked partial.
+                    val count = (ceil(inW / pitch).toInt() + 1).coerceIn(1, 600)
                     val off = Path()
                     val on = Path()
                     var partial: Path? = null

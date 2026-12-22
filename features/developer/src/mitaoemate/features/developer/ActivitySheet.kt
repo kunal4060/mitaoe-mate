@@ -195,7 +195,9 @@ internal fun LazyListScope.runItems(
     // order) before capping. Running runs always show, and running/waiting runs
     // first: groupBy keeps first-encounter order, so an older waiting run would
     // otherwise put its "Now" group below today's finished groups.
-    val byEnd = runs.sortedByDescending { it.endT ?: it.startT }
+    // distinctBy id: a duplicated history line (torn append, restored file)
+    // otherwise puts two items under one LazyColumn key and crashes the list.
+    val byEnd = runs.sortedByDescending { it.endT ?: it.startT }.distinctBy { it.id }
     // Live waiting runs are protected like running ones: a waiting run is
     // not `running`, its endT is null so it sorts by its (old) start, and
     // the sheet's limit cut it for five newer finished runs — the OTP wait

@@ -232,9 +232,19 @@ const DEFAULT_WINDOWS: [MealWindow; 4] = [
 /// The meal being served at `minute` of the day, else the next one; None after dinner.
 #[cfg_attr(feature = "ffi", boltffi::export)]
 pub fn current_or_next_meal(minute: i32, windows: Vec<MealWindow>) -> Option<Meal> {
+    // The earliest-ending window still ahead, not the first in meal order:
+    // a partial custom set (one legacy window) mixes with the defaults for
+    // the missing meals, so meal order is not always time order and the
+    // first meal could pin the surface hours past a sooner meal.
     Meal::ALL
         .into_iter()
-        .find(|meal| minute < window_at(&windows, *meal).end)
+        .filter(|meal| minute < window_at(&windows, *meal).end)
+        .min_by(|a, b| {
+            window_at(&windows, *a)
+                .end
+                .cmp(&window_at(&windows, *b).end)
+                .then_with(|| a.index().cmp(&b.index()))
+        })
 }
 
 /// The menu only names the month; the year comes from the document name ("… October 2026") or is
@@ -269,25 +279,70 @@ struct Block {
     meals: [Vec<String>; 4],
 }
 
-fn detect_sheet_month(rows: &[Vec<String>]) -> Option<i32> {
-    let mut month = None;
-    for row in rows {
-        for cell in row {
-            let lower = cell.to_lowercase();
-            if month.is_none() && lower.contains("menu") {
-                for (m, label) in MONTH_NAMES.iter().enumerate() {
-                    if lower.contains(&label.to_ascii_lowercase()) {
-                        month = Some((m + 1) as i32);
-                    }
+/// The month a title cell names: the first whole month name in the cell, so
+/// "MENU FOR OCTOBER (November menu follows)" is October, and a month name
+/// buried in another word ("Octoberfest") names nothing.
+fn menu_month_in_cell(lower: &str) -> Option<i32> {
+    if !lower.contains("menu") {
+        return None;
+    }
+    let mut best: Option<(usize, i32)> = None;
+    for (m, label) in MONTH_NAMES.iter().enumerate() {
+        let needle = label.to_ascii_lowercase();
+        let mut from = 0usize;
+        while let Some(rel) = lower.get(from..).and_then(|rest| rest.find(&needle)) {
+            let at = from + rel;
+            let before = lower.get(..at).and_then(|s| s.chars().next_back());
+            let after = lower
+                .get(at + needle.len()..)
+                .and_then(|s| s.chars().next());
+            if before.is_none_or(|c| !c.is_alphabetic()) && after.is_none_or(|c| !c.is_alphabetic())
+            {
+                if best.is_none_or(|(earliest, _)| at < earliest) {
+                    best = Some((at, (m + 1) as i32));
                 }
+                break;
             }
-        }
-        let found = find_meal_columns(row);
-        if found.len() >= 3 {
-            return month;
+            from = at + needle.len();
         }
     }
+    best.map(|(_, month)| month)
+}
+
+fn detect_sheet_month(rows: &[Vec<String>]) -> Option<i32> {
+    let mut month = None;
+    let mut header_seen = false;
+    for row in rows {
+        if header_seen {
+            // Only a sheet `parse_sheet` would accept (a day block after the
+            // header) may name the menu's month: a cover/notes sheet with a
+            // meal header and another month in its title would otherwise set
+            // the year for the real menu and weekday-filter its dates away.
+            if row.iter().any(|cell| parse_day_cell(cell.trim()).is_some()) {
+                return month;
+            }
+            continue;
+        }
+        for cell in row {
+            if month.is_none() {
+                month = menu_month_in_cell(&cell.to_lowercase());
+            }
+        }
+        header_seen = distinct_meals(&find_meal_columns(row)) >= 3;
+    }
     None
+}
+
+/// How many different meals a header row names: three "Breakfast" columns are
+/// one meal, not a menu header.
+fn distinct_meals(found: &[(usize, Meal)]) -> usize {
+    let mut seen = [false; 4];
+    for (_, meal) in found {
+        if let Some(slot) = seen.get_mut(meal.index()) {
+            *slot = true;
+        }
+    }
+    seen.into_iter().filter(|yes| *yes).count()
 }
 
 fn find_meal_columns(row: &[String]) -> Vec<(usize, Meal)> {
@@ -301,6 +356,33 @@ fn find_meal_columns(row: &[String]) -> Vec<(usize, Meal)> {
     found
 }
 
+/// The first instruction on an "Instructions" heading row ("Instructions:
+/// carry your ID" carries one), or None when the row is no heading.
+fn instruction_heading(row: &[String]) -> Option<String> {
+    for cell in row {
+        let text = cell.trim();
+        let lower = text.to_lowercase();
+        for prefix in ["instructions", "instruction"] {
+            if lower == prefix {
+                return Some(String::new());
+            }
+            if let Some(rest) = lower.strip_prefix(prefix) {
+                let rest = rest.trim_start();
+                if rest.starts_with([':', '-']) {
+                    let first = text
+                        .split_once([':', '-'])
+                        .map_or("", |(_, after)| after.trim());
+                    return Some(strip_instruction_number(first).to_owned());
+                }
+            }
+        }
+        if lower.ends_with(" instructions") && lower.split_whitespace().count() <= 3 {
+            return Some(String::new());
+        }
+    }
+    None
+}
+
 fn parse_sheet(name: &str, rows: &[Vec<String>], year: Option<i32>) -> Option<MessSheet> {
     let mut month: Option<i32> = None;
     let mut header_row: Option<usize> = None;
@@ -308,17 +390,12 @@ fn parse_sheet(name: &str, rows: &[Vec<String>], year: Option<i32>) -> Option<Me
 
     for (r, row) in rows.iter().enumerate() {
         for cell in row {
-            let lower = cell.to_lowercase();
-            if month.is_none() && lower.contains("menu") {
-                for (m, label) in MONTH_NAMES.iter().enumerate() {
-                    if lower.contains(&label.to_ascii_lowercase()) {
-                        month = Some((m + 1) as i32);
-                    }
-                }
+            if month.is_none() {
+                month = menu_month_in_cell(&cell.to_lowercase());
             }
         }
         let found = find_meal_columns(row);
-        if found.len() >= 3 {
+        if distinct_meals(&found) >= 3 {
             header_row = Some(r);
             meal_columns = found;
             break;
@@ -331,8 +408,15 @@ fn parse_sheet(name: &str, rows: &[Vec<String>], year: Option<i32>) -> Option<Me
     let mut in_instructions = false;
 
     for row in rows.iter().skip(header + 1) {
-        if row.join(" ").to_lowercase().contains("instruction") {
+        // Only a heading row opens the instructions: a day row whose dish
+        // mentions instructions must not swallow the rest of the menu.
+        if !row.iter().any(|cell| parse_day_cell(cell.trim()).is_some())
+            && let Some(first) = instruction_heading(row)
+        {
             in_instructions = true;
+            if !first.is_empty() {
+                instructions.push(first);
+            }
             continue;
         }
         if in_instructions {
@@ -412,27 +496,62 @@ fn assign_dates(blocks: &mut [Block], year: i32, month: i32) {
             .dates
             .retain(|&d| d <= length && weekday_of(d) == block.weekday);
     }
-    for day in 1..=length {
-        if blocks.iter().any(|b| b.dates.contains(&day)) {
-            continue;
+    // Repeat until stable: one ascending pass chains forwards from an early
+    // anchor (1 -> 15 -> 29) but not backwards from a late one (29 fills 15,
+    // and 1 was already passed), leaving the earlier fortnight unlisted.
+    loop {
+        let mut filled = false;
+        for day in 1..=length {
+            if blocks.iter().any(|b| b.dates.contains(&day)) {
+                continue;
+            }
+            let target_weekday = weekday_of(day);
+            if let Some(block) = blocks.iter_mut().find(|b| {
+                b.weekday == target_weekday
+                    && (b.dates.contains(&(day - 14)) || b.dates.contains(&(day + 14)))
+            }) {
+                block.dates.push(day);
+                block.dates.sort_unstable();
+                filled = true;
+            }
         }
-        let target_weekday = weekday_of(day);
-        if let Some(block) = blocks.iter_mut().find(|b| {
-            b.weekday == target_weekday
-                && (b.dates.contains(&(day - 14)) || b.dates.contains(&(day + 14)))
-        }) {
-            block.dates.push(day);
-            block.dates.sort_unstable();
+        if !filled {
+            break;
         }
     }
 }
 
-/// Matches `^\s*(mon|tue|wed|thu|fri|sat|sun)[a-z]*\.?[\s,:/-]*((?:\d{1,2}[\s,&and]*)+)$` (ci).
+/// A weekday (abbreviated or full) and its dates: "Thu\n1, 15, 29", "Wed / 11, 26".
+/// Only a real weekday spelling counts — a dish cell like "Sundae 2" or
+/// "Satay 1" is food, not a day block — and a date is one or two digits, so
+/// "Thu 2026" does not split into the 20th and 26th.
 fn parse_day_cell(trimmed: &str) -> Option<(i32, Vec<i32>)> {
     let lower = trimmed.to_lowercase();
     let (weekday, mut rest) = Weekday::strip_prefix_ascii_ci(&lower)?;
     let weekday = i32::from(weekday.iso());
-    rest = rest.trim_start_matches(|c: char| c.is_ascii_lowercase());
+    let suffix_len = rest.bytes().take_while(u8::is_ascii_lowercase).count();
+    let suffix = rest.get(..suffix_len)?;
+    if !matches!(
+        suffix,
+        "" | "s"
+            | "es"
+            | "r"
+            | "rs"
+            | "day"
+            | "days"
+            | "sday"
+            | "sdays"
+            | "nes"
+            | "nesday"
+            | "nesdays"
+            | "rsday"
+            | "rsdays"
+            | "urday"
+            | "urdays"
+    ) {
+        return None;
+    }
+    rest = rest.get(suffix_len..)?;
     if let Some(after_dot) = rest.strip_prefix('.') {
         rest = after_dot;
     }
@@ -443,29 +562,55 @@ fn parse_day_cell(trimmed: &str) -> Option<(i32, Vec<i32>)> {
     }
 
     let mut dates = Vec::new();
-    let mut matched_any = false;
     while !rest.is_empty() {
-        let digit_len = rest.bytes().take(2).take_while(u8::is_ascii_digit).count();
-        if digit_len == 0 {
+        let digit_len = rest.bytes().take_while(u8::is_ascii_digit).count();
+        if digit_len == 0 || digit_len > 2 {
             return None;
         }
-        matched_any = true;
         let num_str = rest.get(..digit_len)?;
         let n = num_str.parse::<i32>().ok()?;
         if (1..=31).contains(&n) && !dates.contains(&n) {
             dates.push(n);
         }
         rest = rest.get(digit_len..)?;
+        // An ordinal suffix ("1st, 15th") is part of the date, not a new word.
+        for ordinal in ["st", "nd", "rd", "th"] {
+            if let Some(after) = rest.strip_prefix(ordinal)
+                && (after.is_empty()
+                    || after.starts_with(|c: char| {
+                        c.is_whitespace() || matches!(c, ',' | '&' | '/' | ';')
+                    }))
+            {
+                rest = after;
+                break;
+            }
+        }
         rest = rest.trim_start_matches(|c: char| {
-            c.is_whitespace() || matches!(c, ',' | '&' | 'a' | 'n' | 'd')
+            c.is_whitespace() || matches!(c, ',' | '&' | '/' | ';')
         });
+        // The joining word is "and" whole: trimming the letters a/n/d one by
+        // one also ate words made of them ("Thu 1 anda 15" is a dish cell,
+        // not a Thursday block).
+        if let Some(after) = rest.strip_prefix("and")
+            && (after.is_empty()
+                || after.starts_with(|c: char| {
+                    c.is_whitespace() || matches!(c, ',' | '&' | '/' | ';')
+                }))
+        {
+            rest = after.trim_start_matches(|c: char| {
+                c.is_whitespace() || matches!(c, ',' | '&' | '/' | ';')
+            });
+        }
     }
-    matched_any.then_some((weekday, dates))
+    // A block with no usable date ("Thu 32") would only swallow the meal rows
+    // that follow it.
+    (!dates.is_empty()).then_some((weekday, dates))
 }
 
 fn strip_instruction_number(s: &str) -> &str {
     let digits = s.bytes().take_while(u8::is_ascii_digit).count();
-    if digits == 0 {
+    // A list number, not a quantity ("1.5 litre") or a year ("2026. Note").
+    if digits == 0 || digits > 3 {
         return s;
     }
     let Some(after_digits) = s.get(digits..) else {
@@ -474,13 +619,18 @@ fn strip_instruction_number(s: &str) -> &str {
     let Some(after_dot) = after_digits.strip_prefix('.') else {
         return s;
     };
+    if after_dot
+        .chars()
+        .next()
+        .is_some_and(|c| !c.is_whitespace() && !c.is_alphabetic())
+    {
+        return s;
+    }
     after_dot.trim_start()
 }
 
 fn resolve_item(raw: &str, day: i32, block: &[i32]) -> Option<MessItem> {
-    let collapsed = collapse_spaces(raw);
-    let (mut text, non_veg) = strip_diet_tags(&collapsed);
-    text = text.trim().to_owned();
+    let text = collapse_spaces(raw).trim().to_owned();
 
     let matches = find_dates_in_parens(&text);
     let variants = !matches.is_empty()
@@ -488,38 +638,84 @@ fn resolve_item(raw: &str, day: i32, block: &[i32]) -> Option<MessItem> {
             .iter()
             .all(|m| m.dates.iter().all(|d| block.contains(d)));
 
-    if variants {
-        let mut picked = Vec::new();
-        let mut start = 0usize;
-        for m in &matches {
-            let segment = text.get(start..m.start).unwrap_or("");
-            let label = strip_variant_prefix(segment);
-            if m.dates.contains(&day) && !label.is_empty() {
-                picked.push(label.to_owned());
-            }
-            start = m.end;
-        }
-        if picked.is_empty() {
-            return None;
-        }
-        let tail = text.get(start..).unwrap_or("").trim();
-        let joined = picked.join(", ");
-        text = if tail.is_empty() {
-            joined
-        } else {
-            format!("{joined} {tail}")
-        };
-    }
-
-    let final_text = collapse_spaces(&text);
-    if final_text.is_empty() {
-        None
-    } else {
-        Some(MessItem {
+    if !variants {
+        let (stripped, non_veg) = strip_diet_tags(&text);
+        let final_text = collapse_spaces(&stripped);
+        return (!final_text.is_empty()).then_some(MessItem {
             name: final_text,
             non_veg,
-        })
+        });
     }
+
+    // A diet tag belongs to the variant it sits with: "Egg Curry (Non-Veg)
+    // (1), Paneer (15)" is non-veg on the 1st only, never on the 15th.
+    let mut picked = Vec::new();
+    let mut non_veg = false;
+    let mut start = 0usize;
+    let mut previous_picked = false;
+    for m in &matches {
+        let mut segment = text.get(start..m.start).unwrap_or("");
+        // "Egg (1) (Non-Veg), Paneer (15)": a tag opening the segment and
+        // closed by the separator describes the previous variant.
+        if previous_picked
+            && let Some((rest, tag_non_veg)) = strip_leading_diet_tag(segment)
+            && (rest.trim().is_empty() || rest.trim_start().starts_with([',', '&', '/']))
+        {
+            non_veg |= tag_non_veg;
+            segment = rest;
+        } else if !previous_picked
+            && start > 0
+            && let Some((rest, _)) = strip_leading_diet_tag(segment)
+            && (rest.trim().is_empty() || rest.trim_start().starts_with([',', '&', '/']))
+        {
+            // The same tag after a variant that is not served today: drop it
+            // rather than marking today's dish.
+            segment = rest;
+        }
+        let (label, segment_non_veg) = strip_diet_tags(strip_variant_prefix(segment));
+        let label = strip_variant_prefix(&label).to_owned();
+        previous_picked = m.dates.contains(&day);
+        if previous_picked && !label.is_empty() {
+            non_veg |= segment_non_veg;
+            picked.push(label);
+        }
+        start = m.end;
+    }
+    if picked.is_empty() {
+        return None;
+    }
+    let mut tail = text.get(start..).unwrap_or("").trim();
+    // A tag opening the tail describes the last variant, picked or not.
+    if let Some((rest, tag_non_veg)) = strip_leading_diet_tag(tail) {
+        if previous_picked {
+            non_veg |= tag_non_veg;
+        }
+        tail = rest.trim();
+    }
+    let (tail, tail_non_veg) = strip_diet_tags(tail);
+    non_veg |= tail_non_veg;
+    let tail = strip_variant_prefix(&tail);
+    let joined = picked.join(", ");
+    let final_text = collapse_spaces(&if tail.is_empty() {
+        joined
+    } else {
+        format!("{joined} {tail}")
+    });
+    (!final_text.is_empty()).then_some(MessItem {
+        name: final_text,
+        non_veg,
+    })
+}
+
+/// A `(Non-Veg)`/`(Veg)` tag at the very start of `s`: the rest, and whether
+/// the tag was non-veg.
+fn strip_leading_diet_tag(s: &str) -> Option<(&str, bool)> {
+    let rest = s.trim_start().strip_prefix('(')?;
+    let (inner, after) = rest.split_once(')')?;
+    if inner.contains('(') {
+        return None;
+    }
+    diet_tag_non_veg(inner).map(|non_veg| (after, non_veg))
 }
 
 fn collapse_spaces(s: &str) -> String {
@@ -533,8 +729,9 @@ fn collapse_spaces(s: &str) -> String {
     out
 }
 
-/// Strips `\(\s*(?:non[\s-]*veg|nv)\s*\)` and `\(\s*veg\s*\)` (case-insensitive) and reports
-/// whether any non-veg tag was present.
+/// Strips diet tags — `(Non-Veg)`, `(NV)`, `(Veg)`, and the Special sheet's
+/// `(Special Non-Veg)`/`(Special Veg)` — and reports whether any non-veg tag
+/// was present.
 fn strip_diet_tags(s: &str) -> (String, bool) {
     let mut out = String::with_capacity(s.len());
     let mut non_veg = false;
@@ -563,9 +760,7 @@ fn strip_diet_tags(s: &str) -> (String, bool) {
             cursor = open + 1;
             continue;
         }
-        let is_nv = is_non_veg_tag(inner);
-        let is_v = !is_nv && inner.trim().eq_ignore_ascii_case("veg");
-        if is_nv || is_v {
+        if let Some(is_nv) = diet_tag_non_veg(inner) {
             if is_nv {
                 non_veg = true;
             }
@@ -583,6 +778,27 @@ fn strip_diet_tags(s: &str) -> (String, bool) {
     }
 
     (out, non_veg)
+}
+
+/// Whether a parenthesised tag is a diet tag, and if so whether it is the
+/// non-veg one: `Some(true)` non-veg, `Some(false)` veg, `None` no tag.
+fn diet_tag_non_veg(inner: &str) -> Option<bool> {
+    let trimmed = inner.trim().to_ascii_lowercase();
+    let body = match trimmed.strip_prefix("special") {
+        Some(rest)
+            if rest.is_empty() || rest.starts_with(|c: char| c.is_whitespace() || c == '-') =>
+        {
+            rest.trim_start_matches(|c: char| c.is_whitespace() || c == '-')
+        }
+        _ => trimmed.as_str(),
+    };
+    if body == "veg" {
+        Some(false)
+    } else if is_non_veg_tag(body) {
+        Some(true)
+    } else {
+        None
+    }
 }
 
 fn is_non_veg_tag(inner: &str) -> bool {
@@ -605,7 +821,7 @@ struct ParenDates {
     dates: Vec<i32>,
 }
 
-/// Finds non-overlapping matches of `\((\d{1,2}(?:\s*,\s*\d{1,2})*)\)`.
+/// Finds non-overlapping parenthesised date lists: `(1, 15)`, `( 1 15 )`.
 fn find_dates_in_parens(s: &str) -> Vec<ParenDates> {
     let mut out = Vec::new();
     let mut cursor = 0usize;
@@ -642,22 +858,26 @@ fn find_dates_in_parens(s: &str) -> Vec<ParenDates> {
 }
 
 fn parse_paren_date_list(inner: &str) -> Option<Vec<i32>> {
-    let mut rest = inner;
+    // "( 1, 15 )", "(1 15)" and "(1, 15,)" are the same date list as "(1, 15)".
+    let mut rest = inner.trim();
     let mut dates = Vec::new();
     loop {
-        let digits = rest.bytes().take(2).take_while(u8::is_ascii_digit).count();
-        if digits == 0 {
+        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+        if digits == 0 || digits > 2 {
             return None;
         }
         let n = rest.get(..digits)?.parse::<i32>().ok()?;
         dates.push(n);
-        rest = rest.get(digits..)?;
+        rest = rest.get(digits..)?.trim_start();
         if rest.is_empty() {
             return Some(dates);
         }
-        rest = rest.trim_start();
-        rest = rest.strip_prefix(',')?;
-        rest = rest.trim_start();
+        if let Some(after) = rest.strip_prefix(',') {
+            rest = after.trim_start();
+            if rest.is_empty() {
+                return Some(dates);
+            }
+        }
     }
 }
 
@@ -675,11 +895,12 @@ fn strip_variant_prefix(s: &str) -> &str {
     rest.trim()
 }
 
-/// Finds the first `\b(20\d\d)\b` in `s`.
+/// Finds the first standalone `20\d\d` in `s`. An underscore is a separator,
+/// so a file named `mess_menu_oct_2026.xlsx` still names its year.
 fn find_four_digit_20xx(s: &str) -> Option<i32> {
     let mut start: Option<usize> = None;
     for (idx, ch) in s.char_indices() {
-        let is_word = ch.is_alphanumeric() || ch == '_';
+        let is_word = ch.is_alphanumeric();
         match (start, is_word) {
             (None, true) => start = Some(idx),
             (Some(b), false) => {

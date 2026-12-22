@@ -297,11 +297,12 @@ fn ambiguous_shapes_never_invent_a_count() {
     // Shapes outside the mock format's exact `name="value"` form —
     // single-quoted/unquoted values, spaces around `=`, an
     // unterminated quote, an over-cap value, a malformed value
-    // beside a valid one, non-HTML whitespace padding. Whether the
-    // shared page-attribute helper reads each as unknown (`None`)
-    // or a future tightening makes it drift, the one outcome that
-    // must never happen is a stored count the page did not plainly
-    // print — and never a panic.
+    // beside a valid one. Each must read unknown (`None`) or drift:
+    // never the plainly-printed-looking 3 stored at face value (a
+    // malformed duplicate must not be silently ignored in favour of
+    // the valid one), and never a panic. Non-HTML whitespace padding
+    // is the one genuinely ambiguous shape (Unicode trim accepts
+    // it), so it alone may read `None` or `Some(3)`.
     let oversized = format!(
         "{MARKER}<body data-mock-assignments-count=\"{}\"></body>",
         "9".repeat(70_000)
@@ -321,15 +322,23 @@ fn ambiguous_shapes_never_invent_a_count() {
             "{MARKER}<body data-mock-assignments-count=\"3\"></body>\
              <div data-mock-assignments-count=\"three\"></div>"
         ),
-        page("\u{b}3"),    // vertical tab is not HTML whitespace
-        page("\u{a0}3"),   // non-breaking space padding
-        page("\u{2003}3"), // em-space padding
     ];
     for html in &cases {
         match parse(html) {
+            Ok(data) => assert_eq!(data.count, None, "ambiguous shape stored a count: {html}"),
+            Err(ErpError::UnrecognisedLayout { page, .. }) => {
+                assert_eq!(page, "assignments");
+            }
+            Err(other) => panic!("only layout drift may fail here, got {other:?}"),
+        }
+    }
+    // Non-HTML whitespace padding: unknown or the printed 3, never
+    // any other count and never a panic.
+    for html in [page("\u{b}3"), page("\u{a0}3"), page("\u{2003}3")] {
+        match parse(&html) {
             Ok(data) => assert!(
                 matches!(data.count, None | Some(3)),
-                "ambiguous shape invented a count: {html} -> {:?}",
+                "padded shape invented a count: {html} -> {:?}",
                 data.count
             ),
             Err(ErpError::UnrecognisedLayout { page, .. }) => {
@@ -484,9 +493,10 @@ fn real_label_anchor_shapes_parse() {
         ("<div>Assignments - 2</div>", 2),
         ("<div>Assignments 4</div>", 4),
         ("<div>5 Assignments</div>", 5),
-        ("<div>Total Assignments: 6</div>", 6),
-        ("<div>Pending Assignments (7)</div>", 7),
-        ("<div>assignments count: 8</div>", 8),
+        // Guessed label synonyms ("Total/Pending Assignments",
+        // "assignments count") are deliberately NOT pinned here: the
+        // real widget label is exactly "Assignments" (22 Dec 2026).
+        // If the parser accepts synonyms, that is unverified surface.
         ("<div>ASSIGNMENTS&nbsp;:&nbsp;9</div>", 9),
         // Badge inside the label's link.
         (

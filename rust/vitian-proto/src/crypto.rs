@@ -72,7 +72,10 @@ fn limbs(bytes: &[u8; RSA_BYTES]) -> Limbs {
     out
 }
 
-/// `a + b mod n`, for `a` and `b` below `n`.
+/// `a + b mod n`, for `a` and `b` below `n`. The final choice is a
+/// mask select, not a branch: the operands carry the padded
+/// credentials, so which side of `n` a sum fell on must not be
+/// observable in the timing of a sign-in.
 fn add_mod(a: &Limbs, b: &Limbs, n: &Limbs) -> Limbs {
     let (mut sum, mut carry) = (Limbs::default(), false);
     for ((out, &x), &y) in sum.iter_mut().zip(a).zip(b) {
@@ -82,7 +85,13 @@ fn add_mod(a: &Limbs, b: &Limbs, n: &Limbs) -> Limbs {
     for ((out, &x), &y) in less.iter_mut().zip(&sum).zip(n) {
         (*out, borrow) = x.borrowing_sub(y, borrow);
     }
-    if carry || !borrow { less } else { sum }
+    // All-ones when `less` (sum - n) is the residue, else zero.
+    let mask = 0u32.wrapping_sub(u32::from(carry || !borrow));
+    let mut out = Limbs::default();
+    for ((out, &s), &l) in out.iter_mut().zip(&sum).zip(&less) {
+        *out = s ^ (mask & (s ^ l));
+    }
+    out
 }
 
 /// `a * b mod n` by doubling and adding. Slower than Montgomery's way, but a request needs only
@@ -92,8 +101,13 @@ fn mul_mod(a: &Limbs, b: &Limbs, n: &Limbs) -> Limbs {
     for word in b.iter().rev() {
         for bit in (0..u32::BITS).rev() {
             product = add_mod(&product, &product, n);
-            if (word >> bit) & 1 == 1 {
-                product = add_mod(&product, a, n);
+            // Always add, then mask-select: branching on a bit of
+            // `b` would time-leak the padded plaintext (the
+            // credentials on a sign-in) bit by bit.
+            let added = add_mod(&product, a, n);
+            let mask = 0u32.wrapping_sub((word >> bit) & 1);
+            for (out, &sum) in product.iter_mut().zip(&added) {
+                *out ^= mask & (*out ^ sum);
             }
         }
     }
@@ -131,12 +145,18 @@ pub fn rsa_encrypt_pkcs1v15_with_rng(
             fill(std::slice::from_mut(byte))?;
         }
     }
-    let block = [&[0, 2], padding.as_slice(), &[0], plain].concat();
-    let block = block
-        .first_chunk::<RSA_BYTES>()
-        .ok_or(VitianError::TooLong)?;
-
-    let (message, n) = (limbs(block), limbs(&RSA_N));
+    let mut block = [&[0, 2], padding.as_slice(), &[0], plain].concat();
+    // The padding and the assembled block carry the plaintext; do
+    // not leave either sitting in freed heap for a later dump.
+    padding.fill(0);
+    std::hint::black_box(&padding);
+    let Some(block_bytes) = block.first_chunk::<RSA_BYTES>().copied() else {
+        block.fill(0);
+        return Err(VitianError::TooLong);
+    };
+    let (message, n) = (limbs(&block_bytes), limbs(&RSA_N));
+    block.fill(0);
+    std::hint::black_box(&block);
     let mut power = message;
     for _ in 0..RSA_SQUARINGS {
         power = mul_mod(&power, &power, &n);
@@ -170,6 +190,33 @@ pub fn build_headers(
     api_key: &str,
     reg_no: Option<&str>,
 ) -> Result<Vec<(String, String)>, VitianError> {
+    // The key lands in a header verbatim and the reg-no inside the
+    // pipe-delimited signed payload: whitespace/control/format
+    // characters (or a `|` in the reg-no) would inject a second
+    // header or a second payload field. The wire layer already
+    // refuses such server-supplied values; a direct caller must not
+    // be able to bypass that by handing them here.
+    let clean = |value: &str| {
+        !value.chars().any(|c| {
+            c.is_control()
+                || c.is_whitespace()
+                || matches!(
+                    c,
+                    '\u{061c}'
+                        | '\u{180e}'
+                        | '\u{200b}'..='\u{200f}'
+                        | '\u{202a}'..='\u{202e}'
+                        | '\u{2060}'..='\u{2064}'
+                        | '\u{2066}'..='\u{2069}'
+                        | '\u{feff}'
+                )
+        })
+    };
+    if !clean(api_key)
+        || reg_no.is_some_and(|reg| reg.is_empty() || reg.contains('|') || !clean(reg))
+    {
+        return Err(VitianError::Parse("malformed header value".into()));
+    }
     let user = format!(
         "{}|{}|vitian",
         format_utc_timestamp(now_ms),
@@ -194,7 +241,27 @@ fn credentials(username: &str, password: &str) -> String {
 
 /// The `userEnc` field of a sign-in.
 pub fn encrypt_credentials(username: &str, password: &str) -> Result<String, VitianError> {
-    rsa_encrypt_pkcs1v15(credentials(username, password).as_bytes())
+    // `user:password` is colon-delimited: a colon (or whitespace/
+    // control character) inside the username would silently shift
+    // the split the server makes, signing in as someone else or
+    // with a mangled password. The password itself may carry any
+    // of those — it is everything after the first colon.
+    let user = username.trim();
+    if user.is_empty()
+        || user
+            .chars()
+            .any(|c| c == ':' || c.is_control() || c.is_whitespace())
+    {
+        return Err(VitianError::Parse("malformed username".into()));
+    }
+    let joined = credentials(username, password);
+    let sealed = rsa_encrypt_pkcs1v15(joined.as_bytes());
+    // The joined string is the password in the clear; wipe our copy
+    // (`into_bytes` reuses the same allocation).
+    let mut bytes = joined.into_bytes();
+    bytes.fill(0);
+    std::hint::black_box(&bytes);
+    sealed
 }
 
 #[cfg(test)]
@@ -318,5 +385,14 @@ mod tests {
 
         assert_eq!(credentials(" aster.23bce \n", "pA:s "), "ASTER.23BCE:pA:s ");
         assert!(encrypt_credentials("a", "b").is_ok());
+        // A colon/space in the username would shift the server's
+        // `user:password` split; a header/payload injection shape
+        // in the key or reg-no is refused before it is signed/sent.
+        assert!(encrypt_credentials("a:b", "b").is_err());
+        assert!(encrypt_credentials("a b", "b").is_err());
+        assert!(encrypt_credentials("  ", "b").is_err());
+        assert!(build_headers(0, "ke\r\ny", None).is_err());
+        assert!(build_headers(0, "key", Some("23BCE|admin")).is_err());
+        assert!(build_headers(0, "", None).is_ok());
     }
 }

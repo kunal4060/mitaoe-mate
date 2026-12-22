@@ -36,6 +36,7 @@ import mitaoemate.data.problemOf
 import mitaoemate.observability.Log
 import mitaoemate.observability.flow
 import mitaoemate.platform.Platform
+import mitaoemate.platform.isMissingPlatformApi
 import mitaoemate.platform.isTrustedRemoteConfigUrl
 import mitaoemate.ui.AppTheme
 import mitaoemate.ui.Button
@@ -103,15 +104,33 @@ fun LoginScreen(
         captchaController.onChecking()
         captchaState = captchaController.snapshot()
         scope.launch {
+            var fetched = false
             try {
                 val challenge = withContext(Dispatchers.IO) { gateway.fetchChallenge() }
+                fetched = true
+                if (challenge.image == null) {
+                    // No image to review a pre-fill against (or type from):
+                    // that is a gateway failure, not a manual challenge
+                    // over a placeholder the student cannot read.
+                    captchaImage = null
+                    captchaState = captchaController.onGatewayFailed()
+                    return@launch
+                }
                 captchaImage = challenge.image
                 val outcome = withContext(Dispatchers.IO) { gateway.solve(challenge) }
                 captchaState = captchaController.onChallenge(challenge.challengeId, outcome)
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
+                // An FFI/platform LinkageError is a gateway failure like
+                // any Exception (manual fallback, never a crash, as
+                // offMain already treats it); other Errors still escape.
+                if (e !is Exception && !e.isMissingPlatformApi()) throw e
                 Log.warn("ui.login", "captcha gateway failed: ${e::class.simpleName}")
+                // A failed fetch leaves the previous challenge's image up for
+                // an answer that no longer belongs to any live challenge;
+                // a failed solve keeps its fresh image for manual entry.
+                if (!fetched) captchaImage = null
                 captchaState = captchaController.onGatewayFailed()
             } finally {
                 captchaLoading = false
@@ -143,9 +162,10 @@ fun LoginScreen(
     val openUrl: (String) -> Unit = { url ->
         if (openUpdateLocal != null) {
             openUpdateLocal.invoke(url)
-        } else if (isTrustedRemoteConfigUrl(url, config.installChannel)) {
+        } else if (isTrustedRemoteConfigUrl(url.trim(), config.installChannel)) {
             // A refused hand-off (no browser/app for it) must say so: ignoring
-            // the result left the tap looking dead.
+            // the result left the tap looking dead. Validate the exact string
+            // that will be opened, not a padded variant of it.
             if (!Platform.actions.openUrl(url.trim())) {
                 showToast("Couldn't open the link", "No app on this phone can open it.", tone = ToastTone.Error)
             }
@@ -224,6 +244,13 @@ fun LoginScreen(
             // to escape with the phase still OpeningDemo, leaving the button
             // spinning (and un-tappable) for the life of the screen.
             if (signedIn) {
+                // This screen (and its remembered controller) can outlive
+                // the sign-in in the shell's composition: the next login
+                // must not inherit this one's captcha answer, image, or
+                // spent auto budget.
+                captchaController.resetForNewLogin()
+                captchaState = captchaController.snapshot()
+                captchaImage = null
                 runCatching { onSignedIn() }
                     .onFailure { Log.warn("ui.login", "onSignedIn failed: ${it::class.simpleName}", flowId) }
             }
@@ -341,8 +368,13 @@ fun LoginScreen(
                     // demo-only exactly as the disclaimer above states.
                     if (canStartRealLogin(gatewayPresent = loginFlow != null)) {
                         // First challenge for this login session; the solver
-                        // runs once for it inside loadCaptchaChallenge.
-                        LaunchedEffect(Unit) { loadCaptchaChallenge() }
+                        // runs once for it inside loadCaptchaChallenge. Not
+                        // again when this branch recomposes (a pause landing
+                        // and lifting): refetching would clear the answer
+                        // the student already typed for the shown image.
+                        LaunchedEffect(Unit) {
+                            if (captchaState.challengeId == null && captchaImage == null) loadCaptchaChallenge()
+                        }
                         CaptchaChallengeField(
                             image = captchaImage,
                             answer = captchaState.answer,

@@ -53,7 +53,7 @@ type SummaryColumns = Columns<10>;
 /// "Course Detail" (name) and "Class Detail" (code).
 const SUMMARY_LABELS: [Labels; 10] = [
     (
-        &["sl.no", "sl. no", "sl no", "s.no", "s. no", "sr.no", "#"],
+        &["sl.no", "sl. no", "sl no", "s.no", "s. no", "sr.no", "sr. no", "sr no", "#"],
         &["serial"],
     ),
     (&["category", "class group"], &["category", "class group"]),
@@ -246,7 +246,12 @@ pub fn parse_attendance(html: &str, sem: &str, now_unix: u64) -> AttendanceData 
             fat_cat,
             debar_status,
         ] = columns.map(|column| column_text(cells, column));
-        records.push(AttendanceRecord {
+        // A detail link in some other table, with no course named, is
+        // not an attendance record.
+        if course_name.is_empty() && course_code.is_empty() {
+            return;
+        }
+        let record = AttendanceRecord {
             serial,
             category,
             course_name,
@@ -263,7 +268,26 @@ pub fn parse_attendance(html: &str, sem: &str, now_unix: u64) -> AttendanceData 
             debar_status,
             course_id,
             course_type,
+        };
+        // A duplicated summary table (responsive copies) must not
+        // double every course.
+        let duplicate = records.iter().any(|seen: &AttendanceRecord| {
+            seen.serial == record.serial
+                && seen.category == record.category
+                && seen.course_name == record.course_name
+                && seen.course_code == record.course_code
+                && seen.faculty_detail == record.faculty_detail
+                && seen.classes_attended == record.classes_attended
+                && seen.total_classes == record.total_classes
+                && seen.attendance_percentage == record.attendance_percentage
+                && seen.attendence_fat_cat == record.attendence_fat_cat
+                && seen.debar_status == record.debar_status
+                && seen.course_id == record.course_id
+                && seen.course_type == record.course_type
         });
+        if !duplicate {
+            records.push(record);
+        }
     });
     AttendanceData {
         records,
@@ -277,7 +301,7 @@ type DetailColumns = Columns<6>;
 /// In the order of [`DETAIL_USUAL`].
 const DETAIL_LABELS: [Labels; 6] = [
     (
-        &["sl.no", "sl. no", "sl no", "s.no", "s. no", "sr.no", "#"],
+        &["sl.no", "sl. no", "sl no", "s.no", "s. no", "sr.no", "sr. no", "sr no", "#"],
         &["serial"],
     ),
     (&["date", "attendance date", "class date"], &["date"]),
@@ -322,7 +346,29 @@ fn is_date(text: &str) -> bool {
     let (day, month, year) = if first.len() == 4 {
         (number(last), number(month), number(first))
     } else if matches!(last.len(), 2 | 4) {
-        let month = number(month).or_else(|| crate::dates::parse_month_prefix_ci(month));
+        // A month name, not any word starting with one ("Marathon" is not
+        // March): the abbreviation or the full name.
+        let month_name = (month.len() == 3
+            || month.eq_ignore_ascii_case("sept")
+            || [
+                "january",
+                "february",
+                "march",
+                "april",
+                "may",
+                "june",
+                "july",
+                "august",
+                "september",
+                "october",
+                "november",
+                "december",
+            ]
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case(month)))
+        .then(|| crate::dates::parse_month_prefix_ci(month))
+        .flatten();
+        let month = number(month).or(month_name);
         let year = number(last).map(|year| if year < 100 { year + 2000 } else { year });
         (number(first), month, year)
     } else {
@@ -465,6 +511,17 @@ mod tests {
         assert_course(&records[0], "7");
         assert_course(&records[1], "-");
         assert_course(&records[2], "-");
+    }
+
+    #[test]
+    fn duplicated_summary_and_courseless_link_rows_do_not_double_count() {
+        let full = [
+            "1", "Core", "DS", "CSE1", "Dr. A", "9", "10", "90%", "7", "Ok", LINK,
+        ];
+        let blank = ["2", "", "", "", "", "", "", "", "", "", LINK];
+        let records = summary(&[row("td", &full), row("td", &full), row("td", &blank)]);
+        assert_eq!(records.len(), 1);
+        assert_course(&records[0], "7");
     }
 
     #[test]
@@ -713,7 +770,13 @@ mod tests {
 
     #[test]
     fn detail_dates_are_told_from_other_text() {
-        for date in ["01-Jul-2026", "31-10-2026", "31/10/2026", "2026-10-31"] {
+        for date in [
+            "01-Jul-2026",
+            "31-10-2026",
+            "31/10/2026",
+            "2026-10-31",
+            "01-Sept-2026",
+        ] {
             assert!(is_date(date), "{date}");
         }
         for text in [
@@ -727,6 +790,7 @@ mod tests {
             "31-02-2026",
             "01-13-2026",
             "1-2-3-4",
+            "1-Marathon-2026",
         ] {
             assert!(!is_date(text), "{text}");
         }

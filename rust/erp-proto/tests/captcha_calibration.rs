@@ -70,7 +70,7 @@ fn render(answer: &str) -> GrayImage {
     let glyph_w = 5 * scale;
     let glyph_h = 7 * scale;
     let spacing = 3u32;
-    let width = pad * 2 + glyph_w * chars.len() as u32 + spacing * (chars.len() as u32 - 1);
+    let width = pad * 2 + glyph_w * chars.len() as u32 + spacing * (chars.len() as u32).saturating_sub(1);
     let height = pad * 2 + glyph_h;
     let mut pixels = vec![240u8; (width * height) as usize];
     for (i, c) in chars.iter().enumerate() {
@@ -115,7 +115,10 @@ fn distinct_answers(count: usize, seed: u64, exclude: &[String]) -> Vec<String> 
     let charset: Vec<char> = CHARSET.chars().collect();
     let mut state = seed;
     let mut answers: Vec<String> = Vec::new();
+    let mut guard = 0;
     while answers.len() < count {
+        guard += 1;
+        assert!(guard < count * 1000 + 1000, "distinct answers exhausted");
         let mut answer = String::new();
         for _ in 0..4 {
             state = state
@@ -365,8 +368,8 @@ fn at_bar() -> EvalReport {
     EvalReport {
         total: 200,
         exact_match: 190,
-        per_char_correct: 0,
-        per_char_total: 0,
+        per_char_correct: 760,
+        per_char_total: 800,
         submitted: 100,
         submitted_exact: 99,
     }

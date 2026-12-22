@@ -64,7 +64,9 @@ internal fun GpaTrend(points: List<Pair<String, Double>>, modifier: Modifier = M
     ) {
         Canvas(Modifier.fillMaxWidth().height(96.dp)) {
             val top = 30.dp.toPx()
-            val chart = size.height - top - 8.dp.toPx()
+            // 10dp footroom: the last point's hole is 8.5dp in radius, so
+            // an 8dp margin clipped it flat when the GPA sat at 0.
+            val chart = size.height - top - 10.dp.toPx()
             val step = size.width / pts.size
             // Axis labels are a Row (reversed in RTL); Canvas x is physical, so mirror
             // points or each label sits under the wrong session.

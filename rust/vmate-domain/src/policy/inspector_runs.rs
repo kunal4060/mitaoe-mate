@@ -36,7 +36,7 @@ pub enum LogLevel {
 impl LogLevel {
     /// An unknown level reads as info.
     pub fn parse(text: &str) -> Self {
-        match text.to_ascii_lowercase().as_str() {
+        match text.trim().to_ascii_lowercase().as_str() {
             "trace" => Self::Trace,
             "debug" => Self::Debug,
             "warn" => Self::Warn,
@@ -386,7 +386,9 @@ pub fn group_flows<'a>(lines: impl IntoIterator<Item = &'a LogLine>) -> Vec<Flow
     let mut order: Vec<&str> = Vec::new();
     let mut by_flow: HashMap<&str, Vec<LogLine>> = HashMap::new();
     for line in lines {
-        let Some(id) = line.flow.as_deref() else {
+        // A blank flow id names no flow: grouping by it would merge
+        // every unrelated blank-id line into one invented flow.
+        let Some(id) = line.flow.as_deref().filter(|id| !id.trim().is_empty()) else {
             continue;
         };
         by_flow
@@ -414,10 +416,10 @@ pub fn group_flows<'a>(lines: impl IntoIterator<Item = &'a LogLine>) -> Vec<Flow
                 .or_else(|| end.and_then(step))
                 .unwrap_or_else(|| first.src.clone());
             let start_t = first.t;
-            let ms = end.and_then(|end| {
-                end.ms
-                    .or_else(|| lines.iter().rev().find_map(|line| line.ms))
-            });
+            // The flow's ms is the end line's alone: falling back to the
+            // last span's ms would present one call's duration as the
+            // whole flow's (and drive the Slow chip off it).
+            let ms = end.and_then(|end| end.ms);
             let outcome = end.and_then(|end| {
                 end.outcome.clone().or_else(|| {
                     end.flow_event()
@@ -552,7 +554,14 @@ impl Run {
             .iter()
             .any(|step| step.state == StepState::Running)
             || (self.live && !self.waiting);
-        self.end_t = if self.running {
+        // An open step (running, or waiting for the OTP) has not ended:
+        // the max of the ended steps' ends would date the run's end
+        // before a step that is still waiting.
+        let open = self
+            .steps
+            .iter()
+            .any(|step| matches!(step.state, StepState::Running | StepState::WaitingOtp));
+        self.end_t = if self.running || open {
             None
         } else {
             self.steps.iter().filter_map(|step| step.end_t).max()
@@ -583,12 +592,14 @@ impl Run {
             self.route_kind = self.route.as_deref().and_then(Route::parse_log);
         }
         if self.source.is_none() {
-            self.source = match self.route.as_deref() {
+            self.source = match self.route.as_deref().map(str::trim) {
                 Some(route) if route.eq_ignore_ascii_case(DataSource::Vitian.display_name()) => {
                     Some(DataSource::Vitian)
                 }
-                Some(_) => Some(DataSource::Vtop),
-                None => None,
+                // Only a known VTOP route names VTOP as the source; an
+                // unrecognised saved label is unknown, not VTOP by default.
+                Some(route) if Route::parse_log(route).is_some() => Some(DataSource::Vtop),
+                _ => None,
             };
         }
         // Saved runs from before background pages were `Automatic` still carry `Tapped`.
@@ -1142,16 +1153,22 @@ fn segment(lines: &[&LogLine], call: Option<&str>, label: &str) -> Vec<MStep> {
             cur.reason = None;
         } else if line.src == AUTH {
             if m.contains("security OTP verification is required") {
-                if cur.label == SIGN_IN {
-                    cur.end(StepState::Done, t, None);
+                if cur.state == StepState::WaitingOtp {
+                    // A repeated auth line for the prompt already waiting:
+                    // keep the one OTP step (and its start), as the
+                    // "waiting for the otp" branch above does.
                 } else {
-                    cur.end(StepState::Skipped, t, Some("Not signed in"));
+                    if cur.label == SIGN_IN {
+                        cur.end(StepState::Done, t, None);
+                    } else {
+                        cur.end(StepState::Skipped, t, Some("Not signed in"));
+                    }
+                    open(
+                        &mut done,
+                        &mut cur,
+                        MStep::new(OTP, StepState::WaitingOtp, t),
+                    );
                 }
-                open(
-                    &mut done,
-                    &mut cur,
-                    MStep::new(OTP, StepState::WaitingOtp, t),
-                );
             } else if (m.contains("login completed successfully")
                 || m.contains("restored session validation succeeded"))
                 && cur.label == SIGN_IN
@@ -1264,7 +1281,12 @@ pub fn source_of(lines: &[LogLine]) -> Option<DataSource> {
         .find(|line| line.msg == ROUTE_USED || is_vitian_route_line(line))?;
     if is_vitian_route_line(line) {
         Some(DataSource::Vitian)
-    } else if line.field("route").is_some() {
+    } else if line
+        .field("route")
+        .is_some_and(|route| Route::parse_log(route).is_some())
+    {
+        // Only a known VTOP route names VTOP as the source, as in
+        // `Run::derive`: an unrecognised label is unknown, not VTOP.
         Some(DataSource::Vtop)
     } else {
         None
@@ -1290,6 +1312,8 @@ pub fn fallback_of(lines: &[LogLine]) -> Option<String> {
             Some("VTOP failed — switched to VITian".to_owned())
         } else if after.iter().any(|line| line.msg == VITIAN_EXPIRED) {
             Some("VITian expired — fell back to VTOP".to_owned())
+        } else if after.iter().any(|line| line.msg == VITIAN_FAILED) {
+            Some("VITian failed — fell back to VTOP".to_owned())
         } else {
             None
         };
@@ -1306,8 +1330,12 @@ pub fn fallback_of(lines: &[LogLine]) -> Option<String> {
         };
     }
     let failed = route_name(event.field("route")?);
-    let then = route_of(after).unwrap_or_else(|| Route::Direct.display_name().into());
-    Some(format!("{failed} failed — switched to {then}"))
+    // Only claim a switch the log shows: with no later route used there
+    // is no evidence anything took over, and defaulting to Direct
+    // invents one ("Direct failed — switched to Direct" when Direct
+    // itself failed).
+    let then = route_of(after)?;
+    (then != failed).then(|| format!("{failed} failed — switched to {then}"))
 }
 
 fn route_name(route: &str) -> String {
@@ -1356,6 +1384,9 @@ fn vtop_page(path: &str) -> String {
         .rsplit('/')
         .next()
         .unwrap_or_default();
+    // A matrix parameter (`;jsessionid=...`) or fragment is not part of
+    // the page's name and must not ride into the label (or saved history).
+    let last = last.split([';', '#']).next().unwrap_or_default();
     if last.is_empty() {
         "VTOP".into()
     } else {

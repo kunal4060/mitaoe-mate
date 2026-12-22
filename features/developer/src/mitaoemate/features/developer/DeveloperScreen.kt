@@ -140,23 +140,39 @@ private fun DeveloperScreenContent(host: DeveloperHost) {
                     json == null -> showToast("Action failed", "See flow dev.copy_cookies in the Inspector.", tone = ToastTone.Error)
                     json.isEmpty() -> showToast("No saved cookies", if (demo) "The demo has no ERP session, so there are no cookies to copy." else "Refresh a page once and try again.")
                     else -> {
+                        // A refused copy must not read as a dead tap (or leave a stale
+                        // clipboard to be pasted as the cookies): say so, echo nothing.
                         if (Platform.actions.copyText("ERP cookies", json)) showToast("Copied", "Cookie-Editor JSON is on the clipboard.")
+                        else showToast("Couldn't copy", "The cookies weren't copied.", tone = ToastTone.Error)
                     }
                 }
             }
             SettingAction.CLEAR_SESSION -> scope.launch {
                 dev("dev.clear_session") { c, f -> c.devAction(f, DevAction.ClearSession) }?.let {
                     // Clears lightweight ERP cookies and WebView cookies only if WebView was opened.
-                    offMain("ui.dev", "web view cookies") { clearWebViewCookies() }
-                    showToast("Session cleared", if (demo) "The demo has no ERP session; nothing was signed in." else "The next fetch signs in again.")
+                    // offMain gives null on failure: claiming "cleared" then would
+                    // leave WebView cookies alive behind a success toast.
+                    val webViewCleared = offMain("ui.dev", "web view cookies") { clearWebViewCookies() } != null
+                    if (webViewCleared) showToast("Session cleared", if (demo) "The demo has no ERP session; nothing was signed in." else "The next fetch signs in again.")
+                    else showToast("Session partly cleared", "Saved cookies are gone, but WebView cookies couldn't be cleared.", tone = ToastTone.Error)
                 } ?: showToast("Action failed", "See flow dev.clear_session in the Inspector.", tone = ToastTone.Error)
             }
             SettingAction.SYNC_NOW -> {
                 host.onSyncNow()
                 showToast(if (demo) "Demo check started" else "Background sync started", if (demo) "The demo is offline sample data; no ERP check runs." else "Go to the home screen; a notification shows if anything changed.")
             }
-            SettingAction.TEST_NOTIFICATION -> scope.launch { offMain("ui.dev", "test notification") { host.onTestNotification() } }
-            SettingAction.PREVIEW_LIVE_UPDATES -> scope.launch { offMain("ui.dev", "live preview") { host.onPreviewLiveUpdates() } }
+            // offMain's null is a failure the host never reported: ignoring it
+            // made a refused test notification / preview read as a dead tap.
+            SettingAction.TEST_NOTIFICATION -> scope.launch {
+                if (offMain("ui.dev", "test notification") { host.onTestNotification() } == null) {
+                    showToast("Action failed", "The test notification couldn't be sent.", tone = ToastTone.Error)
+                }
+            }
+            SettingAction.PREVIEW_LIVE_UPDATES -> scope.launch {
+                if (offMain("ui.dev", "live preview") { host.onPreviewLiveUpdates() } == null) {
+                    showToast("Action failed", "The live-updates preview couldn't start.", tone = ToastTone.Error)
+                }
+            }
             SettingAction.PREVIEW_UPDATE -> previewUpdate = true
             SettingAction.RESET_TIMES -> scope.launch {
                 // Caught and checked: an uncaught throw here crashed the
@@ -171,7 +187,9 @@ private fun DeveloperScreenContent(host: DeveloperHost) {
                     Log.info("ui.dev", "tunables reset")
                     showToast("Defaults restored", "Timeout and session settings apply on next launch.")
                 } else {
-                    showToast("Action failed", "Timeout and session settings were not reset.", tone = ToastTone.Error)
+                    // The applies run one by one, so a failure midway leaves the
+                    // earlier ones reset: "were not reset" claimed none landed.
+                    showToast("Action failed", "Timeout and session settings couldn't all be reset.", tone = ToastTone.Error)
                 }
             }
             SettingAction.CLEAR_SEMESTER -> scope.launch { clearCache(CacheScope.SEMESTER, if (demo) "Demo pages reload from the sample data." else "This semester's pages fetch again.") }
@@ -182,7 +200,7 @@ private fun DeveloperScreenContent(host: DeveloperHost) {
                 } ?: showToast("Action failed", "See flow dev.reset_semester in the Inspector.", tone = ToastTone.Error)
             }
             SettingAction.DROP_HISTORY ->
-                act("dev.drop_history", { n -> "History trimmed" to "Dropped the latest entry from $n courses." }) { c, f ->
+                act("dev.drop_history", { n -> if (n == 0u) "Nothing to trim" to "No course had a history entry to drop." else "History trimmed" to "Dropped the latest entry from $n courses." }) { c, f ->
                     (c.devAction(f, DevAction.DropLatestHistory) as? DevOutcome.Count)?.value ?: error("unexpected dev outcome")
                 }
             SettingAction.CLEAR_ATTENDANCE ->
@@ -190,7 +208,7 @@ private fun DeveloperScreenContent(host: DeveloperHost) {
                     (c.devAction(f, DevAction.ClearAttendance) as? DevOutcome.Flag)?.value ?: error("unexpected dev outcome")
                 }
             SettingAction.SIMULATE_CHANGES ->
-                act("dev.simulate_changes", { n -> "Rolled back $n pages" to "Refresh all (More) or a background run now records them in Changes." }) { c, f ->
+                act("dev.simulate_changes", { n -> if (n == 0u) "Nothing to roll back" to "No saved pages to simulate changes on." else "Rolled back $n pages" to "Refresh all (More) or a background run now records them in Changes." }) { c, f ->
                     (c.devAction(f, DevAction.SimulateChanges) as? DevOutcome.Count)?.value ?: error("unexpected dev outcome")
                 }
         }
@@ -282,9 +300,14 @@ private suspend fun clearCache(scope: CacheScope, done: String) {
     // Awaited, not launched beside the clear: the two raced, and a cancel
     // landing after the clear left the fetch it meant to stop free to
     // save its pages straight back into the cleared cache.
-    attempt { coreFlow("fetch.cancel") { core, f -> core.cancelFetches(f) } }
+    // A failed cancel is not a stopped fetch: clearing anyway and toasting
+    // plain success hid that a running fetch may save its pages straight back.
+    val stopped = attempt { coreFlow("fetch.cancel") { core, f -> core.cancelFetches(f) } }.isSuccess
     dev("dev.clear_cache") { c, f -> c.devAction(f, DevAction.ClearCache(scope)).also { Log.info("ui.dev", "cache cleared", f, mapOf("scope" to scope.name)) } }
-        ?.let { showToast("Cache cleared", done) }
+        ?.let {
+            if (stopped) showToast("Cache cleared", done)
+            else showToast("Cache cleared", "A running fetch couldn't be stopped and may save pages again.", tone = ToastTone.Error)
+        }
         ?: showToast("Action failed", "See flow dev.clear_cache in the Inspector.", tone = ToastTone.Error)
 }
 

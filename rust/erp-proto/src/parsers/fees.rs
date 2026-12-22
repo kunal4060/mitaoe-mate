@@ -361,20 +361,63 @@ fn parse_real_fee_status(
     }
     let mut mode = TableMode::None;
     let mut anchored = false;
+    let mut table_index = 0usize;
+    let mut fees_table: Option<usize> = None;
+    let mut installment_table: Option<usize> = None;
     let mut rows: Vec<FeeRow> = Vec::new();
     let mut installments: Vec<FeeInstallment> = Vec::new();
-    for event in table_events(html) {
+    for event in table_events(page, html)? {
         match event {
-            TableEvent::TableStart => mode = TableMode::None,
-            TableEvent::Row(cells) => {
+            TableEvent::TableStart => {
+                mode = TableMode::None;
+                table_index += 1;
+            }
+            TableEvent::Row(cells, has_rowspan) => {
                 if let Some(cols) = fee_columns(&cells) {
+                    if has_rowspan {
+                        return Err(ErpError::layout(
+                            page,
+                            "fees header row carries a rowspan cell",
+                        ));
+                    }
+                    // A second ledger table would double-count
+                    // every amount; a repeated header inside the
+                    // same table (paging) is fine.
+                    if fees_table.is_some_and(|first| first != table_index) {
+                        return Err(ErpError::layout(
+                            page,
+                            "more than one fees table on the page — refusing to merge ledgers",
+                        ));
+                    }
+                    fees_table = Some(table_index);
                     mode = TableMode::Fees(cols);
                     anchored = true;
                     continue;
                 }
                 if let Some(cols) = installment_columns(&cells) {
+                    if has_rowspan {
+                        return Err(ErpError::layout(
+                            page,
+                            "instalment header row carries a rowspan cell",
+                        ));
+                    }
+                    if installment_table.is_some_and(|first| first != table_index) {
+                        return Err(ErpError::layout(
+                            page,
+                            "more than one instalment table on the page — refusing to merge schedules",
+                        ));
+                    }
+                    installment_table = Some(table_index);
                     mode = TableMode::Installments(cols);
                     continue;
+                }
+                if has_rowspan && !matches!(mode, TableMode::None) {
+                    // A spanned money cell shifts the next row's
+                    // amounts into the wrong columns.
+                    return Err(ErpError::layout(
+                        page,
+                        "fees/instalment row carries a rowspan cell",
+                    ));
                 }
                 if rows.len() + installments.len() >= MAX_ROWS {
                     return Err(ErpError::layout(
@@ -498,6 +541,23 @@ fn parse_fee_row(page: &str, cells: &[String], cols: FeeColumns) -> ErpResult<Op
         cancelled: text(cols.cancelled),
     };
     validate_cancelled(page, parsed.cancelled.as_deref())?;
+    // Identity columns the header printed must print a value: a
+    // blank Academic Year / Fees Type stored as "" (or a blank
+    // Cancelled stored as absent) files the money under no term /
+    // category and silently drops the void flag the column exists
+    // to carry. Receipt cells may legitimately be blank (unpaid).
+    for (idx, name, value) in [
+        (cols.year, "Academic Year", Some(parsed.year.as_str())),
+        (cols.category, "Fees Type", Some(parsed.category.as_str())),
+        (cols.cancelled, "Cancelled", parsed.cancelled.as_deref()),
+    ] {
+        if idx.is_some() && value.is_none_or(|v| v.trim().is_empty()) {
+            return Err(ErpError::layout(
+                page,
+                format!("fee row has a blank {name} cell"),
+            ));
+        }
+    }
     // Same magnitude rule as the mock path: overpayment prints in
     // Excess, so a negative in any of the four columns is drift —
     // including Outstanding, which never prints as a credit.
@@ -525,6 +585,18 @@ fn parse_installment_row(
     cols: InstallmentColumns,
 ) -> ErpResult<Option<FeeInstallment>> {
     if is_filler_row(cells) {
+        return Ok(None);
+    }
+    // A Total label in the instalment label column is a footer
+    // wherever that column sits — `is_filler_row` only sees the
+    // first two printed cells, and a summed footer stored as an
+    // instalment would double the amount due.
+    if let Some(label) = cols.label.and_then(|i| cells.get(i))
+        && matches!(
+            norm_header(label).as_str(),
+            "total" | "grandtotal" | "totalamount"
+        )
+    {
         return Ok(None);
     }
     let text = |idx: Option<usize>| -> Option<String> {
@@ -640,10 +712,21 @@ fn normalise_date(raw: &str) -> String {
         {
             let (a, b, c) = (*a, *b, *c);
             // ISO already (YYYY-MM-DD): keep. DD-MM-YYYY: flip.
-            if a >= 1970 && (1..=12).contains(&b) && (1..=31).contains(&c) {
+            // The day must exist in that month — `31-02-2026`
+            // reformatted to `2026-02-31` would store a calendar
+            // date that never occurred as if it were ISO truth;
+            // an impossible date rides verbatim instead.
+            let days_in_month = |year: u32, month: u32| match month {
+                1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+                4 | 6 | 9 | 11 => 30,
+                2 if (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 => 29,
+                2 => 28,
+                _ => 0,
+            };
+            if a >= 1970 && c >= 1 && c <= days_in_month(a, b) {
                 return format!("{a:04}-{b:02}-{c:02}");
             }
-            if c >= 1970 && (1..=12).contains(&b) && (1..=31).contains(&a) {
+            if c >= 1970 && a >= 1 && a <= days_in_month(c, b) {
                 return format!("{c:04}-{b:02}-{a:02}");
             }
         }
@@ -653,7 +736,10 @@ fn normalise_date(raw: &str) -> String {
 
 enum TableEvent {
     TableStart,
-    Row(Vec<String>),
+    /// Cell texts plus whether any cell carries a rowspan (the
+    /// caller judges: a spanned cell in an anchored grid shifts
+    /// every following row's columns).
+    Row(Vec<String>, bool),
 }
 
 /// `<table>` starts and `<tr>` cell-text rows in document order.
@@ -664,10 +750,15 @@ enum TableEvent {
 /// column mode, so an unrelated table's rows never inherit the fees
 /// columns. Nested tables inside a cell are not unfolded — the outer
 /// row ends at the first `</tr>`, which header anchoring then judges.
-fn table_events(html: &str) -> Vec<TableEvent> {
+fn table_events(page: &str, html: &str) -> ErpResult<Vec<TableEvent>> {
     let lower = html.to_ascii_lowercase();
     let bytes = lower.as_bytes();
     let mut events = Vec::new();
+    let mut row_events = 0usize;
+    // Open elements with their hidden flag: hidden content is not
+    // printed content, so a hidden ledger/grid (a template copy, a
+    // collapsed duplicate) must never anchor or supply rows.
+    let mut stack: Vec<(String, bool)> = Vec::new();
     let mut i = 0;
     while i < bytes.len() {
         let Some(rel) = lower.get(i..).unwrap_or_default().find('<') else {
@@ -683,8 +774,17 @@ fn table_events(html: &str) -> Vec<TableEvent> {
             continue;
         }
         let (name, closing) = tag_name(&lower, start);
+        if name.is_empty() {
+            i = start + 1;
+            continue;
+        }
+        let hidden_now = stack.iter().any(|(_, hidden)| *hidden);
         match (name, closing) {
-            ("script" | "style", false) => {
+            (
+                "script" | "style" | "template" | "noscript" | "textarea" | "title" | "select"
+                | "xmp" | "iframe" | "noembed" | "noframes",
+                false,
+            ) => {
                 let close = format!("</{name}");
                 i = lower
                     .get(start..)
@@ -692,14 +792,34 @@ fn table_events(html: &str) -> Vec<TableEvent> {
                     .find(&close)
                     .map_or(bytes.len(), |end| start + end);
             }
-            ("table", false) => {
-                events.push(TableEvent::TableStart);
+            (_, true) => {
+                if let Some(position) = stack.iter().rposition(|(tag, _)| tag == name) {
+                    stack.truncate(position);
+                }
                 i = tag_end(html, start).map_or(bytes.len(), |end| end + 1);
+            }
+            ("table", false) => {
+                let end = tag_end(html, start).map_or(bytes.len(), |end| end + 1);
+                let self_hidden =
+                    is_hidden_tag(lower.get(start..end).unwrap_or_default());
+                if !hidden_now && !self_hidden {
+                    events.push(TableEvent::TableStart);
+                }
+                if stack.len() >= 512 {
+                    return Err(ErpError::layout(
+                        page,
+                        "element nesting exceeds parser cap",
+                    ));
+                }
+                stack.push((name.to_string(), self_hidden));
+                i = end;
             }
             ("tr", false) => {
                 let Some(open_end) = tag_end(html, start) else {
                     break;
                 };
+                let self_hidden =
+                    is_hidden_tag(lower.get(start..open_end).unwrap_or_default());
                 let body_start = open_end + 1;
                 let body_end = lower
                     .get(body_start..)
@@ -713,18 +833,89 @@ fn table_events(html: &str) -> Vec<TableEvent> {
                             .find("<tr")
                             .map_or(bytes.len(), |next| body_start + next)
                     });
-                events.push(TableEvent::Row(row_cells(
-                    html.get(body_start..body_end).unwrap_or_default(),
-                    lower.get(body_start..body_end).unwrap_or_default(),
-                )));
+                if !hidden_now && !self_hidden {
+                    row_events += 1;
+                    if row_events > MAX_ROWS {
+                        return Err(ErpError::layout(
+                            page,
+                            format!(
+                                "more than {MAX_ROWS} table rows on one page — refusing unbounded parse"
+                            ),
+                        ));
+                    }
+                    let (cells, has_rowspan) = row_cells(
+                        html.get(body_start..body_end).unwrap_or_default(),
+                        lower.get(body_start..body_end).unwrap_or_default(),
+                    );
+                    events.push(TableEvent::Row(cells, has_rowspan));
+                }
                 i = body_end;
             }
             _ => {
-                i = start + 1;
+                // Jump the whole tag (quote-aware): a `<tr>` spelled
+                // inside an attribute value is not a row.
+                let end = tag_end(html, start).map_or(bytes.len(), |end| end + 1);
+                const VOID: [&str; 14] = [
+                    "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta",
+                    "param", "source", "track", "wbr",
+                ];
+                if !VOID.contains(&name) {
+                    if stack.len() >= 512 {
+                        return Err(ErpError::layout(
+                            page,
+                            "element nesting exceeds parser cap",
+                        ));
+                    }
+                    let self_hidden =
+                        is_hidden_tag(lower.get(start..end).unwrap_or_default());
+                    stack.push((name.to_string(), self_hidden));
+                }
+                i = end;
             }
         }
     }
-    events
+    Ok(events)
+}
+
+/// A tag carrying the `hidden` attribute or an inline
+/// `display:none` / `visibility:hidden` style (lowercased tag text).
+fn is_hidden_tag(tag_lower: &str) -> bool {
+    let squashed: String = tag_lower
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    if squashed.contains("display:none") || squashed.contains("visibility:hidden") {
+        return true;
+    }
+    let bytes = tag_lower.as_bytes();
+    let mut from = 0;
+    while let Some(rel) = tag_lower.get(from..).and_then(|tail| tail.find("hidden")) {
+        let pos = from + rel;
+        let before_ok = pos == 0
+            || bytes
+                .get(pos - 1)
+                .is_some_and(|b| b.is_ascii_whitespace() || *b == b'/');
+        let after_ok = bytes
+            .get(pos + "hidden".len())
+            .is_none_or(|b| b.is_ascii_whitespace() || matches!(b, b'=' | b'/' | b'>'));
+        let in_quotes = {
+            let mut quote: Option<u8> = None;
+            for byte in bytes.get(..pos).unwrap_or_default() {
+                match quote {
+                    Some(open) if *byte == open => quote = None,
+                    Some(_) => {}
+                    None if matches!(byte, b'"' | b''') => quote = Some(*byte),
+                    None => {}
+                }
+            }
+            quote.is_some()
+        };
+        if before_ok && after_ok && !in_quotes {
+            return true;
+        }
+        from = pos + "hidden".len();
+    }
+    false
 }
 
 /// Tag name at `<` (lowercased input) and whether it closes.
@@ -758,9 +949,10 @@ fn tag_end(html: &str, start: usize) -> Option<usize> {
 /// Cell texts of one row body; `colspan` repeats the cell so column
 /// indices stay aligned with the header. Capped: a row wider than
 /// any real ledger is drift the caller rejects via its length.
-fn row_cells(body: &str, lower: &str) -> Vec<String> {
+fn row_cells(body: &str, lower: &str) -> (Vec<String>, bool) {
     const MAX_CELLS: usize = 64;
     let mut cells = Vec::new();
+    let mut has_rowspan = false;
     let mut i = 0;
     while i < lower.len() && cells.len() < MAX_CELLS {
         let Some(rel) = lower.get(i..).unwrap_or_default().find('<') else {
@@ -776,6 +968,11 @@ fn row_cells(body: &str, lower: &str) -> Vec<String> {
             break;
         };
         let span = colspan(lower.get(start..open_end).unwrap_or_default());
+        if span_attr(lower.get(start..open_end).unwrap_or_default(), "rowspan")
+            .is_some_and(|rowspan| rowspan != 1)
+        {
+            has_rowspan = true;
+        }
         let cell_start = open_end + 1;
         // Cell ends at its close tag or the next cell/row tag.
         let mut cell_end = lower.len();
@@ -795,39 +992,119 @@ fn row_cells(body: &str, lower: &str) -> Vec<String> {
             j = tag_at + 1;
         }
         let text = cell_text(body.get(cell_start..cell_end).unwrap_or_default());
-        for _ in 0..span.min(MAX_CELLS - cells.len()) {
-            cells.push(text.clone());
+        // A spanned cell occupies its first column only; the rest
+        // are empty placeholders. Repeating the text would copy one
+        // merged amount into several money columns at once.
+        cells.push(text);
+        for _ in 1..span.min(MAX_CELLS - cells.len() + 1) {
+            if cells.len() >= MAX_CELLS {
+                break;
+            }
+            cells.push(String::new());
         }
         i = cell_end;
     }
-    cells
+    (cells, has_rowspan)
 }
 
 fn colspan(tag_lower: &str) -> usize {
-    let Some(pos) = tag_lower.find("colspan") else {
-        return 1;
+    span_attr(tag_lower, "colspan").unwrap_or(1)
+}
+
+/// One span attribute's value: `None` absent, `usize::MAX` for a
+/// present-but-malformed print (never silently one column/row).
+fn span_attr(tag_lower: &str, attr_name: &str) -> Option<usize> {
+    // Attribute-name boundary: `colspan` inside another attribute
+    // name (`data-colspan`) or a quoted value (`title="colspan=9"`)
+    // must not repeat this cell across columns — in a money/course
+    // grid that silently overwrites neighbouring columns.
+    let bytes = tag_lower.as_bytes();
+    let mut from = 0;
+    let rest = loop {
+        let Some(rel) = tag_lower.get(from..).and_then(|tail| tail.find(attr_name)) else {
+            return None;
+        };
+        let pos = from + rel;
+        let before_ok = pos == 0
+            || bytes
+                .get(pos - 1)
+                .is_some_and(|b| b.is_ascii_whitespace() || *b == b'/');
+        let after = tag_lower
+            .get(pos + attr_name.len()..)
+            .unwrap_or_default()
+            .trim_start();
+        let in_quotes = {
+            let mut quote: Option<u8> = None;
+            for byte in bytes.get(..pos).unwrap_or_default() {
+                match quote {
+                    Some(open) if *byte == open => quote = None,
+                    Some(_) => {}
+                    None if matches!(byte, b'"' | b'\'') => quote = Some(*byte),
+                    None => {}
+                }
+            }
+            quote.is_some()
+        };
+        if before_ok && !in_quotes && after.starts_with('=') {
+            break after;
+        }
+        from = pos + attr_name.len();
     };
-    let rest = tag_lower
-        .get(pos + "colspan".len()..)
-        .unwrap_or_default()
-        .trim_start();
     let Some(rest) = rest.strip_prefix('=') else {
-        return 1;
+        return Some(usize::MAX);
     };
     let rest = rest.trim_start().trim_start_matches(['"', '\'']);
     let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
-    digits.parse::<usize>().unwrap_or(1).clamp(1, 64)
+    digits
+        .parse::<usize>()
+        .ok()
+        .filter(|span| *span > 0)
+        .map_or(Some(usize::MAX), |span| Some(span.min(64)))
 }
 
 /// Visible text of a cell: tags stripped, entities decoded,
 /// whitespace (including `&nbsp;`) collapsed to single spaces.
 fn cell_text(html: &str) -> String {
+    let lower = html.to_ascii_lowercase();
     let mut out = String::with_capacity(html.len());
     let mut i = 0;
     while i < html.len() {
         match html.get(i..).unwrap_or_default().chars().next() {
             Some('<') => {
-                i = tag_end(html, i).map_or(html.len(), |end| end + 1);
+                let (name, closing) = tag_name(&lower, i);
+                let end = tag_end(html, i).map_or(html.len(), |end| end + 1);
+                let raw = matches!(
+                    name,
+                    "script"
+                        | "style"
+                        | "textarea"
+                        | "select"
+                        | "template"
+                        | "noscript"
+                        | "title"
+                        | "xmp"
+                        | "iframe"
+                        | "noembed"
+                        | "noframes"
+                );
+                let hidden = !closing
+                    && !name.is_empty()
+                    && is_hidden_tag(lower.get(i..end).unwrap_or_default());
+                if !closing && (raw || hidden) {
+                    // Raw-text and hidden content inside a cell is
+                    // not printed cell text: a scripted/hidden
+                    // figure must not join the visible amount/name.
+                    let close = format!("</{name}");
+                    i = lower
+                        .get(end..)
+                        .and_then(|tail| tail.find(&close))
+                        .map_or(html.len(), |pos| {
+                            let close_at = end + pos;
+                            tag_end(html, close_at).map_or(html.len(), |e| e + 1)
+                        });
+                } else {
+                    i = end;
+                }
                 out.push(' ');
             }
             Some('&') => {
@@ -962,5 +1239,34 @@ mod tests {
         assert_eq!(data.rows[0].excess_paise, 50);
         assert_eq!(data.rows[0].outstanding_paise, 0);
         assert!(data.is_cleared());
+    }
+    #[test]
+    fn hidden_ledger_and_rowspan_shift_do_not_parse() {
+        let header = "<table><tr><th>Academic Year</th><th>Semester</th><th>Fees Type</th><th>Receipt Date</th><th>Receipt No</th><th>Actual Fees</th><th>Paid</th><th>Fees Outstanding</th><th>Excess Fees</th><th>Cancelled</th></tr>";
+        let row = "<tr><td>2026-27</td><td>III</td><td>Tuition</td><td>01-08-2026</td><td>R1</td><td>100.00</td><td>100.00</td><td>0</td><td>0</td><td>NO</td></tr></table>";
+        // Hidden copy before the real ledger must not double-count.
+        let html = format!("<div style=\"display:none\">{header}{row}</div>{header}{row}");
+        let data = parse_fees(&html, 0).expect("visible ledger parses");
+        assert_eq!(data.rows.len(), 1);
+        // Rowspan shifts the next row's money columns: drift.
+        let html = format!(
+            "{header}<tr><td rowspan=\"2\">2026-27</td><td>III</td><td>Tuition</td><td>01-08-2026</td><td>R1</td><td>100.00</td><td>100.00</td><td>0</td><td>0</td><td>NO</td></tr>{row}"
+        );
+        assert!(parse_fees(&html, 0).is_err());
+    }
+
+    #[test]
+    fn spanned_amount_and_blank_cancelled_are_drift() {
+        let header = "<table><tr><th>Academic Year</th><th>Semester</th>            <th>Fees Type</th><th>Receipt Date</th><th>Receipt No</th>            <th>Actual Fees</th><th>Paid</th><th>Fees Outstanding</th>            <th>Excess Fees</th><th>Cancelled</th></tr>";
+        // One merged amount cell must not copy into Paid as well.
+        let html = format!(
+            "{header}<tr><td>2026-27</td><td>III</td><td>Tuition</td>             <td>01-08-2026</td><td>R1</td><td colspan=\"2\">100.00</td>             <td>0</td><td>0</td><td>NO</td></tr></table>"
+        );
+        assert!(parse_fees(&html, 0).is_err(), "spanned amount must fail");
+        // A blank Cancelled cell drops the void flag: drift.
+        let html = format!(
+            "{header}<tr><td>2026-27</td><td>III</td><td>Tuition</td>             <td>01-08-2026</td><td>R1</td><td>100.00</td><td>100.00</td>             <td>0</td><td>0</td><td></td></tr></table>"
+        );
+        assert!(parse_fees(&html, 0).is_err(), "blank cancelled must fail");
     }
 }

@@ -88,6 +88,17 @@ class CalculatorTest {
             outlookSpare(showSkip = true, safe = false, mustAttend = 0, canMiss = 8, open = 17, threshold = 75),
         )
         assertNull(outlookSpare(showSkip = false, safe = true, mustAttend = 0, canMiss = 8, open = 17, threshold = 75))
+        // Drifted inputs clamp: a negative open is no open classes
+        // (0 needed/spare, not "short of"), and the printed threshold
+        // is a percent.
+        assertEquals(
+            "0" to "to spare",
+            outlookSpare(showSkip = true, safe = true, mustAttend = 0, canMiss = 8, open = -5, threshold = 75),
+        )
+        assertEquals(
+            null to "short of 100%",
+            outlookSpare(showSkip = true, safe = false, mustAttend = null, canMiss = 0, open = 17, threshold = 750),
+        )
     }
 
     @Test
@@ -160,6 +171,29 @@ class CalculatorTest {
         assertEquals(Standing.Edge, counted.standing)
         assertEquals("–", counted.percentLabel)
         assertEquals("Don't skip", counted.advice(showSkip = true))
+    }
+
+    @Test
+    fun debarredSafeCourseGetsNoSkipAdvice() {
+        // Debarred outranks Safe: no "Can skip" beside the Debarred
+        // pill; below the line the attend figure still shows.
+        assertNull(course(9, 10, canSkip = 2, debarred = true).advice(showSkip = true))
+        assertEquals(
+            "Attend 2",
+            course(2, 4, safe = false, mustAttend = 2, debarred = true).advice(showSkip = true),
+        )
+    }
+
+    @Test
+    fun horizonOnlyWhenEveryPlanSharesIt() {
+        assertEquals("Exam", unanimousHorizon(listOf("CAT-II", "CAT-II")))
+        // CAT-II and FAT both read "Exam" but end on different days.
+        assertNull(unanimousHorizon(listOf("CAT-II", "FAT")))
+        // One plan running to semester end, disagreeing horizons, a
+        // blank horizon, and no plans at all name no horizon.
+        assertNull(unanimousHorizon(listOf("CAT-II", null)))
+        assertNull(unanimousHorizon(listOf("CAT-II", "  ")))
+        assertNull(unanimousHorizon(emptyList()))
     }
 
     @Test

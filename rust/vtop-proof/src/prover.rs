@@ -197,20 +197,23 @@ impl SupportedKxGroup for CaptureP256 {
             .as_bytes()
             .to_vec();
 
+        // Fail closed on a second key exchange: overwriting the slot would
+        // leave the captured scalar not matching the ClientKeyExchange
+        // already on the wire, and the caller would burn the VTOP session
+        // for a proof the verifier then rejects as a scalar mismatch.
         let stored = ACTIVE_SLOT.with(|cell| {
             let borrow = cell.borrow();
             let Some(slot) = borrow.as_ref() else {
-                return false;
+                return Err("CaptureP256 scalar capture slot was not armed");
             };
             let mut guard = slot.lock().unwrap_or_else(PoisonError::into_inner);
+            if guard.is_some() {
+                return Err("CaptureP256 scalar was already captured for this connection");
+            }
             *guard = Some(raw);
-            true
+            Ok(())
         });
-        if !stored {
-            return Err(rustls::Error::General(
-                "CaptureP256 scalar capture slot was not armed".into(),
-            ));
-        }
+        stored.map_err(|msg| rustls::Error::General(msg.into()))?;
 
         Ok(Box::new(ActiveP256 { secret, pub_key }))
     }
@@ -336,7 +339,9 @@ pub async fn fetch_over_relay<R: RelayTransport>(
             });
         }
         s2c_hs_wire.extend_from_slice(&chunk);
-        let mut response_discard = Vec::new();
+        // Zeroizing: coalesced early plaintext is dropped on the error
+        // path below and must not linger in freed memory.
+        let mut response_discard = Zeroizing::new(Vec::new());
         let peer_closed = feed_tls(&mut conn, &slot, &chunk, &mut response_discard)?;
         if !response_discard.is_empty() {
             return Err(ProofError::Prover(
@@ -363,8 +368,10 @@ pub async fn fetch_over_relay<R: RelayTransport>(
         .map_err(|e| ProofError::Prover(format!("TLS write failed: {e}")))?;
     flush_tls(&mut conn, relay).await?;
 
-    // 3. Read the full HTTP response until close_notify or EOF.
-    let mut response_bytes = Vec::new();
+    // 3. Read the full HTTP response until close_notify or EOF. Zeroizing:
+    // the page (and any Set-Cookie a bad response carries) is session
+    // material and must not linger in freed memory after the check.
+    let mut response_bytes = Zeroizing::new(Vec::new());
     let mut peer_closed = drain_plaintext(&mut conn, &mut response_bytes)?;
     while !peer_closed {
         let Some(chunk) = relay.recv_bytes().await? else {
@@ -398,7 +405,7 @@ pub async fn fetch_over_relay<R: RelayTransport>(
     flush_tls(&mut conn, relay).await?;
 
     // 5. Verify the statement locally before returning the scalar.
-    let proven = statement.check_plain(&request_bytes, &response_bytes)?;
+    let proven = statement.check_plain(&request_bytes, response_bytes.as_slice())?;
     let scalar = slot
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -414,8 +421,13 @@ async fn flush_tls<R: RelayTransport>(
 ) -> ProofResult<()> {
     let mut out = Vec::new();
     while conn.wants_write() {
-        conn.write_tls(&mut out)
+        let n = conn
+            .write_tls(&mut out)
             .map_err(|e| ProofError::Prover(format!("TLS write_tls failed: {e}")))?;
+        if n == 0 {
+            // wants_write with no bytes written would spin here forever.
+            return Err(ProofError::Prover("TLS writer made no progress".into()));
+        }
     }
     if !out.is_empty() {
         relay.send_bytes(&out).await?;
@@ -471,5 +483,31 @@ fn drain_plaintext(conn: &mut ClientConnection, out: &mut Vec<u8>) -> ProofResul
             Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(true),
             Err(e) => return Err(ProofError::Prover(format!("TLS read failed: {e}"))),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn second_key_exchange_cannot_overwrite_the_captured_scalar() {
+        let slot: ScalarSlot = Arc::new(Mutex::new(None));
+        assert!(with_capture(&slot, || CAPTURE_P256.start()).is_ok());
+        let first = slot
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .map(|scalar| **scalar);
+        assert!(first.is_some());
+        // A second start (renegotiation, a reused slot) must fail closed
+        // and leave the scalar that matches the wire untouched.
+        assert!(with_capture(&slot, || CAPTURE_P256.start()).is_err());
+        let after = slot
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .map(|scalar| **scalar);
+        assert_eq!(first, after);
     }
 }

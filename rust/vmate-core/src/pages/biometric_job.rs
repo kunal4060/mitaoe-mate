@@ -97,7 +97,7 @@ fn windows(days: &[i32]) -> Vec<(i32, i32)> {
             .last()
             .is_some_and(|&(start, end)| day >= start && day <= end);
         if !covered {
-            out.push((day, day + MAX_RANGE_DAYS - 1));
+            out.push((day, day.saturating_add(MAX_RANGE_DAYS - 1)));
         }
     }
     out
@@ -139,7 +139,9 @@ impl Core {
     /// Fetches missing biometric days for `semester` in parallel chunks within `budget_ms`.
     /// Returns [`BiometricStep::More`] when the budget runs out or VTOP drops after partial
     /// progress, [`BiometricStep::Failed`] on sign-in errors or when VTOP is unreachable before
-    /// any day succeeded, and [`BiometricStep::Done`] once no missing days remain.
+    /// any day succeeded, and [`BiometricStep::Done`] once every missing day has been tried:
+    /// a day skipped for a non-network error, or today (not complete until it ends), can
+    /// still be missing from the cache then, so `Done` alone never proves completeness.
     pub async fn biometric_step(
         &self,
         flow: String,
@@ -191,7 +193,11 @@ impl Core {
             match step {
                 BiometricStep::Done { fetched: more } => {
                     fetched += more;
-                    done = total;
+                    // Not `total`: a step also ends Done when every day
+                    // left is skipped for this job, and those days are
+                    // still missing — reporting them done would claim
+                    // punches the cache does not hold.
+                    done = total.saturating_sub(missing());
                     tell(&progress, done, total);
                     break BiometricRun::Done;
                 }
@@ -215,6 +221,11 @@ impl Core {
                     fetched: more,
                 } => {
                     fetched += more;
+                    // The step may have brought days in before failing;
+                    // the run's summary must count them, not the last
+                    // More's tally.
+                    done = total.saturating_sub(missing());
+                    tell(&progress, done, total);
                     if matches!(
                         problem.kind,
                         ProblemKind::SignInNeeded | ProblemKind::OtpNeeded
@@ -258,6 +269,9 @@ impl Core {
         let path = format!("{PAGES}/{semester}/{CALENDAR}");
         let mut class_days = self
             .read_kept::<AcademicCalendarData>(&path)
+            // A misfiled/restored calendar stamped for another semester
+            // must not aim this job at that semester's class days.
+            .filter(|data| data.semester_id.is_empty() || data.semester_id == semester)
             .map_or_default(|data| SemesterCalendar::of(&data).class_days());
         // A calendar listing a day twice fetched it twice in one chunk and
         // counted it twice towards the job's progress.
@@ -302,6 +316,12 @@ impl Core {
             return BiometricStep::Done { fetched: 0 };
         }
 
+        // No budget, no work: signing in and fetching a first chunk
+        // anyway would run past the caller's budget (and, in a worker
+        // run, towards Android's job limit) before any check below.
+        if clock.now_ms().saturating_sub(started_ms) >= budget_ms {
+            return BiometricStep::More { fetched: 0 };
+        }
         if let Err(error) = self.ensure_fresh_session(flow.to_owned(), 900).await {
             return BiometricStep::Failed {
                 problem: Problem::of(&error, flow, false),
@@ -320,7 +340,10 @@ impl Core {
         let last_idx = chunks.len().saturating_sub(1);
 
         for (idx, chunk) in chunks.into_iter().enumerate() {
-            if fetched > 0 && clock.now_ms().saturating_sub(started_ms) >= budget_ms {
+            // Also before the first chunk: a slow sign-in above may
+            // already have spent the budget, and starting a chunk then
+            // overshoots it by that chunk's whole fetch time.
+            if clock.now_ms().saturating_sub(started_ms) >= budget_ms {
                 info!(fetched, "biometric step budget reached");
                 return BiometricStep::More { fetched };
             }

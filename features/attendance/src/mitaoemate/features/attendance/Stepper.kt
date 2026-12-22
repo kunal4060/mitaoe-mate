@@ -20,14 +20,22 @@ import mitaoemate.ui.nums
 internal fun Stepper(label: String, value: Int, onChanged: (Int) -> Unit, tag: String, modifier: Modifier = Modifier, min: Int = 0, max: Int = Int.MAX_VALUE) {
     val slide = MaterialTheme.motionScheme.fastSpatialSpec<IntOffset>()
     val fade = MaterialTheme.motionScheme.fastEffectsSpec<Float>()
+    // A drifted saved value outside the bounds (a negative stepper is
+    // already clamped to none by the calculator's hypothetical) must
+    // not display "-5" and take five plus taps to reach 0: show and
+    // step from the clamped reading the maths already uses. An
+    // inverted min > max collapses to min rather than throwing in
+    // coerceIn.
+    val shown = value.coerceIn(min, max.coerceAtLeast(min))
     Row(modifier.fillMaxWidth().testTag(tag), verticalAlignment = Alignment.CenterVertically) {
         Text(label, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-        FilledTonalIconButton({ onChanged(value - 1) }, modifier = Modifier.size(52.dp, 48.dp).testTag("$tag.minus"), enabled = value > min, shapes = split(0)) {
+        FilledTonalIconButton({ if (shown > min) onChanged(shown - 1) }, modifier = Modifier.size(52.dp, 48.dp).testTag("$tag.minus"), enabled = shown > min, shapes = split(0)) {
             Icon(Lucide.Minus, "Fewer to $label")
         }
         AnimatedContent(
-            value,
-            Modifier.width(52.dp),
+            shown,
+            // min, not fixed: a four-digit count must grow, not clip.
+            Modifier.widthIn(min = 52.dp),
             transitionSpec = {
                 val up = targetState > initialState
                 (slideInVertically(slide) { if (up) it else -it } + fadeIn(fade)) togetherWith
@@ -36,9 +44,9 @@ internal fun Stepper(label: String, value: Int, onChanged: (Int) -> Unit, tag: S
             contentAlignment = Alignment.Center,
             label = "stepper",
         ) {
-            Text("$it", style = MaterialTheme.typography.titleLargeEmphasized.nums(), textAlign = TextAlign.Center)
+            Text("$it", style = MaterialTheme.typography.titleLargeEmphasized.nums(), textAlign = TextAlign.Center, maxLines = 1)
         }
-        FilledTonalIconButton({ onChanged(value + 1) }, modifier = Modifier.size(52.dp, 48.dp).testTag("$tag.plus"), enabled = value < max, shapes = split(1)) {
+        FilledTonalIconButton({ if (shown < max) onChanged(shown + 1) }, modifier = Modifier.size(52.dp, 48.dp).testTag("$tag.plus"), enabled = shown < max, shapes = split(1)) {
             Icon(Lucide.Plus, "More to $label")
         }
     }

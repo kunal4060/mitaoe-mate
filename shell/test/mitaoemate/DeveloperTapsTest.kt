@@ -68,6 +68,14 @@ class AppVersionLabelTest {
         assertNull(appVersionLabel("\u200B\u200E\u061C", 45))
         assertNull(appVersionLabel("unspecified\u200B", 45))
         assertNull(appVersionLabel("\uDC00", 45))
+        // Invisible operators / tag characters smuggle the placeholder the same way.
+        assertNull(appVersionLabel("unspecified\u2061", 45))
+        assertNull(appVersionLabel("\u2061\uDB40\uDC20", 45))
+        // So do the Mongolian free variation selectors, the Arabic prepended marks
+        // and U+E0000, which the strip list still missed.
+        assertNull(appVersionLabel("unspecified\u180B", 45))
+        assertNull(appVersionLabel("unspecified\u0600", 45))
+        assertNull(appVersionLabel("\uDB40\uDC00", 45))
         // Unicode spaces collapse like ordinary whitespace.
         assertEquals("1.2 3", appVersionLabel("1.2\u00A0\u20033", 0))
     }

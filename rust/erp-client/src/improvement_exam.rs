@@ -304,6 +304,13 @@ const PAYMENT_TOKENS: &[&str] = &[
     "transactions",
     "ifsc",
     "netbanking",
+    "paynow",
+    "payonline",
+    "onlinepayment",
+    "paymentgateway",
+    "examfee",
+    "examfees",
+    "proceedtopay",
 ];
 
 /// Multi-token phrases, matched on the token stream.
@@ -325,6 +332,31 @@ fn tokens(text: &str) -> Vec<String> {
     let mut current = String::new();
     let mut prev: Option<char> = None;
     for ch in text.chars() {
+        // Fold lookalikes to ASCII first: fullwidth or accented
+        // "payment" is still payment; combining marks drop.
+        let ch = match ch {
+            '\u{ff01}'..='\u{ff5e}' => {
+                char::from_u32(u32::from(ch) - 0xfee0).unwrap_or(ch)
+            }
+            '\u{0300}'..='\u{036f}' => continue,
+            'à'..='å' | 'ā' | 'ă' | 'ą' => 'a',
+            'À'..='Å' | 'Ā' | 'Ă' | 'Ą' => 'A',
+            'è'..='ë' | 'ē' | 'ĕ' | 'ė' | 'ę' | 'ě' => 'e',
+            'È'..='Ë' | 'Ē' | 'Ĕ' | 'Ė' | 'Ę' | 'Ě' => 'E',
+            'ì'..='ï' | 'ĩ' | 'ī' | 'ĭ' | 'į' | 'ı' => 'i',
+            'Ì'..='Ï' | 'Ĩ' | 'Ī' | 'Ĭ' | 'Į' | 'İ' => 'I',
+            'ò'..='ö' | 'ø' | 'ō' | 'ŏ' | 'ő' => 'o',
+            'Ò'..='Ö' | 'Ø' | 'Ō' | 'Ŏ' | 'Ő' => 'O',
+            'ù'..='ü' | 'ũ' | 'ū' | 'ŭ' | 'ů' | 'ű' | 'ų' => 'u',
+            'Ù'..='Ü' | 'Ũ' | 'Ū' | 'Ŭ' | 'Ů' | 'Ű' | 'Ų' => 'U',
+            'ý' | 'ÿ' => 'y',
+            'Ý' => 'Y',
+            'ñ' => 'n',
+            'Ñ' => 'N',
+            'ç' | 'ć' | 'č' => 'c',
+            'Ç' | 'Ć' | 'Č' => 'C',
+            other => other,
+        };
         if !ch.is_ascii_alphanumeric() {
             if !current.is_empty() {
                 out.push(std::mem::take(&mut current));
@@ -370,10 +402,12 @@ pub fn payment_signal(text: &str) -> Option<String> {
     }
     let toks = tokens(text);
     for phrase in PAYMENT_PHRASES {
-        if toks
-            .windows(phrase.len())
-            .any(|window| window.iter().map(String::as_str).collect::<Vec<_>>() == *phrase)
-        {
+        if toks.windows(phrase.len()).any(|window| {
+            window
+                .iter()
+                .map(String::as_str)
+                .eq(phrase.iter().copied())
+        }) {
             return Some(phrase.join(" "));
         }
     }
@@ -422,7 +456,7 @@ pub(crate) enum InternalKind {
     Fixed,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub(crate) struct InternalField {
     pub name: String,
     pub label: String,
@@ -431,6 +465,19 @@ pub(crate) struct InternalField {
     pub options: Vec<ImprovementOption>,
     /// Hidden/fixed/text default value, verbatim as served.
     pub value: Option<String>,
+}
+
+impl fmt::Debug for InternalField {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // `value` can be a hidden session token: never in Debug.
+        f.debug_struct("InternalField")
+            .field("name", &self.name)
+            .field("label", &self.label)
+            .field("kind", &self.kind)
+            .field("required", &self.required)
+            .field("options", &self.options.len())
+            .finish_non_exhaustive()
+    }
 }
 
 /// The discovered form, client-internal: action URL and hidden
@@ -533,6 +580,7 @@ struct RawControl {
     name: Option<String>,
     id: String,
     value: String,
+    has_value: bool,
     label_hint: String, // aria-label / title / placeholder
     required: bool,
     disabled: bool,
@@ -546,6 +594,8 @@ struct RawControl {
     wrapping_label: String,
     following_text: String,
     preceding_text: String,
+    /// formaction/formmethod/formenctype on a submit control.
+    form_override: bool,
 }
 
 #[derive(Default)]
@@ -564,7 +614,16 @@ pub(crate) fn discover(
     page_url: &str,
     origin: &Origin,
 ) -> Result<Discovered, ErpError> {
-    let events = scan(html);
+    let mut events = scan(html);
+    // Browsers close unclosed elements at EOF; mirror that so an
+    // unclosed select/button/label is read, not dropped.
+    for name in [
+        "option", "select", "textarea", "button", "a", "label", "form",
+    ] {
+        events.push(Event::EndTag {
+            name: name.to_string(),
+        });
+    }
     let mut forms: Vec<RawForm> = Vec::new();
     let mut current: Option<RawForm> = None;
     let mut label_for: HashMap<String, String> = HashMap::new();
@@ -577,6 +636,8 @@ pub(crate) fn discover(
     let mut open_anchor: Option<RawControl> = None;
     let mut last_text = String::new();
     let mut awaiting_following: Option<usize> = None;
+    let mut fieldset_disabled: Vec<bool> = Vec::new();
+    let mut optgroup_disabled: Vec<bool> = Vec::new();
 
     let finish_option =
         |select: &mut Option<RawControl>,
@@ -616,15 +677,39 @@ pub(crate) fn discover(
                 }
             }
             Event::EndTag { name } if name == "form" => {
+                // Flush controls left unclosed inside the form
+                // instead of dropping served fields.
+                finish_option(&mut open_select, &mut open_option);
+                if let Some(form) = current.as_mut() {
+                    for control in [
+                        open_select.take(),
+                        open_textarea.take(),
+                        open_button.take(),
+                        open_anchor.take(),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    {
+                        form.controls.push(control);
+                    }
+                }
                 if let Some(form) = current.take() {
                     forms.push(form);
                 }
-                open_select = None;
-                open_option = None;
-                open_textarea = None;
-                open_button = None;
-                open_anchor = None;
                 awaiting_following = None;
+                open_label = None;
+            }
+            Event::StartTag { name, .. } if name == "fieldset" => {
+                fieldset_disabled.push(event.attr("disabled").is_some());
+            }
+            Event::EndTag { name } if name == "fieldset" => {
+                fieldset_disabled.pop();
+            }
+            Event::StartTag { name, .. } if name == "optgroup" => {
+                optgroup_disabled.push(event.attr("disabled").is_some());
+            }
+            Event::EndTag { name } if name == "optgroup" => {
+                optgroup_disabled.pop();
             }
             Event::StartTag { name, .. } if name == "label" => {
                 open_label = Some((
@@ -699,12 +784,16 @@ pub(crate) fn discover(
                     name: event.attr("name").map(str::to_string),
                     id: attr("id"),
                     value: attr("value"),
+                    has_value: has("value"),
                     label_hint: [attr("aria-label"), attr("title"), attr("placeholder")]
                         .into_iter()
                         .find(|hint| !hint.trim().is_empty())
                         .unwrap_or_default(),
                     required: has("required"),
-                    disabled: has("disabled"),
+                    disabled: has("disabled") || fieldset_disabled.iter().any(|d| *d),
+                    form_override: ["formaction", "formmethod", "formenctype"]
+                        .iter()
+                        .any(|attr| has(attr)),
                     readonly: has("readonly"),
                     checked: has("checked"),
                     multiple: has("multiple"),
@@ -749,11 +838,16 @@ pub(crate) fn discover(
                         open_option = Some((
                             event.attr("value").map(str::to_string),
                             has("selected"),
-                            has("disabled"),
+                            has("disabled") || optgroup_disabled.iter().any(|d| *d),
                             String::new(),
                         ));
                     }
                     "textarea" => {
+                        if let Some(old) = open_textarea.take()
+                            && let Some(form) = current.as_mut()
+                        {
+                            form.controls.push(old);
+                        }
                         open_textarea = Some(control);
                         if let Some((_, _, idxs)) = open_label.as_mut()
                             && let Some(form) = current.as_ref()
@@ -765,10 +859,20 @@ pub(crate) fn discover(
                         if control.input_type.is_empty() {
                             control.input_type = "submit".to_string();
                         }
+                        if let Some(old) = open_button.take()
+                            && let Some(form) = current.as_mut()
+                        {
+                            form.controls.push(old);
+                        }
                         open_button = Some(control);
                     }
                     "a" => {
                         control.href = attr("href");
+                        if let Some(old) = open_anchor.take()
+                            && let Some(form) = current.as_mut()
+                        {
+                            form.controls.push(old);
+                        }
                         open_anchor = Some(control);
                     }
                     _ => {}
@@ -823,9 +927,22 @@ pub(crate) fn discover(
         .iter()
         .filter(|form| form.method == "post" && form.controls.iter().any(is_fillable))
         .collect();
+    // Payment scan first, before ambiguity/multipart/already
+    // handling: a payment-shaped form refuses as payment even if
+    // it is also otherwise unreadable or not the only candidate.
+    for candidate in &candidates {
+        if let Some(flag) = payment_scan(candidate, &label_for) {
+            return Ok(Discovered::PaymentRequired(flag));
+        }
+    }
     let form = match candidates.as_slice() {
         [only] => *only,
         [] => {
+            for any_form in &forms {
+                if let Some(flag) = payment_scan(any_form, &label_for) {
+                    return Ok(Discovered::PaymentRequired(flag));
+                }
+            }
             let text = visible_text(&events).to_ascii_lowercase();
             if already_registered_wording(&text) {
                 return Ok(Discovered::AlreadyRegistered);
@@ -843,23 +960,23 @@ pub(crate) fn discover(
             )));
         }
     };
-    if form.enctype.contains("multipart") {
+    if !form.enctype.trim().is_empty()
+        && form.enctype.trim() != "application/x-www-form-urlencoded"
+    {
         return Err(layout(
-            "registration form is multipart (file upload shape); unsupported until captured",
+            "registration form enctype is not modelled; unsupported until captured",
         ));
-    }
-
-    // Payment scan first, before any other validation: a
-    // payment-shaped form refuses as payment even if it is also
-    // otherwise unreadable.
-    if let Some(flag) = payment_scan(form) {
-        return Ok(Discovered::PaymentRequired(flag));
     }
 
     // Action: missing = the page itself (browser rule); resolved
     // against the origin pin, off-pin is drift.
     let action = match form.action.as_deref().map(str::trim) {
-        None | Some("") => page_url.to_string(),
+        None | Some("") => origin
+            .resolve(page_url, page_url)
+            .ok_or_else(|| layout("registration page is off the ERP origin; refused"))?,
+        Some(raw) if raw.starts_with('#') => origin
+            .resolve(page_url, page_url)
+            .ok_or_else(|| layout("registration page is off the ERP origin; refused"))?,
         Some(raw) => origin
             .resolve(page_url, raw)
             .ok_or_else(|| layout("registration form action leaves the ERP origin; refused"))?,
@@ -891,6 +1008,11 @@ pub(crate) fn discover(
             )));
         }
     };
+    if submit_control.form_override {
+        return Err(layout(
+            "submit control overrides the form action/method; refused",
+        ));
+    }
     let submit_label = control_label(submit_control, &label_for)
         .filter(|label| !label.is_empty())
         .unwrap_or_else(|| "Submit".to_string());
@@ -918,8 +1040,11 @@ pub(crate) fn discover(
             }
             "input" if control.input_type == "hidden" => {
                 let name = named(control)?;
-                if fields.iter().any(|f| f.name == name) {
-                    return Err(layout(format!("duplicate field name served: {name}")));
+                if fields
+                    .iter()
+                    .any(|f| f.name == name && f.kind != InternalKind::Hidden)
+                {
+                    return Err(layout("duplicate field name served"));
                 }
                 fields.push(InternalField {
                     name,
@@ -933,10 +1058,10 @@ pub(crate) fn discover(
             "input" if matches!(control.input_type.as_str(), "checkbox" | "radio") => {
                 let name = named(control)?;
                 let option = ImprovementOption {
-                    value: if control.value.is_empty() {
-                        "on".to_string()
-                    } else {
+                    value: if control.has_value {
                         control.value.clone()
+                    } else {
+                        "on".to_string()
                     },
                     label: option_label(control, &label_for),
                     default_selected: control.checked,
@@ -950,15 +1075,14 @@ pub(crate) fn discover(
                 match fields.iter_mut().find(|f| f.name == name) {
                     Some(existing) => {
                         if existing.kind != kind {
-                            return Err(layout(format!(
-                                "field {name} mixes checkbox and radio inputs"
-                            )));
+                            return Err(layout(
+                                "a field mixes checkbox and radio inputs",
+                            ));
                         }
                         if existing.options.iter().any(|o| o.value == option.value) {
-                            return Err(layout(format!(
-                                "field {name} serves duplicate option value {}",
-                                option.value
-                            )));
+                            return Err(layout(
+                                "a field serves a duplicate option value",
+                            ));
                         }
                         existing.required |= control.required;
                         existing.options.push(option);
@@ -976,10 +1100,18 @@ pub(crate) fn discover(
             "select" => {
                 let name = named(control)?;
                 if fields.iter().any(|f| f.name == name) {
-                    return Err(layout(format!("duplicate field name served: {name}")));
+                    return Err(layout("duplicate field name served"));
                 }
                 if control.options.is_empty() {
                     return Err(layout(format!("select field {name} serves no options")));
+                }
+                for (idx, option) in control.options.iter().enumerate() {
+                    if control.options[..idx]
+                        .iter()
+                        .any(|earlier| earlier.value == option.value)
+                    {
+                        return Err(layout("a field serves a duplicate option value"));
+                    }
                 }
                 fields.push(InternalField {
                     label: field_label(control, &label_for, &name),
@@ -995,7 +1127,7 @@ pub(crate) fn discover(
             "textarea" | "input" => {
                 let name = named(control)?;
                 if fields.iter().any(|f| f.name == name) {
-                    return Err(layout(format!("duplicate field name served: {name}")));
+                    return Err(layout("duplicate field name served"));
                 }
                 let (input_type, default) = if control.tag == "textarea" {
                     ("textarea".to_string(), collapse(&control.text))
@@ -1036,17 +1168,28 @@ pub(crate) fn discover(
         return Err(layout("registration form serves no fillable fields"));
     }
 
-    let mut fingerprint_parts: Vec<&str> = vec![action.as_str()];
+    let mut fingerprint_parts: Vec<&str> = vec![action.as_str(), submit_label.as_str()];
+    if let Some((submit_name, submit_value)) = &submit {
+        fingerprint_parts.push(submit_name.as_str());
+        fingerprint_parts.push(submit_value.as_str());
+    }
     for field in &fields {
         fingerprint_parts.push(field.name.as_str());
+        fingerprint_parts.push(field.label.as_str());
+        if let Some(value) = &field.value {
+            fingerprint_parts.push(value.as_str());
+        }
         for option in &field.options {
             fingerprint_parts.push(option.value.as_str());
+            fingerprint_parts.push(option.label.as_str());
         }
     }
     Ok(Discovered::Ready(Box::new(InternalForm {
         fingerprint: fnv(&fingerprint_parts),
+        page_url: origin
+            .resolve(page_url, page_url)
+            .unwrap_or_else(|| action.clone()),
         action,
-        page_url: page_url.to_string(),
         fields,
         submit,
         submit_label,
@@ -1141,13 +1284,22 @@ fn group_label(control: &RawControl, label_for: &HashMap<String, String>, name: 
 /// shape. Hidden field *names* are scanned (a `fee_amount`
 /// hidden field is a fee step); hidden *values* never are
 /// (session tokens can contain any substring).
-fn payment_scan(form: &RawForm) -> Option<PaymentFlag> {
+fn payment_scan(form: &RawForm, label_for: &HashMap<String, String>) -> Option<PaymentFlag> {
     if let Some(action) = form.action.as_deref()
         && let Some(matched) = payment_signal(action)
     {
         return Some(PaymentFlag::new(PaymentSignal::FormAction, matched, None));
     }
     for control in &form.controls {
+        if let Some(associated) = label_for.get(&control.id)
+            && let Some(matched) = payment_signal(associated)
+        {
+            return Some(PaymentFlag::new(
+                PaymentSignal::Field,
+                matched,
+                Some(collapse(associated)),
+            ));
+        }
         let is_submitish = matches!(control.input_type.as_str(), "submit" | "button" | "reset")
             || control.tag == "button"
             || control.tag == "a";
@@ -1315,9 +1467,23 @@ pub(crate) fn validate_and_build(
                         selection.values.len()
                     )));
                 }
-                if field.required && selection.values.is_empty() {
+                if field.required
+                    && selection.values.iter().all(|value| value.is_empty())
+                {
                     return Err(invalid(format!(
                         "field {} ({}) is required by the ERP form",
+                        field.name, field.label
+                    )));
+                }
+                if matches!(field.kind, InternalKind::Select { multiple: false })
+                    && selection.values.is_empty()
+                {
+                    // A browser always submits a single-select's
+                    // current option; omitting it would invent a
+                    // payload the form never sends. Choose the
+                    // placeholder/first option explicitly.
+                    return Err(invalid(format!(
+                        "field {} ({}) needs one served option chosen",
                         field.name, field.label
                     )));
                 }
@@ -1349,13 +1515,14 @@ pub(crate) fn validate_and_build(
                         )));
                     }
                 }
+                let chose_real = selection.values.iter().any(|value| !value.is_empty());
                 if matches!(field.kind, InternalKind::CheckboxGroup) {
                     has_checkbox_group = true;
-                    if !chosen_labels.is_empty() {
+                    if chose_real {
                         any_checkbox_selected = true;
                     }
                 }
-                if !chosen_labels.is_empty() {
+                if chose_real {
                     any_choice_selected = true;
                 }
                 lines.push(ImprovementSummaryLine {
@@ -1466,7 +1633,31 @@ pub(crate) enum ResponseClass {
 /// assumed success. Markers are generic portal English until the
 /// real wording is captured (capture checklist).
 pub(crate) fn classify_response(html: &str) -> ResponseClass {
-    let text = visible_text(&scan(html));
+    // Exclude form furniture (select/option/textarea/title text):
+    // a re-rendered form's "Please Select" placeholder is not a
+    // rejection, and treating it as one invites a duplicate
+    // resubmit of a maybe-recorded registration.
+    let text = {
+        let mut depth = 0usize;
+        let mut kept: Vec<String> = Vec::new();
+        for event in scan(html) {
+            match &event {
+                Event::StartTag { name, .. }
+                    if matches!(name.as_str(), "select" | "option" | "textarea" | "title") =>
+                {
+                    depth += 1;
+                }
+                Event::EndTag { name }
+                    if matches!(name.as_str(), "select" | "option" | "textarea" | "title") =>
+                {
+                    depth = depth.saturating_sub(1);
+                }
+                Event::Text(text) if depth == 0 => kept.push(text.clone()),
+                _ => {}
+            }
+        }
+        kept.join(" ")
+    };
     let lower = text.to_ascii_lowercase();
     let mut stripped = lower.clone();
     for menu_label in ["online payment", "payment history", "apply for exam fees"] {
@@ -1479,8 +1670,23 @@ pub(crate) fn classify_response(html: &str) -> ResponseClass {
             None,
         ));
     }
-    if already_registered_wording(&lower) {
+    if already_registered_wording(&lower)
+        && !lower.contains("not already registered")
+        && !lower.contains("not already applied")
+    {
         return ResponseClass::AlreadyRegistered;
+    }
+    if [
+        "registration failed",
+        "submission failed",
+        "not registered",
+        "not successfully",
+        "unsuccessful",
+    ]
+    .iter()
+    .any(|marker| lower.contains(marker))
+    {
+        return ResponseClass::Rejected;
     }
     if [
         "successfully registered",
@@ -1521,6 +1727,54 @@ mod tests {
     use super::*;
 
     #[test]
+    fn payment_lookalikes_and_placeholder_choice_refuse() {
+        assert!(is_payment_shaped("Ｐａｙｍｅｎｔ"));
+        assert!(is_payment_shaped("pàymént"));
+        // Required select answered with the empty placeholder is
+        // not a registration.
+        let form = InternalForm {
+            action: "https://mitaoe.mastersofterp.in/enc".to_string(),
+            page_url: "https://mitaoe.mastersofterp.in/enc".to_string(),
+            fields: vec![InternalField {
+                name: "subject".to_string(),
+                label: "Subject".to_string(),
+                kind: InternalKind::Select { multiple: false },
+                required: true,
+                options: vec![
+                    ImprovementOption {
+                        value: String::new(),
+                        label: "Please Select".to_string(),
+                        default_selected: true,
+                        disabled: false,
+                    },
+                    ImprovementOption {
+                        value: "S1".to_string(),
+                        label: "Subject One".to_string(),
+                        default_selected: false,
+                        disabled: false,
+                    },
+                ],
+                value: None,
+            }],
+            submit: None,
+            submit_label: "Register".to_string(),
+            fingerprint: 1,
+        };
+        let placeholder = [ImprovementSelection {
+            field_name: "subject".to_string(),
+            values: vec![String::new()],
+        }];
+        assert!(validate_and_build(&form, &placeholder).is_err());
+        // A re-rendered form's placeholder option is not a rejection.
+        assert!(matches!(
+            classify_response(
+                "<form><select><option>Please Select</option></select></form>"
+            ),
+            ResponseClass::Unknown
+        ));
+    }
+
+    #[test]
     fn payment_tokens_match_whole_words_only() {
         for text in [
             "Pay Now",
@@ -1536,6 +1790,8 @@ mod tests {
             "UPI ID",
             "checkout",
             "/enc/pay-fee",
+            "paynow",
+            "examfee",
         ] {
             assert!(is_payment_shaped(text), "{text}");
         }

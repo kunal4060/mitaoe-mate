@@ -16,6 +16,8 @@ import mitaoemate.ui.Space
 
 @Composable
 internal fun GapRow(days: Int, modifier: Modifier = Modifier) {
+    // No gap, no claim: "0 days to prepare" (or negative) is never true.
+    if (days < 1) return
     val scheme = MaterialTheme.colorScheme
     val line = scheme.outlineVariant
     Box(

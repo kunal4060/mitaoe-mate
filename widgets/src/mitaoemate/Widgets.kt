@@ -56,6 +56,8 @@ import androidx.glance.text.TextStyle
 import androidx.glance.unit.ColorProvider
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -230,23 +232,40 @@ object Widgets {
                         manager.getGlanceIds(widget::class.java).map { manager.getAppWidgetId(it) }.toIntArray()
                     }
                     val pending = boundaryPending(app, receiver, ids)
-                    if (!gate.isCurrent(generation)) return@widgetAttempt
-                    if (inMs == null || ids.isEmpty() || inMs <= 0 || inMs > MAX_BOUNDARY_MS) {
-                        alarms.cancel(pending)
+                    val delayMs = inMs ?: 0L
+                    val shouldCancel = inMs == null || ids.isEmpty() || delayMs <= 0 || delayMs > MAX_BOUNDARY_MS
+                    // Resolved before the gate lock below, so the lock is held
+                    // only for the generation check and the set/cancel itself.
+                    val exact = if (shouldCancel) {
+                        false
                     } else {
-                        val at = System.currentTimeMillis() + inMs
-                        val exact = boundaryExact(Build.VERSION.SDK_INT) { alarms.canScheduleExactAlarms() }
-                        try {
-                            if (exact) {
-                                alarms.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pending)
+                        boundaryExact(Build.VERSION.SDK_INT) { alarms.canScheduleExactAlarms() }
+                    }
+                    // Check and set/cancel under the gate lock: checked
+                    // unlocked, a newer call could claim and set between
+                    // this check and this set, and this stale boundary then
+                    // overwrote the live one (or re-armed after a removal's
+                    // cancel). A newer claim that lands first makes this
+                    // generation stale by the time the lock is taken.
+                    gate.lock.withLock {
+                        if (gate.isCurrent(generation)) {
+                            if (shouldCancel) {
+                                alarms.cancel(pending)
                             } else {
-                                alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pending)
+                                val at = System.currentTimeMillis() + delayMs
+                                try {
+                                    if (exact) {
+                                        alarms.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pending)
+                                    } else {
+                                        alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pending)
+                                    }
+                                } catch (e: SecurityException) {
+                                    // Exact-alarm access revoked between the check and the set:
+                                    // an inexact redraw still beats none.
+                                    if (!exact) throw e
+                                    alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pending)
+                                }
                             }
-                        } catch (e: SecurityException) {
-                            // Exact-alarm access revoked between the check and the set:
-                            // an inexact redraw still beats none.
-                            if (!exact) throw e
-                            alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pending)
                         }
                     }
                 }.onFailure { Log.warn("widget", "boundary alarm unavailable: ${it::class.simpleName}") }
@@ -257,14 +276,27 @@ object Widgets {
 
     /** Cancels [receiver]'s boundary alarm (its last widget was removed). */
     fun cancelBoundary(context: Context, receiver: KClass<out GlanceAppWidgetReceiver>) {
-        // Invalidate first, so an in-flight scheduleBoundary orphaned by its
-        // timeout cannot re-arm the alarm after this cancel lands.
-        boundaryGate(receiver).invalidate()
-        widgetAttempt {
-            val app = context.applicationContext
-            app.getSystemService(AlarmManager::class.java)
-                ?.cancel(boundaryPending(app, receiver, intArrayOf()))
-        }.onFailure { Log.warn("widget", "boundary cancel unavailable: ${it::class.simpleName}") }
+        val gate = boundaryGate(receiver)
+        // Invalidate and cancel under the gate lock when it is free, so an
+        // in-flight scheduleBoundary either sets before this cancel (and is
+        // cancelled by it) or checks after it (and sees a stale generation).
+        // tryLock, not lock: this runs on the receiver's thread, and a hung
+        // platform set holding the lock must not block it into an ANR; in
+        // that rare case invalidating alone is the old behaviour.
+        if (!gate.lock.tryLock()) {
+            gate.invalidate()
+            return
+        }
+        try {
+            gate.invalidate()
+            widgetAttempt {
+                val app = context.applicationContext
+                app.getSystemService(AlarmManager::class.java)
+                    ?.cancel(boundaryPending(app, receiver, intArrayOf()))
+            }.onFailure { Log.warn("widget", "boundary cancel unavailable: ${it::class.simpleName}") }
+        } finally {
+            gate.lock.unlock()
+        }
     }
 
     private fun boundaryPending(
@@ -295,6 +327,9 @@ object Widgets {
  */
 internal class BoundaryGate {
     private val generation = AtomicLong(0)
+
+    /** Serializes a generation check with the alarm set/cancel it guards. */
+    val lock = ReentrantLock()
 
     fun next(): Long = generation.incrementAndGet()
 
@@ -353,7 +388,7 @@ internal fun previewRedacted(widgetCategory: Int): Boolean =
 internal const val WIDGET_DEMO_USERNAME = "DEMO2026"
 
 internal fun isDemoUsername(username: String?): Boolean =
-    username?.equals(WIDGET_DEMO_USERNAME, ignoreCase = true) == true
+    username?.trim()?.equals(WIDGET_DEMO_USERNAME, ignoreCase = true) == true
 
 /**
  * [text] with the demo-honesty prefix when [demo]: the label leads, so the

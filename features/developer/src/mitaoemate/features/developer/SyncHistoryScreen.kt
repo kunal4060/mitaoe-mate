@@ -1,5 +1,6 @@
 package mitaoemate.features.developer
 
+import kotlinx.coroutines.delay
 import mitaoemate.data.attempt
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -44,7 +45,7 @@ fun SyncHistoryScreen(
     val s = Settings.current
     // Ticking, so Today/Yesterday and the progress bar do not freeze while open.
     val now by rememberNow(60_000)
-    // Re-asked on the minute tick too: keyed only on the settings, a next-check
+    // Re-asked every minute too: asked only on the settings, a next-check
     // time that passes (or a null while offline) would stay frozen on screen
     // for as long as it stays open. The old value shows until the answer lands.
     // The flag beside it keeps "not asked yet" apart from an answered null:
@@ -56,9 +57,16 @@ fun SyncHistoryScreen(
     // sync-hours change showed the previous interval's next check (forever,
     // if the new query kept failing). The minute tick keeps the same tag,
     // so its failure still keeps the old answer.
-    val nextAnswer by produceState<NextAnswer?>(null, s.backgroundSync, s.syncHours, now) {
-        val answer = attempt { nextRunAt() }
-        if (answer.isSuccess) value = NextAnswer(s.backgroundSync, s.syncHours, answer.getOrNull())
+    // Re-asked in a loop, not by keying produceState on the minute tick:
+    // a key change cancels the in-flight producer, so a nextRunAt slower
+    // than a minute was cancelled and restarted every tick and never
+    // answered. The loop re-asks a minute after each answer lands.
+    val nextAnswer by produceState<NextAnswer?>(null, s.backgroundSync, s.syncHours) {
+        while (true) {
+            val answer = attempt { nextRunAt() }
+            if (answer.isSuccess) value = NextAnswer(s.backgroundSync, s.syncHours, answer.getOrNull())
+            delay(60_000)
+        }
     }
     val nextState = nextStateFor(nextAnswer, s.backgroundSync, s.syncHours)
     val next = nextState.second
@@ -116,11 +124,15 @@ internal fun atText(t: Long, h24: Boolean, now: Long): String {
     val limit = Int.MAX_VALUE.toLong() * DAY_MS
     val tc = t.coerceIn(-limit, limit)
     val day = epochDayOf(tc)
-    val name = when (day.toLong() - epochDayOf(now.coerceIn(-limit, limit))) {
+    val today = epochDayOf(now.coerceIn(-limit, limit))
+    val name = when (day.toLong() - today) {
         0L -> "Today"
         1L -> "Tomorrow"
         -1L -> "Yesterday"
-        else -> formatDay(day, "EEE d MMM")
+        // Year once it is not this year's: a last check from a previous
+        // year read as a recent "Mon 5 Jan" with nothing to date it.
+        else -> if (formatDay(day, "yyyy") == formatDay(today, "yyyy")) formatDay(day, "EEE d MMM")
+        else formatDay(day, "EEE d MMM yyyy")
     }
     return "$name ${clock(minuteOf(tc), h24)}"
 }

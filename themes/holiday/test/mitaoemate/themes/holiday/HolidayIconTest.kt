@@ -33,6 +33,11 @@ class HolidayIconTest {
         assertEquals(3e38f, holidaySliderValue(1f, -3e38f, 3e38f))
         assertTrue(holidaySliderValue(Float.NaN, -3e38f, 3e38f).isFinite())
         assertEquals(0f, holidaySliderFraction(Float.NaN, 0f, 1f))
+        assertEquals(0f, holidaySliderFraction(0.5f, Float.NaN, 1f))
+        assertEquals(0f, holidaySliderFraction(0.5f, Float.NEGATIVE_INFINITY, Float.POSITIVE_INFINITY))
+        assertEquals(1f, holidaySliderValue(0.5f, 1f, 0f))
+        assertEquals(0f, holidaySliderValue(0.5f, Float.NaN, 1f))
+        assertEquals(0f, holidaySliderFraction(5f, 5f, 5f))
         assertEquals(0.25f, holidaySliderFraction(2.5f, 0f, 10f), 1e-6f)
         assertEquals(2.5f, holidaySliderValue(0.25f, 0f, 10f), 1e-6f)
     }

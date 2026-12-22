@@ -59,26 +59,38 @@ fun MonthCard(
                 ) { i ->
                     // The exiting title keeps its old page; if a refresh
                     // shrank the months under it, fall back instead of crashing.
-                    val first = (months.getOrNull(i) ?: month).days.minOf { it.day }
+                    val shownMonth = months.getOrNull(i) ?: month
+                    // minOfOrNull: an empty-days month (the guard above
+                    // only covers an empty list) crashed the title.
+                    val first = shownMonth.days.minOfOrNull { it.day }
                     Text(
                         buildAnnotatedString {
-                            append(formatDay(first, "MMMM"))
-                            withStyle(SpanStyle(color = scheme.onSurfaceVariant, fontWeight = FontWeight.Medium)) { append(" ${formatDay(first, "yyyy")}") }
+                            if (first == null) {
+                                append(shownMonth.month)
+                            } else {
+                                append(formatDay(first, "MMMM"))
+                                withStyle(SpanStyle(color = scheme.onSurfaceVariant, fontWeight = FontWeight.Medium)) { append(" ${formatDay(first, "yyyy")}") }
+                            }
                         },
                         Modifier.fillMaxWidth(),
                         style = MaterialTheme.typography.headlineSmallEmphasized.nums(),
                         color = scheme.onSurface,
                     )
                 }
+                // Enabled from the target page, matching step(): from
+                // currentPage, Next stayed enabled while already
+                // animating onto the last month (a no-op tap) and
+                // Previous stayed disabled while leaving the first.
+                val target = pager.targetPage.coerceIn(months.indices)
                 Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                     IconAction(
-                        onPress = if (page > 0) ({ onStep(-1) }) else null,
+                        onPress = if (target > 0) ({ onStep(-1) }) else null,
                         label = "Previous month",
                         modifier = Modifier.testTag("calendar.prev"),
                         kind = IconActionKind.Tonal,
                     ) { Icon(Lucide.ChevronLeft.autoMirrored(), null, Modifier.size(20.dp)) }
                     IconAction(
-                        onPress = if (page < months.lastIndex) ({ onStep(1) }) else null,
+                        onPress = if (target < months.lastIndex) ({ onStep(1) }) else null,
                         label = "Next month",
                         modifier = Modifier.testTag("calendar.next"),
                         kind = IconActionKind.Tonal,

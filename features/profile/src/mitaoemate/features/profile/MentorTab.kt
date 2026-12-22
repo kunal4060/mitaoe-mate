@@ -27,7 +27,9 @@ import mitaoemate.ui.UpdatedFooter
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun MentorTab(mentor: Mentor?) {
-    val messages = mentor?.messages.orEmpty()
+    // A blank-body row is not a message: counting/showing it inflates the
+    // header and leaves an empty copyable bubble.
+    val messages = mentor?.messages.orEmpty().filter { it.body.isNotBlank() }
     val scheme = MaterialTheme.colorScheme
     val lab = AppTheme.tones.lab
     val quiet = Tone(scheme.onSurfaceVariant, scheme.surfaceContainerHigh, scheme.onSurface)
@@ -41,30 +43,24 @@ internal fun MentorTab(mentor: Mentor?) {
             itemsIndexed(messages) { i, message -> MessageCard(message, Modifier.testTag("profile.message.$i")) }
         }
         val name = mentor?.name?.takeIf { it.isNotBlank() }
-        if (mentor == null || name == null) {
-            item("none") {
-                Column(
-                    Modifier.fillMaxWidth().clip(MaterialTheme.shapes.extraLarge).background(AppTheme.colors.card).padding(horizontal = Space.lg, vertical = 26.dp)
-                        .testTag("profile.mentor.empty"),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    IconCircle(Lucide.UserX, quiet, 56.dp, MaterialShapes.Cookie7Sided.toShape())
-                    Text("No mentor assigned", style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant, textAlign = TextAlign.Center)
-                }
-            }
-        } else {
+        // Name missing is not "no mentor" when the record still carries
+        // messages/contacts/cabin: hiding the card hid that data and the
+        // empty state contradicted the messages above it.
+        val hasCard = mentor != null && (name != null || mentor.lines.any { it.isNotBlank() } ||
+            !mentor.cabin.isNullOrBlank() || mentor.contacts.any { it.value.isNotBlank() } ||
+            mentor.more.any { it.value.isNotBlank() || it.raw.isNotBlank() })
+        if (mentor != null && hasCard) {
             item("mentor") {
                 if (messages.isNotEmpty()) SectionTitle("Mentor")
                 Segmented(Modifier.testTag("profile.mentor.card")) {
                     Segment(color = lab.subtle) {
                         Row(Modifier.padding(vertical = Space.xs), horizontalArrangement = Arrangement.spacedBy(Space.lg), verticalAlignment = Alignment.CenterVertically) {
                             Box(Modifier.size(76.dp).background(lab.base, MaterialShapes.Sunny.toShape()), Alignment.Center) {
-                                Text(mentor.initials, style = MaterialTheme.typography.titleLargeEmphasized, color = scheme.surface)
+                                Text(capInitials(mentor.initials).ifBlank { "M" }, style = MaterialTheme.typography.titleLargeEmphasized, color = scheme.surface)
                             }
                             Column(Modifier.weight(1f)) {
-                                Text(name, style = MaterialTheme.typography.titleLargeEmphasized, color = scheme.onSurface)
-                                mentor.lines.forEach { Text(it, Modifier.padding(top = 2.dp), style = MaterialTheme.typography.bodySmall, color = lab.onSubtle) }
+                                Text(name ?: "Mentor", style = MaterialTheme.typography.titleLargeEmphasized, color = scheme.onSurface)
+                                mentor.lines.filter { it.isNotBlank() }.forEach { Text(it, Modifier.padding(top = 2.dp), style = MaterialTheme.typography.bodySmall, color = lab.onSubtle) }
                             }
                         }
                         mentor.cabin?.takeIf { it.isNotBlank() }?.let { cabin ->
@@ -79,11 +75,26 @@ internal fun MentorTab(mentor: Mentor?) {
                         }
                     }
                     mentor.contacts.filter { it.value.isNotBlank() }.forEach { ContactRow(it, tone = lab) }
-                    if (mentor.more.isNotEmpty()) Expandable("More", "profile.mentor.more", header = false, accent = lab.base) { mentor.more.forEach { FieldRow(it) } }
+                    val more = mentor.more.filter { it.value.isNotBlank() || it.raw.isNotBlank() }
+                    if (more.isNotEmpty()) Expandable("More", "profile.mentor.more", header = false, accent = lab.base) { more.forEach { FieldRow(it) } }
+                }
+            }
+        } else if (messages.isEmpty()) {
+            item("none") {
+                Column(
+                    Modifier.fillMaxWidth().clip(MaterialTheme.shapes.extraLarge).background(AppTheme.colors.card).padding(horizontal = Space.lg, vertical = 26.dp)
+                        .testTag("profile.mentor.empty"),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    IconCircle(Lucide.UserX, quiet, 56.dp, MaterialShapes.Cookie7Sided.toShape())
+                    Text("No mentor assigned", style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant, textAlign = TextAlign.Center)
                 }
             }
         }
-        if (messages.isEmpty() && mentor != null) {
+        // Only beside a shown card: otherwise this stacked under "No mentor
+        // assigned" saying both at once.
+        if (messages.isEmpty() && hasCard) {
             item("no_messages") {
                 Segmented(Modifier.padding(top = Space.sm)) {
                     InfoRow(Lucide.Inbox, quiet, null) {
@@ -105,9 +116,10 @@ private fun MessageCard(message: MentorMessage, modifier: Modifier = Modifier) {
             .copyable(message.body).padding(horizontal = Space.lg, vertical = 14.dp),
     ) {
         Text(message.body, style = MaterialTheme.typography.bodyMedium)
-        if (message.meta.isNotEmpty()) {
+        val meta = message.meta.filter { it.isNotBlank() }
+        if (meta.isNotEmpty()) {
             Column(Modifier.padding(top = Space.sm)) {
-                message.meta.forEach { Text(it, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                meta.forEach { Text(it, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
             }
         }
     }

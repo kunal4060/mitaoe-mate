@@ -62,14 +62,28 @@ impl std::fmt::Debug for ConfirmBy {
     }
 }
 
-/// Gmail's "confirm forwarding" mail.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Gmail's "confirm forwarding" mail. `Debug` hides the requester (an email address).
+#[derive(Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", boltffi::data)]
 pub struct GmailConfirmation {
     pub confirm_by: ConfirmBy,
     pub requester: Option<String>,
     pub sent_at: i64,
     pub from: ConfirmFrom,
+}
+
+impl std::fmt::Debug for GmailConfirmation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GmailConfirmation")
+            .field("confirm_by", &self.confirm_by)
+            .field(
+                "requester",
+                &self.requester.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("sent_at", &self.sent_at)
+            .field("from", &self.from)
+            .finish()
+    }
 }
 
 /// How far mail forwarding's setup has progressed.
@@ -319,7 +333,9 @@ pub fn gmail_link(link: &str) -> Option<String> {
 
 /// From the mail's (or the file's) code and link; a link that isn't Gmail's is dropped.
 pub fn confirm_by(code: Option<String>, link: Option<&str>) -> ConfirmBy {
-    let code = code.filter(|code| !code.is_empty());
+    let code = code
+        .map(|code| code.trim().to_owned())
+        .filter(|code| !code.is_empty());
     match (code, link.and_then(gmail_link)) {
         (Some(code), Some(link)) => ConfirmBy::CodeAndLink { code, link },
         (Some(code), None) => ConfirmBy::Code { code },
@@ -342,7 +358,11 @@ pub fn confirm_from(
     let college = address.split_once('@').is_some_and(|(local, domain)| {
         domain == "vitapstudent.ac.in"
             && regno.is_some_and(|regno| {
-                !regno.is_empty() && local.contains(&regno.to_ascii_lowercase())
+                // Whole dot-separated part only (`name.<regno>@`), never a
+                // substring: another student's local part that merely
+                // contains this regno is not this student's inbox.
+                let regno = regno.trim().to_ascii_lowercase();
+                !regno.is_empty() && local.split('.').any(|part| part == regno)
             })
     });
     if college
@@ -393,7 +413,7 @@ impl std::fmt::Debug for StoredConfirmation {
         f.debug_struct("StoredConfirmation")
             .field("code", &self.code.as_ref().map(|_| "[REDACTED]"))
             .field("link", &self.link.as_ref().map(|_| "[REDACTED]"))
-            .field("requester", &self.requester)
+            .field("requester", &self.requester.as_ref().map(|_| "[REDACTED]"))
             .field("sent_at", &self.sent_at)
             .finish()
     }
@@ -464,6 +484,9 @@ impl Progress {
 
     /// `confirmation` still asks the student to act: not opened, nor set aside.
     pub fn shows(&self, confirmation: &GmailConfirmation) -> bool {
+        if confirmation.sent_at <= 0 {
+            return false;
+        }
         let at = Some(confirmation.sent_at);
         at > self.confirm_opened_at && at > self.ignored_confirm_at
     }
@@ -473,6 +496,9 @@ impl Progress {
         let Some(confirmation) = state.confirmation() else {
             return false;
         };
+        if confirmation.sent_at <= 0 {
+            return false;
+        }
         let next = self.confirm_opened_at.max(Some(confirmation.sent_at));
         let changed = next != self.confirm_opened_at;
         self.confirm_opened_at = next;
@@ -484,6 +510,9 @@ impl Progress {
         let Some(confirmation) = state.confirmation() else {
             return false;
         };
+        if confirmation.sent_at <= 0 {
+            return false;
+        }
         let next = self.ignored_confirm_at.max(Some(confirmation.sent_at));
         let changed = next != self.ignored_confirm_at;
         self.ignored_confirm_at = next;
@@ -588,7 +617,7 @@ impl std::fmt::Debug for MailPayload {
                 .debug_struct("GmailConfirm")
                 .field("code", &code.as_ref().map(|_| "[REDACTED]"))
                 .field("link", &link.as_ref().map(|_| "[REDACTED]"))
-                .field("requester", requester)
+                .field("requester", &requester.as_ref().map(|_| "[REDACTED]"))
                 .field("sent_at", sent_at)
                 .finish(),
         }
@@ -614,7 +643,8 @@ impl MailPayload {
     pub fn otp_since(&self, since: i64, slack: i64) -> Option<&str> {
         match self {
             Self::Otp { code, sent_at }
-                if vtop_proto::inputs::OtpCode::is_valid(code)
+                if *sent_at > 0
+                    && vtop_proto::inputs::OtpCode::is_valid(code)
                     && *sent_at >= since.saturating_sub(slack)
                     && *sent_at <= since.saturating_add(OTP_FUTURE_SECS) =>
             {
@@ -677,6 +707,11 @@ impl Setup {
     /// An OTP sent at `at` reached the address. A confirmation sent after it still asks for a
     /// look: the server's `lastOtpAt` may be from long before Gmail asked again.
     pub fn otp_at(self, at: i64) -> Self {
+        // 0/negative is a corrupt payload or a server spelling "none", not
+        // an OTP at the epoch: it must not promote Waiting to Active.
+        if at <= 0 {
+            return self;
+        }
         let (last_mail_at, last_otp_at, confirmation) = match self {
             Self::Waiting {
                 last_mail_at,
@@ -700,6 +735,11 @@ impl Setup {
     /// `confirmedAt`, kept after the confirmation itself is dropped), so a phone that joined
     /// late isn't held at the first step until VTOP's next OTP.
     pub fn confirmed_at(self, at: i64) -> Self {
+        // As in `otp_at`: a non-positive stamp is "none", and must not
+        // advance Waiting to NeedsFilter (where mark_done would pass).
+        if at <= 0 {
+            return self;
+        }
         match self {
             Self::Waiting {
                 confirmation,
@@ -722,6 +762,9 @@ impl Setup {
 
     /// `payload` reached the address.
     pub fn mail(self, payload: &MailPayload) -> Self {
+        if payload.sent_at() <= 0 {
+            return self;
+        }
         let MailPayload::GmailConfirm {
             code,
             link,
@@ -729,7 +772,16 @@ impl Setup {
             sent_at,
         } = payload
         else {
-            return self.otp_at(payload.sent_at());
+            // A payload whose code is not a valid OTP is corrupt or
+            // poisoned: it must not mark forwarding as working.
+            return match payload {
+                MailPayload::Otp { code, sent_at }
+                    if vtop_proto::inputs::OtpCode::is_valid(code) =>
+                {
+                    self.otp_at(*sent_at)
+                }
+                _ => self,
+            };
         };
         let incoming = GmailConfirmation {
             confirm_by: confirm_by(code.clone(), link.as_deref()),
@@ -901,7 +953,12 @@ impl MailboxState {
 
     /// With `newer` (from [`Progress`]) as [`Setup::Active`]'s newer confirmation.
     pub fn with_newer_confirmation(self, newer: Option<StoredConfirmation>) -> Self {
-        let newer = newer.map(GmailConfirmation::from);
+        // A stored stamp at/below the last OTP (or non-positive) is not a
+        // newer confirmation: hydrating it would resurrect a prompt the
+        // forwarded OTP already answered.
+        let newer = newer
+            .filter(|c| c.sent_at > 0)
+            .map(GmailConfirmation::from);
         match self {
             Self::NeedsRejoin {
                 mailbox,
@@ -916,7 +973,7 @@ impl MailboxState {
                 kept: Setup::Active {
                     last_mail_at,
                     last_otp_at,
-                    confirmation: newer,
+                    confirmation: newer.filter(|c| Some(c.sent_at) > last_otp_at),
                 },
             },
             Self::Joined {
@@ -932,7 +989,7 @@ impl MailboxState {
                 setup: Setup::Active {
                     last_mail_at,
                     last_otp_at,
-                    confirmation: newer,
+                    confirmation: newer.filter(|c| Some(c.sent_at) > last_otp_at),
                 },
             },
             other => other,
@@ -1078,7 +1135,7 @@ impl MailboxState {
     /// The `NeedsRejoin` address id if it belongs to `current_server` and should be rejoined.
     pub fn kept_rejoin_id(&self, current_server: &str) -> Option<&str> {
         match self {
-            Self::NeedsRejoin { mailbox, .. } if mailbox.server == current_server => {
+            Self::NeedsRejoin { mailbox, .. } if same_server(&mailbox.server, current_server) => {
                 Some(mailbox.id.as_str())
             }
             _ => None,
@@ -1147,27 +1204,35 @@ impl TryFrom<StoredMailbox> for MailboxState {
     type Error = &'static str;
 
     fn try_from(stored: StoredMailbox) -> Result<Self, Self::Error> {
-        if stored.id.is_empty() || stored.address.is_empty() {
+        if stored.id.trim().is_empty() || stored.address.trim().is_empty() {
             return Err("forwarding.json has no address");
         }
         let mailbox = Mailbox {
-            server: stored.server,
-            id: stored.id,
-            address: stored.address,
+            server: stored.server.trim().to_owned(),
+            id: stored.id.trim().to_owned(),
+            address: stored.address.trim().to_owned(),
         };
+        // Non-positive stamps are "none" (see `Setup::otp_at`), never proof
+        // mail arrived: a stored 0 must not promote Waiting to Active or
+        // NeedsFilter on its own.
+        let last_mail_at = stored.last_mail_at.filter(|at| *at > 0);
+        let last_otp_at = stored.last_otp_at.filter(|at| *at > 0);
         // An OTP that came through shows forwarding works, whatever `ready` says.
-        let setup = if stored.ready || stored.last_otp_at.is_some() {
+        let setup = if stored.ready || last_otp_at.is_some() {
             // A confirmation left over from setup isn't shown; a newer one is in the progress
             // file ([`MailboxState::from_stored`]).
             Setup::Active {
-                last_mail_at: stored.last_mail_at,
-                last_otp_at: stored.last_otp_at,
+                last_mail_at,
+                last_otp_at,
                 confirmation: None,
             }
         } else {
             Setup::Waiting {
-                confirmation: stored.confirmation.map(GmailConfirmation::from),
-                last_mail_at: stored.last_mail_at,
+                confirmation: stored
+                    .confirmation
+                    .filter(|confirmation| confirmation.sent_at > 0)
+                    .map(GmailConfirmation::from),
+                last_mail_at,
             }
         };
         Ok(if stored.joined {
@@ -1201,27 +1266,31 @@ pub struct MailRegnoInput<'a> {
 /// the username itself, and never leaks a previously saved student's regno while another student
 /// is signing in.
 pub fn resolve_mail_regno(input: MailRegnoInput<'_>) -> Option<String> {
-    let username = input.student?;
+    let username = input.student?.trim();
+    if username.is_empty() {
+        return None;
+    }
     if input
         .account_username
-        .is_some_and(|saved| !saved.eq_ignore_ascii_case(username))
+        .is_some_and(|saved| !saved.trim().eq_ignore_ascii_case(username))
     {
         return None;
     }
     let session = input
         .session_username
-        .filter(|named| named.eq_ignore_ascii_case(username))
+        .filter(|named| named.trim().eq_ignore_ascii_case(username))
         .and(input.session_regno);
     fn normalize(url: &str) -> &str {
         url.trim().trim_end_matches('/')
     }
-    let is_demo = username.eq_ignore_ascii_case(input.demo_username);
+    let demo_username = input.demo_username.trim();
+    let is_demo = username.eq_ignore_ascii_case(demo_username);
     let refresh = input
         .refresh_server
         .zip(input.refresh_regno)
         .filter(|(server, regno)| {
             normalize(server) == normalize(input.current_server)
-                && (is_demo || !regno.eq_ignore_ascii_case(input.demo_username))
+                && (is_demo || !regno.trim().eq_ignore_ascii_case(demo_username))
         })
         .map(|(_, regno)| regno);
     [input.account_regno, session, input.profile_regno, refresh]
@@ -1282,7 +1351,8 @@ pub fn view_with(state: &MailboxState, progress: &Progress) -> Forwarding {
             uses,
             step: match (readiness, confirmation) {
                 (ForwardingReadiness::NeedsFilter, Some(confirmation))
-                    if progress.shows(confirmation) =>
+                    if progress.shows(confirmation)
+                        && confirmation.confirm_by != ConfirmBy::Neither =>
                 {
                     SetupStep::Confirm
                 }
@@ -1310,15 +1380,18 @@ pub fn view_with(state: &MailboxState, progress: &Progress) -> Forwarding {
                 .typed_otp_at
                 // A forwarded copy of the typed round may be dated up to VTOP's slack before it.
                 .filter(|at| {
-                    Some(*at)
+                    *at > 0
+                        && Some(*at)
                         > last_otp_at
                             .map(|otp| otp.saturating_add(VTOP_SLACK_SECS))
                             .max(progress.dismissed_at)
                 })
                 .map(|at| ForwardingHint::TypedOtp { at }),
-            confirmation: confirmation
-                .clone()
-                .filter(|c| progress.shows(c) && Some(c.sent_at) > *last_otp_at),
+            confirmation: confirmation.clone().filter(|c| {
+                progress.shows(c)
+                    && Some(c.sent_at) > *last_otp_at
+                    && c.confirm_by != ConfirmBy::Neither
+            }),
             college_mail: None,
         },
     }
@@ -1385,7 +1458,7 @@ pub fn pull_error_action(code: Option<&ServerCode>, already_rejoined: bool) -> P
         }),
         Some(ServerCode::Unauthenticated) => PullErrorAction::Fail(CoreError::ForwardingOff {
             kind: ForwardingOffKind::NeedsSignIn,
-            reason: "Sign in to VTOP to reconnect mail forwarding.".into(),
+            reason: "Sign in to the ERP to reconnect mail forwarding.".into(),
         }),
         Some(ServerCode::DeviceRemoved) => {
             PullErrorAction::ForgetAndFail(CoreError::ForwardingOff {
@@ -1410,7 +1483,7 @@ pub fn after_rejoin_action(outcome: RejoinOutcome) -> AfterRejoinAction {
         RejoinOutcome::Joined => AfterRejoinAction::RetryInbox,
         RejoinOutcome::Later => AfterRejoinAction::Fail(CoreError::ForwardingOff {
             kind: ForwardingOffKind::NeedsSignIn,
-            reason: "Sign in to VTOP to reconnect mail forwarding.".into(),
+            reason: "Sign in to the ERP to reconnect mail forwarding.".into(),
         }),
         RejoinOutcome::NoAddress => AfterRejoinAction::ForgetAndFail(CoreError::ForwardingOff {
             kind: ForwardingOffKind::AddressDeleted,
@@ -1451,6 +1524,13 @@ pub enum QueuedLeaveAction {
     Send,
 }
 
+/// Server URLs compare trimmed, without trailing slashes, as in
+/// [`resolve_mail_regno`]: a stored `https://host/` is the current
+/// `https://host`, not another server whose leave/rejoin is dropped.
+fn same_server(a: &str, b: &str) -> bool {
+    a.trim().trim_end_matches('/') == b.trim().trim_end_matches('/')
+}
+
 pub fn decide_queued_leave(
     leave: &LeaveEntry,
     active_id: Option<&str>,
@@ -1458,7 +1538,7 @@ pub fn decide_queued_leave(
 ) -> QueuedLeaveAction {
     if active_id == Some(leave.id.as_str()) {
         QueuedLeaveAction::DropActive
-    } else if leave.server != current_server {
+    } else if !same_server(&leave.server, current_server) {
         QueuedLeaveAction::DropOtherServer
     } else {
         QueuedLeaveAction::Send

@@ -50,7 +50,11 @@ impl TriesState {
         if self.is_recent(&key, window_ms, now_ms) {
             return None;
         }
-        self.next_id = self.next_id.saturating_add(1);
+        // Wrapping, not saturating: at `u64::MAX` a saturating counter
+        // would mint the same id for every later try, so cancelling an old
+        // token would forget the newer try that reused its id. A wrapped id
+        // can only collide with a token 2^64 tries old.
+        self.next_id = self.next_id.wrapping_add(1);
         let id = self.next_id;
         self.entries
             .insert(key.clone(), Entry { at_ms: now_ms, id });
@@ -137,5 +141,20 @@ mod tests {
             .expect("after forget_all");
         tries.cancel(&stale);
         assert!(tries.is_recent(&key, window, 0));
+    }
+
+    #[test]
+    fn token_ids_wrap_instead_of_repeating_at_u64_max() {
+        let mut tries = TriesState::new();
+        tries.next_id = u64::MAX;
+        let key = RunKey::Sweep;
+        let window = 60_000;
+        let first = tries.begin(key.clone(), window, 0).expect("first");
+        let second = tries
+            .begin(key.clone(), window, window)
+            .expect("after window");
+        assert_ne!(first.id, second.id);
+        tries.cancel(&first);
+        assert!(tries.is_recent(&key, window, window));
     }
 }

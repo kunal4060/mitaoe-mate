@@ -346,7 +346,34 @@ impl Problem {
                 &or(reason, UNEXPECTED),
             ),
             CoreError::Other { .. } => p(K::Unexpected, "Something went wrong", UNEXPECTED),
-            CoreError::ForwardingOff { .. } => p(K::Unexpected, "Something went wrong", UNEXPECTED),
+            // Forwarding being off does not heal by retrying the same
+            // call; it needs setup or a sign-in first. Its reason is a
+            // local student-facing sentence naming that step ("Sign in
+            // to reconnect…", "set up again…"), not internals: showing
+            // the generic unexpected text instead sends the student to
+            // report a problem whose fix was already known.
+            CoreError::ForwardingOff { kind, reason } => p(
+                K::Unexpected,
+                "Mail forwarding is off",
+                &or(
+                    reason,
+                    match kind {
+                        ForwardingOffKind::NotSetUp => {
+                            "Set up mail forwarding in Settings → OTP auto-fill."
+                        }
+                        ForwardingOffKind::NeedsSignIn => {
+                            "Sign in again to reconnect mail forwarding."
+                        }
+                        ForwardingOffKind::AddressDeleted => {
+                            "Your forwarding address was deleted. Set up mail forwarding again to resume."
+                        }
+                        ForwardingOffKind::DeviceRemoved => {
+                            "This phone was removed from your account. Sign in again."
+                        }
+                    },
+                ),
+            )
+            .not_retryable()
         }
     }
 

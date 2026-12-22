@@ -35,10 +35,12 @@ pub(super) const DEGREE_MIN: usize = 2;
 /// first semester), else "CAT-I", "CAT-II", ... ("Continuous Assessment Test - II", "CAT1",
 /// "CAT 2 (Theory)").
 pub(super) fn cat_of(title: &str) -> Option<String> {
+    // Hyphens are separators too: "Continuous-Assessment-Test - I"
+    // names the same CAT as the spaced form.
     let lower = title
         .trim()
         .to_lowercase()
-        .replace(['\u{2013}', '\u{2014}'], "-");
+        .replace(['\u{2013}', '\u{2014}', '-'], " ");
     let rest = lower
         .strip_prefix("continuous assessment test")
         .or_else(|| lower.strip_prefix("cat"))?;
@@ -118,7 +120,8 @@ pub(super) fn marks(marks: &Marks) -> Option<WrappedMarks> {
                 course.percent.filter(|p| p.is_finite())?.clamp(0.0, 100.0),
             ))
         })
-        .max_by(|a, b| a.1.total_cmp(&b.1));
+        // First of equals, as best_cat above: max_by keeps the last.
+        .reduce(|best, course| if course.1 > best.1 { course } else { best });
     let report = WrappedMarks {
         best_cat: best_cat.map(|(_, cat)| cat),
         best_course: best_course.map(|(course, _)| course.name.clone()),
@@ -128,7 +131,7 @@ pub(super) fn marks(marks: &Marks) -> Option<WrappedMarks> {
         most_improved: rises
             .iter()
             .filter(|r| r.1.round() >= 1.0)
-            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .reduce(|best, rise| if rise.1 > best.1 { rise } else { best })
             .map(|r| WrappedRise {
                 course: r.0.to_string(),
                 points: r.1.round() as i32,
@@ -142,7 +145,6 @@ pub(super) fn marks(marks: &Marks) -> Option<WrappedMarks> {
 /// quizzes, "Exp1+2" and "Final LAB Report" lab experiments, "DA-1" a digital assessment.
 pub(super) fn assessment_kind(title: &str) -> &'static str {
     let lower = title.to_lowercase();
-    let has = |words: &[&str]| words.iter().any(|word| lower.contains(word));
     let da = lower
         .split(|c: char| !c.is_ascii_alphabetic())
         .any(|word| word == "da");
@@ -168,7 +170,15 @@ pub(super) fn assessment_kind(title: &str) -> &'static str {
         cat_of(title).is_some() || word(&["cat", "cats"]),
         word(&["fat"]),
         word(&["exp", "experiment", "experiments", "lab"]),
-        da || has(&["digital assessment"]),
+        // "Digital-Assessment" too, not only the spaced form; the
+        // two words adjacent, so an assessment of digital systems
+        // is not one.
+        da || lower
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|token| !token.is_empty())
+            .collect::<Vec<_>>()
+            .windows(2)
+            .any(|pair| pair[0] == "digital" && matches!(pair[1], "assessment" | "assessments")),
         word(&[
             "review", "reviews", "project", "projects", "report", "reports",
         ]),
@@ -192,7 +202,14 @@ pub(super) fn posted(marks: &Marks) -> impl Iterator<Item = (&str, &Assessment)>
         course
             .assessments
             .iter()
-            .filter(|a| a.scored.is_some() && !a.reevaluation && a.band != ScoreBand::Absent)
+            // A negative scored value is corrupt, not a posted mark
+            // (marks.rs gives it no percent): it must not inflate the
+            // assessment count or full marks' denominator.
+            .filter(|a| {
+                a.scored.is_some_and(|scored| scored >= 0.0)
+                    && !a.reevaluation
+                    && a.band != ScoreBand::Absent
+            })
             .map(move |a| (course.name.as_str(), a))
     })
 }
@@ -269,19 +286,24 @@ pub(super) fn exams(exams: &Exams, today: i32) -> Option<WrappedExams> {
         .iter()
         .flat_map(|group| &group.papers)
         .filter(|paper| paper.day.is_some_and(|day| day < today))
-        .filter_map(|paper| paper.venue.clone().map(|venue| (venue, 1)));
+        // "-" and blank are VTOP's no-venue, not a venue: they must
+        // not win top venue over a real room.
+        .filter_map(|paper| {
+            let venue = paper.venue.as_deref()?.trim();
+            (!venue.is_empty() && venue != "-").then(|| (venue.to_string(), 1))
+        });
     let minutes = exams
         .groups
         .iter()
         .flat_map(|group| group.papers.iter().map(move |paper| (group, paper)))
         .filter(|(_, paper)| paper.day.is_some_and(|day| day < today))
         .map(|(group, paper)| match (paper.start, paper.end) {
-            (Some(start), Some(end)) if end > start => end - start,
+            (Some(start), Some(end)) if end > start => end.saturating_sub(start),
             _ if is_final(&group.name) => FAT_MINUTES,
             _ => CAT_MINUTES,
         })
-        .sum();
-    (cats + fats > 0).then(|| WrappedExams {
+        .fold(0i32, i32::saturating_add);
+    (cats.saturating_add(fats) > 0).then(|| WrappedExams {
         cats,
         fats,
         top_venue: most(venues).map(|(venue, _)| venue),
@@ -309,7 +331,9 @@ pub(super) fn crunch(exams: &Exams, today: i32) -> Option<WrappedCrunch> {
         .iter()
         .map(|&day| (on(day), day))
         .max_by_key(|&(n, day)| (n, std::cmp::Reverse(day)))?;
-    let by_day = (first_day..first_day.saturating_add(7)).map(on).collect();
+    // Always 7 long, as documented: a first day near i32::MAX
+    // truncated the range form.
+    let by_day = (0..7).map(|i| on(first_day.saturating_add(i))).collect();
     days.dedup();
     Some(WrappedCrunch {
         papers,
@@ -355,7 +379,9 @@ pub(super) fn day_month(day: i32) -> Option<i32> {
 /// own session. A session more than two months after classes ended is a later retake of the
 /// same code, not this semester, when an in-window session exists; with none in window the
 /// newest candidate still wins, as before. The one before is the newest dated session older
-/// than that (or than every session, while this semester isn't in the history yet).
+/// than that; while this semester isn't in the history yet, the newest session no later
+/// than the month classes started — a later session is a future semester, not the
+/// previous one, however the history came to hold it.
 pub(super) fn sessions(
     history: &GradeHistory,
     codes: &HashSet<String>,
@@ -392,7 +418,10 @@ pub(super) fn sessions(
             .max_by_key(|&(at, month)| (month, at))
     });
     let before = dated()
-        .filter(|&(at, month, _)| this.is_none_or(|(this, newest)| at != this && month < newest))
+        .filter(|&(at, month, _)| match this {
+            Some((this, newest)) => at != this && month < newest,
+            None => started.is_some_and(|started| month <= started),
+        })
         .max_by_key(|&(at, month, _)| (month, at))
         .map(|(at, _, _)| at);
     (this.map(|(at, _)| at), before)
@@ -465,18 +494,38 @@ pub(super) fn cgpa(history: &GradeHistory, this: usize) -> Option<WrappedCgpa> {
         .sessions
         .iter()
         .any(|s| session_month(s).is_some_and(|m| m > month));
-    let earned = session
-        .courses
-        .iter()
-        .filter(|course| passed(&course.grade))
-        .filter_map(|course| {
-            course
-                .credits
-                .filter(|credit| credit.is_finite() && *credit > 0.0)
-        })
-        // Saturate, as in `cumulative`: drift-scale credits must not
-        // sum to an infinite semester total.
-        .fold(0.0, |sum, credit| (sum + credit).min(f64::MAX));
+    // One course's credits once, as `cumulative` counts the total:
+    // a code listed twice in the session (a duplicate row, a second
+    // attempt) must not earn its credits twice in the semester
+    // figure while the total counts it once. A blank code is its
+    // own course, as there.
+    let mut earned_by_code: Vec<(String, f64)> = Vec::new();
+    for (at, course) in session.courses.iter().enumerate() {
+        if !passed(&course.grade) {
+            continue;
+        }
+        let Some(credit) = course
+            .credits
+            .filter(|credit| credit.is_finite() && *credit > 0.0)
+        else {
+            continue;
+        };
+        let code = course.code.trim().to_uppercase();
+        let code = if code.is_empty() {
+            format!("\0{at}")
+        } else {
+            code
+        };
+        match earned_by_code.iter_mut().find(|(seen, _)| *seen == code) {
+            Some((_, earned)) => *earned = credit,
+            None => earned_by_code.push((code, credit)),
+        }
+    }
+    // Saturate, as in `cumulative`: drift-scale credits must not
+    // sum to an infinite semester total.
+    let earned = earned_by_code
+        .into_iter()
+        .fold(0.0, |sum, (_, credit)| (sum + credit).min(f64::MAX));
     let vtop = |raw: &str| raw.trim().parse::<f64>().ok().filter(|n| n.is_finite());
     let (after, total) = if newest {
         (
@@ -777,5 +826,12 @@ fn latest(history: &GradeHistory, counts: impl Fn(i32) -> bool) -> Vec<&HistoryC
             }
         }
     }
-    latest.into_values().map(|(_, course)| course).collect()
+    // Sorted by code: HashMap order varied run to run, and the CGPA's
+    // float sums over these pairs could differ in the last ulp.
+    let mut latest: Vec<(String, &HistoryCourse)> = latest
+        .into_iter()
+        .map(|(code, (_, course))| (code, course))
+        .collect();
+    latest.sort_by(|a, b| a.0.cmp(&b.0));
+    latest.into_iter().map(|(_, course)| course).collect()
 }

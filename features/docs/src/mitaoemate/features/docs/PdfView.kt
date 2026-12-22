@@ -52,7 +52,7 @@ internal interface PdfDocument {
 
 @OptIn(FlowPreview::class)
 @Composable
-internal fun PdfDocumentView(doc: Doc, embedded: Boolean, onFailed: (Throwable) -> Unit) {
+internal fun PdfDocumentView(doc: Doc, embedded: Boolean, onFailed: (Throwable) -> Unit, onPreviewed: () -> Unit = {}) {
     // Tagged with the uri it was opened for (produceState keeps the previous
     // value while a new key's producer runs): a bare value showed — and
     // rendered pages from — the previous document under the new one.
@@ -97,7 +97,13 @@ internal fun PdfDocumentView(doc: Doc, embedded: Boolean, onFailed: (Throwable) 
         }
         return
     }
-    BoxWithConstraints(Modifier.fillMaxSize().zoomGestures(zoom, list = true).testTag("docs.viewer.pdf")) {
+    // Pages are actually on screen only past the empty check above.
+    LaunchedEffect(open) { onPreviewed() }
+    BoxWithConstraints(
+        Modifier.fillMaxSize()
+            .zoomGestures(zoom, list = true, atTop = { !list.canScrollBackward }, atBottom = { !list.canScrollForward })
+            .testTag("docs.viewer.pdf"),
+    ) {
         // Pages render at 1.5× the screen width, sharp enough up to about 2× zoom.
         // At least 1: a zero-width constraint made the platform renderers throw/blank.
         val px = with(LocalDensity.current) { (maxWidth.toPx() * 1.5f).toInt().coerceIn(1, 2400) }
@@ -114,7 +120,7 @@ internal fun PdfDocumentView(doc: Doc, embedded: Boolean, onFailed: (Throwable) 
                 // least 1, so the height cap stops binding once ratio < 1/4096 and the
                 // bitmap grows as 1/ratio without bound. No readable page is 4096x
                 // taller than wide, so treat that as corrupt like the rest.
-                val ratio = rawRatio.takeIf { it.isFinite() && it >= 1f / 4096f } ?: 1f
+                val ratio = rawRatio.takeIf { it.isFinite() && it >= 1f / 4096f && it <= 4096f } ?: 1f
                 // Cap the rendered height too, not just the width: a very tall page at
                 // 2400px wide is a bitmap hundreds of thousands of pixels high.
                 val pagePx = minOf(px, (4096f * ratio).toInt()).coerceAtLeast(1)
