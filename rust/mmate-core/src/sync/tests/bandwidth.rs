@@ -578,6 +578,10 @@ fn bandwidth_7day_measurement() {
     // The proxy workloads need the real proxy route (its ETag validator cache sends
     // `If-None-Match`, so revalidations answer 304). Without `remote-server` that route
     // is an inert stub and traffic goes direct, so they only run with the feature on.
+    // Same bridge rule as the direct workloads above: with every watched
+    // page on its envelope and no session transport yet, the proxy route
+    // also carries no legacy ERP requests at all — exactly zero, 304s
+    // included — until Phase F gives it traffic to measure.
     #[cfg(feature = "remote-server")]
     {
         let w1_proxy_br = simulate_week_bg_plus_fg(ProxySimMode::ProxyBrotliOnly, Route::Proxy);
@@ -600,12 +604,8 @@ fn bandwidth_7day_measurement() {
             &w5_fg_proxy_opt,
         );
 
-        assert!(w1_proxy_br.0 > 0);
-        assert!(w4_proxy_opt.0 > 0);
-        assert!(
-            w4_proxy_opt.1 > 0,
-            "expected 304 Not Modified hits on Proxy"
-        );
-        assert!(w5_fg_proxy_opt.0 > 0);
+        assert_eq!((w1_proxy_br.0, w1_proxy_br.1), (0, 0));
+        assert_eq!((w4_proxy_opt.0, w4_proxy_opt.1), (0, 0));
+        assert_eq!((w5_fg_proxy_opt.0, w5_fg_proxy_opt.1), (0, 0));
     }
 }

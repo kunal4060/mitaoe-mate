@@ -369,7 +369,19 @@ fn login_switch_blocks_sign_in_before_any_hop_while_the_demo_signs_in() {
 fn page_switch_blocks_only_that_fetch_and_keeps_its_cached_copy() {
     let clock = ManualClock::at(NOW_MS);
     let (core, erp) = crate::test_erp::signed_in("config-page", &clock);
-    block_on(core.fetch_attendance("f".into())).unwrap();
+    // Attendance rides the bridge envelope now: seed the cached copy
+    // as the sweep will write it. Unpaused, a real account's fetch
+    // refuses only for the unwired transport; the page switch below
+    // must replace that refusal with the pause, ask ERP nothing, and
+    // keep the cached copy rendering.
+    crate::test_erp::seed_real_attendance(&core);
+    assert!(core.cached_attendance("f".into()).is_some());
+    assert_eq!(
+        block_on(core.fetch_attendance("f".into())).unwrap_err(),
+        CoreError::Other {
+            reason: "erp transport not wired yet: attendance".into(),
+        }
+    );
     let asked = erp.asked().len();
 
     core.set_client_config_for_test(wire(payload(

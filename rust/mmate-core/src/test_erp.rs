@@ -105,3 +105,40 @@ pub(crate) fn signed_in(name: &str, clock: &ManualClock) -> (Arc<Core>, Erp) {
     core.install(Session::new(account, &core.shared).unwrap());
     (core, erp)
 }
+
+/// Seeds the real namespace with an attendance envelope under a stored
+/// current term, as the sync sweep will write it once the Phase F
+/// session transport lands: `cached_attendance` then serves it, while
+/// a real account's `fetch_attendance` still refuses honestly (no
+/// transport yet). For tests whose subject is what happens around a
+/// cached bridge page — a config pause, a student switch, sign-out
+/// teardown — not the fetch itself. Remote-server only: its callers
+/// are the frozen remote config/vopr tests.
+#[cfg(feature = "remote-server")]
+pub(crate) fn seed_real_attendance(core: &Core) {
+    use erp_proto::pagespec::{ATTENDANCE, Query};
+    use erp_proto::term::TermKey;
+
+    use crate::erp_bridge::cache_io::CacheNamespace;
+
+    let term = TermKey::new("2026-27", "Sem 5").unwrap();
+    let generation = core
+        .erp_cache_reserve_generation(CacheNamespace::Real)
+        .unwrap();
+    let payload = (ATTENDANCE.parse)(
+        include_str!("../../erp-proto/fixtures/attendance.html"),
+        1_700_000_000,
+    )
+    .unwrap();
+    core.erp_cache_store(
+        CacheNamespace::Real,
+        &ATTENDANCE,
+        &Query::for_term(&term),
+        generation,
+        1_700_000_060,
+        &payload,
+    )
+    .unwrap();
+    core.erp_store_current_term(CacheNamespace::Real, &term)
+        .unwrap();
+}

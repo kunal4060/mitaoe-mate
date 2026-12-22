@@ -761,7 +761,11 @@ fn wrapped_and_erps_own_pages_never_ask_backup() {
     let phone = Phone::linked();
     phone.net.set(|net| net.erp = Erp::Expired);
     let wrapped = phone.run(|core| async move { core.fetch_wrapped_previous("f".into()).await });
-    assert!(matches!(wrapped, Err(CoreError::Other { .. })));
+    // No clean previous-semester attendance source exists since the
+    // attendance bridge swap, so Wrapped's previous fetch is an
+    // honest no-op: it succeeds having fetched nothing, and still
+    // never asks Backup (or signs in) for it.
+    assert_eq!(wrapped, Ok(()));
     assert_eq!((phone.net.logins(), phone.net.backup()), (0, vec![]));
 
     // Mentor is not here: it has a Backup mapper (proctorDetail/proctorMessage).

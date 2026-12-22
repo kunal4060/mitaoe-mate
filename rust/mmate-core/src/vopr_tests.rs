@@ -1452,17 +1452,15 @@ impl VoprSim {
         self.backend.set_offline(edge_off);
 
         // If Proxy is chosen and proxy fault was injected, exercise a fetch to drive failover.
+        // The semester list is the remaining legacy ERP fetch: bridge
+        // pages make no HTTP request until the Phase F transport.
         if p_fault != ProxyFault::Healthy
             && self.core.route_status(self.next_flow("rs")).chosen == Route::Proxy
             && self.core.signed_in_user(self.next_flow("su")).is_some()
         {
             let flow = self.next_flow("failover_probe");
             let core = self.core.clone();
-            let _ = self.drive(
-                "probe",
-                async move { core.fetch_attendance(flow).await },
-                20,
-            );
+            let _ = self.drive("probe", async move { core.fetch_semesters(flow).await }, 20);
             let status = self.core.route_status(self.next_flow("rs2"));
             if status.skipped.iter().any(|s| s.route == Route::Proxy) {
                 self.proxy_failovers = self.proxy_failovers.saturating_add(1);
@@ -2420,10 +2418,13 @@ fn vopr_proxy_failover_and_clock_jump_recovery() {
     sim.core.set_route("rt.proxy".to_owned(), Route::Proxy).ok();
     sim.net.set_proxy_fault(ProxyFault::Http502Json);
 
+    // The semester list drives the routed transport: bridge pages
+    // (attendance included) make no HTTP request until the Phase F
+    // session transport lands, so they cannot exercise failover.
     let core = sim.core.clone();
     let res = sim.drive(
-        "att",
-        async move { core.fetch_attendance("f.att".to_owned()).await },
+        "sem",
+        async move { core.fetch_semesters("f.sem".to_owned()).await },
         30,
     );
     assert!(
@@ -2448,8 +2449,8 @@ fn vopr_proxy_failover_and_clock_jump_recovery() {
     sim.net.set_proxy_fault(ProxyFault::ConnectError);
     let core2 = sim.core.clone();
     let _ = sim.drive(
-        "att2",
-        async move { core2.fetch_attendance("f.att2".to_owned()).await },
+        "sem2",
+        async move { core2.fetch_semesters("f.sem2".to_owned()).await },
         30,
     );
     assert!(
@@ -2476,8 +2477,8 @@ fn vopr_proxy_failover_and_clock_jump_recovery() {
         .count();
     let core3 = sim.core.clone();
     let ok = sim.drive(
-        "att3",
-        async move { core3.fetch_attendance("f.att3".to_owned()).await },
+        "sem3",
+        async move { core3.fetch_semesters("f.sem3".to_owned()).await },
         30,
     );
     assert!(matches!(ok, Some(Ok(_))));
@@ -2616,23 +2617,32 @@ fn vopr_handover_consent_never_leaks_cookies_without_approval() {
 fn vopr_concurrent_sign_out_mid_http_hop_leaves_zero_student_files() {
     crate::obs::with_seeded_flow_ids(0x101, || {
         let sim = VoprSim::new(0x101);
-        // Prime a page first so `pages/` has cached data on InMemoryFs.
+        // Prime the student's files first: the semester list (the
+        // remaining legacy ERP fetch; bridge pages make no HTTP
+        // request until Phase F) plus a seeded bridge attendance
+        // envelope, so both caches hold this student's data.
         let c1 = sim.core.clone();
         assert!(matches!(
             sim.drive(
-                "att_prime",
-                async move { c1.fetch_attendance("f.prime".to_owned()).await },
+                "sem_prime",
+                async move { c1.fetch_semesters("f.prime".to_owned()).await },
                 30,
             ),
             Some(Ok(_))
         ));
-        assert!(sim.fs.exists(&sim.dir.join(PAGES)));
+        crate::test_erp::seed_real_attendance(&sim.core);
+        assert!(
+            sim.core
+                .cached_attendance("f.prime_cached".to_owned())
+                .is_some()
+        );
+        assert!(sim.fs.exists(&sim.dir.join("erp-pages")));
 
-        // Inject latency so an attendance fetch is mid-HTTP-hop when sign_out runs concurrently.
+        // Inject latency so a fetch is mid-HTTP-hop when sign_out runs concurrently.
         sim.net.set_latency_ms(400);
         let c_fetch = sim.core.clone();
         let fetch_task = sim.runtime.spawn("mid_hop_fetch", async move {
-            let _ = c_fetch.fetch_attendance("f.midhop".to_owned()).await;
+            let _ = c_fetch.fetch_semesters("f.midhop".to_owned()).await;
         });
         sim.runtime.advance_and_step(150);
 
@@ -2667,6 +2677,10 @@ fn vopr_concurrent_sign_out_mid_http_hop_leaves_zero_student_files() {
             remaining_pages.is_empty(),
             "pages/ entries remained after concurrent mid-hop sign_out: {remaining_pages:?}"
         );
+        assert!(
+            !sim.fs.exists(&sim.dir.join("erp-pages")),
+            "erp-pages/ remained after concurrent mid-hop sign_out"
+        );
     });
 }
 
@@ -2674,16 +2688,10 @@ fn vopr_concurrent_sign_out_mid_http_hop_leaves_zero_student_files() {
 fn vopr_multi_student_switch_drops_previous_student_state() {
     crate::obs::with_seeded_flow_ids(0x102, || {
         let sim = VoprSim::new(0x102);
-        // Fetch attendance for 22BCE0001 and persist a change/consent file.
-        let c1 = sim.core.clone();
-        assert!(matches!(
-            sim.drive(
-                "att_u1",
-                async move { c1.fetch_attendance("f.u1".to_owned()).await },
-                30,
-            ),
-            Some(Ok(_))
-        ));
+        // Seed 22BCE0001's bridge attendance envelope (a real fetch
+        // refuses until the Phase F transport) and persist a
+        // change/consent file.
+        crate::test_erp::seed_real_attendance(&sim.core);
         sim.core
             .remember_cookie_consent("f.rem_u1".to_owned(), CookieKind::Account)
             .unwrap();
@@ -2984,10 +2992,13 @@ fn vopr_secret_port_fail_open_locks_and_reopens_cleanly() {
             Some(SIM_USER),
             "locked Keystore must keep saved account"
         );
+        // The semester list is the fetch that reaches the saved
+        // password: bridge pages refuse before any unlock until the
+        // Phase F transport lands.
         let c_locked = sim.core.clone();
         let locked_res = sim.drive(
             "fetch_locked",
-            async move { c_locked.fetch_attendance("f.l1".to_owned()).await },
+            async move { c_locked.fetch_semesters("f.l1".to_owned()).await },
             20,
         );
         assert!(
@@ -3000,7 +3011,7 @@ fn vopr_secret_port_fail_open_locks_and_reopens_cleanly() {
         let c_open = sim.core.clone();
         let ok_res = sim.drive(
             "fetch_unlocked",
-            async move { c_open.fetch_attendance("f.l2".to_owned()).await },
+            async move { c_open.fetch_semesters("f.l2".to_owned()).await },
             40,
         );
         assert!(
@@ -3016,12 +3027,13 @@ fn vopr_clean_inbox_records_and_survives_cache_eviction_on_in_memory_fs() {
     crate::obs::with_seeded_flow_ids(0x107, || {
         let sim = VoprSim::new(0x107);
         // A legacy page fetch records nothing in the clean inbox:
-        // only the sync sweep's diffs do.
+        // only the sync sweep's diffs do. The semester list is the
+        // remaining legacy fetch; bridge pages fetch nothing yet.
         let c1 = sim.core.clone();
         assert!(matches!(
             sim.drive(
-                "att_1",
-                async move { c1.fetch_attendance("f.ch1".to_owned()).await },
+                "sem_1",
+                async move { c1.fetch_semesters("f.ch1".to_owned()).await },
                 30,
             ),
             Some(Ok(_))

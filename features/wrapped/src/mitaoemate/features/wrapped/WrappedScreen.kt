@@ -191,7 +191,7 @@ private suspend fun fetchMissing(f: String, semester: String): Problem? {
     val pages = listOf<Triple<String, (Core) -> Boolean, suspend (Core) -> Unit>>(
         Triple("timetable", { it.cachedTimetable(f) == null }, { it.fetchTimetable(f) }),
         Triple("calendar", { it.cachedCalendar(f) == null }, { it.fetchCalendar(f) }),
-        Triple("marks", { it.cachedMarks(f, "") == null }, { it.fetchMarks(f, "") }),
+        Triple("marks", { it.cachedMarks(f) == null }, { it.fetchMarks(f) }),
         // One results envelope is both grades and their history
         // (per-semester summaries); no grade-history fetch exists.
         Triple("grades", { stale.grades }, { it.fetchResults(f) }),
