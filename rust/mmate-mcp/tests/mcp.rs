@@ -143,7 +143,7 @@ fn mock_payloads_keep_the_section_4e_limits() {
 
     let results = call(&mut server, "results", json!({}));
     assert_eq!(results["structuredContent"]["data"]["published"], false);
-    assert_eq!(results["structuredContent"]["data"]["semesters"], json!([]));
+    assert_eq!(results["structuredContent"]["data"]["courses"], json!([]));
 }
 
 #[test]
@@ -155,11 +155,15 @@ fn arguments_filter_and_validate() {
         "attendance_history",
         json!({"course_code": "DEMO101"}),
     );
-    let rows = history["structuredContent"]["data"]["rows"]
+    let entries = history["structuredContent"]["data"]["entries"]
         .as_array()
-        .expect("rows");
-    assert_eq!(rows.len(), 2);
-    assert!(rows.iter().all(|row| row["course_code"] == "DEMO101"));
+        .expect("entries");
+    assert_eq!(entries.len(), 2);
+    assert!(
+        entries
+            .iter()
+            .all(|entry| entry["course_code"] == "DEMO101")
+    );
 
     let notices = call(&mut server, "notices", json!({"limit": 1}));
     assert_eq!(

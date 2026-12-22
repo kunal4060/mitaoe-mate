@@ -127,7 +127,10 @@ impl<C: CoreData> Server<C> {
             if let Some(batch) = message.as_array() {
                 for element in batch {
                     if element.get("id").is_some()
-                        && element.get("method").and_then(Value::as_str) == Some("tools/call")
+                        && element
+                            .get("method")
+                            .and_then(Value::as_str)
+                            .is_some_and(is_tools_call_attempt)
                     {
                         let name = element
                             .get("params")
@@ -158,7 +161,10 @@ impl<C: CoreData> Server<C> {
             // tool-call attempt: audit it, or a guessed payment/write
             // name evades the log by mangling `jsonrpc` or `id`.
             if !is_notification
-                && object.get("method").and_then(Value::as_str) == Some("tools/call")
+                && object
+                    .get("method")
+                    .and_then(Value::as_str)
+                    .is_some_and(is_tools_call_attempt)
             {
                 let name = object
                     .get("params")
@@ -194,7 +200,10 @@ impl<C: CoreData> Server<C> {
             .any(|key| !matches!(key.as_str(), "jsonrpc" | "id" | "method" | "params"))
         {
             if !is_notification
-                && object.get("method").and_then(Value::as_str) == Some("tools/call")
+                && object
+                    .get("method")
+                    .and_then(Value::as_str)
+                    .is_some_and(is_tools_call_attempt)
             {
                 let name = object
                     .get("params")
@@ -276,6 +285,18 @@ impl<C: CoreData> Server<C> {
                 ));
             }
             _ => {
+                // A case/whitespace variant of `tools/call` executes
+                // nothing (method names are exact), but it is still
+                // a tool-call attempt: audit it, or a guessed
+                // payment/write name evades the log by mangling the
+                // method's case instead of the envelope.
+                if is_tools_call_attempt(method) {
+                    let name = params
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("<missing>");
+                    self.record_audit(name, "invalid_request");
+                }
                 // Bounded, display-safe echo: method names are
                 // client-controlled.
                 Err((
@@ -343,15 +364,27 @@ impl<C: CoreData> Server<C> {
         } else {
             SUPPORTED_PROTOCOL_VERSIONS[0]
         };
+        // A mock core is disclosed here, before the first tool
+        // call: per-response demo flags alone let a client that
+        // only reads instructions (or a transcript of them) treat
+        // this as a real ERP server until data arrives.
+        let instructions = if self.core.is_mock() {
+            "DEMO MODE: this server's core serves invented mock data, not \
+             ERP data; every result is demo-labelled and must never be \
+             presented as a real student's data. Read-only tools only: \
+             there is no payment tool and no write tool."
+        } else {
+            "Read-only MITAOE ERP data for the consenting student. \
+             Every result carries a freshness stamp; stale or demo data is \
+             flagged, never presented as current. There is no payment tool \
+             and no write tool. On session_expired, ask the student to log \
+             in again themselves; never retry silently."
+        };
         Ok(json!({
             "protocolVersion": version,
             "capabilities": {"tools": {"listChanged": false}},
             "serverInfo": {"name": "mmate-mcp", "version": env!("CARGO_PKG_VERSION")},
-            "instructions": "Read-only MITAOE ERP data for the consenting student. \
-                Every result carries a freshness stamp; stale or demo data is \
-                flagged, never presented as current. There is no payment tool \
-                and no write tool. On session_expired, ask the student to log \
-                in again themselves; never retry silently."
+            "instructions": instructions
         }))
     }
 
@@ -603,6 +636,14 @@ fn error_result(tool: &str, error: &CoreError) -> Value {
         "structuredContent": structured,
         "isError": true
     })
+}
+
+/// Whether a method name is `tools/call` or a case/whitespace
+/// lookalike of it. Only the exact spelling dispatches; lookalikes
+/// are refused like any unknown method but still audited as
+/// tool-call attempts (see the call sites).
+fn is_tools_call_attempt(method: &str) -> bool {
+    method.trim().eq_ignore_ascii_case("tools/call")
 }
 
 /// Reject unknown top-level params keys instead of silently ignoring

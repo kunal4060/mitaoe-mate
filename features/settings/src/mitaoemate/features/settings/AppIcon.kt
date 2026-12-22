@@ -3,7 +3,7 @@ package mitaoemate.features.settings
 import androidx.compose.ui.graphics.Color
 
 /**
- * The launcher icons (Settings → Appearance → App icon): the mascot on a flat colour.
+ * The launcher icons (Settings → Appearance → App icon): the badge on a flat colour.
  * On Android each is an `activity-alias` (`mitaoemate.Icon<name>`); see `SettingsAndroid.kt`.
  */
 enum class AppIcon(val background: Color, val lightBadge: Boolean) {

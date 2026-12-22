@@ -152,6 +152,41 @@ jobs:
           if-no-files-found: error
           overwrite: true # v4 artefacts are immutable; a job re-run would collide on the name
           retention-days: 30
+      # Size-optimized test APK: release variant (R8 minify + resource
+      # shrinking via app/proguard-rules.pro), arm64-v8a only, app locales
+      # only. No release keystore exists in CI (signing custody is an open
+      # decision), so it is debug-signed with a throwaway CI key: installable
+      # for testing, NOT a distribution build. The debug APK above stays the
+      # full-fidelity test build.
+      - name: Build minified arm64 APK (debug-signed)
+        run: |
+          bash scripts/ci-annotate.sh kotlin-release ./kotlin build -v release
+          tools="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)"
+          src=build/tasks/_app_buildAndroidRelease/gradle-project-release.apk
+          test -f "$src"
+          tmp="$(mktemp -d)"
+          "$tools/aapt2" optimize -c en,hi,mr -o "$tmp/en.apk" "$src"
+          zip -qd "$tmp/en.apk" "lib/armeabi-v7a/*" 'META-INF/MANIFEST.MF' 'META-INF/*.SF' 'META-INF/*.RSA' 'META-INF/*.EC' 'META-INF/*.DSA' || true
+          unzip -l "$tmp/en.apk" | grep -Eq " lib/arm64-v8a/libvmate_ffi\.so$" || { echo "minified APK missing arm64 libvmate_ffi.so" >&2; exit 1; }
+          if unzip -l "$tmp/en.apk" | grep -Eq " lib/armeabi-v7a/"; then echo "minified APK still carries armeabi-v7a" >&2; exit 1; fi
+          "$tools/zipalign" -P 16 -f 4 "$tmp/en.apk" "$tmp/aligned.apk"
+          keytool -genkeypair -keystore "$tmp/debug.keystore" -storepass android -keypass android \
+            -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=Android Debug,O=Android,C=US" >/dev/null 2>&1
+          "$tools/apksigner" sign --v1-signing-enabled false --ks "$tmp/debug.keystore" \
+            --ks-key-alias androiddebugkey --ks-pass pass:android --key-pass pass:android \
+            --out build/mitaoe-mate-minified-arm64.apk "$tmp/aligned.apk"
+          "$tools/apksigner" verify build/mitaoe-mate-minified-arm64.apk
+          ls -lh build/mitaoe-mate-minified-arm64.apk
+          echo "::notice title=Minified APK size::$(stat -c%s build/mitaoe-mate-minified-arm64.apk) bytes"
+      - name: Upload minified arm64 APK
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: mitaoemate-minified-arm64-apk
+          path: build/mitaoe-mate-minified-arm64.apk
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30
       # A layout break (module dropped from project.yaml, test file moved
       # out of test/) makes ./kotlin test run fewer tests and still pass.
       - name: Kotlin test discovery guard

@@ -57,7 +57,8 @@ pub fn tool_definitions() -> Value {
         ),
         tool(
             "attendance_history",
-            "Date-wise PRESENT/ABSENT/OD attendance rows, optionally for one \
+            "Date-wise attendance entries (status Present/Absent/Od, with \
+             the ERP's printed label PRESENT/ABSENT/OD), optionally for one \
              course_code, newest first, optionally limited.",
             json!({
                 "type": "object",
@@ -95,9 +96,11 @@ pub fn tool_definitions() -> Value {
         ),
         tool(
             "fees_readonly",
-            "Fee balances as printed (total/paid/balance/due, instalments and \
-             fine if printed). Read-only display only: there is no payment \
-             tool, payment link or pay action, in the app or via MCP.",
+            "Fee rows as printed per ledger (year/semester/category; \
+             total/paid/balance/concession/refund/total due in paise; \
+             installments with due date and fine if printed). Read-only \
+             display only: there is no payment tool, payment link or pay \
+             action, in the app or via MCP.",
             no_args_schema(),
         ),
         tool(
@@ -121,8 +124,8 @@ pub fn tool_definitions() -> Value {
         ),
         tool(
             "admit_card_status",
-            "Whether the admit card is available, and the seat number as \
-             printed on it.",
+            "Whether the admit card download is available, and the \
+             admit-card rows with seat_no as printed.",
             no_args_schema(),
         ),
         tool(

@@ -334,9 +334,55 @@ private fun openLink(url: String) {
 }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
+/**
+ * Open-source licences for what ships today (PLAN F17). Coordinates are the
+ * 22 external dependencies across the module.yaml files; grouped by licence
+ * so the list stays readable. The bundled font's licence joins this list
+ * when the font swap lands — no font is bundled yet.
+ */
+private val LICENCES = listOf(
+    "MITAOE Mate — MIT License" to
+        "Copyright (c) 2026 vitapmate contributors\n" +
+        "Copyright (c) 2026 Kunal Ugale (MITAOE Mate)\n" +
+        "Permission is granted, free of charge, to use, copy, modify, merge, publish, " +
+        "distribute, sublicense and sell copies, provided the copyright and permission " +
+        "notices are included in all copies. Provided \"as is\", without warranty.",
+    "Lucide icons — ISC License" to
+        "com.composables:icons-lucide-cmp. Permission to use, copy, modify and distribute " +
+        "for any purpose, with or without fee, provided the copyright and permission " +
+        "notices appear in all copies. Icons derived from Feather are under the MIT " +
+        "License (Copyright (c) Cole Bemis). Provided \"as is\", without warranty.",
+    "Apache License 2.0" to
+        "androidx.activity:activity-compose, androidx.annotation:annotation, " +
+        "androidx.appfunctions:appfunctions, androidx.appfunctions:appfunctions-compiler " +
+        "(build-time only), androidx.collection:collection, " +
+        "androidx.compose.material3:material3-android, androidx.core:core-ktx, " +
+        "androidx.glance:glance-appwidget, androidx.graphics:graphics-shapes, " +
+        "androidx.navigation3:navigation3-runtime, androidx.tracing:tracing, " +
+        "androidx.webkit:webkit, androidx.work:work-runtime, " +
+        "org.jetbrains.androidx.lifecycle:lifecycle-runtime-compose, " +
+        "org.jetbrains.androidx.navigation3:navigation3-ui, " +
+        "org.jetbrains.compose.material3:material3, " +
+        "org.jetbrains.kotlinx:kotlinx-coroutines-android, " +
+        "org.jetbrains.kotlinx:kotlinx-coroutines-core. " +
+        "Licensed under the Apache License, Version 2.0; you may obtain a copy at " +
+        "https://www.apache.org/licenses/LICENSE-2.0. Unless required by applicable law, " +
+        "distributed on an \"as is\" basis, without warranties or conditions of any kind.",
+    "MaterialKolor — MIT License" to
+        "com.materialkolor:material-kolor. Its material-color-utilities code is under " +
+        "the Apache License, Version 2.0 (Google).",
+    "Google Play in-app updates — Play Core SDK Terms" to
+        "com.google.android.play:app-update, under the Play Core Software Development " +
+        "Kit Terms of Service.",
+    "Google Play services tasks — Android SDK License" to
+        "com.google.android.gms:play-services-tasks, under the Android Software " +
+        "Development Kit License Agreement.",
+)
+
 @Composable
 private fun Credits() {
     fun open(url: String) = openLink(url)
+    var licencesOpen by rememberSaveable { mutableStateOf(false) }
     ListGroup(
         "Credits",
         footer = "Design inspired by Vitap Mate by itsAster0 and contributors (MIT licensed). " +
@@ -344,6 +390,25 @@ private fun Credits() {
     ) {
         Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
             Tile("Source code", "updates.github", Lucide.Github, MaterialShapes.Clover4Leaf.toShape(), "kunal4060/mitaoe-mate", false, Modifier.weight(1f), onClick = { open(GITHUB) })
+        }
+        MoreButton(
+            if (licencesOpen) "Hide open-source licences" else "Open-source licences",
+            licencesOpen,
+            "updates.licences",
+        ) { licencesOpen = !licencesOpen }
+        AnimatedVisibility(licencesOpen) {
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp).testTag("updates.licences.list")) {
+                LICENCES.forEach { (title, body) ->
+                    Text(title, Modifier.padding(top = 12.dp), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
+                    Text(body, Modifier.padding(top = 4.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Text(
+                    "Full licence texts are in the source repository.",
+                    Modifier.padding(top = 12.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
     }
 }

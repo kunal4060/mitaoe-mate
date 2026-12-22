@@ -1,0 +1,496 @@
+//! Mock-data honesty + `erp-proto` shape alignment (Phase N prep).
+//!
+//! `mmate-mcp` deliberately does not depend on `erp-proto` (JSON-only
+//! dependency list; no credential-adjacent code in the skeleton), so
+//! alignment is pinned here instead: exact key sets per tool,
+//! mirroring the `erp-proto` parser types field for field. If an
+//! `erp-proto` type gains/renames a field, update the mock and this
+//! file together — a client built against the mock must never be
+//! trained on shapes the real core will not emit. Deliberate
+//! divergences are listed in `src/core.rs` module docs.
+
+use mmate_mcp::tools::TOOL_NAMES;
+use mmate_mcp::{ConsentGate, MockCore, Server};
+use serde_json::{Value, json};
+
+fn rpc(server: &mut Server<MockCore>, message: Value) -> Value {
+    let line = server
+        .handle_line(&message.to_string())
+        .expect("request must get a response");
+    serde_json::from_str(&line).expect("response must be JSON")
+}
+
+fn demo_server() -> (Server<MockCore>, Value) {
+    let mut server = Server::new(MockCore, ConsentGate::demo_allow_all());
+    let init = rpc(
+        &mut server,
+        json!({
+            "jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": {"protocolVersion": "2025-06-18", "capabilities": {},
+                       "clientInfo": {"name": "test-client", "version": "0"}}
+        }),
+    );
+    (server, init)
+}
+
+fn data(server: &mut Server<MockCore>, name: &str) -> Value {
+    let response = rpc(
+        server,
+        json!({
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": {"name": name, "arguments": {}}
+        }),
+    );
+    assert_eq!(response["result"]["isError"], false, "{name}: {response}");
+    response["result"]["structuredContent"]["data"].clone()
+}
+
+fn keys(value: &Value) -> Vec<&str> {
+    let mut keys: Vec<&str> = value
+        .as_object()
+        .expect("object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    keys
+}
+
+fn all_keys(value: &Value, out: &mut Vec<String>) {
+    match value {
+        Value::Object(map) => {
+            for (key, nested) in map {
+                out.push(key.clone());
+                all_keys(nested, out);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                all_keys(item, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+#[test]
+fn initialize_discloses_demo_mode_before_any_tool_call() {
+    let (_server, init) = demo_server();
+    let instructions = init["result"]["instructions"]
+        .as_str()
+        .expect("instructions");
+    assert!(
+        instructions.contains("DEMO MODE"),
+        "mock core disclosed at initialize: {instructions}"
+    );
+    assert!(
+        instructions.contains("invented mock data, not ERP data"),
+        "{instructions}"
+    );
+    assert!(instructions.contains("no payment tool"), "{instructions}");
+}
+
+#[test]
+fn mock_marking_is_triple_and_consistent() {
+    // In-band demo flag, freshness source, and warning — plus the
+    // text content (what a transcript shows) carrying the same
+    // marking, and no faked fetch time for invented data.
+    let (mut server, _init) = demo_server();
+    for name in TOOL_NAMES {
+        let response = rpc(
+            &mut server,
+            json!({
+                "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                "params": {"name": name, "arguments": {}}
+            }),
+        );
+        let result = &response["result"];
+        let structured = &result["structuredContent"];
+        assert_eq!(structured["data"]["demo"], true, "{name}");
+        assert_eq!(structured["freshness"]["source"], "mock", "{name}");
+        assert_eq!(
+            structured["freshness"]["fetched_at_unix"],
+            Value::Null,
+            "{name}: mock data has no fetch time to fake"
+        );
+        assert_eq!(
+            structured["freshness"]["age_seconds"],
+            Value::Null,
+            "{name}"
+        );
+        assert_eq!(structured["freshness"]["stale"], false, "{name}");
+        let kinds: Vec<&str> = structured["warnings"]
+            .as_array()
+            .expect("warnings")
+            .iter()
+            .map(|warning| warning["kind"].as_str().expect("kind"))
+            .collect();
+        assert!(kinds.contains(&"demo_data"), "{name}: {kinds:?}");
+        let text = result["content"][0]["text"].as_str().expect("text");
+        assert!(text.contains("\"demo\":true"), "{name}: {text}");
+        assert!(text.contains("demo_data"), "{name}: {text}");
+    }
+}
+
+#[test]
+fn mock_shapes_mirror_erp_proto_field_names() {
+    let (mut server, _init) = demo_server();
+
+    // AttendanceData / AttendanceSummary / AttendanceCourse.
+    let attendance = data(&mut server, "attendance");
+    assert_eq!(
+        keys(&attendance),
+        [
+            "courses",
+            "demo",
+            "semester",
+            "session",
+            "summary",
+            "threshold_note"
+        ]
+    );
+    assert_eq!(
+        keys(&attendance["summary"]),
+        ["absent", "od", "percent", "present", "total"]
+    );
+    let courses = attendance["courses"].as_array().expect("courses");
+    assert_eq!(courses.len(), 2);
+    for course in courses {
+        assert_eq!(
+            keys(course),
+            [
+                "classes_absent",
+                "classes_od",
+                "classes_present",
+                "classes_total",
+                "course_code",
+                "course_name",
+                "course_type",
+                "erp_percent",
+                "history"
+            ]
+        );
+        assert!(
+            course["course_code"]
+                .as_str()
+                .is_some_and(|code| code.starts_with("DEMO")),
+            "invented course codes only: {course}"
+        );
+        // Counts add up, as the real parser's consistency check expects.
+        let total = course["classes_total"].as_u64().expect("total");
+        let parts = course["classes_present"].as_u64().expect("present")
+            + course["classes_absent"].as_u64().expect("absent")
+            + course["classes_od"].as_u64().expect("od");
+        assert_eq!(total, parts, "{course}");
+    }
+    assert_eq!(courses[0]["course_type"], "Theory");
+    assert_eq!(courses[1]["course_type"], "Lab");
+
+    // AttendanceEntry (+ aggregate course_code; see core.rs docs).
+    let history = data(&mut server, "attendance_history");
+    assert_eq!(keys(&history), ["demo", "entries"]);
+    let entries = history["entries"].as_array().expect("entries");
+    assert_eq!(entries.len(), 3);
+    let mut dates: Vec<&str> = Vec::new();
+    for entry in entries {
+        assert_eq!(
+            keys(entry),
+            [
+                "course_code",
+                "date",
+                "label",
+                "session_type",
+                "slot",
+                "status"
+            ]
+        );
+        // Enum serialised form beside the ERP's printed label.
+        assert!(
+            matches!(
+                (entry["status"].as_str(), entry["label"].as_str()),
+                (Some("Present"), Some("PRESENT"))
+                    | (Some("Absent"), Some("ABSENT"))
+                    | (Some("Od"), Some("OD"))
+            ),
+            "{entry}"
+        );
+        dates.push(entry["date"].as_str().expect("date"));
+    }
+    let mut newest_first = dates.clone();
+    newest_first.sort_unstable_by(|a, b| b.cmp(a));
+    assert_eq!(dates, newest_first, "newest first");
+
+    // TimetableData / TimetableSlot; faculty/room explicit nulls.
+    let timetable = data(&mut server, "timetable");
+    assert_eq!(
+        keys(&timetable),
+        ["demo", "note", "semester", "session", "slots"]
+    );
+    for slot in timetable["slots"].as_array().expect("slots") {
+        assert_eq!(
+            keys(slot),
+            [
+                "course_code",
+                "course_name",
+                "end_min",
+                "faculty",
+                "room",
+                "slot_label",
+                "start_min",
+                "weekday"
+            ]
+        );
+        assert_eq!(slot["weekday"], "Mon");
+        assert_eq!(slot["faculty"], Value::Null);
+        assert_eq!(slot["room"], Value::Null);
+        assert!(
+            slot["start_min"].as_u64().expect("start") < slot["end_min"].as_u64().expect("end")
+        );
+    }
+
+    // TodayTimetableEntry (+ documented course_name join).
+    let today = data(&mut server, "today_classes");
+    assert_eq!(keys(&today), ["classes", "demo", "note"]);
+    assert_eq!(
+        keys(&today["classes"][0]),
+        ["course_code", "course_name", "slot_label"]
+    );
+
+    // InternalMarksData / InternalMarksCourse / InternalMarkComponent.
+    let marks = data(&mut server, "internal_marks");
+    assert_eq!(
+        keys(&marks),
+        ["courses", "demo", "note", "semester", "session"]
+    );
+    assert_eq!(
+        keys(&marks["courses"][0]),
+        ["components", "course_code", "course_name"]
+    );
+    assert_eq!(
+        keys(&marks["courses"][0]["components"][0]),
+        ["assessment_type", "max", "obtained"]
+    );
+
+    // ResultData: honest empty state, no invented SGPA/CGPA.
+    let results = data(&mut server, "results");
+    assert_eq!(
+        keys(&results),
+        [
+            "cgpa",
+            "courses",
+            "demo",
+            "note",
+            "published",
+            "semester",
+            "session",
+            "sgpa"
+        ]
+    );
+    assert_eq!(results["courses"], json!([]));
+    assert_eq!(results["sgpa"], Value::Null);
+    assert_eq!(results["cgpa"], Value::Null);
+    assert_eq!(results["published"], false);
+
+    // FeeStatus / FeeRow per ledger; hostel null until verified.
+    let fees = data(&mut server, "fees_readonly");
+    assert_eq!(
+        keys(&fees),
+        ["academic", "demo", "hostel", "hostel_note", "note"]
+    );
+    assert_eq!(keys(&fees["academic"]), ["installments", "kind", "rows"]);
+    assert_eq!(fees["academic"]["kind"], "Academic");
+    assert_eq!(fees["academic"]["installments"], json!([]));
+    let row = &fees["academic"]["rows"][0];
+    assert_eq!(
+        keys(row),
+        [
+            "balance_paise",
+            "category",
+            "concession_paise",
+            "paid_paise",
+            "refund_paise",
+            "semester",
+            "total_due_paise",
+            "total_paise",
+            "year"
+        ]
+    );
+    assert_eq!(
+        row["total_paise"].as_i64().expect("total"),
+        row["paid_paise"].as_i64().expect("paid") + row["balance_paise"].as_i64().expect("balance")
+    );
+    assert_eq!(fees["hostel"], Value::Null);
+
+    // Notice / NoticeAttachment; session href dropped to url: null.
+    let notices = data(&mut server, "notices");
+    assert_eq!(keys(&notices), ["demo", "note", "notices"]);
+    let items = notices["notices"].as_array().expect("notices");
+    for notice in items {
+        assert_eq!(
+            keys(notice),
+            [
+                "attachment",
+                "body",
+                "category",
+                "date",
+                "expires_on",
+                "id",
+                "source",
+                "title"
+            ]
+        );
+    }
+    assert_eq!(keys(&items[0]["attachment"]), ["label", "url"]);
+    assert_eq!(items[0]["attachment"]["url"], Value::Null);
+    assert!(
+        items[0]["date"].as_str().expect("date") > items[1]["date"].as_str().expect("date"),
+        "newest first"
+    );
+
+    // ExamScheduleData / ExamSlot + ExamRegistrationRow merge.
+    let exams = data(&mut server, "exam_schedule");
+    assert_eq!(
+        keys(&exams),
+        ["demo", "exams", "registration_rows", "semester"]
+    );
+    assert_eq!(
+        keys(&exams["exams"][0]),
+        [
+            "course_code",
+            "course_name",
+            "date",
+            "end_min",
+            "registration_kind",
+            "semester",
+            "slot_label",
+            "start_min"
+        ]
+    );
+    assert_eq!(exams["exams"][0]["registration_kind"], "Regular");
+    assert_eq!(
+        keys(&exams["registration_rows"][0]),
+        ["course_code", "course_name", "extra", "semester", "status"]
+    );
+
+    // AdmitCardData: seat numbers ride on rows[].seat_no only.
+    let admit = data(&mut server, "admit_card_status");
+    assert_eq!(keys(&admit), ["demo", "download_available", "note", "rows"]);
+    assert_eq!(admit["download_available"], false);
+    assert_eq!(admit["rows"], json!([]));
+
+    // CourseRegisteredData / RegisteredCourse.
+    let courses = data(&mut server, "courses");
+    assert_eq!(
+        keys(&courses),
+        [
+            "courses",
+            "demo",
+            "registration_slip_available",
+            "semester",
+            "session"
+        ]
+    );
+    for course in courses["courses"].as_array().expect("courses") {
+        assert_eq!(
+            keys(course),
+            [
+                "course_code",
+                "course_name",
+                "course_type",
+                "credits",
+                "is_audit",
+                "is_backlog",
+                "is_honor",
+                "semester",
+                "session"
+            ]
+        );
+    }
+
+    // Profile: redacted subset of StudentProfile, by design.
+    let profile = data(&mut server, "profile");
+    assert_eq!(
+        keys(&profile),
+        ["branch", "demo", "name", "note", "redacted", "semester"]
+    );
+    for withheld in [
+        "prn",
+        "email",
+        "phone",
+        "division",
+        "batch",
+        "extra",
+        "address",
+        "programme",
+    ] {
+        assert!(
+            profile.get(withheld).is_none(),
+            "profile exposes {withheld}"
+        );
+    }
+
+    // PlacementData / PlacementDrive; HolidaysData / Holiday.
+    let placements = data(&mut server, "placements");
+    assert_eq!(keys(&placements), ["demo", "drives", "note"]);
+    assert_eq!(
+        keys(&placements["drives"][0]),
+        ["company", "date", "degree_branch", "eligibility", "salary"]
+    );
+    let holidays = data(&mut server, "holidays");
+    assert_eq!(keys(&holidays), ["demo", "holidays"]);
+    assert_eq!(keys(&holidays["holidays"][0]), ["date", "day", "title"]);
+
+    // The freshness envelope owns fetched_at_unix; no payload
+    // duplicates (or fakes) it inside data.
+    let (mut server, _init) = demo_server();
+    for name in TOOL_NAMES {
+        let payload = data(&mut server, name);
+        let mut found = Vec::new();
+        all_keys(&payload, &mut found);
+        assert!(
+            !found.iter().any(|key| key == "fetched_at_unix"),
+            "{name} duplicates fetched_at_unix inside data"
+        );
+    }
+}
+
+#[test]
+fn no_payload_carries_a_payment_or_credential_surface() {
+    // Recursive key scan over every tool: no payment action/link/
+    // gateway field and no credential field can ride inside a
+    // nested row, now or after a future mock edit. (`session` is
+    // the academic session label, not a session token; the exact
+    // credential spellings are what must never appear.)
+    let (mut server, _init) = demo_server();
+    for name in TOOL_NAMES {
+        let payload = data(&mut server, name);
+        let mut found = Vec::new();
+        all_keys(&payload, &mut found);
+        for key in &found {
+            let lower = key.to_lowercase();
+            for banned in [
+                "pay_url",
+                "payment",
+                "gateway",
+                "upi",
+                "checkout",
+                "card_number",
+                "password",
+                "cookie",
+                "token",
+                "secret",
+                "credential",
+                "authorization",
+            ] {
+                assert!(
+                    !lower.contains(banned),
+                    "{name} payload key {key} looks like {banned}"
+                );
+            }
+        }
+        let text = payload.to_string().to_lowercase();
+        for banned in ["http://", "https://", "upi", "gateway"] {
+            assert!(!text.contains(banned), "{name} payload mentions {banned}");
+        }
+    }
+}

@@ -15,7 +15,10 @@
 //!   any hosted remote is decision gate D3, undecided.
 //!
 //! The binary refuses tool calls unless run with `--demo`, which grants
-//! demo consent to read the mock data. Without it the consent gate
+//! demo consent to read the mock data; a mock core is disclosed as
+//! demo mode in the `initialize` instructions, before any tool call,
+//! as well as in every response. Mock payload shapes mirror the
+//! `erp-proto` parser types field for field (see `core` module docs). Without it the consent gate
 //! denies everything — the safe default for a skeleton with no real
 //! core behind it.
 #![forbid(unsafe_code)]

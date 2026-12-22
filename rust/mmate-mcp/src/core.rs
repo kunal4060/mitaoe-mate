@@ -11,7 +11,38 @@
 //! shapes lock only when their scrubbed fixtures land (section 3a), and
 //! inventing 14 typed structs now would manufacture rework. The trait
 //! methods, freshness envelope and errors are the stable contract; each
-//! payload tightens to a typed struct as its parser is verified.
+//! payload tightens to a typed struct as its parser is verified. This
+//! crate deliberately does not depend on `erp-proto` (its `auth`/`http`
+//! modules are credential-adjacent; the skeleton's dependency list is
+//! JSON only), so alignment is by mirrored field names plus the exact
+//! key-set tests in `tests/mock_alignment.rs`, not by shared types.
+//!
+//! Mock payload shapes mirror the `erp-proto` parser types field for
+//! field (`AttendanceData`, `AttendanceEntry`, `TimetableSlot`,
+//! `TodayTimetableEntry`, `InternalMarksData`, `ResultData`,
+//! `FeeStatus`/`FeeRow`, `Notice`, `ExamSlot`/`ExamRegistrationRow`,
+//! `AdmitCardData`, `CourseRegisteredData`, `PlacementDrive`,
+//! `Holiday`), including enum spellings as `erp-proto` serialises them
+//! (`"Theory"`, `"Mon"`, `"Present"`, `"Academic"`, `"Regular"`), so a
+//! client built against the mock is not trained on shapes the real
+//! core will never emit. Deliberate divergences, and only these:
+//!
+//! - `demo: true` plus `note`-style honesty extras (`threshold_note`,
+//!   `hostel_note`, `published`, `redacted`) are MCP-envelope fields;
+//!   a real core must not emit `demo`, and clients must tolerate the
+//!   extras' absence.
+//! - No `fetched_at_unix` inside `data`: the freshness envelope owns
+//!   fetch time for every tool, so it is never duplicated (or faked
+//!   for mock data) inside the payload.
+//! - Aggregate wrappers where one tool merges ERP pages:
+//!   `attendance_history` entries carry `course_code` (the ERP popup
+//!   is per-course), `today_classes` joins `course_name` from Course
+//!   Registered, `fees_readonly` nests one `FeeStatus` per ledger
+//!   under `academic`/`hostel`, and `exam_schedule` carries
+//!   `registration_rows` beside the exam slots.
+//! - `profile` is a redacted subset of `StudentProfile`
+//!   (name/branch/semester only); PRN, email, phone, division, batch
+//!   and `extra` are withheld by design, not by omission.
 //!
 //! There is no payment method on this trait and there never will be
 //! (section 4d): `fees_readonly` returns printed balances only — no pay
@@ -93,6 +124,17 @@ pub struct NoticesArgs {
 /// default, and will be a separate trait behind a separate consent
 /// scope — not methods added here.
 pub trait CoreData {
+    /// Whether this core serves invented demo data. The server
+    /// discloses it in the `initialize` instructions, so a client
+    /// learns the data is mock before its first tool call, not only
+    /// from the per-response `demo` flag. A core that can return
+    /// invented data must override this to `true`; the per-response
+    /// freshness source (`mock`) and `demo_data` warning stay
+    /// mandatory either way.
+    fn is_mock(&self) -> bool {
+        false
+    }
+
     /// Overall + subject-wise attendance %, ERP-printed values preferred
     /// (E3). No skip/buffer verdict until the 75% rule is sourced.
     fn attendance(&self) -> Result<Snapshot, CoreError>;
@@ -151,72 +193,106 @@ fn mock_snapshot(data: Value) -> Result<Snapshot, CoreError> {
 }
 
 impl CoreData for MockCore {
+    fn is_mock(&self) -> bool {
+        true
+    }
+
     fn attendance(&self) -> Result<Snapshot, CoreError> {
+        // `erp-proto` AttendanceData / AttendanceSummary /
+        // AttendanceCourse field names.
         mock_snapshot(json!({
             "demo": true,
-            "overall_percent_printed": 79.2,
-            "threshold_note": "75% line is app-side config, not an ERP-printed rule; \
-                               no skip verdict until the rule is sourced",
-            "subjects": [
+            "semester": null,
+            "session": null,
+            "summary": {"total": 72, "present": 57, "absent": 14, "od": 1,
+                        "percent": 79.2},
+            "courses": [
                 {"course_code": "DEMO101", "course_name": "Demo Subject One",
-                 "present": 33, "absent": 6, "od": 1, "percent_printed": 82.5},
+                 "course_type": "Theory", "classes_total": 40,
+                 "classes_present": 33, "classes_absent": 6, "classes_od": 1,
+                 "erp_percent": 82.5, "history": []},
                 {"course_code": "DEMO102", "course_name": "Demo Subject Two",
-                 "present": 24, "absent": 8, "od": 0, "percent_printed": 75.0}
-            ]
+                 "course_type": "Lab", "classes_total": 32,
+                 "classes_present": 24, "classes_absent": 8, "classes_od": 0,
+                 "erp_percent": 75.0, "history": []}
+            ],
+            "threshold_note": "75% line is app-side config, not an ERP-printed rule; \
+                               no skip verdict until the rule is sourced"
         }))
     }
 
     fn attendance_history(&self, args: &AttendanceHistoryArgs) -> Result<Snapshot, CoreError> {
-        let mut rows = vec![
-            json!({"date": "2026-01-05", "course_code": "DEMO101", "status": "PRESENT"}),
-            json!({"date": "2026-01-06", "course_code": "DEMO101", "status": "OD"}),
-            json!({"date": "2026-01-06", "course_code": "DEMO102", "status": "ABSENT"}),
+        // `erp-proto` AttendanceEntry fields (status is the enum's
+        // serialised form, label the ERP's printed word). The ERP
+        // popup is per-course; this tool aggregates, so each entry
+        // also carries its course_code.
+        let mut entries = vec![
+            json!({"date": "2026-01-05", "course_code": "DEMO101",
+                   "slot": "09:00-10:00", "session_type": "Theory",
+                   "status": "Present", "label": "PRESENT"}),
+            json!({"date": "2026-01-06", "course_code": "DEMO101",
+                   "slot": "09:00-10:00", "session_type": "Theory",
+                   "status": "Od", "label": "OD"}),
+            json!({"date": "2026-01-06", "course_code": "DEMO102",
+                   "slot": "10:00-11:00", "session_type": "Lab",
+                   "status": "Absent", "label": "ABSENT"}),
         ];
         if let Some(code) = &args.course_code {
-            rows.retain(|row| row["course_code"].as_str() == Some(code.as_str()));
+            entries.retain(|entry| entry["course_code"].as_str() == Some(code.as_str()));
         }
         // Tool contract is newest first; limit then keeps the newest.
-        rows.sort_by(|a, b| b["date"].as_str().cmp(&a["date"].as_str()));
+        entries.sort_by(|a, b| b["date"].as_str().cmp(&a["date"].as_str()));
         if let Some(limit) = args.limit {
-            rows.truncate(limit as usize);
+            entries.truncate(limit as usize);
         }
-        mock_snapshot(json!({"demo": true, "rows": rows}))
+        mock_snapshot(json!({"demo": true, "entries": entries}))
     }
 
     fn timetable(&self) -> Result<Snapshot, CoreError> {
+        // `erp-proto` TimetableData / TimetableSlot field names;
+        // faculty/room are explicit nulls, as the parser emits them.
         mock_snapshot(json!({
             "demo": true,
+            "semester": null,
+            "session": null,
             "note": "code-only timetable: ERP prints no faculty or room",
-            "days": [
-                {"day": "Monday", "slots": [
-                    {"slot": "09:00-10:00", "course_code": "DEMO101",
-                     "course_name": "Demo Subject One"},
-                    {"slot": "10:00-11:00", "course_code": "DEMO102",
-                     "course_name": "Demo Subject Two"}
-                ]}
+            "slots": [
+                {"weekday": "Mon", "slot_label": "09:00-10:00",
+                 "start_min": 540, "end_min": 600, "course_code": "DEMO101",
+                 "course_name": "Demo Subject One", "faculty": null, "room": null},
+                {"weekday": "Mon", "slot_label": "10:00-11:00",
+                 "start_min": 600, "end_min": 660, "course_code": "DEMO102",
+                 "course_name": "Demo Subject Two", "faculty": null, "room": null}
             ]
         }))
     }
 
     fn today_classes(&self) -> Result<Snapshot, CoreError> {
+        // `erp-proto` TodayTimetableEntry fields, plus the documented
+        // course_name join from Course Registered.
         mock_snapshot(json!({
             "demo": true,
             "note": "code-only timetable: ERP prints no faculty or room",
             "classes": [
-                {"slot": "09:00-10:00", "course_code": "DEMO101",
+                {"slot_label": "09:00-10:00", "course_code": "DEMO101",
                  "course_name": "Demo Subject One"}
             ]
         }))
     }
 
     fn internal_marks(&self) -> Result<Snapshot, CoreError> {
+        // `erp-proto` InternalMarksData / InternalMarksCourse /
+        // InternalMarkComponent field names.
         mock_snapshot(json!({
             "demo": true,
+            "semester": null,
+            "session": null,
             "note": "components rendered generically; IA/MSE/ESE scheme unverified",
-            "subjects": [
-                {"course_code": "DEMO101", "components": [
-                    {"type": "Demo Component A", "obtained": 18, "max": 20},
-                    {"type": "Demo Component B", "obtained": 24, "max": 30}
+            "courses": [
+                {"course_code": "DEMO101", "course_name": "Demo Subject One",
+                 "components": [
+                    {"assessment_type": "Demo Component A", "obtained": 18, "max": 20},
+                    {"assessment_type": "Demo Component B", "obtained": 24, "max": 30}
                 ]}
             ]
         }))
@@ -225,31 +301,58 @@ impl CoreData for MockCore {
     fn results(&self) -> Result<Snapshot, CoreError> {
         // Mirrors the recon state: Result/Marks pages exist but were
         // empty, so the honest answer is an empty list, not invented
-        // grades or SGPA maths on an unsourced scale.
+        // grades or SGPA maths on an unsourced scale. Field names
+        // follow `erp-proto` ResultData.
         mock_snapshot(json!({
             "demo": true,
+            "semester": null,
+            "session": null,
             "published": false,
             "note": "ERP has not published results; grade scale unverified",
-            "semesters": []
+            "courses": [],
+            "sgpa": null,
+            "cgpa": null
         }))
     }
 
     fn fees_readonly(&self) -> Result<Snapshot, CoreError> {
+        // One `erp-proto` FeeStatus per ledger (FeeRow columns as
+        // recon-verified), nested under academic/hostel. No currency
+        // field: amounts are paise and the ERP prints no currency
+        // code for the parser to carry. No pay action, link or
+        // gateway field exists in this shape, ever (section 4d).
         mock_snapshot(json!({
             "demo": true,
             "note": "read-only display as printed; no payment in app or via MCP",
-            "academic": {"currency": "INR", "total_paise": 10000000, "paid_paise": 6000000, "balance_paise": 4000000,
-                         "due_date": null, "instalments": [], "fine": null},
+            "academic": {
+                "kind": "Academic",
+                "rows": [
+                    {"year": "Demo Year", "semester": null,
+                     "category": "Demo Category", "total_paise": 10000000,
+                     "paid_paise": 6000000, "balance_paise": 4000000,
+                     "concession_paise": 0, "refund_paise": 0,
+                     "total_due_paise": 4000000}
+                ],
+                "installments": []
+            },
             "hostel": null,
             "hostel_note": "hostel figures only once a non-payment read source is verified"
         }))
     }
 
     fn notices(&self, args: &NoticesArgs) -> Result<Snapshot, CoreError> {
+        // `erp-proto` Notice / NoticeAttachment field names. The
+        // attachment url is null exactly as the parser emits it for
+        // a session-discovered href (dropped, re-discovered live,
+        // never persisted); downloads stay in the app.
         let mut items = vec![
-            json!({"title": "Demo notice", "date": "2026-01-05",
-                   "attachment": {"name": "demo-notice.pdf", "download": "in-app only"}}),
-            json!({"title": "Demo announcement", "date": "2026-01-04", "attachment": null}),
+            json!({"id": null, "title": "Demo notice", "date": "2026-01-05",
+                   "category": null, "body": null,
+                   "attachment": {"label": "View Attachment", "url": null},
+                   "source": null, "expires_on": null}),
+            json!({"id": null, "title": "Demo announcement", "date": "2026-01-04",
+                   "category": null, "body": null, "attachment": null,
+                   "source": null, "expires_on": null}),
         ];
         // Same contract as attendance_history: newest first, then
         // limit keeps the newest. This truncated in declaration
@@ -259,40 +362,67 @@ impl CoreData for MockCore {
         if let Some(limit) = args.limit {
             items.truncate(limit as usize);
         }
-        mock_snapshot(json!({"demo": true, "notices": items}))
+        mock_snapshot(json!({
+            "demo": true,
+            "note": "attachment metadata only; downloads stay in the app",
+            "notices": items
+        }))
     }
 
     fn exam_schedule(&self) -> Result<Snapshot, CoreError> {
+        // `erp-proto` ExamScheduleData / ExamSlot fields, with the
+        // ExamRegistrationData rows merged in as registration_rows
+        // (one MCP tool over the two Examination pages).
         mock_snapshot(json!({
             "demo": true,
-            "registration_status": "REGISTERED",
+            "semester": null,
             "exams": [
-                {"date": "2026-02-02", "slot": "10:00-12:00", "course_code": "DEMO101",
-                 "course_name": "Demo Subject One", "semester": "Demo", "kind": "Regular"}
+                {"date": "2026-02-02", "slot_label": "10:00-12:00",
+                 "start_min": 600, "end_min": 720, "course_code": "DEMO101",
+                 "course_name": "Demo Subject One", "semester": "Demo",
+                 "registration_kind": "Regular"}
+            ],
+            "registration_rows": [
+                {"course_code": "DEMO101", "course_name": "Demo Subject One",
+                 "semester": "Demo", "status": "REGISTERED", "extra": []}
             ]
         }))
     }
 
     fn admit_card_status(&self) -> Result<Snapshot, CoreError> {
+        // `erp-proto` AdmitCardData field names; seat numbers ride
+        // on rows[].seat_no, as printed, once a card is issued.
         mock_snapshot(json!({
             "demo": true,
-            "available": false,
-            "seat_number": null,
-            "note": "seat number shown only as printed on the ERP admit card"
+            "download_available": false,
+            "rows": [],
+            "note": "seat_no shown only as printed on the ERP admit card"
         }))
     }
 
     fn courses(&self) -> Result<Snapshot, CoreError> {
+        // `erp-proto` CourseRegisteredData / RegisteredCourse fields.
         mock_snapshot(json!({
             "demo": true,
+            "session": null,
+            "semester": null,
             "courses": [
-                {"course_code": "DEMO101", "course_name": "Demo Subject One", "credits": 4},
-                {"course_code": "DEMO102", "course_name": "Demo Subject Two", "credits": 3}
-            ]
+                {"course_code": "DEMO101", "course_name": "Demo Subject One",
+                 "credits": 4, "is_audit": false, "is_honor": false,
+                 "is_backlog": false, "course_type": "Theory",
+                 "session": null, "semester": null},
+                {"course_code": "DEMO102", "course_name": "Demo Subject Two",
+                 "credits": 3, "is_audit": false, "is_honor": false,
+                 "is_backlog": false, "course_type": "Lab",
+                 "session": null, "semester": null}
+            ],
+            "registration_slip_available": false
         }))
     }
 
     fn profile(&self) -> Result<Snapshot, CoreError> {
+        // Deliberate redacted subset of `erp-proto` StudentProfile:
+        // name/branch/semester only (see module docs).
         mock_snapshot(json!({
             "demo": true,
             "redacted": true,
@@ -304,21 +434,25 @@ impl CoreData for MockCore {
     }
 
     fn placements(&self) -> Result<Snapshot, CoreError> {
+        // `erp-proto` PlacementData / PlacementDrive field names.
         mock_snapshot(json!({
             "demo": true,
             "note": "as printed; no inferred eligibility verdict",
             "drives": [
                 {"company": "Demo Company", "date": "2026-02-10",
-                 "salary_as_printed": "Demo", "eligibility_as_printed": "Demo",
-                 "degree_branch_as_printed": "Demo"}
+                 "salary": "Demo", "eligibility": "Demo",
+                 "degree_branch": "Demo"}
             ]
         }))
     }
 
     fn holidays(&self) -> Result<Snapshot, CoreError> {
+        // `erp-proto` HolidaysData / Holiday field names.
         mock_snapshot(json!({
             "demo": true,
-            "holidays": [{"date": "2026-01-26", "name": "Demo Holiday"}]
+            "holidays": [
+                {"title": "Demo Holiday", "date": "2026-01-26", "day": "Monday"}
+            ]
         }))
     }
 }

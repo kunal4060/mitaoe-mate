@@ -84,7 +84,7 @@ suspend fun applyAppIcon(context: Context, icon: AppIcon, splashStyle: (AppIcon)
 }
 
 /**
- * Puts [splash] behind the splash mascot from the next start on (Android keeps it).
+ * Puts [splash] behind the splash badge from the next start on (Android keeps it).
  * API 33+; older phones keep the yellow.
  */
 fun syncAppIconSplash(activity: Activity, @StyleRes splash: Int) {
