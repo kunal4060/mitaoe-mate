@@ -63,10 +63,38 @@ actual fun platformClockShiftMin(): Long = runCatching {
     // in IndiaTime and wraps "now" to a nonsense date instead of failing safe.
     ?.coerceIn(-527_040L, 527_040L) ?: 0L
 
-actual fun <T> traceSync(label: String, block: () -> T): T = trace(label, block)
+// Tracing is observability only, like Log's fallback: if beginning the section
+// itself fails (the android.os.Trace stub in JVM unit tests, an OEM build
+// missing the platform method), the block still runs, untraced — it must never
+// be skipped or failed by its own instrumentation. (Unguarded, flow() threw
+// before its block ran and PageHandle.refresh()'s attempt() swallowed that as
+// a completed refresh that never waited on the watch.) A failure from the
+// block itself, once started, propagates untouched.
+actual fun <T> traceSync(label: String, block: () -> T): T {
+    var started = false
+    return try {
+        trace(label) {
+            started = true
+            block()
+        }
+    } catch (e: Throwable) {
+        if (started) throw e
+        block()
+    }
+}
 
-actual suspend fun <T> traceAsyncSection(label: String, cookie: Int, block: suspend () -> T): T =
-    traceAsync(label, cookie, block)
+actual suspend fun <T> traceAsyncSection(label: String, cookie: Int, block: suspend () -> T): T {
+    var started = false
+    return try {
+        traceAsync(label, cookie) {
+            started = true
+            block()
+        }
+    } catch (e: Throwable) {
+        if (started) throw e
+        block()
+    }
+}
 
 actual fun platformLogFallback(level: String, src: String, msg: String) {
     runCatching { android.util.Log.println(android.util.Log.WARN, "mitaoemate", "$level $src $msg") }

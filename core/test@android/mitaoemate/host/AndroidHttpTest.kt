@@ -223,7 +223,10 @@ class AndroidHttpTest {
                     }
                 }
             }
-            assertFalse(error.message!!.contains("secret"))
+            // The generated TransportError carries its text in `reason`, not
+            // Throwable.message (null here): pin the exact reason, which also
+            // proves no part of the URL (the ?token=secret above) rides along.
+            assertEquals("unsupported or malformed URL", (error as TransportError.Other).reason)
         }
     }
 

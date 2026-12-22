@@ -10,6 +10,7 @@ import mitaoemate.core.ChangeKind
 import mitaoemate.core.ClientNotice
 import mitaoemate.core.ClientUpdateInfo
 import mitaoemate.core.Doc
+import mitaoemate.core.DocKind
 import mitaoemate.core.DownloadFolder
 import mitaoemate.core.Forwarding
 import mitaoemate.core.ForwardingAutofill
@@ -34,7 +35,6 @@ import mitaoemate.core.ThemeMode
 import mitaoemate.core.TimetableViewMode
 import mitaoemate.core.TunableKey
 import mitaoemate.core.VitianStatus
-import mitaoemate.core.docKindOf
 
 class AppStoreBootFailedTest {
     // The latch itself is process-wide and one-shot, so it is not exercised here:
@@ -120,7 +120,11 @@ class AppStoreBootFailedTest {
             docs = listOf(
                 Doc(
                     "tainted-doc", "tainted", "tainted.pdf", "mitaoemate/tainted.pdf",
-                    docKindOf("tainted.pdf"), 1L, "erp", 1L,
+                    // The enum value directly, not docKindOf(...): that is a
+                    // boltffi native call and the JVM unit test has no native
+                    // library loaded (UnsatisfiedLinkError). The kind's exact
+                    // value is irrelevant — the whole doc must be dropped.
+                    DocKind.PDF, 1L, "erp", 1L,
                     lastOpenedAt = null, asMessMenu = false, page = 0, zoom = 1.0,
                 ),
             ),

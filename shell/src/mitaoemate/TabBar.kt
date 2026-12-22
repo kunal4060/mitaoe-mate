@@ -38,11 +38,18 @@ import mitaoemate.ui.seasonIcon
 import mitaoemate.ui.shortSemesterName
 
 /** "Refreshing attendance…" as "Attendance": the spinner next to it already says it is loading, and the bar is short. */
-internal fun thing(label: String): String =
-    label.trim().removePrefix("Refreshing ").removePrefix("Loading ").trimEnd('…', '.').trim()
+internal fun thing(label: String): String {
+    val cleaned = label.trim().trimEnd('…', '.').trim()
+    // Prefix-only "Refreshing " must fall back, not show the bare verb:
+    // trimming first eats the trailing space removePrefix("Refreshing ")
+    // needs, so the bare verb is checked for explicitly. Bare "Loading"
+    // stays: it is already generic, as with "Loading…".
+    if (cleaned == "Refreshing") return "Syncing"
+    return cleaned.removePrefix("Refreshing ").removePrefix("Loading ").trim()
         .replaceFirstChar { it.uppercase() }
         // A blank/prefix-only label must not blank the bar next to the spinner.
         .ifBlank { "Syncing" }
+}
 
 /**
  * First letter for the avatar: the design module's one implementation, so the

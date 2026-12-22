@@ -65,6 +65,9 @@ private val PAYMENT_URL_TOKENS = listOf(
     "payonline",
     "payfees",
     "proceedtopay",
+    // "paygateway" carries no delimiter either, and unlike a bare "gateway"
+    // segment (below) it is payment-specific in every context.
+    "paygateway",
     "freecharge",
     "sbiepay",
 )
@@ -212,8 +215,31 @@ private fun percentDecodedOnce(segment: String): String {
  */
 fun isPaymentLikeExternalUrl(raw: String): Boolean {
     val (host, path, tail) = httpsHostAndPath(raw) ?: return false
-    return isPaymentLikeHostAndPath(host, path) || isPaymentLikeUrlTail(tail)
+    // The generic opener judges a link the student tapped anywhere: a bare
+    // "gateway" segment there is an ordinary word (an API/display gateway),
+    // not a payment hand-off, so it blocks only with a payment context
+    // beside it (fees/billing, or the pay/payment/checkout/upi segments and
+    // gateway-brand tokens that block on their own anyway). The ERP-internal
+    // callers (the WebView guard, Docs download hops) keep the stricter
+    // default: inside ERP, a bare /gateway route is the payment-gateway
+    // hand-off, and DocsCookieTest pins it refused unfetched.
+    return isPaymentLikeHostAndPath(host, path, bareGatewayIsPayment = false) ||
+        isPaymentLikeUrlTail(tail, bareGatewayIsPayment = false)
 }
+
+/** Segments that make a neighbouring bare "gateway" a payment gateway. */
+private val GATEWAY_CONTEXT_SEGMENTS = setOf("fee", "fees", "bill", "billing")
+
+/**
+ * True when [segment] is a payment segment among [segments]: every
+ * [PAYMENT_URL_SEGMENTS] word, except that a bare "gateway" needs either the
+ * ERP-internal strictness ([bareGatewayIsPayment]) or a
+ * [GATEWAY_CONTEXT_SEGMENTS] neighbour — "/display/gateway" and
+ * "gateway.example.com/api" are ordinary, "/fees/gateway" is not.
+ */
+private fun isPaymentSegment(segment: String, segments: List<String>, bareGatewayIsPayment: Boolean): Boolean =
+    segment in PAYMENT_URL_SEGMENTS &&
+        (segment != "gateway" || bareGatewayIsPayment || segments.any { it in GATEWAY_CONTEXT_SEGMENTS })
 
 /** Concatenated pay actions with a suffix in a tail segment ("paynowplease"). */
 private val PAYMENT_TAIL_PREFIXES = listOf("paynow", "payonline", "payfees", "proceedtopay", "makepayment")
@@ -239,10 +265,10 @@ private fun isPayCompoundSegment(segment: String): Boolean =
  * (the WebView and Docs copies ignored the tail entirely, so an ERP SPA
  * `#/checkout` route loaded and a `?next=/payonline` download hop was fetched).
  */
-fun isPaymentLikeUrlTail(tail: String): Boolean {
+fun isPaymentLikeUrlTail(tail: String, bareGatewayIsPayment: Boolean = true): Boolean {
     val segments = normalizedPaymentText(percentDecoded(tail)).lowercase().split(Regex("[^a-z0-9]+")).filter { it.isNotEmpty() }
     return segments.any { segment ->
-        segment in PAYMENT_URL_SEGMENTS || segment in PAYMENT_URL_TOKENS ||
+        isPaymentSegment(segment, segments, bareGatewayIsPayment) || segment in PAYMENT_URL_TOKENS ||
             isPayCompoundSegment(segment) ||
             "payment" in segment || "checkout" in segment ||
             "payonline" in segment || "payfees" in segment || "proceedtopay" in segment ||
@@ -261,10 +287,10 @@ fun isPaymentLikeUrlTail(tail: String): Boolean {
  * (…com**payu**niversity squashed) is not a gateway while hdfcbank.com still is.
  * Query/fragment are the caller's business: ERP/OAuth tokens live there.
  */
-fun isPaymentLikeHostAndPath(host: String, path: String): Boolean {
+fun isPaymentLikeHostAndPath(host: String, path: String, bareGatewayIsPayment: Boolean = true): Boolean {
     val hostAndPath = normalizedPaymentText(host + percentDecoded(path))
     val segments = hostAndPath.lowercase().split(Regex("[^a-z0-9]+")).filter { it.isNotEmpty() }
-    if (segments.any { it in PAYMENT_URL_SEGMENTS || isPayCompoundSegment(it) }) return true
+    if (segments.any { isPaymentSegment(it, segments, bareGatewayIsPayment) || isPayCompoundSegment(it) }) return true
     val squashed = hostAndPath.filter { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' }.lowercase()
     return PAYMENT_URL_TOKENS.any { token ->
         if (token.length >= 6) token in squashed
@@ -519,8 +545,11 @@ fun containsPaymentLink(text: String): Boolean {
         val host = authority.substringAfterLast('@').substringBefore(':')
         val afterAuthority = rest.substring(authority.length)
         val path = afterAuthority.substringBefore('#').substringBefore('?')
-        if (isPaymentLikeHostAndPath(host, path) ||
-            isPaymentLikeUrlTail(afterAuthority.removePrefix(path))
+        // As in the generic opener, a bare "gateway" segment in shared text
+        // is an ordinary word; with a fees/billing context (or any other
+        // payment segment/token) it is still a payment link.
+        if (isPaymentLikeHostAndPath(host, path, bareGatewayIsPayment = false) ||
+            isPaymentLikeUrlTail(afterAuthority.removePrefix(path), bareGatewayIsPayment = false)
         ) {
             return true
         }
