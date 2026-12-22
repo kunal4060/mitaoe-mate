@@ -374,7 +374,9 @@ impl Runtime {
         Arc::new(CoreErpClock(self.clock.clone()))
     }
 
-    /// Current wall time in Unix milliseconds from this runtime's clock.
+    /// Current wall time in Unix milliseconds from this runtime's
+    /// clock. Tests only: production reads the clock directly.
+    #[cfg(test)]
     pub(crate) fn now_ms(&self) -> i64 {
         self.clock.now_ms()
     }

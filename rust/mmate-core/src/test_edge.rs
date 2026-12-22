@@ -382,6 +382,9 @@ fn answer(edge: &mut Edge, path: &str, body: &Value) -> Result<Value, CallError>
             None => Ok(json!({ "sealed": null })),
         },
         "mail:remove" | "mail:leave" => Ok(Value::Null),
+        // No session requests waiting, and an answer is taken.
+        "sessions:pending" => Ok(json!([])),
+        "sessions:answer" => Ok(json!({})),
         _ => Err(CallError::Message(format!(
             "Could not find public function for '{path}'"
         ))),
@@ -580,7 +583,9 @@ pub(crate) fn signed_in(dir: &std::path::Path, base: String) -> Core {
         crate::Account {
             username: "22BCE0001".into(),
             password: "pw".into(),
-            registration_number: None,
+            // ERP named the student at sign-in; importing a cookie
+            // header clears the client's copy, not the account's.
+            registration_number: Some("22BCE0001".into()),
         },
     );
     let core = Core::for_test(dir);

@@ -765,30 +765,37 @@ async fn fresh_session_skips_sign_in() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// A stale session is never signed in again automatically: the
+/// saved password is not replayed (manual captcha sign-in is the
+/// only way back), so no credential post reaches ERP and the
+/// session's sign-in count does not move.
 #[tokio::test]
-async fn stale_session_signs_in_again() {
+async fn stale_session_needs_manual_sign_in_not_replay() {
     let (base, logins) = login_erp(false).await;
     let (core, slot, dir) = core_signed_in_ago(base, "stale", 1000);
-    let before = core.shared.unix_now().unsigned_abs();
-    core.ensure_fresh_session("f".into(), 900).await.unwrap();
-    assert_eq!(logins.load(Ordering::SeqCst), 1);
-    let session = slot.read().await;
-    assert_eq!(session.logins, 1);
-    assert!(session.client.session_state().logged_in_at.unwrap() >= before);
-    drop(session);
+    let result = core.ensure_fresh_session("f".into(), 900).await;
+    assert!(matches!(result, Err(CoreError::Other { .. })), "{result:?}");
+    assert_eq!(logins.load(Ordering::SeqCst), 0, "no credential replay");
+    assert_eq!(slot.read().await.logins, 0);
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// A stale session with a legacy OTP challenge already open answers
+/// with that challenge — still without replaying the password to
+/// start a fresh sign-in for a new code.
 #[tokio::test]
-async fn stale_session_needing_otp_returns_otp_required() {
+async fn stale_session_with_pending_otp_returns_otp_required_without_replay() {
     let (base, logins) = login_erp(true).await;
     let (core, slot, dir) = core_signed_in_ago(base, "otp", 1000);
+    slot.write()
+        .await
+        .begin_otp("Additional verification is required.".into(), 7);
     let result = core.ensure_fresh_session("f".into(), 900).await;
     assert!(
         matches!(result, Err(CoreError::OtpRequired { .. })),
         "{result:?}"
     );
-    assert_eq!(logins.load(Ordering::SeqCst), 1);
+    assert_eq!(logins.load(Ordering::SeqCst), 0, "no credential replay");
     assert!(slot.read().await.is_awaiting_otp());
     let _ = fs::remove_dir_all(&dir);
 }
@@ -1086,14 +1093,45 @@ fn each_core_keeps_its_own_copies() {
 async fn sign_in_connect_error_is_erp_unavailable_when_online_and_offline_when_disconnected() {
     use mmate_domain::host::PlatformCleanup;
     use mmate_domain::server::ProofConnectivity;
-    use page_client::client::{Hop, HopFuture, Transport, TransportError};
 
-    #[derive(Debug)]
+    use crate::host::NetPort;
+    use crate::remote::account_proof::{ProofFrame, ProofOpened};
+    use crate::transport::{Header, HttpRequest, HttpResponse, TransportError};
+
+    /// The phone stack refusing every hop at connect: nothing is sent, so
+    /// no credential attempt is consumed either.
     struct Refused;
-    impl Transport for Refused {
-        fn send(&self, _hop: Hop) -> HopFuture<'_> {
-            Box::pin(async { Err(TransportError::Connect("connection refused".into())) })
+    #[async_trait::async_trait]
+    impl NetPort for Refused {
+        async fn http_send(&self, _request: HttpRequest) -> Result<HttpResponse, TransportError> {
+            Err(TransportError::Connect {
+                reason: "connection refused".into(),
+            })
         }
+        fn ws_open(&self, _id: u64, _url: String) {}
+        fn ws_send(&self, _id: u64, _text: String) -> bool {
+            false
+        }
+        fn ws_disconnect(&self, _id: u64) {}
+        async fn proof_ws_open(
+            &self,
+            _url: String,
+            _headers: Vec<Header>,
+            _timeout_ms: u32,
+        ) -> Result<ProofOpened, TransportError> {
+            Err(TransportError::Other {
+                reason: "unused".into(),
+            })
+        }
+        async fn proof_ws_send(&self, _id: u64, _frame: ProofFrame) -> Result<(), TransportError> {
+            Err(TransportError::Other {
+                reason: "unused".into(),
+            })
+        }
+        async fn proof_ws_receive(&self, _id: u64) -> Result<Option<ProofFrame>, TransportError> {
+            Ok(None)
+        }
+        fn proof_ws_shutdown(&self, _id: u64) {}
     }
 
     struct StubSystem(bool);
@@ -1119,7 +1157,7 @@ async fn sign_in_connect_error_is_erp_unavailable_when_online_and_offline_when_d
     let online_core = Core::for_test_on(
         &dir,
         Shared {
-            http: Some(Arc::new(Refused)),
+            net: Some(Arc::new(Refused)),
             system: Some(Arc::new(StubSystem(true))),
             ..Shared::default()
         },
@@ -1136,7 +1174,7 @@ async fn sign_in_connect_error_is_erp_unavailable_when_online_and_offline_when_d
     let offline_core = Core::for_test_on(
         &dir,
         Shared {
-            http: Some(Arc::new(Refused)),
+            net: Some(Arc::new(Refused)),
             system: Some(Arc::new(StubSystem(false))),
             ..Shared::default()
         },

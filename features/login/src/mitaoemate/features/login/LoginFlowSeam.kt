@@ -7,13 +7,20 @@ import androidx.compose.ui.graphics.ImageBitmap
  * `LoginFlow`, solver policy in `captcha_solver.rs`).
  *
  * This is wiring only. Real ERP login stays hard-disabled
- * ([REAL_ERP_LOGIN_ENABLED] is false, no credential field exists, nothing
- * here submits or even sees a username/password), and auto-captcha stays
- * uncalibrated ([AUTO_CAPTCHA_CALIBRATED] is false: no labelled ERP captcha
- * sample has been captured, so no auto-filled answer may be used). The FFI
- * layer will implement [LoginFlowGateway] over the Rust `LoginFlow` when the
- * MasterSoft erp-client lands; until then the gateway is null and the whole
- * challenge UI is unreachable.
+ * ([REAL_ERP_LOGIN_ENABLED] is false, so no credential field renders and
+ * nothing here is ever called), and auto-captcha stays uncalibrated
+ * ([AUTO_CAPTCHA_CALIBRATED] is false: no labelled ERP captcha sample has
+ * been captured, so no auto-filled answer may be used — the FFI layer
+ * hands `erp-client` a solver that always declines, and
+ * [FfiLoginFlowGateway] maps any auto outcome to manual regardless).
+ * [FfiLoginFlowGateway] implements [LoginFlowGateway] over the Rust
+ * `ErpLoginFlow` FFI exports (`rust/mmate-ffi/src/login.rs`); the shell
+ * passes it in, and the closed gate keeps the whole form unreachable.
+ * The gate may flip only after the legacy ERP path in mmate-core is
+ * replaced and adopts this flow's session, the attempt-gate budget is
+ * persisted across process death, and the manual flow is verified
+ * against the real ERP with a consented account (see
+ * CaptchaChallenge.kt).
  *
  * The controller below mirrors the Rust policy on the UI side as defence in
  * depth, so the guarantees hold even if a future gateway misbehaves:
@@ -77,31 +84,90 @@ sealed interface CaptchaChallengeOutcome {
 }
 
 /** One fetched captcha challenge: its id (fresh per image; a refresh or a
- * wrong-captcha re-challenge carries a new id) and the image to show. Image
- * bytes stay with the gateway/Rust solver; the UI only renders. */
+ * wrong-captcha re-challenge carries a new id), the image to show, which
+ * fields the served form actually carries, and the pre-fill/manual
+ * decision (manual while uncalibrated — see [FfiLoginFlowGateway]).
+ * A null [image] with [hasCaptcha] true is a gateway failure, not a
+ * challenge the student can answer. */
 data class CaptchaChallengeUi(
     val challengeId: Long,
     val image: ImageBitmap?,
+    val hasCaptcha: Boolean,
+    val hasRememberMe: Boolean,
+    val outcome: CaptchaChallengeOutcome,
 )
 
+/** Why a login operation failed, at the granularity the UI's next step
+ * needs. Mirrors the FFI `LoginFailureKind`; no variant carries ERP
+ * wording or anything the student typed. */
+enum class LoginFailureKind {
+    Network,
+    InvalidCredentials,
+    CaptchaWrong,
+    CaptchaRequired,
+    PasswordExpired,
+    LockedOut,
+    CoolingDown,
+    AttemptInFlight,
+    OutcomeUnknown,
+    ErpUnavailable,
+    LayoutChanged,
+    InvalidArgument,
+    Other,
+}
+
+/** Result of fetching/refreshing a challenge. */
+sealed interface LoginFetchResult {
+    data class Challenge(val challenge: CaptchaChallengeUi) : LoginFetchResult
+
+    /** The session already authenticates; no captcha needed. */
+    data object AlreadySignedIn : LoginFetchResult
+
+    data class Failed(val kind: LoginFailureKind) : LoginFetchResult
+}
+
+/** Result of the one gated submit. [Failed.retryAfterSecs] is set for an
+ * ERP-printed lockout wait, [Failed.untilUnix] for a gate cooldown. */
+sealed interface LoginSubmitResult {
+    data object Success : LoginSubmitResult
+
+    data class Failed(
+        val kind: LoginFailureKind,
+        val retryAfterSecs: Long? = null,
+        val untilUnix: Long? = null,
+    ) : LoginSubmitResult
+}
+
 /**
- * The gateway the FFI layer will implement over the Rust `LoginFlow`.
- * [fetchChallenge] gets a fresh challenge image (no credential submitted, no
- * budget consumed); [solve] runs the solver once for that challenge and
- * returns the pre-fill/manual decision. Neither call submits a login, and
- * neither ever receives the username or password.
+ * The gateway over the Rust login flow ([FfiLoginFlowGateway]).
+ * [fetchChallenge]/[refreshChallenge] get a fresh challenge image (no
+ * credential submitted, no budget consumed) and never receive the
+ * username or password. [submit] is the one gated login attempt and may
+ * be called only from the student's sign-in tap — the gateway passes
+ * `userInitiated = true` on that basis, and the Rust attempt gate
+ * refuses anything else. No retry exists at any layer; a failed submit
+ * needs a fresh challenge and a fresh tap.
  *
- * Public (with [CaptchaChallengeUi], [CaptchaChallengeOutcome] and
- * [CaptchaManualReason], which its signatures expose): [LoginScreen] is the
- * module's public entry point for the shell, so its gateway parameter type
- * cannot be internal, and the FFI implementation will live outside this
- * module. Everything else in this seam — gates, controller, state — stays
- * internal.
+ * Public (with the result types its signatures expose): [LoginScreen]
+ * is the module's public entry point for the shell, so its gateway
+ * parameter type cannot be internal. Everything else in this seam —
+ * gates, controller, state — stays internal.
  */
 interface LoginFlowGateway {
-    suspend fun fetchChallenge(): CaptchaChallengeUi
+    suspend fun fetchChallenge(): LoginFetchResult
 
-    suspend fun solve(challenge: CaptchaChallengeUi): CaptchaChallengeOutcome
+    suspend fun refreshChallenge(): LoginFetchResult
+
+    suspend fun submit(
+        username: String,
+        password: String,
+        captchaAnswer: String,
+        rememberMe: Boolean,
+    ): LoginSubmitResult
+
+    /** Local reset for a genuinely new login session. The Rust attempt
+     * gate's budget/cooldown deliberately survive it. */
+    suspend fun resetForNewLogin()
 }
 
 /** Immutable view of the challenge UI state, for Compose to render. */
@@ -198,6 +264,22 @@ internal class CaptchaLoginController(
         return snapshot()
     }
 
+    /** A refresh failed but the previous challenge is still live in Rust
+     * (its pending form is restored on refresh failure): keep the shown
+     * image and typed answer, restore the status the check interrupted. */
+    fun onCheckAborted(): CaptchaLoginState {
+        if (autoStatus == CaptchaAutoStatus.Checking) {
+            val prior = statusBeforeChecking ?: CaptchaAutoStatus.ManualRequired
+            autoStatus = if (prior == CaptchaAutoStatus.AutoFilled && answer != pendingAutoAnswer) {
+                CaptchaAutoStatus.Edited
+            } else {
+                prior
+            }
+        }
+        statusBeforeChecking = null
+        return snapshot()
+    }
+
     /** Fetch/solve failed before an outcome: manual fallback, no crash, and
      * the challenge id is forgotten so a retry is a genuinely fresh image.
      * The answer is cleared too: whatever was typed belonged to the previous
@@ -276,7 +358,8 @@ internal class CaptchaLoginController(
 }
 
 /** Real login may start only behind its hard gate AND with a wired gateway.
- * Both are absent today, so this is false and the UI stays demo-only. */
+ * The gateway is wired (shell passes [FfiLoginFlowGateway]); the gate is
+ * still closed, so this is false and the UI stays demo-only. */
 internal fun canStartRealLogin(gatewayPresent: Boolean): Boolean =
     REAL_ERP_LOGIN_ENABLED && gatewayPresent
 

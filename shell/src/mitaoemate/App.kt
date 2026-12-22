@@ -25,6 +25,7 @@ import mitaoemate.data.coreFlow
 import mitaoemate.features.developer.FlowScreen
 import mitaoemate.data.signOut
 import mitaoemate.features.login.ChooseSemester
+import mitaoemate.features.login.FfiLoginFlowGateway
 import mitaoemate.features.login.LoginScreen
 import mitaoemate.features.settings.LocalSettingsEnv
 import mitaoemate.observability.Log
@@ -62,6 +63,11 @@ fun App() {
     host.ReportAppDrawn { session !is AppPhase.Booting && session !is AppPhase.LoadingAccount }
     val user = session.user
     val nav = rememberNav()
+    // Real-login gateway for the login screen: wired and passed in, but
+    // REAL_ERP_LOGIN_ENABLED (features/login) is still false, so the form
+    // stays unreachable and this build remains demo-only. Constructing it
+    // touches nothing; its FFI handle resolves lazily on first use.
+    val loginFlow = remember { FfiLoginFlowGateway() }
     // Reset to the root tab on entering SignedOut, keyed on that phase itself: keying on
     // signed-in-ness missed the cold-start Booting -> SignedOut transition (no user in
     // either), so a restored deep stack survived boot and resurfaced after sign-in.
@@ -207,7 +213,7 @@ fun App() {
                     AppPhase.SignedOut -> {
                         // Rust's status moves the app on once signed in; addresses a sign-out couldn't
                         // leave (offline) are left now, not at the next start.
-                        LoginScreen {}
+                        LoginScreen(loginFlow = loginFlow) {}
                         (nav.top as? Route.FlowLog)?.let {
                             host.HostBackHandler { nav.pop() }
                             FlowScreen(it.flow)

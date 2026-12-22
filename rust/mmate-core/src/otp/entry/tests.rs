@@ -367,25 +367,34 @@ fn concurrent_and_reentrant_apply_delivers_views_in_strict_transition_order() {
     );
 }
 
+/// A ten-character symbol code is still a well-shaped code, but
+/// MasterSoft mails no OTP to submit it against: the sheet's submit
+/// is refused locally (manual sign-in), nothing reaches ERP, and
+/// the entry is not done.
 #[tokio::test]
-async fn submit_accepts_ten_char_symbol_otp() {
+async fn submit_refuses_a_legacy_code_however_well_shaped() {
     let lab = Lab::new("sheet-symbol-otp").await;
     lab.takes_code();
     let (entry, _steps, _every) = sheet(&lab);
-    let accepted = entry
+    let refused = entry
         .submit(lab.core.clone(), "test.submit".into(), "jut94h+J*N".into())
-        .await
-        .unwrap();
-    assert!(accepted);
-    assert!(entry.view().done);
-    assert_eq!(lab.sent(), (vec!["jut94h+J*N".to_owned()], 0));
+        .await;
+    assert!(
+        matches!(refused, Err(CoreError::Other { .. })),
+        "{refused:?}"
+    );
+    assert!(!entry.view().done);
+    assert_eq!(lab.sent(), (vec![], 0), "the code was never sent");
     assert!(otp_code_is_valid(" jut94h+J*N ".into()));
     assert!(!otp_code_is_valid("123".into()));
     assert_eq!(otp_code_max_len(), 64);
 }
 
+/// A manual resend is refused locally (MasterSoft mails no code):
+/// no deadlock against the countdown, no fresh round or restarted
+/// countdown claiming a code was sent, and nothing reaches ERP.
 #[tokio::test]
-async fn manual_resend_restarts_countdown_without_deadlocking() {
+async fn manual_resend_refuses_without_deadlocking_or_restarting() {
     let lab = Lab::new("sheet-manual-resend").await;
     lab.resends();
     let (entry, _steps, _every) = sheet(&lab);
@@ -398,13 +407,13 @@ async fn manual_resend_restarts_countdown_without_deadlocking() {
     assert!(entry.view().can_resend);
 
     assert!(
-        entry
+        !entry
             .resend(lab.core.clone(), "fetch_otp.resend_otp".into())
             .await
     );
-    assert_eq!(entry.view().remaining, LIFETIME_S);
-    assert_eq!(entry.view().round, 1);
-    assert_eq!(lab.sent(), (Vec::new(), 1));
+    assert_eq!(entry.view().remaining, 0, "countdown not restarted");
+    assert_eq!(entry.view().round, 0, "no fresh round");
+    assert_eq!(lab.sent(), (Vec::new(), 0), "no resend reached ERP");
     entry.stop();
 }
 

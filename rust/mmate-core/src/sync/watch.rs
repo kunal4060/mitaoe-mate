@@ -25,6 +25,13 @@ use mmate_domain::policy::page_state::{
     next, refresh_trigger, waiting_for,
 };
 
+use erp_proto::term::TermKey;
+
+use crate::erp_bridge::{
+    ErpAttendance, ErpCourseRegistered, ErpExamSchedule, ErpHolidays, ErpInternalMarks,
+    ErpPlacements, ErpProfile, ErpResults, ErpTimetable,
+};
+
 use super::PageFetcher;
 use super::flight::{FlightError, RunOpts, RunResult};
 use super::freshness::{flow_id, log};
@@ -131,6 +138,229 @@ const ROWS: [PageRow; 16] = [
 /// wrapping a corrupt far-future stamp into a negative age.
 fn unix_i64(unix: u64) -> i64 {
     i64::try_from(unix).unwrap_or(i64::MAX)
+}
+
+// ---------------------------------------------------------------------------
+// MITAOE ERP bridge pages beyond fees/notices: the same watch-row
+// pattern (bridge-envelope cache read + honest fetch refusal, demo
+// answers only from its seeded demo-namespace envelope), dispatched
+// by [`ErpBridgePage`] until the FFI increment gives these pages
+// `PageId`/`PageContent` variants in `mmate-domain` — attendance /
+// timetable / marks / exams / profile ids still carry the legacy
+// records there, and results / holidays / placements /
+// course-registered have no id yet, so no legacy row above is
+// repointed at bridge data it cannot type. When the domain variants
+// land, each becomes one `row!` entry delegating here; nothing in
+// the cache/fetch behaviour changes. Term-scoped pages take the
+// caller's term explicitly (session discovery owns the current
+// term; without one they read as absent, never another term's
+// envelope). No payment surface exists on any of these pages.
+// ---------------------------------------------------------------------------
+
+/// One MITAOE ERP bridge page with a watch row, fees/notices aside
+/// (those already ride [`PageId::Fees`]/[`PageId::Notices`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(
+    dead_code,
+    reason = "domain PageId/PageContent variants land with the FFI increment; dispatch is tested here"
+)]
+pub(crate) enum ErpBridgePage {
+    Attendance,
+    Timetable,
+    InternalMarks,
+    Results,
+    ExamSchedule,
+    Holidays,
+    Placements,
+    CourseRegistered,
+    Profile,
+}
+
+#[allow(
+    dead_code,
+    reason = "domain PageId/PageContent variants land with the FFI increment; dispatch is tested here"
+)]
+impl ErpBridgePage {
+    /// Every bridge page with a row, in row order.
+    pub(crate) const ALL: [Self; 9] = [
+        Self::Attendance,
+        Self::Timetable,
+        Self::InternalMarks,
+        Self::Results,
+        Self::ExamSchedule,
+        Self::Holidays,
+        Self::Placements,
+        Self::CourseRegistered,
+        Self::Profile,
+    ];
+
+    /// The page's `erp-proto` spec name (`internal_marks`, …): logs,
+    /// flows and the transport-pending refusal all name it this way.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Attendance => "attendance",
+            Self::Timetable => "timetable",
+            Self::InternalMarks => "internal_marks",
+            Self::Results => "results",
+            Self::ExamSchedule => "exam_schedule",
+            Self::Holidays => "holidays",
+            Self::Placements => "placement",
+            Self::CourseRegistered => "course_registered",
+            Self::Profile => "profile",
+        }
+    }
+
+    /// Whether the page's envelope is filed under a term (mirrors
+    /// the spec's `term_scoped`; pinned against the specs in tests).
+    pub(crate) fn term_scoped(self) -> bool {
+        match self {
+            Self::Attendance
+            | Self::Timetable
+            | Self::InternalMarks
+            | Self::Results
+            | Self::ExamSchedule
+            | Self::CourseRegistered => true,
+            Self::Holidays | Self::Placements | Self::Profile => false,
+        }
+    }
+}
+
+/// Decoded payload of a bridge page, matching [`ErpBridgePage`] —
+/// the shape `PageContent` gains per page in the FFI increment.
+#[derive(Debug, Clone, PartialEq)]
+#[allow(
+    dead_code,
+    reason = "domain PageId/PageContent variants land with the FFI increment; dispatch is tested here"
+)]
+pub(crate) enum ErpBridgeContent {
+    Attendance { data: ErpAttendance },
+    Timetable { data: ErpTimetable },
+    InternalMarks { data: ErpInternalMarks },
+    Results { data: ErpResults },
+    ExamSchedule { data: ErpExamSchedule },
+    Holidays { data: ErpHolidays },
+    Placements { data: ErpPlacements },
+    CourseRegistered { data: ErpCourseRegistered },
+    Profile { data: ErpProfile },
+}
+
+/// One [`ErpBridgePage`]'s saved copy and fetch, as [`PageRow`] but
+/// term-aware and bridge-typed.
+#[allow(
+    dead_code,
+    reason = "domain PageId/PageContent variants land with the FFI increment; dispatch is tested here"
+)]
+type ErpBridgeCached = fn(&Core, String, Option<&TermKey>) -> Option<(PageData, ErpBridgeContent)>;
+type ErpBridgeFetch = fn(
+    Arc<Core>,
+    String,
+    Option<TermKey>,
+) -> BoxFuture<'static, Result<(PageData, ErpBridgeContent), CoreError>>;
+
+struct ErpBridgeRow {
+    cached: ErpBridgeCached,
+    fetch: ErpBridgeFetch,
+}
+
+/// An [`ErpBridgeRow`]: its `Core` cached/fetch pair, its content
+/// variant, and the row count of what either gives (`$v`).
+macro_rules! erp_row {
+    ($variant:ident, $cached:ident, $fetch:ident, |$v:ident| $count:expr) => {
+        ErpBridgeRow {
+            cached: |c, f, t| {
+                c.$cached(f, t).map(|$v| {
+                    let summary = data(unix_i64($v.fetched_at_unix), $count);
+                    (summary, ErpBridgeContent::$variant { data: $v })
+                })
+            },
+            fetch: |c, f, t| {
+                async move {
+                    let $v = c.$fetch(f, t.as_ref()).await?;
+                    let summary = data(unix_i64($v.fetched_at_unix), $count);
+                    Ok((summary, ErpBridgeContent::$variant { data: $v }))
+                }
+                .boxed()
+            },
+        }
+    };
+}
+
+#[rustfmt::skip]
+const ERP_ROWS: [ErpBridgeRow; 9] = [
+    erp_row!(Attendance, cached_erp_attendance, fetch_erp_attendance, |v| v.courses.len()),
+    erp_row!(Timetable, cached_erp_timetable, fetch_erp_timetable, |v| v.slots.len()),
+    erp_row!(InternalMarks, cached_erp_internal_marks, fetch_erp_internal_marks, |v| v.courses.len()),
+    // Real Result Details rows are the per-semester summaries; the
+    // legacy/mock course rows count only when no summary exists.
+    erp_row!(Results, cached_erp_results, fetch_erp_results,
+        |v| if v.summaries.is_empty() { v.courses.len() } else { v.summaries.len() }),
+    erp_row!(ExamSchedule, cached_erp_exam_schedule, fetch_erp_exam_schedule, |v| v.exams.len()),
+    erp_row!(Holidays, cached_erp_holidays, fetch_erp_holidays, |v| v.holidays.len()),
+    erp_row!(Placements, cached_erp_placements, fetch_erp_placements, |v| v.drives.len()),
+    erp_row!(CourseRegistered, cached_erp_course_registered, fetch_erp_course_registered,
+        |v| v.courses.len()),
+    // One profile record is the page's single row.
+    erp_row!(Profile, cached_erp_profile, fetch_erp_profile, |_v| 1),
+];
+
+fn erp_row(page: ErpBridgePage) -> &'static ErpBridgeRow {
+    let [
+        attendance,
+        timetable,
+        internal_marks,
+        results,
+        exam_schedule,
+        holidays,
+        placements,
+        course_registered,
+        profile,
+    ] = &ERP_ROWS;
+    match page {
+        ErpBridgePage::Attendance => attendance,
+        ErpBridgePage::Timetable => timetable,
+        ErpBridgePage::InternalMarks => internal_marks,
+        ErpBridgePage::Results => results,
+        ErpBridgePage::ExamSchedule => exam_schedule,
+        ErpBridgePage::Holidays => holidays,
+        ErpBridgePage::Placements => placements,
+        ErpBridgePage::CourseRegistered => course_registered,
+        ErpBridgePage::Profile => profile,
+    }
+}
+
+/// The saved copy and decoded payload of bridge `page` for `term`
+/// (ignored by global pages; a term-scoped page without one reads
+/// as absent), identity-gated by the cache layer: a real account
+/// never reads the demo mirror, the demo account never the real
+/// cache, signed out / demo preview read neither.
+#[allow(
+    dead_code,
+    reason = "domain PageId/PageContent variants land with the FFI increment; dispatch is tested here"
+)]
+pub(crate) fn cached_erp_page(
+    page: ErpBridgePage,
+    core: &Core,
+    flow: &str,
+    term: Option<&TermKey>,
+) -> Option<(PageData, ErpBridgeContent)> {
+    (erp_row(page).cached)(core, flow.to_owned(), term)
+}
+
+/// Bridge `page` fetched for `term`: the demo account answers from
+/// its seeded demo-namespace envelope (unavailable when unseeded);
+/// a real account refuses honestly until the session transport
+/// lands — never mock data, never a legacy-shaped stand-in.
+#[allow(
+    dead_code,
+    reason = "domain PageId/PageContent variants land with the FFI increment; dispatch is tested here"
+)]
+pub(crate) fn fetch_erp_page(
+    page: ErpBridgePage,
+    core: Arc<Core>,
+    flow: String,
+    term: Option<TermKey>,
+) -> BoxFuture<'static, Result<(PageData, ErpBridgeContent), CoreError>> {
+    (erp_row(page).fetch)(core, flow, term)
 }
 
 /// Every [`PageId`] without payload fields (for [`of_spec`] lookup).
@@ -1534,5 +1764,150 @@ impl Drop for Cancelled<'_> {
         ];
         let msg = format!("{} cancelled", self.name);
         log("info", "flow", self.flow, &msg, fields);
+    }
+}
+
+#[cfg(test)]
+mod erp_bridge_tests {
+    use futures_lite::future::block_on;
+
+    use super::{ErpBridgeContent, ErpBridgePage, cached_erp_page, fetch_erp_page};
+    use crate::erp_bridge::cache_io::CacheNamespace;
+    use crate::runtime::ManualClock;
+    use erp_proto::pagespec::{
+        ATTENDANCE, COURSE_REGISTERED, EXAM_SCHEDULE, HOLIDAYS, INTERNAL_MARKS, PLACEMENT, PROFILE,
+        Query, RESULTS, TIMETABLE,
+    };
+    use erp_proto::term::TermKey;
+    use mmate_domain::policy::problem::CoreError;
+
+    #[test]
+    fn erp_bridge_rows_cover_the_nine_pages_and_match_their_specs() {
+        // Names and term-scoping are pinned against the erp-proto
+        // specs themselves, so a spec rename/rescope cannot drift
+        // the watch table silently.
+        let specs = [
+            (
+                ErpBridgePage::Attendance,
+                ATTENDANCE.name,
+                ATTENDANCE.term_scoped,
+            ),
+            (
+                ErpBridgePage::Timetable,
+                TIMETABLE.name,
+                TIMETABLE.term_scoped,
+            ),
+            (
+                ErpBridgePage::InternalMarks,
+                INTERNAL_MARKS.name,
+                INTERNAL_MARKS.term_scoped,
+            ),
+            (ErpBridgePage::Results, RESULTS.name, RESULTS.term_scoped),
+            (
+                ErpBridgePage::ExamSchedule,
+                EXAM_SCHEDULE.name,
+                EXAM_SCHEDULE.term_scoped,
+            ),
+            (ErpBridgePage::Holidays, HOLIDAYS.name, HOLIDAYS.term_scoped),
+            (
+                ErpBridgePage::Placements,
+                PLACEMENT.name,
+                PLACEMENT.term_scoped,
+            ),
+            (
+                ErpBridgePage::CourseRegistered,
+                COURSE_REGISTERED.name,
+                COURSE_REGISTERED.term_scoped,
+            ),
+            (ErpBridgePage::Profile, PROFILE.name, PROFILE.term_scoped),
+        ];
+        assert_eq!(ErpBridgePage::ALL.len(), specs.len());
+        for (page, name, term_scoped) in specs {
+            assert!(ErpBridgePage::ALL.contains(&page), "{page:?}");
+            assert_eq!(page.name(), name);
+            assert_eq!(page.term_scoped(), term_scoped, "{page:?}");
+        }
+    }
+
+    #[test]
+    fn erp_bridge_pages_read_envelopes_and_refuse_fetch_for_a_real_account() {
+        // The fees/notices watch behaviour for the other 9 bridge
+        // pages: nothing stored reads as nothing, a real account's
+        // fetch refuses by spec name (never mock/legacy data), and
+        // a stored envelope is served with its stamp as updated_at.
+        let clock = ManualClock::default();
+        let (core, _erp) = crate::test_erp::signed_in("erp-bridge-watch", &clock);
+        let term = TermKey::new("2026-27", "Sem 5").unwrap();
+        for page in ErpBridgePage::ALL {
+            assert!(
+                cached_erp_page(page, &core, "f", Some(&term)).is_none(),
+                "{page:?}"
+            );
+            let err = block_on(fetch_erp_page(
+                page,
+                core.clone(),
+                "f".into(),
+                Some(term.clone()),
+            ))
+            .unwrap_err();
+            assert_eq!(
+                err,
+                CoreError::Other {
+                    reason: format!("erp transport not wired yet: {}", page.name()),
+                },
+                "{page:?}"
+            );
+        }
+        // A term-scoped page without a term reads absent too.
+        assert!(cached_erp_page(ErpBridgePage::Attendance, &core, "f", None).is_none());
+
+        // Seed one term-scoped and one global envelope, as the
+        // sweep (or demo seeding, in the demo mirror) writes them.
+        let generation = core
+            .erp_cache_reserve_generation(CacheNamespace::Real)
+            .unwrap();
+        let attendance = (ATTENDANCE.parse)(
+            include_str!("../../../erp-proto/fixtures/attendance.html"),
+            1_700_000_000,
+        )
+        .unwrap();
+        core.erp_cache_store(
+            CacheNamespace::Real,
+            &ATTENDANCE,
+            &Query::for_term(&term),
+            generation,
+            1_700_000_060,
+            &attendance,
+        )
+        .unwrap();
+        let holidays = (HOLIDAYS.parse)(
+            include_str!("../../../erp-proto/fixtures/holidays.html"),
+            1_700_000_000,
+        )
+        .unwrap();
+        core.erp_cache_store(
+            CacheNamespace::Real,
+            &HOLIDAYS,
+            &Query::NONE,
+            generation,
+            1_700_000_060,
+            &holidays,
+        )
+        .unwrap();
+
+        let (data, content) = cached_erp_page(ErpBridgePage::Attendance, &core, "f", Some(&term))
+            .expect("seeded attendance envelope");
+        assert_eq!(data.updated_at, 1_700_000_060);
+        assert_eq!(data.count, Some(3));
+        assert!(matches!(content, ErpBridgeContent::Attendance { .. }));
+        // Wrong term: the envelope is not served under another term.
+        let other = TermKey::new("2026-27", "Sem 6").unwrap();
+        assert!(cached_erp_page(ErpBridgePage::Attendance, &core, "f", Some(&other)).is_none());
+
+        let (data, content) = cached_erp_page(ErpBridgePage::Holidays, &core, "f", None)
+            .expect("seeded holidays envelope");
+        assert_eq!(data.updated_at, 1_700_000_060);
+        assert!(data.count.is_some_and(|count| count > 0));
+        assert!(matches!(content, ErpBridgeContent::Holidays { .. }));
     }
 }

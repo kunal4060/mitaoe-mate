@@ -16,19 +16,33 @@ import androidx.compose.ui.unit.dp
 /**
  * Real ERP login gate — still CLOSED, deliberately.
  *
- * Kunal activated auto-captcha on 22 Dec 2026 (08:20 IST) and the solver is
- * wired in the Rust login flow (`rust/erp-proto/src/login_flow.rs`: solver
- * tries first once per challenge, manual fallback always, max one auto
- * attempt per login, submission only through the attempt gate on the
- * student's tap). This UI is wired behind this gate for the same reason the
- * solver submits nothing yet: there is no MasterSoft erp-client login dance,
- * and no real captcha sample has been captured (format/length/charset
- * unknown), so the classifier is uncalibrated and every challenge would fall
- * back to manual entry anyway. Flipping this gate needs, in order: captured
- * login mechanics, consented labelled samples meeting the calibration bar
- * (docs/CAPTCHA-AUTO-SOLVE-PREP.md §5), and the manual login flow shipped
- * first. Until then the screen stays demo-only (P0-1) and this composable is
- * unreachable.
+ * The full manual flow is now wired behind this gate: username/password/
+ * manual-captcha fields on [LoginScreen], [FfiLoginFlowGateway] over the
+ * Rust `ErpLoginFlow` FFI exports (`rust/mmate-ffi/src/login.rs`) driving
+ * the MasterSoft `erp-client` login dance (form discovered as served, one
+ * attempt-gate permit = one POST, submission only on the student's tap),
+ * and the shell passing the gateway in. Auto-captcha is not used at all:
+ * no real captcha sample has been captured (format/length/charset
+ * unknown), the classifier is uncalibrated, the FFI layer hands
+ * `erp-client` a solver that always declines, and the gateway maps any
+ * auto outcome to manual — every challenge is typed by the student.
+ *
+ * Flipping this gate to true needs, in order:
+ * 1. The legacy ERP path in mmate-core replaced, adopting this flow's
+ *    session (cookie jar + menu) into the core account state — today a
+ *    successful submit authenticates only the FFI handle, and the shell's
+ *    demo gate would still block a non-demo account.
+ * 2. The attempt gate's budget/cooldown persisted across process death
+ *    by that core owner (today it is process-wide in-memory only).
+ * 3. The manual flow verified end-to-end against the real ERP with a
+ *    consented account (login mechanics are discovered from the served
+ *    form, not yet captured live).
+ * 4. EN/HI/MR strings for the real-login copy (inline English today).
+ * Auto-captcha additionally needs consented labelled samples meeting the
+ * calibration bar (docs/CAPTCHA-AUTO-SOLVE-PREP.md §5) and flipping
+ * `AUTO_CAPTCHA_CALIBRATED` in Rust and Kotlin together — separate from,
+ * and after, this gate. Until then the screen stays demo-only (P0-1) and
+ * this composable is unreachable.
  */
 internal const val REAL_ERP_LOGIN_ENABLED = false
 

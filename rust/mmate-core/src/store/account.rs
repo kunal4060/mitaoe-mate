@@ -414,6 +414,13 @@ impl Core {
 
     /// [`Core::write_account`] for `slot`'s sign-in, unless it was signed out or replaced
     /// meanwhile; checked via strict L2 (`self.slot`) → L3 (`locks.account`) lock ordering.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "legacy OTP phase: MasterSoft sign-in has no emailed OTP, so nothing constructs it in production; kept for restored-session handling and tests"
+        )
+    )]
     pub(crate) fn write_account_of(&self, slot: &Arc<Slot>, account: &Account, rejected: bool) {
         let sealed = self.prepare_sealed(&account.password);
         {

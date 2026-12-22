@@ -70,6 +70,20 @@
 //! Nothing here fetches or logs in: bodies arrive already fetched
 //! (transport is Phase F), so the layer is fixture-testable end to
 //! end. Fees stay read-only display; no payment field exists to store.
+//!
+//! Page accessors (22 Dec 2026): every bridge record now has the
+//! fees/notices pair — `cached_*` reads this identity's envelope
+//! (demo namespace only on the explicit demo account, real namespace
+//! only for a real student, neither signed out or in RAM-only demo
+//! preview) and `fetch_*` answers the demo account from its seeded
+//! envelope while a real account refuses honestly
+//! (`erp transport not wired yet: <page>`) until the session
+//! transport lands. Mock/legacy-shaped data is never served to a
+//! real account, and demo data never leaves the demo namespace.
+//! Term-scoped pages take the caller's [`TermKey`] explicitly —
+//! there is no stored current term yet (session discovery owns it),
+//! and guessing one could serve another term's envelope; without a
+//! term they read as absent. Global pages ignore the term.
 
 use std::fmt;
 use std::io;
@@ -82,11 +96,16 @@ use serde::{Deserialize, Serialize};
 use tracing::warn;
 
 use erp_proto::cache_guard::{PageStamp, SyncGeneration};
-use erp_proto::pagespec::{FEES, NOTICES, PageSpec, Query};
+use erp_proto::pagespec::{
+    ATTENDANCE, COURSE_REGISTERED, EXAM_SCHEDULE, FEES, HOLIDAYS, INTERNAL_MARKS, NOTICES,
+    PLACEMENT, PROFILE, PageSpec, Query, RESULTS, TIMETABLE,
+};
+use erp_proto::term::TermKey;
 
 use super::{
-    BridgeError, ErpCacheEnvelope, ErpFees, ErpNotices, IngestOutcome, decode_cache, encode_cache,
-    fees_record, ingest, notices_record,
+    BridgeError, ErpAttendance, ErpCacheEnvelope, ErpCourseRegistered, ErpExamSchedule, ErpFees,
+    ErpHolidays, ErpInternalMarks, ErpNotices, ErpPlacements, ErpProfile, ErpResults, ErpTimetable,
+    IngestOutcome, decode_cache, encode_cache, fees_record, ingest, notices_record,
 };
 use crate::store::fs::FileSystem;
 use crate::{Core, traced, traced_sync};
@@ -577,7 +596,10 @@ impl<'a> ErpCache<'a> {
     /// it (all terms, global pages, popups, temp leftovers) deleted,
     /// postcondition verified. The other namespace and the legacy
     /// `pages/` tree are untouched.
-    #[allow(dead_code, reason = "sweep-facing; driven when Phase F transport lands, tests cover it")]
+    #[allow(
+        dead_code,
+        reason = "sweep-facing; driven when Phase F transport lands, tests cover it"
+    )]
     pub(crate) fn teardown(
         &self,
         namespace: CacheNamespace,
@@ -597,7 +619,10 @@ impl<'a> ErpCache<'a> {
 /// Age of a stamp at `now_unix`, saturating: a stamp from the future
 /// (clock moved backwards) is age 0, never a huge wrapped age that
 /// would mark fresh data ancient.
-#[allow(dead_code, reason = "sweep-facing; driven when Phase F transport lands, tests cover it")]
+#[allow(
+    dead_code,
+    reason = "sweep-facing; driven when Phase F transport lands, tests cover it"
+)]
 pub(crate) fn stamp_age_secs(stamp: &PageStamp, now_unix: u64) -> u64 {
     now_unix.saturating_sub(stamp.fetched_at_unix)
 }
@@ -609,7 +634,10 @@ pub(crate) fn stamp_age_secs(stamp: &PageStamp, now_unix: u64) -> u64 {
 /// 0, so without this check a clock moved backwards would keep the
 /// page "fresh" until real time caught up with the stamp — the
 /// sweep's own future-dated rule, applied here too.
-#[allow(dead_code, reason = "sweep-facing; driven when Phase F transport lands, tests cover it")]
+#[allow(
+    dead_code,
+    reason = "sweep-facing; driven when Phase F transport lands, tests cover it"
+)]
 pub(crate) fn is_fresh<T>(spec: &PageSpec<T>, stamp: &PageStamp, now_unix: u64) -> bool {
     stamp.fetched_at_unix <= now_unix && stamp_age_secs(stamp, now_unix) < spec.freshness_ttl_secs
 }
@@ -710,7 +738,10 @@ impl Core {
     /// Ingests one fetched `body` for `spec` and stores it when the
     /// cache guard allows, identity-gated and serialised. The fetch
     /// itself is the caller's (Phase F transport); no network here.
-    #[allow(dead_code, reason = "sweep-facing; driven when Phase F transport lands, tests cover it")]
+    #[allow(
+        dead_code,
+        reason = "sweep-facing; driven when Phase F transport lands, tests cover it"
+    )]
     pub(crate) fn erp_cache_ingest<T: Serialize + DeserializeOwned>(
         &self,
         namespace: CacheNamespace,
@@ -792,77 +823,290 @@ impl Core {
         }
     }
 
-    /// The saved fees record from the bridge cache envelope, if one
-    /// is stored for this identity. Fees are read-only display: the
-    /// record carries no pay/gateway/hand-off field, ever.
-    pub fn cached_fees(&self, flow: String) -> Option<ErpFees> {
-        traced_sync("cached_fees", &flow, || {
-            let namespace = self.erp_namespace();
-            Ok(namespace.and_then(|namespace| {
-                let envelope = self
-                    .erp_cache_read(namespace, &FEES, &Query::NONE)
-                    .ok()
-                    .flatten()?;
-                let mut record = fees_record(&envelope.payload);
-                // The envelope stamp is the provenance; the payload's
-                // own fetched_at is whatever the parser was handed.
-                record.fetched_at_unix = envelope.stamp.fetched_at_unix;
-                Some(record)
-            }))
-        })
-        .ok()
-        .flatten()
+    /// One bridge record from this identity's cache envelope, if one
+    /// is stored: namespace from who is signed in (demo mirror only
+    /// on the explicit demo account, real cache only for a real
+    /// student, neither signed out or in RAM-only demo preview),
+    /// envelope stamp as the record's provenance. A term-scoped spec
+    /// without a term reads as absent — never another term's
+    /// envelope, never a guessed term; a global spec ignores `term`.
+    fn read_erp_record<T, R>(
+        &self,
+        spec: &PageSpec<T>,
+        term: Option<&TermKey>,
+        convert: impl Fn(&T) -> R,
+        set_stamp: impl Fn(&mut R, u64),
+    ) -> Option<R>
+    where
+        T: DeserializeOwned,
+    {
+        let namespace = self.erp_namespace()?;
+        let query = if spec.term_scoped {
+            Query::for_term(term?)
+        } else {
+            Query::NONE
+        };
+        let envelope = self
+            .erp_cache_read(namespace, spec, &query)
+            .ok()
+            .flatten()?;
+        let mut record = convert(&envelope.payload);
+        // The envelope stamp is the provenance; the payload's own
+        // fetched_at is whatever the parser was handed.
+        set_stamp(&mut record, envelope.stamp.fetched_at_unix);
+        Some(record)
     }
 
-    /// The saved notices record from the bridge cache envelope, if
-    /// one is stored for this identity.
-    pub fn cached_notices(&self, flow: String) -> Option<ErpNotices> {
-        traced_sync("cached_notices", &flow, || {
-            let namespace = self.erp_namespace();
-            Ok(namespace.and_then(|namespace| {
-                let envelope = self
-                    .erp_cache_read(namespace, &NOTICES, &Query::NONE)
-                    .ok()
-                    .flatten()?;
-                let mut record = notices_record(&envelope.payload);
-                record.fetched_at_unix = envelope.stamp.fetched_at_unix;
-                Some(record)
-            }))
-        })
-        .ok()
-        .flatten()
-    }
-
-    /// Fees fetch for the page watch. There is no ERP session
-    /// transport yet (real login is hard-disabled until Phase F
-    /// verifies the MasterSoft dance), so a real account's fetch
-    /// refuses honestly instead of serving mock or legacy-shaped
-    /// data; the cached envelope above still renders. The demo
-    /// account has no ERP to fetch from: its seeded envelope is the
-    /// fetch, exactly as the legacy demo pages answer from the
-    /// bundle.
-    pub async fn fetch_fees(&self, flow: String) -> Result<ErpFees, CoreError> {
-        traced("fetch_fees", &flow, async {
+    /// Fetch for one bridge page. There is no ERP session transport
+    /// yet (real login is hard-disabled until Phase F verifies the
+    /// MasterSoft dance), so a real account's fetch refuses honestly
+    /// instead of serving mock or legacy-shaped data; the cached
+    /// envelope still renders. The demo account has no ERP to fetch
+    /// from: its seeded demo-namespace envelope is the fetch, and
+    /// unseeded it is unavailable — demo data is never invented
+    /// here and never crosses into the real namespace.
+    async fn fetch_erp_record<R>(
+        &self,
+        flow: String,
+        trace: &'static str,
+        page: &'static str,
+        cached: impl FnOnce(String) -> Option<R>,
+    ) -> Result<R, CoreError> {
+        traced(trace, &flow, async {
             if self.is_demo() {
-                return self
-                    .cached_fees(flow.clone())
-                    .ok_or_else(crate::demo::unavailable);
+                return cached(flow.clone()).ok_or_else(crate::demo::unavailable);
             }
-            Err(transport_pending("fees"))
+            Err(transport_pending(page))
         })
         .await
     }
+}
 
-    /// Notices fetch for the page watch; same transport-pending
-    /// refusal as [`Self::fetch_fees`] for a real account.
-    pub async fn fetch_notices(&self, flow: String) -> Result<ErpNotices, CoreError> {
-        traced("fetch_notices", &flow, async {
-            if self.is_demo() {
-                return self
-                    .cached_notices(flow.clone())
-                    .ok_or_else(crate::demo::unavailable);
+/// The `cached_*`/`fetch_*` pair for one bridge page, on the
+/// fees/notices pattern (see [`Core::read_erp_record`] /
+/// [`Core::fetch_erp_record`]). `global` pages take no term;
+/// `term` pages take the caller's [`TermKey`] explicitly.
+macro_rules! erp_accessors {
+    ($doc:literal, $cached:ident, $fetch:ident, $record:ty, $spec:expr, $convert:expr, global) => {
+        impl Core {
+            #[doc = $doc]
+            pub fn $cached(&self, flow: String) -> Option<$record> {
+                traced_sync(stringify!($cached), &flow, || {
+                    Ok(
+                        self.read_erp_record(&$spec, None, $convert, |record, stamp| {
+                            record.fetched_at_unix = stamp;
+                        }),
+                    )
+                })
+                .ok()
+                .flatten()
             }
-            Err(transport_pending("notices"))
+
+            #[doc = concat!("Fetch for the page watch; see [`Core::", stringify!($cached), "`].")]
+            pub async fn $fetch(&self, flow: String) -> Result<$record, CoreError> {
+                self.fetch_erp_record(flow, stringify!($fetch), $spec.name, |flow| {
+                    self.$cached(flow)
+                })
+                .await
+            }
+        }
+    };
+    // Global page, uniform term-taking signature (term ignored):
+    // the watch dispatch passes a term to every bridge page alike.
+    ($doc:literal, $cached:ident, $fetch:ident, $record:ty, $spec:expr, $convert:expr, global_term) => {
+        impl Core {
+            #[doc = $doc]
+            pub fn $cached(&self, flow: String, _term: Option<&TermKey>) -> Option<$record> {
+                traced_sync(stringify!($cached), &flow, || {
+                    Ok(
+                        self.read_erp_record(&$spec, None, $convert, |record, stamp| {
+                            record.fetched_at_unix = stamp;
+                        }),
+                    )
+                })
+                .ok()
+                .flatten()
+            }
+
+            #[doc = concat!("Fetch for the page watch; see [`Core::", stringify!($cached), "`].")]
+            pub async fn $fetch(
+                &self,
+                flow: String,
+                term: Option<&TermKey>,
+            ) -> Result<$record, CoreError> {
+                self.fetch_erp_record(flow, stringify!($fetch), $spec.name, |flow| {
+                    self.$cached(flow, term)
+                })
+                .await
+            }
+        }
+    };
+    ($doc:literal, $cached:ident, $fetch:ident, $record:ty, $spec:expr, $convert:expr, term) => {
+        impl Core {
+            #[doc = $doc]
+            pub fn $cached(&self, flow: String, term: Option<&TermKey>) -> Option<$record> {
+                traced_sync(stringify!($cached), &flow, || {
+                    Ok(
+                        self.read_erp_record(&$spec, term, $convert, |record, stamp| {
+                            record.fetched_at_unix = stamp;
+                        }),
+                    )
+                })
+                .ok()
+                .flatten()
+            }
+
+            #[doc = concat!("Fetch for the page watch; see [`Core::", stringify!($cached), "`].")]
+            pub async fn $fetch(
+                &self,
+                flow: String,
+                term: Option<&TermKey>,
+            ) -> Result<$record, CoreError> {
+                self.fetch_erp_record(flow, stringify!($fetch), $spec.name, |flow| {
+                    self.$cached(flow, term)
+                })
+                .await
+            }
+        }
+    };
+}
+
+erp_accessors!(
+    "The saved fees record from the bridge cache envelope, if one is stored for this identity. Fees are read-only display: the record carries no pay/gateway/hand-off field, ever.",
+    cached_fees,
+    fetch_fees,
+    ErpFees,
+    FEES,
+    fees_record,
+    global
+);
+erp_accessors!(
+    "The saved notices record from the bridge cache envelope, if one is stored for this identity.",
+    cached_notices,
+    fetch_notices,
+    ErpNotices,
+    NOTICES,
+    notices_record,
+    global
+);
+erp_accessors!(
+    "The saved attendance record for `term` from the bridge cache envelope, if one is stored for this identity. ERP-printed percents stay apart from computed ones (see `ErpAttendanceCourse`).",
+    cached_erp_attendance,
+    fetch_erp_attendance,
+    ErpAttendance,
+    ATTENDANCE,
+    |payload| ErpAttendance::from(payload),
+    term
+);
+erp_accessors!(
+    "The saved internal-marks record for `term` from the bridge cache envelope, if one is stored for this identity.",
+    cached_erp_internal_marks,
+    fetch_erp_internal_marks,
+    ErpInternalMarks,
+    INTERNAL_MARKS,
+    |payload| ErpInternalMarks::from(payload),
+    term
+);
+erp_accessors!(
+    "The saved results record for `term` from the bridge cache envelope, if one is stored for this identity. SGPA/CGPA are the ERP's printed figures, never recomputed.",
+    cached_erp_results,
+    fetch_erp_results,
+    ErpResults,
+    RESULTS,
+    |payload| ErpResults::from(payload),
+    term
+);
+erp_accessors!(
+    "The saved exam-schedule record for `term` from the bridge cache envelope, if one is stored for this identity. No venue/seat is invented (seats live on the Admit Card page).",
+    cached_erp_exam_schedule,
+    fetch_erp_exam_schedule,
+    ErpExamSchedule,
+    EXAM_SCHEDULE,
+    |payload| ErpExamSchedule::from(payload),
+    term
+);
+erp_accessors!(
+    "The saved holidays record from the bridge cache envelope, if one is stored for this identity.",
+    cached_erp_holidays,
+    fetch_erp_holidays,
+    ErpHolidays,
+    HOLIDAYS,
+    |payload| ErpHolidays::from(payload),
+    global_term
+);
+erp_accessors!(
+    "The saved placements record from the bridge cache envelope, if one is stored for this identity. Salary stays verbatim text as printed.",
+    cached_erp_placements,
+    fetch_erp_placements,
+    ErpPlacements,
+    PLACEMENT,
+    |payload| ErpPlacements::from(payload),
+    global_term
+);
+erp_accessors!(
+    "The saved course-registered record for `term` from the bridge cache envelope, if one is stored for this identity.",
+    cached_erp_course_registered,
+    fetch_erp_course_registered,
+    ErpCourseRegistered,
+    COURSE_REGISTERED,
+    |payload| ErpCourseRegistered::from(payload),
+    term
+);
+erp_accessors!(
+    "The saved profile record from the bridge cache envelope, if one is stored for this identity. Redacted subset only: no email, phone, extra fields or credential (see `ErpProfile`).",
+    cached_erp_profile,
+    fetch_erp_profile,
+    ErpProfile,
+    PROFILE,
+    |payload| ErpProfile::from(payload),
+    global_term
+);
+
+impl Core {
+    /// The saved timetable record for `term` from the bridge cache
+    /// envelope, if one is stored for this identity. Slot course
+    /// names the ERP did not print are filled at read time from the
+    /// same identity's course-registered envelope for the same term
+    /// (exact code match, ambiguous codes stay unnamed); the cached
+    /// timetable itself is untouched, and an absent registered
+    /// envelope leaves names absent, never guessed.
+    pub fn cached_erp_timetable(
+        &self,
+        flow: String,
+        term: Option<&TermKey>,
+    ) -> Option<ErpTimetable> {
+        traced_sync("cached_erp_timetable", &flow, || {
+            Ok(self
+                .read_erp_record(
+                    &TIMETABLE,
+                    term,
+                    |payload| ErpTimetable::from(payload),
+                    |record, stamp| record.fetched_at_unix = stamp,
+                )
+                .map(|mut timetable| {
+                    if let Some(registered) = self.read_erp_record(
+                        &COURSE_REGISTERED,
+                        term,
+                        |payload| ErpCourseRegistered::from(payload),
+                        |record, stamp| record.fetched_at_unix = stamp,
+                    ) {
+                        timetable.fill_course_names(&registered);
+                    }
+                    timetable
+                }))
+        })
+        .ok()
+        .flatten()
+    }
+
+    /// Fetch for the page watch; see [`Core::cached_erp_timetable`].
+    pub async fn fetch_erp_timetable(
+        &self,
+        flow: String,
+        term: Option<&TermKey>,
+    ) -> Result<ErpTimetable, CoreError> {
+        self.fetch_erp_record(flow, "fetch_erp_timetable", TIMETABLE.name, |flow| {
+            self.cached_erp_timetable(flow, term)
         })
         .await
     }

@@ -112,7 +112,11 @@ async fn another_students_refresh_token_is_never_sent() {
 async fn the_demo_account_asks_for_a_demo_jwt() {
     let (core, edge, _server) = setup("demo").await;
     let slot = core.current().unwrap();
-    slot.write().await.account.username = crate::demo::USERNAME.into();
+    {
+        let mut session = slot.write().await;
+        session.account.username = crate::demo::USERNAME.into();
+        session.account.registration_number = None;
+    }
     core.rename_student(&slot, crate::demo::USERNAME);
     // The session's own regno wins; the demo's has none.
     {

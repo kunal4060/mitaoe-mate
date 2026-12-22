@@ -116,5 +116,154 @@ pub fn erp_intermediate_ca() -> String {
     page_client::client::INTERMEDIATE_CA_PEM.to_string()
 }
 
+/// The one origin real ERP traffic may touch (MasterSoft, host-pinned).
+/// `erp-client` pins by construction (`Origin::erp`); this adapter refuses
+/// anything else again before the hop leaves, so a future caller building a
+/// request by hand cannot widen it.
+pub(crate) const ERP_ORIGIN: &str = "https://mitaoe.mastersofterp.in";
+
+fn on_erp_origin(url: &str) -> bool {
+    url == ERP_ORIGIN
+        || url
+            .strip_prefix(ERP_ORIGIN)
+            .is_some_and(|rest| rest.starts_with(['/', '?', '#']))
+}
+
+/// [`erp_client::Transport`] over the phone's [`NetPort`]: one hop in, one
+/// hop out, redirects returned as-is (the client follows same-host hops
+/// itself and refuses off-pin ones), no cookie store of its own — the
+/// client's host-pinned jar is the only jar, so the `Cookie` header the
+/// client set is forwarded verbatim and raw `Set-Cookie` values come back
+/// in the response headers for the jar. The body cap is checked on the
+/// answer (`erp-client` checks again); the platform stack buffering the
+/// body is the host's streaming-cap duty, as for the legacy hop.
+///
+/// Failure classification for the attempt gate: a connect failure never
+/// sent anything ([`erp_client::TransportErrorKind::NeverSent`], no
+/// credential budget consumed); a timeout or any other failure may have
+/// reached ERP ([`erp_client::TransportErrorKind::SentUnknown`]), so a
+/// login POST is treated as counted, never as a free retry. Error text
+/// carries no URL, header or body.
+pub(crate) enum ErpTransport {
+    Net {
+        net: Arc<dyn NetPort>,
+        timeout_ms: u32,
+    },
+    /// Scripted in-memory transport for host tests; records requests, so it
+    /// exists only under `cfg(test)` (the `test-util` dev-dependency).
+    #[cfg(test)]
+    Scripted(Arc<erp_client::mock::ScriptedTransport>),
+}
+
+impl std::fmt::Debug for ErpTransport {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Net { .. } => formatter.write_str("ErpTransport::Net"),
+            #[cfg(test)]
+            Self::Scripted(_) => formatter.write_str("ErpTransport::Scripted"),
+        }
+    }
+}
+
+/// The ERP transport for a new session: the phone's [`NetPort`] when the
+/// platform handed one over, else the scripted test transport, else none —
+/// a real sign-in without a transport refuses instead of falling back to
+/// the legacy page-client (whose auto-captcha/OTP login must never see a
+/// real password again).
+pub(crate) fn erp_transport(shared: &Arc<Shared>) -> Option<ErpTransport> {
+    #[cfg(test)]
+    if let Some(scripted) = &shared.erp_test_transport {
+        return Some(ErpTransport::Scripted(scripted.clone()));
+    }
+    shared.net.as_ref().map(|net| ErpTransport::Net {
+        net: net.clone(),
+        timeout_ms: crate::dev::erp_request_timeout_ms(shared),
+    })
+}
+
+impl erp_client::Transport for ErpTransport {
+    async fn send(
+        &self,
+        request: erp_proto::http::Request,
+        body_limit: usize,
+    ) -> Result<erp_proto::http::Response, erp_client::TransportError> {
+        use erp_client::TransportError as ErpTransportError;
+        match self {
+            #[cfg(test)]
+            Self::Scripted(scripted) => scripted.send(request, body_limit).await,
+            Self::Net { net, timeout_ms } => {
+                if !on_erp_origin(&request.url) {
+                    return Err(ErpTransportError::new(
+                        erp_client::TransportErrorKind::InvalidRequest,
+                        "request URL is off the ERP origin; refused before sending",
+                    ));
+                }
+                let mut headers: Vec<Header> = request
+                    .headers
+                    .into_iter()
+                    .map(|(name, value)| Header { name, value })
+                    .collect();
+                if !headers
+                    .iter()
+                    .any(|h| h.name.eq_ignore_ascii_case("x-request-id"))
+                    && let Some(flow) = FLOW.with_borrow(Clone::clone).filter(|f| !f.is_empty())
+                {
+                    headers.push(Header {
+                        name: "x-request-id".into(),
+                        value: flow,
+                    });
+                }
+                let response = net
+                    .http_send(HttpRequest {
+                        method: match request.method {
+                            erp_proto::http::Method::Get => "GET".into(),
+                            erp_proto::http::Method::Post => "POST".into(),
+                        },
+                        url: request.url,
+                        headers,
+                        body: request.body,
+                        timeout_ms: *timeout_ms,
+                        connect_timeout_ms: *timeout_ms,
+                        download_to: None,
+                    })
+                    .await
+                    .map_err(|error| match error {
+                        // No connection was made: nothing left the phone.
+                        TransportError::Connect { .. } => {
+                            ErpTransportError::never_sent("could not connect to ERP")
+                        }
+                        // The request may have reached ERP; its outcome is
+                        // unknown and a login attempt may have counted.
+                        TransportError::Timeout { .. } | TransportError::Other { .. } => {
+                            ErpTransportError::sent_unknown("ERP did not answer")
+                        }
+                    })?;
+                if response.saved_size.is_some() || response.body.len() > body_limit {
+                    return Err(ErpTransportError::new(
+                        erp_client::TransportErrorKind::TooLarge,
+                        "ERP response over the size cap",
+                    ));
+                }
+                let set_cookies = response
+                    .headers
+                    .iter()
+                    .filter(|h| h.name.eq_ignore_ascii_case("set-cookie"))
+                    .map(|h| h.value.clone())
+                    .collect();
+                Ok(erp_proto::http::Response {
+                    status: response.status,
+                    headers: response
+                        .headers
+                        .into_iter()
+                        .map(|h| (h.name, h.value))
+                        .collect(),
+                    set_cookies,
+                    body: response.body,
+                })
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests;

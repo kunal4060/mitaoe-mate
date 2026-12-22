@@ -942,3 +942,219 @@ fn reserve_generation_at_the_ceiling_fails_instead_of_reusing() {
     ));
     assert_eq!(cache.generation_floor(CacheNamespace::Demo).unwrap(), None);
 }
+
+#[test]
+fn nine_bridge_pages_read_their_envelopes_and_refuse_fetch_for_a_real_account() {
+    // Fees/notices pattern for the remaining 9 records: a stored
+    // envelope (as the sweep will write it) is what `cached_*`
+    // serves, stamp and all; `fetch_*` refuses honestly for a real
+    // account until the session transport lands — never mock data,
+    // never a legacy-shaped stand-in. Fixtures are the invented
+    // MOCK pages; the account here is a real (non-demo) student.
+    use erp_proto::pagespec::{
+        COURSE_REGISTERED, EXAM_SCHEDULE, HOLIDAYS, INTERNAL_MARKS, PLACEMENT, PROFILE, RESULTS,
+        TIMETABLE,
+    };
+    use futures_lite::future::block_on;
+    use mmate_domain::policy::problem::CoreError;
+
+    macro_rules! fixture {
+        ($name:literal) => {
+            include_str!(concat!("../../../../erp-proto/fixtures/", $name, ".html"))
+        };
+    }
+
+    let clock = crate::runtime::ManualClock::default();
+    let (core, _erp) = crate::test_erp::signed_in("erp-nine-pages", &clock);
+    let term = term();
+    let wrong_term = TermKey::new("2026-27", "Sem 6").unwrap();
+    // Envelope stamp deliberately differs from the payload's own
+    // fetched_at: the stamp is the provenance a screen shows.
+    let stamp = FETCHED_AT + 60;
+    let generation = core
+        .erp_cache_reserve_generation(CacheNamespace::Real)
+        .unwrap();
+
+    macro_rules! seed {
+        ($spec:expr, $html:expr, $term:expr) => {{
+            let payload = ($spec.parse)($html, FETCHED_AT).unwrap();
+            let query = match $term {
+                Some(term) => Query::for_term(term),
+                None => Query::NONE,
+            };
+            core.erp_cache_store(
+                CacheNamespace::Real,
+                &$spec,
+                &query,
+                generation,
+                stamp,
+                &payload,
+            )
+            .unwrap();
+        }};
+    }
+
+    // Nothing stored yet: every page reads absent, term or not.
+    assert!(
+        core.cached_erp_attendance("f".into(), Some(&term))
+            .is_none()
+    );
+    assert!(core.cached_erp_holidays("f".into(), None).is_none());
+    assert!(core.cached_erp_profile("f".into(), None).is_none());
+
+    seed!(ATTENDANCE, ATTENDANCE_HTML, Some(&term));
+    seed!(TIMETABLE, fixture!("timetable"), Some(&term));
+    seed!(INTERNAL_MARKS, fixture!("internal_marks"), Some(&term));
+    seed!(RESULTS, fixture!("results"), Some(&term));
+    seed!(EXAM_SCHEDULE, fixture!("exam_schedule"), Some(&term));
+    seed!(HOLIDAYS, fixture!("holidays"), None);
+    seed!(PLACEMENT, fixture!("placement"), None);
+    seed!(PROFILE, fixture!("profile"), None);
+
+    let attendance = core.cached_erp_attendance("f".into(), Some(&term)).unwrap();
+    assert_eq!(attendance.courses.len(), 3);
+    assert_eq!(attendance.fetched_at_unix, stamp);
+    // Another term's envelope is never served, and no term at all
+    // reads absent rather than guessing the current one.
+    assert!(
+        core.cached_erp_attendance("f".into(), Some(&wrong_term))
+            .is_none()
+    );
+    assert!(core.cached_erp_attendance("f".into(), None).is_none());
+
+    // Timetable names join from course-registered at read time:
+    // absent registered envelope first, then seeded.
+    let before = core.cached_erp_timetable("f".into(), Some(&term)).unwrap();
+    assert_eq!(before.fetched_at_unix, stamp);
+    seed!(
+        COURSE_REGISTERED,
+        fixture!("course_registered"),
+        Some(&term)
+    );
+    let registered = core
+        .cached_erp_course_registered("f".into(), Some(&term))
+        .unwrap();
+    assert!(!registered.courses.is_empty());
+    assert_eq!(registered.fetched_at_unix, stamp);
+    let after = core.cached_erp_timetable("f".into(), Some(&term)).unwrap();
+    assert_eq!(after.slots.len(), before.slots.len());
+    assert!(
+        after
+            .slots
+            .iter()
+            .filter(|slot| slot.course_name.is_some())
+            .count()
+            >= before
+                .slots
+                .iter()
+                .filter(|slot| slot.course_name.is_some())
+                .count()
+    );
+    assert!(after.slots.iter().any(|slot| slot.course_name.is_some()));
+
+    let marks = core
+        .cached_erp_internal_marks("f".into(), Some(&term))
+        .unwrap();
+    assert!(!marks.courses.is_empty());
+    assert_eq!(marks.fetched_at_unix, stamp);
+    let results = core.cached_erp_results("f".into(), Some(&term)).unwrap();
+    assert_eq!(results.fetched_at_unix, stamp);
+    let exams = core
+        .cached_erp_exam_schedule("f".into(), Some(&term))
+        .unwrap();
+    assert!(!exams.exams.is_empty());
+    assert_eq!(exams.fetched_at_unix, stamp);
+    // Global pages ignore a supplied term.
+    let holidays = core.cached_erp_holidays("f".into(), Some(&term)).unwrap();
+    assert!(!holidays.holidays.is_empty());
+    assert_eq!(holidays.fetched_at_unix, stamp);
+    let placements = core.cached_erp_placements("f".into(), None).unwrap();
+    assert!(!placements.drives.is_empty());
+    assert_eq!(placements.fetched_at_unix, stamp);
+    let profile = core.cached_erp_profile("f".into(), None).unwrap();
+    assert!(!profile.name.is_empty());
+    assert_eq!(profile.fetched_at_unix, stamp);
+
+    // Fetch refuses by spec name for every page, and the refusal
+    // must not have cleared any envelope.
+    macro_rules! fetch_refuses {
+        ($fetch:ident, $term:expr, $page:literal) => {
+            assert_eq!(
+                block_on(core.$fetch("f".into(), $term)).unwrap_err(),
+                CoreError::Other {
+                    reason: format!("erp transport not wired yet: {}", $page),
+                }
+            );
+        };
+    }
+    fetch_refuses!(fetch_erp_attendance, Some(&term), "attendance");
+    fetch_refuses!(fetch_erp_timetable, Some(&term), "timetable");
+    fetch_refuses!(fetch_erp_internal_marks, Some(&term), "internal_marks");
+    fetch_refuses!(fetch_erp_results, Some(&term), "results");
+    fetch_refuses!(fetch_erp_exam_schedule, Some(&term), "exam_schedule");
+    fetch_refuses!(fetch_erp_holidays, None, "holidays");
+    fetch_refuses!(fetch_erp_placements, None, "placement");
+    fetch_refuses!(
+        fetch_erp_course_registered,
+        Some(&term),
+        "course_registered"
+    );
+    fetch_refuses!(fetch_erp_profile, None, "profile");
+    assert!(
+        core.cached_erp_attendance("f".into(), Some(&term))
+            .is_some()
+    );
+}
+
+#[test]
+fn demo_envelopes_are_never_served_to_a_real_account() {
+    // A leftover demo-namespace envelope (planted directly, as a
+    // previous demo session would have left it) is invisible to a
+    // real student: cached reads the real namespace only, and the
+    // fetch refusal is the transport one, not demo data.
+    use erp_proto::pagespec::{HOLIDAYS, PROFILE};
+    use futures_lite::future::block_on;
+    use mmate_domain::policy::problem::CoreError;
+
+    let clock = crate::runtime::ManualClock::default();
+    let (core, _erp) = crate::test_erp::signed_in("erp-demo-isolation", &clock);
+    let holidays = (HOLIDAYS.parse)(
+        include_str!("../../../../erp-proto/fixtures/holidays.html"),
+        FETCHED_AT,
+    )
+    .unwrap();
+    let profile = (PROFILE.parse)(
+        include_str!("../../../../erp-proto/fixtures/profile.html"),
+        FETCHED_AT,
+    )
+    .unwrap();
+    core.erp_cache()
+        .store(
+            CacheNamespace::Demo,
+            &HOLIDAYS,
+            &Query::NONE,
+            SyncGeneration(1),
+            FETCHED_AT,
+            &holidays,
+        )
+        .unwrap();
+    core.erp_cache()
+        .store(
+            CacheNamespace::Demo,
+            &PROFILE,
+            &Query::NONE,
+            SyncGeneration(1),
+            FETCHED_AT,
+            &profile,
+        )
+        .unwrap();
+
+    assert!(core.cached_erp_holidays("f".into(), None).is_none());
+    assert!(core.cached_erp_profile("f".into(), None).is_none());
+    assert_eq!(
+        block_on(core.fetch_erp_holidays("f".into(), None)).unwrap_err(),
+        CoreError::Other {
+            reason: "erp transport not wired yet: holidays".into(),
+        }
+    );
+}

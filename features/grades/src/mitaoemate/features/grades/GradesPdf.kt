@@ -2,6 +2,7 @@ package mitaoemate.features.grades
 
 import mitaoemate.data.AppCore
 import mitaoemate.data.AppStore
+import mitaoemate.data.demo
 import mitaoemate.data.username
 import mitaoemate.data.PdfTable
 import mitaoemate.data.Settings
@@ -17,6 +18,11 @@ internal suspend fun gradesPdf(flow: String): String? {
     // Trimmed, as everywhere else demo identity is judged: a padded
     // " DEMO2026 " is still the demo account and must keep its label.
     val owner = account.username?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    // Bridge switch (GradesPage.kt): the legacy cache this reads
+    // is the demo bundle's shape, so only the explicit demo account
+    // exports it; a real account exports nothing until the bridge
+    // record lands, never legacy data under a real name.
+    if (gradesDataSource(account.demo, owner) != GradesDataSource.DemoBundle) return null
     val h = AppCore.await().cachedGradeHistory(flow) ?: return null
     if (!owner.equals(AppStore.view.account.username?.trim(), ignoreCase = true)) return null
     // Identity, not standing (as in WrappedCard/DemoDataLabel):

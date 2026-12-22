@@ -52,7 +52,14 @@ struct ProxyUrl {
 /// survive Android process restarts. Cleared on sign-out (`forget`).
 const PROXY_CACHE_FILE: &str = "proxy_http.json";
 const PROXY_CACHE_MAX_ENTRIES: usize = 64;
-const PROXY_CACHE_MAX_BYTES: usize = 512 * 1024;
+/// Total cached bodies. A sync's working set (calendar, attendance,
+/// timetable, marks, course pages…) is several hundred KiB of
+/// trimmed HTML: at 512 KiB the FIFO evicted each page before its
+/// next revalidation, so no `304` ever landed. 1 MiB holds the set.
+const PROXY_CACHE_MAX_BYTES: usize = 1024 * 1024;
+/// One page's cap, whatever the total budget: a single huge body
+/// must not crowd out every other page.
+const PROXY_CACHE_MAX_BODY: usize = 256 * 1024;
 
 #[derive(Clone, Serialize, Deserialize)]
 struct StoredProxyEntry {
@@ -76,11 +83,21 @@ impl ProxyCache {
             .map(|(etag, body)| (etag.as_str(), body.as_slice()))
     }
 
+    /// Marks `key` most-recently used: a page revalidated every sync
+    /// must not be evicted ahead of one fetched once, which plain
+    /// insertion order did to the hot pages.
+    fn touch(&mut self, key: &str) {
+        if self.entries.contains_key(key) {
+            self.order.retain(|k| k != key);
+            self.order.push_back(key.to_owned());
+        }
+    }
+
     fn insert(&mut self, key: String, etag: String, body: Vec<u8>) {
         // The body is capped, so the key and validator must be too: a huge
         // `ETag` header or form field would otherwise be kept (and persisted)
         // unbounded beside a bounded body.
-        if body.len() > PROXY_CACHE_MAX_BYTES / 2 || key.len() > 8 * 1024 || etag.len() > 1024 {
+        if body.len() > PROXY_CACHE_MAX_BODY || key.len() > 8 * 1024 || etag.len() > 1024 {
             return;
         }
         if let Some((_, old)) = self.entries.remove(&key) {
@@ -561,11 +578,20 @@ fn reorigin(value: &str, from: &str, to: &str) -> String {
     }
 }
 
+/// A gateway/origin outage status: the proxy Worker's own
+/// `502`–`504`, or its platform's `520`–`527` origin-error page
+/// (Cloudflare-style, HTML). Either way ERP's answer never arrived,
+/// so the hop falls back to Direct instead of handing the error
+/// page to the ERP parser.
+fn is_gateway_outage(status: u16) -> bool {
+    matches!(status, 502..=504 | 520..=527)
+}
+
 /// Outcome of attempting one hop through the proxy Worker.
 enum ProxyTry {
     /// Proxy answered for ERP (including ERP's own HTML 5xx).
     Answered(page_client::client::HopResponse),
-    /// Proxy returned a `502`–`504` (`erp_unreachable` / `erp_timeout`, or the proxy
+    /// Proxy returned a gateway outage status (`erp_unreachable` / `erp_timeout`, or the proxy
     /// platform's own HTML error page), proving the phone has internet. Try Direct in case
     /// only the proxy is blocked; if Direct fails to connect too, keep this outage response
     /// so ERP isn't misreported as "No internet".
@@ -581,11 +607,9 @@ impl Routed {
         let optimizable = is_optimizable_erp_url(&hop.url);
         let cache_key = optimizable.then(|| proxy_cache_key(hop));
         let cached_etag = cache_key.as_deref().and_then(|key| {
-            self.1
-                .routes()
-                .cache
-                .get(key)
-                .map(|(etag, _)| etag.to_owned())
+            let mut state = self.1.routes();
+            state.cache.touch(key);
+            state.cache.get(key).map(|(etag, _)| etag.to_owned())
         });
 
         let mut proxied = copy(hop);
@@ -610,7 +634,7 @@ impl Routed {
             // JSON, its platform's HTML error page, or ERP's own 502
             // relayed. Direct settles which — and only a Direct success
             // skips the proxy, so a ERP outage benches nothing.
-            Ok(mut response) if matches!(response.status, 502..=504) => {
+            Ok(mut response) if is_gateway_outage(response.status) => {
                 response.url = reorigin(&response.url, proxy, DEFAULT_BASE_URL);
                 warn!(status = response.status, "proxy returned error");
                 ProxyTry::ProxyOutage(response)
@@ -618,11 +642,9 @@ impl Routed {
             Ok(mut response) if response.status == 304 => {
                 response.url = reorigin(&response.url, proxy, DEFAULT_BASE_URL);
                 let cached_body = cache_key.as_deref().and_then(|key| {
-                    self.1
-                        .routes()
-                        .cache
-                        .get(key)
-                        .map(|(_, body)| body.to_vec())
+                    let mut state = self.1.routes();
+                    state.cache.touch(key);
+                    state.cache.get(key).map(|(_, body)| body.to_vec())
                 });
                 if let Some(body) = cached_body {
                     self.1.used(Route::Proxy);
@@ -721,7 +743,7 @@ impl Transport for Routed {
             }
             match self.0.send(hop).await {
                 Ok(response) => {
-                    if proxy_outage.is_some() && !matches!(response.status, 502..=504) {
+                    if proxy_outage.is_some() && !is_gateway_outage(response.status) {
                         self.1.failed(
                             Route::Proxy,
                             "Data saver returned an error — switched to Direct",

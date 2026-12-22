@@ -239,14 +239,15 @@ impl Core {
         }
         if let Err(error) = self.try_write_plain(FILE, &StoredDevice::from(&next)) {
             warn!(file = FILE, %error, "not saved");
-            // A just-created device is kept in memory even when its
-            // first write fails: dropping it regenerated a different
-            // identity (and lost the refresh/JWT just handed in) on the
-            // next call, where a later update retries the whole write.
-            // An existing device's failed update keeps the old state.
-            if created {
-                *kept = Some(next);
-            }
+            // The new state is kept in memory even when the write
+            // fails, created or not: dropping it regenerated a
+            // different identity on the next call, and dropping an
+            // update lost the refresh/JWT the server just handed in
+            // (the old one may already be rotated away) or kept a
+            // cleared token alive after sign-out. The next update
+            // retries the whole write; only a restart before then
+            // falls back to what is on disk.
+            *kept = Some(next);
             return;
         }
         if created {

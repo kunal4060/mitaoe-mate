@@ -10,4 +10,4 @@ val timetableFeature = Feature(
     icon = Lucide.CalendarDays,
     actions = { TimetableViewToggleButton() },
     pdf = ::timetablePdf,
-) { TimetableScreen() }
+) { TimetablePage() }

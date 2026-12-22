@@ -229,6 +229,20 @@ class CaptchaLoginControllerTest {
     }
 
     @Test
+    fun abortedRefreshKeepsTypedAnswerAndRestoresStatus() {
+        // Refresh failed in Rust but the pending challenge was restored:
+        // the shown image's typed answer and manual status survive.
+        val controller = CaptchaLoginController()
+        controller.onChallenge(1L, manual(CaptchaManualReason.NotCalibrated))
+        controller.onAnswerChange("xY9")
+        controller.onChecking()
+        val state = controller.onCheckAborted()
+        assertEquals("xY9", state.answer)
+        assertEquals(CaptchaAutoStatus.ManualRequired, state.autoStatus)
+        assertEquals(1L, state.challengeId)
+    }
+
+    @Test
     fun answerIsCappedAndAutoAnswerRedactedFromToString() {
         val controller = CaptchaLoginController(enabled = true, calibrated = true)
         controller.onChallenge(1L, manual())

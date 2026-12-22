@@ -28,6 +28,11 @@ internal suspend fun timetablePdf(flow: String): String? {
     // it must not export the previous account's timetable under the new
     // account (or drop/keep the demo label for the wrong one).
     val owner = AppStore.view.account.username?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    // Bridge switch (TimetablePage.kt): the legacy cache this reads
+    // is the demo bundle's shape, so only the explicit demo account
+    // exports it; a real account exports nothing until the bridge
+    // record lands, never legacy data under a real name.
+    if (timetableDataSource(AppStore.view.account.demo, owner) != TimetableDataSource.DemoBundle) return null
     val tt = AppCore.await().cachedTimetable(flow)?.takeIf { it.slots.isNotEmpty() } ?: return null
     if (!owner.equals(AppStore.view.account.username?.trim(), ignoreCase = true)) return null
     // Identity or standing: DEMO2026 named before its standing flips to

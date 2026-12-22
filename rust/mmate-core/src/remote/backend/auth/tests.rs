@@ -204,7 +204,7 @@ fn normalize_server_never_eats_the_scheme_slashes() {
     // A port too long to parse still canonicalises its leading zeros.
     assert!(same_server(
         "https://example.invalid:09999999999",
-        "https://example.invalid:99999999999"
+        "https://example.invalid:9999999999"
     ));
     // A slash ending a query or fragment is part of that value, not a
     // path slash: eating it would merge two different server values.

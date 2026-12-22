@@ -52,28 +52,61 @@ async fn keep_regno_skips_saving_while_session_awaits_otp() {
 /// its turn likewise.
 #[tokio::test]
 async fn sign_out_waits_for_an_in_flight_sign_in() {
+    // `sign_in`'s future is not `Send` today (erp-client's captcha
+    // solver trait object carries no `Send` bound), so the spawns below
+    // run on a local set; the turn behaviour under test is the same.
+    tokio::task::LocalSet::new()
+        .run_until(sign_out_waits_for_an_in_flight_sign_in_inner())
+        .await;
+}
+
+async fn sign_out_waits_for_an_in_flight_sign_in_inner() {
     use std::time::Duration;
 
-    use page_client::client::{Hop, HopFuture, Transport, TransportError};
-
+    use crate::host::NetPort;
+    use crate::remote::account_proof::{ProofFrame, ProofOpened};
     use crate::store::cookies;
+    use crate::transport::{Header, HttpRequest, HttpResponse, TransportError};
     use crate::{CookiePort as _, Shared};
 
-    /// A login whose hops wait until the test drops the release sender, then refuse.
-    #[derive(Debug)]
+    /// An ERP hop that waits until the test drops the release sender, then refuses.
     struct BlockingLogin {
         entered: async_channel::Sender<()>,
         hold: async_channel::Receiver<()>,
     }
-    impl Transport for BlockingLogin {
-        fn send(&self, _hop: Hop) -> HopFuture<'_> {
+    #[async_trait::async_trait]
+    impl NetPort for BlockingLogin {
+        async fn http_send(&self, _request: HttpRequest) -> Result<HttpResponse, TransportError> {
             let _ = self.entered.try_send(());
-            let hold = self.hold.clone();
-            Box::pin(async move {
-                let _ = hold.recv().await;
-                Err(TransportError::Connect("connection refused".into()))
+            let _ = self.hold.recv().await;
+            Err(TransportError::Connect {
+                reason: "connection refused".into(),
             })
         }
+        fn ws_open(&self, _id: u64, _url: String) {}
+        fn ws_send(&self, _id: u64, _text: String) -> bool {
+            false
+        }
+        fn ws_disconnect(&self, _id: u64) {}
+        async fn proof_ws_open(
+            &self,
+            _url: String,
+            _headers: Vec<Header>,
+            _timeout_ms: u32,
+        ) -> Result<ProofOpened, TransportError> {
+            Err(TransportError::Other {
+                reason: "unused".into(),
+            })
+        }
+        async fn proof_ws_send(&self, _id: u64, _frame: ProofFrame) -> Result<(), TransportError> {
+            Err(TransportError::Other {
+                reason: "unused".into(),
+            })
+        }
+        async fn proof_ws_receive(&self, _id: u64) -> Result<Option<ProofFrame>, TransportError> {
+            Ok(None)
+        }
+        fn proof_ws_shutdown(&self, _id: u64) {}
     }
 
     let dir = std::env::temp_dir().join(format!(
@@ -91,7 +124,7 @@ async fn sign_out_waits_for_an_in_flight_sign_in() {
         &dir,
         Shared {
             cookies: shared_cookies,
-            http: Some(Arc::new(BlockingLogin {
+            net: Some(Arc::new(BlockingLogin {
                 entered: entered_tx,
                 hold: hold_rx,
             })),
@@ -116,7 +149,7 @@ async fn sign_out_waits_for_an_in_flight_sign_in() {
     // A second student's sign-in blocks inside its login, holding the turn.
     let signing_in = {
         let core = core.clone();
-        tokio::spawn(async move {
+        tokio::task::spawn_local(async move {
             core.sign_in("f-in".into(), "22BCE0002".into(), "pw-2".into())
                 .await
         })
@@ -129,7 +162,7 @@ async fn sign_out_waits_for_an_in_flight_sign_in() {
     // Sign-out must wait: the installed session and its cookies stay untouched.
     let signing_out = {
         let core = core.clone();
-        tokio::spawn(async move { core.sign_out("f-out".into(), false).await })
+        tokio::task::spawn_local(async move { core.sign_out("f-out".into(), false).await })
     };
     assert_still_waiting(&signing_out, "sign-out ran while a sign-in was in flight").await;
     assert_eq!(core.student().as_deref(), Some("22BCE0001"));
@@ -157,7 +190,7 @@ async fn sign_out_waits_for_an_in_flight_sign_in() {
     let turn = core.shared.session_turn.lock().await;
     let waiting = {
         let core = core.clone();
-        tokio::spawn(async move {
+        tokio::task::spawn_local(async move {
             core.sign_in("f-demo".into(), "DEMO2026".into(), "mitaoemate-demo".into())
                 .await
         })
@@ -295,81 +328,31 @@ async fn otp_paths_wait_for_the_session_turn() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// A sign-out started while an OTP answer is restarting/signing in afresh waits
-/// for it, then clears whole: the restarted session's cookies never end up active
-/// signed-out.
+/// A stray OTP answer never starts a sign-in (MasterSoft has no emailed
+/// OTP; the old fresh sign-in was the legacy credential replay): it
+/// refuses locally, no hop reaches any transport, and a following
+/// sign-out clears whole.
 #[tokio::test]
-async fn sign_out_waits_for_an_otp_submit_then_clears_cookies() {
-    use std::time::Duration;
-
-    use page_client::client::{Hop, HopFuture, Transport, TransportError};
-
+async fn otp_submit_refuses_locally_then_sign_out_clears_cookies() {
     use crate::CookiePort as _;
 
-    /// A login whose hops wait until the test drops the release sender, then refuse.
-    #[derive(Debug)]
-    struct BlockingLogin {
-        entered: async_channel::Sender<()>,
-        hold: async_channel::Receiver<()>,
-    }
-    impl Transport for BlockingLogin {
-        fn send(&self, _hop: Hop) -> HopFuture<'_> {
-            let _ = self.entered.try_send(());
-            let hold = self.hold.clone();
-            Box::pin(async move {
-                let _ = hold.recv().await;
-                Err(TransportError::Connect("connection refused".into()))
-            })
-        }
-    }
-
-    let (entered_tx, entered_rx) = async_channel::unbounded();
-    let (release_tx, hold_rx) = async_channel::bounded(1);
-    let (core, memory, dir, erp) = turn_core(
-        "otp-sign-out",
-        Arc::new(BlockingLogin {
-            entered: entered_tx,
-            hold: hold_rx,
-        }),
-        true,
-        false,
+    let (core, memory, dir, erp) =
+        turn_core("otp-sign-out", Arc::new(RefusingTransport), true, false);
+    assert_eq!(
+        memory.cookie(erp.clone()).as_deref(),
+        Some("JSESSIONID=old")
     );
-    let slot = core.current().unwrap();
-
-    // The code's challenge is gone from the client, so submitting restarts the
-    // session (fresh cookies activated) and signs in afresh, blocking in the login.
-    let submitting = {
-        let core = core.clone();
-        tokio::spawn(async move { core.submit_otp("f-submit".into(), "123456".into()).await })
-    };
-    tokio::time::timeout(Duration::from_secs(5), entered_rx.recv())
-        .await
-        .expect("fresh login reached the transport")
-        .unwrap();
-
-    let signing_out = {
-        let core = core.clone();
-        tokio::spawn(async move { core.sign_out("f-out".into(), false).await })
-    };
-    assert_still_waiting(
-        &signing_out,
-        "sign-out ran while an OTP submit was in flight",
-    )
-    .await;
-    assert_eq!(core.student().as_deref(), Some("22BCE0001"));
-
-    drop(release_tx);
-    assert!(submitting.await.unwrap().is_err());
-    tokio::time::timeout(Duration::from_secs(5), signing_out)
-        .await
-        .expect("sign-out finished after the submit")
-        .unwrap();
+    assert!(matches!(
+        core.submit_otp("f-submit".into(), "123456".into()).await,
+        Err(CoreError::Other { .. })
+    ));
+    assert!(matches!(
+        core.resend_otp("f-resend".into()).await,
+        Err(CoreError::Other { .. })
+    ));
+    core.sign_out("f-out".into(), false).await;
     assert_eq!(core.student(), None);
     assert_eq!(memory.cookie(erp), None);
-    assert!(
-        !slot.read().await.cookies.is_shared(),
-        "restarted session's cookies stayed active signed-out"
-    );
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -935,4 +918,269 @@ async fn demo_otp_paths_never_sign_in_or_overwrite_the_saved_account() {
         Err(CoreError::Other { .. })
     ));
     let _ = fs::remove_dir_all(&dir);
+}
+
+/// The MasterSoft login dance on a scripted transport: invented
+/// credentials, no network, the real ERP is never contacted.
+mod erp_login {
+    use super::*;
+    use std::sync::Arc;
+
+    use erp_client::mock::ScriptedTransport;
+    use erp_proto::http::Method;
+
+    use crate::{LoginChallengeFetch, Shared};
+
+    const LOGIN_PAGE: &str = r#"<!DOCTYPE html><html><body>
+<h1>Student Login</h1>
+<form action="/enc-session-1/authenticate" method="post">
+  <input type="hidden" name="_token" value="mock-token-1">
+  <input type="text" name="txtUserId" placeholder="User ID">
+  <input type="password" name="txtPassword">
+  <img src="/enc-session-1/captcha.png" alt="Captcha">
+  <input type="text" name="txtCaptcha" placeholder="Enter captcha">
+  <label><input type="checkbox" name="chkRememberMe"> Remember Me</label>
+  <input type="submit" name="btnLogin" value="Login">
+</form>
+</body></html>"#;
+
+    const LOGIN_PAGE_NO_CAPTCHA: &str = r#"<!DOCTYPE html><html><body>
+<form action="/enc-session-1/authenticate" method="post">
+  <input type="hidden" name="_token" value="mock-token-1">
+  <input type="text" name="txtUserId" placeholder="User ID">
+  <input type="password" name="txtPassword">
+  <input type="submit" name="btnLogin" value="Login">
+</form>
+</body></html>"#;
+
+    const DASHBOARD_PAGE: &str = r#"<!DOCTYPE html><html><body>
+<div>Academic</div>
+<a href="/enc-session-1/online-payment">Online Payment</a>
+<a href="/enc-session-1/student-complete-detail">Student Complete Detail</a>
+<a href="/enc-session-1/od-apply">OD Apply by Student</a>
+</body></html>"#;
+
+    fn core_with(name: &str, transport: Arc<ScriptedTransport>) -> (Arc<Core>, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!(
+            "mmate-core-erp-login-{name}-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let core = Core::for_test_on(
+            &dir,
+            Shared {
+                erp_test_transport: Some(transport),
+                ..Shared::default()
+            },
+        )
+        .into_arc();
+        (core, dir)
+    }
+
+    /// GET / -> login page -> captcha image.
+    fn script_challenge(transport: &ScriptedTransport) {
+        transport.push_redirect(
+            "/login",
+            vec![
+                "pre=mock-pre; Path=/; HttpOnly".to_string(),
+                "shared=evil; Domain=mastersofterp.in; Path=/".to_string(),
+            ],
+        );
+        transport.push_html(LOGIN_PAGE);
+        transport.push_response(
+            200,
+            vec![("Content-Type".to_string(), "image/png".to_string())],
+            Vec::new(),
+            b"\x89PNG-mock-captcha".to_vec(),
+        );
+    }
+
+    fn script_success(transport: &ScriptedTransport) {
+        transport.push_redirect(
+            "/enc-session-1/home",
+            vec!["sid=mock-session; Path=/; Secure; HttpOnly".to_string()],
+        );
+        transport.push_html(DASHBOARD_PAGE);
+    }
+
+    /// Sign-in futures stay `Send`: the runtime and the remote
+    /// routes drive them across threads. The challenge fetch/refresh
+    /// futures inside `erp-client` are not `Send` (the captcha
+    /// solver is held as `&dyn CaptchaSolver`, a trait with no
+    /// `Sync` bound), so `Core::erp_challenge` runs those on a
+    /// dedicated thread — this guard fails at compile time if one
+    /// leaks back into a sign-in future.
+    #[test]
+    fn sign_in_futures_are_send() {
+        fn assert_send<T: Send>(_: &T) {}
+        let transport = Arc::new(ScriptedTransport::new());
+        let (core, dir) = core_with("send", transport);
+        assert_send(&core.sign_in("f".into(), "MOCK0000001".into(), "mock-password".into()));
+        assert_send(&core.fetch_login_challenge(
+            "f".into(),
+            "MOCK0000001".into(),
+            "mock-password".into(),
+        ));
+        assert_send(&core.submit_login("f".into(), "Ab3dE".into(), false));
+        assert_send(&core.refresh_login_captcha("f".into()));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn manual_captcha_sign_in_one_permit_one_post() {
+        let transport = Arc::new(ScriptedTransport::new());
+        let (core, dir) = core_with("dance", transport.clone());
+        script_challenge(&transport);
+
+        // The one-call sign-in refuses to submit without the manual
+        // captcha: challenge pending, zero POSTs, password nowhere.
+        let refused = core
+            .sign_in("f".into(), "mock0000001".into(), "mock-password".into())
+            .await;
+        assert!(
+            matches!(refused, Err(CoreError::Other { .. })),
+            "{refused:?}"
+        );
+        assert_eq!(transport.count_method(Method::Post), 0);
+        assert_eq!(core.student(), None, "not installed before ERP accepts");
+
+        // Fetch the challenge for the screen, then the student submits.
+        script_challenge(&transport);
+        let fetch = core
+            .fetch_login_challenge("f".into(), "MOCK0000001".into(), "mock-password".into())
+            .await
+            .unwrap();
+        let LoginChallengeFetch::Challenge(challenge) = fetch else {
+            panic!("expected a challenge");
+        };
+        assert!(challenge.has_captcha && challenge.has_remember_me);
+        assert!(challenge.captcha_image.is_some());
+
+        script_success(&transport);
+        let done = core
+            .submit_login("f".into(), "Ab3dE".into(), true)
+            .await
+            .unwrap();
+        assert_eq!(done, SignIn::Done);
+        assert_eq!(core.student().as_deref(), Some("MOCK0000001"));
+        assert_eq!(core.saved_username().as_deref(), Some("MOCK0000001"));
+        assert_eq!(transport.remaining(), 0);
+
+        // Exactly one POST, host-pinned, carrying the discovered fields;
+        // the parent-domain cookie never rode along; no payment URL was
+        // ever requested.
+        let requests = transport.requests();
+        let posts: Vec<_> = requests
+            .iter()
+            .filter(|r| r.method == Method::Post)
+            .collect();
+        assert_eq!(posts.len(), 1);
+        let post = posts[0];
+        assert!(
+            post.url.starts_with("https://mitaoe.mastersofterp.in/"),
+            "{}",
+            post.url
+        );
+        let body = String::from_utf8_lossy(&post.body);
+        assert!(body.contains("txtCaptcha=Ab3dE"), "{body}");
+        assert!(body.contains("chkRememberMe=on"), "{body}");
+        let cookie = post
+            .headers
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("cookie"))
+            .map(|(_, value)| value.as_str())
+            .unwrap_or_default();
+        assert!(cookie.contains("pre=mock-pre"), "{cookie}");
+        assert!(!cookie.contains("shared=evil"), "{cookie}");
+        assert!(
+            requests.iter().all(|r| !r.url.contains("payment")),
+            "payment pages are never navigated"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn no_captcha_login_page_signs_in_in_one_call() {
+        let transport = Arc::new(ScriptedTransport::new());
+        let (core, dir) = core_with("no-captcha", transport.clone());
+        transport.push_html(LOGIN_PAGE_NO_CAPTCHA);
+        script_success(&transport);
+        let done = core
+            .sign_in("f".into(), "MOCK0000001".into(), "mock-password".into())
+            .await
+            .unwrap();
+        assert_eq!(done, SignIn::Done);
+        assert_eq!(transport.count_method(Method::Post), 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn wrong_captcha_cools_down_and_the_gate_survives_sign_out() {
+        let transport = Arc::new(ScriptedTransport::new());
+        let (core, dir) = core_with("cooldown", transport.clone());
+        script_challenge(&transport);
+        core.fetch_login_challenge("f".into(), "MOCK0000001".into(), "mock-password".into())
+            .await
+            .unwrap();
+        // ERP bounces back to the login form: captcha incorrect.
+        transport.push_html(&format!("<p>Captcha entered is incorrect</p>{LOGIN_PAGE}"));
+        let wrong = core.submit_login("f".into(), "zzzzz".into(), false).await;
+        assert!(matches!(wrong, Err(CoreError::Other { .. })), "{wrong:?}");
+        assert_eq!(transport.count_method(Method::Post), 1);
+
+        // An immediate retry is refused by the gate before anything is
+        // sent — and signing out and fetching a fresh challenge does
+        // not reset that: the gate is harvested and restored.
+        script_challenge(&transport);
+        core.fetch_login_challenge("f".into(), "MOCK0000001".into(), "mock-password".into())
+            .await
+            .unwrap();
+        let cooled = core.submit_login("f".into(), "Ab3dE".into(), false).await;
+        assert!(matches!(cooled, Err(CoreError::Other { .. })), "{cooled:?}");
+        assert_eq!(transport.count_method(Method::Post), 1, "gate sent nothing");
+
+        core.sign_out("f-out".into(), false).await;
+        script_challenge(&transport);
+        core.fetch_login_challenge("f".into(), "MOCK0000001".into(), "mock-password".into())
+            .await
+            .unwrap();
+        let still_cooled = core.submit_login("f".into(), "Ab3dE".into(), false).await;
+        assert!(
+            matches!(still_cooled, Err(CoreError::Other { .. })),
+            "{still_cooled:?}"
+        );
+        assert_eq!(
+            transport.count_method(Method::Post),
+            1,
+            "sign-out reset nothing"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn expired_session_never_replays_the_saved_password() {
+        let transport = Arc::new(ScriptedTransport::new());
+        let (core, dir) = core_with("no-replay", transport.clone());
+        script_challenge(&transport);
+        core.fetch_login_challenge("f".into(), "MOCK0000001".into(), "mock-password".into())
+            .await
+            .unwrap();
+        script_success(&transport);
+        core.submit_login("f".into(), "Ab3dE".into(), false)
+            .await
+            .unwrap();
+        let sent = transport.requests().len();
+
+        // A fetch wanting a fresher session, and a relogin after expiry:
+        // both refuse for a manual sign-in and send nothing at all.
+        let slot = core.current().unwrap();
+        slot.write().await.erp_signed_in_at = Some(1);
+        assert!(core.ensure_fresh_session("f".into(), 0).await.is_err());
+        let seen = slot.read().await.logins;
+        assert!(core.relogin(&slot, seen).await.is_err());
+        assert_eq!(transport.requests().len(), sent, "no replay hop was sent");
+        const { assert!(!erp_proto::auth::AUTOMATIC_CREDENTIAL_REPLAY) };
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

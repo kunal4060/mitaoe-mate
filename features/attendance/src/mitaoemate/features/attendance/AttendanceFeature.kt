@@ -8,5 +8,5 @@ val attendanceFeature = Feature(
     "attendance",
     "Attendance",
     Lucide.UserCheck,
-    detail = { item -> if (item == ATTENDANCE_GUIDE) AttendanceGuide() else CourseDetail(item) },
-) { AttendanceScreen() }
+    detail = { item -> if (item == ATTENDANCE_GUIDE) AttendanceGuide() else AttendanceDetailPage(item) },
+) { AttendancePage() }

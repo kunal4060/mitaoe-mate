@@ -3,6 +3,7 @@ package mitaoemate.features.login
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
@@ -10,10 +11,16 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.platform.*
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.composables.icons.lucide.CalendarDays
 import com.composables.icons.lucide.Check
+import com.composables.icons.lucide.Eye
+import com.composables.icons.lucide.EyeOff
 import com.composables.icons.lucide.GraduationCap
 import com.composables.icons.lucide.Info
 import com.composables.icons.lucide.Lock
@@ -38,6 +45,7 @@ import mitaoemate.observability.flow
 import mitaoemate.platform.Platform
 import mitaoemate.platform.isMissingPlatformApi
 import mitaoemate.platform.isTrustedRemoteConfigUrl
+import mitaoemate.platform.nowMs
 import mitaoemate.ui.AppTheme
 import mitaoemate.ui.Button
 import mitaoemate.ui.ClientNoticeBanner
@@ -56,12 +64,17 @@ import mitaoemate.ui.appStrings
 import mitaoemate.ui.showToast
 
 /**
- * P0-1 (docs/RED-TEAM-2.md): real ERP login is hard-disabled in this build. The only
- * sign-in this screen can start is the demo account below; there is deliberately no
- * username/password field, no credential-manager pick or save, and no retry that
- * replays typed credentials, so a real MITAOE ERP password cannot be submitted from
- * here at all. Restore a real form only once the MasterSoft erp-client (with manual
- * captcha and no silent re-login) is wired in place of the legacy ERP client.
+ * P0-1 (docs/RED-TEAM-2.md): real ERP login is hard-disabled in this build
+ * ([REAL_ERP_LOGIN_ENABLED] is false). The username/password/manual-captcha
+ * form below is fully wired — [FfiLoginFlowGateway] over the Rust
+ * `ErpLoginFlow` exports driving the MasterSoft erp-client (manual captcha
+ * always, auto-captcha unused while uncalibrated, submission only on the
+ * student's tap through the attempt gate, no silent re-login, no credential
+ * replay, no payment) — but it renders only behind that gate, so the only
+ * sign-in this build can start is the demo account and a real MITAOE ERP
+ * password cannot be submitted from here at all. The exact flip conditions
+ * are on the gate in CaptchaChallenge.kt; the legacy-path replacement in
+ * mmate-core must adopt this flow's session before it opens.
  */
 internal sealed interface LoginPhase {
     data object Idle : LoginPhase
@@ -75,8 +88,9 @@ internal sealed interface LoginPhase {
 @Composable
 fun LoginScreen(
     core: suspend () -> Core = { AppCore.await() },
-    // FFI gateway over the Rust LoginFlow; null until the erp-client lands,
-    // and unreachable while REAL_ERP_LOGIN_ENABLED is false either way.
+    // FFI gateway over the Rust ErpLoginFlow exports; the shell passes
+    // FfiLoginFlowGateway. Unreachable while REAL_ERP_LOGIN_ENABLED is
+    // false either way — the form below renders only behind that gate.
     loginFlow: LoginFlowGateway? = null,
     onSignedIn: () -> Unit,
 ) {
@@ -84,41 +98,83 @@ fun LoginScreen(
     val scheme = MaterialTheme.colorScheme
     val scope = rememberCoroutineScope()
     var phase by remember { mutableStateOf<LoginPhase>(LoginPhase.Idle) }
-    // Captcha challenge state for the real login flow (auto-solve first,
-    // manual fallback always — rust/erp-proto/src/login_flow.rs, mirrored
-    // by CaptchaLoginController in LoginFlowSeam.kt). Wired but unreachable
+    // Real-login form state (manual captcha always; auto-captcha unused
+    // while uncalibrated — see LoginFlowSeam.kt). Wired but unreachable
     // while REAL_ERP_LOGIN_ENABLED is false; see CaptchaChallenge.kt for
-    // the exact gate-opening conditions. No ERP credential field exists on
-    // this screen until then, and nothing here submits a login.
+    // the exact gate-opening conditions. The password lives only in this
+    // state, is cleared after every sent attempt, and is never logged,
+    // saved, or offered to a credential manager from here.
+    val realLoginEnabled = canStartRealLogin(gatewayPresent = loginFlow != null)
     val captchaController = remember { CaptchaLoginController() }
     var captchaState by remember { mutableStateOf(captchaController.snapshot()) }
     var captchaImage by remember { mutableStateOf<ImageBitmap?>(null) }
     var captchaLoading by remember { mutableStateOf(false) }
+    var username by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var passwordVisible by remember { mutableStateOf(false) }
+    var rememberMe by remember { mutableStateOf(false) }
+    // Until the first challenge lands, assume the form carries a captcha
+    // (the manual field is the base case) and no remember-me checkbox.
+    var hasCaptcha by remember { mutableStateOf(true) }
+    var hasRememberMe by remember { mutableStateOf(false) }
+    var submitting by remember { mutableStateOf(false) }
+    var realLoginError by remember { mutableStateOf<String?>(null) }
 
-    // Fetch one fresh challenge and run the solver once for it. Any gateway
-    // failure lands on manual entry — never a crash, never a retry loop.
-    fun loadCaptchaChallenge() {
+    fun clearRealLoginSecrets() {
+        password = ""
+        passwordVisible = false
+        captchaController.resetForNewLogin()
+        captchaState = captchaController.snapshot()
+        captchaImage = null
+    }
+
+    // Fetch one fresh challenge (or refresh just its image). Any gateway
+    // failure lands on manual entry with a plain message — never a crash,
+    // never a retry loop, and never a stale image under a dead challenge.
+    fun loadCaptchaChallenge(refresh: Boolean = false, afterSubmit: Boolean = false) {
         val gateway = loginFlow ?: return
-        if (!canStartRealLogin(gatewayPresent = true) || captchaLoading) return
+        if (!realLoginEnabled || captchaLoading || (submitting && !afterSubmit)) return
         captchaLoading = true
         captchaController.onChecking()
         captchaState = captchaController.snapshot()
         scope.launch {
-            var fetched = false
             try {
-                val challenge = withContext(Dispatchers.IO) { gateway.fetchChallenge() }
-                fetched = true
-                if (challenge.image == null) {
-                    // No image to review a pre-fill against (or type from):
-                    // that is a gateway failure, not a manual challenge
-                    // over a placeholder the student cannot read.
-                    captchaImage = null
-                    captchaState = captchaController.onGatewayFailed()
-                    return@launch
+                val result = withContext(Dispatchers.IO) {
+                    if (refresh) gateway.refreshChallenge() else gateway.fetchChallenge()
                 }
-                captchaImage = challenge.image
-                val outcome = withContext(Dispatchers.IO) { gateway.solve(challenge) }
-                captchaState = captchaController.onChallenge(challenge.challengeId, outcome)
+                when (result) {
+                    is LoginFetchResult.Challenge -> {
+                        val challenge = result.challenge
+                        hasCaptcha = challenge.hasCaptcha
+                        hasRememberMe = challenge.hasRememberMe
+                        if (challenge.hasCaptcha && challenge.image == null) {
+                            // No image to type from: a gateway failure, not
+                            // a manual challenge over a placeholder.
+                            captchaImage = null
+                            captchaState = captchaController.onGatewayFailed()
+                            realLoginError = loginFailureMessage(LoginFailureKind.Other)
+                        } else {
+                            captchaImage = challenge.image
+                            captchaState = captchaController.onChallenge(challenge.challengeId, challenge.outcome)
+                        }
+                    }
+                    LoginFetchResult.AlreadySignedIn -> {
+                        clearRealLoginSecrets()
+                        runCatching { onSignedIn() }
+                            .onFailure { Log.warn("ui.login", "onSignedIn failed: ${it::class.simpleName}") }
+                    }
+                    is LoginFetchResult.Failed -> {
+                        if (refresh && captchaImage != null) {
+                            // Rust restored the pending challenge: the
+                            // shown image and typed answer stay usable.
+                            captchaState = captchaController.onCheckAborted()
+                        } else {
+                            captchaImage = null
+                            captchaState = captchaController.onGatewayFailed()
+                        }
+                        realLoginError = loginFailureMessage(result.kind)
+                    }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -127,13 +183,89 @@ fun LoginScreen(
                 // offMain already treats it); other Errors still escape.
                 if (e !is Exception && !e.isMissingPlatformApi()) throw e
                 Log.warn("ui.login", "captcha gateway failed: ${e::class.simpleName}")
-                // A failed fetch leaves the previous challenge's image up for
-                // an answer that no longer belongs to any live challenge;
-                // a failed solve keeps its fresh image for manual entry.
-                if (!fetched) captchaImage = null
+                captchaImage = null
                 captchaState = captchaController.onGatewayFailed()
+                realLoginError = loginFailureMessage(LoginFailureKind.Other)
             } finally {
                 captchaLoading = false
+            }
+        }
+    }
+
+    // The student's sign-in tap: the only path that submits. Values are
+    // captured at the tap; fields disable while the one attempt is in
+    // flight, and no outcome retries anything by itself — a failed
+    // attempt needs a fresh challenge (fetched below where the pending
+    // one was consumed) and a fresh tap.
+    fun submitRealLogin() {
+        val gateway = loginFlow ?: return
+        if (!realLoginEnabled || submitting || captchaLoading) return
+        val user = username.trim()
+        val pass = password
+        val answer = captchaState.answer
+        if (user.isEmpty() || pass.isEmpty()) return
+        if (hasCaptcha && answer.isBlank()) return
+        submitting = true
+        realLoginError = null
+        val wasAuto = captchaController.recordSubmitTap()
+        captchaState = captchaController.snapshot()
+        scope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    gateway.submit(user, pass, if (hasCaptcha) answer else "", rememberMe && hasRememberMe)
+                }
+                when (result) {
+                    LoginSubmitResult.Success -> {
+                        Log.info("ui.login", "real sign-in succeeded")
+                        username = ""
+                        rememberMe = false
+                        clearRealLoginSecrets()
+                        runCatching { onSignedIn() }
+                            .onFailure { Log.warn("ui.login", "onSignedIn failed: ${it::class.simpleName}") }
+                    }
+                    is LoginSubmitResult.Failed -> {
+                        Log.info("ui.login", "real sign-in failed", fields = mapOf("kind" to result.kind.name))
+                        realLoginError = loginFailureMessage(result)
+                        when (result.kind) {
+                            // Nothing was sent: the challenge and the typed
+                            // password stay, so the student can tap again
+                            // after the cooldown / with the captcha filled.
+                            LoginFailureKind.CoolingDown,
+                            LoginFailureKind.AttemptInFlight,
+                            LoginFailureKind.CaptchaRequired,
+                            -> Unit
+                            // No pending challenge to submit against:
+                            // fetch a fresh one; password stays typed.
+                            LoginFailureKind.InvalidArgument -> loadCaptchaChallenge(afterSubmit = true)
+                            // The attempt was sent (or may have been): the
+                            // password is cleared and the consumed
+                            // challenge replaced. A wrong captcha is
+                            // reported to the controller first, so a wrong
+                            // auto answer would disable auto-fill (manual
+                            // today, so this is defence in depth).
+                            else -> {
+                                if (result.kind == LoginFailureKind.CaptchaWrong) {
+                                    captchaController.onWrongCaptcha(wasAuto)
+                                    captchaState = captchaController.snapshot()
+                                }
+                                password = ""
+                                passwordVisible = false
+                                loadCaptchaChallenge(afterSubmit = true)
+                            }
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                if (e !is Exception && !e.isMissingPlatformApi()) throw e
+                Log.warn("ui.login", "real sign-in gateway failed: ${e::class.simpleName}")
+                password = ""
+                passwordVisible = false
+                realLoginError = loginFailureMessage(LoginFailureKind.Other)
+                loadCaptchaChallenge(afterSubmit = true)
+            } finally {
+                submitting = false
             }
         }
     }
@@ -248,9 +380,7 @@ fun LoginScreen(
                 // the sign-in in the shell's composition: the next login
                 // must not inherit this one's captcha answer, image, or
                 // spent auto budget.
-                captchaController.resetForNewLogin()
-                captchaState = captchaController.snapshot()
-                captchaImage = null
+                clearRealLoginSecrets()
                 runCatching { onSignedIn() }
                     .onFailure { Log.warn("ui.login", "onSignedIn failed: ${it::class.simpleName}", flowId) }
             }
@@ -282,7 +412,13 @@ fun LoginScreen(
                 Text("MITAOE Mate", Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineLargeEmphasized)
                 Spacer(Modifier.height(Space.sm))
                 Text(
-                    strings.loginSubtitleDemo,
+                    // Inline English for the real-login copy until the
+                    // EN/HI/MR string keys land (a flip condition).
+                    if (realLoginEnabled) {
+                        "Your timetable, attendance and marks from the MITAOE ERP, on your phone."
+                    } else {
+                        strings.loginSubtitleDemo
+                    },
                     style = MaterialTheme.typography.bodyLarge,
                     color = scheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
@@ -352,39 +488,142 @@ fun LoginScreen(
                             ProblemBanner(it, { phase = LoginPhase.Idle }, Modifier.padding(bottom = Space.lg), onRetry = { openDemo() }, onSignIn = null)
                         }
                     }
-                    // Demo-only disclaimer: it must describe exactly what this build does —
-                    // no ERP credentials are asked for, collected or sent anywhere by the app.
-                    Box(Modifier.testTag("login.disclaimer")) {
-                        Callout(
-                            Lucide.Lock,
-                            neutralTone,
-                            strings.loginDisclaimerDemo,
-                        )
-                    }
-                    Spacer(Modifier.height(Space.xl))
-                    // Real-login captcha challenge (manual field + auto-fill
-                    // status), behind the hard-disable gate: renders nothing
-                    // until REAL_ERP_LOGIN_ENABLED opens, so this build stays
-                    // demo-only exactly as the disclaimer above states.
-                    if (canStartRealLogin(gatewayPresent = loginFlow != null)) {
-                        // First challenge for this login session; the solver
-                        // runs once for it inside loadCaptchaChallenge. Not
-                        // again when this branch recomposes (a pause landing
-                        // and lifting): refetching would clear the answer
-                        // the student already typed for the shown image.
+                    if (realLoginEnabled) {
+                        // Real ERP login form, behind the hard-disable gate:
+                        // renders nothing until REAL_ERP_LOGIN_ENABLED
+                        // opens, so this build stays demo-only exactly as
+                        // the disclaimer below states. Manual captcha
+                        // always; submission only on the sign-in tap.
+                        // First challenge for this login session. Not again
+                        // when this branch recomposes (a pause landing and
+                        // lifting): refetching would clear the answer the
+                        // student already typed for the shown image.
                         LaunchedEffect(Unit) {
                             if (captchaState.challengeId == null && captchaImage == null) loadCaptchaChallenge()
                         }
-                        CaptchaChallengeField(
-                            image = captchaImage,
-                            answer = captchaState.answer,
-                            onAnswerChange = { captchaState = captchaController.onAnswerChange(it) },
-                            autoStatus = captchaState.autoStatus,
-                            // Fresh image = fresh challenge id; the manual
-                            // field stays editable throughout.
-                            onRefresh = if (captchaLoading) null else ({ loadCaptchaChallenge() }),
-                            modifier = Modifier.padding(bottom = Space.lg),
+                        OutlinedTextField(
+                            value = username,
+                            onValueChange = { username = it },
+                            modifier = Modifier.fillMaxWidth().testTag("login.username"),
+                            enabled = !submitting,
+                            singleLine = true,
+                            label = { Text("ERP username") },
+                            keyboardOptions = KeyboardOptions(
+                                capitalization = KeyboardCapitalization.None,
+                                autoCorrectEnabled = false,
+                                keyboardType = KeyboardType.Text,
+                            ),
                         )
+                        Spacer(Modifier.height(Space.md))
+                        OutlinedTextField(
+                            value = password,
+                            onValueChange = { password = it },
+                            modifier = Modifier.fillMaxWidth().testTag("login.password"),
+                            enabled = !submitting,
+                            singleLine = true,
+                            label = { Text("ERP password") },
+                            visualTransformation = if (passwordVisible) {
+                                VisualTransformation.None
+                            } else {
+                                PasswordVisualTransformation()
+                            },
+                            keyboardOptions = KeyboardOptions(
+                                capitalization = KeyboardCapitalization.None,
+                                autoCorrectEnabled = false,
+                                keyboardType = KeyboardType.Password,
+                            ),
+                            trailingIcon = {
+                                IconButton(
+                                    onClick = { passwordVisible = !passwordVisible },
+                                    modifier = Modifier.testTag("login.password.visibility"),
+                                ) {
+                                    Icon(
+                                        if (passwordVisible) Lucide.EyeOff else Lucide.Eye,
+                                        contentDescription = if (passwordVisible) "Hide password" else "Show password",
+                                    )
+                                }
+                            },
+                        )
+                        if (hasCaptcha) {
+                            Spacer(Modifier.height(Space.md))
+                            CaptchaChallengeField(
+                                image = captchaImage,
+                                answer = captchaState.answer,
+                                onAnswerChange = { captchaState = captchaController.onAnswerChange(it) },
+                                autoStatus = captchaState.autoStatus,
+                                // Fresh image = fresh challenge id; the
+                                // manual field stays editable throughout.
+                                onRefresh = if (captchaLoading || submitting) {
+                                    null
+                                } else {
+                                    ({ loadCaptchaChallenge(refresh = true) })
+                                },
+                            )
+                        }
+                        if (hasRememberMe) {
+                            Row(
+                                Modifier.fillMaxWidth().testTag("login.remember"),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Checkbox(
+                                    checked = rememberMe,
+                                    onCheckedChange = { rememberMe = it },
+                                    enabled = !submitting,
+                                )
+                                Text("Remember me on this phone", style = MaterialTheme.typography.bodyMedium)
+                            }
+                        }
+                        realLoginError?.let { error ->
+                            Spacer(Modifier.height(Space.md))
+                            Text(
+                                error,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = scheme.error,
+                                modifier = Modifier.fillMaxWidth().testTag("login.error"),
+                            )
+                        }
+                        Spacer(Modifier.height(Space.lg))
+                        // Null onPress is this Button's disabled state:
+                        // the tap exists only when the form is complete
+                        // and no attempt/challenge fetch is in flight.
+                        val canSubmit = !submitting && !captchaLoading &&
+                            username.isNotBlank() && password.isNotEmpty() &&
+                            (!hasCaptcha || captchaState.answer.isNotBlank())
+                        Button(
+                            if (canSubmit) ({ submitRealLogin() }) else null,
+                            Modifier.fillMaxWidth().heightIn(min = ButtonDefaults.MediumContainerHeight)
+                                .testTag("login.signin"),
+                        ) {
+                            if (submitting) {
+                                LoadingIndicator(Modifier.size(24.dp).testTag("login.signin.loading"))
+                                Text("Signing in…", style = MaterialTheme.typography.titleSmall)
+                            } else {
+                                Text("Sign in", style = MaterialTheme.typography.titleSmall)
+                            }
+                        }
+                        Spacer(Modifier.height(Space.lg))
+                        Box(Modifier.testTag("login.disclaimer.real")) {
+                            Callout(
+                                Lucide.Lock,
+                                neutralTone,
+                                "Unofficial app: MITAOE Mate is not affiliated with MITAOE or MasterSoft. " +
+                                    "Your ERP password is sent only to the MITAOE ERP to sign in; it is never " +
+                                    "stored by this app or sent anywhere else.",
+                            )
+                        }
+                        Spacer(Modifier.height(Space.xl))
+                    } else {
+                        // Demo-only disclaimer: it must describe exactly what
+                        // this build does — no ERP credentials are asked for,
+                        // collected or sent anywhere by the app.
+                        Box(Modifier.testTag("login.disclaimer")) {
+                            Callout(
+                                Lucide.Lock,
+                                neutralTone,
+                                strings.loginDisclaimerDemo,
+                            )
+                        }
+                        Spacer(Modifier.height(Space.xl))
                     }
                     Button(
                         if (openingDemo) null else ({ openDemo() }),
@@ -397,12 +636,14 @@ fun LoginScreen(
                             Text(strings.tryDemo, style = MaterialTheme.typography.titleSmall)
                         }
                     }
-                    Spacer(Modifier.height(Space.lg))
-                    Callout(
-                        Lucide.Info,
-                        neutralTone,
-                        strings.needRealErpData,
-                    )
+                    if (!realLoginEnabled) {
+                        Spacer(Modifier.height(Space.lg))
+                        Callout(
+                            Lucide.Info,
+                            neutralTone,
+                            strings.needRealErpData,
+                        )
+                    }
                     Row(
                         Modifier.fillMaxWidth().padding(top = Space.sm),
                         horizontalArrangement = Arrangement.Center,
@@ -439,6 +680,61 @@ fun LoginScreen(
             }) else null,
         )
     }
+}
+
+/**
+ * Student-facing copy for a failed real-login operation. Inline English
+ * until the EN/HI/MR string keys land (a gate-flip condition, see
+ * CaptchaChallenge.kt). No ERP wording is echoed — the FFI layer drops
+ * it — and no message suggests an automatic retry: every next attempt
+ * is the student's own tap.
+ */
+private fun loginFailureMessage(kind: LoginFailureKind): String =
+    loginFailureMessage(LoginSubmitResult.Failed(kind))
+
+private fun loginFailureMessage(failed: LoginSubmitResult.Failed): String = when (failed.kind) {
+    LoginFailureKind.Network ->
+        "Couldn't reach the MITAOE ERP. Check your connection and try again."
+    LoginFailureKind.InvalidCredentials ->
+        "The ERP didn't accept that username or password. Check both and try again."
+    LoginFailureKind.CaptchaWrong ->
+        "That captcha wasn't right. Type the new image and try again."
+    LoginFailureKind.CaptchaRequired ->
+        "Type the captcha shown above, then sign in."
+    LoginFailureKind.PasswordExpired ->
+        "Your ERP password has expired. Change it on the ERP portal, then sign in here."
+    LoginFailureKind.LockedOut -> {
+        val wait = failed.retryAfterSecs?.let { " Try again in about ${waitText(it)}." } ?: ""
+        "Your ERP account is locked after too many failed attempts.$wait " +
+            "If it stays locked, contact the college office."
+    }
+    LoginFailureKind.CoolingDown -> {
+        val wait = failed.untilUnix?.let { until ->
+            val secs = until - nowMs() / 1000
+            if (secs > 0) " Wait about ${waitText(secs)} before trying again." else ""
+        } ?: ""
+        "Too many failed attempts just now.$wait"
+    }
+    LoginFailureKind.AttemptInFlight ->
+        "A sign-in attempt is already in progress."
+    LoginFailureKind.OutcomeUnknown ->
+        "The sign-in was sent but the ERP's answer couldn't be confirmed. " +
+            "Wait a bit, then try again — don't keep tapping."
+    LoginFailureKind.ErpUnavailable ->
+        "The MITAOE ERP isn't answering properly right now. Try again later."
+    LoginFailureKind.LayoutChanged ->
+        "The ERP login page changed and this app couldn't read it. " +
+            "Sign in on the ERP website for now."
+    LoginFailureKind.InvalidArgument ->
+        "That sign-in couldn't start. A fresh captcha is on its way — try again."
+    LoginFailureKind.Other ->
+        "Sign-in couldn't be completed. Try again."
+}
+
+private fun waitText(secs: Long): String = when {
+    secs < 90 -> "$secs seconds"
+    secs < 5400 -> "${(secs + 59) / 60} minutes"
+    else -> "${(secs + 3599) / 3600} hours"
 }
 
 private fun demoUnavailable(flow: String, strings: AppStrings) = Problem(

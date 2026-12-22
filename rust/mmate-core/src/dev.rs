@@ -89,6 +89,14 @@ pub(crate) fn erp_config(shared: &Shared) -> ErpConfig {
     erp
 }
 
+/// One ERP hop's timeout in milliseconds, for the `erp-client` transport:
+/// the same Developer tunable [`erp_config`] applies to the legacy client
+/// (30 s default, clamped), so both stacks wait alike.
+pub(crate) fn erp_request_timeout_ms(shared: &Shared) -> u32 {
+    let millis = erp_config(shared).request_timeout.as_millis();
+    u32::try_from(millis).unwrap_or(u32::MAX).max(1)
+}
+
 /// Whether `saved` may be restored under the session-reuse limit.
 pub(crate) fn reusable(shared: &Shared, saved: &PersistedErpSession) -> bool {
     let minutes = shared.dev.as_ref().map_or(0, |c| c.session_reuse_minutes);

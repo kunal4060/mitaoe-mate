@@ -49,13 +49,14 @@ use crate::shell::{ShellListener, ShellView};
 use crate::store::fs::{FileSystem, Fs, InMemoryFs};
 use crate::sync::{PageListener, PageWatch};
 use crate::transport::{Header, HttpRequest, HttpResponse, NetTransport, TransportError};
-use crate::{ACCOUNT, Core, OtpEntry, OtpEntryListener, PAGES, SESSION, STUDENT_FILES, Shared};
+use crate::{ACCOUNT, Core, PAGES, SESSION, STUDENT_FILES, Shared};
 use convex_client::{CallError, Served};
 
 const SIM_DIR: &str = "/sim/vopr";
 const ERP_ORIGIN: &str = DEFAULT_BASE_URL;
 const PROXY_ORIGIN: &str = "https://proxy.sim.invalid";
 const EDGE_ORIGIN: &str = "https://edge.sim.invalid";
+const MASTERSOFT_ORIGIN: &str = "https://mitaoe.mastersofterp.in";
 /// 2026-11-09 10:00:05 UTC in unix milliseconds.
 const START_EPOCH_MS: i64 = 1_794_218_405_000;
 const SIM_USER: &str = "22BCE0001";
@@ -335,7 +336,8 @@ impl NetPort for SimNetPort {
 
         let mut st = lock(&self.state);
         let via_proxy = url_at_origin(&request.url, PROXY_ORIGIN);
-        let via_erp = url_at_origin(&request.url, ERP_ORIGIN);
+        let via_mastersoft = url_at_origin(&request.url, MASTERSOFT_ORIGIN);
+        let via_erp = url_at_origin(&request.url, ERP_ORIGIN) || via_mastersoft;
 
         if via_proxy {
             match st.proxy_fault {
@@ -407,20 +409,27 @@ impl NetPort for SimNetPort {
             });
         }
 
-        let origin = if via_proxy { PROXY_ORIGIN } else { ERP_ORIGIN };
+        let origin = if via_proxy {
+            PROXY_ORIGIN
+        } else if via_mastersoft {
+            MASTERSOFT_ORIGIN
+        } else {
+            ERP_ORIGIN
+        };
         let path_with_query = request.url.strip_prefix(origin).unwrap_or("");
         let path = path_with_query
             .split_once('?')
             .map_or(path_with_query, |(p, _)| p);
 
-        let is_login_step = matches!(
-            path,
-            "/erp/open/page"
-                | "/erp/prelogin/setup"
-                | "/erp/login"
-                | "/erp/validateSecurityOtp"
-                | "/erp/resendSecurityOtp"
-        );
+        let is_login_step = via_mastersoft
+            || matches!(
+                path,
+                "/erp/open/page"
+                    | "/erp/prelogin/setup"
+                    | "/erp/login"
+                    | "/erp/validateSecurityOtp"
+                    | "/erp/resendSecurityOtp"
+            );
 
         match st.erp_fault {
             ErpFault::Healthy => {}
@@ -501,6 +510,70 @@ impl NetPort for SimNetPort {
         }];
         let mut response_url = request.url.clone();
         let (status, body): (u16, Vec<u8>) = match path {
+            "/" | "" if via_mastersoft => {
+                let captcha = if st.require_otp {
+                    r#"<img src="/enc-session-1/captcha.png"><input type="text" name="txtCaptcha">"#
+                } else {
+                    ""
+                };
+                (
+                    200,
+                    format!(
+                        r#"<!DOCTYPE html><html><body>
+<form action="/enc-session-1/authenticate" method="post">
+  <input type="hidden" name="_token" value="mock-token-1">
+  <input type="text" name="txtUserId">
+  <input type="password" name="txtPassword">
+  {captcha}
+  <input type="submit" name="btnLogin" value="Login">
+</form>
+</body></html>"#
+                    )
+                    .into_bytes(),
+                )
+            }
+            "/enc-session-1/captcha.png" if via_mastersoft => {
+                headers = vec![Header {
+                    name: "content-type".into(),
+                    value: "image/png".into(),
+                }];
+                (200, b"captcha".to_vec())
+            }
+            "/enc-session-1/authenticate" if via_mastersoft => {
+                if let Some(user) = body_text
+                    .split('&')
+                    .find_map(|pair| pair.strip_prefix("txtUserId="))
+                    .filter(|u| !u.is_empty())
+                {
+                    st.active_user = user.to_ascii_uppercase();
+                }
+                st.session_seq = st.session_seq.saturating_add(1);
+                let sid = st.session_seq;
+                headers.push(Header {
+                    name: "set-cookie".into(),
+                    value: format!("JSESSIONID=SIMSID_{sid}; Path=/; Secure; HttpOnly"),
+                });
+                headers.push(Header {
+                    name: "location".into(),
+                    value: "/enc-session-1/home".into(),
+                });
+                (302, Vec::new())
+            }
+            "/enc-session-1/home" if via_mastersoft => {
+                let user = st.active_user.clone();
+                (
+                    200,
+                    format!(
+                        r#"<!DOCTYPE html><html><body>
+<input type="hidden" name="authorizedIDX" value="{user}">
+<div>Academic</div>
+<a href="/enc-session-1/student-complete-detail">Student Complete Detail</a>
+<a href="/enc-session-1/od-apply">OD Apply by Student</a>
+</body></html>"#
+                    )
+                    .into_bytes(),
+                )
+            }
             "/erp/open/page" => {
                 st.session_seq = st.session_seq.saturating_add(1);
                 let sid = st.session_seq;
@@ -1177,6 +1250,7 @@ impl VoprSim {
             clock_shift_min: 0,
         });
         shared.http = Some(Arc::new(NetTransport(net.clone())));
+        shared.net = Some(net.clone());
         shared.cookies = crate::store::cookies::Shared::new(cookies);
         shared.convex = Some(host::convex_network(net.clone(), ws.clone()));
         shared.ws = ws;
@@ -1243,6 +1317,16 @@ impl VoprSim {
             *lock(&slot) = Some(value);
         });
         self.runtime.step_all();
+        // The MasterSoft challenge fetch runs on a real thread
+        // (`Core::erp_challenge`); give it real time before advancing
+        // simulated time, or a sign-in would age the sim world.
+        for _ in 0..200 {
+            if lock(&out).is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            self.runtime.step_all();
+        }
         for _ in 0..max_ticks {
             if lock(&out).is_some() {
                 break;
@@ -1969,7 +2053,8 @@ impl VoprSim {
     fn assert_step_invariants(&self) {
         // Invariant 1a: Zero unauthorized cookie exfiltration on HTTP.
         for req in self.net.recorded() {
-            let to_erp = url_at_origin(&req.url, ERP_ORIGIN);
+            let to_erp =
+                url_at_origin(&req.url, ERP_ORIGIN) || url_at_origin(&req.url, MASTERSOFT_ORIGIN);
             let to_proxy = url_at_origin(&req.url, PROXY_ORIGIN);
             if req.has_jsessionid && !to_erp && !to_proxy {
                 assert!(
@@ -2789,28 +2874,26 @@ fn vopr_live_watch_renewal_and_core_drop_never_leak_shared() {
 }
 
 #[test]
-fn vopr_otp_challenge_flow_and_countdown_stop() {
-    #[derive(Default)]
-    struct HeardOtp {
-        views: Mutex<Vec<mmate_domain::shell::OtpEntryView>>,
-    }
-    impl OtpEntryListener for HeardOtp {
-        fn on_entry(&self, view: mmate_domain::shell::OtpEntryView) {
-            lock(&self.views).push(view);
-        }
-        fn on_autofill(&self, _step: mmate_domain::shell::AutofillStep) {}
-    }
-
+fn vopr_manual_captcha_challenge_flow_and_legacy_otp_refusal() {
     crate::obs::with_seeded_flow_ids(0x104, || {
         let sim = VoprSim::new(0x104);
+        // MasterSoft presents a captcha: a one-call sign-in must not
+        // submit the password without the student's typed answer.
         sim.net.set_require_otp(true);
-
+        let authenticate_posts = |sim: &VoprSim| {
+            sim.net
+                .recorded()
+                .iter()
+                .filter(|r| r.method == "POST" && r.url.contains("/authenticate"))
+                .count()
+        };
+        let posts_before = authenticate_posts(&sim);
         let c1 = sim.core.clone();
         let sign_in = sim.drive(
-            "otp_signin",
+            "captcha_signin",
             async move {
                 c1.sign_in(
-                    "f.otp.in".to_owned(),
+                    "f.captcha.in".to_owned(),
                     SIM_USER.to_owned(),
                     SIM_PASS.to_owned(),
                 )
@@ -2818,71 +2901,75 @@ fn vopr_otp_challenge_flow_and_countdown_stop() {
             },
             40,
         );
-        let issued_at = match sign_in {
-            Some(Ok(mmate_domain::account::SignIn::NeedsOtp { issued_at, .. })) => issued_at,
-            other => panic!("expected SignIn::NeedsOtp, got {other:?}"),
-        };
-
-        let heard = Arc::new(HeardOtp::default());
-        let entry = OtpEntry::new("Enter OTP".to_owned(), issued_at, heard.clone());
-        entry
-            .clone()
-            .start(sim.core.clone(), "f.otp.tick".to_owned());
-        sim.runtime.advance_and_step(2_000);
-        let rem_before = entry.view().remaining;
         assert!(
-            rem_before < crate::otp_lifetime_secs(),
-            "countdown should tick down"
+            matches!(sign_in, Some(Err(CoreError::Other { .. }))),
+            "captcha sign-in must wait for the student, got {sign_in:?}"
         );
-
-        // Wrong code is rejected and keeps entry open.
-        let e_wrong = entry.clone();
-        let c_wrong = sim.core.clone();
-        let wrong = sim.drive(
-            "otp_wrong",
-            async move {
-                e_wrong
-                    .submit(c_wrong, "f.otp.wrong".to_owned(), "000000".to_owned())
-                    .await
-            },
-            30,
-        );
-        assert_eq!(wrong, Some(Ok(false)));
-        assert!(!entry.view().done);
-
-        // Right code is accepted -> Phase::Done, and 1s countdown loop exits cleanly.
-        let e_ok = entry.clone();
-        let c_ok = sim.core.clone();
-        let ok = sim.drive(
-            "otp_ok",
-            async move {
-                e_ok.submit(c_ok, "f.otp.ok".to_owned(), "123456".to_owned())
-                    .await
-            },
-            30,
-        );
-        assert_eq!(ok, Some(Ok(true)));
-        assert!(entry.view().done);
-
-        // Advance time well past 1s ticks: no further listener updates fire after Phase::Done.
-        sim.runtime.advance_and_step(2_000);
-        let views_at_done = lock(&heard.views).len();
-        sim.runtime.advance_and_step(10_000);
         assert_eq!(
-            lock(&heard.views).len(),
-            views_at_done,
-            "countdown loop kept emitting after Phase::Done"
+            authenticate_posts(&sim),
+            posts_before,
+            "password submitted without a manual captcha answer"
         );
-        // Verify remaining counts in observed views are monotonically non-increasing before Done.
-        let views = lock(&heard.views);
+
+        // The challenge carries the captcha image for the student.
+        let c2 = sim.core.clone();
+        let fetched = sim.drive(
+            "captcha_fetch",
+            async move {
+                c2.fetch_login_challenge(
+                    "f.captcha.fetch".to_owned(),
+                    SIM_USER.to_owned(),
+                    SIM_PASS.to_owned(),
+                )
+                .await
+            },
+            40,
+        );
+        match fetched {
+            Some(Ok(crate::session::LoginChallengeFetch::Challenge(view))) => {
+                assert!(view.has_captcha);
+                assert!(view.captcha_image.is_some());
+            }
+            other => panic!("expected a captcha challenge, got {other:?}"),
+        }
+
+        // The typed answer sends exactly one gated login POST.
+        let c3 = sim.core.clone();
+        let submitted = sim.drive(
+            "captcha_submit",
+            async move {
+                c3.submit_login("f.captcha.submit".to_owned(), "123456".to_owned(), false)
+                    .await
+            },
+            40,
+        );
         assert!(
-            views
-                .windows(2)
-                .all(|pair| pair[0].remaining >= pair[1].remaining),
-            "OTP countdown remaining went back up: {:?}",
-            views.iter().map(|v| v.remaining).collect::<Vec<_>>()
+            matches!(submitted, Some(Ok(mmate_domain::account::SignIn::Done))),
+            "manual captcha sign-in failed: {submitted:?}"
         );
-        assert!(views.last().is_some_and(|v| v.done));
+        assert_eq!(authenticate_posts(&sim), posts_before + 1);
+
+        // Legacy emailed-OTP entry points never send a code anywhere:
+        // already signed in, they answer that no code is needed.
+        sim.net.set_require_otp(false);
+        let c4 = sim.core.clone();
+        let otp = sim.drive(
+            "legacy_otp",
+            async move {
+                c4.submit_otp("f.otp.legacy".to_owned(), "123456".to_owned())
+                    .await
+            },
+            30,
+        );
+        assert_eq!(otp, Some(Ok(())));
+        let c5 = sim.core.clone();
+        let resend = sim.drive(
+            "legacy_resend",
+            async move { c5.resend_otp("f.otp.resend".to_owned()).await },
+            30,
+        );
+        assert_eq!(resend, Some(Ok(None)));
+        sim.assert_step_invariants();
     });
 }
 

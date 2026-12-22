@@ -223,89 +223,27 @@ async fn await_otp_opens_the_prompt_for_a_sign_in_waiting_on_its_code() {
     assert_eq!(told.last(), None);
 }
 
-/// Answers every request as ERP's resend does, dated `date`.
-async fn resend_erp(date: &'static str) -> String {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
-    tokio::spawn(async move {
-        while let Ok((mut socket, _)) = listener.accept().await {
-            tokio::spawn(async move {
-                let mut buffer = vec![0u8; 16 * 1024];
-                while let Ok(read) = socket.read(&mut buffer).await {
-                    if read == 0 {
-                        return;
-                    }
-                    let body = r#"{"status":"SUCCESS"}"#;
-                    let response = format!(
-                        "HTTP/1.1 200 OK\r\nDate: {date}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
-                        body.len()
-                    );
-                    if socket.write_all(response.as_bytes()).await.is_err() {
-                        return;
-                    }
-                }
-            });
-        }
-    });
-    base
-}
-
+/// A resend is refused locally (MasterSoft mails no code): the
+/// open prompt and the challenge's stamp stay exactly as they were,
+/// instead of showing a fresh code that was never sent.
 #[tokio::test]
-async fn a_resent_code_shows_on_the_open_prompt() {
-    use page_client::inputs::{Password, Username};
-    use page_client::{ErpConfig, PageClient, SessionState};
-
-    let base = resend_erp("Wed, 25 Nov 2026 10:00:00 GMT").await;
-    let client = PageClient::builder()
-        .config(ErpConfig {
-            base_url: base,
-            ..ErpConfig::default()
-        })
-        .with_credentials(
-            Username::parse("21BCE0001").unwrap(),
-            Password::parse("pw").unwrap(),
-        )
-        .unwrap();
-    client
-        .resume_session(&SessionState {
-            cookies: String::new(),
-            csrf_token: Some("csrf".into()),
-            registration_number: None,
-            otp_issued_at: Some(100),
-            logged_in_at: None,
-        })
-        .unwrap();
-    let account = Account {
-        username: "21BCE0001".into(),
-        password: "pw".into(),
-        registration_number: None,
-    };
-    let dir = std::env::temp_dir().join(format!("mmate-core-otp-resent-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    let core = Core::for_test(dir);
-    let slot = core.install(Session::for_test(client, account));
-    let told = Arc::new(Told::default());
+async fn a_resend_is_refused_and_the_open_prompt_is_unchanged() {
+    let (core, slot, told) = awaiting("resent", true);
     {
-        let mut session = slot.write().await;
-        session.otp.set_listener(told.listener());
-        session.begin_otp(ASKED.into(), 100);
-        // A waiting call opened the prompt.
-        session.otp.prompt(session.otp_session, ASKED, 100);
+        let session = slot.read().await;
+        session.otp.prompt(session.otp_session, ASKED, 7);
     }
     let opened = told.last().expect("the prompt opened");
 
-    let sent_at = core.resend_otp("f".into()).await.unwrap();
-    assert_eq!(
-        sent_at,
-        Some(1_795_600_800),
-        "the new code's time, for the login screen"
+    let refused = core.resend_otp("f".into()).await;
+    assert!(
+        matches!(refused, Err(CoreError::Other { .. })),
+        "{refused:?}"
     );
     let shown = told.last().expect("the prompt stays open");
     assert_eq!(shown.id, opened.id, "the same prompt");
-    assert_eq!(shown.issued_at, 1_795_600_800, "the new code's time");
-    assert_eq!(slot.read().await.otp_sent_at(), Some(1_795_600_800));
+    assert_eq!(shown.issued_at, 7, "the original code's time");
+    assert_eq!(slot.read().await.otp_sent_at(), Some(7));
 }
 
 #[test]

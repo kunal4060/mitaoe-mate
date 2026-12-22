@@ -1,8 +1,19 @@
-//! Sign-in, the OTP prompt, signing in again when ERP ends the session, and sign-out.
+//! Sign-in to the real MasterSoft ERP (`erp-client`: manual captcha, one
+//! `AttemptGate` permit = one login POST, host-pinned to
+//! `https://mitaoe.mastersofterp.in`), and sign-out.
+//!
+//! The legacy page-client login is gone from this path and must stay gone:
+//! it auto-solves captchas, expects an emailed OTP MasterSoft does not
+//! send, and replays the saved password when a session expires. A real
+//! password now goes only into `erp-client`'s gated submit, typed by the
+//! student for that attempt; nothing signs in automatically, ever
+//! (`AUTOMATIC_CREDENTIAL_REPLAY = false`). When ERP ends a session, the
+//! answer is a manual sign-in again, not a silent replay. Payment is
+//! never part of sign-in (fees are read-only display elsewhere).
 
 use std::sync::Arc;
 
-use page_client::ErpError;
+use erp_client::{ChallengeFetch, ClientError, LoginCredentials, SessionState as ErpSessionState};
 use page_client::inputs::OtpCode;
 use page_client::types::PersistedErpSession;
 use tracing::{info, warn};
@@ -19,6 +30,56 @@ use mmate_domain::client_config::SCOPE_ERP_LOGIN;
 use mmate_domain::foundations::secret::SecretString;
 use mmate_domain::policy::problem::{CoreError, OtpRejection};
 use mmate_domain::policy::sync_health::SyncResume;
+
+/// Compile-time guard on the one rule this module exists to keep: no
+/// automatic credential replay, in any build.
+const _: () = assert!(!erp_proto::auth::AUTOMATIC_CREDENTIAL_REPLAY);
+
+/// A manual-captcha challenge for the sign-in screen: show the image, the
+/// student types the answer, [`Core::submit_login`] sends the one gated
+/// attempt. No auto-solver pre-fill is surfaced — manual entry is the
+/// flow (the solver is uncalibrated and declines; even a future pre-fill
+/// would still need the student's tap, never an automatic submit).
+#[derive(Clone, PartialEq, Eq)]
+pub struct LoginChallengeView {
+    pub id: u64,
+    pub captcha_image: Option<Vec<u8>>,
+    pub captcha_content_type: Option<String>,
+    pub has_captcha: bool,
+    pub has_remember_me: bool,
+}
+
+impl std::fmt::Debug for LoginChallengeView {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("LoginChallengeView")
+            .field("id", &self.id)
+            .field(
+                "captcha_image_len",
+                &self.captcha_image.as_ref().map(Vec::len),
+            )
+            .field("has_captcha", &self.has_captcha)
+            .field("has_remember_me", &self.has_remember_me)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What [`Core::fetch_login_challenge`] found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LoginChallengeFetch {
+    Challenge(LoginChallengeView),
+    /// The ERP jar already authenticates (Remember-Me survived): the
+    /// session is installed and saved, no captcha or password was sent.
+    AlreadySignedIn,
+}
+
+/// The one answer when a session is dead and only the student can revive
+/// it: no silent replay of the saved password, ever.
+pub(crate) fn manual_sign_in_needed() -> CoreError {
+    CoreError::Other {
+        reason: "Your ERP sign-in expired. Sign in again to continue.".into(),
+    }
+}
 
 impl Core {
     /// The saved account's username; None without a saved password (one restored from
@@ -75,15 +136,15 @@ impl Core {
             .and_then(|saved| saved.password().map(str::to_owned))
     }
 
-    /// Signs in, serialized against every other session transition
-    /// (`Shared::session_turn`): installing the new session and (in `save`)
-    /// activating its cookies are two steps, and a sign-out (uninstall, then clear)
-    /// or another sign-in landing between them would leave the installed session's
-    /// cookies `Gone`, or the shared store holding a session that is not the
-    /// installed one. The turn is held
-    /// for the whole call, login included, so transitions never overlap at all; an OTP
-    /// answer is not part of it (`SignIn::NeedsOtp` returns, freeing the turn, and
-    /// [`Core::submit_otp`] takes its own).
+    /// Signs in with username + password in one call, for a login page
+    /// that presents no captcha. Serialized on `Shared::session_turn`
+    /// like every session transition. When ERP presents a captcha (the
+    /// normal MasterSoft case), nothing is submitted: the challenge is
+    /// left pending and this answers an error telling the student a
+    /// captcha is needed — the sign-in screen then shows
+    /// [`Core::fetch_login_challenge`]'s image and sends the typed answer
+    /// through [`Core::submit_login`]. The password is never submitted
+    /// without that manual step, and never through the legacy client.
     pub async fn sign_in(
         &self,
         flow: String,
@@ -106,60 +167,507 @@ impl Core {
                 return self.sign_in_demo(&flow, account).await;
             }
             self.check_scope(SCOPE_ERP_LOGIN)?;
-            let mut session = Session::new(account, &self.shared)?;
-            let outcome = match Box::pin(session.client.login()).await {
-                Ok(()) => SignIn::Done,
-                Err(ErpError::OTPRequired(message, issued_at)) => {
-                    session.begin_otp(message.clone(), issued_at);
-                    SignIn::NeedsOtp { message, issued_at }
+            match self.fetch_login_challenge_in_turn(&flow, account).await? {
+                LoginChallengeFetch::AlreadySignedIn => Ok(SignIn::Done),
+                LoginChallengeFetch::Challenge(challenge) if !challenge.has_captcha => {
+                    self.submit_login_in_turn(&flow, "", false).await
                 }
-                Err(error) => return Err(self.erp_error(error)),
-            };
-            // ERP asks for the OTP only after it accepted the password. For the saved
-            // account (the Account page fixing a password), keep the new password now, so
-            // a cancelled OTP doesn't leave the old, rejected one on disk.
-            if outcome != SignIn::Done {
-                self.keep_accepted_password(&session.account);
+                LoginChallengeFetch::Challenge(_) => Err(CoreError::Other {
+                    reason: "ERP needs the captcha from its login page.                              Enter it to sign in."
+                        .into(),
+                }),
             }
-            // ERP took the password: a rejection the server reported for it is over.
-            if self.read_account().is_some_and(|saved| {
-                saved
-                    .username
-                    .eq_ignore_ascii_case(&session.account.username)
-            }) {
-                self.set_server_rejected(&session.account.username, false);
-            }
-            // Installed on its own jar, not yet the shared store's: activation waits
-            // for `save` (below, or after the OTP), once this account and session are
-            // the saved ones. Activating here would flush another student's cookies
-            // into the shared store while the previous account is still the saved
-            // one, and a kill during the OTP wait would restart that account over
-            // this student's session.
-            let slot = self.install(session);
-            if outcome == SignIn::Done {
-                let session = slot.read().await;
-                obs::set_regno(session.client.registration_number().ok());
-                self.save(&slot, &session);
-                self.change_sync_health(&flow, |health| {
-                    health.resumed_if(SyncResume::PasswordRejected)
-                });
-            }
-            Ok(outcome)
         })
         .await
     }
 
-    /// Answers the pending OTP challenge. Serialized on `Shared::session_turn` like
-    /// sign-in/out: a dropped challenge restarts the session
-    /// ([`Core::fresh_challenge`]), whose fresh cookies are activated in place, and a
-    /// sign-out interleaving there (uninstall, then clear, then the activation
-    /// landing) would leave cookies active signed-out. No deadlock with the sign-in
-    /// that asked for the code: `SignIn::NeedsOtp` returned and freed the turn before
-    /// any answer can arrive, and nothing holding the turn calls this.
+    /// Fetches the ERP login page and its captcha image for a manual
+    /// sign-in as `username`. Not a credential attempt: no password is
+    /// sent and no attempt budget is consumed. The pending session (with
+    /// its attempt gate) is kept for [`Core::submit_login`] and reused
+    /// across re-fetches, so a wrong captcha cannot reset the gate by
+    /// starting over. On `Shared::session_turn` like sign-in/out.
+    pub async fn fetch_login_challenge(
+        &self,
+        flow: String,
+        username: String,
+        password: String,
+    ) -> Result<LoginChallengeFetch, CoreError> {
+        let _turn = self.shared.session_turn.lock().await;
+        let account = Account {
+            username: username.trim().to_uppercase(),
+            password: SecretString::from(password),
+            registration_number: None,
+        };
+        traced("fetch_login_challenge", &flow, async {
+            // The demo account has no ERP challenge; its sign-in is
+            // `sign_in`'s local bundle, never a real login page.
+            demo::refuse(&account)?;
+            self.check_scope(SCOPE_ERP_LOGIN)?;
+            self.fetch_login_challenge_in_turn(&flow, account).await
+        })
+        .await
+    }
+
+    /// [`Core::fetch_login_challenge`] with `Shared::session_turn` held.
+    async fn fetch_login_challenge_in_turn(
+        &self,
+        flow: &str,
+        account: Account,
+    ) -> Result<LoginChallengeFetch, CoreError> {
+        if self.is_demo_preview() {
+            return Err(CoreError::Other {
+                reason: "Exit the demo preview first to sign in.".into(),
+            });
+        }
+        let slot = self.pending_login_slot(account)?;
+        let mut session = slot.write().await;
+        let now = self.unix_now_u64();
+        let fetched = self
+            .erp_challenge(flow, &mut session, async move |erp| {
+                erp.fetch_login_challenge_default_solver(now).await
+            })
+            .await;
+        match fetched {
+            Ok(ChallengeFetch::AlreadySignedIn) => {
+                session.erp_signed_in_at = Some(now);
+                session.mark_signed_in();
+                self.finish_sign_in(&slot, &mut session);
+                Ok(LoginChallengeFetch::AlreadySignedIn)
+            }
+            Ok(ChallengeFetch::Challenge(challenge)) => {
+                info!(
+                    has_captcha = challenge.has_captcha,
+                    "login challenge fetched; waiting for the student"
+                );
+                Ok(LoginChallengeFetch::Challenge(LoginChallengeView {
+                    id: challenge.id,
+                    captcha_image: challenge.captcha_image,
+                    captcha_content_type: challenge.captcha_content_type,
+                    has_captcha: challenge.has_captcha,
+                    has_remember_me: challenge.has_remember_me,
+                }))
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Runs one login-challenge operation (`fetch_login_challenge` /
+    /// `refresh_captcha_image`) on the pending session's ERP client.
+    ///
+    /// Those futures are not `Send`: `erp-client` holds the captcha
+    /// solver as `&dyn CaptchaSolver`, and that trait has no `Sync`
+    /// bound, so the reference is held across the page/image hops.
+    /// Sign-in itself must stay `Send` (the runtime and the remote
+    /// routes drive it across threads), so the operation runs to
+    /// completion on a dedicated thread and the client comes back
+    /// over a channel; only `Send` values cross either way. The
+    /// attempt gate is left in `Shared` as insurance first: if this
+    /// call is cancelled or the thread dies, the client is lost but
+    /// its gate (cooldown, budget) is not, and the next challenge
+    /// fetch rebuilds the client around it
+    /// ([`Core::pending_login_slot`]). On success the insurance copy
+    /// is taken back, so it can never seed a second client.
+    async fn erp_challenge<T, F>(
+        &self,
+        flow: &str,
+        session: &mut Session,
+        work: F,
+    ) -> Result<T, CoreError>
+    where
+        T: Send + 'static,
+        F: AsyncFnOnce(
+                &mut erp_client::ErpClient<crate::transport::ErpTransport>,
+            ) -> Result<T, ClientError>
+            + Send
+            + 'static,
+    {
+        let unavailable = || CoreError::ErpUnavailable {
+            reason: "ERP sign-in isn't available on this device yet.".into(),
+        };
+        let Some(mut erp) = session.erp.take() else {
+            return Err(unavailable());
+        };
+        let insured = self.shared.keep_erp_gate(erp.login_flow().gate());
+        let (done, wait) = async_channel::bounded(1);
+        let flow = flow.to_owned();
+        let spawned = std::thread::Builder::new()
+            .name("erp-login-challenge".into())
+            .spawn(move || {
+                let result = futures_lite::future::block_on(crate::transport::with_flow(
+                    flow,
+                    work(&mut erp),
+                ));
+                // A cancelled caller dropped the receiver: the client
+                // goes with this thread, its gate already insured.
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "a dropped receiver means the caller cancelled; nothing to tell"
+                )]
+                let _ = done.try_send((erp, result));
+            });
+        if spawned.is_err() {
+            warn!("login challenge thread did not start");
+            return Err(unavailable());
+        }
+        match wait.recv().await {
+            Ok((erp, result)) => {
+                if let Some(saved) = &insured {
+                    self.shared.clear_erp_gate_if(saved);
+                }
+                session.erp = Some(erp);
+                result.map_err(|error| self.erp_client_error(error))
+            }
+            Err(_) => {
+                warn!("login challenge thread died; gate kept for the next fetch");
+                Err(unavailable())
+            }
+        }
+    }
+
+    /// The pending sign-in session for `account`, reusing the one a
+    /// previous challenge left (its ERP client carries the attempt gate
+    /// and the pre-login jar) or building a fresh one. A different
+    /// username clears the client's jar/menu first — the gate still
+    /// carries over, so switching accounts is not a budget reset either.
+    fn pending_login_slot(&self, account: Account) -> Result<Arc<Slot>, CoreError> {
+        let existing = self
+            .shared
+            .pending_login
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if let Some(slot) = existing {
+            // The caller holds `session_turn`, so no other transition is
+            // using this session; a write lock held elsewhere (a fetch
+            // that grabbed the pending slot — none should) must not
+            // deadlock the turn, so fall through to a fresh session then.
+            let reused = match slot.try_write() {
+                Some(mut session) => {
+                    if !session
+                        .account
+                        .username
+                        .eq_ignore_ascii_case(&account.username)
+                        && let Some(erp) = session.erp.as_mut()
+                    {
+                        erp.sign_out_local();
+                    }
+                    if session.erp.is_none() && !demo::is(&account) {
+                        // A challenge fetch was cancelled (or its thread
+                        // died) with the client out on that thread: the
+                        // client is gone, but its attempt gate was left
+                        // in `Shared` as insurance, and a fresh session
+                        // restores it — rebuild just the client around
+                        // it, never a fresh gate. No transport on this
+                        // device: the fresh client is `None` too and the
+                        // fetch answers unavailable, as before.
+                        match Session::new(account.clone(), &self.shared) {
+                            Ok(mut fresh) => session.erp = fresh.erp.take(),
+                            Err(error) => {
+                                warn!(error = error.kind(), "pending client not rebuilt");
+                            }
+                        }
+                    }
+                    session.account = account.clone();
+                    session.phase = crate::SessionPhase::Active;
+                    session.erp_signed_in_at = None;
+                    true
+                }
+                None => false,
+            };
+            if reused {
+                return Ok(slot);
+            }
+            warn!("pending sign-in busy; starting a fresh one");
+        }
+        let session = Session::new(account, &self.shared)?;
+        let slot = Arc::new(crate::RwLock::new(session));
+        *self
+            .shared
+            .pending_login
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(slot.clone());
+        Ok(slot)
+    }
+
+    /// Submits the one gated login attempt with the captcha answer the
+    /// student typed (`remember_me` only when they ticked it and the form
+    /// offers it). Exactly one POST per `AttemptGate` permit; a refusal
+    /// (cooldown, lockout, attempt in flight) sends nothing. On success
+    /// the session is installed and saved. On `Shared::session_turn`.
+    pub async fn submit_login(
+        &self,
+        flow: String,
+        captcha_answer: String,
+        remember_me: bool,
+    ) -> Result<SignIn, CoreError> {
+        let _turn = self.shared.session_turn.lock().await;
+        traced("submit_login", &flow, async {
+            self.check_scope(SCOPE_ERP_LOGIN)?;
+            self.submit_login_in_turn(&flow, captcha_answer.trim(), remember_me)
+                .await
+        })
+        .await
+    }
+
+    /// [`Core::submit_login`] with `Shared::session_turn` held.
+    async fn submit_login_in_turn(
+        &self,
+        flow: &str,
+        captcha_answer: &str,
+        remember_me: bool,
+    ) -> Result<SignIn, CoreError> {
+        if self.is_demo_preview() {
+            return Err(CoreError::Other {
+                reason: "Exit the demo preview first to sign in.".into(),
+            });
+        }
+        let slot = self
+            .shared
+            .pending_login
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+            .ok_or_else(manual_sign_in_needed)?;
+        let mut session = slot.write().await;
+        demo::refuse(&session.account)?;
+        let now = self.unix_now_u64();
+        // Borrow the credentials out of the account, then the client
+        // mutably: the password's only destination is this one POST body.
+        let identifier = session.account.username.clone();
+        let password = session.account.password.clone();
+        let Some(erp) = session.erp.as_mut() else {
+            return Err(CoreError::ErpUnavailable {
+                reason: "ERP sign-in isn't available on this device yet.".into(),
+            });
+        };
+        let credentials = LoginCredentials {
+            identifier: &identifier,
+            password: password.expose(),
+            captcha_answer,
+            remember_me,
+        };
+        match erp.submit_login(&credentials, true, now).await {
+            Ok(()) => {
+                info!("ERP sign-in accepted");
+                session.erp_signed_in_at = Some(now);
+                session.mark_signed_in();
+                self.finish_sign_in(&slot, &mut session);
+                self.change_sync_health(flow, |health| {
+                    health.resumed_if(SyncResume::PasswordRejected)
+                });
+                Ok(SignIn::Done)
+            }
+            Err(error) => {
+                if matches!(
+                    error,
+                    ClientError::Erp(erp_proto::error::ErpError::InvalidCredentials)
+                ) {
+                    // ERP judged this password wrong. The pending session
+                    // says so (no automatic retry with it, ever); the
+                    // student correcting it goes through a fresh
+                    // challenge fetch, which resets the phase.
+                    session.phase = crate::SessionPhase::PasswordRejected;
+                }
+                Err(self.erp_client_error(error))
+            }
+        }
+    }
+
+    /// Re-fetches just the captcha image for the pending challenge (the
+    /// student tapped refresh). No credential attempt is consumed.
+    pub async fn refresh_login_captcha(
+        &self,
+        flow: String,
+    ) -> Result<LoginChallengeView, CoreError> {
+        let _turn = self.shared.session_turn.lock().await;
+        traced("refresh_login_captcha", &flow, async {
+            self.check_scope(SCOPE_ERP_LOGIN)?;
+            let slot = self
+                .shared
+                .pending_login
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone()
+                .ok_or_else(manual_sign_in_needed)?;
+            let mut session = slot.write().await;
+            demo::refuse(&session.account)?;
+            let now = self.unix_now_u64();
+            let refreshed = self
+                .erp_challenge(&flow, &mut session, async move |erp| {
+                    let solver = erp_proto::captcha_solver::TemplateCaptchaSolver::uncalibrated();
+                    erp.refresh_captcha_image(&solver, now).await
+                })
+                .await;
+            match refreshed {
+                Ok(challenge) => Ok(LoginChallengeView {
+                    id: challenge.id,
+                    captcha_image: challenge.captcha_image,
+                    captcha_content_type: challenge.captcha_content_type,
+                    has_captcha: challenge.has_captcha,
+                    has_remember_me: challenge.has_remember_me,
+                }),
+                Err(error) => Err(error),
+            }
+        })
+        .await
+    }
+
+    /// ERP accepted the sign-in: bridge its jar into the session's cookie
+    /// store (host-pinned lines only, for the shared store/web view),
+    /// install the session and save the account. Caller holds
+    /// `session_turn` and the session's write lock.
+    fn finish_sign_in(&self, slot: &Arc<Slot>, session: &mut Session) {
+        if let Some(erp) = session.erp.as_mut()
+            && let Some(header) =
+                erp.jar_mut()
+                    .cookie_header("https", erp_proto::ERP_HOST, "/", self.unix_now_u64())
+        {
+            let lines: Vec<String> = header
+                .split(';')
+                .map(str::trim)
+                .filter(|pair| pair.contains('='))
+                .map(|pair| format!("{pair}; Path=/; Secure"))
+                .collect();
+            let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+            page_client::session::CookieStore::set_cookies(
+                session.cookies.as_ref(),
+                &format!("{}/", crate::transport::ERP_ORIGIN),
+                &refs,
+            );
+            // Hand the same cookies to the legacy page client as an
+            // unvalidated restored session: without this it holds no
+            // CSRF/regno and is not marked external, so its first page
+            // fetch answers SessionExpired without ever asking ERP —
+            // every page after a MasterSoft sign-in would look expired
+            // (and Backup would be offered instead of ERP). As a
+            // restored session the first fetch validates the cookies
+            // against ERP's content page, which also teaches it the
+            // CSRF token and registration number. No password is
+            // involved: the legacy client still holds no credentials.
+            if let Err(error) = session.client.resume_session(&page_client::SessionState {
+                cookies: header,
+                csrf_token: None,
+                registration_number: session.account.registration_number.clone(),
+                otp_issued_at: None,
+                logged_in_at: Some(self.unix_now_u64()),
+            }) {
+                warn!(%error, "legacy page client did not take the ERP cookies");
+            }
+        }
+        // ERP took the password: a rejection the server reported for it is over.
+        if self.read_account().is_some_and(|saved| {
+            saved
+                .username
+                .eq_ignore_ascii_case(&session.account.username)
+        }) {
+            self.set_server_rejected(&session.account.username, false);
+        }
+        obs::set_regno(
+            session
+                .account
+                .registration_number
+                .clone()
+                .or_else(|| session.client.registration_number().ok()),
+        );
+        // Installed only now that ERP accepted: before this the pending
+        // session was not the signed-in one, and a kill mid-captcha
+        // restarts the previous saved account untouched.
+        self.install_slot(slot.clone(), session.account.username.clone());
+        {
+            let mut pending = self
+                .shared
+                .pending_login
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if pending.as_ref().is_some_and(|held| Arc::ptr_eq(held, slot)) {
+                *pending = None;
+            }
+        }
+        self.save(slot, session);
+    }
+
+    /// Installs an existing slot as the signed-in session (a pending
+    /// sign-in ERP just accepted).
+    fn install_slot(&self, slot: Arc<Slot>, username: String) {
+        self.put(crate::Signed::In { slot, username });
+    }
+
+    fn unix_now_u64(&self) -> u64 {
+        u64::try_from(self.shared.unix_now()).unwrap_or(0)
+    }
+
+    /// An `erp-client` failure as the student should see it. Gate
+    /// refusals and outcome-unknown say plainly that nothing / one
+    /// attempt was sent, so the student never retries blind.
+    fn erp_client_error(&self, error: ClientError) -> CoreError {
+        use erp_proto::error::ErpError as ProtoError;
+        match error {
+            ClientError::Gate(refusal) => CoreError::Other {
+                reason: match refusal {
+                    erp_proto::auth::GateRefusal::AttemptInFlight => {
+                        "A sign-in attempt is already in progress.".into()
+                    }
+                    erp_proto::auth::GateRefusal::UserActionRequired => {
+                        "Sign-in always needs your tap.".into()
+                    }
+                    erp_proto::auth::GateRefusal::CoolingDown { until_unix } => {
+                        let wait = until_unix.saturating_sub(self.unix_now_u64());
+                        format!("Too many attempts. Try again in {wait} seconds.")
+                    }
+                    erp_proto::auth::GateRefusal::LockedOut { until_unix } => match until_unix {
+                        Some(until) => {
+                            let wait = until.saturating_sub(self.unix_now_u64());
+                            format!("Your ERP account is locked. Try again in {wait} seconds.")
+                        }
+                        None => "Your ERP account is locked. Try again later or                                  contact the college office."
+                            .into(),
+                    },
+                },
+            },
+            ClientError::OutcomeUnknown => CoreError::Other {
+                reason: "The sign-in was sent but ERP's answer couldn't be                          confirmed. Check ERP before trying again."
+                    .into(),
+            },
+            ClientError::Erp(ProtoError::NetworkError) => {
+                let validated = self
+                    .shared
+                    .system
+                    .as_ref()
+                    .is_some_and(|system| system.connectivity().validated);
+                if validated {
+                    CoreError::ErpUnavailable {
+                        reason: "ERP can't be reached right now".into(),
+                    }
+                } else {
+                    CoreError::Offline
+                }
+            }
+            ClientError::Erp(ProtoError::InvalidCredentials) => CoreError::InvalidCredentials,
+            ClientError::Erp(ProtoError::CaptchaRequired) => CoreError::Other {
+                reason: "ERP needs the captcha from its login page. Enter it to sign in.".into(),
+            },
+            ClientError::Erp(ProtoError::CaptchaWrong) => CoreError::Other {
+                reason: "That captcha was incorrect. Enter the new one.".into(),
+            },
+            ClientError::Erp(ProtoError::SessionExpired) => manual_sign_in_needed(),
+            ClientError::Erp(ProtoError::ErpServerError(reason)) => {
+                CoreError::ErpUnavailable { reason }
+            }
+            ClientError::Erp(error) => CoreError::Other {
+                reason: error.to_string(),
+            },
+        }
+    }
+
+    /// Legacy emailed-OTP entry point, kept only so old callers fail
+    /// honestly: MasterSoft sign-in has no emailed OTP, so a code is
+    /// never sent anywhere and no fresh sign-in is started for one
+    /// (that was the legacy client's silent credential replay). A
+    /// malformed code, the demo account and a rejected password answer
+    /// as they always did; a session already signed in needs no code;
+    /// anything else is told to sign in manually with the captcha.
     pub async fn submit_otp(&self, flow: String, code: String) -> Result<(), CoreError> {
-        // A malformed code never reaches ERP (or, with no challenge left,
-        // triggers a fresh sign-in mailing a new code): auto-fill or a
-        // stray paste must not burn an attempt or a mail.
         if !OtpCode::is_valid(code.trim()) {
             return Err(CoreError::OtpRejected {
                 kind: OtpRejection::Wrong,
@@ -169,98 +677,50 @@ impl Core {
         let _turn = self.shared.session_turn.lock().await;
         traced("submit_otp", &flow, async {
             let slot = self.current()?;
-            let mut session = slot.write().await;
-            // The demo account has no ERP challenge to answer: without this,
-            // a stray code (auto-fill, a stale prompt) fell into
-            // `fresh_challenge` and tried the reserved demo credentials on
-            // ERP — and in the RAM preview a rejection there wrote the demo
-            // account over the real student's saved one.
+            let session = slot.read().await;
             demo::refuse(&session.account)?;
-            if session.client.otp_issued_at().is_none() {
-                // Another call (auto-fill, the prompt) already got in with a code.
-                // A rejected password never counts, however authenticated the
-                // restored client still looks (as in `resend_otp`/`await_otp`):
-                // answering Ok would close the prompt on a dead sign-in.
-                if !session.is_awaiting_otp()
-                    && !session.is_password_rejected()
-                    && session.client.is_authenticated()
-                {
-                    info!("otp no longer needed: signed in");
-                    return Ok(());
-                }
-                return self.fresh_challenge(&slot, &mut session).await;
+            if session.is_password_rejected() {
+                return Err(CoreError::InvalidCredentials);
             }
-            match session.client.submit_security_otp(code.trim()).await {
-                Ok(()) => {}
-                Err(ErpError::AuthenticationFailed(reason)) => {
-                    return Err(CoreError::OtpRejected {
-                        kind: OtpRejection::Wrong,
-                        reason,
-                    });
-                }
-                Err(ErpError::OtpExpired(reason)) => {
-                    return Err(CoreError::OtpRejected {
-                        kind: OtpRejection::Expired,
-                        reason,
-                    });
-                }
-                // ERP dropped the sign-in while the prompt was open: start a new one.
-                Err(ErpError::SessionExpired) => {
-                    return self.fresh_challenge(&slot, &mut session).await;
-                }
-                Err(error) => return Err(self.erp_error(error)),
+            if !session.is_awaiting_otp() && self.session_is_signed_in(&session) {
+                info!("otp no longer needed: signed in");
+                return Ok(());
             }
-            session.mark_signed_in();
-            obs::set_regno(session.client.registration_number().ok());
-            self.save(&slot, &session);
-            self.change_sync_health(&flow, |health| {
-                health.resumed_if(SyncResume::PasswordRejected)
-            });
-            Ok(())
+            Err(manual_sign_in_needed())
         })
         .await
     }
 
-    /// Has ERP mail a new code: when it was mailed (unix seconds), which an open prompt shows
-    /// too; None when signing in afresh needed no code. On `Shared::session_turn` for
-    /// the same reason as [`Core::submit_otp`]: signing in afresh restarts the session
-    /// and activates its fresh cookies in place.
+    /// Legacy OTP resend, likewise: nothing is mailed and no sign-in is
+    /// started. `Ok(None)` only when already signed in (nothing to
+    /// resend), as before.
     pub async fn resend_otp(&self, flow: String) -> Result<Option<u64>, CoreError> {
         let _turn = self.shared.session_turn.lock().await;
         traced("resend_otp", &flow, async {
             let slot = self.current()?;
-            let mut session = slot.write().await;
-            // As in `submit_otp`: no demo challenge exists to resend, and
-            // signing in afresh would try the demo credentials on ERP.
+            let session = slot.read().await;
             demo::refuse(&session.account)?;
-            // A code accepted elsewhere (auto-fill, another route) already
-            // signed this session in: resending must not restart it and mail
-            // a new code, as `submit_otp`'s already-signed-in answer.
-            if !session.is_awaiting_otp()
-                && !session.is_password_rejected()
-                && session.client.is_authenticated()
-            {
+            if session.is_password_rejected() {
+                return Err(CoreError::InvalidCredentials);
+            }
+            if !session.is_awaiting_otp() && self.session_is_signed_in(&session) {
                 info!("otp resend no longer needed: signed in");
                 return Ok(None);
             }
-            if session.client.otp_issued_at().is_some() {
-                match session.client.resend_security_otp().await {
-                    Ok(sent_at) => {
-                        session.otp_resent(sent_at);
-                        return Ok(Some(sent_at));
-                    }
-                    // ERP dropped the sign-in: start a new one below.
-                    Err(ErpError::SessionExpired) => {}
-                    Err(error) => return Err(self.erp_error(error)),
-                }
-            }
-            // Signing in afresh mails the new code.
-            match self.fresh_challenge(&slot, &mut session).await {
-                Ok(()) | Err(CoreError::OtpRejected { .. }) => Ok(session.otp_sent_at()),
-                Err(error) => Err(error),
-            }
+            Err(manual_sign_in_needed())
         })
         .await
+    }
+
+    /// Whether ERP currently accepts this session: the `erp-client`
+    /// state for a real sign-in, the legacy client's word for a restored
+    /// one (its cookies may still be live until a fetch proves otherwise).
+    fn session_is_signed_in(&self, session: &Session) -> bool {
+        session
+            .erp
+            .as_ref()
+            .is_some_and(|erp| erp.state() == ErpSessionState::Active)
+            || session.client.is_authenticated()
     }
 
     /// Drops a re-login's pending OTP challenge (the student cancelled the prompt), so the next
@@ -314,7 +774,7 @@ impl Core {
             // caught up with the stamp.
             let age = match (
                 u64::try_from(self.shared.unix_now()).ok(),
-                session.client.logged_in_at(),
+                session.erp_signed_in_at.or(session.client.logged_in_at()),
             ) {
                 (Some(now), Some(at)) if at <= now => Some(now - at),
                 _ => None,
@@ -358,6 +818,10 @@ impl Core {
         if self.exit_demo_preview() {
             return;
         }
+        // The attempt gate outlives the session: harvest it (and drop any
+        // pending captcha sign-in) before the session goes, so signing
+        // back in cannot reset the credential budget or a cooldown.
+        self.harvest_erp_gate().await;
         #[expect(
             clippy::let_underscore_must_use,
             reason = "traced already logs the error, and each step is best effort"
@@ -388,6 +852,35 @@ impl Core {
 impl Core {
     /// Forgets the account, session, cache, change inbox, connection choice and mail-forwarding address, and queues the
     /// address to be left on the edge (a sign-in can join it again there). Logs stay.
+    /// Leaves the installed/pending session's attempt gate in `Shared`
+    /// for the next real sign-in, and drops the pending sign-in. Caller
+    /// holds `session_turn`.
+    async fn harvest_erp_gate(&self) {
+        let pending = self
+            .shared
+            .pending_login
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        let installed = match &*self
+            .slot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        {
+            crate::Signed::In { slot, .. } => Some(slot.clone()),
+            _ => None,
+        };
+        // The installed session's gate is the live one; a pending
+        // sign-in's only when nothing is installed.
+        for slot in [installed, pending].into_iter().flatten() {
+            let session = slot.read().await;
+            if let Some(erp) = &session.erp {
+                drop(self.shared.keep_erp_gate(erp.login_flow().gate()));
+                return;
+            }
+        }
+    }
+
     pub(crate) fn sign_out_here(&self, flow: &str) {
         #[expect(
             clippy::let_underscore_must_use,
@@ -395,6 +888,11 @@ impl Core {
         )]
         let _ = traced_sync("sign_out_here", flow, || {
             self.uninstall();
+            *self
+                .shared
+                .pending_login
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
             self.schedule.cancel_all();
             // Left on the edge by `leave_old_forwarding`, which `sign_out` calls next.
             self.queue_leave();
@@ -405,31 +903,6 @@ impl Core {
             self.push_forwarding();
             Ok(())
         });
-    }
-
-    /// The client has no OTP challenge left to take a code for (the app restarted, or a call
-    /// dropped it): signs in afresh. Ok when ERP lets it in without a code; when ERP mails a
-    /// new one, `OtpRejected` saying so, so the prompt stays open and auto-fill takes the new
-    /// code instead of failing on a challenge that is gone. A rejected password asks ERP
-    /// nothing. Callers hold `Shared::session_turn` ([`Core::submit_otp`]/
-    /// [`Core::resend_otp`]): the restart activates fresh cookies in place.
-    pub(crate) async fn fresh_challenge(
-        &self,
-        slot: &Arc<Slot>,
-        session: &mut Session,
-    ) -> Result<(), CoreError> {
-        // Defence in depth behind the OTP entry points: the reserved demo
-        // credentials are never tried on ERP, and its session not restarted.
-        demo::refuse(&session.account)?;
-        warn!("no otp challenge left to answer; signing in again");
-        session.restart(&self.shared)?;
-        match self.log_in(slot, session).await {
-            Err(CoreError::OtpRequired { .. }) => Err(CoreError::OtpRejected {
-                kind: OtpRejection::SignInEnded,
-                reason: "That sign-in had ended. ERP sent a new code; use the newest email.".into(),
-            }),
-            result => result,
-        }
     }
 
     pub(crate) async fn relogin(&self, slot: &Arc<Slot>, seen: u64) -> Result<(), CoreError> {
@@ -463,8 +936,13 @@ impl Core {
         }
     }
 
-    /// Signs `session` in again with the saved password; an open OTP challenge or a
-    /// rejected password answers without asking ERP.
+    /// The session expired (or is older than asked): the student signs
+    /// in again manually. The saved password is NEVER replayed
+    /// automatically (`AUTOMATIC_CREDENTIAL_REPLAY = false`) — the old
+    /// silent re-login through the legacy client is gone. An open OTP
+    /// challenge (a legacy restore) or a rejected password still
+    /// answers without asking ERP, and a paused login scope still
+    /// pauses first, so callers' error handling is unchanged.
     pub(crate) async fn sign_in_again(
         &self,
         slot: &Arc<Slot>,
@@ -475,48 +953,19 @@ impl Core {
             return Err(CoreError::NotSignedIn);
         }
         if let Some((message, sent_at)) = session.otp_challenge() {
-            // The challenge still open (no new mail): its issue time, so auto-fill knows how
-            // long its code is good.
             return Err(CoreError::OtpRequired {
                 reason: message.to_owned(),
                 issued_at: Some(sent_at),
             });
         }
-        self.log_in(slot, session).await
-    }
-
-    /// One sign-in with the saved password, shared by [`Core::sign_in_again`] and
-    /// [`Core::fresh_challenge`]: none for a rejected password or a session signed out
-    /// meanwhile; ERP's OTP opens the prompt (`OtpRequired`), and its no marks the password
-    /// rejected ([`Core::reject_password`]).
-    async fn log_in(&self, slot: &Arc<Slot>, session: &mut Session) -> Result<(), CoreError> {
-        // The one sign-in-again choke point (`sign_in_again`,
-        // `fresh_challenge`): the demo account never signs in to ERP.
         demo::refuse(&session.account)?;
-        self.is_current(slot).ok_or(CoreError::NotSignedIn)?;
-        // A paused sign-in never retries in the background: repeated failures lock the account.
         self.require_scope(SCOPE_ERP_LOGIN)?;
         if session.is_password_rejected() {
             info!("the saved password was rejected, not signing in again");
             return Err(CoreError::InvalidCredentials);
         }
-        info!("signing in again");
-        match Box::pin(session.client.login()).await {
-            Ok(()) => {}
-            Err(ErpError::OTPRequired(message, issued_at)) => {
-                session.begin_otp(message.clone(), issued_at);
-                return Err(ErpError::OTPRequired(message, issued_at).into());
-            }
-            Err(ErpError::InvalidCredentials) => {
-                self.reject_password(slot, session);
-                return Err(CoreError::InvalidCredentials);
-            }
-            Err(error) => return Err(self.erp_error(error)),
-        }
-        session.mark_signed_in();
-        obs::set_regno(session.client.registration_number().ok());
-        self.save(slot, session);
-        Ok(())
+        info!("session needs a manual sign-in; not replaying credentials");
+        Err(manual_sign_in_needed())
     }
 
     /// Saves the regno ERP gave `slot`'s session (on checking restored cookies, say) when the
@@ -595,7 +1044,12 @@ impl Core {
             && !session.is_awaiting_otp()
             && !session.is_password_rejected()
             && !self.is_demo_preview()
-            && (session.client.is_authenticated() || demo::is(&session.account));
+            && (session.client.is_authenticated()
+                || session
+                    .erp
+                    .as_ref()
+                    .is_some_and(|erp| erp.state() == ErpSessionState::Active)
+                || demo::is(&session.account));
         if activate {
             let shared = &self.shared;
             let activated = session.cookies.activate_if(&shared.cookies, true, || {
@@ -613,11 +1067,7 @@ impl Core {
                 if let Some(_file) = self.lock_account_if_current(slot) {
                     let saved_at_ms =
                         u64::try_from(self.shared.runtime.clock().now_ms()).unwrap_or(0);
-                    #[expect(
-                        clippy::disallowed_methods,
-                        reason = "saved to session.json on the phone; nothing leaves it"
-                    )]
-                    let mut saved = session.client.export_persisted_session(saved_at_ms);
+                    let mut saved = Self::persisted_session(session, saved_at_ms);
                     saved.cookies = None;
                     self.write(SESSION, &saved);
                 }
@@ -627,12 +1077,35 @@ impl Core {
             // Flush CookieManager outside `locks.account` so CookiePort JNI never runs under a lock.
             session.cookies.flush();
         }
-        if session.client.is_authenticated() {
+        if self.session_is_signed_in(session) {
             // Every sign-in ends here: ERP comes before its backup again.
             self.erp_answered();
         }
         self.account_changed();
         self.push_forwarding();
+    }
+
+    /// `session` as `session.json` holds it. The legacy client holds
+    /// no credentials any more, so its export cannot name the
+    /// student; the account is the name of record. Every write of
+    /// the file goes through here — the post-activation rewrite in
+    /// [`Core::save`] once exported raw and left `username` empty,
+    /// which the next launch read as another student's session.
+    fn persisted_session(session: &Session, saved_at_ms: u64) -> PersistedErpSession {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "saved to session.json on the phone; nothing leaves it"
+        )]
+        let mut saved = session.client.export_persisted_session(saved_at_ms);
+        if saved.username.is_empty() {
+            saved.username.clone_from(&session.account.username);
+        }
+        if saved.registration_number.is_none() {
+            saved
+                .registration_number
+                .clone_from(&session.account.registration_number);
+        }
+        saved
     }
 
     fn save_held(&self, file: &AccountFile<'_>, session: &Session, sealed: PreparedSeal) -> bool {
@@ -656,11 +1129,7 @@ impl Core {
             account.registration_number = Some(regno);
         }
         self.write_account_held(file, &account, session.is_password_rejected(), sealed);
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "saved to session.json on the phone; nothing leaves it"
-        )]
-        let mut saved = session.client.export_persisted_session(saved_at_ms);
+        let mut saved = Self::persisted_session(session, saved_at_ms);
         let should_flush = session.cookies.is_shared();
         if should_flush {
             // The shared store keeps (and saves) them; flush runs after releasing `locks.account`.
@@ -769,55 +1238,6 @@ impl Core {
     pub(crate) fn restore(&self, session: &Session, saved: Option<PersistedErpSession>) {
         let pending = self.restore_client_only(session, saved);
         self.finish_restore_cookies(pending, Some(session));
-    }
-
-    /// Saves `account`'s password over the saved account's when it's the same username
-    /// (another username is another account, saved only once signed in).
-    pub(crate) fn keep_accepted_password(&self, account: &Account) {
-        // Open and seal outside `locks.account` so Keystore JNI never runs under a file lock.
-        let Some(saved) = self.read_account() else {
-            return;
-        };
-        // Case-insensitive like every other saved-account match: sign-in
-        // upper-cases the typed username, a legacy save may not be.
-        if !saved.username.eq_ignore_ascii_case(&account.username)
-            || (saved.password() == Some(account.password.expose()) && !saved.rejected)
-        {
-            return;
-        }
-        let sealed = self.prepare_sealed(&account.password);
-        {
-            // Re-check username under `locks.account`: a sign-out meanwhile leaves nothing to
-            // save over (no Keystore JNI needed for the username check).
-            let file = self.lock_account();
-            if !self
-                .saved_username()
-                .is_some_and(|saved| saved.eq_ignore_ascii_case(&account.username))
-            {
-                // Signed out or switched while sealing: as in `save`, the plain
-                // password `prepare_sealed` cached must not outlive the account.
-                self.shared.sealed.clear();
-                return;
-            }
-            info!("password accepted before the otp: saved");
-            self.write_account_held(&file, account, false, sealed);
-        }
-        self.account_changed();
-        self.push_forwarding();
-    }
-
-    /// ERP rejected `session`'s saved password: its cookies go, no sign-in is tried with it
-    /// again, its prompt closes (the calls waiting on it end) and, unless it was signed out or
-    /// replaced meanwhile, the saved account says so.
-    pub(crate) fn reject_password(&self, slot: &Arc<Slot>, session: &mut Session) {
-        // ERP never judged the demo password; writing it rejected would
-        // overwrite the real student's account from inside the preview.
-        if demo::is(&session.account) {
-            return;
-        }
-        warn!("ERP rejected the saved password; no more sign-ins with it");
-        session.mark_password_rejected();
-        self.write_account_of(slot, &session.account, true);
     }
 }
 

@@ -227,35 +227,6 @@ fn saved_account_reads_back_the_username_and_password() {
     assert_eq!(core.saved_password("f".into()).as_deref(), Some("pw-1"));
 }
 
-#[test]
-fn accepted_password_is_kept_only_for_the_saved_account() {
-    let (core, _dir) = core("keep_password");
-    let saved = Account {
-        username: "22BCE0001".into(),
-        password: "old".into(),
-        registration_number: None,
-    };
-    core.write_account(&saved, true);
-
-    // Another username: the saved account stays as it is.
-    core.keep_accepted_password(&Account {
-        username: "22BCE0002".into(),
-        password: "other".into(),
-        registration_number: None,
-    });
-    let kept = core.read_account().unwrap();
-    assert!(kept.username == "22BCE0001" && kept.password() == Some("old") && kept.rejected);
-
-    // The same account with the new password ERP accepted: saved, no longer rejected.
-    core.keep_accepted_password(&Account {
-        username: "22BCE0001".into(),
-        password: "new".into(),
-        registration_number: None,
-    });
-    let kept = core.read_account().unwrap();
-    assert!(kept.password() == Some("new") && !kept.rejected);
-}
-
 #[tokio::test]
 async fn dev_surface_and_saved_password_are_refused_when_not_debuggable() {
     // A release-like core: no platform DevConfig, so the gate is closed even

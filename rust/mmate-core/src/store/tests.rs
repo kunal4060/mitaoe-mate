@@ -4,7 +4,7 @@ use crate::remote::backend::identity::{KEPT_SIGN_OUT, StoredRefresh};
 use crate::{Core, PAGES};
 
 #[tokio::test]
-async fn dropping_the_last_students_token_keeps_the_pages() {
+async fn another_servers_kept_sign_out_is_kept_and_the_pages_stay() {
     let dir = std::env::temp_dir().join(format!("mmate-core-last-pages-{}", std::process::id()));
     // A leftover from an earlier run, if any.
     let _ = fs::remove_dir_all(&dir);
@@ -12,7 +12,9 @@ async fn dropping_the_last_students_token_keeps_the_pages() {
     let core = Core::for_test(&dir);
     let page = format!("{PAGES}/AP1/marks.json");
     core.write_plain(&page, &serde_json::json!({ "records": [] }));
-    // Set aside on another server: dropped without a call.
+    // Set aside on another server: never sent here, and never
+    // deleted either — switching back to that server must still be
+    // able to send the old student's sign-out.
     core.write_plain(
         KEPT_SIGN_OUT,
         &StoredRefresh {
@@ -22,6 +24,12 @@ async fn dropping_the_last_students_token_keeps_the_pages() {
         },
     );
     core.send_kept_sign_out("f").await;
+    // With the remote server, another server's kept sign-out is kept
+    // for a switch back; the local-only stub has no server to send it
+    // to and drops the token instead. Either way the pages stay.
+    #[cfg(feature = "remote-server")]
+    assert!(core.at(KEPT_SIGN_OUT).exists());
+    #[cfg(not(feature = "remote-server"))]
     assert!(!core.at(KEPT_SIGN_OUT).exists());
     assert!(core.at(&page).exists());
     assert!(core.read_kept::<serde_json::Value>(&page).is_some());

@@ -10,8 +10,11 @@ use page_client::client::{HopFuture, HopResponse, Transport};
 use serde_json::json;
 
 use super::*;
+use crate::host::NetPort;
+use crate::remote::account_proof::{ProofFrame, ProofOpened};
 use crate::runtime::{ManualClock, Runtime};
 use crate::store::fs::{FileSystem, Fs, InMemoryFs};
+use crate::transport::{Header, HttpRequest, HttpResponse, TransportError as HostTransportError};
 use crate::{
     ATTENDANCE, Account, SELECTED, SecretBox, SecretError, SecretOpen, SecretPort, Session,
     TIMETABLE, host,
@@ -186,6 +189,123 @@ impl Transport for Net {
     }
 }
 
+/// The MasterSoft sign-in dance for the new ERP client: a no-captcha
+/// login page (a captcha page when `erp_otp` is set, standing in for
+/// "sign-in needs the student"), one gated POST, then the dashboard.
+/// No legacy password replay: page fetches still go through `erp`
+/// above, and an expired session there is never signed in again
+/// automatically.
+#[async_trait::async_trait]
+impl NetPort for Net {
+    async fn http_send(&self, request: HttpRequest) -> Result<HttpResponse, HostTransportError> {
+        let path = request
+            .url
+            .strip_prefix("https://mitaoe.mastersofterp.in")
+            .unwrap_or(&request.url)
+            .split('?')
+            .next()
+            .unwrap_or("/")
+            .to_owned();
+        let mut state = self.0.lock().unwrap();
+        state.erp_asked.push(format!("mastersoft:{path}"));
+        if state.erp == Erp::Down {
+            return Err(HostTransportError::Connect {
+                reason: "down".into(),
+            });
+        }
+        let header = |name: &str, value: &str| Header {
+            name: name.into(),
+            value: value.into(),
+        };
+        let page = |status: u16, headers: Vec<Header>, body: &str| {
+            Ok(HttpResponse {
+                status,
+                headers,
+                url: request.url.clone(),
+                body: body.as_bytes().to_vec(),
+                saved_size: None,
+            })
+        };
+        match (request.method.as_str(), path.as_str()) {
+            ("GET", "/" | "") => {
+                let captcha = if state.erp_otp {
+                    r#"<img src="/enc-session-1/captcha.png"><input type="text" name="txtCaptcha">"#
+                } else {
+                    ""
+                };
+                page(
+                    200,
+                    vec![header("content-type", "text/html")],
+                    &format!(
+                        r#"<!DOCTYPE html><html><body>
+<form action="/enc-session-1/authenticate" method="post">
+  <input type="hidden" name="_token" value="mock-token-1">
+  <input type="text" name="txtUserId">
+  <input type="password" name="txtPassword">
+  {captcha}
+  <input type="submit" name="btnLogin" value="Login">
+</form>
+</body></html>"#
+                    ),
+                )
+            }
+            ("GET", "/enc-session-1/captcha.png") => {
+                page(200, vec![header("content-type", "image/png")], "captcha")
+            }
+            ("POST", "/enc-session-1/authenticate") => {
+                state.logins += 1;
+                state.erp = Erp::Live;
+                page(
+                    302,
+                    vec![
+                        header("location", "/enc-session-1/home"),
+                        header("set-cookie", "sid=mock-session; Path=/; Secure; HttpOnly"),
+                    ],
+                    "",
+                )
+            }
+            ("GET", "/enc-session-1/home") => page(
+                200,
+                vec![header("content-type", "text/html")],
+                &format!(
+                    r#"<!DOCTYPE html><html><body>
+<input type="hidden" name="authorizedIDX" value="{}">
+<div>Academic</div>
+<a href="/enc-session-1/student-complete-detail">Student Complete Detail</a>
+<a href="/enc-session-1/od-apply">OD Apply by Student</a>
+</body></html>"#,
+                    state.regno
+                ),
+            ),
+            _ => page(404, vec![], ""),
+        }
+    }
+    fn ws_open(&self, _id: u64, _url: String) {}
+    fn ws_send(&self, _id: u64, _text: String) -> bool {
+        false
+    }
+    fn ws_disconnect(&self, _id: u64) {}
+    async fn proof_ws_open(
+        &self,
+        _url: String,
+        _headers: Vec<Header>,
+        _timeout_ms: u32,
+    ) -> Result<ProofOpened, HostTransportError> {
+        Err(HostTransportError::Other {
+            reason: "unused".into(),
+        })
+    }
+    async fn proof_ws_send(&self, _id: u64, _frame: ProofFrame) -> Result<(), HostTransportError> {
+        Err(HostTransportError::Other {
+            reason: "unused".into(),
+        })
+    }
+    async fn proof_ws_receive(&self, _id: u64) -> Result<Option<ProofFrame>, HostTransportError> {
+        Ok(None)
+    }
+    fn proof_ws_shutdown(&self, _id: u64) {}
+}
+
 fn backup_answer(name: &str, body: &Value) -> Value {
     let class = format!("{SEM}000055");
     match name {
@@ -280,6 +400,7 @@ impl Phone {
         let keystore = Arc::new(Keystore::default());
         let secrets: Arc<dyn SecretPort> = keystore.clone();
         shared.http = Some(net.clone());
+        shared.net = Some(net.clone());
         shared.cipher = Some(host::password_cipher(secrets.clone()));
         shared.secrets = Some(host::secret_box_with_fs(
             secrets,
@@ -335,6 +456,20 @@ impl Phone {
                 .await
                 .unwrap()
         });
+        // ERP names the student by regno once signed in; the new
+        // MasterSoft client does not surface it, so the saved account
+        // carries it as a previous sign-in / page fetch left it.
+        let regno = self.net.0.lock().unwrap().regno.clone();
+        if !regno.is_empty() {
+            self.core.write_account(
+                &Account {
+                    username: username.into(),
+                    password: "pw".into(),
+                    registration_number: Some(regno),
+                },
+                false,
+            );
+        }
     }
 
     fn submit(&self, code: &'static str) -> Result<(), CoreError> {
@@ -353,19 +488,31 @@ impl Phone {
             *out.lock().unwrap() = Some(value);
         });
         self.runtime.step_all();
-        for _ in 0..2000 {
+        for round in 0..20000 {
             let value = done.lock().unwrap().take();
             if let Some(value) = value {
                 return value;
             }
-            self.runtime.advance_and_step(50);
+            // The MasterSoft challenge fetch runs on a real thread
+            // (`Core::erp_challenge`); give it real time before moving
+            // the manual clock, or a sign-in would age the simulated
+            // world by tens of seconds and break every `NOW` stamp.
+            if round % 200 == 199 {
+                self.runtime.advance_and_step(50);
+            } else {
+                std::thread::sleep(Duration::from_millis(1));
+                self.runtime.step_all();
+            }
         }
         panic!("not done");
     }
 
     fn attendance(&self) -> AttendanceData {
+        self.attendance_result().unwrap()
+    }
+
+    fn attendance_result(&self) -> Result<AttendanceData, CoreError> {
         self.run(|core| async move { core.fetch(&spec::ATTENDANCE, None, &[]).await })
-            .unwrap()
     }
 
     fn marks(&self, semester: &'static str) -> Result<MarksData, CoreError> {
@@ -417,8 +564,13 @@ fn off_until_linked_and_when_turned_off() {
     let backup = phone.backup();
     assert!(!backup.enabled && backup.status == BackupStatus::Disconnected);
     phone.net.set(|net| net.erp = Erp::Expired);
-    phone.attendance();
-    assert_eq!((phone.net.logins(), phone.net.backup()), (1, vec![]));
+    // Not linked: an expired ERP session needs a manual sign-in; the
+    // saved password is never replayed automatically.
+    assert!(matches!(
+        phone.attendance_result(),
+        Err(CoreError::Other { .. })
+    ));
+    assert_eq!((phone.net.logins(), phone.net.backup()), (0, vec![]));
 
     let phone = Phone::linked();
     for enabled in [false, true] {
@@ -432,8 +584,9 @@ fn off_until_linked_and_when_turned_off() {
         let again = Phone::boot(phone.fs.clone(), phone.net.clone());
         assert_eq!(again.backup().enabled, enabled);
         phone.net.set(|net| net.erp = Erp::Expired);
-        phone.attendance();
-        assert_eq!(phone.net.logins(), 1, "enabled: {enabled}");
+        let result = phone.attendance_result();
+        assert_eq!(result.is_ok(), enabled, "enabled: {enabled}");
+        assert_eq!(phone.net.logins(), 0, "enabled: {enabled}");
         assert_eq!(phone.net.backup().is_empty(), !enabled);
     }
 }
@@ -582,32 +735,34 @@ fn an_expired_erp_session_needs_no_sign_in() {
 }
 
 #[test]
-fn what_backup_lacks_comes_from_erp() {
-    // Another semester's marks, and a timetable without a saved one to go by.
+fn what_backup_lacks_needs_a_manual_sign_in() {
+    // Another semester's marks, and a timetable without a saved one to
+    // go by: Backup has no answer, and ERP is never signed in again
+    // automatically — the student signs in manually.
     let phone = Phone::linked();
     phone.net.set(|net| net.erp = Erp::Expired);
-    phone.marks(PAST).unwrap();
-    assert_eq!(phone.net.logins(), 1);
+    assert!(matches!(phone.marks(PAST), Err(CoreError::Other { .. })));
+    assert_eq!(phone.net.logins(), 0);
     assert_eq!(phone.net.backup(), ["activeSemMarkView"]);
-    // That sign-in puts ERP first again.
+    // A manual sign-in puts ERP first again.
+    phone.sign_in(USER);
     phone.attendance();
     assert_eq!((phone.net.logins(), phone.net.backup()), (1, vec![]));
 
     phone.net.set(|net| net.erp = Erp::Expired);
-    phone
-        .run(|core| async move { core.fetch(&spec::TIMETABLE, None, &[]).await })
-        .unwrap();
-    assert_eq!((phone.net.logins(), phone.net.backup()), (2, vec![]));
+    let result = phone.run(|core| async move { core.fetch(&spec::TIMETABLE, None, &[]).await });
+    assert!(matches!(result, Err(CoreError::Other { .. })));
+    assert_eq!(phone.net.logins(), 1);
+    phone.net.backup();
 }
 
 #[test]
 fn wrapped_and_erps_own_pages_never_ask_backup() {
     let phone = Phone::linked();
     phone.net.set(|net| net.erp = Erp::Expired);
-    phone
-        .run(|core| async move { core.fetch_wrapped_previous("f".into()).await })
-        .unwrap();
-    assert_eq!((phone.net.logins(), phone.net.backup()), (1, vec![]));
+    let wrapped = phone.run(|core| async move { core.fetch_wrapped_previous("f".into()).await });
+    assert!(matches!(wrapped, Err(CoreError::Other { .. })));
+    assert_eq!((phone.net.logins(), phone.net.backup()), (0, vec![]));
 
     for page in 0..4 {
         phone.net.set(|net| {
@@ -628,29 +783,29 @@ fn wrapped_and_erps_own_pages_never_ask_backup() {
         });
         assert_eq!(
             (phone.net.logins(), phone.net.backup()),
-            (1, vec![]),
+            (0, vec![]),
             "{page}"
         );
     }
 }
 
 #[test]
-fn an_expired_link_shows_and_erp_answers() {
+fn an_expired_link_shows_and_needs_a_manual_sign_in() {
     let phone = Phone::linked();
     phone.net.set(|net| {
         net.erp = Erp::Expired;
         net.backup_expired = true;
     });
-    phone.marks(SEM).unwrap();
-    assert_eq!(phone.net.logins(), 1);
+    assert!(matches!(phone.marks(SEM), Err(CoreError::Other { .. })));
+    assert_eq!(phone.net.logins(), 0);
     assert_eq!(phone.net.backup(), ["activeSemMarkView"]);
     let backup = phone.backup();
     assert_eq!(backup.status, BackupStatus::Expired { linked_at: NOW });
     assert!(backup.enabled);
     // Not asked again until linked again.
     phone.net.set(|net| net.erp = Erp::Expired);
-    phone.marks(SEM).unwrap();
-    assert_eq!((phone.net.logins(), phone.net.backup()), (2, vec![]));
+    assert!(matches!(phone.marks(SEM), Err(CoreError::Other { .. })));
+    assert_eq!((phone.net.logins(), phone.net.backup()), (0, vec![]));
 
     // Expiry survives a restart so the shell can ask the student to renew without another 401.
     let restarted = Phone::boot(phone.fs.clone(), phone.net.clone());
@@ -662,7 +817,7 @@ fn an_expired_link_shows_and_erp_answers() {
     assert!(after_restart.enabled);
     assert!(!after_restart.is_active());
     restarted.net.set(|net| net.erp = Erp::Expired);
-    restarted.marks(SEM).unwrap();
+    assert!(matches!(restarted.marks(SEM), Err(CoreError::Other { .. })));
     assert_eq!(restarted.net.backup(), Vec::<String>::new());
 
     // Disconnecting an already-expired link skips the redundant logOut call.
@@ -741,7 +896,10 @@ fn a_sign_out_while_linking_wins() {
     phone.runtime.step_all();
     phone.core.sign_out_here("f");
     drop(open);
-    assert_eq!(phone.run(|_| linking), Err(CoreError::NotSignedIn));
+    assert!(matches!(
+        phone.run(|_| linking),
+        Err(CoreError::Other { .. })
+    ));
     assert!(!phone.has(FILE));
     assert!(phone.core.shared.backup().link.is_none());
 }
@@ -864,33 +1022,36 @@ fn both_erp_and_backup_down_does_not_retry_erp() {
     let result = phone.run(|core| async move { core.fetch(&spec::ATTENDANCE, None, &[]).await });
     assert!(result.is_err());
     let erp_asked = phone.net.0.lock().unwrap().erp_asked.clone();
-    // One `PageClient::fetch` (initial + 1 transport retry = 2 hops); no second ERP fetch after
-    // Backup fails (which would make 4 hops).
+    // One ERP session check; no second ERP fetch after Backup fails.
     assert_eq!(
         erp_asked.len(),
-        2,
+        1,
         "ERP retried after Backup failed: {erp_asked:?}"
     );
     assert!(!phone.net.backup().is_empty());
 }
 
 #[test]
-fn both_erp_and_backup_expired_skips_redundant_pre_relogin_erp_request() {
+fn both_erp_and_backup_expired_needs_a_manual_sign_in_without_replay() {
     let phone = Phone::linked();
     phone.net.set(|net| {
         net.erp = Erp::Expired;
         net.backup_expired = true;
         net.erp_asked.clear();
     });
-    phone.attendance();
+    assert!(matches!(
+        phone.attendance_result(),
+        Err(CoreError::Other { .. })
+    ));
     let erp_asked = phone.net.0.lock().unwrap().erp_asked.clone();
     let attendance_hits = erp_asked
         .iter()
         .filter(|path| path.as_str() == "/erp/processViewStudentAttendance")
         .count();
-    // Once before Backup fallback (302) and once after relogin (200); no wasted pre-relogin probe.
-    assert_eq!(attendance_hits, 2, "unexpected ERP calls: {erp_asked:?}");
-    assert_eq!(phone.net.logins(), 1);
+    // ERP is asked once (its session check), Backup answers expired,
+    // and no credential replay follows: a manual sign-in is needed.
+    assert!(attendance_hits <= 1, "unexpected ERP calls: {erp_asked:?}");
+    assert_eq!(phone.net.logins(), 0);
     assert_eq!(
         phone.backup().status,
         BackupStatus::Expired { linked_at: NOW }

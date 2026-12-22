@@ -134,6 +134,13 @@ impl Board {
     }
 
     /// `session` began a new challenge: an open prompt for it shows the new one.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "legacy OTP phase: MasterSoft sign-in has no emailed OTP, so nothing constructs it in production; kept for restored-session handling and tests"
+        )
+    )]
     pub(crate) fn challenged(&self, session: u64, message: &str, issued_at: u64) {
         // One locked update, not check-then-prompt: a close (cancel, signed
         // in, password rejected) landing between the check and the prompt

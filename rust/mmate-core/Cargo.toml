@@ -21,6 +21,10 @@ convex-client = { path = "../convex-client", optional = true }
 backup-proto = { path = "../backup-proto", optional = true }
 mmate-domain = { path = "../mmate-domain" }
 erp-analytics = { path = "../erp-analytics" }
+# The real MasterSoft ERP session client (manual captcha, one-permit
+# AttemptGate, host-pinned jar). No `reqwest` feature: the phone's NetPort
+# (OkHttp) is the transport, wired in `transport::ErpTransport`.
+erp-client = { path = "../erp-client" }
 page-client = { path = "../page-client" }
 mmate-shared = { path = "../mmate-shared" }
 # The ERP page registry, for its excluded payment menu labels: recent ERP pages refuse and
@@ -48,6 +52,9 @@ tracing-log = { version = "0.2", default-features = false, features = ["log-trac
 # Host tests have no app transport: page-client's reqwest one stands in (resolver 2 keeps this
 # feature out of the app build).
 page-client = { path = "../page-client", features = ["reqwest"] }
+# Scripted in-memory ERP transport for the login-dance tests (resolver 2 keeps
+# `test-util` out of the app build; it records requests).
+erp-client = { path = "../erp-client", features = ["test-util"] }
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "net", "io-util", "time", "sync"] }
 page-proof = { path = "../page-proof", features = ["fake-erp"] }
 

@@ -341,6 +341,14 @@ fn boot_core(
     });
     if route == Route::Proxy {
         core.set_feature_flags_for_test(mmate_domain::shell::FeatureFlags::all_enabled());
+        // `ensure_proxy` drops a proxy minted by another server, and
+        // `set_proxy_for_test` names `https://edge.sim` as its server:
+        // without this file the first fetch dropped the proxy and the
+        // whole workload silently went Direct (zero 304s).
+        fs.write_raw(
+            PathBuf::from("/sim").join(crate::remote::edge::SERVER_FILE),
+            b"https://edge.sim",
+        );
         core.shared
             .set_proxy_for_test("https://proxy.sim", clock.now_ms() / 1000);
     }

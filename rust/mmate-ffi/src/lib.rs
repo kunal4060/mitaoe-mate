@@ -17,6 +17,7 @@
 mod account;
 mod android_log;
 mod host;
+mod login;
 mod pages;
 mod remote;
 mod tools;
@@ -42,6 +43,10 @@ use mmate_domain::shell::OtpEntryView;
 pub use host::{
     AppEvents, BiometricProgress, CookiePort, LiveListener, NetPort, OtpEntryListener,
     PageListener, SecretPort, ShellListener, SystemPort,
+};
+pub use login::{
+    ErpLoginFlow, LoginCaptchaOutcome, LoginChallengeView, LoginFailureKind, LoginFetch,
+    LoginManualReason, LoginSubmitOutcome,
 };
 pub use pages::{ChangesAction, OutingAction};
 pub use remote::{BackupAction, ForwardingAction};
@@ -144,7 +149,7 @@ pub(crate) fn dir_is_usable(dir: &str) -> bool {
         && !dir.split('/').any(|part| part == "." || part == "..")
 }
 
-fn log_async_panic(reason: &str) {
+pub(crate) fn log_async_panic(reason: &str) {
     android_log::ensure_sink();
     let mut fields = HashMap::new();
     fields.insert("reason".to_owned(), reason.to_owned());
@@ -340,6 +345,11 @@ impl Core {
         android_log::ensure_sink();
         sanitize_dev_config(&mut config);
         let debuggable = config.dev.debuggable;
+        // The login exports ride the same host transport; recorded
+        // only for a core that actually starts (below, like the
+        // debuggable latch), so a failed boot cannot leave the
+        // login client pointed at a dead port.
+        let login_net = net.clone();
         let core = mmate_core::Core::new(
             flow,
             data_dir,
@@ -353,7 +363,16 @@ impl Core {
         // Only a core that actually started may open the bindings-side gate,
         // and only if no earlier core already closed it (see the latch).
         record_debuggable(debuggable);
+        login::record_net_port(login_net);
         Ok(Self(core))
+    }
+
+    /// The manual-captcha ERP login flow (see `login.rs`): wiring
+    /// for the Kotlin `LoginFlowGateway`, unreachable while the
+    /// Kotlin real-login gate is closed. `None` only before any
+    /// `Core` has started, which cannot happen through this handle.
+    pub fn login_flow(&self) -> Option<ErpLoginFlow> {
+        ErpLoginFlow::shared()
     }
 
     pub fn set_events(&self, events: Arc<dyn AppEvents>) {

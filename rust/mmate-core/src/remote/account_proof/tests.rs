@@ -717,7 +717,9 @@ async fn setup_scripted_erp(
         crate::Account {
             username: "22BCE0001".into(),
             password: "pw".into(),
-            registration_number: None,
+            // ERP named the student at sign-in; importing a cookie
+            // header clears the client's copy, not the account's.
+            registration_number: Some("22BCE0001".into()),
         },
     );
     let core = Core::for_test(&dir);

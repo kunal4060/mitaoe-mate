@@ -412,3 +412,71 @@ async fn an_html_proxy_outage_also_falls_back_to_direct() {
     assert_eq!(hops.urls.lock().unwrap().len(), 2);
     assert_eq!(skipped(&core), [Route::Proxy]);
 }
+
+/// A read-only page fetched through the proxy is cached by its
+/// ETag: the next hop revalidates with `If-None-Match`, and a `304`
+/// answers from the cached body instead of the network.
+#[tokio::test]
+async fn proxy_etag_revalidation_answers_from_cache() {
+    #[derive(Debug, Default)]
+    struct EtagHops {
+        seen: Mutex<Vec<Option<String>>>,
+    }
+    impl Transport for EtagHops {
+        fn send(&self, hop: Hop) -> HopFuture<'_> {
+            let validator = hop
+                .headers
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case("if-none-match"))
+                .map(|(_, value)| value.clone());
+            self.seen.lock().unwrap().push(validator.clone());
+            Box::pin(async move {
+                if validator.as_deref() == Some("\"abc\"") {
+                    Ok(HopResponse::whole(
+                        304,
+                        vec![("etag".into(), "\"abc\"".into())],
+                        hop.url,
+                        Vec::new(),
+                    ))
+                } else {
+                    Ok(HopResponse::whole(
+                        200,
+                        vec![("etag".into(), "\"abc\"".into())],
+                        hop.url,
+                        b"calendar".to_vec(),
+                    ))
+                }
+            })
+        }
+    }
+    let core = test_core("etag");
+    core.shared
+        .set_proxy_for_test(PROXY, core.shared.unix_now());
+    let hops = Arc::new(EtagHops::default());
+    let routed = Routed(hops.clone(), core.shared.clone());
+    let hop = || Hop {
+        method: "POST".into(),
+        url: format!("{DEFAULT_BASE_URL}/erp/processViewCalendar"),
+        headers: Vec::new(),
+        body: b"semesterSubId=AP1&_csrf=one".to_vec(),
+        timeout: std::time::Duration::from_secs(1),
+        connect_timeout: std::time::Duration::from_secs(1),
+        download_to: None,
+    };
+    let first = transport::with_flow("f".into(), routed.send(hop()))
+        .await
+        .unwrap();
+    assert_eq!(first.status, 200);
+    // A rotated CSRF token is the same page: same cache key.
+    let mut second_hop = hop();
+    second_hop.body = b"semesterSubId=AP1&_csrf=two".to_vec();
+    let second = transport::with_flow("f".into(), routed.send(second_hop))
+        .await
+        .unwrap();
+    assert_eq!(second.status, 200, "304 answered from cache");
+    assert_eq!(second.bytes().await.unwrap(), b"calendar");
+    assert_eq!(
+        hops.seen.lock().unwrap().as_slice(),
+        [None, Some("\"abc\"".to_owned())]
+    );
+}

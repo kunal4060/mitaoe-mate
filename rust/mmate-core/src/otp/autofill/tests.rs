@@ -13,8 +13,8 @@ use crate::Shared;
 use crate::events::SecretBox;
 use crate::gmail::SECRET_NAME;
 use crate::gmail::tests::{MemorySecrets, gmail_message_json, sample_sealed_json};
-use crate::host::NetPort;
 use crate::host::SystemPort;
+use crate::host::{NetPort, PlatformCleanup};
 use crate::remote::account_proof::{ProofFrame, ProofOpened};
 use crate::remote::consent;
 use crate::runtime::{Clock, ManualClock};
@@ -228,16 +228,6 @@ impl Lab {
         );
     }
 
-    /// ERP turns down the next code.
-    fn turns_down_code(&self) {
-        self.http.push_erp(
-            200,
-            "https://erp.mitaoe.ac.in/erp/validateSecurityOtp",
-            Vec::new(),
-            json!({ "status": "INVALID", "message": "Invalid OTP" }).to_string(),
-        );
-    }
-
     /// ERP mails a new code at `ISSUED + 180` when resend is called.
     pub(crate) fn resends(&self) {
         self.http.push_erp(
@@ -278,11 +268,6 @@ impl Lab {
             .runtime
             .spawn("f", async move { core.solve_otp("f", Some(ISSUED)).await })
     }
-
-    /// Waits for the solver's next wait between looks (its deadline and the interval).
-    fn until_waiting(&self) {
-        self.clock.wait_for_sleepers(2);
-    }
 }
 
 #[test]
@@ -297,68 +282,53 @@ fn a_solve_without_autofill_set_up_stops_at_once() {
     );
 }
 
+/// MasterSoft mails no OTP: the solver stops at once, without
+/// pulling Gmail for a code it could never submit. (It used to pull
+/// on a manual clock, have its submit refused locally, and hang
+/// background sync on the dead challenge.)
 #[tokio::test]
-async fn a_code_the_second_look_finds_is_sent_and_ends_the_solve() {
+async fn the_solver_never_pulls_or_submits_a_legacy_code() {
     let lab = Lab::new("second").await;
     lab.no_mail();
     lab.mail("m1", "123456");
     lab.takes_code();
-    let solve = lab.solve();
-    lab.until_waiting();
-    assert_eq!(lab.looks(), 1);
-    lab.clock.advance(3_000);
-    assert_eq!(solve.await, None);
-    assert_eq!(lab.sent(), (vec!["123456".to_owned()], 0));
-    assert_eq!(lab.looks(), 2);
+    assert_eq!(lab.solve().await, Some(PauseReason::OtpFailed));
+    assert_eq!(lab.looks(), 0, "no Gmail look for a code that cannot exist");
+    assert_eq!(lab.sent(), (vec![], 0), "nothing submitted or resent");
 }
 
+/// A code sitting in the inbox changes nothing: it is never sent,
+/// let alone sent again after a refusal.
 #[tokio::test]
-async fn a_code_erp_turned_down_is_never_sent_again() {
+async fn a_code_in_the_inbox_is_never_sent() {
     let lab = Lab::new("rejected").await;
     lab.mail("m1", "111111");
-    lab.turns_down_code();
-    // The same code in a newer mail, then the right one.
-    lab.mail("m2", "111111");
     lab.mail("m3", "222222");
     lab.takes_code();
-    let solve = lab.solve();
-    for _ in 0..2 {
-        lab.until_waiting();
-        lab.clock.advance(3_000);
-    }
-    assert_eq!(solve.await, None);
-    assert_eq!(
-        lab.sent(),
-        (vec!["111111".to_owned(), "222222".to_owned()], 0)
-    );
-}
-
-#[tokio::test]
-async fn gmail_refusing_stops_the_solve_and_has_settings_read_again() {
-    let lab = Lab::new("refused").await;
-    lab.gmail_refuses();
-    assert_eq!(
-        lab.solve().await,
-        Some(PauseReason::GmailRefused {
-            code: Some("forbidden".into())
-        })
-    );
-    assert_eq!(lab.cleanups(), [PlatformCleanup::MailSourcesChanged]);
+    assert_eq!(lab.solve().await, Some(PauseReason::OtpFailed));
     assert_eq!(lab.sent(), (vec![], 0));
 }
 
+/// Gmail's standing is not even consulted, so a refusal there is
+/// not reported (and settings are not told to re-read) for a solve
+/// that was never going to look.
 #[tokio::test]
-async fn no_code_before_the_resent_one_expires_too_stops_the_solve() {
+async fn gmail_refusing_is_not_consulted_by_the_solver() {
+    let lab = Lab::new("refused").await;
+    lab.gmail_refuses();
+    assert_eq!(lab.solve().await, Some(PauseReason::OtpFailed));
+    assert_eq!(lab.looks(), 0);
+    assert!(lab.cleanups().is_empty());
+    assert_eq!(lab.sent(), (vec![], 0));
+}
+
+/// No resend is asked for either, however old the legacy challenge
+/// is: the answer is the same immediate stop, not a new round.
+#[tokio::test]
+async fn the_solver_never_resends_a_legacy_code() {
     let lab = Lab::new("expired").await;
     lab.resends();
-    // Gmail has no answer: every look fails as offline, which is worth another.
-    let solve = lab.solve();
-    lab.until_waiting();
-    lab.clock.advance(180_000);
-    lab.until_waiting();
-    assert_eq!(lab.sent(), (vec![], 1), "one new code asked for");
-    lab.clock.advance(180_000);
-    assert_eq!(solve.await, Some(PauseReason::NoCode));
-    assert_eq!(lab.sent(), (vec![], 1));
+    assert_eq!(lab.solve().await, Some(PauseReason::OtpFailed));
+    assert_eq!(lab.sent(), (vec![], 0), "no new code asked for");
     assert!(lab.cleanups().is_empty());
 }

@@ -1,21 +1,19 @@
 //! OTP auto-fill's I/O: the student's pick as settings, forwarding and Gmail have it
 //! ([`Core::autofill_state`]), one look at the source in use ([`Core::pull_otp`]), the wait
-//! between looks ([`Wake`]), and background sync's solver ([`Core::solve_otp`]) over
-//! [`mmate_domain::policy::otp_autofill`]'s rules. The OTP sheet's auto-fill is
-//! [`crate::otp::entry`]'s. Never logs a code.
+//! between looks ([`Wake`]), and background sync's answer to a legacy OTP challenge
+//! ([`Core::solve_otp`]: MasterSoft mails no code, so it stops at once instead of
+//! pulling mail for one). The OTP sheet's auto-fill is [`crate::otp::entry`]'s.
+//! Never logs a code.
 
 use std::sync::Arc;
 
 use tracing::{info, warn};
 
 use crate::Core;
-use crate::host::PlatformCleanup;
 use crate::remote::backend::LiveListener;
 use mmate_domain::gmail::{GmailError, GmailOtp};
-use mmate_domain::policy::otp_autofill::{
-    AutofillState, PullFailure, Solve, SolveEffect, SolveEvent, next,
-};
-use mmate_domain::policy::problem::{CoreError, ForwardingOffKind};
+use mmate_domain::policy::otp_autofill::{AutofillState, Solve};
+use mmate_domain::policy::problem::CoreError;
 use mmate_domain::policy::settings_rows::OtpSource;
 use mmate_domain::policy::sync_health::PauseReason;
 use mmate_domain::server::{LiveError, LiveTopic};
@@ -36,10 +34,7 @@ pub(crate) enum PullError {
     /// Gmail refused for good (not a network failure).
     Gmail(GmailError),
     /// The forwarding address is gone.
-    ForwardingOff {
-        kind: ForwardingOffKind,
-        reason: String,
-    },
+    ForwardingOff { reason: String },
 }
 
 impl Core {
@@ -74,8 +69,8 @@ impl Core {
         match source {
             OtpSource::Forwarding => match self.fetch_forwarded_otp(flow.into(), since).await {
                 Ok(code) => Ok(code.map(|code| Pulled { code, gmail: None })),
-                Err(CoreError::ForwardingOff { kind, reason }) => {
-                    Err(PullError::ForwardingOff { kind, reason })
+                Err(CoreError::ForwardingOff { reason, .. }) => {
+                    Err(PullError::ForwardingOff { reason })
                 }
                 Err(error) => {
                     warn!(error = error.kind(), "otp pull failed");
@@ -105,121 +100,30 @@ impl Core {
         }
     }
 
-    /// Gets ERP's pending OTP, mailed at `issued_at` (unix seconds; None: unknown), accepted
-    /// with nobody watching (background sync), from the auto-fill in use. None when it worked,
-    /// else why not, so the run can stop quietly and show it.
+    /// Background sync's answer to a pending legacy OTP challenge.
+    /// MasterSoft sign-in has no emailed OTP — the student signs in
+    /// manually with the captcha — so there is no code to pull from
+    /// Gmail/forwarding, submit, or resend, and this must not go
+    /// looking for one: the old solver loop pulled mail for minutes
+    /// and then had its submit/resend refused locally, which is how
+    /// background sync hung on a challenge nobody could answer.
+    /// `issued_at` is the legacy challenge's stamp, kept for the
+    /// caller's shape. None never happens any more (nothing is
+    /// solved); the pause reason is why the run stops, with the
+    /// not-set-up answer preserved for a student who never set
+    /// auto-fill up.
     pub(crate) async fn solve_otp(
         self: &Arc<Self>,
         flow: &str,
         issued_at: Option<u64>,
     ) -> Option<PauseReason> {
         let clock = self.shared.runtime.clock().clone();
-        let now = move || u64::try_from(clock.now_ms() / 1000).unwrap_or(0);
-        let (mut solve, mut effect) =
-            match Solve::start(&self.autofill_state(flow), issued_at, now()) {
-                Ok(started) => started,
-                Err(why) => return Some(why),
-            };
-        let source = solve.source();
-        let wake = Wake::new(self, flow, source);
-        // Gmail messages already read, and the last one, tidied once ERP takes a code.
-        let mut read = Vec::new();
-        let mut gmail = None;
-        loop {
-            let deadline = solve.deadline();
-            let event = match effect {
-                SolveEffect::Done { why } => return why,
-                SolveEffect::Resend => match self.resend_otp(flow.into()).await {
-                    Ok(sent_at) => {
-                        info!("otp resent");
-                        SolveEvent::Resent {
-                            sent_at,
-                            now: now(),
-                        }
-                    }
-                    Err(error) => {
-                        warn!(error = error.kind(), "otp resend failed");
-                        SolveEvent::ResendFailed
-                    }
-                },
-                SolveEffect::Pull { since, after_ms } => {
-                    let look = async {
-                        if after_ms > 0 {
-                            wake.next(self, after_ms).await;
-                        }
-                        self.pull_otp(flow, source, since, &read).await
-                    };
-                    match self.before(deadline, look).await {
-                        None => SolveEvent::Expired,
-                        Some(Ok(pulled)) => SolveEvent::Pulled {
-                            code: pulled.map(|pulled| {
-                                if let Some(otp) = pulled.gmail {
-                                    read.push(otp.message_id.clone());
-                                    gmail = Some(otp);
-                                }
-                                pulled.code
-                            }),
-                        },
-                        Some(Err(error)) => SolveEvent::PullFailed(self.pull_failure(flow, error)),
-                    }
-                }
-                SolveEffect::Submit { code } => {
-                    match self
-                        .before(deadline, self.submit_otp(flow.into(), code))
-                        .await
-                    {
-                        None => SolveEvent::Expired,
-                        Some(Ok(())) => {
-                            // The app's prompt for the same sign-in, if open, closes by itself.
-                            info!(source = ?source, "otp accepted");
-                            if let Some(otp) = gmail.take() {
-                                self.gmail_tidy_up(flow.into(), otp).await;
-                            }
-                            SolveEvent::Accepted
-                        }
-                        Some(Err(CoreError::OtpRejected { .. })) => {
-                            info!("otp turned down");
-                            SolveEvent::Rejected
-                        }
-                        Some(Err(error)) => {
-                            warn!(error = error.kind(), "otp submit failed");
-                            SolveEvent::SubmitFailed
-                        }
-                    }
-                }
-            };
-            (solve, effect) = next(solve, event);
+        let now = u64::try_from(clock.now_ms() / 1000).unwrap_or(0);
+        if let Err(why) = Solve::start(&self.autofill_state(flow), issued_at, now) {
+            return Some(why);
         }
-    }
-
-    /// `work`'s output, or None once `deadline` (unix seconds) passes first.
-    async fn before<T>(&self, deadline: u64, work: impl Future<Output = T>) -> Option<T> {
-        let deadline_ms = i64::try_from(deadline.saturating_mul(1000)).unwrap_or(i64::MAX);
-        // Saturating: a deadline at i64::MAX against a negative clock
-        // reading must not overflow the subtraction.
-        let left =
-            u64::try_from(deadline_ms.saturating_sub(self.shared.runtime.now_ms())).unwrap_or(0);
-        if left == 0 {
-            return None;
-        }
-        self.shared.runtime.timeout(left, work).await.ok()
-    }
-
-    fn pull_failure(&self, flow: &str, error: PullError) -> PullFailure {
-        if !matches!(error, PullError::Retry) {
-            // The address is gone or Google refused: settings show it.
-            self.platform_cleanup(PlatformCleanup::MailSourcesChanged);
-        }
-        match error {
-            PullError::Retry => PullFailure::Retry,
-            PullError::ForwardingOff { kind, .. } => PullFailure::ForwardingOff { kind },
-            PullError::Gmail(error) => PullFailure::GmailRefused {
-                code: error.id(),
-                reconnect: self
-                    .gmail_account(flow.into())
-                    .is_some_and(|account| account.needs_reconnect),
-            },
-        }
+        info!("legacy otp challenge cannot be auto-filled; manual sign-in needed");
+        Some(PauseReason::OtpFailed)
     }
 }
 

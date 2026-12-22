@@ -156,6 +156,7 @@ pub use remote::backend::{LiveListener, LiveWatch};
 pub use remote::consent::{ConsentAnswer, ConsentAsk};
 pub use remote::edge::default_server;
 pub use remote::keys::pair_code;
+pub use session::{LoginChallengeFetch, LoginChallengeView};
 pub use settings::SettingsStore;
 pub use shell::{ShellListener, ShellView, ShellWatch, shell_boot};
 pub use store::account::{Opening, PasswordCipher, Sealing};
@@ -225,6 +226,13 @@ pub(crate) enum SessionPhase {
     /// Normal session (signed in or restored cookies ready to validate/relogin).
     Active,
     /// ERP accepted the password and is waiting for the emailed security OTP.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "legacy OTP phase: MasterSoft sign-in has no emailed OTP, so nothing constructs it in production; kept for restored-session handling and tests"
+        )
+    )]
     AwaitingOtp {
         message: String,
         challenge_id: u64,
@@ -238,7 +246,22 @@ pub(crate) enum SessionPhase {
 }
 
 struct Session {
+    /// Legacy page-fetch client. It is built WITHOUT credentials
+    /// (`with_session`, never `with_credentials`): a real password must
+    /// never enter the legacy client, whose login auto-solves captchas and
+    /// replays credentials. Sign-in is [`Session::erp`]'s alone; this
+    /// client only fetches pages on cookies a real sign-in established
+    /// (until the fetch path moves to `erp-client` too).
     client: PageClient,
+    /// The real MasterSoft ERP client (manual captcha, one-permit
+    /// `AttemptGate`, host-pinned jar), for every non-demo account with a
+    /// transport. None for the demo account (it never touches ERP) and on
+    /// a host with no `NetPort` (tests that never sign in for real).
+    erp: Option<erp_client::ErpClient<transport::ErpTransport>>,
+    /// When ERP last accepted this session's sign-in (unix seconds), for
+    /// `ensure_fresh_session`'s age check — the legacy client's
+    /// `logged_in_at` is never set now that it holds no credentials.
+    erp_signed_in_at: Option<u64>,
     /// The client's cookies: the shared store's (the web view's) once this session is installed.
     cookies: Arc<store::cookies::SessionCookies>,
     account: Account,
@@ -246,6 +269,13 @@ struct Session {
     logins: u64,
     phase: SessionPhase,
     /// Monotonic id for OTP challenges on this slot so stale submissions are rejected.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "legacy OTP phase: MasterSoft sign-in has no emailed OTP, so nothing constructs it in production; kept for restored-session handling and tests"
+        )
+    )]
     next_challenge: u64,
     /// The OTP prompt every session shares ([`Shared::otp`]) and this session's id on it.
     otp: Arc<otp::Board>,
@@ -253,11 +283,28 @@ struct Session {
 }
 
 impl Session {
-    /// A client for `account` whose hops go through `shared`'s routes.
+    /// A session for `account`: the legacy page client without credentials
+    /// (see [`Session::client`]) and, for a real account, the MasterSoft
+    /// `erp-client` on the phone's transport, pinned to
+    /// `https://mitaoe.mastersofterp.in` by construction. The attempt gate
+    /// a previous session left in `Shared` (sign-out harvests it) is
+    /// restored into the new client, so signing out and back in never
+    /// resets the credential budget or a cooldown.
     fn new(account: Account, shared: &Arc<Shared>) -> Result<Self, CoreError> {
-        let username =
+        Self::build(account, shared, true)
+    }
+
+    /// [`Session::new`], optionally leaving `Shared`'s harvested gate where
+    /// it is: [`Session::restart`] carries its own client (and gate) over,
+    /// so building its replacement must not consume the slot's gate into a
+    /// client that then drops.
+    fn build(account: Account, shared: &Arc<Shared>, take_gate: bool) -> Result<Self, CoreError> {
+        // Local shape check only; neither value is handed to the legacy
+        // client (the password goes to `erp-client` at submit time, from
+        // `account`, and nowhere else).
+        let _username =
             Username::parse(&account.username).map_err(|_| CoreError::InvalidCredentials)?;
-        let password = Password::parse(account.password.expose())
+        let _password = Password::parse(account.password.expose())
             .map_err(|_| CoreError::InvalidCredentials)?;
         let clock = shared.runtime.erp_clock();
         let cookies = store::cookies::SessionCookies::new(clock.clone());
@@ -265,9 +312,34 @@ impl Session {
             .config(dev::erp_config(shared))
             .transport(transport::current(shared)?)
             .cookie_store(cookies.clone())
-            .clock(clock);
+            .clock(clock)
+            .with_session(&page_client::SessionState {
+                cookies: String::new(),
+                csrf_token: None,
+                registration_number: account.registration_number.clone(),
+                otp_issued_at: None,
+                logged_in_at: None,
+            })?;
+        let erp = if demo::is(&account) {
+            None
+        } else {
+            transport::erp_transport(shared).map(|transport| {
+                let config = erp_client::ErpClientConfig::default();
+                match take_gate.then(|| shared.take_erp_gate()).flatten() {
+                    Some(gate) => erp_client::ErpClient::restore(
+                        transport,
+                        config,
+                        erp_proto::login_flow::LoginFlow::from_gate(gate),
+                        erp_client::CookieJar::new(erp_proto::ERP_HOST),
+                    ),
+                    None => erp_client::ErpClient::new(transport, config),
+                }
+            })
+        };
         Ok(Self {
-            client: client.with_credentials(username, password)?,
+            client,
+            erp,
+            erp_signed_in_at: None,
             cookies,
             account,
             logins: 0,
@@ -283,6 +355,8 @@ impl Session {
         let otp = Arc::new(otp::Board::default());
         Self {
             client,
+            erp: None,
+            erp_signed_in_at: None,
             cookies: store::cookies::SessionCookies::new(Arc::new(page_client::SystemClock)),
             account,
             logins: 0,
@@ -317,6 +391,13 @@ impl Session {
     }
 
     /// ERP wants the code it mailed at `sent_at` (unix seconds).
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "legacy OTP phase: MasterSoft sign-in has no emailed OTP, so nothing constructs it in production; kept for restored-session handling and tests"
+        )
+    )]
     pub(crate) fn begin_otp(&mut self, message: String, sent_at: u64) -> u64 {
         self.next_challenge = self.next_challenge.saturating_add(1);
         let challenge_id = self.next_challenge;
@@ -327,18 +408,6 @@ impl Session {
             sent_at,
         };
         challenge_id
-    }
-
-    /// ERP mailed a new code for the same challenge at `at` (unix seconds): an open prompt
-    /// shows when, so auto-fill waits for that mail.
-    pub(crate) fn otp_resent(&mut self, at: u64) {
-        if let SessionPhase::AwaitingOtp {
-            message, sent_at, ..
-        } = &mut self.phase
-        {
-            *sent_at = at;
-            self.otp.challenged(self.otp_session, message, at);
-        }
     }
 
     /// When the pending challenge's code was mailed (unix seconds); None with none pending.
@@ -365,6 +434,13 @@ impl Session {
         self.otp.close(self.otp_session);
     }
 
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "legacy OTP phase: MasterSoft sign-in has no emailed OTP, so nothing constructs it in production; kept for restored-session handling and tests"
+        )
+    )]
     pub(crate) fn mark_password_rejected(&mut self) {
         page_client::session::CookieStore::clear(self.cookies.as_ref());
         self.phase = SessionPhase::PasswordRejected;
@@ -384,7 +460,8 @@ impl Session {
     /// The epoch bump also invalidates a synchronous [`Core::current`] restore still
     /// waiting to activate.
     fn restart(&mut self, shared: &Arc<Shared>) -> Result<(), CoreError> {
-        let fresh = Self::new(self.account.clone(), shared)?.rejected(self.is_password_rejected());
+        let mut fresh = Self::build(self.account.clone(), shared, self.erp.is_none())?
+            .rejected(self.is_password_rejected());
         shared.session_epoch.fetch_add(1, Ordering::Release);
         if self.cookies.is_shared() {
             fresh.cookies.activate(&shared.cookies, true);
@@ -392,6 +469,20 @@ impl Session {
         self.client = fresh.client;
         self.cookies = fresh.cookies;
         self.phase = fresh.phase;
+        self.erp_signed_in_at = None;
+        // The ERP client carries over (its jar/menu/pending challenge
+        // cleared locally): a restart must not reset the attempt gate's
+        // budget or cooldown. The fresh session's client — built only to
+        // prove the transport still constructs — drops; if this session
+        // had none (demo, or no transport at build time), the fresh one
+        // takes its place.
+        match self.erp.take() {
+            Some(mut erp) => {
+                erp.sign_out_local();
+                self.erp = Some(erp);
+            }
+            None => self.erp = fresh.erp.take(),
+        }
         // An open prompt stays: a fresh sign-in under it follows, or the caller closes it.
         self.otp.touch();
         Ok(())
@@ -522,6 +613,29 @@ struct Shared {
     dev: Option<mmate_domain::dev::DevConfig>,
     /// Without one (host tests), page-client's own.
     http: Option<Arc<dyn page_client::client::Transport>>,
+    /// The phone's network port, for the real ERP client's transport
+    /// ([`transport::ErpTransport`]). The legacy client reaches it through
+    /// `http`; the ERP client needs the port itself so its one-hop,
+    /// no-redirect, no-cookie-store contract is the adapter's, not the
+    /// legacy hop shape's. None on a host with no platform.
+    net: Option<Arc<dyn NetPort>>,
+    /// Scripted ERP transport for host tests (records requests; test-only).
+    #[cfg(test)]
+    erp_test_transport: Option<Arc<erp_client::mock::ScriptedTransport>>,
+    /// A sign-in between its captcha challenge and its submit: the session
+    /// (account + ERP client with the pending challenge and the attempt
+    /// gate) that is not installed yet — installing it would read as
+    /// signed in before ERP accepted anything. Reused across challenge
+    /// re-fetches so a wrong captcha cannot reset the gate by starting
+    /// over. Taken (and installed) on a successful submit; dropped on
+    /// sign-out.
+    pending_login: Mutex<Option<Arc<Slot>>>,
+    /// The attempt gate harvested from the last ERP client (sign-out, a
+    /// replaced pending sign-in), serialised: the next real session
+    /// restores it, so the credential budget and any cooldown survive
+    /// sign-out/sign-in within the process. (Across process death it does
+    /// not yet — persisting it sealed is the cache layer's to add.)
+    erp_gate: Mutex<Option<String>>,
     /// The shared cookie store and which session's cookies it holds.
     cookies: store::cookies::Shared,
     #[cfg(feature = "remote-server")]
@@ -616,6 +730,38 @@ impl Shared {
         self
     }
 
+    /// Takes the harvested attempt gate, if one was left (see
+    /// [`Shared::erp_gate`]). An unreadable slot is dropped, never guessed.
+    fn take_erp_gate(&self) -> Option<erp_proto::auth::AttemptGate> {
+        let saved = self
+            .erp_gate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()?;
+        serde_json::from_str(&saved).ok()
+    }
+
+    /// Leaves `gate` for the next real session (see [`Shared::erp_gate`]),
+    /// answering the saved form it left, if it could save one.
+    fn keep_erp_gate(&self, gate: &erp_proto::auth::AttemptGate) -> Option<String> {
+        let saved = serde_json::to_string(gate).ok()?;
+        *self.erp_gate.lock().unwrap_or_else(PoisonError::into_inner) = Some(saved.clone());
+        Some(saved)
+    }
+
+    /// Drops the harvested gate only while it is still exactly the
+    /// `saved` form a caller left: the insurance copy a
+    /// login-challenge fetch leaves in case its client is lost (see
+    /// `session.rs`), taken back once the client returns, so no stale
+    /// snapshot can seed a second client beside the live one. A
+    /// different gate kept meanwhile stays.
+    fn clear_erp_gate_if(&self, saved: &str) {
+        let mut slot = self.erp_gate.lock().unwrap_or_else(PoisonError::into_inner);
+        if slot.as_deref() == Some(saved) {
+            *slot = None;
+        }
+    }
+
     /// Constructs a `Shared` with zero spawned runtime threads, wired directly to `fs` and
     /// `runtime` for deterministic single-threaded tests.
     #[cfg(test)]
@@ -637,6 +783,11 @@ impl Shared {
             regno_ask: futures::lock::Mutex::default(),
             dev: None,
             http: None,
+            net: None,
+            #[cfg(test)]
+            erp_test_transport: None,
+            pending_login: Mutex::default(),
+            erp_gate: Mutex::default(),
             cookies: store::cookies::Shared::default(),
             #[cfg(feature = "remote-server")]
             convex: None,
@@ -695,6 +846,7 @@ impl Shared {
             },
             dev: Some(config.dev),
             http: Some(Arc::new(transport::NetTransport(net.clone()))),
+            net: Some(net.clone()),
             cookies: store::cookies::Shared::new(cookies),
             #[cfg(feature = "remote-server")]
             convex: Some(host::convex_network(net.clone(), ws.clone())),
