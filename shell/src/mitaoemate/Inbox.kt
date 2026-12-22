@@ -763,6 +763,7 @@ private fun labelOf(kind: ErpInboxKind): String = when (kind) {
 }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
 private fun shapeOf(kind: ErpInboxKind): Shape = when (kind) {
     ErpInboxKind.ATTENDANCE -> MaterialShapes.Cookie9Sided.toShape()
     ErpInboxKind.NOTICES -> MaterialShapes.Flower.toShape()
