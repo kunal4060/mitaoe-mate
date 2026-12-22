@@ -49,7 +49,7 @@ struct StoredRecent {
 /// same page stored under a drifted title ("Online Payments", "Pay Fees Online", a
 /// payment section with a plain title) or a payment URL under a renamed title. Erring
 /// wide only ever costs a recent-page shortcut, never a read-only fees page, whose
-/// labels ("Fees Details") name no payment.
+/// labels ("Fees Details", the amount-due heading "Fees Payable") name no payment action.
 fn is_payment_page(page: &VtopRecentPage) -> bool {
     fn norm(text: &str) -> String {
         text.chars()
@@ -80,7 +80,15 @@ fn is_payment_page(page: &VtopRecentPage) -> bool {
         // carry no camel-case boundary for the standalone-word check below
         // to split on, and no "online"/"fee" for the substring check after
         // it, so they need their own entries, as in the Kotlin/JS lists.
-        // "Payroll"/"Payable" stay: information, not an action.
+        // "Payroll"/"Payable" stay: information, not an action. So does an
+        // amount-due heading ending exactly in "...payable" after a
+        // fee/bill/hostel/online prefix ("Fees Payable", "Bill Payable"),
+        // mirroring the Kotlin guard's PAYABLE_PREFIXES: only that exact
+        // ending is exempt from the prefix rule below ("feespay" itself,
+        // and "feespaynow", still block), and the standalone-word and
+        // payment/checkout checks still apply ("Pay Fees Payable" blocks).
+        const PAYABLE_PREFIXES: &[&str] =
+            &["feepay", "feespay", "onlinepay", "hostelpay", "billpay"];
         const PAY_LABELS: &[&str] = &[
             "pay",
             "paynow",
@@ -107,12 +115,23 @@ fn is_payment_page(page: &VtopRecentPage) -> bool {
             "gpay",
             "googlepay",
         ];
+        // The exact amount-due headings above ("feespayable" and friends):
+        // exempt from the prefix rule, and from the pay+fee/online
+        // substring net at the end, which the Kotlin guard does not have
+        // and which would otherwise re-block exactly those headings.
+        let payable_heading = PAYABLE_PREFIXES
+            .iter()
+            .any(|prefix| label.strip_prefix(prefix) == Some("able"));
         if PAY_LABELS.contains(&label.as_str())
             || PAY_LABELS
                 .get(1..)
                 .unwrap_or_default()
                 .iter()
-                .any(|prefix| label.starts_with(prefix))
+                .any(|prefix| {
+                    label.starts_with(prefix)
+                        && !(PAYABLE_PREFIXES.contains(prefix)
+                            && label.strip_prefix(prefix) == Some("able"))
+                })
         {
             return true;
         }
@@ -167,7 +186,9 @@ fn is_payment_page(page: &VtopRecentPage) -> bool {
         // boundary to split on and no "pay" for the check after it.
         label.contains("payment")
             || label.contains("checkout")
-            || (label.contains("pay") && (label.contains("online") || label.contains("fee")))
+            || (!payable_heading
+                && label.contains("pay")
+                && (label.contains("online") || label.contains("fee")))
     }
     if is_payment_label(&page.title) || is_payment_label(&page.section) {
         return true;

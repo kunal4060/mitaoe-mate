@@ -35,16 +35,22 @@ class StagedFileNameTest {
         assertEquals("a_b.pdf", stagedCourseFileName("a\uDC00b.pdf"))
     }
 
-    private fun String.replaceUnpairedForTest(): String = buildString {
-        var i = 0
-        while (i < length) {
-            val c = this@replaceUnpairedForTest[i]
-            if (c.isHighSurrogate() && i + 1 < length && this@replaceUnpairedForTest[i + 1].isLowSurrogate()) {
-                append(c); append(this@replaceUnpairedForTest[i + 1]); i += 2
-            } else if (c.isSurrogate()) {
-                append('_'); i++
-            } else {
-                append(c); i++
+    private fun String.replaceUnpairedForTest(): String {
+        // Named source: bare `length` inside buildString is the builder's
+        // length (0 at first), so this helper returned "" for every input and
+        // could never verify the emoji name had no split surrogate pair.
+        val source = this
+        return buildString {
+            var i = 0
+            while (i < source.length) {
+                val c = source[i]
+                if (c.isHighSurrogate() && i + 1 < source.length && source[i + 1].isLowSurrogate()) {
+                    append(c); append(source[i + 1]); i += 2
+                } else if (c.isSurrogate()) {
+                    append('_'); i++
+                } else {
+                    append(c); i++
+                }
             }
         }
     }

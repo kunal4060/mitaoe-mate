@@ -256,6 +256,12 @@ fn pay_word_and_gateway_url_variants_are_payment_pages() {
         titled("https://erp/amazonpay", "Receipt", "Academic"),
         titled("https://erp/autopay", "Receipt", "Academic"),
         titled("https://erp/login?next=/applepay", "Receipt", "Academic"),
+        // The "...payable" exemption is only the exact amount-due heading:
+        // the bare prefix, any other suffix, and a standalone "pay" word
+        // in front of it all still block (mirrors the Kotlin guard).
+        titled("v", "FeesPayNow", "Academic"),
+        titled("w", "feespay", "Academic"),
+        titled("x", "Pay Fees Payable", "Academic"),
     ] {
         assert!(is_payment_page(&page), "{page:?}");
     }
@@ -266,6 +272,12 @@ fn pay_word_and_gateway_url_variants_are_payment_pages() {
         titled("paying-guest", "Paying Guest", "Academic"),
         titled("fees", "Fees Details", "Academic"),
         titled("https://erp/display/company", "Display", "Academic"),
+        // Amount-due headings: read-only information, not a pay action.
+        // The "feespay" prefix (and the pay+fee substring net) used to
+        // purge "Fees Payable" from recents; the Kotlin guard allows it.
+        titled("due1", "Fees Payable", "Academic"),
+        titled("due4", "Hostel Payable", "Academic"),
+        titled("due5", "Bill Payable", "Academic"),
     ] {
         assert!(!is_payment_page(&page), "{page:?}");
     }

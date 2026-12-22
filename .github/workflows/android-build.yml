@@ -158,3 +158,16 @@ jobs:
         run: python3 scripts/check-kotlin-tests.py
       - name: Test
         run: bash scripts/ci-annotate.sh kotlin-test ./kotlin test
+      # Manual-only ColorTables regen: REGEN_COLORS rewrites ColorTables.kt
+      # from materialkolor; upload it so it can be reviewed and committed.
+      # Never on push, or the tablesMatchMaterialkolor stale check is masked.
+      - name: Regen ColorTables (manual only)
+        if: github.event_name == 'workflow_dispatch' && always()
+        run: REGEN_COLORS=1 ./kotlin test -m design
+      - name: Upload regenerated ColorTables
+        if: github.event_name == 'workflow_dispatch' && always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: colortables-regen
+          path: design/src/mitaoemate/ui/ColorTables.kt
+          if-no-files-found: error

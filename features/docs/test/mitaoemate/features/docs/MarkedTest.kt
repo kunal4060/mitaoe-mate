@@ -11,7 +11,8 @@ class MarkedTest {
 
     @Test
     fun highlightsEveryCaseInsensitiveMatch() {
-        assertEquals(listOf(0 to 3, 8 to 11), spans("Fee due, FEE paid", "fee"))
+        // "Fee due, FEE paid": the second FEE starts at 9 (comma at 7, space at 8).
+        assertEquals(listOf(0 to 3, 9 to 12), spans("Fee due, FEE paid", "fee"))
     }
 
     @Test

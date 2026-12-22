@@ -641,7 +641,9 @@ class VtopCookiesTest {
         val erp = "https://mitaoe.mastersofterp.in/"
         jar.setCookies(erp, listOf("a=1; Path=/"))
         // "-+5" is not a negative Max-Age: rewriting it to Max-Age=0 deleted
-        // the live cookie; left as sent, HttpCookie.parse drops the header.
+        // the live cookie, and leaving it to HttpCookie.parse is no guard
+        // either — a runtime that ignores the bad attribute stores "a=" as a
+        // session cookie over the live one. The jar refuses it itself.
         assertTrue(jar.setCookies(erp, listOf("a=; Path=/; Max-Age=-+5")).isEmpty())
         assertEquals("a=1", jar.cookie(erp))
         // A Unicode letter is not an RFC 7230 token character, so a read-back

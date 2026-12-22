@@ -92,23 +92,29 @@ internal fun stagedCourseFileName(file: String): String {
     return truncated.ifBlank { "document" } + suffix
 }
 
-private fun String.replaceUnpairedSurrogates(): String = buildString(length) {
-    var i = 0
-    while (i < length) {
-        val c = this@replaceUnpairedSurrogates[i]
-        when {
-            c.isHighSurrogate() && i + 1 < length && this@replaceUnpairedSurrogates[i + 1].isLowSurrogate() -> {
-                append(c)
-                append(this@replaceUnpairedSurrogates[i + 1])
-                i += 2
-            }
-            c.isSurrogate() -> {
-                append('_')
-                i++
-            }
-            else -> {
-                append(c)
-                i++
+private fun String.replaceUnpairedSurrogates(): String {
+    // Named source: inside buildString, bare `length` is the builder's length
+    // (0 before anything is appended), so the loop never ran, every name came
+    // back empty, and stagedCourseFileName fell back to "document" for all.
+    val source = this
+    return buildString(source.length) {
+        var i = 0
+        while (i < source.length) {
+            val c = source[i]
+            when {
+                c.isHighSurrogate() && i + 1 < source.length && source[i + 1].isLowSurrogate() -> {
+                    append(c)
+                    append(source[i + 1])
+                    i += 2
+                }
+                c.isSurrogate() -> {
+                    append('_')
+                    i++
+                }
+                else -> {
+                    append(c)
+                    i++
+                }
             }
         }
     }

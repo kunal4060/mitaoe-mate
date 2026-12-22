@@ -335,7 +335,8 @@ object VtopCookies : CookiePort {
                 entries.values.removeAll { it.expired(now) }
                 for (header in headers) {
                     if (header.length > MAX_HEADER_CHARS) continue
-                    val parsed = runCatching { HttpCookie.parse(clampMaxAge(header)) }.getOrNull() ?: continue
+                    val clamped = clampMaxAge(header) ?: continue
+                    val parsed = runCatching { HttpCookie.parse(clamped) }.getOrNull() ?: continue
                     for (c in parsed) {
                         val name = c.name?.trim().orEmpty()
                         if (name.isEmpty()) continue
@@ -680,29 +681,43 @@ object VtopCookies : CookiePort {
          * marker (`hasExpired()` is false for it), so a server deleting a cookie
          * with `Max-Age=-1` would otherwise keep it for the 7-day session bound.
          * Only the attribute list after the first ';' is touched, never the
-         * cookie pair; an in-range or non-numeric Max-Age is left exactly as sent.
+         * cookie pair; an in-range Max-Age is left exactly as sent. A malformed
+         * one (not an optional single sign plus digits: "-+5", "5x", bare
+         * "Max-Age") returns null and the whole header is refused here, never
+         * left to [HttpCookie.parse]: a runtime that ignores a bad attribute
+         * instead of throwing would store the pair as a session cookie and
+         * overwrite (or, rewritten to Max-Age=0, delete) the live one.
          */
-        private fun clampMaxAge(header: String): String {
+        private fun clampMaxAge(header: String): String? {
             val firstSemi = header.indexOf(';')
             if (firstSemi < 0) return header
-            val attributes = header.substring(firstSemi + 1).split(';').map { attribute ->
+            val attributes = mutableListOf<String>()
+            for (attribute in header.substring(firstSemi + 1).split(';')) {
                 val eq = attribute.indexOf('=')
-                if (eq < 0 || !attribute.substring(0, eq).trim().equals("max-age", ignoreCase = true)) {
-                    return@map attribute
+                val name = (if (eq < 0) attribute else attribute.substring(0, eq)).trim()
+                if (!name.equals("max-age", ignoreCase = true)) {
+                    attributes += attribute
+                    continue
                 }
+                if (eq < 0) return null
+                // HttpCookie strips one pair of surrounding quotes off an
+                // attribute value, so a quoted number is still a number.
                 val raw = attribute.substring(eq + 1).trim()
+                    .removeSurrounding("\"").trim()
                 val negative = raw.startsWith('-')
-                // One sign only: "-+5" is malformed and must stay as sent
-                // (HttpCookie.parse then drops the cookie), not be rewritten
-                // to Max-Age=0 and delete a live cookie.
                 val unsigned = if (negative || raw.startsWith('+')) raw.substring(1) else raw
-                if (unsigned.isEmpty() || !unsigned.all { it in '0'..'9' }) return@map attribute
+                if (unsigned.isEmpty() || !unsigned.all { it in '0'..'9' }) return null
                 val digits = unsigned.trimStart('0')
-                if (digits.isEmpty()) return@map attribute
+                if (digits.isEmpty()) {
+                    // Zero however signed ("0", "-0", "+0"): already a deletion
+                    // HttpCookie reads as Max-Age 0; leave it exactly as sent.
+                    attributes += attribute
+                    continue
+                }
                 // MAX_AGE_SECONDS has 8 digits; anything longer is past the cap
                 // however many leading zeros the sender padded it with.
                 val seconds = if (digits.length > 8) Long.MAX_VALUE else digits.toLong()
-                when {
+                attributes += when {
                     negative -> " Max-Age=0"
                     seconds <= MAX_AGE_SECONDS -> attribute
                     else -> " Max-Age=$MAX_AGE_SECONDS"

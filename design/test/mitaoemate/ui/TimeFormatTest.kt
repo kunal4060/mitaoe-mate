@@ -13,7 +13,10 @@ class TimeFormatTest {
         assertEquals(Int.MIN_VALUE, mondayOf(Int.MIN_VALUE))
         assertEquals(-3, mondayOf(0)) // Thu 1970-01-01 -> Mon 1969-12-29
         // Negative years pad after the sign, not before it ("00-001").
-        assertEquals("-0001-01-01", formatDay(-719_894, "yyyy-MM-dd"))
+        // 0001-01-01 is epoch day -719162; year 0 is leap (366) and year -1
+        // is not (365), so -0001-01-01 is 731 days earlier: -719893.
+        // (-719894 is -0002-12-31, the day before it.)
+        assertEquals("-0001-01-01", formatDay(-719_893, "yyyy-MM-dd"))
         assertEquals("0001-01-01", formatDay(-719_162, "yyyy-MM-dd"))
     }
 

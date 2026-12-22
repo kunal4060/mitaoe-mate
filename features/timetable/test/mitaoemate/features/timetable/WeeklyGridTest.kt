@@ -280,8 +280,11 @@ class WeeklyGridTest {
             "Mon 5, Physics, lab, 9:00 AM to 9:50 AM, room A1, now, clash",
             gridBlockSemanticsLabel("Mon 5", lab, labFat = false, live = true, clash = true, off = false, h24 = false),
         )
+        // Lab FAT changes the kind wording, not the identity: the same slot
+        // still reads by name (the code is only the blank-name fallback,
+        // as in slotTitle), never "PHY" here and "Physics" above.
         assertEquals(
-            "Tue, PHY, lab fat, 09:00 to 09:50, room A1, not held",
+            "Tue, Physics, lab fat, 09:00 to 09:50, room A1, not held",
             gridBlockSemanticsLabel("Tue", lab, labFat = true, live = false, clash = false, off = true, h24 = true),
         )
     }

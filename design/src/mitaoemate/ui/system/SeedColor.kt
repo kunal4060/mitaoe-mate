@@ -139,12 +139,17 @@ fun seededColorScheme(
             darken = false,
         )
         val onPrimary = pTone(0.14f)
-        val primaryContainer = pTone(0.28f, (sat * 0.72f).coerceIn(if (achromatic) 0f else 0.22f, 0.75f))
+        // Dark containers go through darkContainerTone: an explicit secondary/
+        // tertiary seed keeps its full saturation, and a saturated cyan/yellow
+        // container at these lightnesses is too luminous for even white text
+        // (hue 180 at sat 1.0, L 0.26: white reads 4.47:1), so lightening the
+        // on-container tone alone cannot reach AA — the container must give.
+        val primaryContainer = darkContainerTone(hsl[0], (sat * 0.72f).coerceIn(if (achromatic) 0f else 0.22f, 0.75f), 0.28f)
         val onPrimaryContainer = readableTone(hsl[0], sat, 0.92f, primaryContainer, darken = false)
         val secondary = readableTone(secHsl[0], secHsl[1], 0.76f, darkBackground, darken = false)
-        val secondaryContainer = sTone(0.26f)
+        val secondaryContainer = darkContainerTone(secHsl[0], secHsl[1], 0.26f)
         val tertiary = readableTone(tertHsl[0], tertHsl[1], 0.76f, darkBackground, darken = false)
-        val tertiaryContainer = tTone(0.28f)
+        val tertiaryContainer = darkContainerTone(tertHsl[0], tertHsl[1], 0.28f)
         val bg = if (pureBlack) Color.Black else nTone(0.08f)
         val lowest = if (pureBlack) Color.Black else nTone(0.055f)
         val low = if (pureBlack) nTone(0.07f) else nTone(0.115f)
@@ -280,6 +285,26 @@ internal fun readableTone(h: Float, s: Float, l: Float, against: Color, darken: 
     while (contrastRatio(color, against) < cleanFloor) {
         lightness += if (darken) -0.01f else 0.01f
         if (lightness <= 0f || lightness >= 1f) return fromHsl(h, s, lightness.coerceIn(0f, 1f))
+        color = fromHsl(h, s, lightness)
+    }
+    return color
+}
+
+/**
+ * A dark container tone at ([h], [s], [l]), darkened in the same 0.01 lightness
+ * steps as [readableTone] until white text on it clears AA 4.5:1. That ceiling
+ * is what the on-container tone lightens toward, so once white clears, the
+ * readable on-tone (which ends at white at the latest) clears too. Containers
+ * that already clear it — every derived-seed container, and the primary's
+ * saturation-capped one — are returned unchanged; only a saturated explicit
+ * secondary/tertiary seed moves, by at most a few steps. Always terminates:
+ * a black container reads 21:1 under white.
+ */
+internal fun darkContainerTone(h: Float, s: Float, l: Float): Color {
+    var lightness = if (l.isFinite()) l.coerceIn(0f, 1f) else 0.5f
+    var color = fromHsl(h, s, lightness)
+    while (contrastRatio(Color.White, color) < 4.5f && lightness > 0f) {
+        lightness = (lightness - 0.01f).coerceAtLeast(0f)
         color = fromHsl(h, s, lightness)
     }
     return color

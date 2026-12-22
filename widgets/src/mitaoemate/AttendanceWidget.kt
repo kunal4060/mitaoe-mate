@@ -128,10 +128,13 @@ object AttendanceWidget : GlanceAppWidget() {
  * attended > total (or negative) must not print "50/10" / "-5/10" beside
  * that clamped percent. Blank advice (drifted core data) falls back to the
  * counts instead of an empty short-face label / tall-face range, and advice
- * is capped (see [widgetText]). The app's drift guards apply too: below the
- * line with a drifted mustAttend of 0 still says attend (never the raw
- * "Attend 0"), and a safe course with no margin says "Don't skip" (never a
- * raw "Can skip -1" / "Can skip 5" its counts contradict).
+ * is capped (see [widgetText]). The drift guards apply to the advice itself:
+ * below the line, advice that itself says attend none ("Attend 0" beside a
+ * drifted mustAttend of 0) still says attend, while real advice ("Attend 2")
+ * wins as sent and blank advice falls back to the counts above — keying the
+ * guard on mustAttend alone would override both. A safe course with no
+ * margin says "Don't skip" (never a raw "Can skip -1" / "Can skip 5" its
+ * counts contradict).
  */
 internal fun attendanceWidgetLabel(c: AttendanceCourse, insights: Boolean, skips: Boolean): String {
     val counts = if (insights) {
@@ -139,13 +142,18 @@ internal fun attendanceWidgetLabel(c: AttendanceCourse, insights: Boolean, skips
     } else {
         "${c.attended.coerceIn(0, c.total.coerceAtLeast(0))}/${c.total.coerceAtLeast(0)}"
     }
+    val advice = widgetText(c.advice, 48)
+    // The number in an "Attend N" advice, if that is what the advice says.
+    val attendAdvice = Regex("""^Attend\s+(-?\d+)""", RegexOption.IGNORE_CASE)
+        .find(advice)?.groupValues?.get(1)?.toLongOrNull()
     return when {
         c.debarred -> "At risk"
         !insights -> if (c.total <= 0) "No classes yet" else counts
         noClassesYet(c) -> "No classes yet"
-        !c.safe && c.mustAttend < 1 -> if (c.kind == ClassKind.LAB) "Attend 1 lab" else "Attend 1"
+        !c.safe && attendAdvice != null && attendAdvice < 1 ->
+            if (c.kind == ClassKind.LAB) "Attend 1 lab" else "Attend 1"
         c.safe && skips && c.canSkip <= 0 -> "Don't skip"
-        !c.safe || skips -> widgetText(c.advice, 48).ifEmpty { counts }
+        !c.safe || skips -> advice.ifEmpty { counts }
         else -> counts
     }
 }

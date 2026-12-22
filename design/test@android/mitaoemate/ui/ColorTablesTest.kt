@@ -117,8 +117,24 @@ class ColorTablesTest {
         out.appendLine("internal val CAM16_RGB_D = doubleArrayOf(${vc.rgbD.joinToString(", ") { dec(it) }})")
         out.appendLine("internal const val CAM16_FL = ${dec(vc.fl)}")
         val file = File("").absoluteFile.let { if (it.name == "design") it else it.resolve("design") }.resolve("src/mitaoemate/ui/ColorTables.kt")
-        if (System.getenv("REGEN_COLORS") == "1") file.writeText(out.toString())
-        assertEquals(out.toString(), file.readText(), "ColorTables.kt is stale: REGEN_COLORS=1 ./kotlin test -m design")
+        val generated = out.toString()
+        if (System.getenv("REGEN_COLORS") == "1") file.writeText(generated)
+        val existing = file.readText()
+        // Name the first drift: the whole-file assertEquals diff is two ~28 KB
+        // strings, which does not say whether a scheme role, a tone string or
+        // a formatting detail moved.
+        val drift = (0 until maxOf(generated.length, existing.length))
+            .firstOrNull { generated.getOrNull(it) != existing.getOrNull(it) }
+        assertEquals(
+            generated,
+            existing,
+            "ColorTables.kt is stale: REGEN_COLORS=1 ./kotlin test -m design" +
+                (drift?.let {
+                    " (first drift at char $it, line ${generated.take(it).count { c -> c == '\n' } + 1}: " +
+                        "generated …${generated.substring(it, minOf(it + 24, generated.length))}… vs " +
+                        "file …${existing.substring(it, minOf(it + 24, existing.length))}…)"
+                } ?: ""),
+        )
         // The turned tones (wallpaper colours) stay within a few levels of the library's.
         var worst = 0
         repeat(3000) {

@@ -134,8 +134,10 @@ internal object VtopScripts {
     'cashfree', 'juspay']);
   // Mirrors isBlockedVtopTitle: exact labels, any "payment", a standalone/camel-case
   // pay word ("Proceed to Pay Fees", "PayHostel", "Proceed to Checkout"), concatenated
-  // pay prefixes, and "Paying Fees". "Payroll"/"Payable"/"Paying Guest" are
-  // information, not an action, and stay clickable.
+  // pay prefixes, and "Paying Fees". "Payroll"/"Fees Payable"/"Paying Guest" are
+  // information, not an action, and stay clickable: a label ending exactly in
+  // "...payable" after a fee/bill/hostel/online prefix is exempt from that prefix
+  // ("feespay"/"feespaynow" still block), mirroring PAYABLE_PREFIXES natively.
   const mateIsPayLabel = text => {
     const label = mateNorm(text);
     if (!label) return false;
@@ -145,7 +147,9 @@ internal object VtopScripts {
       'epay', 'mpay', 'quickpay', 'instapay', 'payingfee', 'payfee', 'feepay', 'feespay',
       'onlinepay', 'hostelpay', 'payhostel', 'billpay', 'paybill', 'paylink', 'gpay',
       'googlepay', 'paytm', 'phonepe', 'razorpay', 'billdesk', 'ccavenue',
-      'easebuzz', 'cashfree', 'juspay'].some(prefix => label.startsWith(prefix))) return true;
+      'easebuzz', 'cashfree', 'juspay'].some(prefix => label.startsWith(prefix) &&
+      !(['feepay', 'feespay', 'onlinepay', 'hostelpay', 'billpay'].includes(prefix) &&
+        label.slice(prefix.length) === 'able'))) return true;
     const words = (text || '').replace(/([a-z])([A-Z])/g, '$1 $2')
       .split(/[^a-z0-9]+/i).map(word => word.toLowerCase());
     if (words.some(word => ['pay', 'payments', 'checkout', 'epay', 'mpay', 'quickpay',
@@ -180,8 +184,8 @@ internal object VtopScripts {
     try { window.flutter_inappwebview?.callHandler('vtopPaymentBlocked'); } catch (_) {}
   }
   // Repeated (bounded) percent-decode, as native: %2570ayment is payment to a
-  // lenient server. Escape by escape, never decodeURIComponent on the whole
-  // string: one malformed escape elsewhere in the path/tail (%zz) made it throw
+  // lenient server. Escape by escape, never the whole-string URI decoder:
+  // one malformed escape elsewhere in the path/tail (%zz) made it throw
   // and leave every valid escape undecoded, so ?next=%2570ayment&x=%zz read as
   // innocent here while native refused it.
   const mateDecode = value => {
@@ -309,8 +313,8 @@ internal object VtopScripts {
       form.getAttribute('method') || 'get').toLowerCase();
     if (method === 'dialog') return;
     // The submitter can override the form's action (formaction): that is the real target.
-    // getAttribute, never form.action: a control named "action" shadows the
-    // property with the element itself, and the real target went unjudged.
+    // getAttribute, never the action property: a control named "action"
+    // shadows it with the element itself, and the real target went unjudged.
     const action = event.submitter?.getAttribute?.('formaction') ||
       form.getAttribute('action') || location.href;
     let offErp = false;
@@ -526,7 +530,9 @@ internal object VtopScripts {
         'epay', 'mpay', 'quickpay', 'instapay', 'payingfee', 'payfee', 'feepay', 'feespay',
         'onlinepay', 'hostelpay', 'payhostel', 'billpay', 'paybill', 'paylink', 'gpay',
         'googlepay', 'paytm', 'phonepe', 'razorpay', 'billdesk', 'ccavenue',
-        'easebuzz', 'cashfree', 'juspay'].some(prefix => label.startsWith(prefix))) return true;
+        'easebuzz', 'cashfree', 'juspay'].some(prefix => label.startsWith(prefix) &&
+      !(['feepay', 'feespay', 'onlinepay', 'hostelpay', 'billpay'].includes(prefix) &&
+        label.slice(prefix.length) === 'able'))) return true;
       const words = (text || '').replace(/([a-z])([A-Z])/g, '$1 $2')
         .split(/[^a-z0-9]+/i).map(word => word.toLowerCase());
       if (words.some(word => ['pay', 'payments', 'checkout', 'epay', 'mpay', 'quickpay',
@@ -636,7 +642,9 @@ internal object VtopScripts {
       'epay', 'mpay', 'quickpay', 'instapay', 'payingfee', 'payfee', 'feepay', 'feespay',
       'onlinepay', 'hostelpay', 'payhostel', 'billpay', 'paybill', 'paylink', 'gpay',
       'googlepay', 'paytm', 'phonepe', 'razorpay', 'billdesk', 'ccavenue',
-      'easebuzz', 'cashfree', 'juspay'].some(prefix => label.startsWith(prefix))) return true;
+      'easebuzz', 'cashfree', 'juspay'].some(prefix => label.startsWith(prefix) &&
+      !(['feepay', 'feespay', 'onlinepay', 'hostelpay', 'billpay'].includes(prefix) &&
+        label.slice(prefix.length) === 'able'))) return true;
     const words = (text || '').replace(/([a-z])([A-Z])/g, '$1 $2')
       .split(/[^a-z0-9]+/i).map(word => word.toLowerCase());
     if (words.some(word => ['pay', 'payments', 'checkout', 'epay', 'mpay', 'quickpay',

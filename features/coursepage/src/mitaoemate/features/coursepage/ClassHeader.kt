@@ -95,9 +95,32 @@ internal fun ClassHeader(view: CourseView, today: Int, onSwitch: (() -> Unit)?, 
 }
 
 internal fun initials(name: String): String {
-    val words = name.split(' ', '.').map { it.trim { c -> !c.isLetterOrDigit() } }
+    val words = name.split(' ', '.').map { it.trimWordEdges() }
         .filter { it.isNotBlank() && it.lowercase() !in TITLES }
     return listOfNotNull(words.firstOrNull(), words.drop(1).lastOrNull()).joinToString("") { it.firstGlyph().uppercase() }.ifEmpty { "•" }
+}
+
+/**
+ * [trim] of the non-alphanumeric edges ("(Meera)" -> "Meera"), code-point aware:
+ * `trim { !it.isLetterOrDigit() }` strips a supplementary-plane letter whole, as
+ * neither surrogate half is a letter on its own — Deseret "𐐨bc" lost both halves
+ * and its initial fell through to "B". A well-formed surrogate pair at an edge is
+ * kept; a lone surrogate is still trimmed as the broken glyph it is.
+ */
+private fun String.trimWordEdges(): String {
+    var start = 0
+    var end = length
+    while (start < end) {
+        if (this[start].isHighSurrogate() && start + 1 < end && this[start + 1].isLowSurrogate()) break
+        if (this[start].isLetterOrDigit()) break
+        start++
+    }
+    while (end > start) {
+        if (this[end - 1].isLowSurrogate() && end - 2 >= start && this[end - 2].isHighSurrogate()) break
+        if (this[end - 1].isLetterOrDigit()) break
+        end--
+    }
+    return substring(start, end)
 }
 
 private val TITLES = setOf("dr", "prof", "mr", "mrs", "ms")

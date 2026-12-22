@@ -123,7 +123,10 @@ internal fun isExcludedVtopLabel(title: String): Boolean =
  * True when [title] names a payment page or pay action and must never be opened or recorded.
  * The exact-label set alone is not enough: "Proceed to Pay Fees", "Pay Fees Now" and
  * "PayHostel" are the same route with words added, so a standalone (or camel-case) "pay"
- * word blocks too. "Payroll"/"Payable" stay listed — they are information, not an action.
+ * word blocks too. "Payroll"/"Fees Payable" stay listed — they are information, not an action:
+ * the "pay" in "payable" is not the verb, so a label ending exactly in "...payable" after a
+ * fee/bill/hostel/online prefix is not caught by that prefix ("feespay" itself, and
+ * "feespaynow", still are).
  */
 internal fun isBlockedVtopTitle(title: String): Boolean {
     val normalized = normalizeVtopLabel(title)
@@ -131,12 +134,23 @@ internal fun isBlockedVtopTitle(title: String): Boolean {
     // "checkout" anywhere, like "payment": this ERP has no library module for
     // it to mean instead, and "feecheckout" has no word boundary to split on.
     if (normalized in PAY_ACTION_NORMALIZED || "payment" in normalized || "checkout" in normalized) return true
-    if (PAY_ACTION_PREFIXES.any { normalized.startsWith(it) }) return true
+    if (PAY_ACTION_PREFIXES.any { prefix ->
+            normalized.startsWith(prefix) &&
+                !(prefix in PAYABLE_PREFIXES && normalized.removePrefix(prefix) == "able")
+        }
+    ) return true
     val words = titleWords(title)
     if (words.any { it in PAY_ACTION_WORDS }) return true
     // "Paying Fees" is the action; "Paying Guest" (hostel information) is not.
     return words.zipWithNext().any { (first, second) -> first == "paying" && (second == "fee" || second == "fees") }
 }
+
+/**
+ * Prefixes whose "pay" can be the start of the adjective "payable" ("Fees Payable",
+ * "Bill Payable"): an amount-due heading, read-only information. Only the exact
+ * "...payable" ending is exempt from the prefix rule — any other suffix still blocks.
+ */
+private val PAYABLE_PREFIXES = setOf("feepay", "feespay", "onlinepay", "hostelpay", "billpay")
 
 /** Concatenated pay actions with a suffix the exact set cannot enumerate ("paynowplease"). */
 private val PAY_ACTION_PREFIXES = listOf(
