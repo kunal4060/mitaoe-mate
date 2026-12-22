@@ -54,12 +54,18 @@ fun TimetableScreen() {
         onRefresh = { page.refresh("user") },
         isEmpty = { it.slots.isEmpty() },
         empty = {
-            Box(Modifier.testTag("timetable.empty")) {
-                EmptyView(
-                    Lucide.CalendarX,
-                    "No timetable yet",
-                    message = "ERP has no classes for this semester yet. Once your courses are registered they show up here. Pull down to check again.",
-                )
+            // Empty replaces the content (and its demo label), so the empty
+            // state carries the label itself, as FeesScreen's empty state
+            // does: on the demo account this is not an ERP fact.
+            Column {
+                DemoDataLabel(Modifier.padding(start = Space.sm, end = Space.sm, top = Space.xs, bottom = Space.xs))
+                Box(Modifier.testTag("timetable.empty")) {
+                    EmptyView(
+                        Lucide.CalendarX,
+                        "No timetable yet",
+                        message = "ERP has no classes for this semester yet. Once your courses are registered they show up here. Pull down to check again.",
+                    )
+                }
             }
         },
         modifier = Modifier.testTag("screen.timetable"),

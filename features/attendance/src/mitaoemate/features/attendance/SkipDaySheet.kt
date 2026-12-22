@@ -90,6 +90,9 @@ internal fun SkipDaySheet(courses: List<AttendanceCourse>, outlook: Map<String, 
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            // The sheet covers the labelled list behind it; its projections are
+            // demo figures on the demo account, so it carries the label itself.
+            DemoDataLabel(Modifier.padding(start = Space.lg, end = Space.lg, bottom = Space.md))
             if (days.isEmpty()) {
                 // Not necessarily "before the next exam": the semester may be
                 // over, or the outlook may not have loaded.

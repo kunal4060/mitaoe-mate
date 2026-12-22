@@ -81,6 +81,11 @@ fun ClassSheet(
 
     AppSheet(onDismiss, "timetable.sheet", rememberAppSheetState(halfStop = true)) {
         Column(Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, bottom = 24.dp)) {
+            // The sheet covers the labelled timetable behind it; the class and
+            // its attendance are demo figures on the demo account, so the
+            // sheet carries the label itself (padding rides on the label, so
+            // a real account gets no extra gap).
+            DemoDataLabel(Modifier.padding(bottom = 12.dp))
             val lab = slot.kind == ClassKind.LAB
             val tone = if (labFat) AppTheme.tones.warning else if (lab) AppTheme.tones.lab else AppTheme.tones.accentTone
             Row(verticalAlignment = Alignment.Top) {

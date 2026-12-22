@@ -58,7 +58,15 @@ fun AttendanceScreen() {
         page.state,
         { page.refresh("pull") },
         isEmpty = { it.courses.isEmpty() },
-        empty = { EmptyView(Lucide.ClipboardList, "No attendance yet", Modifier.testTag("attendance.empty")) },
+        // Empty replaces the content (and its demo label), so the empty
+        // state carries the label itself, as FeesScreen's empty state does:
+        // on the demo account "no attendance yet" is not an ERP fact.
+        empty = {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                DemoDataLabel(Modifier.padding(start = Space.sm, end = Space.sm, top = Space.xs, bottom = Space.xs))
+                EmptyView(Lucide.ClipboardList, "No attendance yet", Modifier.testTag("attendance.empty"))
+            }
+        },
     ) { data ->
         // One row per course key: a duplicated key from a drifted cache
         // crashes the list's item keys (and double-counts the filter

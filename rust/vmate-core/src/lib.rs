@@ -83,6 +83,7 @@ mod demo;
 mod dev;
 mod device;
 mod docs;
+pub mod erp_bridge;
 mod events;
 mod gmail;
 mod guides;

@@ -333,7 +333,6 @@ private fun openLink(url: String) {
     }
 }
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 /**
  * Open-source licences for what ships today (PLAN F17). Coordinates are the
  * 22 external dependencies across the module.yaml files; grouped by licence
@@ -379,6 +378,7 @@ private val LICENCES = listOf(
         "Development Kit License Agreement.",
 )
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun Credits() {
     fun open(url: String) = openLink(url)
