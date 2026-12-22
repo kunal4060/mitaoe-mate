@@ -1128,15 +1128,16 @@ fn superseded_driver_does_not_overwrite_newer_refresh_or_data() {
 }
 
 #[test]
-fn erp_fees_and_notices_have_no_watch_row_yet() {
-    // FFI increment: PageId/PageContent carry fees/notices, but no
-    // cache/fetch row reads the bridge envelopes yet. The watch must
-    // read nothing and refuse the fetch by name — never mock data,
-    // never a legacy-shaped stand-in.
+fn erp_fees_and_notices_read_bridge_envelopes_and_refuse_fetch() {
+    // Watch increment: fees/notices rows read the bridge cache
+    // envelopes (identity-gated namespaces); with nothing stored the
+    // watch reads nothing, and a real account's fetch refuses by
+    // name until the Phase F session transport lands — never mock
+    // data, never a legacy-shaped stand-in, never a silent re-login.
     let clock = ManualClock::default();
-    let (core, _erp) = signed_in("erp-unwired", &clock);
+    let (core, _erp) = signed_in("erp-watch-rows", &clock);
     for page in [PageId::Fees, PageId::Notices] {
-        assert!(super::row(&page).is_none(), "{page:?}");
+        assert!(super::row(&page).is_some(), "{page:?}");
         assert!(super::cached_with_content(&page, &core, "f", "").is_none());
         let err = block_on(super::fetch_with_content(
             page.clone(),
@@ -1148,10 +1149,37 @@ fn erp_fees_and_notices_have_no_watch_row_yet() {
         assert_eq!(
             err,
             CoreError::Other {
-                reason: format!("page not wired yet: {}", page.name()),
+                reason: format!("erp transport not wired yet: {}", page.name()),
             }
         );
     }
+
+    // A stored envelope (as the sweep will write it, or demo seeding
+    // writes the demo mirror) is what the watch serves, stamp and
+    // all; the fetch refusal above must not have cleared it.
+    let fees = erp_proto::types::FeeStatus {
+        kind: erp_proto::types::FeeKind::Academic,
+        rows: Vec::new(),
+        installments: Vec::new(),
+        fetched_at_unix: 1_700_000_000,
+    };
+    let generation = core
+        .erp_cache_reserve_generation(crate::erp_bridge::cache_io::CacheNamespace::Real)
+        .unwrap();
+    core.erp_cache_store(
+        crate::erp_bridge::cache_io::CacheNamespace::Real,
+        &erp_proto::pagespec::FEES,
+        &erp_proto::pagespec::Query::NONE,
+        generation,
+        fees.fetched_at_unix,
+        &fees,
+    )
+    .unwrap();
+    let (data, content) =
+        super::cached_with_content(&PageId::Fees, &core, "f", "").expect("seeded fees envelope");
+    assert_eq!(data.updated_at, 1_700_000_000);
+    assert_eq!(data.count, Some(0));
+    assert!(matches!(content, PageContent::Fees { .. }));
 }
 
 #[test]

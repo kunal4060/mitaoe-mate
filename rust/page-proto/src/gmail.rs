@@ -714,7 +714,7 @@ mod tests {
     #[test]
     fn snippet_and_nested_parts_are_read() {
         let message = mail(
-            "ERP <NOREPLY.SDC@VITAP.AC.IN>",
+            "ERP <NOREPLY.SDC@MITAOE.AC.IN>",
             "Security OTP",
             serde_json::json!([{
                 "mimeType": "multipart/related",

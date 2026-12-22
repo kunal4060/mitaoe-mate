@@ -10,4 +10,4 @@ import mitaoemate.ui.Feature
  * There is no pay button, pay link or payment WebView here or anywhere in the app; the ERP
  * Online Payment pages are out of scope and are never navigated to.
  */
-val feesFeature = Feature("fees", "Fees", Lucide.Wallet) { FeesScreen() }
+val feesFeature = Feature("fees", "Fees", Lucide.Wallet) { FeesPage() }

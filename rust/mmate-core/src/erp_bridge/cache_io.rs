@@ -82,11 +82,15 @@ use serde::{Deserialize, Serialize};
 use tracing::warn;
 
 use erp_proto::cache_guard::{PageStamp, SyncGeneration};
-use erp_proto::pagespec::{PageSpec, Query};
+use erp_proto::pagespec::{FEES, NOTICES, PageSpec, Query};
 
-use super::{BridgeError, ErpCacheEnvelope, IngestOutcome, decode_cache, encode_cache, ingest};
-use crate::Core;
+use super::{
+    BridgeError, ErpCacheEnvelope, ErpFees, ErpNotices, IngestOutcome, decode_cache, encode_cache,
+    fees_record, ingest, notices_record,
+};
 use crate::store::fs::FileSystem;
+use crate::{Core, traced, traced_sync};
+use mmate_domain::policy::problem::CoreError;
 
 /// ERP cache root under the data folder, sibling of the legacy
 /// `pages/` tree (see module docs for why they never merge).
@@ -573,6 +577,7 @@ impl<'a> ErpCache<'a> {
     /// it (all terms, global pages, popups, temp leftovers) deleted,
     /// postcondition verified. The other namespace and the legacy
     /// `pages/` tree are untouched.
+    #[allow(dead_code, reason = "sweep-facing; driven when Phase F transport lands, tests cover it")]
     pub(crate) fn teardown(
         &self,
         namespace: CacheNamespace,
@@ -592,6 +597,7 @@ impl<'a> ErpCache<'a> {
 /// Age of a stamp at `now_unix`, saturating: a stamp from the future
 /// (clock moved backwards) is age 0, never a huge wrapped age that
 /// would mark fresh data ancient.
+#[allow(dead_code, reason = "sweep-facing; driven when Phase F transport lands, tests cover it")]
 pub(crate) fn stamp_age_secs(stamp: &PageStamp, now_unix: u64) -> u64 {
     now_unix.saturating_sub(stamp.fetched_at_unix)
 }
@@ -603,8 +609,17 @@ pub(crate) fn stamp_age_secs(stamp: &PageStamp, now_unix: u64) -> u64 {
 /// 0, so without this check a clock moved backwards would keep the
 /// page "fresh" until real time caught up with the stamp — the
 /// sweep's own future-dated rule, applied here too.
+#[allow(dead_code, reason = "sweep-facing; driven when Phase F transport lands, tests cover it")]
 pub(crate) fn is_fresh<T>(spec: &PageSpec<T>, stamp: &PageStamp, now_unix: u64) -> bool {
     stamp.fetched_at_unix <= now_unix && stamp_age_secs(stamp, now_unix) < spec.freshness_ttl_secs
+}
+
+/// The honest fetch refusal until the Phase F session transport
+/// lands: named by page, never mock data, never a silent re-login.
+fn transport_pending(page: &'static str) -> CoreError {
+    CoreError::Other {
+        reason: format!("erp transport not wired yet: {page}"),
+    }
 }
 
 impl Core {
@@ -695,6 +710,7 @@ impl Core {
     /// Ingests one fetched `body` for `spec` and stores it when the
     /// cache guard allows, identity-gated and serialised. The fetch
     /// itself is the caller's (Phase F transport); no network here.
+    #[allow(dead_code, reason = "sweep-facing; driven when Phase F transport lands, tests cover it")]
     pub(crate) fn erp_cache_ingest<T: Serialize + DeserializeOwned>(
         &self,
         namespace: CacheNamespace,
@@ -714,6 +730,141 @@ impl Core {
         self.erp_epoch_still(namespace, epoch)?;
         self.erp_cache()
             .ingest_and_store(namespace, spec, query, generation, fetched_at_unix, body)
+    }
+
+    /// Stores an already-parsed `payload` as `spec`'s envelope,
+    /// identity-gated and serialised like [`Self::erp_cache_ingest`].
+    /// The demo sign-in seeds its fictional fees/notices through here
+    /// so the demo exercises the same envelope read path as a real
+    /// account; a fetched body still goes through ingest, never this.
+    pub(crate) fn erp_cache_store<T: Serialize + DeserializeOwned>(
+        &self,
+        namespace: CacheNamespace,
+        spec: &PageSpec<T>,
+        query: &Query<'_>,
+        generation: SyncGeneration,
+        fetched_at_unix: u64,
+        payload: &T,
+    ) -> Result<PageStamp, CacheIoError> {
+        let epoch = self.erp_gate_epoch(namespace)?;
+        let _lock = self
+            .shared
+            .locks
+            .erp_cache
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        self.erp_epoch_still(namespace, epoch)?;
+        self.erp_cache()
+            .store(namespace, spec, query, generation, fetched_at_unix, payload)
+    }
+
+    /// Reserves the next sync generation in `namespace`,
+    /// identity-gated and serialised like the other cache ops.
+    pub(crate) fn erp_cache_reserve_generation(
+        &self,
+        namespace: CacheNamespace,
+    ) -> Result<SyncGeneration, CacheIoError> {
+        let epoch = self.erp_gate_epoch(namespace)?;
+        let _lock = self
+            .shared
+            .locks
+            .erp_cache
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        self.erp_epoch_still(namespace, epoch)?;
+        self.erp_cache()
+            .reserve_generation(namespace, SyncGeneration(0))
+    }
+
+    /// The ERP cache namespace this identity may read, if any: the
+    /// persistent demo account reads the demo mirror, a real student
+    /// the real cache, and the RAM-only demo preview (zero disk
+    /// writes) and a signed-out core read neither.
+    fn erp_namespace(&self) -> Option<CacheNamespace> {
+        if self.is_demo_preview() {
+            None
+        } else if self.is_demo() {
+            Some(CacheNamespace::Demo)
+        } else if self.student().is_some() {
+            Some(CacheNamespace::Real)
+        } else {
+            None
+        }
+    }
+
+    /// The saved fees record from the bridge cache envelope, if one
+    /// is stored for this identity. Fees are read-only display: the
+    /// record carries no pay/gateway/hand-off field, ever.
+    pub fn cached_fees(&self, flow: String) -> Option<ErpFees> {
+        traced_sync("cached_fees", &flow, || {
+            let namespace = self.erp_namespace();
+            Ok(namespace.and_then(|namespace| {
+                let envelope = self
+                    .erp_cache_read(namespace, &FEES, &Query::NONE)
+                    .ok()
+                    .flatten()?;
+                let mut record = fees_record(&envelope.payload);
+                // The envelope stamp is the provenance; the payload's
+                // own fetched_at is whatever the parser was handed.
+                record.fetched_at_unix = envelope.stamp.fetched_at_unix;
+                Some(record)
+            }))
+        })
+        .ok()
+        .flatten()
+    }
+
+    /// The saved notices record from the bridge cache envelope, if
+    /// one is stored for this identity.
+    pub fn cached_notices(&self, flow: String) -> Option<ErpNotices> {
+        traced_sync("cached_notices", &flow, || {
+            let namespace = self.erp_namespace();
+            Ok(namespace.and_then(|namespace| {
+                let envelope = self
+                    .erp_cache_read(namespace, &NOTICES, &Query::NONE)
+                    .ok()
+                    .flatten()?;
+                let mut record = notices_record(&envelope.payload);
+                record.fetched_at_unix = envelope.stamp.fetched_at_unix;
+                Some(record)
+            }))
+        })
+        .ok()
+        .flatten()
+    }
+
+    /// Fees fetch for the page watch. There is no ERP session
+    /// transport yet (real login is hard-disabled until Phase F
+    /// verifies the MasterSoft dance), so a real account's fetch
+    /// refuses honestly instead of serving mock or legacy-shaped
+    /// data; the cached envelope above still renders. The demo
+    /// account has no ERP to fetch from: its seeded envelope is the
+    /// fetch, exactly as the legacy demo pages answer from the
+    /// bundle.
+    pub async fn fetch_fees(&self, flow: String) -> Result<ErpFees, CoreError> {
+        traced("fetch_fees", &flow, async {
+            if self.is_demo() {
+                return self
+                    .cached_fees(flow.clone())
+                    .ok_or_else(crate::demo::unavailable);
+            }
+            Err(transport_pending("fees"))
+        })
+        .await
+    }
+
+    /// Notices fetch for the page watch; same transport-pending
+    /// refusal as [`Self::fetch_fees`] for a real account.
+    pub async fn fetch_notices(&self, flow: String) -> Result<ErpNotices, CoreError> {
+        traced("fetch_notices", &flow, async {
+            if self.is_demo() {
+                return self
+                    .cached_notices(flow.clone())
+                    .ok_or_else(crate::demo::unavailable);
+            }
+            Err(transport_pending("notices"))
+        })
+        .await
     }
 
     /// Sign-out / student-switch teardown of the whole ERP cache

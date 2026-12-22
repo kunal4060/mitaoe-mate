@@ -18,7 +18,7 @@ use crate::config::ErpConfig;
 use crate::error::{ErpError, ErpResult};
 
 /// Intermediate CA ERP sometimes fails to send in its chain.
-pub use page_proto::VITAP_INTERMEDIATE_CA_PEM;
+pub use page_proto::INTERMEDIATE_CA_PEM;
 
 /// Headers every ERP request carries, names in lower case. Desktop
 /// Firefox on Linux, so ERP serves the layout the parser expects; bump
@@ -147,7 +147,7 @@ pub fn https_client(extra_roots: &[&str]) -> ClientBuilder {
 
 #[cfg(feature = "reqwest")]
 fn build_client(config: &ErpConfig) -> ErpResult<Client> {
-    https_client(&[VITAP_INTERMEDIATE_CA_PEM])
+    https_client(&[INTERMEDIATE_CA_PEM])
         // Redirects are followed by PageClient so it can collect the
         // Set-Cookie headers of every hop into its own jar.
         .redirect(reqwest::redirect::Policy::none())

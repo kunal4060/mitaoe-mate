@@ -92,7 +92,7 @@
     },
     {
       "name": "uppercase sender address",
-      "from": "ERP <NOREPLY.SDC@VITAP.AC.IN>",
+      "from": "ERP <NOREPLY.SDC@MITAOE.AC.IN>",
       "subject": "ERP Login OTP",
       "contentType": "text/plain",
       "quotedPrintable": false,

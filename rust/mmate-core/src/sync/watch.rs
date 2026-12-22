@@ -77,7 +77,7 @@ macro_rules! row {
 
 /// The page watch, sync and sweep read and fetch each page through here.
 #[rustfmt::skip]
-const ROWS: [PageRow; 14] = [
+const ROWS: [PageRow; 16] = [
     row!(Some((spec::ATTENDANCE.name, "")), Attendance, |c, f, _i|
         c.cached_attendance(f), c.fetch_attendance(f), |v| data(v.updated_at, v.courses.len())),
     row!(None, AttendanceDetail, |c, f, i|
@@ -114,10 +114,27 @@ const ROWS: [PageRow; 14] = [
     row!(Some((spec::VACATION_OUTING.name, "vacation")), VacationOuting, |c, f, _i|
         c.cached_vacation_outing(f), c.fetch_vacation_outing(f),
         |v| data(v.updated_at, v.requests.len())),
+    // MITAOE ERP pages: cached from the bridge cache envelopes
+    // (`erp_bridge::cache_io`); no legacy spec name, so `of_spec`
+    // never resolves them through the legacy page set. Fetch refuses
+    // honestly until the Phase F session transport lands (the demo
+    // account answers from its seeded envelope). Fees read-only.
+    row!(None, Fees, |c, f, _i|
+        c.cached_fees(f), c.fetch_fees(f),
+        |v| data(unix_i64(v.fetched_at_unix), v.rows.len())),
+    row!(None, Notices, |c, f, _i|
+        c.cached_notices(f), c.fetch_notices(f),
+        |v| data(unix_i64(v.fetched_at_unix), v.notices.len())),
 ];
 
+/// Envelope fetch time as the watch's `updated_at`: clamped, never
+/// wrapping a corrupt far-future stamp into a negative age.
+fn unix_i64(unix: u64) -> i64 {
+    i64::try_from(unix).unwrap_or(i64::MAX)
+}
+
 /// Every [`PageId`] without payload fields (for [`of_spec`] lookup).
-const STATIC_PAGES: [PageId; 14] = [
+const STATIC_PAGES: [PageId; 16] = [
     PageId::Attendance,
     PageId::AttendanceDetail,
     PageId::Timetable,
@@ -132,6 +149,8 @@ const STATIC_PAGES: [PageId; 14] = [
     PageId::Biometric,
     PageId::CoursePage,
     PageId::VacationOuting,
+    PageId::Fees,
+    PageId::Notices,
 ];
 
 /// A biometric page's item: its day.
@@ -158,11 +177,9 @@ fn row(page: &PageId) -> Option<&'static PageRow> {
         PageId::CoursePage => &ROWS[12],
         PageId::VacationOuting => &ROWS[13],
         PageId::CoursePageCourse { .. } => return None,
-        // ERP pages: no cache/fetch row until a row reads the bridge
-        // cache envelopes (docs/DATA-LAYER-BRIDGE.md gap list). The
-        // watch reads nothing and the fetch refuses, honestly, rather
-        // than serving mock or legacy-shaped data.
-        PageId::Fees | PageId::Notices => return None,
+        // MITAOE ERP pages: bridge-envelope cache rows (see ROWS).
+        PageId::Fees => &ROWS[14],
+        PageId::Notices => &ROWS[15],
     })
 }
 

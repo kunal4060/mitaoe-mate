@@ -375,11 +375,15 @@ envelopes can feed the screens before transport exists).
 
 1. **FFI + screens increment** — Rust side for fees/notices done
    (FFI increment above: domain records + `boltffi::data`,
-   `PageId`/`PageContent` variants, `payload()` lines). Remaining:
-   watch cache/fetch rows (needs gap 2/4), `rememberPage` screen
-   wiring + mock deletion per the Kotlin checklist above, then the
-   other 9 records page by page. Blocked only on a build slot and
-   gaps 2/4, not on any decision.
+   `PageId`/`PageContent` variants, `payload()` lines). Watch
+   cache/fetch rows and `rememberPage` screen wiring landed 22 Dec
+   (evening): rows read bridge envelopes identity-gated
+   (`Core::cached_fees`/`cached_notices`), fetch refuses honestly
+   for a real account until gap 4's transport, demo sign-in seeds
+   the demo envelopes from the bundle, and Fees/Notices screens
+   show demo data only on the explicit demo account. Remaining:
+   the other 9 records page by page (FFI move + watch row + screen
+   each). Kotlin compile proof is CI-only (bindings regen there).
 2. **Sync sweep driving** — the sweep itself is done: it landed in
    `rust/mmate-core/src/erp_bridge/sweep.rs`: pure TTL/term/popup
    planner over `pagespec::each()` (22 active pages, `hostel_fees` and
@@ -398,9 +402,9 @@ envelopes can feed the screens before transport exists).
    `pub(crate)` for it). Cache file I/O under it is likewise done
    (increment 3 above). Remaining wiring only: scheduling/watch
    driving the sweep, a real `ErpTransport` (gap 4; mock in tests
-   today), persisting `InboxChange`s into the app change inbox, and
-   demo-bundle seeding of demo-namespace envelopes so demo mode
-   exercises the real read path.
+   today), and persisting `InboxChange`s into the app change inbox.
+   Demo-bundle seeding of demo-namespace envelopes landed with the
+   watch rows (gap 1), so demo mode exercises the real read path.
 3. **Domain records for the remaining active pages** — of the 22
    active pages, records exist for 11 (attendance, timetable, fees,
    notices, internal marks + detail, results, exam schedule,

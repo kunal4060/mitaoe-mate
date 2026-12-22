@@ -11,9 +11,9 @@ import androidx.compose.runtime.setValue
  * is never invented downstream (docs/SCREENS-DATA-AUDIT.md N1).
  * [NoticeRecord.attachmentUrl] is only ever a plain public https
  * URL; session hrefs are dropped by the parser before this exists.
- * When the FFI watch row lands, only the data source changes —
- * `rememberPage<ErpNotices>` feeds [toNotices] through a 1:1 field
- * copy and this mirror goes.
+ * NoticesPage feeds the FFI record through a 1:1 field copy into
+ * this mirror, then [toNotices]; the demo bundle arrives through
+ * the same adapter.
  */
 data class NoticesRecord(
     val notices: List<NoticeRecord>,

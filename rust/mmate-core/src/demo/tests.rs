@@ -187,12 +187,27 @@ async fn embedded_demo_signs_in_fresh_and_every_page_reads() {
                             serde_json::from_value(page.clone()).unwrap();
                         assert!(!fees.rows.is_empty() && fees.outstanding_paise() > 0);
                         assert!(core.demo_page::<Value>("fees", None, &[]).await.is_some_and(|p| p.is_ok()));
+                        // Sign-in seeded the demo ERP envelope: the watch
+                        // row reads the same fictional ledger back, and
+                        // the demo fetch answers from it (no ERP call).
+                        let cached = core.cached_fees("demo-fees".into()).expect("seeded demo fees");
+                        assert_eq!(cached.rows.len(), fees.rows.len());
+                        assert_eq!(cached.fetched_at_unix, fees.fetched_at_unix);
+                        assert_eq!(
+                            core.fetch_fees("demo-fees-fetch".into()).await.unwrap().rows.len(),
+                            fees.rows.len()
+                        );
                     }
                     "notices" => {
                         let notices: erp_proto::types::NoticesData =
                             serde_json::from_value(page.clone()).unwrap();
                         assert!(!notices.notices.is_empty());
                         assert!(core.demo_page::<Value>("notices", None, &[]).await.is_some_and(|p| p.is_ok()));
+                        let cached = core
+                            .cached_notices("demo-notices".into())
+                            .expect("seeded demo notices");
+                        assert_eq!(cached.notices.len(), notices.notices.len());
+                        assert_eq!(cached.fetched_at_unix, notices.fetched_at_unix);
                     }
                     name => panic!("{key}: no page {name}"),
                 }

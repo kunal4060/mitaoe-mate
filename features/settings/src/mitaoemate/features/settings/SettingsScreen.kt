@@ -507,13 +507,13 @@ fun InsightsSetting() {
 // substring replace would corrupt any word merely containing the letters.
 private val legacyErpPossessive = Regex("(?i)\\bERP's\\b")
 private val legacyErp = Regex("(?i)\\bERP\\b")
-private val legacyVitAp = Regex("(?i)\\bMITAOE\\b")
+private val legacyMitaoe = Regex("(?i)\\bMITAOE\\b")
 private val legacyBackups = Regex("(?i)\\bBackups\\b")
 private val legacyBackup = Regex("(?i)\\bBackup\\b")
 
 private fun String.erpCopy(): String = replace(legacyErpPossessive, "ERP's")
     .replace(legacyErp, "ERP")
-    .replace(legacyVitAp, "MITAOE")
+    .replace(legacyMitaoe, "MITAOE")
     .replace(legacyBackups, "MITAOE Mates")
     .replace(legacyBackup, "MITAOE Mate")
 

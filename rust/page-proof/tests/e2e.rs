@@ -426,7 +426,7 @@ fn statement_policy_rejects_forged_regno_extra_header_smuggled_crlf_and_bad_page
     // Smuggled CR/LF inside the 32-byte JSESSIONID hole is rejected: render
     // refuses to emit it, and a hand-built request carrying it fails the
     // verifier's own check too.
-    let smuggled = "x\r\nX-Original-URL: /erp/ab\r\nX:0";
+    let smuggled = "x\r\nX-Original-URL: /erp/abc\r\nX:0";
     assert_eq!(smuggled.len(), 32);
     assert!(s.render(&[("JSESSIONID", smuggled)].into()).is_err());
     let smuggled_req = String::from_utf8(req.clone())

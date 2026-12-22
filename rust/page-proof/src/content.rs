@@ -17,7 +17,7 @@ pub const CONTENT_PATH: &str = "/erp/content";
 /// Tomcat's session id: 32 hex digits.
 pub const SESSION_LEN: usize = 32;
 /// The intermediate ERP sometimes leaves out of its chain.
-pub const SECTIGO_DV_R36: &str = page_proto::VITAP_INTERMEDIATE_CA_PEM;
+pub const SECTIGO_DV_R36: &str = page_proto::INTERMEDIATE_CA_PEM;
 /// `/erp/content` from its first byte to the `authorizedIDX` value, from a real page.
 const CONTENT_TEMPLATE: &str = include_str!("../assets/content.tmpl");
 

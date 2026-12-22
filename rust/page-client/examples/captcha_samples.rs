@@ -19,7 +19,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use page_client::parser::page;
 
 const BASE: &str = page_client::ERP_ORIGIN;
-const CA_PEM: &str = page_client::client::VITAP_INTERMEDIATE_CA_PEM;
+const CA_PEM: &str = page_client::client::INTERMEDIATE_CA_PEM;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {

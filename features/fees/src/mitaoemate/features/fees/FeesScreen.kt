@@ -53,9 +53,9 @@ import mitaoemate.ui.system.SurfaceRole
  * badge, struck receipt line, excluded-from-totals note) and never
  * reads Paid or outstanding — the totals already exclude it.
  * Deliberately no pay button and no pay or portal link —
- * payment happens outside the app. [data] is the labelled demo bundle
- * until the FFI watch row lands; then only the source changes
- * (`rememberPage<ErpFees>` through the same adapter). The due-date
+ * payment happens outside the app. [data] comes from FeesPage: the
+ * bridge record over the page watch for a real account, the labelled
+ * demo bundle only on the explicit demo account. The due-date
  * reminder row is an honest disabled state: no notification is
  * scheduled until ERP sync and local notifications are wired, so it
  * never claims a reminder will arrive.

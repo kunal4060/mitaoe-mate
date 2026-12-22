@@ -113,7 +113,7 @@ pub(crate) fn current(shared: &Arc<Shared>) -> page_client::ErpResult<Arc<dyn Tr
 
 /// The intermediate CA ERP leaves out of its chain (PEM), for the app's TLS to trust too.
 pub fn erp_intermediate_ca() -> String {
-    page_client::client::VITAP_INTERMEDIATE_CA_PEM.to_string()
+    page_client::client::INTERMEDIATE_CA_PEM.to_string()
 }
 
 #[cfg(test)]

@@ -9,9 +9,9 @@ package mitaoemate.features.fees
  * renders these and never recomputes a verdict Rust already resolved.
  *
  * Read-only permanently: no pay action, gateway or hand-off field
- * exists here, exactly as in the bridge record. When the FFI watch
- * row lands, only the data source changes — `rememberPage<ErpFees>`
- * feeds [toFeesData] through a 1:1 field copy and this mirror goes.
+ * exists here, exactly as in the bridge record. FeesPage feeds the
+ * FFI record through a 1:1 field copy into this mirror, then
+ * [toFeesData]; the demo bundle arrives through the same adapter.
  */
 data class FeesRecord(
     val kind: String,

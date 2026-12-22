@@ -244,7 +244,7 @@ fn tells_who_confirmed() {
             ConfirmFrom::CollegeInbox,
         ),
         (
-            Some(" Ann <A.22BCE0001@VITAPSTUDENT.AC.IN> "),
+            Some(" Ann <A.22BCE0001@MITAOESTUDENT.AC.IN> "),
             r,
             None,
             ConfirmFrom::CollegeInbox,

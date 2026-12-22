@@ -35,24 +35,19 @@
 //! `PageId::Fees`/`Notices` + `PageContent::Fees`/`Notices` carry them
 //! to Kotlin — re-exported below so this module stays the one bridge
 //! path. The remaining records move the same way, page by page, as
-//! their screens adopt them. Still not wired: the watch cache/fetch
-//! rows for fees/notices (the watch reads nothing and refuses the
-//! fetch until a row reads [`cache_io`] envelopes), screen
-//! consumption, and a real transport behind the sync sweep
-//! ([`sweep`] landed: TTL planner + executor over a mock-transport
-//! seam, change-inbox diffs; Phase F supplies the session transport).
-//! See docs/DATA-LAYER-BRIDGE.md gap list + Kotlin checklist.
+//! their screens adopt them.
+//!
+//! Watch increment (22 Dec 2026): the fees/notices watch rows read
+//! [`cache_io`] envelopes (`Core::cached_fees`/`cached_notices`,
+//! identity-gated demo/real namespaces; demo sign-in seeds the demo
+//! envelopes from the bundle), and the Kotlin screens consume them
+//! via `rememberPage` (demo data only on the explicit demo account).
+//! Fetch still refuses honestly for a real account — there is no
+//! session transport until Phase F verifies the MasterSoft login
+//! dance — and the sync sweep ([`sweep`]: TTL planner + executor over
+//! a mock-transport seam, change-inbox diffs) is not yet driven by
+//! scheduling. See docs/DATA-LAYER-BRIDGE.md gap list.
 
-// Landed ahead of their callers (see the gap list above): only
-// `cache_io` teardown is wired into `Core::forget_held` so far; the
-// read/ingest path and the whole sweep wait on the watch rows, screen
-// consumption, and the Phase F session transport. Their unit tests
-// exercise both modules end to end, so silence dead-code per module
-// until that wiring lands — remove each allow with its first caller.
-#[allow(
-    dead_code,
-    reason = "cache read/ingest unwired until watch rows read ERP envelopes; tests cover it"
-)]
 pub(crate) mod cache_io;
 #[allow(
     dead_code,

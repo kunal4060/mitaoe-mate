@@ -87,7 +87,7 @@ fn hosts_are_canonical_origins() {
         "downgrading the scheme is a different server and asks again"
     );
     // Case, trailing DNS dot and default-looking spellings canonicalise; port stays.
-    assert_eq!(host("HTTPS://VMate.Example./"), "https://mmate.example");
+    assert_eq!(host("HTTPS://MMate.Example./"), "https://mmate.example");
     assert_eq!(
         host("https://mmate.example.:8443/x"),
         "https://mmate.example:8443"
@@ -145,7 +145,7 @@ fn loaded_grants_are_canonicalised_before_they_can_match() {
         kind: CookieKind::Account,
         payload: CookiePayload::Cookie,
         action: format!("  {ACCOUNT_COOKIE_ACTION}  "),
-        server: " HTTPS://VMate.Example ".into(),
+        server: " HTTPS://MMate.Example ".into(),
     }]));
     assert!(m.is_remembered(&ConsentScope::settings_cookie(
         CookieKind::Account,
@@ -707,7 +707,7 @@ fn degenerate_server_identities_never_send_and_finish_needs_a_leader() {
         CookieKind::Account,
         CookiePayload::CookieAndPassword,
         "Save\u{202e} password\nnow",
-        "https://user:secret@VMate.Example:443/path?token=x",
+        "https://user:secret@MMate.Example:443/path?token=x",
     );
     assert_eq!(scoped.server, "https://mmate.example");
     assert_eq!(scoped.action, "Save passwordnow");

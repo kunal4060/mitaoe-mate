@@ -86,7 +86,7 @@ pub const ERP_ORIGIN: &str = "https://erp.mitaoe.ac.in";
 pub const ERP_OTP_SENDER: &str = "noreply.sdc@mitaoe.ac.in";
 
 /// Intermediate CA ERP sometimes fails to send in its chain.
-pub const VITAP_INTERMEDIATE_CA_PEM: &str = include_str!("../assets/sectigo_dv_r36.pem");
+pub const INTERMEDIATE_CA_PEM: &str = include_str!("../assets/sectigo_dv_r36.pem");
 
 #[cfg(test)]
 mod tests {

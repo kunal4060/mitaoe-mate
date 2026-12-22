@@ -9,10 +9,10 @@
 
 ```
 rust/                    13-crate Cargo workspace
-├── page-proto/          #![forbid(unsafe_code)], sans-I/O ERP HTML parsers (zero wall-clock reads, page-proto/clippy.toml), page machines, PageSpec, frozen cache/wire types, VITAP_INTERMEDIATE_CA_PEM (assets/sectigo_dv_r36.pem), canonical dates (MONTHS, Weekday, iso_date, IST math), ERP_HOST/ERP_ORIGIN/ERP_OTP_SENDER, gmail parser locked to mmate-shared/vectors/otp_mail.json
+├── page-proto/          #![forbid(unsafe_code)], sans-I/O ERP HTML parsers (zero wall-clock reads, page-proto/clippy.toml), page machines, PageSpec, frozen cache/wire types, INTERMEDIATE_CA_PEM (assets/sectigo_dv_r36.pem), canonical dates (MONTHS, Weekday, iso_date, IST math), ERP_HOST/ERP_ORIGIN/ERP_OTP_SENDER, gmail parser locked to mmate-shared/vectors/otp_mail.json
 ├── erp-analytics/      pure MITAOE academic calculations & view models (attendance 75% buffers/outlook, timetable/next-class, GPA/grade planner, marks weights, exams, calendar, outings, biometric, course page, profile, wrapped, changes diff); depends only on page-proto, optional ffi feature, #![cfg_attr(not(feature = "ffi"), forbid(unsafe_code))], clippy.toml banning I/O/clock; shared by phone and erp-mcp
 ├── page-client/         #![forbid(unsafe_code)], ERP HTTP/session/auth/OTP client (including logout + confirm_logged_out), injectable ErpClock (clock.rs), unified transport-agnostic gmail::GmailClient over Transport, async_lock::RwLock in sync.rs, optional reqwest feature
-├── page-proof/          #![forbid(unsafe_code)], Burn-After-Proving TLS 1.2 (P-256 + TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256 + mandatory RFC 7627 Extended Master Secret) account proof of /erp/content?n=<binding> (using page_proto::http::cookie_pairs and VITAP_INTERMEDIATE_CA_PEM): prover for the app, <1ms verifier with Statement::check_plain for erp-verifier (optional mozilla-roots feature for webpki-roots)
+├── page-proof/          #![forbid(unsafe_code)], Burn-After-Proving TLS 1.2 (P-256 + TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256 + mandatory RFC 7627 Extended Master Secret) account proof of /erp/content?n=<binding> (using page_proto::http::cookie_pairs and INTERMEDIATE_CA_PEM): prover for the app, <1ms verifier with Statement::check_plain for erp-verifier (optional mozilla-roots feature for webpki-roots)
 ├── erp-mcp/            #![forbid(unsafe_code)], MCP tools served by erp-engine behind the backend's /mcp, enriched with erp-analytics (precomputed attendance buffers, GPA, merged timetable slots, outings, etc.)
 ├── erp-engine/         #![forbid(unsafe_code)], the Engine binary for MCP /mcp & Connected Apps / Server vault only: axum service over mmate-server, page-client, erp-mcp and mmate-shared, on hawk
 ├── erp-verifier/       #![forbid(unsafe_code)], stateless <1ms Burn-After-Proving verifier binary on hawk (DEFAULT_MAX_CONCURRENT = 64; uses mmate-server and page-proof with mozilla-roots)
@@ -65,7 +65,7 @@ views), `biometric.rs`, `course_page/`, `profile/`, and `wrapped/`.
 | `client/hostel.rs` | outing apply and cancel, and the pass |
 | `client/course_page.rs` | the course page's files and the course plan |
 | `client/transport.rs` | the `Transport` trait: one hop, no redirects, no cookies |
-| `client/http.rs` | the optional `reqwest` client: headers, `page_proto::VITAP_INTERMEDIATE_CA_PEM`, timeouts, pool |
+| `client/http.rs` | the optional `reqwest` client: headers, `page_proto::INTERMEDIATE_CA_PEM`, timeouts, pool |
 | `session.rs` | auth state, CSRF, registration number, resettable cookie jar, `SessionState` |
 | `gmail.rs` | unified transport-agnostic `GmailClient` over `Transport` (shared by phone and engine; parser re-exported from `page-proto`, locked to `mmate-shared/vectors/otp_mail.json`) |
 | `clock.rs` | injectable `ErpClock` (wall time and sleeps) used by `PageClient` and `GmailClient`, with `SystemClock` default and `CoreErpClock` bridge in `mmate-core` |
@@ -73,7 +73,7 @@ views), `biometric.rs`, `course_page/`, `profile/`, and `wrapped/`.
 
 The parsers, page machines, page registry, inputs, types, canonical `dates`
 (`MONTHS`, `Weekday`, `iso_date`, IST math), `ERP_HOST`/`ERP_ORIGIN`/`ERP_OTP_SENDER`,
-`VITAP_INTERMEDIATE_CA_PEM` (`page-proto/assets/sectigo_dv_r36.pem`) and
+`INTERMEDIATE_CA_PEM` (`page-proto/assets/sectigo_dv_r36.pem`) and
 `ErpError` are `page-proto`'s, re-exported here at their paths. `page_proto::spec`
 lists every read page once as a `PageSpec`: its name and arguments, its cache file
 and its machine. `PageClient::fetch` runs any of them (used by the phone and
@@ -329,7 +329,7 @@ feature screen → rememberPage (core) → Core (BoltFFI, JNI) → mmate-core �
      zeroizing its local copy.
   4. **`<1ms` verification.** `erp-verifier` replays the TLS 1.2 key schedule
      and AES-128-GCM record decryption (`page_proof::tls12::verify_with_anchors`),
-     verifying ERP's certificate chain (including `page_proto::VITAP_INTERMEDIATE_CA_PEM`),
+     verifying ERP's certificate chain (including `page_proto::INTERMEDIATE_CA_PEM`),
      ServerKeyExchange signature, Finished MACs and `Statement::check_plain`
      (`page-proof/assets/content.tmpl`, strict HTTP framing, status 200, no
      `Set-Cookie`, matched from body byte 0) in `<1ms`, posts the verdict to
@@ -338,7 +338,7 @@ feature screen → rememberPage (core) → Core (BoltFFI, JNI) → mmate-core �
      the proved ticket for its JWT via `auth:token`.
   Kotlin carries the WebSocket over `NetPort` (`proof_ws_*` handle IDs) and
   supplies system CAs through `SystemPort::trust_roots` alongside
-  `page_proto::VITAP_INTERMEDIATE_CA_PEM`. Timeouts: `PROOF_BUDGET = 150 s`,
+  `page_proto::INTERMEDIATE_CA_PEM`. Timeouts: `PROOF_BUDGET = 150 s`,
   `OPEN_TIMEOUT = 10 s` on the phone; `DIAL_TIMEOUT = 10 s`, `RELAY_TIMEOUT = 25 s`,
   `IDLE_TIMEOUT = 30 s`, `TOTAL_TIMEOUT = 60 s` on the verifier. Each proof logs
   one `"proof timings"` line (`verify_session_ms`, `prove_start_ms`, `ws_open_ms`,
@@ -431,7 +431,7 @@ are built for `linux/amd64` on `nest` and pushed to GHCR. The same deploy update
    by `erp-verifier`, never by `mmate-core` or `mmate-ffi`), so the phone prover
    (`BurnProver` in `rust/mmate-core/src/remote/plugins.rs`) validates ERP's
    chain strictly against Android's `SystemPort::trust_roots` plus
-   `page_proto::VITAP_INTERMEDIATE_CA_PEM`.
+   `page_proto::INTERMEDIATE_CA_PEM`.
 5. **Frozen cache & wire compatibility.** `rust/page-proto/tests/spec_contract.txt`
    is append-only: never rename or remove a `PageSpec` name, argument, or cache
    file. Page types in `rust/page-proto/src/types.rs` double as the phone's disk

@@ -21,6 +21,10 @@ use serde_json::Value;
 use serde_json::value::RawValue;
 use tracing::{info, warn};
 
+use erp_proto::pagespec::{FEES, NOTICES, Query};
+use erp_proto::types::{FeeStatus, NoticesData};
+
+use crate::erp_bridge::cache_io::CacheNamespace;
 use crate::{Account, Core, Slot, dev, obs, traced};
 use mmate_domain::account::{SemesterState, SignIn};
 use mmate_domain::foundations::session_phase::{AppPhase, SessionEvent, Setup};
@@ -464,6 +468,14 @@ impl Core {
         if let Some(first) = semesters.semesters.first() {
             self.write(crate::SELECTED, &first.id);
         }
+        // Seed the demo namespace's ERP envelopes from the bundle's
+        // fictional fees/notices payloads, so the demo account reads
+        // those pages through the same bridge-cache path a real
+        // account will (watch row → envelope → record). Explicit
+        // demo mode only: the identity gate inside the cache store
+        // refuses any other namespace, and a seeding failure only
+        // logs — the bundle pages still serve the legacy screens.
+        self.seed_demo_erp_pages(&bundle);
         // `install` already woke the follow task, which may have admitted
         // the demo before these writes landed and read no pick, leaving the
         // phase on the semester picker with the pick now saved underneath
@@ -474,6 +486,56 @@ impl Core {
         obs::set_regno(Some(USERNAME.into()));
         info!(pages = bundle.pages.len(), "demo signed in");
         Ok(SignIn::Done)
+    }
+
+    /// Stores the bundle's fictional fees/notices payloads as demo
+    /// ERP cache envelopes (one reserved generation for both).
+    /// Best-effort: any failure logs and leaves the page unseeded —
+    /// sign-in must not fail over sample data, and the watch then
+    /// honestly reads nothing for that page.
+    fn seed_demo_erp_pages(&self, bundle: &RawBundle) {
+        let fees = bundle
+            .pages
+            .get(FEES.name)
+            .and_then(|raw| serde_json::from_str::<FeeStatus>(raw.get()).ok());
+        let notices = bundle
+            .pages
+            .get(NOTICES.name)
+            .and_then(|raw| serde_json::from_str::<NoticesData>(raw.get()).ok());
+        if fees.is_none() && notices.is_none() {
+            return;
+        }
+        let generation = match self.erp_cache_reserve_generation(CacheNamespace::Demo) {
+            Ok(generation) => generation,
+            Err(error) => {
+                warn!(%error, "demo erp pages not seeded");
+                return;
+            }
+        };
+        if let Some(fees) = &fees
+            && let Err(error) = self.erp_cache_store(
+                CacheNamespace::Demo,
+                &FEES,
+                &Query::NONE,
+                generation,
+                fees.fetched_at_unix,
+                fees,
+            )
+        {
+            warn!(%error, "demo fees envelope not seeded");
+        }
+        if let Some(notices) = &notices
+            && let Err(error) = self.erp_cache_store(
+                CacheNamespace::Demo,
+                &NOTICES,
+                &Query::NONE,
+                generation,
+                notices.fetched_at_unix,
+                notices,
+            )
+        {
+            warn!(%error, "demo notices envelope not seeded");
+        }
     }
 
     /// For the demo account, the page from the sample pages; None for any

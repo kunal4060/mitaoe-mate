@@ -39,7 +39,7 @@ pub use hostel::{
     GeneralOutingApplication, OutingKind, WeekendOutingApplication, check_general_outing,
     check_weekend_outing,
 };
-pub use http::VITAP_INTERMEDIATE_CA_PEM;
+pub use http::INTERMEDIATE_CA_PEM;
 #[cfg(feature = "reqwest")]
 pub use http::https_client;
 #[cfg(feature = "reqwest")]

@@ -55,10 +55,10 @@ private const val UNREAD = "Unread"
 
 /**
  * Notices (docs/SCREENS.md #19): unread hero, All/Unread/category filter, day-grouped
- * connected rows, detail route per notice. [notices] is the labelled demo bundle
- * (bridge-record shape through the adapter) until the FFI watch row lands; then only
- * the source changes. Demo notices are gated to the demo account and labelled at the
- * top when shown.
+ * connected rows, detail route per notice. [notices] comes from NoticesPage: the
+ * bridge record over the page watch for a real account, the labelled demo bundle
+ * only on the explicit demo account. Demo notices are gated to the demo account
+ * and labelled at the top when shown.
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable

@@ -8,5 +8,5 @@ val noticesFeature = Feature(
     id = "notices",
     label = "Notices",
     icon = Lucide.Megaphone,
-    detail = { item -> NoticeDetailScreen(item) },
-) { NoticesScreen() }
+    detail = { item -> NoticeDetailPage(item) },
+) { NoticesPage() }
