@@ -367,3 +367,22 @@ internal expect fun rememberAvatarPicker(onPick: (saveAvatar: (suspend (Long) ->
 /** Saves ERP's photo (base64) as the avatar, under a [AvatarPhoto.beginChange] token. */
 @Composable
 internal expect fun rememberSaveErpAvatar(): suspend (String, Long) -> Unit
+
+/**
+ * Public wrapper over the internal ERP-photo seam for features outside design:
+ * applies ERP's photo (base64) as the avatar, beginning a fresh
+ * [AvatarPhoto.beginChange] token per call so a superseded apply cannot commit
+ * over a newer pick/remove. All size/decode caps and owner/demo checks stay in
+ * the internal save/commit path. The returned lambda is stable across
+ * recompositions (callers key effects on it), always delegating to the latest
+ * platform saver.
+ */
+@Composable
+fun rememberApplyErpPhoto(): suspend (String) -> Unit {
+    val saveErpAvatar = rememberSaveErpAvatar()
+    val currentSave by rememberUpdatedState(saveErpAvatar)
+    val apply: suspend (String) -> Unit = remember {
+        { base64 -> currentSave(base64, AvatarPhoto.beginChange()) }
+    }
+    return apply
+}

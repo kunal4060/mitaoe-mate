@@ -51,8 +51,11 @@ pub fn tool_definitions() -> Value {
         tool(
             "attendance",
             "Overall and subject-wise attendance percent as printed by the ERP. \
-             No skip/buffer verdict: the 75% line is app-side config until the \
-             rule is sourced. Response carries a freshness stamp.",
+             Per course, component, faculty_name and classes_od are null when \
+             the printed table has no such column (null is not zero; a printed \
+             0 stays 0). No skip/buffer verdict: the 75% line is app-side \
+             config until the rule is sourced. Response carries a freshness \
+             stamp.",
             no_args_schema(),
         ),
         tool(
@@ -90,17 +93,24 @@ pub fn tool_definitions() -> Value {
         ),
         tool(
             "results",
-            "Published results as printed. Empty until the ERP posts them; \
-             no SGPA/grade maths until the grade scale is sourced.",
+            "Published results as printed: per-semester summaries \
+             (registered/failed courses, registered/earned credits, \
+             SGPA/CGPA, result date), with top-level sgpa/cgpa mirroring \
+             the last summary row. Empty summaries and published=false \
+             until the ERP posts them; SGPA/CGPA are ERP-printed, never \
+             recomputed.",
             no_args_schema(),
         ),
         tool(
             "fees_readonly",
             "Fee rows as printed per ledger (year/semester/category; \
              applied/paid/excess/outstanding amount in paise; \
-             installments with due date and fine if printed). Read-only \
-             display only: there is no payment tool, payment link or pay \
-             action, in the app or via MCP.",
+             receipt_date, receipt_no and cancelled when printed, null \
+             when not — a row with cancelled YES is void and must not \
+             be counted in any total, and receipt_no is printed text \
+             only, never a link; installments with due date and fine \
+             if printed). Read-only display only: there is no payment \
+             tool, payment link or pay action, in the app or via MCP.",
             no_args_schema(),
         ),
         tool(
@@ -130,7 +140,9 @@ pub fn tool_definitions() -> Value {
         ),
         tool(
             "courses",
-            "Registered courses: code, name, credits and flags as printed.",
+            "Registered courses: code, name, credits and flags as printed, \
+             plus section, course_status, exam_type and registration_type \
+             verbatim when the ERP prints them (null when it does not).",
             no_args_schema(),
         ),
         tool(

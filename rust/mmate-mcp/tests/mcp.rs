@@ -142,8 +142,17 @@ fn mock_payloads_keep_the_section_4e_limits() {
     }
 
     let results = call(&mut server, "results", json!({}));
-    assert_eq!(results["structuredContent"]["data"]["published"], false);
+    // Demo summary row (labelled demo above), no per-course rows:
+    // the real Result Details tab prints summaries only.
+    assert_eq!(results["structuredContent"]["data"]["published"], true);
     assert_eq!(results["structuredContent"]["data"]["courses"], json!([]));
+    assert_eq!(
+        results["structuredContent"]["data"]["summaries"]
+            .as_array()
+            .expect("summaries")
+            .len(),
+        1
+    );
 }
 
 #[test]

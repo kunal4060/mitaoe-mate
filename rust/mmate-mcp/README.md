@@ -103,17 +103,17 @@ round to 4 decimal places (the ERP prints 79.2, not
 
 | Tool | `erp-proto` type mirrored |
 |---|---|
-| `attendance` | `AttendanceData` / `AttendanceSummary` / `AttendanceCourse` |
+| `attendance` | `AttendanceData` / `AttendanceSummary` / `AttendanceCourse` (`component`/`faculty_name`/`classes_od` are null when the printed shape has no such column — null is not zero) |
 | `attendance_history` | `AttendanceEntry` (+ `course_code` per entry: the tool aggregates the per-course popup) |
 | `timetable` | `TimetableData` / `TimetableSlot` (`faculty`/`room` explicit nulls) |
 | `today_classes` | `TodayTimetableEntry` (+ joined `course_name`) |
 | `internal_marks` | `InternalMarksData` / `InternalMarkComponent` |
-| `results` | `ResultData` (empty `courses`, null `sgpa`/`cgpa` until published) |
-| `fees_readonly` | `FeeStatus` / `FeeRow` per ledger under `academic`/`hostel` (hostel null until a non-payment read source is verified) |
+| `results` | `ResultData` / `ResultSummary` (per-semester `summaries` as printed, top-level `sgpa`/`cgpa` mirroring the last row; empty `summaries`/`courses` and `published: false` until the ERP posts) |
+| `fees_readonly` | `FeeStatus` / `FeeRow` per ledger under `academic`/`hostel`, incl. `receipt_date`/`receipt_no`/`cancelled` when printed (null when not; a `cancelled: "YES"` row is void and must not be counted in totals; `receipt_no` is text only, never a link; hostel null until a non-payment read source is verified) |
 | `notices` | `Notice` / `NoticeAttachment` (`url: null` for session hrefs, as the parser emits) |
 | `exam_schedule` | `ExamScheduleData` / `ExamSlot` + `registration_rows` (`ExamRegistrationRow`) |
 | `admit_card_status` | `AdmitCardData` (seat numbers on `rows[].seat_no`) |
-| `courses` | `CourseRegisteredData` / `RegisteredCourse` |
+| `courses` | `CourseRegisteredData` / `RegisteredCourse` (incl. `section`/`course_status`/`exam_type`/`registration_type` verbatim, null when not printed) |
 | `profile` | Redacted subset of `StudentProfile` (name/branch/semester only, by design) |
 | `placements` | `PlacementData` / `PlacementDrive` |
 | `holidays` | `HolidaysData` / `Holiday` |

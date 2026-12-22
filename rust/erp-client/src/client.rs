@@ -1105,7 +1105,11 @@ impl<T: Transport> ErpClient<T> {
                 )));
             }
             let response = self
-                .hop(Request::get(current.clone()), MAX_RESPONSE_BODY_BYTES, now_unix)
+                .hop(
+                    Request::get(current.clone()),
+                    MAX_RESPONSE_BODY_BYTES,
+                    now_unix,
+                )
                 .await
                 .map_err(|error| match error {
                     ClientError::OutcomeUnknown => ClientError::Erp(ErpError::NetworkError),
@@ -1200,8 +1204,7 @@ impl<T: Transport> ErpClient<T> {
     ) -> Result<PreparedImprovementExam, ClientError> {
         let pending = self.pending_improvement.as_mut().ok_or_else(|| {
             ClientError::Erp(ErpError::InvalidArgument(
-                "no Improvement Exam Registration form fetched; fetch before preparing"
-                    .to_string(),
+                "no Improvement Exam Registration form fetched; fetch before preparing".to_string(),
             ))
         })?;
         // A failed re-prepare must not leave the previous token
@@ -1231,8 +1234,7 @@ impl<T: Transport> ErpClient<T> {
     ) -> Result<ImprovementSubmitOutcome, ClientError> {
         let pending = self.pending_improvement.take().ok_or_else(|| {
             ClientError::Erp(ErpError::InvalidArgument(
-                "no prepared Improvement Exam Registration; fetch and confirm first"
-                    .to_string(),
+                "no prepared Improvement Exam Registration; fetch and confirm first".to_string(),
             ))
         })?;
         let prepared = match pending.prepared {
@@ -1332,7 +1334,11 @@ impl<T: Transport> ErpClient<T> {
                 };
                 current = next;
                 response = match self
-                    .hop(Request::get(current.clone()), MAX_RESPONSE_BODY_BYTES, now_unix)
+                    .hop(
+                        Request::get(current.clone()),
+                        MAX_RESPONSE_BODY_BYTES,
+                        now_unix,
+                    )
                     .await
                 {
                     Ok(response) => response,
@@ -1367,15 +1373,11 @@ impl<T: Transport> ErpClient<T> {
             }
             return Ok(match classify_response(&html) {
                 ResponseClass::Registered => ImprovementSubmitOutcome::Registered,
-                ResponseClass::AlreadyRegistered => {
-                    ImprovementSubmitOutcome::AlreadyRegistered
-                }
-                ResponseClass::PaymentRequired(flag) => {
-                    ImprovementSubmitOutcome::PaymentRequired {
-                        flag,
-                        post_sent: true,
-                    }
-                }
+                ResponseClass::AlreadyRegistered => ImprovementSubmitOutcome::AlreadyRegistered,
+                ResponseClass::PaymentRequired(flag) => ImprovementSubmitOutcome::PaymentRequired {
+                    flag,
+                    post_sent: true,
+                },
                 ResponseClass::Rejected => ImprovementSubmitOutcome::Rejected,
                 ResponseClass::Unknown => ImprovementSubmitOutcome::OutcomeUnknown,
             });
@@ -1525,10 +1527,7 @@ impl<T: Transport> ErpClient<T> {
         debug_assert!(!request.retry, "OD submit POST is never retryable");
 
         // The one POST.
-        let response = match self
-            .hop(request, MAX_RESPONSE_BODY_BYTES, now_unix)
-            .await
-        {
+        let response = match self.hop(request, MAX_RESPONSE_BODY_BYTES, now_unix).await {
             Ok(response) => response,
             Err(ClientError::Erp(ErpError::NetworkError)) => {
                 // Never sent: keep the form, clear the gate. A
@@ -1607,5 +1606,4 @@ impl<T: Transport> ErpClient<T> {
         }
         Ok(outcome)
     }
-
 }

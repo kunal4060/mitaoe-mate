@@ -969,9 +969,10 @@ impl CoreData for CacheCore {
             "session": payload.session,
             "published": published,
             "note": if published {
-                "as printed; grade scale unverified, no SGPA maths"
+                "per-semester summaries as printed; SGPA/CGPA are \
+                 ERP-printed figures, never recomputed"
             } else {
-                "ERP has not published results; grade scale unverified"
+                "ERP has not published results"
             },
             "courses": payload.courses.iter().map(|course| json!({
                 "course_code": course.course_code,
@@ -1027,7 +1028,9 @@ impl CoreData for CacheCore {
             ));
         }
         let data = json!({
-            "note": "read-only display as printed; no payment in app or via MCP",
+            "note": "read-only display as printed; no payment in app or via MCP; \
+                     a row with cancelled YES is void and must not be counted \
+                     in any total; receipt_no is printed text only, never a link",
             "academic": fee_ledger_json(&academic.payload),
             "hostel": hostel.as_ref().map(|envelope| fee_ledger_json(&envelope.payload)),
             "hostel_note": if hostel.is_some() {
@@ -1151,6 +1154,13 @@ impl CoreData for CacheCore {
                 "course_type": course.course_type.as_ref().map(course_type_label),
                 "session": course.session,
                 "semester": course.semester,
+                // Real-tab columns verbatim; null when the ERP did
+                // not print them (never invented), matching the
+                // bridge's `ErpRegisteredCourse`.
+                "section": course.section,
+                "course_status": course.course_status,
+                "exam_type": course.exam_type,
+                "registration_type": course.registration_type,
             })).collect::<Vec<_>>(),
             "registration_slip_available": envelope.payload.registration_slip_available,
         });

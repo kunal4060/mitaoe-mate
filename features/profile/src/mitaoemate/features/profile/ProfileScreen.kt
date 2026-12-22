@@ -10,8 +10,10 @@ import androidx.compose.ui.platform.testTag
 import com.composables.icons.lucide.CircleUser
 import com.composables.icons.lucide.Lucide
 import kotlinx.coroutines.launch
+import mitaoemate.core.PageActivity
 import mitaoemate.core.PageId
 import mitaoemate.core.Profile
+import mitaoemate.data.PageState
 import mitaoemate.data.rememberPage
 import mitaoemate.observability.Log
 import mitaoemate.observability.StateRegistry
@@ -21,6 +23,7 @@ import mitaoemate.ui.ConnectedChoice
 import mitaoemate.ui.EmptyView
 import mitaoemate.ui.PageScaffold
 import mitaoemate.ui.Space
+import mitaoemate.ui.rememberApplyErpPhoto
 import mitaoemate.ui.rememberSyncedPager
 
 private enum class Tab { Profile, Mentor }
@@ -28,6 +31,9 @@ private enum class Tab { Profile, Mentor }
 @Composable
 fun ProfileScreen() {
     val page = rememberPage<Profile>(PageId.Profile)
+    // Auto-apply runs only on a landed sync (Ready + Idle), not on a cached
+    // page still refreshing or a stale one whose refresh failed.
+    val synced = (page.state as? PageState.Ready)?.activity == PageActivity.Idle
     val scope = rememberCoroutineScope()
     var tab by rememberSaveable { mutableStateOf(Tab.Profile) }
     PageScaffold(
@@ -50,6 +56,9 @@ fun ProfileScreen() {
             }
         },
     ) { profile ->
+        // The ERP photo sync delivered, applied through the avatar seam;
+        // absent bytes/demo/signed-out keep the initials placeholder.
+        ErpPhotoAutoApply(profile, synced, rememberApplyErpPhoto())
         val pager = rememberSyncedPager(Tab.entries, tab) { landed ->
             tab = landed
             flow("profile.tab") { id -> Log.info("ui.profile", "tab ${landed.name.lowercase()} (swipe)", id, mapOf("tab" to landed.name.lowercase(), "by" to "swipe")) }

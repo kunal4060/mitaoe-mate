@@ -72,11 +72,10 @@ object AttendanceWidget : GlanceAppWidget() {
         val ordered = attendanceWidgetOrder(courses, insights)
         Log.info("widget", "attendance", f, mapOf("courses" to "${courses.size}", "insights" to "$insights"))
         ordered.map {
-            val percent = if (insights) {
-                if (noClassesYet(it)) "–" else widgetPercentLabel(it.percent)
-            } else {
-                widgetPercentLabel(it.reportedPercent)
-            }
+            // The figure is the ERP-printed percent in both modes, at ERP
+            // precision (see attendanceWidgetPercent); insights only add
+            // the advice/ordering, never swap in the computed percent.
+            val percent = attendanceWidgetPercent(it)
             val label = attendanceWidgetLabel(it, insights, skips)
             // A code-only ERP row has no name; the code is the honest label (as in the app).
             // Capped: see widgetText.
@@ -103,13 +102,16 @@ object AttendanceWidget : GlanceAppWidget() {
             return
         }
         val c = GlanceTheme.colors
-        val adviceChars = rowTrailingChars(LocalSize.current.width.value, fixedDp = 44f, maxChars = 18, fontScale = widgetFontScale())
+        // 52 dp: an ERP-precision figure ("89.23%", six chars at 12 sp)
+        // needs more than the 44 dp a rounded "89%" fit in, with headroom
+        // for a larger system font scale before it ellipsises.
+        val adviceChars = rowTrailingChars(LocalSize.current.width.value, fixedDp = 52f, maxChars = 18, fontScale = widgetFontScale())
         WidgetTall("attendance", top.percent, top.advice, top.name, { Chips("", listOf(top.code.takeIf { it != top.name }.orEmpty(), top.kind), 12.sp) }, widgetDemoLabel(data?.demo == true, if (lines.size > 1) "Attendance" else ""), !top.safe, age = age) { open ->
             val rows = widgetRows(lines.drop(1))
             itemsIndexed(rows) { i, l ->
                 val tone = if (l.safe) c.onSurfaceVariant else c.error
                 WidgetRow(i, rows.size, edge = false, onClick = open) {
-                    Text(l.percent, GlanceModifier.width(44.dp), TextStyle(tone, 12.sp, if (l.safe) FontWeight.Medium else FontWeight.Bold), maxLines = 1)
+                    Text(l.percent, GlanceModifier.width(52.dp), TextStyle(tone, 12.sp, if (l.safe) FontWeight.Medium else FontWeight.Bold), maxLines = 1)
                     Text(
                         if (l.isLab) "${l.name} · Lab" else l.name,
                         GlanceModifier.defaultWeight(),
@@ -162,15 +164,40 @@ internal fun attendanceWidgetLabel(c: AttendanceCourse, insights: Boolean, skips
 }
 
 /**
- * A course's percent as the widget prints it. A non-finite figure (drifted
- * core data) reads as no figure, as in the app: `roundToInt` throws on NaN,
- * and one such course must not blank the whole widget. Out-of-range figures
- * clamp to 0–100, as the app's percent labels do: a drifted 104 or -3 (or a
- * huge finite value, which `roundToInt` saturates to Int.MAX_VALUE) must not
- * print as "104%" / "-3%" / "2147483647%" beside the app's clamped label.
+ * A course's percent as the widget prints it: the ERP-printed figure
+ * verbatim, insights on or off — the attendance screen's rule (its
+ * badge/hero figure is always the reported percent). The app-computed
+ * [AttendanceCourse.percent] never stands in for it, labelled or not:
+ * when ERP printed no figure the widget shows "–", exactly like the
+ * screen's badge, even though a computed percent exists.
  */
-internal fun widgetPercentLabel(percent: Double?): String =
-    percent?.takeIf { it.isFinite() }?.let { "${it.roundToInt().coerceIn(0, 100)}%" } ?: "–"
+internal fun attendanceWidgetPercent(c: AttendanceCourse): String =
+    widgetErpPercentLabel(c.reportedPercent)
+
+/**
+ * An ERP-printed percent at the ERP's own precision (89.23%, 71.05%),
+ * never rounded to a whole number: the ERP's figure is the truth, and a
+ * rounded "89%" beside it is a different number. Trailing zeros the ERP
+ * did not print are not invented either (85.0 reads "85%"). A non-finite
+ * figure (drifted core data) reads as no figure, as in the app:
+ * `roundToInt` throws on NaN, and one such course must not blank the
+ * whole widget. Out-of-range figures clamp to 0–100, as the app's
+ * percent labels do: a drifted 104 or -3 (or a huge finite value) must
+ * not print as "104%" / "-3%" beside the app's clamped label. The
+ * attendance feature carries its own copy (`erpPercentLabel`); widgets
+ * cannot depend on a feature, so this is the same reading, kept in step.
+ */
+internal fun widgetErpPercentLabel(reported: Double?): String {
+    val value = reported?.takeIf { it.isFinite() } ?: return "–"
+    val hundredths = (value.coerceIn(0.0, 100.0) * 100).roundToInt()
+    val whole = hundredths / 100
+    val fraction = hundredths % 100
+    return when {
+        fraction == 0 -> "$whole%"
+        fraction % 10 == 0 -> "$whole.${fraction / 10}%"
+        else -> "$whole.${fraction.toString().padStart(2, '0')}%"
+    }
+}
 
 /**
  * Unix seconds as milliseconds, saturating (all three widgets' fetch

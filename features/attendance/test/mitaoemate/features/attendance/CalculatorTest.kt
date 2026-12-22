@@ -137,9 +137,13 @@ class CalculatorTest {
     @Test
     fun corruptCountedZeroReadsNoClassesYet() {
         // Positive total but no counted session (corrupt cache): the same
-        // reading as total 0 — never Below/Edge/Safe from drifted
-        // safe/canSkip, no percent figure, no skip advice. Debarred still
-        // outranks it, as on the timetable surfaces.
+        // calculated reading as total 0 — never Below/Edge/Safe from
+        // drifted safe/canSkip, and no skip advice. Debarred still
+        // outranks it, as on the timetable surfaces. percentLabel is not
+        // part of that reading: it is the ERP-printed figure only, and
+        // this fixture's ERP printed none (reportedPercent is null), so
+        // it reads "–" for the corrupt courses and the counted one
+        // alike — the computed 75.0 must not be invented into the badge.
         val below = course(0, 4, safe = false, sessionsHeld = 0, percent = 75.0, advice = "Attend 2")
         val edge = course(0, 4, canSkip = 0, sessionsHeld = 0, percent = 75.0, advice = "Don't skip")
         val safe = course(0, 4, canSkip = 2, sessionsHeld = 0, percent = 75.0, advice = "Can skip 2")
@@ -150,10 +154,11 @@ class CalculatorTest {
             assertNull(corrupt.advice(showSkip = false))
         }
         assertEquals(Standing.Debarred, course(0, 4, sessionsHeld = 0, debarred = true).standing)
-        // A counted course keeps all three readings.
+        // A counted course keeps its standing and advice; its badge
+        // still reads "–" until ERP prints a percent.
         val counted = course(3, 4, canSkip = 0, percent = 75.0, advice = "Don't skip")
         assertEquals(Standing.Edge, counted.standing)
-        assertEquals("75%", counted.percentLabel)
+        assertEquals("–", counted.percentLabel)
         assertEquals("Don't skip", counted.advice(showSkip = true))
     }
 

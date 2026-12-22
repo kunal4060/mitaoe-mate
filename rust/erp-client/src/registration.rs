@@ -67,9 +67,9 @@
 
 use std::fmt;
 
-use erp_proto::http::{Request, MAX_RESPONSE_BODY_BYTES};
+use erp_proto::http::{MAX_RESPONSE_BODY_BYTES, Request};
 
-use crate::html::{normalise_label, scan, visible_text, Event};
+use crate::html::{Event, normalise_label, scan, visible_text};
 use crate::login::page_has_login_form;
 use crate::transport::{Transport, TransportErrorKind};
 use crate::url::Origin;

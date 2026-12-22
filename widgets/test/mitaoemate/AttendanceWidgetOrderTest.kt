@@ -60,14 +60,48 @@ class AttendanceWidgetOrderTest {
     }
 
     @Test
+    fun erpPercentKeepsErpPrecision() {
+        // ERP prints two decimals (89.23% overall, 22 Dec 2026 check);
+        // the widget must show that figure, never a rounded 89%.
+        assertEquals("89.23%", widgetErpPercentLabel(89.23))
+        assertEquals("71.05%", widgetErpPercentLabel(71.05))
+        assertEquals("85.5%", widgetErpPercentLabel(85.5))
+        assertEquals("0.05%", widgetErpPercentLabel(0.05))
+        assertEquals("99.99%", widgetErpPercentLabel(99.99))
+        // Trailing zeros ERP did not print are not invented.
+        assertEquals("85%", widgetErpPercentLabel(85.0))
+        assertEquals("89.2%", widgetErpPercentLabel(89.20))
+    }
+
+    @Test
+    fun computedPercentNeverTakesTheWidgetFigure() {
+        // ERP printed a figure that disagrees with the computed one
+        // (OD counted as attended): the printed figure wins, at its
+        // own precision, in both insights modes (the load reads this
+        // one helper either way).
+        assertEquals("87.5%", attendanceWidgetPercent(course("AAA", percent = 85.0, reportedPercent = 87.5)))
+        assertEquals("89.23%", attendanceWidgetPercent(course("BBB", percent = 89.0, reportedPercent = 89.23)))
+        // ERP printed none (or a drifted non-finite figure): no figure
+        // on the widget, even though a computed percent exists — the
+        // computed figure is never presented as ERP's.
+        assertEquals("–", attendanceWidgetPercent(course("CCC", percent = 85.0, reportedPercent = null)))
+        assertEquals("–", attendanceWidgetPercent(course("DDD", percent = 85.0, reportedPercent = Double.NaN)))
+        // ERP can report a percent beside a zero total: the screen's
+        // badge shows it, so the widget does too; a computed-only
+        // none-held course still shows no figure.
+        assertEquals("89.23%", attendanceWidgetPercent(course("EEE", percent = 0.0, reportedPercent = 89.23, total = 0)))
+        assertEquals("–", attendanceWidgetPercent(course("FFF", percent = 0.0, reportedPercent = null, total = 0)))
+    }
+
+    @Test
     fun nonFinitePercentLabelsAsNoFigure() {
         // roundToInt throws on NaN: one drifted course must not blank the
         // whole widget, it just shows no figure (as in the app).
-        assertEquals("71%", widgetPercentLabel(71.4))
-        assertEquals("–", widgetPercentLabel(null))
-        assertEquals("–", widgetPercentLabel(Double.NaN))
-        assertEquals("–", widgetPercentLabel(Double.POSITIVE_INFINITY))
-        assertEquals("–", widgetPercentLabel(Double.NEGATIVE_INFINITY))
+        assertEquals("71.4%", widgetErpPercentLabel(71.4))
+        assertEquals("–", widgetErpPercentLabel(null))
+        assertEquals("–", widgetErpPercentLabel(Double.NaN))
+        assertEquals("–", widgetErpPercentLabel(Double.POSITIVE_INFINITY))
+        assertEquals("–", widgetErpPercentLabel(Double.NEGATIVE_INFINITY))
     }
 
     @Test
@@ -82,13 +116,14 @@ class AttendanceWidgetOrderTest {
     @Test
     fun outOfRangePercentClampsLikeTheApp() {
         // The app's percent labels clamp to 0–100; the widget must not
-        // print "104%", "-3%" or the Int.MAX_VALUE a huge finite percent
-        // saturates roundToInt to.
-        assertEquals("100%", widgetPercentLabel(104.0))
-        assertEquals("0%", widgetPercentLabel(-3.0))
-        assertEquals("100%", widgetPercentLabel(1e20))
-        assertEquals("0%", widgetPercentLabel(-1e20))
-        assertEquals("75%", widgetPercentLabel(74.6))
+        // print "104%" or "-3%", however huge the drifted figure is.
+        assertEquals("100%", widgetErpPercentLabel(104.0))
+        assertEquals("0%", widgetErpPercentLabel(-3.0))
+        assertEquals("100%", widgetErpPercentLabel(1e20))
+        assertEquals("0%", widgetErpPercentLabel(-1e20))
+        // Just under the line stays just under it, not rounded up to it.
+        assertEquals("74.6%", widgetErpPercentLabel(74.6))
+        assertEquals("74.99%", widgetErpPercentLabel(74.99))
     }
 
     @Test

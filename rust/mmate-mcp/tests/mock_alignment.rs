@@ -178,15 +178,26 @@ fn mock_shapes_mirror_erp_proto_field_names() {
                 .is_some_and(|code| code.starts_with("DEMO")),
             "invented course codes only: {course}"
         );
-        // Counts add up, as the real parser's consistency check expects.
+        // Counts add up, as the real parser's consistency check
+        // expects: `classes_od` is an Option (shape B prints it,
+        // shape A does not), so a null contributes no printed OD
+        // count — it is not a printed 0.
         let total = course["classes_total"].as_u64().expect("total");
         let parts = course["classes_present"].as_u64().expect("present")
             + course["classes_absent"].as_u64().expect("absent")
-            + course["classes_od"].as_u64().expect("od");
+            + course["classes_od"].as_u64().unwrap_or(0);
         assert_eq!(total, parts, "{course}");
     }
     assert_eq!(courses[0]["course_type"], "Theory");
     assert_eq!(courses[1]["course_type"], "Lab");
+    // Shape A row: component/faculty printed, per-subject OD absent.
+    assert_eq!(courses[0]["component"], "Demo Component");
+    assert_eq!(courses[0]["faculty_name"], "Demo Faculty");
+    assert_eq!(courses[0]["classes_od"], Value::Null);
+    // Shape B row: no component/faculty columns, printed OD 0 stays 0.
+    assert_eq!(courses[1]["component"], Value::Null);
+    assert_eq!(courses[1]["faculty_name"], Value::Null);
+    assert_eq!(courses[1]["classes_od"], 0);
 
     // AttendanceEntry (+ aggregate course_code; see core.rs docs).
     let history = data(&mut server, "attendance_history");
@@ -273,7 +284,9 @@ fn mock_shapes_mirror_erp_proto_field_names() {
         ["assessment_type", "max", "obtained"]
     );
 
-    // ResultData: honest empty state, no invented SGPA/CGPA.
+    // ResultData / ResultSummary: the real tab prints per-semester
+    // summaries, no per-course rows; top-level sgpa/cgpa mirror the
+    // last summary. The demo row is invented and demo-labelled.
     let results = data(&mut server, "results");
     assert_eq!(
         keys(&results),
@@ -290,10 +303,25 @@ fn mock_shapes_mirror_erp_proto_field_names() {
         ]
     );
     assert_eq!(results["courses"], json!([]));
-    assert_eq!(results["summaries"], json!([]));
-    assert_eq!(results["sgpa"], Value::Null);
-    assert_eq!(results["cgpa"], Value::Null);
-    assert_eq!(results["published"], false);
+    let summaries = results["summaries"].as_array().expect("summaries");
+    assert_eq!(summaries.len(), 1);
+    assert_eq!(
+        keys(&summaries[0]),
+        [
+            "cgpa",
+            "earned_credits",
+            "failed_courses",
+            "registered_courses",
+            "registered_credits",
+            "result_date",
+            "section",
+            "session",
+            "sgpa"
+        ]
+    );
+    assert_eq!(results["sgpa"], summaries[0]["sgpa"]);
+    assert_eq!(results["cgpa"], summaries[0]["cgpa"]);
+    assert_eq!(results["published"], true);
 
     // FeeStatus / FeeRow per ledger; hostel null until verified.
     let fees = data(&mut server, "fees_readonly");
@@ -325,6 +353,11 @@ fn mock_shapes_mirror_erp_proto_field_names() {
         row["paid_paise"].as_i64().expect("paid")
             + row["outstanding_paise"].as_i64().expect("outstanding")
     );
+    // Receipt columns ride along verbatim (shape A); receipt_no is
+    // printed text, never a link, and the row is not cancelled.
+    assert_eq!(row["receipt_date"], "2026-01-05");
+    assert_eq!(row["receipt_no"], "DEMO-RCPT-1");
+    assert_eq!(row["cancelled"], "NO");
     assert_eq!(fees["hostel"], Value::Null);
 
     // Notice / NoticeAttachment; session href dropped to url: null.
@@ -402,15 +435,28 @@ fn mock_shapes_mirror_erp_proto_field_names() {
             [
                 "course_code",
                 "course_name",
+                "course_status",
                 "course_type",
                 "credits",
+                "exam_type",
                 "is_audit",
                 "is_backlog",
                 "is_honor",
+                "registration_type",
+                "section",
                 "semester",
                 "session"
             ]
         );
+    }
+    // Real-tab columns verbatim when printed, null when not.
+    let registered = courses["courses"].as_array().expect("courses");
+    assert_eq!(registered[0]["section"], "Demo Section");
+    assert_eq!(registered[0]["course_status"], "Registered");
+    assert_eq!(registered[0]["exam_type"], "Demo Exam Type");
+    assert_eq!(registered[0]["registration_type"], "Regular");
+    for field in ["section", "course_status", "exam_type", "registration_type"] {
+        assert_eq!(registered[1][field], Value::Null, "{field}");
     }
 
     // Profile: redacted subset of StudentProfile, by design.

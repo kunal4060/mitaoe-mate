@@ -24,9 +24,10 @@
 //!
 //! Mock payload shapes mirror the `erp-proto` parser types field for
 //! field (`AttendanceData`, `AttendanceEntry`, `TimetableSlot`,
-//! `TodayTimetableEntry`, `InternalMarksData`, `ResultData`,
-//! `FeeStatus`/`FeeRow`, `Notice`, `ExamSlot`/`ExamRegistrationRow`,
-//! `AdmitCardData`, `CourseRegisteredData`, `PlacementDrive`,
+//! `TodayTimetableEntry`, `InternalMarksData`,
+//! `ResultData`/`ResultSummary`, `FeeStatus`/`FeeRow`, `Notice`,
+//! `ExamSlot`/`ExamRegistrationRow`, `AdmitCardData`,
+//! `CourseRegisteredData`/`RegisteredCourse`, `PlacementDrive`,
 //! `Holiday`), including enum spellings as `erp-proto` serialises them
 //! (`"Theory"`, `"Mon"`, `"Present"`, `"Academic"`, `"Regular"`), so a
 //! client built against the mock is not trained on shapes the real
@@ -143,7 +144,10 @@ pub trait CoreData {
     }
 
     /// Overall + subject-wise attendance %, ERP-printed values preferred
-    /// (E3). No skip/buffer verdict until the 75% rule is sourced.
+    /// (E3). Per-course `component`/`faculty_name`/`classes_od` are
+    /// `Option`s exactly as the bridge record carries them: null
+    /// means the printed shape has no such column, never zero.
+    /// No skip/buffer verdict until the 75% rule is sourced.
     fn attendance(&self) -> Result<Snapshot, CoreError>;
     /// Date-wise PRESENT/ABSENT/OD rows (E3 popup), optionally one
     /// course, **newest first** — the tool description promises that
@@ -158,12 +162,17 @@ pub trait CoreData {
     /// Internal marks per subject with generic component breakdown (E5).
     /// No assumed IA/MSE/ESE scheme.
     fn internal_marks(&self) -> Result<Snapshot, CoreError>;
-    /// Result/Marks tabs (E6). Honest empty state until the ERP posts;
-    /// no SGPA maths until the grade scale is sourced.
+    /// Result Details (E6): per-semester `summaries` as printed
+    /// (registered/failed courses, registered/earned credits,
+    /// SGPA/CGPA, result date), top-level sgpa/cgpa mirroring the
+    /// last summary. Honest empty state until the ERP posts;
+    /// SGPA/CGPA are ERP-printed, never recomputed.
     fn results(&self) -> Result<Snapshot, CoreError>;
-    /// Academic fees as printed: total/paid/balance/due, instalments and
-    /// fine if the read-only tab prints them (E7; hostel E8 only once a
-    /// non-payment read source is verified). Read-only display only.
+    /// Academic fees as printed: applied/paid/excess/outstanding,
+    /// receipt date/no and cancelled flag when the tab prints them
+    /// (a `cancelled: "YES"` row is void), instalments and fine if
+    /// printed (E7; hostel E8 only once a non-payment read source
+    /// is verified). Read-only display only.
     fn fees_readonly(&self) -> Result<Snapshot, CoreError>;
     /// Notice/News + announcements/notifications, attachment metadata
     /// only — downloads stay in-app (E9/E2). **Newest first**, and
@@ -174,7 +183,9 @@ pub trait CoreData {
     fn exam_schedule(&self) -> Result<Snapshot, CoreError>;
     /// Admit-card availability + seat number as printed (E10).
     fn admit_card_status(&self) -> Result<Snapshot, CoreError>;
-    /// Course Registered: codes, names, credits, flags (E13).
+    /// Course Registered: codes, names, credits, flags, and the
+    /// real-tab columns (section/course_status/exam_type/
+    /// registration_type, null when not printed) (E13).
     fn courses(&self) -> Result<Snapshot, CoreError>;
     /// Redacted profile summary: name/branch/semester level only (E12).
     /// Address, qualification and disciplinary tabs are never exposed
@@ -257,19 +268,25 @@ impl CoreData for MockCore {
 
     fn attendance(&self) -> Result<Snapshot, CoreError> {
         // `erp-proto` AttendanceData / AttendanceSummary /
-        // AttendanceCourse field names.
+        // AttendanceCourse field names. The two demo rows show the
+        // two printed shapes side by side (a real page is one or
+        // the other): shape A prints `component`/`faculty_name` and
+        // no per-subject OD (`classes_od: null`, never 0-invented);
+        // shape B prints `classes_od` (a printed 0 stays 0) and no
+        // component/faculty columns (nulls, never invented).
         mock_snapshot(json!({
             "demo": true,
             "semester": null,
             "session": null,
-            "summary": {"total": 72, "present": 57, "absent": 14, "od": 1,
-                        "percent": 79.2},
+            "summary": {"total": 72, "present": 58, "absent": 14, "od": 0,
+                        "percent": 80.6},
             "courses": [
                 {"course_code": "DEMO101", "course_name": "Demo Subject One",
-                 "course_type": "Theory", "component": null,
-                 "faculty_name": null, "classes_total": 40,
-                 "classes_present": 33, "classes_absent": 6, "classes_od": 1,
-                 "erp_percent": 82.5, "history": []},
+                 "course_type": "Theory", "component": "Demo Component",
+                 "faculty_name": "Demo Faculty", "classes_total": 40,
+                 "classes_present": 34, "classes_absent": 6,
+                 "classes_od": null,
+                 "erp_percent": 85.0, "history": []},
                 {"course_code": "DEMO102", "course_name": "Demo Subject Two",
                  "course_type": "Lab", "component": null,
                  "faculty_name": null, "classes_total": 32,
@@ -360,20 +377,29 @@ impl CoreData for MockCore {
     }
 
     fn results(&self) -> Result<Snapshot, CoreError> {
-        // Mirrors the recon state: Result/Marks pages exist but were
-        // empty, so the honest answer is an empty list, not invented
-        // grades or SGPA maths on an unsourced scale. Field names
-        // follow `erp-proto` ResultData.
+        // `erp-proto` ResultData / ResultSummary field names: the
+        // real Result Details tab prints per-semester summary rows
+        // and no per-course rows, so `courses` stays empty and the
+        // top-level sgpa/cgpa mirror the (last) summary row, as the
+        // bridge record does. The demo summary is invented and
+        // labelled demo like every mock payload; an unpublished
+        // real page is `published: false` with empty summaries.
         mock_snapshot(json!({
             "demo": true,
             "semester": null,
             "session": null,
-            "published": false,
-            "note": "ERP has not published results; grade scale unverified",
+            "published": true,
+            "note": "per-semester summaries as printed; SGPA/CGPA are \
+                     ERP-printed figures, never recomputed",
             "courses": [],
-            "summaries": [],
-            "sgpa": null,
-            "cgpa": null
+            "summaries": [
+                {"session": "Demo Session", "section": "Demo Section",
+                 "registered_courses": 6, "failed_courses": 0,
+                 "registered_credits": 22, "earned_credits": 22,
+                 "sgpa": 8.5, "cgpa": 8.5, "result_date": "2026-01-10"}
+            ],
+            "sgpa": 8.5,
+            "cgpa": 8.5
         }))
     }
 
@@ -386,15 +412,18 @@ impl CoreData for MockCore {
         // gateway field exists in this shape, ever (section 4d).
         mock_snapshot(json!({
             "demo": true,
-            "note": "read-only display as printed; no payment in app or via MCP",
+            "note": "read-only display as printed; no payment in app or via MCP; \
+                     a row with cancelled YES is void and must not be counted \
+                     in any total; receipt_no is printed text only, never a link",
             "academic": {
                 "kind": "Academic",
                 "rows": [
                     {"year": "Demo Year", "semester": null,
                      "category": "Demo Category", "applied_paise": 10000000,
                      "paid_paise": 6000000, "excess_paise": 0,
-                     "outstanding_paise": 4000000, "receipt_date": null,
-                     "receipt_no": null, "cancelled": null}
+                     "outstanding_paise": 4000000,
+                     "receipt_date": "2026-01-05",
+                     "receipt_no": "DEMO-RCPT-1", "cancelled": "NO"}
                 ],
                 "installments": []
             },
@@ -465,6 +494,9 @@ impl CoreData for MockCore {
 
     fn courses(&self) -> Result<Snapshot, CoreError> {
         // `erp-proto` CourseRegisteredData / RegisteredCourse fields.
+        // The real-tab columns (section/course_status/exam_type/
+        // registration_type) are verbatim when printed and null
+        // when not — one demo row of each, never invented.
         mock_snapshot(json!({
             "demo": true,
             "session": null,
@@ -473,11 +505,16 @@ impl CoreData for MockCore {
                 {"course_code": "DEMO101", "course_name": "Demo Subject One",
                  "credits": 4, "is_audit": false, "is_honor": false,
                  "is_backlog": false, "course_type": "Theory",
-                 "session": null, "semester": null},
+                 "session": null, "semester": null,
+                 "section": "Demo Section", "course_status": "Registered",
+                 "exam_type": "Demo Exam Type",
+                 "registration_type": "Regular"},
                 {"course_code": "DEMO102", "course_name": "Demo Subject Two",
                  "credits": 3, "is_audit": false, "is_honor": false,
                  "is_backlog": false, "course_type": "Lab",
-                 "session": null, "semester": null}
+                 "session": null, "semester": null,
+                 "section": null, "course_status": null,
+                 "exam_type": null, "registration_type": null}
             ],
             "registration_slip_available": false
         }))

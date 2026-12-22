@@ -43,7 +43,21 @@
 //! seam, change-inbox diffs; Phase F supplies the session transport).
 //! See docs/DATA-LAYER-BRIDGE.md gap list + Kotlin checklist.
 
+// Landed ahead of their callers (see the gap list above): only
+// `cache_io` teardown is wired into `Core::forget_held` so far; the
+// read/ingest path and the whole sweep wait on the watch rows, screen
+// consumption, and the Phase F session transport. Their unit tests
+// exercise both modules end to end, so silence dead-code per module
+// until that wiring lands — remove each allow with its first caller.
+#[allow(
+    dead_code,
+    reason = "cache read/ingest unwired until watch rows read ERP envelopes; tests cover it"
+)]
 pub(crate) mod cache_io;
+#[allow(
+    dead_code,
+    reason = "sweep unwired until the Phase F session transport lands; tests cover it"
+)]
 pub(crate) mod sweep;
 
 use std::fmt;

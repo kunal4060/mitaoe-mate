@@ -43,6 +43,11 @@ internal fun CourseCard(
     plan: AttendancePlan?,
     insights: Boolean,
     showSkipAdvice: Boolean,
+    // ERP's Absent/OD columns for this course, from the bridge
+    // seam (AttendanceSummary.kt); null until the FFI record lands
+    // or when no row matches, and then no columns render — absent
+    // is never derived from attended/total here.
+    absentOd: CourseAbsentOdRecord? = null,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -106,6 +111,9 @@ internal fun CourseCard(
                         else -> null
                     },
                     "$unposted not posted".takeIf { unposted > 0 },
+                    // The Absent/OD columns below, said the same way:
+                    // an unprinted OD is "not printed", never zero.
+                    absentOd?.let { absentOdDescription(it) },
                     debarLine,
                     advice.takeUnless { debarPill },
                 ).joinToString(", ")
@@ -147,6 +155,9 @@ internal fun CourseCard(
             // "Don't skip" on a safe course is a nudge, not an alarm: only the chip goes neutral.
             else advice?.let { AdvicePill(it, if (standing == Standing.Edge) Standing.NoClasses.tone() else tone) }
         }
+        // ERP's Absent/OD columns verbatim under ERP's count, when
+        // the bridge seam matched a row; OD unprinted reads "–".
+        absentOd?.let { AbsentOdColumns(it, Modifier.padding(top = Space.md)) }
         debarLine?.let {
             Row(
                 Modifier.padding(top = Space.md).fillMaxWidth().background(tone.subtle, AppTheme.shapes.tile).padding(horizontal = Space.md, vertical = 9.dp),

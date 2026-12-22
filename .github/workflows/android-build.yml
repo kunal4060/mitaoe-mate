@@ -165,14 +165,33 @@ jobs:
           tools="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)"
           ls build/tasks/ || true
           find build -name "*release*.apk" -o -name "*.aab" | head -20
-          src=build/tasks/_app_buildAndroidRelease/gradle-project-release-unsigned.apk
-          if [ ! -f "$src" ]; then src="$(find build -name "gradle-project-release-unsigned.apk" | head -1)"; fi
+          # No keystore.properties in CI, so the release output is
+          # gradle-project-release-unsigned.apk; a signed tree (mise run
+          # release) names the same output gradle-project-release.apk.
+          # Prefer unsigned, accept either exact name in the release task
+          # dir, then search build/ for either (sorted: deterministic
+          # pick). Any other name fails loudly instead of signing the
+          # wrong APK; the v1 signature is stripped and it is re-signed
+          # with the throwaway debug key below either way.
+          src=""
+          for cand in \
+            build/tasks/_app_buildAndroidRelease/gradle-project-release-unsigned.apk \
+            build/tasks/_app_buildAndroidRelease/gradle-project-release.apk; do
+            if [ -f "$cand" ]; then src="$cand"; break; fi
+          done
+          if [ -z "$src" ]; then
+            src="$(find build \( -name "gradle-project-release-unsigned.apk" -o -name "gradle-project-release.apk" \) | sort | head -1)"
+          fi
           test -n "$src" && test -f "$src"
+          echo "minified APK source: $src"
           tmp="$(mktemp -d)"
           "$tools/aapt2" optimize -c en,hi,mr -o "$tmp/en.apk" "$src"
           zip -qd "$tmp/en.apk" "lib/armeabi-v7a/*" 'META-INF/MANIFEST.MF' 'META-INF/*.SF' 'META-INF/*.RSA' 'META-INF/*.EC' 'META-INF/*.DSA' || true
           unzip -l "$tmp/en.apk" | grep -Eq " lib/arm64-v8a/libvmate_ffi\.so$" || { echo "minified APK missing arm64 libvmate_ffi.so" >&2; exit 1; }
           if unzip -l "$tmp/en.apk" | grep -Eq " lib/armeabi-v7a/"; then echo "minified APK still carries armeabi-v7a" >&2; exit 1; fi
+          # arm64 only means no other ABI tree at all (x86_64 etc. from a
+          # dependency), not just no armeabi-v7a: same check as mise release.
+          if unzip -l "$tmp/en.apk" | grep -E ' lib/[^/]+/' | grep -qv " lib/arm64-v8a/"; then echo "minified APK carries another ABI under lib/ besides arm64-v8a" >&2; exit 1; fi
           "$tools/zipalign" -P 16 -f 4 "$tmp/en.apk" "$tmp/aligned.apk"
           keytool -genkeypair -keystore "$tmp/debug.keystore" -storepass android -keypass android \
             -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \
@@ -181,6 +200,9 @@ jobs:
             --ks-key-alias androiddebugkey --ks-pass pass:android --key-pass pass:android \
             --out build/mitaoe-mate-minified-arm64.apk "$tmp/aligned.apk"
           "$tools/apksigner" verify build/mitaoe-mate-minified-arm64.apk
+          # Re-assert arm64-only on the exact file the upload step ships.
+          unzip -l build/mitaoe-mate-minified-arm64.apk | grep -Eq " lib/arm64-v8a/libvmate_ffi\.so$" || { echo "uploaded minified APK missing arm64 libvmate_ffi.so" >&2; exit 1; }
+          if unzip -l build/mitaoe-mate-minified-arm64.apk | grep -E ' lib/[^/]+/' | grep -qv " lib/arm64-v8a/"; then echo "uploaded minified APK carries another ABI under lib/ besides arm64-v8a" >&2; exit 1; fi
           ls -lh build/mitaoe-mate-minified-arm64.apk
           echo "::notice title=Minified APK size::$(stat -c%s build/mitaoe-mate-minified-arm64.apk) bytes"
       - name: Upload minified arm64 APK

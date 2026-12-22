@@ -552,3 +552,91 @@ consent/OTP gated-not-stripped (2 blocker/6 major/7 minor) -> re-loop.
   `erp_percent`/`computed_percent` split done; results summaries and
   fees receipt/cancelled are proto-done but not yet in bridge records
   — exact remaining gaps are that doc's gap list, not this log.
+
+## Status sync — push `26aeb11b`, App #65 / Rust #32 running (22 Dec 2026)
+
+Docs-only sync; no code/push/build/login/payment in this change.
+Where older entries above disagree with this section on current
+status, this section wins and the older entry is history.
+
+- **Push / CI:** latest push **`26aeb11b`**. **App Build #65 and
+  Rust Check #32 are RUNNING** on it at sync time — result unknown,
+  neither green nor red is claimed here. Last evidenced green
+  baseline is unchanged: App Build #60 SUCCESS (`e3423642`), Rust
+  Check #27 SUCCESS (`f18a8feb`), debug APK uploaded (green-baseline
+  record above). Per-head green is still required before quoting
+  `26aeb11b` as green; update this section with the actual #65/#32
+  outcomes when they land, numbers first.
+- **Parser real-structure: done.** Parsers are written/fixed
+  against the real ERP structure record
+  (`docs/REAL-STRUCTURE-ANALYSIS-22DEC.md`): menu 20+5 (+3 singles,
+  3 payment labels excluded-only), Student Complete Detail 11 tabs,
+  registry 22 active pages; `marks_details` / `disciplinary` /
+  `revaluation_details` disabled (no real page — delete-vs-keep is
+  Kunal's pending call below), `hostel_fees` disabled (no verified
+  non-payment source). No parser work on guessed shapes (08:53
+  assumption order). Done here means the parser-fix work against
+  real structure; it does **not** tick
+  `docs/REAL-STRUCTURE-ASSUMPTIONS.md` boxes by itself (19 confirmed
+  / 45 contradicted / 94 unverified at last audit sync — re-audit
+  before quoting new counts), does not enable real login
+  (hard-disabled/demo-only stands), and is not live-session proof.
+- **Write seams: done.** OD apply (app-submit clear 09:05) and the
+  other write actions — grievance, feedback, course/elective +
+  exam/improvement registration, bonafide, scholarship apply +
+  registration, branch change, document upload, hostel leave,
+  assignment upload — are built on the shared form-discovery seam:
+  served form discovered verbatim (no hardcoded field/option/
+  success wording), unknown required field blocks loudly, student
+  fills, confirmation summary shows exact payload, one
+  confirmation = one POST (double-submit type-impossible), unknown
+  outcome never auto-retried, honest outcome wording, read-back,
+  demo submit disabled, mock-tested. **Asli submit sirf Kunal ke
+  order pe** — no real ERP submission has been done or is claimed.
+  Payment never (incl. `Apply for Exam Fees`, excluded
+  fail-closed); fees read-only. Unchanged.
+- **Remaining capture list (read-only capture only — submit
+  nothing, no payment pages):**
+  1. OD apply form — `docs/OD-APPLY-CAPTURE-CHECKLIST.md`.
+  2. Feedback form fields — `docs/FEEDBACK-WRITE-CAPTURE.md`.
+  3. Grievance form/history shape — `docs/GRIEVANCE-WRITE-CAPTURE.md`.
+  4. Course/elective + exam/improvement registration forms
+     (window dates, options verbatim, rules, wording) —
+     `docs/REGISTRATION-WRITE-CAPTURE.md`.
+  5. Assignment upload (allowed types/notes, overwrite behaviour) —
+     `docs/ASSIGNMENT-UPLOAD-CAPTURE.md`.
+  6. Hostel leave form — `docs/HOSTEL-LEAVE-WRITE.md`.
+  7. Bonafide / scholarship / branch change / document upload —
+     `docs/WRITE-ACTIONS-CAPTURE-22DEC.md` (shared checklist).
+  8. Profile photo — REAL-STRUCTURE-ASSUMPTIONS §26 checklist
+     (page/tab, label token, src pattern class, size class);
+     `fetch_profile_photo` stays gated until ticked.
+  9. Captcha calibration — ≥200 consented labelled samples, enable
+     bar ≥95% exact-match / ≥99% submitted accuracy;
+     `AUTO_CAPTCHA_CALIBRATED = false`, manual fallback permanent;
+     ToS/Play reading (F22) before auto-fill ships.
+  10. Session lifetime / lockout / identifier (PRN vs roll)
+      measurement; assignment detail beyond dashboard count (E17);
+      verified non-payment hostel-fees read source (E8);
+      Result/Marks shapes once the ERP posts them (E6).
+  Each capture ticks only on real-structure evidence; dual-shape
+  pages keep both records until the page each shape belongs to is
+  verified.
+- **Pending decisions — flag list only, NOT decided here** (full
+  table: "Open decisions" above; owner Kunal unless noted; nobody
+  settles these by drift or by code/doc default):
+  D1 server crates delete-vs-freeze-as-reference · D2
+  name/trademark + distribution · D3 MCP hosting / credential
+  custody · delete-vs-keep the 3 disabled no-real-page specs
+  (`marks_details`/`disciplinary`/`revaluation_details`) ·
+  targetSdk · backup/data-extraction scope (`settings.json`
+  identity fields) · themes in v1 (delete / exclude / ship) ·
+  Wrapped (delete / gated / post-v1) · font (Inter / Roboto Flex /
+  system) · Play in-app update keep-vs-remove · biometric gate for
+  credential use · generic ERP portal link · WebView manual
+  navigation that could reach payment pages (payment-in-app itself
+  already decided NO) · local-build machine · crate-naming confirm
+  (`mmate-*`/`erp-*`) · signing-key custody + release ABI set ·
+  icon colour variants (one-variant v1 cut) · LIFECYCLE L1–L10
+  register. Captcha auto-first is decided (08:20) — only its
+  calibration/F22/measurement items above remain.

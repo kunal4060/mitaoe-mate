@@ -108,6 +108,53 @@ proposed hooks and open decisions L1–L10 there — it does not decide D2).
 > preamble. Nothing below marked done is done unless that table (or
 > COORDINATION evidence) says so.
 
+> **22 DEC 2026 STATUS SYNC (push `26aeb11b`; supersedes stale status
+> lines below where they conflict; full log in `docs/COORDINATION.md`).**
+> Latest push **`26aeb11b`** is in; **App Build #65 and Rust Check #32
+> are RUNNING on it — not green, not red, no result claimed** until
+> they finish (per-head green still required; last evidenced green
+> baseline remains App #60 / Rust #27, §0/§9A). **Parser real-structure
+> work is done**: parsers are now written/fixed against the real ERP
+> structure record (`docs/REAL-STRUCTURE-ANALYSIS-22DEC.md` — menu
+> 20+5, Complete Detail 11 tabs, registry 22 active pages,
+> `marks_details`/`disciplinary`/`revaluation_details` disabled as
+> no-real-page), not against guessed shapes. That closes the
+> parser-fix work; it does **not** by itself tick the assumption
+> audit (`docs/REAL-STRUCTURE-ASSUMPTIONS.md`) or verify a live
+> session — ticks still need real-structure evidence, and real login
+> stays hard-disabled/demo-only. **Write seams are done**: OD apply
+> plus the other write actions (grievance, feedback, course/elective
+> + exam/improvement registration, bonafide, scholarship, branch
+> change, document upload, hostel leave, assignment upload) are
+> built on form-discovery — served form verbatim, confirmation
+> summary, one confirmation = one POST, unknown outcome never
+> retried, read-back, demo submit disabled, mock-tested.
+> **Asli submit sirf Kunal ke order pe**; payment never, fees
+> read-only (unchanged). **Remaining capture list (read-only capture
+> only, submit nothing):** each write form's real capture checklist
+> (`docs/OD-APPLY-CAPTURE-CHECKLIST.md`,
+> `docs/FEEDBACK-WRITE-CAPTURE.md`, `docs/GRIEVANCE-WRITE-CAPTURE.md`,
+> `docs/REGISTRATION-WRITE-CAPTURE.md`,
+> `docs/ASSIGNMENT-UPLOAD-CAPTURE.md`, `docs/HOSTEL-LEAVE-WRITE.md`,
+> `docs/WRITE-ACTIONS-CAPTURE-22DEC.md` — bonafide/scholarship/
+> branch-change/document-upload), profile-photo checklist
+> (REAL-STRUCTURE-ASSUMPTIONS §26; fetch stays gated), captcha
+> calibration samples (≥200 labelled, enable bar ≥95% exact /
+> ≥99% submitted; `AUTO_CAPTCHA_CALIBRATED = false` until then),
+> session-lifetime/lockout/identifier measurement, a verified
+> non-payment hostel-fees read source (E8), assignment detail beyond
+> the dashboard count (E17), and Result/Marks shapes once the ERP
+> posts them (E6). **Pending decisions — flagged only, NOT decided
+> here (owner: Kunal; full table in COORDINATION "Open decisions"):**
+> D1 server-crate delete-vs-freeze, D2 name/distribution, D3 MCP
+> hosting/credential custody, delete-vs-keep for the 3 disabled
+> no-real-page specs, targetSdk, backup/data-extraction scope,
+> themes in v1, Wrapped, font, Play in-app update, biometric gate,
+> generic ERP portal link / WebView payment navigation,
+> local-build machine, crate-naming confirm, signing-key custody +
+> ABI set, icon colour variants, and the LIFECYCLE L1–L10 register.
+> Nobody settles any of these by drift.
+
 **Revision stance (21 Dec 2026).** The first draft planned around two unknowns as if
 retired: MasterSoft's actual login/data shape, and whether this renamed tree compiles
 at all. Neither is retired. This revision therefore (a) treats a **captcha-present,
@@ -150,7 +197,7 @@ as a decision gate with an owner — not silently assumed.
 | Themes | **8 registered theme packs** = Expressive (default) + 6 copied packs (cyberpunk, holiday, liquidglass, notebook, nothing, retropixel) + BuiltInExtras. "6 themes" / "7 presets" elsewhere mean subsets of this; this plan says "8 registered" when it means all of them (F30) |
 | `app/` size | 62 files at round-4 recount (the §2 table's earlier "61 / 3,186" mixed counts; LOC figures in §2 are upstream HEAD text LOC, file counts are this tree — do not add them together) |
 | ERP recon | **DONE (loop 2).** Menu/dashboard/Complete-Detail tabs mapped (§4); session-encrypted paths + page-spec navigation confirmed. Still UNVERIFIED: captcha/session-lifetime/lockout mechanics, identifier name (PRN vs roll), SGPA/grade scale (Result/Marks pages exist but were empty), IA/MSE/ESE scheme, assignment detail beyond dashboard count. **No credentials held or used from chat; no real data in docs/fixtures** (§5) |
-| Local build | GitHub Actions is the compiler (§8, docs/CI.md). Update 22 Dec: green baseline evidenced — App Build #60 SUCCESS (`e3423642`), Rust Check #27 SUCCESS (`f18a8feb`), debug APK uploaded (COORDINATION green-baseline record). That is Phase 0.5 toolchain proof, not v1; later heads need their own green runs, recheck before quoting |
+| Local build | GitHub Actions is the compiler (§8, docs/CI.md). Update 22 Dec: green baseline evidenced — App Build #60 SUCCESS (`e3423642`), Rust Check #27 SUCCESS (`f18a8feb`), debug APK uploaded (COORDINATION green-baseline record). That is Phase 0.5 toolchain proof, not v1; later heads need their own green runs, recheck before quoting. Latest push `26aeb11b`: App Build #65 + Rust Check #32 RUNNING at status sync, result not yet evidenced |
 | Public web (second pass, 21 Dec 2026) | Only 2 subdomains found (**verified**): `moodle`, `alumni` (alumni has a public jobs feed with salary bands). No public results/exam-form/fee/placement/transport portals, faculty directory or class timetable (**verified** absence in search) — ERP is the route (**inferred**). Detail + guards in §3b/§4b |
 | README drift | Fixed: README now states the demo-only status and timetable-first design language; it no longer claims a today-first home or attendance rings (F30) |
 
@@ -1053,12 +1100,12 @@ DATA-LAYER-BRIDGE; "partial" is not done):**
 | B | **Not done** | Legacy crates/modules still in tree (`gmail`/`otp`/`remote`, 8 server crates); D1 delete-vs-freeze still Kunal's call |
 | C | Partial | Absence work in progress; invite/OTP/Gmail code not yet excised (see B) |
 | D | Partial | Logo/branding assets exist; font swap + one-icon-variant + licences screen not evidenced done |
-| E | Partial | Real-structure analysis landed (menu 20+5, 11 tabs, 22 active pages); assumption audit 19/45/94, session/lockout/identifier measurement + ToS still owed |
+| E | Partial | Real-structure analysis landed (menu 20+5, 11 tabs, 22 active pages) and parser real-structure work done (push `26aeb11b`, App #65/Rust #32 running); assumption-audit ticks, session/lockout/identifier measurement + ToS still owed |
 | F | Partial | Auth taxonomy/gate, `erp-client` + login/captcha seams, Kotlin captcha form — all behind `REAL_ERP_LOGIN_ENABLED = false`; calibration pending, real login NOT enabled |
-| G–I | Partial | Parsers + bridge records (11/22 pages), cache I/O, sync sweep, fees/notices FFI done; screens still mock-fed, watch rows + remaining records + real-layout extraction left (bridge gap list) |
+| G–I | Partial | Parsers real-structure done + bridge records, cache I/O, sync sweep, fees/notices FFI done; screens still mock-fed, remaining bridge gaps per DATA-LAYER-BRIDGE gap list; live-session verification still owed |
 | J | Not started | No device pass evidenced |
 | K–L | Not started | D2/distribution/targetSdk/signing undecided |
-| M | **Pulled forward, partial** | Write seams built (OD + others, form-discovery, mock-tested); asli submit sirf Kunal ke order pe — no real submit done or claimed |
+| M | **Seams done, capture owed** | Write seams done (OD + all other actions, form-discovery, mock-tested; push `26aeb11b`); real form captures still owed (capture list in status sync above); asli submit sirf Kunal ke order pe — no real submit done or claimed |
 | N | Partial (ahead of plan) | MCP cache-backed read-only reader built; consent/audit/client-docs completeness not claimed |
 | O–P | Not started | D3-gated hosting; MCP writes off-by-default future |
 | Q | Not started | Post-v1 public feeds |

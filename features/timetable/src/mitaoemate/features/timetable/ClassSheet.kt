@@ -149,12 +149,22 @@ private fun Note(text: String) = Text(
 )
 
 /**
- * The big number inside the ring: rounded percent digits, or "–" when no
- * counted class has a percentage yet ([noClassesYet]) — never the producer's
- * placeholder 0. Same reading as [AttendancePill].
+ * The big number inside the ring: ERP's printed percent at ERP's precision
+ * ("89.23"), the computed whole percent when ERP printed none, or "–" when
+ * neither exists / no class is counted yet ([noClassesYet]) — never the
+ * producer's placeholder 0. Same reading as [AttendancePill]; a computed
+ * figure is labelled by [estimatedPercentText] beside the ring.
  */
 internal fun bigPercentText(record: AttendanceCourse): String =
     percentDigits(record) ?: "–"
+
+/**
+ * "Estimated" when the ring's figure is the app-computed percent rather
+ * than ERP's print, else null (ERP figure, or no figure at all): the sheet
+ * labels the computed number instead of letting it pass as ERP's.
+ */
+internal fun estimatedPercentText(record: AttendanceCourse): String? =
+    if (isComputedPercent(record)) "Estimated" else null
 
 /**
  * The count line under the advice: null (hidden) when [noClassesYet], so
@@ -210,6 +220,9 @@ private fun AttendanceBox(record: AttendanceCourse, onClick: () -> Unit) {
             Text(attendanceBoxTitle(record, skips), style = MaterialTheme.typography.titleSmallEmphasized, color = tone.onSubtle)
             attendedLineText(record)?.let {
                 Text(it, style = MaterialTheme.typography.bodyMedium.nums(), color = tone.onSubtle)
+            }
+            estimatedPercentText(record)?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = tone.onSubtle.copy(alpha = 0.75f))
             }
         }
         Spacer(Modifier.width(8.dp))

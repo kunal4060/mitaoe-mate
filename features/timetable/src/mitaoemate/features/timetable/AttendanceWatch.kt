@@ -22,19 +22,21 @@ private const val MAX = 4
  * inflate the to-watch count, and poison the lowest-course line.
  */
 internal fun countedCourses(records: List<AttendanceCourse>): List<AttendanceCourse> =
-    records.filter { !noClassesYet(it) }.sortedBy { it.percent }
+    // Lowest displayed figure first (ERP's print, else the computed one);
+    // a counted course with no figure at all sorts last, never "lowest".
+    records.filter { !noClassesYet(it) }.sortedBy { displayedPercent(it) ?: Double.MAX_VALUE }
 
 /**
  * Courses to watch, debarred first then lowest percent. Debarred and
- * non-finite-percent courses are always watched: a debarred course can be
+ * figure-less courses are always watched: a debarred course can be
  * "safe" with skips in hand (and can even have no counted class yet), and a
- * drifted percent has no standing — neither may hide behind the
- * "All courses at or above 75%" line.
+ * course with neither an ERP-printed nor a computed percent has no
+ * standing — neither may hide behind the "All courses at or above 75%" line.
  */
 internal fun watchCourses(records: List<AttendanceCourse>, skips: Boolean): List<AttendanceCourse> =
     records.filter {
-        it.debarred || (!noClassesYet(it) && (!it.percent.isFinite() || !it.safe || (skips && it.canSkip <= 0)))
-    }.sortedWith(compareBy({ !it.debarred }, { it.percent }))
+        it.debarred || (!noClassesYet(it) && (displayedPercent(it) == null || !it.safe || (skips && it.canSkip <= 0)))
+    }.sortedWith(compareBy({ !it.debarred }, { displayedPercent(it) ?: Double.MAX_VALUE }))
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -50,7 +52,8 @@ fun AttendanceWatch(records: List<AttendanceCourse>) {
         val tone = toneOf(c)
         val code = c.code + if (c.kind == ClassKind.LAB && c.code.isNotBlank()) " lab" else ""
         val label = code.ifBlank { c.name }.ifBlank { "Course" }
-        val percent = percentDigits(c)?.let { "$it%" } ?: "–"
+        // ERP's figure verbatim, computed labelled "est.", absent "–".
+        val percent = percentLabel(c)
         Row(verticalAlignment = Alignment.CenterVertically) {
             CircularProgressIndicator(
                 progress = { progressFraction(c) },
@@ -69,7 +72,7 @@ fun AttendanceWatch(records: List<AttendanceCourse>) {
                 Text(
                     listOfNotNull(percent, when {
                         c.debarred -> "debarred"
-                        !skips || !c.percent.isFinite() -> null
+                        !skips || displayedPercent(c) == null -> null
                         !c.safe -> if (c.mustAttend > 0) "need ${c.mustAttend}" else "don't skip"
                         else -> "don't skip"
                     }).joinToString(" · "),

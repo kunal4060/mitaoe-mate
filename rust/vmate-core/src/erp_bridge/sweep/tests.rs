@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use erp_proto::cache_guard::KeepReason;
 use erp_proto::pagespec::{ATTENDANCE, ATTENDANCE_HISTORY, FEES, Query};
@@ -395,6 +395,30 @@ fn planner_force_all_and_supplied_generation() {
     assert_eq!(first.generation, SyncGeneration(1));
 }
 
+#[test]
+fn planner_generation_floor_covers_invisible_and_burned_generations() {
+    let attendance = page("attendance");
+    let mut inputs = SweepInputs::default();
+    inputs.stamps.insert(
+        PageKey::plain("attendance"),
+        StampState::Present(stamp(&attendance, NOW, 4)),
+    );
+    // Counter ahead of every visible stamp (a higher generation sits
+    // under another term, or was burned by a sweep that stored
+    // nothing): derive past the counter, never reuse.
+    inputs.generation_floor = Some(SyncGeneration(9));
+    assert_eq!(plan(&request(NOW), &inputs).generation, SyncGeneration(10));
+    // Counter behind the stamps (envelopes stored before the counter
+    // existed): derive past the stamps.
+    inputs.generation_floor = Some(SyncGeneration(2));
+    assert_eq!(plan(&request(NOW), &inputs).generation, SyncGeneration(5));
+    // A supplied generation still wins over both.
+    let mut req = request(NOW);
+    req.generation = Some(SyncGeneration(42));
+    inputs.generation_floor = Some(SyncGeneration(9));
+    assert_eq!(plan(&req, &inputs).generation, SyncGeneration(42));
+}
+
 // ---------------------------------------------------------------------------
 // Inbox diffs
 // ---------------------------------------------------------------------------
@@ -568,7 +592,9 @@ fn immediate_second_sweep_fetches_nothing() {
             .iter()
             .all(|skipped| matches!(skipped.reason, SkipReason::Fresh { .. }))
     );
-    assert_eq!(report.generation, SyncGeneration(2));
+    // A no-op sweep burns no generation: it reports the vintage it
+    // found (1), not a fresh number nothing was stored under.
+    assert_eq!(report.generation, SyncGeneration(1));
 }
 
 #[test]
@@ -771,6 +797,180 @@ fn stale_generation_sweep_cannot_roll_the_cache_back() {
         .unwrap();
     assert_eq!(envelope.stamp.generation, SyncGeneration(5));
     assert_eq!(envelope.stamp.fetched_at_unix, NOW);
+}
+
+/// A `SweepStore` with a persistent generation counter, standing in
+/// for the `cache_io` counter file (module docs' seam): the counter
+/// cell outlives the store wrapper, so building a fresh wrapper over
+/// the same cell + filesystem simulates an app restart. Reserve/
+/// observe/floor failures are injectable.
+struct CounterStore<'a> {
+    inner: NamespacedCache<'a>,
+    counter: Arc<Mutex<Option<u64>>>,
+    fail_floor: bool,
+    fail_reserve: bool,
+}
+
+impl CounterStore<'_> {
+    fn counter_value(&self) -> Option<u64> {
+        *self.counter.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl SweepStore for CounterStore<'_> {
+    fn op(
+        &self,
+        key: &PageKey,
+        term: Option<&TermKey>,
+        generation: SyncGeneration,
+        now_unix: u64,
+        op: CacheOp<'_>,
+    ) -> CacheOpResult {
+        self.inner.op(key, term, generation, now_unix, op)
+    }
+
+    fn generation_floor(&self) -> Result<Option<SyncGeneration>, CacheIoError> {
+        if self.fail_floor {
+            return Err(CacheIoError::Io {
+                page: None,
+                error: std::io::Error::new(std::io::ErrorKind::PermissionDenied, "counter"),
+            });
+        }
+        Ok(self.counter_value().map(SyncGeneration))
+    }
+
+    fn reserve_generation(&self, floor: SyncGeneration) -> Result<SyncGeneration, CacheIoError> {
+        if self.fail_reserve {
+            return Err(CacheIoError::Io {
+                page: None,
+                error: std::io::Error::new(std::io::ErrorKind::StorageFull, "counter"),
+            });
+        }
+        let mut counter = self.counter.lock().unwrap_or_else(PoisonError::into_inner);
+        let next = counter.unwrap_or(0).max(floor.0).saturating_add(1).max(1);
+        *counter = Some(next);
+        Ok(SyncGeneration(next))
+    }
+
+    fn observe_generation(&self, generation: SyncGeneration) -> Result<(), CacheIoError> {
+        let mut counter = self.counter.lock().unwrap_or_else(PoisonError::into_inner);
+        *counter = Some(counter.unwrap_or(0).max(generation.0));
+        Ok(())
+    }
+}
+
+fn counter_store<'a>(fs: &'a InMemoryFs, counter: &Arc<Mutex<Option<u64>>>) -> CounterStore<'a> {
+    CounterStore {
+        inner: cache(fs),
+        counter: Arc::clone(counter),
+        fail_floor: false,
+        fail_reserve: false,
+    }
+}
+
+#[test]
+fn generation_counter_burns_on_abort_and_survives_restart() {
+    let fs = InMemoryFs::new();
+    let counter = Arc::new(Mutex::new(None));
+    let store = counter_store(&fs, &counter);
+    let mut transport = MockTransport::default();
+
+    let prime = run_sweep(&store, &mut transport, &request(NOW));
+    assert_eq!(prime.generation, SyncGeneration(1));
+    assert_eq!(store.counter_value(), Some(1));
+
+    // No-op sweep: nothing due, no number burned, vintage reported.
+    let noop = run_sweep(&store, &mut transport, &request(NOW + HOUR));
+    assert!(noop.outcomes.is_empty());
+    assert_eq!(noop.generation, SyncGeneration(1));
+    assert_eq!(store.counter_value(), Some(1));
+
+    // A sweep that stores nothing (auth abort on the first page)
+    // still burns its reserved number.
+    transport.script("dashboard", Err(ErpError::SessionExpired));
+    let aborted = run_sweep(&store, &mut transport, &request(NOW + 8 * DAY));
+    assert_eq!(aborted.generation, SyncGeneration(2));
+    assert_eq!(aborted.stored_count(), 0);
+    assert_eq!(store.counter_value(), Some(2));
+
+    // Restart: fresh store wrapper, same counter cell + filesystem.
+    // The next sweep derives past the burned 2 even though every
+    // stored stamp still says 1 — no reuse.
+    let restarted = counter_store(&fs, &counter);
+    transport.scripted.clear();
+    let report = run_sweep(&restarted, &mut transport, &request(NOW + 8 * DAY));
+    assert_eq!(report.generation, SyncGeneration(3));
+    assert_eq!(report.stored_count(), 26);
+    let term = term();
+    let envelope = restarted
+        .inner
+        .cache
+        .read(CacheNamespace::Real, &ATTENDANCE, &Query::for_term(&term))
+        .unwrap()
+        .unwrap();
+    assert_eq!(envelope.stamp.generation, SyncGeneration(3));
+}
+
+#[test]
+fn supplied_generation_is_observed_and_never_lowers_the_counter() {
+    let fs = InMemoryFs::new();
+    let counter = Arc::new(Mutex::new(None));
+    let store = counter_store(&fs, &counter);
+    let mut transport = MockTransport::default();
+
+    let mut prime = request(NOW);
+    prime.generation = Some(SyncGeneration(5));
+    run_sweep(&store, &mut transport, &prime);
+    assert_eq!(store.counter_value(), Some(5));
+
+    // Derived generation stays ahead of the supplied one.
+    let report = run_sweep(&store, &mut transport, &request(NOW + 8 * DAY));
+    assert_eq!(report.generation, SyncGeneration(6));
+
+    // A stale supplied generation does not lower the counter, and
+    // the cache layer still refuses it per page.
+    let mut stale = request(NOW + 16 * DAY);
+    stale.generation = Some(SyncGeneration(3));
+    stale.mode = SweepMode::ForceAll;
+    let report = run_sweep(&store, &mut transport, &stale);
+    assert_eq!(report.stored_count(), 0);
+    assert_eq!(store.counter_value(), Some(6));
+}
+
+#[test]
+fn generation_counter_failure_fails_closed_before_any_fetch() {
+    for fail_floor in [true, false] {
+        let fs = InMemoryFs::new();
+        let counter = Arc::new(Mutex::new(None));
+        let mut store = counter_store(&fs, &counter);
+        store.fail_floor = fail_floor;
+        store.fail_reserve = !fail_floor;
+        let mut transport = MockTransport::default();
+
+        let report = run_sweep(&store, &mut transport, &request(NOW));
+        assert!(
+            transport.calls.is_empty(),
+            "counter failure (fail_floor={fail_floor}): nothing fetched"
+        );
+        assert_eq!(report.stored_count(), 0);
+        assert!(
+            report
+                .outcomes
+                .iter()
+                .all(|outcome| matches!(outcome.status, StepStatus::CacheFailed { .. })),
+            "every planned step fails closed: {:?}",
+            report.outcomes
+        );
+        assert!(
+            store
+                .inner
+                .cache
+                .read(CacheNamespace::Real, &FEES, &Query::NONE)
+                .unwrap()
+                .is_none(),
+            "nothing stored under an unreserved generation"
+        );
+    }
 }
 
 #[test]

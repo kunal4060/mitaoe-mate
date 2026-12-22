@@ -43,6 +43,9 @@ internal sealed interface CaptchaAutoStatus {
     /** Solver pre-filled the field; the student reviews/edits, then submits. */
     data object AutoFilled : CaptchaAutoStatus
 
+    /** Student edited the pre-fill; it is now a manual answer. */
+    data object Edited : CaptchaAutoStatus
+
     /** Solver declined / low confidence / uncalibrated: student types it. */
     data object ManualRequired : CaptchaAutoStatus
 }
@@ -101,6 +104,13 @@ internal fun CaptchaChallengeField(
                 modifier = Modifier.testTag("login.captcha.status.autofilled"),
             )
 
+            CaptchaAutoStatus.Edited -> Text(
+                "Edited — signing in will use exactly what you typed.",
+                style = MaterialTheme.typography.bodySmall,
+                color = scheme.onSurfaceVariant,
+                modifier = Modifier.testTag("login.captcha.status.edited"),
+            )
+
             CaptchaAutoStatus.ManualRequired -> Text(
                 "Type the captcha shown above.",
                 style = MaterialTheme.typography.bodySmall,
@@ -117,7 +127,7 @@ internal fun CaptchaChallengeField(
                 // Cap pasted input; a captcha answer is a short string. The value
                 // is never transformed (no upper-casing): charset/case are
                 // uncaptured, and the ERP may be case-sensitive.
-                onValueChange = { onAnswerChange(it.take(16)) },
+                onValueChange = { onAnswerChange(it.take(MAX_CAPTCHA_ANSWER_LENGTH)) },
                 modifier = Modifier.weight(1f).testTag("login.captcha.answer"),
                 singleLine = true,
                 label = { Text("Captcha") },

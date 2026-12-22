@@ -4,13 +4,13 @@
 //! and the assertions are mostly that exactly one POST — or
 //! zero — was sent.
 
+use erp_client::Origin;
 use erp_client::mock::ScriptedTransport;
 use erp_client::registration::{
-    discover_registration_form, RegistrationAttempt, RegistrationKind, RegistrationOutcome,
-    RegistrationRefusal, SuccessMarkers, UNKNOWN_OUTCOME_WARNING,
+    RegistrationAttempt, RegistrationKind, RegistrationOutcome, RegistrationRefusal,
+    SuccessMarkers, UNKNOWN_OUTCOME_WARNING, discover_registration_form,
 };
 use erp_client::transport::TransportError;
-use erp_client::Origin;
 use erp_proto::http::Method;
 
 const PAGE: &str = "http://127.0.0.1:9/enc/form";

@@ -63,9 +63,24 @@
 //!   envelope byte-identical and reports `KeptExisting`.
 //! - **One generation per sweep.** Every page stored by a sweep is
 //!   stamped with the same [`SyncGeneration`]. The caller may supply
-//!   it; when it does not, the planner derives `max(existing) + 1`
-//!   from the snapshot so a sweep can never roll the cache back over
-//!   a newer one (the cache layer also refuses older generations).
+//!   it; when it does not, the planner derives `floor + 1`, where the
+//!   floor is the newest generation the snapshot can see *and* the
+//!   persisted counter floor (below), whichever is higher, so a
+//!   sweep can never roll the cache back over a newer one (the cache
+//!   layer also refuses older generations). Before the first fetch
+//!   of a sweep that has steps, the executor reserves that
+//!   generation through [`SweepStore::reserve_generation`]: a sweep
+//!   that then stores nothing (all kept/failed/aborted) has still
+//!   burned its number, so the next sweep can never reuse it. A
+//!   no-op sweep (nothing due) reserves nothing and reports the
+//!   current floor — the data vintage it found, not a new one. A
+//!   caller-supplied generation is instead recorded through
+//!   [`SweepStore::observe_generation`] so later derived generations
+//!   stay ahead of it; a supplied generation at/below the floor is
+//!   left for the cache layer's per-page refusal, exactly as before.
+//!   Reservation/observation/floor-read failure fails the sweep
+//!   closed before any fetch: fetching under a generation that may
+//!   already have been used is worse than not fetching.
 //! - **Change inbox.** A stored page is diffed against the payload it
 //!   replaced: attendance percent moves (per course and summary, the
 //!   ERP-printed figure) and notices that were not in the previous
@@ -76,6 +91,104 @@
 //! Cache access goes through `cache_io` exactly as it stands
 //! (`ErpCache::read` / `ingest_and_store`, namespace passed per call);
 //! this module owns no files and duplicates no envelope logic.
+//!
+//! # Generation counter persistence: the exact seam (blocked on `cache_io`)
+//!
+//! Deriving the next generation from snapshot stamps alone is not
+//! monotonic: the snapshot only sees the requested term's pages and
+//! popup courses a cached parent lists (a higher generation under
+//! another term is invisible), a sweep that stores nothing leaves no
+//! stamp to derive from (the next sweep reuses its number), a
+//! corrupt/deleted newest envelope lowers the maximum, and two
+//! concurrent sweeps snapshot the same maximum and share a
+//! generation (equal generations overwrite, so their stores
+//! interleave). The fix is a persisted per-namespace counter,
+//! reserved before fetching. Everything sweep-side is wired: the
+//! planner takes the counter as a floor
+//! (`SweepInputs::generation_floor`), the executor
+//! reads/reserves/observes through
+//! [`SweepStore`] and fails closed on error. What is missing is the
+//! storage itself, and `cache_io` as it stands cannot provide it:
+//! `ErpCache` exposes only page-envelope `read` / `store` /
+//! `ingest_and_store` / `teardown` / `path_for`, its `fs` and
+//! `data_dir` are private, and there is no meta/key-value file API.
+//! Writing the counter from here through `Core`'s filesystem port
+//! would duplicate `cache_io`'s root/namespace layout (a layout
+//! change there would silently orphan the counter or break its
+//! teardown reset) and break this module's owns-no-files rule, so it
+//! is deliberately not done. The `SweepStore` defaults therefore
+//! reproduce today's snapshot derivation and persist nothing — they
+//! are a placeholder, not persistence.
+//!
+//! The seam `cache_io` must grow (one file, owned there):
+//!
+//! ```text
+//! <data_dir>/erp-pages/<namespace>/sweep-generation.json
+//! {"version":1,"generation":<u64>}
+//! ```
+//!
+//! Inside the namespace root, so `teardown`/`teardown_all` delete
+//! the counter with the cache it describes (sign-out reset is then
+//! correct: no envelopes survive for a reset counter to collide
+//! with), demo/real stay structurally separate, and crash-orphan
+//! `.tmp` sweeping already covers it. The name is reserved: no page
+//! spec's `cache_file` may ever use it (global pages share that
+//! directory). Methods, mirroring the existing per-call namespace:
+//!
+//! ```ignore
+//! impl ErpCache<'_> {
+//!     /// Last reserved/observed generation; `None` when no counter
+//!     /// file exists yet. Corrupt/oversize/non-UTF-8/wrong-version
+//!     /// reads as `None` (the snapshot floor still protects stored
+//!     /// pages, and the next reserve rewrites the file); a genuine
+//!     /// I/O failure is `Err`, never `None`.
+//!     pub(crate) fn generation_floor(
+//!         &self, namespace: CacheNamespace,
+//!     ) -> Result<Option<SyncGeneration>, CacheIoError>;
+//!     /// Atomically (caller holds the `erp_cache` lock across the
+//!     /// read-modify-write, as for every cache op) persists and
+//!     /// returns `max(counter, floor) + 1`, saturating. Written with
+//!     /// the same `write_atomic` port as envelopes, before the
+//!     /// caller fetches anything: a crash after reserving wastes a
+//!     /// number, which is harmless — gaps are fine, reuse is not.
+//!     pub(crate) fn reserve_generation(
+//!         &self, namespace: CacheNamespace, floor: SyncGeneration,
+//!     ) -> Result<SyncGeneration, CacheIoError>;
+//!     /// Persists `max(counter, generation)` for a caller-supplied
+//!     /// generation; never lowers the counter.
+//!     pub(crate) fn observe_generation(
+//!         &self, namespace: CacheNamespace, generation: SyncGeneration,
+//!     ) -> Result<(), CacheIoError>;
+//! }
+//! ```
+//!
+//! Landing it is then mechanical and confined to this file:
+//! `CoreSweepStore` overrides the three [`SweepStore`] methods with
+//! the same identity gate + per-operation `erp_cache` lock its `op`
+//! already takes, delegating to the `ErpCache` methods above;
+//! `NamespacedCache` delegates directly (tests). No planner,
+//! executor or report change is needed — the tests here already
+//! prove the floor/reserve/observe behaviour against a fake
+//! persistent store.
+//!
+//! # Scheduling wiring: the exact seam (blocked outside this file)
+//!
+//! Nothing calls [`Core::erp_sweep`] yet: there is no transport
+//! (Phase F) and no scheduler hook, and both live outside this file.
+//! When they land, the scheduler must reuse the existing open-app
+//! stale-sweep gates (`sync::sweep::Sweep::after_fetch`: cooldown,
+//! Auto Refresh on, app shown, quick fetch on a fast link, quiet
+//! period, lowest-priority flight lane, single-run) rather than a
+//! second timer competing with the student, and call
+//! `erp_sweep(namespace, transport, &SweepRequest { term: <current
+//! term or None>, generation: None, now_unix: <runtime clock>,
+//! mode: StaleOnly })`. `ForceAll` is manual-refresh only. The
+//! caller owns the report: persisting `changes` into the change
+//! inbox, and treating `aborted: Some(auth-class)` as "do not
+//! reschedule until re-login" instead of retrying into a lockout.
+//! A sweep whose plan is empty fetched nothing and burned no
+//! generation, so polling on the cooldown is cheap; TTLs in the
+//! registry, not the scheduler, decide what is due.
 //! [`Core::erp_sweep`] is the wired entry point: identity-gated
 //! (real vs demo namespace), with the `erp_cache` file lock taken
 //! per cache operation — never across a transport fetch — and the
@@ -254,11 +367,37 @@ pub(crate) struct SweepInputs {
     /// means the popup expansion is deferred to the executor, which
     /// expands from the freshly fetched parent.
     pub(crate) popup_courses: HashMap<&'static str, Vec<String>>,
+    /// The persisted generation counter's last reserved/observed
+    /// value, when the store has one (see the module docs' seam).
+    /// The snapshot stamps alone cannot see generations stored under
+    /// another term, burned by a sweep that stored nothing, or lost
+    /// with a corrupt envelope; the floor covers all three. `None`
+    /// (no counter yet, or the placeholder store) derives from the
+    /// stamps alone, as before.
+    pub(crate) generation_floor: Option<SyncGeneration>,
 }
 
 impl SweepInputs {
     fn stamp(&self, key: &PageKey) -> StampState {
         self.stamps.get(key).cloned().unwrap_or(StampState::Absent)
+    }
+
+    /// The newest generation the inputs can prove exists: the highest
+    /// snapshot stamp and the persisted counter floor, whichever is
+    /// higher (`SyncGeneration(0)` when neither exists). A derived sweep
+    /// generation is always this plus one; a no-op sweep reports this
+    /// itself, the vintage it found.
+    fn newest_proven_generation(&self) -> SyncGeneration {
+        let max_stamp = self
+            .stamps
+            .values()
+            .filter_map(|state| match state {
+                StampState::Present(stamp) => Some(stamp.generation.0),
+                _ => None,
+            })
+            .max()
+            .unwrap_or(0);
+        SyncGeneration(max_stamp.max(self.generation_floor.map_or(0, |floor| floor.0)))
     }
 }
 
@@ -404,17 +543,11 @@ fn valid_course_code(raw: &str) -> Option<String> {
 /// known course code, deduplicated in parent order.
 pub(crate) fn plan(request: &SweepRequest, inputs: &SweepInputs) -> SweepPlan {
     let pages = registry();
+    // Provisional when derived: the executor's reservation is the
+    // atomic step and may return a higher value if a concurrent
+    // sweep reserved first (see `SweepStore::reserve_generation`).
     let generation = request.generation.unwrap_or_else(|| {
-        let max_existing = inputs
-            .stamps
-            .values()
-            .filter_map(|state| match state {
-                StampState::Present(stamp) => Some(stamp.generation.0),
-                _ => None,
-            })
-            .max()
-            .unwrap_or(0);
-        SyncGeneration(max_existing.saturating_add(1).max(1))
+        SyncGeneration(inputs.newest_proven_generation().0.saturating_add(1).max(1))
     });
 
     let mut steps: Vec<SweepStep> = Vec::new();
@@ -756,6 +889,35 @@ pub(crate) struct SweepReport {
 }
 
 impl SweepReport {
+    /// The fail-closed report for a generation-counter failure:
+    /// every planned step `CacheFailed`, nothing fetched, skips as
+    /// planned. Fetching under a generation that may already have
+    /// been used (counter unreadable/unwritable) is worse than not
+    /// fetching.
+    fn generation_failed(
+        plan: SweepPlan,
+        generation: SyncGeneration,
+        error: &CacheIoError,
+    ) -> Self {
+        Self {
+            generation,
+            outcomes: plan
+                .steps
+                .into_iter()
+                .map(|step| StepOutcome {
+                    key: step.key,
+                    due: step.due,
+                    status: StepStatus::CacheFailed {
+                        message: error.to_string(),
+                    },
+                })
+                .collect(),
+            skipped: plan.skipped,
+            changes: Vec::new(),
+            aborted: None,
+        }
+    }
+
     pub(crate) fn stored_count(&self) -> usize {
         self.outcomes
             .iter()
@@ -932,10 +1094,52 @@ pub(crate) trait SweepStore {
         now_unix: u64,
         op: CacheOp<'_>,
     ) -> CacheOpResult;
+
+    /// The persisted generation counter's last reserved/observed
+    /// value for this store's namespace, or `None` when no counter
+    /// exists yet. Read once per sweep (derived generations only)
+    /// and handed to the planner as a floor. A genuine I/O failure
+    /// is `Err` and fails the sweep closed before any fetch; it must
+    /// never be flattened to `None`, which would re-derive a
+    /// possibly already-used generation from stamps alone.
+    ///
+    /// Default: no counter — today's snapshot derivation. This is
+    /// the placeholder until `cache_io` grows the counter file (see
+    /// the module docs' seam); it persists nothing.
+    fn generation_floor(&self) -> Result<Option<SyncGeneration>, CacheIoError> {
+        Ok(None)
+    }
+
+    /// Atomically persists and returns the next generation above
+    /// both the persisted counter and `floor` (the executor's
+    /// snapshot-derived floor), before the sweep fetches anything.
+    /// Implementations must serialise the read-modify-write (the
+    /// `erp_cache` lock) so two concurrent sweeps can never reserve
+    /// the same number; the returned value, not the planner's
+    /// provisional one, stamps the sweep. Burning a number on a
+    /// sweep that stores nothing is intended: gaps are harmless,
+    /// reuse is not.
+    ///
+    /// Default: `floor + 1`, persisted nowhere (placeholder, above).
+    fn reserve_generation(&self, floor: SyncGeneration) -> Result<SyncGeneration, CacheIoError> {
+        Ok(SyncGeneration(floor.0.saturating_add(1).max(1)))
+    }
+
+    /// Records a caller-supplied generation in the persisted counter
+    /// (`max(counter, generation)`, never lowering it) before the
+    /// sweep fetches, so later derived generations stay ahead of it.
+    ///
+    /// Default: records nothing (placeholder, above).
+    fn observe_generation(&self, _generation: SyncGeneration) -> Result<(), CacheIoError> {
+        Ok(())
+    }
 }
 
 /// Direct `cache_io` access under one namespace (tests, and any
-/// caller already holding the identity/lock contract).
+/// caller already holding the identity/lock contract). Generation
+/// counter methods are the trait defaults until `cache_io` grows
+/// the counter file (module docs' seam), when this delegates to it
+/// directly, like `op`.
 pub(crate) struct NamespacedCache<'a> {
     pub(crate) cache: ErpCache<'a>,
     pub(crate) namespace: CacheNamespace,
@@ -964,7 +1168,12 @@ impl SweepStore for NamespacedCache<'_> {
 
 /// `Core`-backed store: identity gate re-checked and the `erp_cache`
 /// file lock taken per operation, so sign-out teardown can neither
-/// interleave with a write nor be undone by one.
+/// interleave with a write nor be undone by one. Generation counter
+/// methods are the trait defaults until `cache_io` grows the
+/// counter file (module docs' seam); the overrides then take the
+/// same gate + lock as `op` and delegate to `ErpCache`, so a
+/// reservation can neither interleave with teardown nor resurrect a
+/// torn-down namespace's counter.
 struct CoreSweepStore<'a> {
     core: &'a Core,
     namespace: CacheNamespace,
@@ -1010,8 +1219,11 @@ impl Core {
     /// (mock today, Phase F session transport later), identity-gated
     /// exactly like the per-page cache wrappers. Scheduling (when to
     /// sweep, which term, persisting the report's inbox changes) is
-    /// the caller's; ordering, TTL, generation and failure isolation
-    /// are the sweep's.
+    /// the caller's — see the module docs' scheduling seam for the
+    /// exact contract; ordering, TTL, generation and failure
+    /// isolation are the sweep's. Pass `generation: None` for
+    /// scheduled/manual sweeps so the counter floor/reservation
+    /// applies; a supplied generation is for tests and migration.
     pub(crate) fn erp_sweep(
         &self,
         namespace: CacheNamespace,
@@ -1088,9 +1300,10 @@ fn snapshot(pages: &[RegistryPage], store: &dyn SweepStore, request: &SweepReque
     inputs
 }
 
-/// Runs one sweep: snapshot → plan → fetch/ingest each due page in
-/// order, expanding popups behind their parent, isolating per-page
-/// failures, diffing stored pages into the change inbox.
+/// Runs one sweep: snapshot → plan → reserve generation → fetch/
+/// ingest each due page in order, expanding popups behind their
+/// parent, isolating per-page failures, diffing stored pages into
+/// the change inbox.
 ///
 /// Namespace identity gating and serialisation against sign-out
 /// teardown live in the [`SweepStore`] implementation
@@ -1102,9 +1315,42 @@ pub(crate) fn run_sweep(
     request: &SweepRequest,
 ) -> SweepReport {
     let pages = registry();
-    let inputs = snapshot(&pages, store, request);
+    let mut inputs = snapshot(&pages, store, request);
+    // The persisted counter floor only matters for a derived
+    // generation; a supplied one is observed, not floored.
+    if request.generation.is_none() {
+        match store.generation_floor() {
+            Ok(floor) => inputs.generation_floor = floor,
+            Err(error) => {
+                let plan = plan(request, &inputs);
+                let generation = plan.generation;
+                return SweepReport::generation_failed(plan, generation, &error);
+            }
+        }
+    }
     let plan = plan(request, &inputs);
-    let generation = plan.generation;
+    let floor = inputs.newest_proven_generation();
+    // Reserve/observe before the first fetch, and only when the
+    // sweep has steps: a no-op sweep burns no generation and reports
+    // the floor (the vintage it found); a sweep with steps burns
+    // its number even if it ends up storing nothing, so the number
+    // is never reused. Deferred popups cannot store without a due
+    // parent step, so empty steps really means nothing can store.
+    let generation = if plan.steps.is_empty() {
+        request.generation.unwrap_or(floor)
+    } else {
+        let reserved = match request.generation {
+            Some(supplied) => store.observe_generation(supplied).map(|()| supplied),
+            None => store.reserve_generation(floor),
+        };
+        match reserved {
+            Ok(generation) => generation,
+            Err(error) => {
+                let generation = plan.generation;
+                return SweepReport::generation_failed(plan, generation, &error);
+            }
+        }
+    };
     let mut steps = plan.steps;
     let mut skipped = plan.skipped;
     let mut outcomes: Vec<StepOutcome> = Vec::new();

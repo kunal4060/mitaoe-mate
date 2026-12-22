@@ -18,7 +18,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
+import com.composables.icons.lucide.Ban
 import com.composables.icons.lucide.BellRing
 import com.composables.icons.lucide.CircleCheck
 import com.composables.icons.lucide.Clock
@@ -46,7 +48,11 @@ import mitaoemate.ui.system.SurfaceRole
  * Fees, read-only (docs/SCREENS.md #18): the bridge record rendered
  * as printed — Applied / Paid / Excess / Outstanding Amount per row,
  * grouped by printed year/semester, instalments with no invented
- * paid state. Deliberately no pay button and no pay or portal link —
+ * paid state. Receipt number/date render under the amounts when ERP
+ * printed them; a cancelled row is visibly void (danger title and
+ * badge, struck receipt line, excluded-from-totals note) and never
+ * reads Paid or outstanding — the totals already exclude it.
+ * Deliberately no pay button and no pay or portal link —
  * payment happens outside the app. [data] is the labelled demo bundle
  * until the FFI watch row lands; then only the source changes
  * (`rememberPage<ErpFees>` through the same adapter). The due-date
@@ -222,6 +228,7 @@ fun FeesScreen(data: FeesData = demoFees) {
                 item("fees.rows.$groupIndex") {
                     ListGroup(label) {
                         rows.forEachIndexed { index, row ->
+                            val receipt = row.receiptLabel()
                             GroupItem(
                                 row.displayCategory(),
                                 // Index keeps tags unique when ERP prints
@@ -231,16 +238,53 @@ fun FeesScreen(data: FeesData = demoFees) {
                                     "Paid ${rupeesPaise(row.paidPaise)} · " +
                                     "Excess ${rupeesPaise(row.excessPaise)} · " +
                                     "Outstanding ${rupeesPaise(row.outstandingPaise)}",
+                                // A cancelled receipt is void: danger
+                                // title/badge and a struck receipt line,
+                                // never a Paid/outstanding chip. The row
+                                // stays enabled — it is information, not
+                                // an unavailable action.
+                                tone = if (row.isCancelled) tones.danger else null,
                                 trailing = {
                                     StatusChip(
+                                        row.statusChipLabel(),
                                         when {
-                                            row.outstandingPaise != 0L ->
-                                                "${rupeesPaise(row.outstandingPaise)} outstanding"
-                                            row.excessPaise > 0L -> "${rupeesPaise(row.excessPaise)} excess"
-                                            else -> "Paid"
+                                            row.isCancelled -> tones.danger
+                                            row.outstandingPaise > 0L -> tones.warning
+                                            else -> tones.success
                                         },
-                                        if (row.outstandingPaise > 0L) tones.warning else tones.success,
+                                        icon = if (row.isCancelled) Lucide.Ban else null,
                                     )
+                                },
+                                below = if (receipt == null && !row.isCancelled) {
+                                    null
+                                } else {
+                                    {
+                                        Column {
+                                            receipt?.let {
+                                                Text(
+                                                    it,
+                                                    style = MaterialTheme.typography.bodyMedium.nums(),
+                                                    color = if (row.isCancelled) {
+                                                        tones.danger.onSubtle
+                                                    } else {
+                                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                                    },
+                                                    textDecoration = if (row.isCancelled) {
+                                                        TextDecoration.LineThrough
+                                                    } else {
+                                                        null
+                                                    },
+                                                )
+                                            }
+                                            if (row.isCancelled) {
+                                                Text(
+                                                    CANCELLED_FEE_NOTE,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    color = tones.danger.base,
+                                                )
+                                            }
+                                        }
+                                    }
                                 },
                             )
                         }
@@ -331,4 +375,36 @@ fun FeesScreen(data: FeesData = demoFees) {
             }
         }
     }
+}
+
+/** Under a cancelled row: why its printed amounts count nowhere. */
+internal const val CANCELLED_FEE_NOTE = "Cancelled receipt — void, excluded from totals"
+
+/**
+ * Receipt line as printed, or null when ERP printed neither column
+ * (shape B / blank): an absent receipt is omitted, never invented as
+ * "not printed" on every such row. Values render verbatim (trimmed,
+ * whitespace collapsed); the date is not reformatted.
+ */
+internal fun FeeRowRecord.receiptLabel(): String? {
+    val no = receiptNo?.trim()?.replace(Regex("\\s+"), " ")?.takeIf { it.isNotEmpty() }
+    val date = receiptDate?.trim()?.replace(Regex("\\s+"), " ")?.takeIf { it.isNotEmpty() }
+    return when {
+        no != null && date != null -> "Receipt $no · $date"
+        no != null -> "Receipt $no"
+        date != null -> "Receipt dated $date"
+        else -> null
+    }
+}
+
+/**
+ * Row badge: a cancelled receipt is void, so it reads Cancelled
+ * whatever its printed amounts say — never Paid, excess or
+ * outstanding, which would claim money the totals exclude.
+ */
+internal fun FeeRowRecord.statusChipLabel(): String = when {
+    isCancelled -> "Cancelled"
+    outstandingPaise != 0L -> "${rupeesPaise(outstandingPaise)} outstanding"
+    excessPaise > 0L -> "${rupeesPaise(excessPaise)} excess"
+    else -> "Paid"
 }

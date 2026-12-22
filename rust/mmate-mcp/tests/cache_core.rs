@@ -118,16 +118,22 @@ fn core(data_dir: &Path) -> CacheCore {
 }
 
 fn attendance_payload() -> Value {
+    // Row 1 is shape A (component/faculty printed, no per-subject
+    // OD column: classes_od null); row 2 is shape B (no
+    // component/faculty keys at all — pre-shape-A cache JSON —
+    // and a printed classes_od of 0).
     json!({
         "semester": "Sem 5",
         "session": "2026-27",
-        "summary": {"total": 72, "present": 57, "absent": 14, "od": 1,
-                    "percent": 79.2},
+        "summary": {"total": 72, "present": 58, "absent": 14, "od": 0,
+                    "percent": 80.6},
         "courses": [
             {"course_code": "2310218T", "course_name": "Data Structures",
-             "course_type": "Theory", "classes_total": 40,
-             "classes_present": 33, "classes_absent": 6, "classes_od": 1,
-             "erp_percent": 82.5, "history": []},
+             "course_type": "Theory", "component": "Theory Component",
+             "faculty_name": "Example Faculty", "classes_total": 40,
+             "classes_present": 34, "classes_absent": 6,
+             "classes_od": null,
+             "erp_percent": 85.0, "history": []},
             {"course_code": "2310218L", "course_name": "Data Structures Lab",
              "course_type": {"Other": "Practical"}, "classes_total": 32,
              "classes_present": 24, "classes_absent": 8, "classes_od": 0,
@@ -200,10 +206,20 @@ fn attendance_reads_the_real_envelope_with_stamp_freshness() {
     assert!(!snapshot.freshness.stale);
     let data = &snapshot.data;
     assert!(data.get("demo").is_none(), "real data carries no demo flag");
-    assert_eq!(data["summary"]["percent"], 79.2);
+    assert_eq!(data["summary"]["percent"], 80.6);
     assert_eq!(data["courses"][0]["course_code"], "2310218T");
+    // Shape A: component/faculty verbatim, classes_od null (the
+    // table prints no per-subject OD — never 0-invented).
+    assert_eq!(data["courses"][0]["component"], "Theory Component");
+    assert_eq!(data["courses"][0]["faculty_name"], "Example Faculty");
+    assert_eq!(data["courses"][0]["classes_od"], Value::Null);
     // erp-proto's Other(String) course type normalises to its label.
     assert_eq!(data["courses"][1]["course_type"], "Practical");
+    // Shape B: absent component/faculty keys read as null, and a
+    // printed classes_od of 0 stays 0 (distinct from absent).
+    assert_eq!(data["courses"][1]["component"], Value::Null);
+    assert_eq!(data["courses"][1]["faculty_name"], Value::Null);
+    assert_eq!(data["courses"][1]["classes_od"], 0);
     assert!(
         data.get("fetched_at_unix").is_none(),
         "freshness envelope owns fetch time"
@@ -377,7 +393,15 @@ fn fees_are_readonly_hostel_null_until_present_and_pay_fields_never_ride() {
                       "category": "Tuition", "applied_paise": 10000000,
                       "paid_paise": 6000000, "excess_paise": 0,
                       "outstanding_paise": 4000000,
-                      "pay_url": "https://pay.example.invalid/now"}],
+                      "receipt_date": "2026-01-05",
+                      "receipt_no": "RCPT-EXAMPLE-1", "cancelled": "NO",
+                      "pay_url": "https://pay.example.invalid/now"},
+                     {"year": "2026-27", "semester": "Sem 5",
+                      "category": "Tuition", "applied_paise": 10000000,
+                      "paid_paise": 10000000, "excess_paise": 0,
+                      "outstanding_paise": 0,
+                      "receipt_date": "2026-01-04",
+                      "receipt_no": "RCPT-EXAMPLE-0", "cancelled": "YES"}],
             "installments": [{"label": "Instalment 1",
                               "due_date": "2026-02-01", "fine_paise": null,
                               "payable_paise": 4000000}],
@@ -390,6 +414,26 @@ fn fees_are_readonly_hostel_null_until_present_and_pay_fields_never_ride() {
     assert_eq!(
         snapshot.data["academic"]["rows"][0]["outstanding_paise"],
         4000000
+    );
+    // Receipt columns verbatim (receipt_no is text, never the
+    // session href); a cancelled row is emitted as printed and
+    // flagged void in the note, never silently dropped or counted.
+    assert_eq!(
+        snapshot.data["academic"]["rows"][0]["receipt_date"],
+        "2026-01-05"
+    );
+    assert_eq!(
+        snapshot.data["academic"]["rows"][0]["receipt_no"],
+        "RCPT-EXAMPLE-1"
+    );
+    assert_eq!(snapshot.data["academic"]["rows"][0]["cancelled"], "NO");
+    assert_eq!(snapshot.data["academic"]["rows"][1]["cancelled"], "YES");
+    assert!(
+        snapshot.data["note"]
+            .as_str()
+            .is_some_and(|note| note.contains("cancelled YES is void")),
+        "cancelled-row rule is stated: {}",
+        snapshot.data["note"]
     );
     assert_eq!(snapshot.data["hostel"], Value::Null);
     assert!(
@@ -423,6 +467,15 @@ fn fees_are_readonly_hostel_null_until_present_and_pay_fields_never_ride() {
     let snapshot = core(&dir).fees_readonly().expect("fees with hostel");
     assert_eq!(snapshot.data["hostel"]["kind"], "Hostel");
     assert_eq!(snapshot.data["hostel_note"], Value::Null);
+    // Shape B rows print no receipt columns: nulls, never invented
+    // (and pre-receipt cache JSON without the keys still decodes).
+    for field in ["receipt_date", "receipt_no", "cancelled"] {
+        assert_eq!(
+            snapshot.data["hostel"]["rows"][0][field],
+            Value::Null,
+            "{field}"
+        );
+    }
 
     // A wrong-kind ledger at the academic path is refused, not
     // presented under the wrong heading.
@@ -618,7 +671,11 @@ fn seed_timetable_and_courses(dir: &Path) {
                  "course_name": "Data Structures", "credits": 4.0,
                  "is_audit": false, "is_honor": false,
                  "is_backlog": false, "course_type": "Theory",
-                 "session": "2026-27", "semester": "Sem 5"},
+                 "session": "2026-27", "semester": "Sem 5",
+                 "section": "A", "course_status": "Registered",
+                 "exam_type": "Regular Exam",
+                 "registration_type": "Regular"},
+                // No real-tab columns: pre-22-Dec cache JSON shape.
                 {"course_code": "2310218L",
                  "course_name": "Data Structures Lab", "credits": 1.0,
                  "is_audit": false, "is_honor": false,
@@ -645,6 +702,15 @@ fn timetable_joins_course_names_and_never_invents_faculty_or_room() {
     let courses = core(&dir).courses().expect("courses");
     assert_eq!(courses.data["courses"][0]["credits"], 4.0);
     assert_eq!(courses.data["registration_slip_available"], true);
+    // Real-tab columns verbatim when printed…
+    assert_eq!(courses.data["courses"][0]["section"], "A");
+    assert_eq!(courses.data["courses"][0]["course_status"], "Registered");
+    assert_eq!(courses.data["courses"][0]["exam_type"], "Regular Exam");
+    assert_eq!(courses.data["courses"][0]["registration_type"], "Regular");
+    // …and null (never invented) when the cache predates them.
+    for field in ["section", "course_status", "exam_type", "registration_type"] {
+        assert_eq!(courses.data["courses"][1][field], Value::Null, "{field}");
+    }
 }
 
 #[test]
@@ -863,6 +929,48 @@ fn results_admit_placements_read_real_envelopes() {
         "present-but-empty is honest"
     );
     assert_eq!(results.data["courses"], json!([]));
+    assert_eq!(results.data["summaries"], json!([]));
+    assert_eq!(results.data["sgpa"], Value::Null);
+    assert_eq!(results.data["cgpa"], Value::Null);
+
+    // Published: per-semester summary rows as printed (the real
+    // tab has no per-course rows), top-level sgpa/cgpa mirroring
+    // the last row, absent figures staying null.
+    seed_real(
+        &dir,
+        &format!("{TERM_DIR}/results.json"),
+        "results",
+        1,
+        true,
+        json!({
+            "semester": "Sem 5", "session": "2026-27", "courses": [],
+            "summaries": [
+                {"session": "2025-26", "section": "A",
+                 "registered_courses": 6, "failed_courses": 1,
+                 "registered_credits": 22.0, "earned_credits": 19.0,
+                 "sgpa": 7.5, "cgpa": 7.5, "result_date": "2026-01-10"},
+                {"session": "2026-27", "section": null,
+                 "registered_courses": null, "failed_courses": null,
+                 "registered_credits": null, "earned_credits": null,
+                 "sgpa": 8.25, "cgpa": 7.9, "result_date": null}
+            ],
+            "sgpa": 8.25, "cgpa": 7.9, "fetched_at_unix": FETCHED,
+        }),
+    );
+    let results = core(&dir).results().expect("published results");
+    assert_eq!(results.data["published"], true);
+    assert_eq!(results.data["courses"], json!([]));
+    let summaries = results.data["summaries"].as_array().expect("summaries");
+    assert_eq!(summaries.len(), 2);
+    assert_eq!(summaries[0]["registered_courses"], 6);
+    assert_eq!(summaries[0]["failed_courses"], 1);
+    assert_eq!(summaries[0]["registered_credits"], 22.0);
+    assert_eq!(summaries[0]["earned_credits"], 19.0);
+    assert_eq!(summaries[0]["result_date"], "2026-01-10");
+    assert_eq!(summaries[1]["section"], Value::Null);
+    assert_eq!(summaries[1]["earned_credits"], Value::Null);
+    assert_eq!(results.data["sgpa"], 8.25);
+    assert_eq!(results.data["cgpa"], 7.9);
 
     seed_real(
         &dir,

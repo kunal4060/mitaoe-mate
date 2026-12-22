@@ -39,7 +39,13 @@
 //!   trained from labelled whole-captcha samples via
 //!   [`TemplateClassifier::train_from_labelled`];
 //! - the evaluation harness ([`evaluate_solver`], [`meets_enable_bar`])
-//!   implementing the prep doc's measurement protocol.
+//!   implementing the prep doc's measurement protocol;
+//! - calibration tooling ([`SampleCollection`], [`calibration_gate`],
+//!   [`calibrate_from_collection`]): the versioned sample-collection
+//!   format and the provenance-aware gate (≥200 held-out samples,
+//!   ≥95% exact-match, ≥99% submitted accuracy) that synthetic data
+//!   can never pass. Tooling only — it collects nothing, logs into
+//!   nothing, and never flips [`AUTO_CAPTCHA_CALIBRATED`] by itself.
 //!
 //! What is deliberately NOT here: any trained template set, training
 //! data, image fetching, or login submission. The pipeline is tested
@@ -774,6 +780,13 @@ pub fn evaluate_solver<S: CaptchaSolver>(
 /// accuracy ≥ [`MIN_SUBMITTED_ACCURACY_MILLI`] with at least one
 /// submission (a solver that submits nothing has not earned enabling,
 /// however accurate its silence).
+///
+/// Numbers only: a perfect synthetic run satisfies this function, by
+/// design (it proves the harness mechanics). It is therefore NOT the
+/// calibration decision — [`calibration_gate`] is, because it also
+/// requires consented-manual provenance and zero train/held-out
+/// overlap. Nothing may flip [`AUTO_CAPTCHA_CALIBRATED`] on this
+/// function alone.
 pub fn meets_enable_bar(report: &EvalReport) -> bool {
     report.total >= MIN_CALIBRATION_SAMPLES
         && report.exact_match.saturating_mul(1000)
@@ -781,4 +794,934 @@ pub fn meets_enable_bar(report: &EvalReport) -> bool {
         && report.submitted > 0
         && report.submitted_exact.saturating_mul(1000)
             >= (MIN_SUBMITTED_ACCURACY_MILLI as usize).saturating_mul(report.submitted)
+}
+
+// ---------------------------------------------------------------------
+// Calibration tooling: sample-collection format + provenance gate.
+//
+// This section exists so calibration day is mechanical, not improvised:
+// a future consented capture (student solves captchas manually during
+// their own normal login; typed answer = label) lands in one strict
+// format, trains on the train split only, is measured on the held-out
+// split only, and is judged by `calibration_gate`. Until then it runs
+// on synthetic collections in tests, and the gate's provenance check
+// makes a synthetic collection structurally unable to pass — perfect
+// synthetic accuracy is a harness proof, never ERP accuracy.
+//
+// Nothing here performs I/O, a login, or a capture. Serializing and
+// parsing are pure string transforms; where a collection file may live
+// is the caller's decision (a real one must never be committed to the
+// public repo — see docs/CAPTCHA-AUTO-SOLVE-PREP.md §9).
+// ---------------------------------------------------------------------
+
+/// Magic first token of the sample-collection format, line 1:
+/// `MITAOE-CAPTCHA-SAMPLES 1`.
+pub const SAMPLE_FORMAT_MAGIC: &str = "MITAOE-CAPTCHA-SAMPLES";
+/// Only format version this code reads or writes. A future shape
+/// change bumps this and the parser keeps rejecting unknown versions
+/// rather than guessing.
+pub const SAMPLE_FORMAT_VERSION: u32 = 1;
+/// Hard cap on samples per collection (parser and constructor).
+pub const MAX_CALIBRATION_SAMPLES: usize = 10_000;
+/// Hard cap on total decoded pixels across a collection, so a
+/// hostile/corrupt file cannot force unbounded allocation. A real
+/// captcha strip is a few thousand pixels; 200+ of them fit easily.
+pub const MAX_COLLECTION_PIXELS: usize = 33_554_432;
+/// Hard cap on the serialized collection size accepted by the parser
+/// (hex doubles the pixel bytes, plus per-line overhead).
+pub const MAX_SAMPLE_COLLECTION_BYTES: usize = 96 * 1024 * 1024;
+/// Sample ids are opaque collector-assigned tokens, never a username,
+/// registration number, or anything account-derived.
+pub const MAX_SAMPLE_ID_LEN: usize = 64;
+/// Labels longer than this are not a captcha answer; rejecting them
+/// catches a collector bug (e.g. a whole form field) early.
+pub const MAX_LABEL_LEN: usize = 16;
+
+/// Where a collection's samples came from. Provenance is part of the
+/// format, not a comment, because the gate treats the two differently.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SampleSource {
+    /// Generated locally (tests, pipeline proof). Can NEVER satisfy
+    /// the calibration gate, however accurate the solver is on it.
+    Synthetic,
+    /// Captured from the student's own normal manual logins, with
+    /// their explicit consent, typed answer as label. The only source
+    /// that can satisfy the gate. No such sample exists yet; this
+    /// variant is format/gate support, not a claim of collection.
+    ConsentedManual,
+}
+
+impl SampleSource {
+    fn as_str(self) -> &'static str {
+        match self {
+            SampleSource::Synthetic => "synthetic",
+            SampleSource::ConsentedManual => "consented-manual",
+        }
+    }
+
+    fn parse(value: &str) -> Option<Self> {
+        match value {
+            "synthetic" => Some(SampleSource::Synthetic),
+            "consented-manual" => Some(SampleSource::ConsentedManual),
+            _ => None,
+        }
+    }
+}
+
+/// Consent state recorded with a collection. Paired strictly with
+/// [`SampleSource`]: synthetic ⇔ [`SampleConsent::NotApplicable`],
+/// consented-manual ⇔ [`SampleConsent::Explicit`]. Any other pairing
+/// is rejected, so a file cannot claim consent it does not need or
+/// omit consent it does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SampleConsent {
+    NotApplicable,
+    Explicit,
+}
+
+impl SampleConsent {
+    fn as_str(self) -> &'static str {
+        match self {
+            SampleConsent::NotApplicable => "not-applicable",
+            SampleConsent::Explicit => "explicit",
+        }
+    }
+
+    fn parse(value: &str) -> Option<Self> {
+        match value {
+            "not-applicable" => Some(SampleConsent::NotApplicable),
+            "explicit" => Some(SampleConsent::Explicit),
+            _ => None,
+        }
+    }
+}
+
+/// Which side of the train/held-out split a sample belongs to. Stored
+/// explicitly per sample and assigned at collection time (see
+/// [`deterministic_split`]) — never reassigned after seeing solver
+/// results, which would leak held-out data into training decisions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SampleSplit {
+    Train,
+    HeldOut,
+}
+
+impl SampleSplit {
+    fn as_str(self) -> &'static str {
+        match self {
+            SampleSplit::Train => "train",
+            SampleSplit::HeldOut => "held-out",
+        }
+    }
+
+    fn parse(value: &str) -> Option<Self> {
+        match value {
+            "train" => Some(SampleSplit::Train),
+            "held-out" => Some(SampleSplit::HeldOut),
+            _ => None,
+        }
+    }
+}
+
+/// One labelled sample: decoded grayscale pixels + the answer the
+/// student typed (or the synthetic generator chose). `Debug` redacts
+/// the label to its length and the pixels to their dimensions, like
+/// [`SolveOutcome`]: answers are never logged.
+#[derive(Clone, PartialEq, Eq)]
+pub struct CalibrationSample {
+    pub id: String,
+    pub split: SampleSplit,
+    pub image: GrayImage,
+    pub label: String,
+}
+
+impl core::fmt::Debug for CalibrationSample {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("CalibrationSample")
+            .field("id", &self.id)
+            .field("split", &self.split)
+            .field("width", &self.image.width())
+            .field("height", &self.image.height())
+            .field("label_len", &self.label.chars().count())
+            .finish()
+    }
+}
+
+/// Why a collection was rejected. Carries line numbers and field
+/// names only — never a label, pixel data, or a rejected value, so an
+/// error is always safe to log or show.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SampleFormatError {
+    /// Serialized input over [`MAX_SAMPLE_COLLECTION_BYTES`].
+    TooLarge,
+    /// Line 1 is not `MITAOE-CAPTCHA-SAMPLES <version>`.
+    BadMagic { line: usize },
+    /// Version other than [`SAMPLE_FORMAT_VERSION`].
+    UnsupportedVersion { line: usize, version: u32 },
+    /// A required line/field is absent or a line is malformed.
+    Malformed { line: usize },
+    /// A field this format does not define. Unknown fields are
+    /// rejected, never ignored, so nothing extra rides along.
+    UnknownField { line: usize, field: String },
+    /// A credential/session/account field (`password`, `cookie`, …).
+    /// The format has no place for these by design; seeing one means
+    /// the collector is broken or hostile, and the file is refused.
+    ForbiddenField { line: usize, field: String },
+    /// Source/consent pairing is not synthetic⇔not-applicable or
+    /// consented-manual⇔explicit.
+    ProvenanceConsentMismatch,
+    /// Zero samples, or more than [`MAX_CALIBRATION_SAMPLES`].
+    SampleCountOutOfRange { count: usize },
+    /// Total decoded pixels over [`MAX_COLLECTION_PIXELS`].
+    TooManyPixels,
+    /// Id empty, too long, or outside `[A-Za-z0-9._-]`.
+    InvalidSampleId { line: usize },
+    /// Two samples share an id.
+    DuplicateSampleId { line: usize },
+    /// Two samples are the exact same image (same dimensions and
+    /// pixels), whatever their labels/splits: padding the count,
+    /// train/held-out leakage, and conflicting labels all start here.
+    DuplicateImage { line: usize },
+    /// Label empty, too long, or containing whitespace/`=`/`#`/control
+    /// or non-ASCII characters.
+    InvalidLabel { line: usize },
+    /// Width/height/pixel-count disagreement, zero or over-cap
+    /// dimensions, or `gray_hex` that is not exactly `width*height`
+    /// lowercase-hex bytes.
+    InvalidImage { line: usize },
+    /// `end count=` disagrees with the number of sample lines.
+    CountMismatch { line: usize },
+    /// `end checksum=` disagrees with the FNV-1a checksum of every
+    /// preceding line (truncation/corruption detector, not a
+    /// signature — it proves integrity against accidents, not origin).
+    ChecksumMismatch { line: usize },
+}
+
+impl core::fmt::Display for SampleFormatError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            SampleFormatError::TooLarge => write!(f, "sample collection too large"),
+            SampleFormatError::BadMagic { line } => {
+                write!(f, "line {line}: bad sample-format magic")
+            }
+            SampleFormatError::UnsupportedVersion { line, version } => {
+                write!(
+                    f,
+                    "line {line}: unsupported sample-format version {version}"
+                )
+            }
+            SampleFormatError::Malformed { line } => {
+                write!(f, "line {line}: malformed sample collection")
+            }
+            SampleFormatError::UnknownField { line, field } => {
+                write!(f, "line {line}: unknown field {field}")
+            }
+            SampleFormatError::ForbiddenField { line, field } => {
+                write!(f, "line {line}: forbidden field {field}")
+            }
+            SampleFormatError::ProvenanceConsentMismatch => {
+                write!(f, "source/consent pairing is not allowed")
+            }
+            SampleFormatError::SampleCountOutOfRange { count } => {
+                write!(f, "sample count {count} out of range")
+            }
+            SampleFormatError::TooManyPixels => write!(f, "collection has too many pixels"),
+            SampleFormatError::InvalidSampleId { line } => {
+                write!(f, "line {line}: invalid sample id")
+            }
+            SampleFormatError::DuplicateSampleId { line } => {
+                write!(f, "line {line}: duplicate sample id")
+            }
+            SampleFormatError::DuplicateImage { line } => {
+                write!(f, "line {line}: duplicate sample image")
+            }
+            SampleFormatError::InvalidLabel { line } => {
+                write!(f, "line {line}: invalid sample label")
+            }
+            SampleFormatError::InvalidImage { line } => {
+                write!(f, "line {line}: invalid sample image")
+            }
+            SampleFormatError::CountMismatch { line } => {
+                write!(f, "line {line}: end count does not match sample lines")
+            }
+            SampleFormatError::ChecksumMismatch { line } => {
+                write!(f, "line {line}: checksum mismatch")
+            }
+        }
+    }
+}
+
+impl std::error::Error for SampleFormatError {}
+
+/// FNV-1a 64-bit. Used for the format checksum, duplicate-image
+/// bucketing, and deterministic split assignment — all
+/// accident-detection/bucketing jobs, none of them security.
+fn fnv1a64(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+/// Deterministic ~70/30 train/held-out assignment from the sample id,
+/// for the collector to apply at capture time and then store in the
+/// file. Deterministic so re-running a collector cannot quietly move
+/// a hard sample out of held-out; the stored split is what the gate
+/// trusts, this is only the assignment helper.
+pub fn deterministic_split(sample_id: &str) -> SampleSplit {
+    if fnv1a64(sample_id.as_bytes()) % 10 < 7 {
+        SampleSplit::Train
+    } else {
+        SampleSplit::HeldOut
+    }
+}
+
+fn valid_sample_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= MAX_SAMPLE_ID_LEN
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+fn valid_label(label: &str) -> bool {
+    let len = label.chars().count();
+    (1..=MAX_LABEL_LEN).contains(&len)
+        && label
+            .bytes()
+            .all(|b| (33..=126).contains(&b) && b != b'=' && b != b'#')
+}
+
+const FORBIDDEN_FIELDS: &[&str] = &[
+    "password",
+    "passwd",
+    "username",
+    "user",
+    "cookie",
+    "cookies",
+    "session",
+    "token",
+    "authorization",
+    "url",
+    "href",
+    "registration",
+    "reg_no",
+    "account",
+    "email",
+];
+
+/// Aggregate shape of a collection: what calibration learns first
+/// (dimensions, answer lengths, charset, split sizes) without
+/// exposing any individual answer. Safe to log or share.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CollectionProfile {
+    pub source: SampleSource,
+    pub consent: SampleConsent,
+    pub total: usize,
+    pub train: usize,
+    pub held_out: usize,
+    /// Distinct `(width, height)` pairs, sorted.
+    pub dimensions: Vec<(u32, u32)>,
+    /// Label length → sample count, ascending by length.
+    pub label_lengths: Vec<(usize, usize)>,
+    /// Sorted distinct characters appearing in labels.
+    pub charset: String,
+}
+
+/// A validated set of labelled samples with one provenance. Built
+/// only through [`SampleCollection::new`] or
+/// [`SampleCollection::parse`], both of which enforce every invariant
+/// (provenance/consent pairing, unique ids, no duplicate images,
+/// caps, label/id shape) — so downstream gate code never re-checks
+/// them. `Debug` shows the profile only, never a label.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SampleCollection {
+    source: SampleSource,
+    consent: SampleConsent,
+    samples: Vec<CalibrationSample>,
+}
+
+impl core::fmt::Debug for SampleCollection {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("SampleCollection")
+            .field("profile", &self.profile())
+            .finish()
+    }
+}
+
+impl SampleCollection {
+    /// Validate and wrap samples. `line` in errors is the 1-based
+    /// sample index here (there is no file yet); [`Self::parse`]
+    /// reports true file lines.
+    pub fn new(
+        source: SampleSource,
+        consent: SampleConsent,
+        samples: Vec<CalibrationSample>,
+    ) -> Result<Self, SampleFormatError> {
+        Self::validate(source, consent, samples, 0)
+    }
+
+    fn validate(
+        source: SampleSource,
+        consent: SampleConsent,
+        samples: Vec<CalibrationSample>,
+        line_offset: usize,
+    ) -> Result<Self, SampleFormatError> {
+        let pairing_ok = matches!(
+            (source, consent),
+            (SampleSource::Synthetic, SampleConsent::NotApplicable)
+                | (SampleSource::ConsentedManual, SampleConsent::Explicit)
+        );
+        if !pairing_ok {
+            return Err(SampleFormatError::ProvenanceConsentMismatch);
+        }
+        if samples.is_empty() || samples.len() > MAX_CALIBRATION_SAMPLES {
+            return Err(SampleFormatError::SampleCountOutOfRange {
+                count: samples.len(),
+            });
+        }
+        let mut total_pixels: usize = 0;
+        let mut seen_ids: Vec<&str> = Vec::new();
+        // Fingerprint -> indices with that fingerprint; exact pixel
+        // comparison decides duplication, so a fingerprint collision
+        // between different images is not a false rejection.
+        let mut by_fingerprint: Vec<(u64, usize)> = Vec::new();
+        for (index, sample) in samples.iter().enumerate() {
+            let line = line_offset + index + 1;
+            if !valid_sample_id(&sample.id) {
+                return Err(SampleFormatError::InvalidSampleId { line });
+            }
+            if seen_ids.contains(&sample.id.as_str()) {
+                return Err(SampleFormatError::DuplicateSampleId { line });
+            }
+            seen_ids.push(sample.id.as_str());
+            if !valid_label(&sample.label) {
+                return Err(SampleFormatError::InvalidLabel { line });
+            }
+            total_pixels = total_pixels
+                .checked_add(sample.image.pixels().len())
+                .ok_or(SampleFormatError::TooManyPixels)?;
+            if total_pixels > MAX_COLLECTION_PIXELS {
+                return Err(SampleFormatError::TooManyPixels);
+            }
+            let mut fingerprint_input = Vec::with_capacity(sample.image.pixels().len() + 8);
+            fingerprint_input.extend_from_slice(&sample.image.width().to_le_bytes());
+            fingerprint_input.extend_from_slice(&sample.image.height().to_le_bytes());
+            fingerprint_input.extend_from_slice(sample.image.pixels());
+            let fingerprint = fnv1a64(&fingerprint_input);
+            for &(seen_fingerprint, seen_index) in &by_fingerprint {
+                if seen_fingerprint == fingerprint
+                    && let Some(seen) = samples.get(seen_index)
+                    && seen.image == sample.image
+                {
+                    return Err(SampleFormatError::DuplicateImage { line });
+                }
+            }
+            by_fingerprint.push((fingerprint, index));
+        }
+        Ok(Self {
+            source,
+            consent,
+            samples,
+        })
+    }
+
+    pub fn source(&self) -> SampleSource {
+        self.source
+    }
+
+    pub fn consent(&self) -> SampleConsent {
+        self.consent
+    }
+
+    pub fn samples(&self) -> &[CalibrationSample] {
+        &self.samples
+    }
+
+    pub fn train_count(&self) -> usize {
+        self.samples
+            .iter()
+            .filter(|s| s.split == SampleSplit::Train)
+            .count()
+    }
+
+    pub fn held_out_count(&self) -> usize {
+        self.samples
+            .iter()
+            .filter(|s| s.split == SampleSplit::HeldOut)
+            .count()
+    }
+
+    /// `(image, label)` pairs for one split, in file order — the
+    /// shape [`TemplateClassifier::train_from_labelled`] and
+    /// [`evaluate_solver`] already take.
+    fn labelled_split(&self, split: SampleSplit) -> Vec<(GrayImage, String)> {
+        self.samples
+            .iter()
+            .filter(|s| s.split == split)
+            .map(|s| (s.image.clone(), s.label.clone()))
+            .collect()
+    }
+
+    pub fn profile(&self) -> CollectionProfile {
+        let mut dimensions: Vec<(u32, u32)> = Vec::new();
+        let mut label_lengths: Vec<(usize, usize)> = Vec::new();
+        let mut charset_chars: Vec<char> = Vec::new();
+        for sample in &self.samples {
+            let dims = (sample.image.width(), sample.image.height());
+            if !dimensions.contains(&dims) {
+                dimensions.push(dims);
+            }
+            let len = sample.label.chars().count();
+            match label_lengths.iter_mut().find(|(l, _)| *l == len) {
+                Some((_, count)) => *count += 1,
+                None => label_lengths.push((len, 1)),
+            }
+            for c in sample.label.chars() {
+                if !charset_chars.contains(&c) {
+                    charset_chars.push(c);
+                }
+            }
+        }
+        dimensions.sort_unstable();
+        label_lengths.sort_unstable();
+        charset_chars.sort_unstable();
+        CollectionProfile {
+            source: self.source,
+            consent: self.consent,
+            total: self.samples.len(),
+            train: self.train_count(),
+            held_out: self.held_out_count(),
+            dimensions,
+            label_lengths,
+            charset: charset_chars.into_iter().collect(),
+        }
+    }
+
+    /// Serialize to the version-1 text format (prep doc §9.1):
+    ///
+    /// ```text
+    /// MITAOE-CAPTCHA-SAMPLES 1
+    /// source=synthetic
+    /// consent=not-applicable
+    /// sample id=syn-0001 split=train width=2 height=1 label=A1 gray_hex=1ef0
+    /// end count=1 checksum=<16 lowercase hex>
+    /// ```
+    ///
+    /// The checksum is FNV-1a over every preceding line
+    /// including its `\n`. There is deliberately no field for a
+    /// username, password, cookie, session, URL, or timestamp.
+    pub fn to_format_string(&self) -> String {
+        let mut out = String::new();
+        out.push_str(SAMPLE_FORMAT_MAGIC);
+        out.push(' ');
+        out.push_str(&SAMPLE_FORMAT_VERSION.to_string());
+        out.push('\n');
+        out.push_str("source=");
+        out.push_str(self.source.as_str());
+        out.push('\n');
+        out.push_str("consent=");
+        out.push_str(self.consent.as_str());
+        out.push('\n');
+        for sample in &self.samples {
+            out.push_str("sample id=");
+            out.push_str(&sample.id);
+            out.push_str(" split=");
+            out.push_str(sample.split.as_str());
+            out.push_str(" width=");
+            out.push_str(&sample.image.width().to_string());
+            out.push_str(" height=");
+            out.push_str(&sample.image.height().to_string());
+            out.push_str(" label=");
+            out.push_str(&sample.label);
+            out.push_str(" gray_hex=");
+            for &pixel in sample.image.pixels() {
+                out.push_str(&format!("{pixel:02x}"));
+            }
+            out.push('\n');
+        }
+        let checksum = fnv1a64(out.as_bytes());
+        out.push_str("end count=");
+        out.push_str(&self.samples.len().to_string());
+        out.push_str(&format!(" checksum={checksum:016x}\n"));
+        out
+    }
+
+    /// Parse the version-1 text format strictly: exact header lines,
+    /// single-space-separated `key=value` fields, no blank lines, no
+    /// comments, no unknown/forbidden fields, `end` line last with
+    /// matching count and checksum, then full [`Self::new`]
+    /// validation. Anything else is refused, never repaired.
+    pub fn parse(text: &str) -> Result<Self, SampleFormatError> {
+        if text.len() > MAX_SAMPLE_COLLECTION_BYTES {
+            return Err(SampleFormatError::TooLarge);
+        }
+        let mut lines: Vec<&str> = text.split('\n').collect();
+        // One trailing newline (as the serializer emits) is allowed.
+        if lines.last() == Some(&"") {
+            lines.pop();
+        }
+        if lines.len() < 5 || lines.iter().any(|l| l.is_empty() || l.contains('\r')) {
+            return Err(SampleFormatError::Malformed {
+                line: lines.len().max(1),
+            });
+        }
+        let header = lines.first().copied().unwrap_or_default();
+        let mut header_parts = header.split(' ');
+        let magic = header_parts.next().unwrap_or_default();
+        let version_text = header_parts.next().unwrap_or_default();
+        if magic != SAMPLE_FORMAT_MAGIC || header_parts.next().is_some() {
+            return Err(SampleFormatError::BadMagic { line: 1 });
+        }
+        let version: u32 = version_text
+            .parse()
+            .map_err(|_| SampleFormatError::BadMagic { line: 1 })?;
+        if version != SAMPLE_FORMAT_VERSION {
+            return Err(SampleFormatError::UnsupportedVersion { line: 1, version });
+        }
+        let source = parse_header_value(lines.get(1).copied(), "source", 2)
+            .and_then(|v| SampleSource::parse(v).ok_or(SampleFormatError::Malformed { line: 2 }))?;
+        let consent = parse_header_value(lines.get(2).copied(), "consent", 3).and_then(|v| {
+            SampleConsent::parse(v).ok_or(SampleFormatError::Malformed { line: 3 })
+        })?;
+
+        let end_index = lines.len() - 1;
+        let end_line = lines.get(end_index).copied().unwrap_or_default();
+        let end_fields = parse_fields(end_line, end_index + 1, "end", &["count", "checksum"])?;
+        let declared_count: usize = field_value(&end_fields, "count")
+            .and_then(|v| v.parse().ok())
+            .ok_or(SampleFormatError::Malformed {
+                line: end_index + 1,
+            })?;
+        let declared_checksum =
+            field_value(&end_fields, "checksum").ok_or(SampleFormatError::Malformed {
+                line: end_index + 1,
+            })?;
+        let sample_lines = lines.get(3..end_index).unwrap_or_default();
+        if declared_count != sample_lines.len() {
+            return Err(SampleFormatError::CountMismatch {
+                line: end_index + 1,
+            });
+        }
+        let mut checksummed = String::new();
+        for line in lines.get(..end_index).unwrap_or_default() {
+            checksummed.push_str(line);
+            checksummed.push('\n');
+        }
+        if declared_checksum != format!("{:016x}", fnv1a64(checksummed.as_bytes())) {
+            return Err(SampleFormatError::ChecksumMismatch {
+                line: end_index + 1,
+            });
+        }
+
+        let mut samples = Vec::with_capacity(sample_lines.len());
+        for (index, line) in sample_lines.iter().enumerate() {
+            samples.push(parse_sample_line(line, index + 4)?);
+        }
+        // Sample i sits on file line i+4, so validation errors line
+        // up with the file (offset 3 + index + 1).
+        Self::validate(source, consent, samples, 3)
+    }
+}
+
+fn parse_header_value<'a>(
+    line: Option<&'a str>,
+    key: &str,
+    line_no: usize,
+) -> Result<&'a str, SampleFormatError> {
+    let line = line.ok_or(SampleFormatError::Malformed { line: line_no })?;
+    let (found_key, value) = line
+        .split_once('=')
+        .ok_or(SampleFormatError::Malformed { line: line_no })?;
+    if FORBIDDEN_FIELDS.contains(&found_key) {
+        return Err(SampleFormatError::ForbiddenField {
+            line: line_no,
+            field: found_key.to_string(),
+        });
+    }
+    if found_key != key || value.is_empty() || value.contains(' ') {
+        return Err(SampleFormatError::Malformed { line: line_no });
+    }
+    Ok(value)
+}
+
+/// Parse `marker key=value key=value …` where the bare marker must be
+/// `sample` or `end` and every key must be in `allowed`, exactly once.
+fn parse_fields<'a>(
+    line: &'a str,
+    line_no: usize,
+    expected_marker: &str,
+    allowed: &[&str],
+) -> Result<Vec<(&'a str, &'a str)>, SampleFormatError> {
+    let mut tokens = line.split(' ');
+    let marker = tokens.next().unwrap_or_default();
+    if marker != expected_marker {
+        return Err(SampleFormatError::Malformed { line: line_no });
+    }
+    let mut fields: Vec<(&str, &str)> = Vec::new();
+    for token in tokens {
+        let (key, value) = token
+            .split_once('=')
+            .ok_or(SampleFormatError::Malformed { line: line_no })?;
+        if FORBIDDEN_FIELDS.contains(&key) {
+            return Err(SampleFormatError::ForbiddenField {
+                line: line_no,
+                field: key.to_string(),
+            });
+        }
+        if !allowed.contains(&key) {
+            return Err(SampleFormatError::UnknownField {
+                line: line_no,
+                field: key.to_string(),
+            });
+        }
+        if value.is_empty() || fields.iter().any(|(k, _)| *k == key) {
+            return Err(SampleFormatError::Malformed { line: line_no });
+        }
+        fields.push((key, value));
+    }
+    if fields.len() != allowed.len() {
+        return Err(SampleFormatError::Malformed { line: line_no });
+    }
+    Ok(fields)
+}
+
+fn field_value<'a>(fields: &[(&'a str, &'a str)], key: &str) -> Option<&'a str> {
+    fields.iter().find(|(k, _)| *k == key).map(|(_, v)| *v)
+}
+
+fn parse_sample_line(line: &str, line_no: usize) -> Result<CalibrationSample, SampleFormatError> {
+    let fields = parse_fields(
+        line,
+        line_no,
+        "sample",
+        &["id", "split", "width", "height", "label", "gray_hex"],
+    )?;
+    let malformed = SampleFormatError::Malformed { line: line_no };
+    let id = field_value(&fields, "id").ok_or_else(|| malformed.clone())?;
+    let split = field_value(&fields, "split")
+        .and_then(SampleSplit::parse)
+        .ok_or_else(|| malformed.clone())?;
+    let width: u32 = field_value(&fields, "width")
+        .and_then(|v| v.parse().ok())
+        .ok_or_else(|| malformed.clone())?;
+    let height: u32 = field_value(&fields, "height")
+        .and_then(|v| v.parse().ok())
+        .ok_or_else(|| malformed.clone())?;
+    let label = field_value(&fields, "label").ok_or_else(|| malformed.clone())?;
+    let gray_hex = field_value(&fields, "gray_hex").ok_or(malformed)?;
+    let expected_pixels = (width as usize)
+        .checked_mul(height as usize)
+        .filter(|&n| n > 0 && n <= MAX_DECODED_PIXELS)
+        .ok_or(SampleFormatError::InvalidImage { line: line_no })?;
+    if gray_hex.len() != expected_pixels.saturating_mul(2)
+        || !gray_hex
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return Err(SampleFormatError::InvalidImage { line: line_no });
+    }
+    let mut pixels = Vec::with_capacity(expected_pixels);
+    let hex_bytes = gray_hex.as_bytes();
+    for pair in hex_bytes.as_chunks::<2>().0 {
+        let hi = pair.first().copied().unwrap_or(b'0');
+        let lo = pair.get(1).copied().unwrap_or(b'0');
+        let nibble = |b: u8| -> u8 {
+            if b.is_ascii_digit() {
+                b - b'0'
+            } else {
+                b - b'a' + 10
+            }
+        };
+        pixels.push(nibble(hi) * 16 + nibble(lo));
+    }
+    let image = GrayImage::new(pixels, width, height)
+        .ok_or(SampleFormatError::InvalidImage { line: line_no })?;
+    Ok(CalibrationSample {
+        id: id.to_string(),
+        split,
+        image,
+        label: label.to_string(),
+    })
+}
+
+/// One reason calibration may not proceed. The gate reports every
+/// blocker that applies, not just the first, so a calibration run
+/// shows the full distance to the bar in one pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GateBlocker {
+    /// Synthetic data proves pipeline mechanics only. This blocker
+    /// alone keeps every test/synthetic run from calibrating.
+    SyntheticSource,
+    /// Consented-manual source without recorded explicit consent
+    /// (unreachable through [`SampleCollection`], which enforces the
+    /// pairing; reachable through the numbers-only gate input).
+    MissingExplicitConsent,
+    /// Fewer than [`MIN_CALIBRATION_SAMPLES`] held-out samples.
+    /// Held-out, not total: the bar is measured where the solver was
+    /// not trained, and this stricter reading is the one already
+    /// encoded in [`meets_enable_bar`].
+    TooFewHeldOutSamples { have: usize, need: usize },
+    /// Exact-match below [`MIN_EXACT_MATCH_MILLI`] (≥95%).
+    ExactMatchBelowBar { have_milli: u32, need_milli: u32 },
+    /// The confidence gate would submit nothing, so submitted
+    /// accuracy is unmeasured — silence has not earned enabling.
+    NoSubmittedAnswers,
+    /// Accuracy among gate-submitted answers below
+    /// [`MIN_SUBMITTED_ACCURACY_MILLI`] (≥99%).
+    SubmittedAccuracyBelowBar { have_milli: u32, need_milli: u32 },
+    /// Images present in both train and held-out splits (leakage).
+    /// Zero by construction for a [`SampleCollection`]; the field
+    /// exists so the numbers-only gate cannot be fed a leaky run.
+    TrainHeldOutOverlap { overlapping: usize },
+    /// The [`EvalReport`] counts contradict each other (e.g.
+    /// exact-match above total): the run itself is not trustworthy.
+    InconsistentReport,
+}
+
+/// Everything [`calibration_gate`] judges. Split from
+/// [`SampleCollection`] so the gate's boundary arithmetic is testable
+/// with counts alone — no test ever needs to mislabel synthetic
+/// pixels as consented samples to exercise the eligible branch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CalibrationGateInput {
+    pub source: SampleSource,
+    pub consent: SampleConsent,
+    /// Accuracy measured on the held-out split only.
+    pub held_out: EvalReport,
+    pub train_held_out_overlap: usize,
+}
+
+/// Gate verdict. `is_eligible_for_flip_review` means a human may now
+/// consider flipping [`AUTO_CAPTCHA_CALIBRATED`] in a separate,
+/// reviewed change — the gate itself flips nothing, and the constant
+/// stays `false` until that change is made on Kunal's word.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CalibrationGateReport {
+    pub blockers: Vec<GateBlocker>,
+    pub held_out_total: usize,
+    /// Floor per-mille, `None` when there is nothing to measure or
+    /// the report is inconsistent. The pass/fail comparison itself
+    /// is integer-exact, not based on this rounded display value.
+    pub exact_match_milli: Option<u32>,
+    pub submitted_accuracy_milli: Option<u32>,
+}
+
+impl CalibrationGateReport {
+    pub fn is_eligible_for_flip_review(&self) -> bool {
+        self.blockers.is_empty()
+    }
+}
+
+fn milli_floor(numerator: usize, denominator: usize) -> Option<u32> {
+    if denominator == 0 || numerator > denominator {
+        return None;
+    }
+    u32::try_from((numerator as u128 * 1000) / denominator as u128).ok()
+}
+
+fn meets_milli(numerator: usize, denominator: usize, need_milli: u32) -> bool {
+    denominator > 0 && numerator as u128 * 1000 >= u128::from(need_milli) * denominator as u128
+}
+
+/// The calibration gate (prep doc §5.3 + §9): consented-manual
+/// provenance with explicit consent, ≥[`MIN_CALIBRATION_SAMPLES`]
+/// held-out samples, exact-match ≥[`MIN_EXACT_MATCH_MILLI`] (95%),
+/// submitted accuracy ≥[`MIN_SUBMITTED_ACCURACY_MILLI`] (99%) with at
+/// least one submission, and zero train/held-out overlap. All
+/// comparisons integer-exact; every failing condition is reported.
+pub fn calibration_gate(input: &CalibrationGateInput) -> CalibrationGateReport {
+    let report = &input.held_out;
+    let mut blockers = Vec::new();
+    if input.source == SampleSource::Synthetic {
+        blockers.push(GateBlocker::SyntheticSource);
+    }
+    if input.source == SampleSource::ConsentedManual && input.consent != SampleConsent::Explicit {
+        blockers.push(GateBlocker::MissingExplicitConsent);
+    }
+    if input.train_held_out_overlap > 0 {
+        blockers.push(GateBlocker::TrainHeldOutOverlap {
+            overlapping: input.train_held_out_overlap,
+        });
+    }
+    let inconsistent = report.exact_match > report.total
+        || report.submitted > report.total
+        || report.submitted_exact > report.submitted
+        || report.submitted_exact > report.exact_match
+        || report.per_char_correct > report.per_char_total;
+    if inconsistent {
+        blockers.push(GateBlocker::InconsistentReport);
+    }
+    if report.total < MIN_CALIBRATION_SAMPLES {
+        blockers.push(GateBlocker::TooFewHeldOutSamples {
+            have: report.total,
+            need: MIN_CALIBRATION_SAMPLES,
+        });
+    }
+    if report.total > 0 && !meets_milli(report.exact_match, report.total, MIN_EXACT_MATCH_MILLI) {
+        blockers.push(GateBlocker::ExactMatchBelowBar {
+            have_milli: milli_floor(report.exact_match, report.total).unwrap_or(0),
+            need_milli: MIN_EXACT_MATCH_MILLI,
+        });
+    }
+    if report.submitted == 0 {
+        blockers.push(GateBlocker::NoSubmittedAnswers);
+    } else if !meets_milli(
+        report.submitted_exact,
+        report.submitted,
+        MIN_SUBMITTED_ACCURACY_MILLI,
+    ) {
+        blockers.push(GateBlocker::SubmittedAccuracyBelowBar {
+            have_milli: milli_floor(report.submitted_exact, report.submitted).unwrap_or(0),
+            need_milli: MIN_SUBMITTED_ACCURACY_MILLI,
+        });
+    }
+    CalibrationGateReport {
+        blockers,
+        held_out_total: report.total,
+        exact_match_milli: milli_floor(report.exact_match, report.total),
+        submitted_accuracy_milli: milli_floor(report.submitted_exact, report.submitted),
+    }
+}
+
+/// Measure `solver` on a collection's held-out split only and judge
+/// it. Overlap is zero by collection construction (duplicate images
+/// are rejected), so the gate input says so honestly.
+pub fn evaluate_collection_gate<S: CaptchaSolver>(
+    solver: &S,
+    collection: &SampleCollection,
+) -> (EvalReport, CalibrationGateReport) {
+    let held_out = collection.labelled_split(SampleSplit::HeldOut);
+    let report = evaluate_solver(solver, &held_out);
+    let gate = calibration_gate(&CalibrationGateInput {
+        source: collection.source(),
+        consent: collection.consent(),
+        held_out: report,
+        train_held_out_overlap: 0,
+    });
+    (report, gate)
+}
+
+/// The full calibration run with leakage structurally excluded:
+/// train templates on the train split only, measure on the held-out
+/// split only, judge with [`calibration_gate`]. Returns the trained
+/// solver for inspection; shipping it (and flipping
+/// [`AUTO_CAPTCHA_CALIBRATED`]) remains a separate human decision,
+/// and on a synthetic collection the gate blocks regardless.
+pub fn calibrate_from_collection(
+    collection: &SampleCollection,
+    config: SolverConfig,
+) -> (
+    TemplateCaptchaSolver,
+    TrainReport,
+    EvalReport,
+    CalibrationGateReport,
+) {
+    let train = collection.labelled_split(SampleSplit::Train);
+    let (classifier, train_report) = TemplateClassifier::train_from_labelled(&train);
+    let solver = TemplateCaptchaSolver::new(classifier, config);
+    let (eval_report, gate) = evaluate_collection_gate(&solver, collection);
+    (solver, train_report, eval_report, gate)
 }

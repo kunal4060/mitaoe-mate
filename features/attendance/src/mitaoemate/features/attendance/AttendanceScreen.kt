@@ -54,10 +54,18 @@ fun AttendanceScreen() {
         if (before == null || before == fresh) return@LaunchedEffect
         Histories.sync("attendance") { c, id -> c.mismatchedAttendanceDetails(id) }
     }
+    // ERP's overall summary + per-course Absent/OD columns ride the
+    // bridge seam (AttendanceSummary.kt): null until the FFI record
+    // lands, so neither surface renders and no figure is derived
+    // from the legacy attended/total in their place.
+    val bridge = AttendanceBridgeSeam.record
     PageScaffold(
         page.state,
         { page.refresh("pull") },
-        isEmpty = { it.courses.isEmpty() },
+        // A summary with no course rows is still ERP data to show,
+        // not the empty state; with no bridge record (today) this
+        // is exactly the old courses-only reading.
+        isEmpty = { it.courses.isEmpty() && bridge == null },
         // Empty replaces the content (and its demo label), so the empty
         // state carries the label itself, as FeesScreen's empty state does:
         // on the demo account "no attendance yet" is not an ERP fact.
@@ -132,12 +140,21 @@ fun AttendanceScreen() {
                     )
                 }
             }
+            // ERP's summary boxes sit above the table, overall across
+            // every course: above the pager, not inside a Theory/Lab
+            // page, so filtering never re-reads them as a subtotal.
+            bridge?.let { record ->
+                OverallSummaryCard(
+                    record.summary,
+                    Modifier.padding(start = Space.sm, end = Space.sm, top = Space.xs, bottom = Space.sm),
+                )
+            }
             // getOrNull: pages can shrink (last lab course gone) while the
             // pager still holds the old page index; a stale index must
             // render nothing for a frame, not crash.
             HorizontalPager(pager, Modifier.weight(1f).testTag("attendance.pager"), key = { pages.getOrNull(it)?.name ?: "gone.$it" }) { i ->
                 pages.getOrNull(i)?.let { kind ->
-                    CourseList(courses.of(kind), lists[kind.ordinal], outlook, { open = it }, Modifier.testTag("attendance.list.${kind.name.lowercase()}"))
+                    CourseList(courses.of(kind), lists[kind.ordinal], outlook, bridge, { open = it }, Modifier.testTag("attendance.list.${kind.name.lowercase()}"))
                 }
             }
         }
@@ -158,7 +175,14 @@ private fun List<AttendanceCourse>.of(kind: Kind) = when (kind) {
 }
 
 @Composable
-private fun CourseList(courses: List<AttendanceCourse>, state: LazyListState, outlook: Map<String, AttendancePlan>, onOpen: (String) -> Unit, modifier: Modifier) {
+private fun CourseList(
+    courses: List<AttendanceCourse>,
+    state: LazyListState,
+    outlook: Map<String, AttendancePlan>,
+    bridge: AttendanceBridgeRecord?,
+    onOpen: (String) -> Unit,
+    modifier: Modifier,
+) {
     val scope = rememberCoroutineScope()
     val insights = Settings.current.calculatedInsights
     val showSkip = Settings.current.effectiveSkipAdvice()
@@ -179,6 +203,10 @@ private fun CourseList(courses: List<AttendanceCourse>, state: LazyListState, ou
                 if (insights) outlook[course.key] else null,
                 insights,
                 showSkip,
+                // Absent/OD columns only from a matched bridge row;
+                // unmatched or no record yet means no columns, never
+                // a derived absent or a zero OD.
+                absentOd = absentOdFor(course.code, course.isLab, bridge),
                 onClick = {
                     onOpen(course.key)
                     scope.launch {

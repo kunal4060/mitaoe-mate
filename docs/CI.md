@@ -284,9 +284,11 @@ its fixture tests pass (clippy step fails first, test step never runs).
 - **Runtime behaviour.** No emulator or device run: login, ERP scraping,
   cache-first offline, widgets, notifications, biometric — none exercised.
   The APK is debug-signed and local-only (no server URL, no Firebase).
-- **Release readiness.** No signed/minified release or AAB build, no
-  R8/ProGuard verification, no Play upload, no versionCode discipline
-  beyond the current `1`.
+- **Release readiness.** CI does build the minified release variant
+  (R8 + resource shrinking) as a debug-signed, arm64-only test APK, so
+  minification itself is exercised; but there is no release-signed build
+  or AAB, no Play upload, and no versionCode discipline beyond the
+  current `1` — the minified APK is not a distribution build.
 - **iOS (flag-gated, off by default).** `.github/workflows/ios-build.yml`
   is the enablement flag: with the repository variable `IOS_ENABLED`
   unset/not `true` (the default, Android-only v1) its macOS job is skipped

@@ -94,8 +94,10 @@ classifier-shaped is built yet.
 
 ## 4. Safety policy (already in code, `captcha_solver.rs`)
 
-- `AUTO_CAPTCHA_ENABLED = false` — constant, not a setting, pinned by
-  test. Manual is the only flow today.
+- `AUTO_CAPTCHA_ENABLED = true` (Kunal's 22 Dec activation) but
+  `AUTO_CAPTCHA_CALIBRATED = false` — constants, not settings, both
+  pinned by tests. The solver runs first and declines (zero
+  templates), so manual is still the only flow that can submit.
 - `MAX_AUTO_ATTEMPTS_PER_LOGIN = 1` — at most one auto-submitted
   answer per user-initiated login. If it is wrong, the student types
   the next captcha manually. No retry loop can be written against
@@ -123,6 +125,8 @@ the ERP's unknown lockout policy.
    answers as labels. Target ≥200 labelled samples; split 70/30
    train/test (template/CNN) or use all as test (OCR spike).
    No scraping, no bulk harvesting, no other students' captchas.
+   Collection lands in the §9 format; the gate counts **held-out**
+   samples, so ≥200 held-out is the bar (train samples are on top).
 2. **Offline eval:** run the candidate solver over the held-out set;
    report exact-match accuracy (whole answer correct), per-character
    accuracy, and accuracy-vs-confidence curve.
@@ -144,20 +148,28 @@ the ERP's unknown lockout policy.
 | Confidence/attempt policy `decide()` | same | Done, pinned disabled by tests |
 | Otsu threshold, binarize, column segmentation | same | Done, synthetic-pixel tests |
 | Tests (6) | `rust/erp-proto/tests/captcha_solver_prep.rs` | Done |
-| Classifier (template/CNN/OCR) | — | **Not built** (needs capture) |
+| Classifier (template/CNN/OCR) | `captcha_solver.rs` | Template classifier built, ships with **zero templates** |
 | Training/sample data | — | **None** (needs consent capture) |
-| Login-flow wiring, UI auto-fill | — | **Not wired** (Kunal's word first) |
-| Master switch | `AUTO_CAPTCHA_ENABLED` | `false` |
+| Login-flow wiring, UI auto-fill | `login_flow.rs` + Kotlin field | Wired 22 Dec, manual fallback |
+| Master switch | `AUTO_CAPTCHA_ENABLED` | `true` |
+| Calibration gate | `AUTO_CAPTCHA_CALIBRATED` | **`false`** until §9 gate passes on real samples |
+| Sample format + gate tooling | `captcha_solver.rs` (§9) | Done, synthetic-tested only |
+| Calibration tests (8) | `rust/erp-proto/tests/captcha_calibration.rs` | Done |
 
 ## 7. Enable checklist (when Kunal says "add kar de")
 
 1. Phase 2 capture done: captcha format/length/charset known, ≥200
    labelled samples with consent (§5.1). *(Blocked on capture, not code.)*
 2. Pick approach by spike results (§2): template vs CNN vs OCR.
-3. Build classifier behind `CaptchaSolver`; offline eval meets §5.3 bar.
+3. Train/evaluate via `calibrate_from_collection` (§9); the
+   `calibration_gate` verdict must be eligible-for-flip-review
+   (consented provenance, ≥200 held-out, ≥95% exact-match, ≥99%
+   submitted accuracy, zero train/held-out overlap).
 4. Wire login flow: fetch image → `solve()` → `decide()` → auto-fill
    or manual; student can always override/edit before submitting.
-5. Flip `AUTO_CAPTCHA_ENABLED` to `true`; update the pinned tests.
+5. Flip `AUTO_CAPTCHA_CALIBRATED` to `true` (separate reviewed
+   change on Kunal's word — the gate flips nothing by itself);
+   update the pinned tests.
 6. Re-read MasterSoft/MITAOE terms + Play policy on automated captcha
    solving and put the reading in front of Kunal before shipping
    (flagged in `ERP-MECHANICS.md` §5 option B — his call, with eyes open).
@@ -177,3 +189,96 @@ and the estimate is void; manual stays.
 - No payment surface is involved, ever.
 - This does not reopen silent auto-relogin or background sync; those
   stay gated on measured session lifetime (`ERP-MECHANICS.md` §6).
+
+## 9. Calibration tooling (built 22 Dec 2026, synthetic only)
+
+Everything calibration day needs except the samples themselves, in
+`rust/erp-proto/src/captcha_solver.rs`, tested by
+`rust/erp-proto/tests/captcha_calibration.rs` (8 tests). **No ERP
+login was made for this, no real captcha was captured, and no sample
+comes from a real account.** `AUTO_CAPTCHA_CALIBRATED` stays `false`.
+
+### 9.1 Sample-collection format (version 1)
+
+Plain text, one sample per line, decoded grayscale (the collector
+decodes whatever encoded format capture eventually shows; the format
+stores pixels, not ERP bytes):
+
+```text
+MITAOE-CAPTCHA-SAMPLES 1
+source=synthetic
+consent=not-applicable
+sample id=syn-0001 split=train width=2 height=1 label=A1 gray_hex=1ef0
+end count=1 checksum=<16 lowercase hex>
+```
+
+- `source` is `synthetic` or `consented-manual`; `consent` is
+  `not-applicable` or `explicit`. Pairing is strict:
+  synthetic⇔not-applicable, consented-manual⇔explicit. Anything else
+  is rejected.
+- `id` is an opaque collector token (`[A-Za-z0-9._-]`, ≤64 chars) —
+  never a username, registration number, or anything account-derived.
+- `split` is `train` or `held-out`, assigned at collection time
+  (`deterministic_split`, ~70/30 from the id) and stored. Never
+  reassigned after seeing solver results.
+- `label` is the answer the student typed (≤16 printable ASCII, no
+  space/`=`/`#`). `gray_hex` is exactly `width*height` lowercase-hex
+  bytes, row-major, 0 = black.
+- `end` carries the sample count and an FNV-1a checksum of every
+  preceding line (accident/truncation detector, not a signature).
+- The parser is strict and refuses rather than repairs: unknown
+  fields, blank lines, duplicate ids, duplicate images (same
+  dimensions+pixels under any label/split — that is count-padding,
+  leakage, or a conflicting label), bad shapes, count/checksum
+  mismatch, and caps (10,000 samples, 32M total pixels, 96 MiB file).
+- There is deliberately **no field** for username, password, cookie,
+  session, token, URL, or timestamp; a file containing one
+  (`password=…` etc.) is rejected by name, and errors never echo the
+  rejected value or any label. `Debug` on samples/collections shows
+  the aggregate profile only.
+- `CollectionProfile` is the shareable summary: split counts,
+  distinct dimensions, label-length histogram, observed charset.
+  That is what first answers §1's unknowns (size/length/charset).
+
+A real collection file contains labelled captcha images: treat it as
+private. **Never commit one to the public repo**; keep it local to
+the collector's machine and share only the profile + gate report.
+
+### 9.2 The gate (`calibration_gate`)
+
+`calibrate_from_collection` trains templates on the train split only,
+measures on the held-out split only, and judges with
+`calibration_gate`, which reports **every** blocker, integer-exact:
+
+| Condition | Bar |
+|---|---|
+| Provenance | `consented-manual` + `explicit` consent (synthetic always blocks) |
+| Held-out samples | ≥200 (`MIN_CALIBRATION_SAMPLES`) |
+| Exact-match accuracy (held-out) | ≥95% (`MIN_EXACT_MATCH_MILLI = 950`) |
+| Submitted accuracy (at/above confidence threshold) | ≥99% (`MIN_SUBMITTED_ACCURACY_MILLI = 990`), ≥1 submission |
+| Train/held-out image overlap | 0 (zero by construction; duplicate images are rejected) |
+| Report consistency | counts must not contradict each other |
+
+Two deliberate properties:
+
+1. **Synthetic data cannot pass.** A perfect 200-held-out synthetic
+   run is in the tests and its only blocker is `SyntheticSource`.
+   (`meets_enable_bar` alone is numbers-only and synthetic-satisfiable
+   by design; it must never be the flip decision.)
+2. **Eligible ≠ calibrated.** An empty blocker list means
+   *eligible for flip review*: a human may then propose flipping
+   `AUTO_CAPTCHA_CALIBRATED` in a separate reviewed change on Kunal's
+   word (§7). The gate flips nothing by itself.
+
+### 9.3 Future collection protocol (not done, needs Kunal + consent)
+
+1. Only during the student's own normal manual logins, with explicit
+   consent recorded first; typed answer = label. No extra logins for
+   harvesting, no failed-login probing, no other students' captchas.
+2. Assign id + split at capture time; write the §9.1 format locally;
+   never commit the file.
+3. Until held-out ≥200, report only the profile (dimensions, label
+   lengths, charset) — that alone settles §1's format unknowns.
+4. At ≥200 held-out: `calibrate_from_collection`, read every
+   blocker, and only an eligible verdict goes to Kunal for the §7
+   flip decision.

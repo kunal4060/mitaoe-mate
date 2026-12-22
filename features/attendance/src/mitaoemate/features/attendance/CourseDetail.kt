@@ -278,11 +278,16 @@ private fun Hero(course: AttendanceCourse, insights: Boolean, over: Boolean) {
         // ERP's attended/total in both modes. No derived "Missed"
         // box: total − attended is not ERP's Absent column when OD
         // exists, and the counted-sessions figures are calculator
-        // extras, not replacements for ERP's counts.
-        val stats = listOf(
-            "${course.attended.coerceAtLeast(0)}" to "Attended",
-            "${course.total.coerceAtLeast(0)}" to "Total",
-        )
+        // extras, not replacements for ERP's counts. The Absent/OD
+        // boxes appear only from a matched bridge row (the seam in
+        // AttendanceSummary.kt; null until the FFI record lands),
+        // verbatim, with an unprinted OD as "–", never 0.
+        val absentOd = absentOdFor(course.code, course.isLab, AttendanceBridgeSeam.record)
+        val stats = buildList {
+            add("${course.attended.coerceAtLeast(0)}" to "Attended")
+            absentOd?.let { row -> absentOdCells(row).forEach { add(it.value to it.label) } }
+            add("${course.total.coerceAtLeast(0)}" to "Total")
+        }
         val outer = AppTheme.shapes.cornerRadius(22.dp)
         val inner = AppTheme.shapes.cornerRadius(8.dp)
         Row(Modifier.fillMaxWidth().testTag("attendance.detail.stats"), horizontalArrangement = Arrangement.spacedBy(2.dp)) {

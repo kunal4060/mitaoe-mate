@@ -20,10 +20,12 @@ modules:
   - features/notices
   - features/od
   - features/profile
+  - features/pyq
   - features/settings
   - features/timetable
   - features/vtop
   - features/wrapped
+  - features/write
   - shell
   - themes/cyberpunk
   - themes/holiday

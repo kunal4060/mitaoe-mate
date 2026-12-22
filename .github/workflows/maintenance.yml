@@ -66,10 +66,11 @@ jobs:
       - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
         with:
           tool: cargo-deny@0.22.3
-      - name: Format workspace (erp-proto/public-proto/mmate-mcp are members)
+      - name: Format workspace (erp-proto/erp-client/public-proto/mmate-mcp are members)
         run: |
           cargo fmt --manifest-path rust/Cargo.toml
           cargo fmt --manifest-path rust/erp-proto/Cargo.toml
+          cargo fmt --manifest-path rust/erp-client/Cargo.toml
           cargo fmt --manifest-path rust/public-proto/Cargo.toml
           cargo fmt --manifest-path rust/mmate-mcp/Cargo.toml
       - name: Refresh lockfile packages
@@ -126,14 +127,16 @@ jobs:
         run: |
           bash scripts/ci-annotate.sh maint-fmt cargo fmt --manifest-path rust/Cargo.toml --check
           bash scripts/ci-annotate.sh maint-erp-fmt cargo fmt --manifest-path rust/erp-proto/Cargo.toml --check
+          bash scripts/ci-annotate.sh maint-erp-client-fmt cargo fmt --manifest-path rust/erp-client/Cargo.toml --check
           bash scripts/ci-annotate.sh maint-public-fmt cargo fmt --manifest-path rust/public-proto/Cargo.toml --check
           bash scripts/ci-annotate.sh maint-mcp-fmt cargo fmt --manifest-path rust/mmate-mcp/Cargo.toml --check
-          # Feature-isolation checks: parity with rust-check.yml (same six
+          # Feature-isolation checks: parity with rust-check.yml (same seven
           # invocations, manifest-path form) so a maintenance commit is
           # verified against everything Rust Check would run on it.
           bash scripts/ci-annotate.sh maint-check-domain cargo check --locked --manifest-path rust/Cargo.toml -p vmate-domain -p vtop-analytics
           bash scripts/ci-annotate.sh maint-check-core cargo check --locked --manifest-path rust/Cargo.toml -p vmate-core --no-default-features
           bash scripts/ci-annotate.sh maint-check-client cargo check --locked --manifest-path rust/Cargo.toml -p vtop-client --no-default-features
+          bash scripts/ci-annotate.sh maint-check-erp-client cargo check --locked --manifest-path rust/Cargo.toml -p erp-client --no-default-features
           bash scripts/ci-annotate.sh maint-check-proof cargo check --locked --manifest-path rust/Cargo.toml -p vtop-proof --no-default-features
           bash scripts/ci-annotate.sh maint-check-server cargo check --locked --manifest-path rust/Cargo.toml -p vmate-server --no-default-features
           bash scripts/ci-annotate.sh maint-check-ffi cargo check --locked --manifest-path rust/Cargo.toml -p vmate-ffi --no-default-features
@@ -146,6 +149,10 @@ jobs:
           bash scripts/ci-annotate.sh maint-remote-test cargo test --locked --manifest-path rust/Cargo.toml -p vmate-core -p vmate-domain -p vmate-ffi --features vmate-ffi/remote-server
           bash scripts/ci-annotate.sh maint-erp-clippy cargo clippy --locked --manifest-path rust/erp-proto/Cargo.toml --all-targets -- -D warnings
           bash scripts/ci-annotate.sh maint-erp-test cargo test --locked --manifest-path rust/erp-proto/Cargo.toml
+          # Parity with Rust Check's isolated erp-client leg (reqwest/test-util
+          # via its dev-dependency self-reference under --all-targets/test).
+          bash scripts/ci-annotate.sh maint-erp-client-clippy cargo clippy --locked --manifest-path rust/erp-client/Cargo.toml --all-targets -- -D warnings
+          bash scripts/ci-annotate.sh maint-erp-client-test cargo test --locked --manifest-path rust/erp-client/Cargo.toml
           bash scripts/ci-annotate.sh maint-public-clippy cargo clippy --locked --manifest-path rust/public-proto/Cargo.toml --all-targets -- -D warnings
           bash scripts/ci-annotate.sh maint-public-test cargo test --locked --manifest-path rust/public-proto/Cargo.toml
           bash scripts/ci-annotate.sh maint-mcp-clippy cargo clippy --locked --manifest-path rust/mmate-mcp/Cargo.toml --all-targets -- -D warnings

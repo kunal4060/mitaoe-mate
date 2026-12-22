@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.platform.*
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -17,6 +18,7 @@ import com.composables.icons.lucide.GraduationCap
 import com.composables.icons.lucide.Info
 import com.composables.icons.lucide.Lock
 import com.composables.icons.lucide.Lucide
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.launch
@@ -70,19 +72,52 @@ internal sealed interface LoginPhase {
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-fun LoginScreen(core: suspend () -> Core = { AppCore.await() }, onSignedIn: () -> Unit) {
+fun LoginScreen(
+    core: suspend () -> Core = { AppCore.await() },
+    // FFI gateway over the Rust LoginFlow; null until the erp-client lands,
+    // and unreachable while REAL_ERP_LOGIN_ENABLED is false either way.
+    loginFlow: LoginFlowGateway? = null,
+    onSignedIn: () -> Unit,
+) {
     val strings = appStrings
     val scheme = MaterialTheme.colorScheme
     val scope = rememberCoroutineScope()
     var phase by remember { mutableStateOf<LoginPhase>(LoginPhase.Idle) }
     // Captcha challenge state for the real login flow (auto-solve first,
-    // manual fallback always — rust/erp-proto/src/login_flow.rs). Wired but
-    // unreachable while REAL_ERP_LOGIN_ENABLED is false; see CaptchaChallenge.kt
-    // for the exact gate-opening conditions. No ERP credential field exists
-    // on this screen until then.
-    var captchaAnswer by remember { mutableStateOf("") }
-    // Becomes mutable when the erp-client challenge fetch drives it.
-    val captchaAutoStatus by remember { mutableStateOf<CaptchaAutoStatus>(CaptchaAutoStatus.NotTried) }
+    // manual fallback always — rust/erp-proto/src/login_flow.rs, mirrored
+    // by CaptchaLoginController in LoginFlowSeam.kt). Wired but unreachable
+    // while REAL_ERP_LOGIN_ENABLED is false; see CaptchaChallenge.kt for
+    // the exact gate-opening conditions. No ERP credential field exists on
+    // this screen until then, and nothing here submits a login.
+    val captchaController = remember { CaptchaLoginController() }
+    var captchaState by remember { mutableStateOf(captchaController.snapshot()) }
+    var captchaImage by remember { mutableStateOf<ImageBitmap?>(null) }
+    var captchaLoading by remember { mutableStateOf(false) }
+
+    // Fetch one fresh challenge and run the solver once for it. Any gateway
+    // failure lands on manual entry — never a crash, never a retry loop.
+    fun loadCaptchaChallenge() {
+        val gateway = loginFlow ?: return
+        if (!canStartRealLogin(gatewayPresent = true) || captchaLoading) return
+        captchaLoading = true
+        captchaController.onChecking()
+        captchaState = captchaController.snapshot()
+        scope.launch {
+            try {
+                val challenge = withContext(Dispatchers.IO) { gateway.fetchChallenge() }
+                captchaImage = challenge.image
+                val outcome = withContext(Dispatchers.IO) { gateway.solve(challenge) }
+                captchaState = captchaController.onChallenge(challenge.challengeId, outcome)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.warn("ui.login", "captcha gateway failed: ${e::class.simpleName}")
+                captchaState = captchaController.onGatewayFailed()
+            } finally {
+                captchaLoading = false
+            }
+        }
+    }
     val openingDemo = phase == LoginPhase.OpeningDemo
     val problem = (phase as? LoginPhase.Failed)?.problem
     val config = AppStore.view.clientConfig
@@ -304,13 +339,18 @@ fun LoginScreen(core: suspend () -> Core = { AppCore.await() }, onSignedIn: () -
                     // status), behind the hard-disable gate: renders nothing
                     // until REAL_ERP_LOGIN_ENABLED opens, so this build stays
                     // demo-only exactly as the disclaimer above states.
-                    if (REAL_ERP_LOGIN_ENABLED) {
+                    if (canStartRealLogin(gatewayPresent = loginFlow != null)) {
+                        // First challenge for this login session; the solver
+                        // runs once for it inside loadCaptchaChallenge.
+                        LaunchedEffect(Unit) { loadCaptchaChallenge() }
                         CaptchaChallengeField(
-                            image = null,
-                            answer = captchaAnswer,
-                            onAnswerChange = { captchaAnswer = it },
-                            autoStatus = captchaAutoStatus,
-                            onRefresh = null,
+                            image = captchaImage,
+                            answer = captchaState.answer,
+                            onAnswerChange = { captchaState = captchaController.onAnswerChange(it) },
+                            autoStatus = captchaState.autoStatus,
+                            // Fresh image = fresh challenge id; the manual
+                            // field stays editable throughout.
+                            onRefresh = if (captchaLoading) null else ({ loadCaptchaChallenge() }),
                             modifier = Modifier.padding(bottom = Space.lg),
                         )
                     }

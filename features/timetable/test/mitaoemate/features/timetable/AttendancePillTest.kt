@@ -16,6 +16,7 @@ private fun course(
     canSkip: Int = 0,
     mustAttend: Int = 0,
     percent: Double = 0.0,
+    reportedPercent: Double? = null,
     advice: String = "",
     debarred: Boolean = false,
     attended: Int = 0,
@@ -24,7 +25,7 @@ private fun course(
     code: String = "CSE1001",
 ) = AttendanceCourse(
     "$code.theory", "AP2026", "ETH", code, "Course", ClassKind.THEORY, "PC", faculty,
-    attended, total, total, sessionsAttended, sessionsHeld, 0, percent, null, safe, canSkip, mustAttend, advice, debarred, null, null, "",
+    attended, total, total, sessionsAttended, sessionsHeld, 0, percent, reportedPercent, safe, canSkip, mustAttend, advice, debarred, null, null, "",
 )
 
 class AttendancePillTest {
@@ -188,6 +189,77 @@ class AttendancePillTest {
         assertEquals("don't skip", skipHint(course(total = 10, safe = false, mustAttend = 0)))
         val negative = course(total = 10, percent = 80.0, canSkip = -1)
         assertEquals(listOf(negative), watchCourses(listOf(negative), skips = true))
+    }
+
+    @Test
+    fun erpPercentKeepsVerbatimPrecision() {
+        // ERP's printed figure wins over the computed one and keeps ERP's
+        // precision: 89.23% never rounds to 89%, trailing zeros ERP did not
+        // print are not invented, and the sheet ring reads the same digits.
+        val erp = course(total = 40, percent = 85.0, reportedPercent = 89.23)
+        assertEquals("89.23", percentDigits(erp))
+        assertEquals("89.23%", percentLabel(erp))
+        assertEquals("89.23", bigPercentText(erp))
+        assertFalse(isComputedPercent(erp))
+        assertNull(estimatedPercentText(erp))
+        assertEquals("71.05%", percentLabel(course(total = 40, percent = 71.05, reportedPercent = 71.05)))
+        assertEquals("85.5%", percentLabel(course(total = 40, percent = 85.5, reportedPercent = 85.5)))
+        assertEquals("85%", percentLabel(course(total = 40, percent = 85.0, reportedPercent = 85.0)))
+        // Drifted ERP figures clamp with the ring, like the computed ones.
+        assertEquals("100%", percentLabel(course(total = 40, percent = 104.0, reportedPercent = 104.0)))
+        assertEquals("0%", percentLabel(course(total = 40, percent = -3.0, reportedPercent = -3.0)))
+        // A drifted computed percent does not hide ERP's printed figure,
+        // in the label or the ring fill.
+        val driftedComputed = course(total = 40, percent = Double.NaN, reportedPercent = 75.0)
+        assertEquals("75%", percentLabel(driftedComputed))
+        assertEquals(0.75f, progressFraction(driftedComputed))
+    }
+
+    @Test
+    fun computedPercentIsLabelledEstimated() {
+        // ERP printed none: the computed whole percent shows only as a
+        // labelled estimate — pill/watch "85% est.", sheet "Estimated".
+        val computed = course(total = 40, percent = 85.4)
+        assertEquals("85", percentDigits(computed))
+        assertEquals("85% est.", percentLabel(computed))
+        assertTrue(isComputedPercent(computed))
+        assertEquals("Estimated", estimatedPercentText(computed))
+        // A non-finite reported figure is absent, not "NaN%": the computed
+        // figure fills in, still labelled.
+        assertEquals("85% est.", percentLabel(course(total = 40, percent = 85.0, reportedPercent = Double.NaN)))
+    }
+
+    @Test
+    fun absentPercentIsDash() {
+        // Neither ERP-printed nor computed: "–", empty ring, no estimate
+        // label — and no counted class dashes even beside a printed figure
+        // (the corrupt-cache reading the pill has always taken).
+        val absent = course(total = 40, percent = Double.NaN)
+        assertNull(percentDigits(absent))
+        assertEquals("–", percentLabel(absent))
+        assertEquals("–", bigPercentText(absent))
+        assertFalse(isComputedPercent(absent))
+        assertNull(estimatedPercentText(absent))
+        assertEquals(0f, progressFraction(absent))
+        assertEquals("–", percentLabel(course(total = 40, percent = Double.POSITIVE_INFINITY, reportedPercent = Double.POSITIVE_INFINITY)))
+        assertEquals("–", percentLabel(course(total = 0, percent = 89.23, reportedPercent = 89.23)))
+        assertEquals("–", percentLabel(course(total = 40, sessionsHeld = 0, percent = 89.23, reportedPercent = 89.23)))
+    }
+
+    @Test
+    fun watchReadsTheDisplayedFigure() {
+        // Ordering and the figure-less watch follow the displayed figure
+        // (ERP print first), not the raw computed percent: a safe course
+        // whose computed percent drifted to NaN beside ERP's 90% is not
+        // watched, a counted course with no figure at all still is, and
+        // "lowest" is by ERP's 60% even when its computed figure is 90.
+        val erpLow = course(total = 40, percent = 90.0, reportedPercent = 60.0, code = "AAA1001")
+        val computedMid = course(total = 40, percent = 70.0, code = "BBB1001")
+        assertEquals(listOf(erpLow, computedMid), countedCourses(listOf(computedMid, erpLow)))
+        val safeErp = course(total = 40, percent = Double.NaN, reportedPercent = 90.0, canSkip = 2)
+        assertTrue(watchCourses(listOf(safeErp), skips = false).isEmpty())
+        val figureless = course(total = 40, percent = Double.NaN, canSkip = 2)
+        assertEquals(listOf(figureless), watchCourses(listOf(figureless), skips = false))
     }
 
     @Test

@@ -31,18 +31,18 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 # Modules with no unit tests, by decision. app is the Android application
 # module (its pure helpers are Android-bound; whether Amper discovers an
-# app/test source set is unverified, so do not add one blind). account and
-# login are single-screen UI with no pure logic of their own. Every other
-# module must keep at least one discovered test.
-ZERO_TEST_MODULES = {"app", "features/account", "features/login"}
+# app/test source set is unverified, so do not add one blind). account is
+# single-screen UI with no pure logic of its own. Every other module must
+# keep at least one discovered test.
+ZERO_TEST_MODULES = {"app", "features/account"}
 
 # Floors on @Test methods: total across all source sets, and runnable
 # (test + test@android, except common test/ in an iOS-only module;
 # iOS-gated tests run only under the flag-gated iOS workflow, so they
 # must not mask a runnable loss). Raise both as tests are added;
 # lowering either means tests were deleted on purpose.
-MIN_TESTS = 597
-MIN_RUNNABLE_TESTS = 540
+MIN_TESTS = 722
+MIN_RUNNABLE_TESTS = 665
 
 # The only source sets Amper can discover here: every module declares
 # android (+ ios, except app/widgets), so src@windows/test@jvm/... is dead
@@ -65,6 +65,15 @@ DISCOVERABLE_TEST = re.compile(
     r"(?=\s*(?:\{|=))"
 )
 CHAR_LITERAL = re.compile(r"'(?:\\.|[^'\\\n])'")
+# @Test forms the counter above cannot see: an aliased kotlin.test.Test
+# import (`as Check`, then @Check) or another framework's Test, imported
+# (plain or aliased) or fully qualified (@org.junit.Test). Beside a real
+# @Test they passed silently and their tests were never counted, so the
+# floor could not notice their deletion. Reject them loudly instead.
+TEST_IMPORT = re.compile(r"(?m)^import\s+([\w.]+)\.Test(?:\s+as\s+(\w+))?\s*$")
+FOREIGN_TEST_ANNOTATION = re.compile(
+    r"@(?!(?:kotlin\.test\.)?Test\b)[\w]+(?:\.[\w]+)*\.Test\b"
+)
 
 
 def _template_end(text, i):
@@ -381,6 +390,18 @@ def check(root, min_tests, min_runnable, zero_test_modules):
                     errors.append(f"{mod}/{rel}: not a .kt file name -- Amper will not compile or discover it")
                     continue
                 if not name.endswith(".kt"):
+                    # A Java or extensionless test file in a test source
+                    # set is invisible to the @Test counter: its tests
+                    # (if Amper runs them at all) are never counted.
+                    top = rel.split(os.sep)[0]
+                    if top.startswith("test") and (
+                        name.endswith(".java")
+                        or ("." not in name and name.endswith("Test"))
+                    ):
+                        errors.append(
+                            f"{mod}/{rel}: not a .kt file -- its tests are not counted"
+                            " or discovered by this guard; convert it to Kotlin"
+                        )
                     continue
                 if name.startswith("."):
                     errors.append(f"{mod}/{rel}: hidden Kotlin file -- Amper will not compile or discover it")
@@ -404,6 +425,21 @@ def check(root, min_tests, min_runnable, zero_test_modules):
                 with open(path, encoding="utf-8", errors="replace") as f:
                     code = strip_code(f.read())
                 annotations = TEST_ANNOTATION.findall(code)
+                for imp in TEST_IMPORT.finditer(code):
+                    if imp.group(1) != "kotlin.test" or (
+                        imp.group(2) and imp.group(2) != "Test"
+                    ):
+                        errors.append(
+                            f"{mod}/{rel}: Test imported as {imp.group(0).split()[-1]}"
+                            " from a form the @Test counter cannot see"
+                            " (aliased or non-kotlin.test); use plain"
+                            " `import kotlin.test.Test`"
+                        )
+                if FOREIGN_TEST_ANNOTATION.search(code):
+                    errors.append(
+                        f"{mod}/{rel}: fully qualified non-kotlin.test @Test"
+                        " annotation is not counted; use kotlin.test.Test"
+                    )
                 if top.startswith("src"):
                     if annotations:
                         errors.append(f"{mod}/{rel}: @Test in a src source set never runs as a test")
@@ -605,6 +641,32 @@ def self_test():
             {"test": good}, False, "[iosArm64, iosSimulatorArm64]"),
         "jvm-only module, common test": (
             {"test": good}, True, "[jvm]"),
+        "aliased kotlin.test.Test import beside a real test": (
+            {"test": good.replace(
+                "import kotlin.test.Test",
+                "import kotlin.test.Test\nimport kotlin.test.Test as Check",
+            ).replace("@Test fun a() {}", "@Test fun a() {}\n    @Check fun b() {}")},
+            False),
+        "fully qualified JUnit @Test beside a real test": (
+            {"test": good.replace(
+                "@Test fun a() {}",
+                "@Test fun a() {}\n    @org.junit.Test fun b() {}")},
+            False),
+        "aliased JUnit Test import beside a real test": (
+            {"test": good.replace(
+                "import kotlin.test.Test",
+                "import kotlin.test.Test\nimport org.junit.Test as JTest",
+            ).replace("@Test fun a() {}", "@Test fun a() {}\n    @JTest fun b() {}")},
+            False),
+        "extra Java test file beside a good test": (
+            {"test": good,
+             "test/mitaoemate/BarTest.java":
+                 "class BarTest { @org.junit.Test void b() {} }\n"},
+            False),
+        "extra extensionless test file beside a good test": (
+            {"test": good,
+             "test/mitaoemate/BarTest": good.replace("Foo", "Bar")},
+            False),
     }
     failures = []
     for label, case in cases.items():

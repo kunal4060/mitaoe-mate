@@ -19,6 +19,7 @@ import mitaoemate.features.profile.profileFeature
 import mitaoemate.features.timetable.timetableFeature
 import mitaoemate.features.vtop.vtopFeature
 import mitaoemate.features.wrapped.wrappedFeature
+import mitaoemate.features.write.writeFeature
 import mitaoemate.ui.DEVELOPER
 import mitaoemate.ui.Feature
 import mitaoemate.ui.INBOX
@@ -36,8 +37,12 @@ val featureGroups: List<Pair<String, List<Feature>>> = listOf(
     "Classes" to listOf(timetableFeature, attendanceFeature, coursePageFeature),
     "Exams and results" to listOf(examsFeature, admitCardFeature, marksFeature, gradesFeature, odFeature),
     "Campus" to listOf(calendarFeature, noticesFeature, feesFeature),
-    "Tools" to listOf(docsFeature, profileFeature),
+    "Tools" to listOf(docsFeature, profileFeature, writeFeature),
 )
+
+// features/pyq is registered in project.yaml only: it is a deep-link seam
+// with no screen/Feature yet (and linking permission unconfirmed), so it
+// deliberately has no route or group here until a screen exists.
 
 // vtopFeature (in-app ERP browser) is deliberately in NO group: it must not
 // appear in More or in tabChoices (fullScreen already excludes it there)

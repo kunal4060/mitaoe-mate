@@ -77,29 +77,29 @@
 
 pub mod assignment_upload;
 pub mod client;
-/// Improvement Exam Registration write action: form discovery
-/// verbatim, payment-shaped ⇒ refuse + flag (never a payment
-/// page), mandatory confirmation summary, one confirmation =
-/// one POST, unknown outcome never retried.
-pub mod improvement_exam;
+pub mod cookies;
+pub mod feedback_write;
 /// Grievance filing (write): served-form discovery, validation,
 /// one-confirmation-one-POST gate, demo submit disabled. Payment
 /// is never built; see docs/GRIEVANCE-WRITE-CAPTURE.md.
 pub mod grievance;
-pub mod feedback_write;
 /// Hostel Leave Apply write action: served-form discovery
 /// verbatim, printed date formats, one confirmation = one POST,
 /// unknown outcome never retried, demo submit disabled. Payment
 /// / hostel-fees pages never; see docs/HOSTEL-LEAVE-WRITE.md.
 pub mod hostel_leave;
-pub mod cookies;
 mod html;
+/// Improvement Exam Registration write action: form discovery
+/// verbatim, payment-shaped ⇒ refuse + flag (never a payment
+/// page), mandatory confirmation summary, one confirmation =
+/// one POST, unknown outcome never retried.
+pub mod improvement_exam;
 pub mod login;
 pub mod menu;
-pub mod od_apply;
-pub mod registration;
 #[cfg(feature = "test-util")]
 pub mod mock;
+pub mod od_apply;
+pub mod registration;
 #[cfg(feature = "reqwest")]
 mod reqwest_transport;
 pub mod transport;
@@ -117,13 +117,13 @@ pub use grievance::{
     PreparedGrievance, SchemaField, SubmissionMode, SubmitOutcome, SubmitRefusal, UnknownReason,
     discover_grievance_form, prepare as prepare_grievance,
 };
-pub use login::{LoginForm, LoginOutcome};
 pub use improvement_exam::{
     ImprovementConfirmation, ImprovementConfirmationSummary, ImprovementExamFetch,
     ImprovementExamFormView, ImprovementField, ImprovementFieldKind, ImprovementOption,
     ImprovementSelection, ImprovementSubmitOutcome, ImprovementSummaryLine, PAYMENT_GUIDANCE,
     PaymentFlag, PaymentSignal, PreparedImprovementExam,
 };
+pub use login::{LoginForm, LoginOutcome};
 pub use menu::MenuMap;
 pub use od_apply::{
     MAX_OD_ATTACHMENT_BYTES, OD_ATTACHMENT_EXTENSIONS, OdApplyError, OdApplyForm, OdApplyOutcome,

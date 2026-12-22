@@ -22,23 +22,60 @@ import mitaoemate.ui.nums
 internal fun noClassesYet(c: AttendanceCourse): Boolean = c.total <= 0 || c.sessionsHeld <= 0
 
 /**
- * Rounded percent digits, or null when there is no honest figure: no counted
- * class yet, or a non-finite percent from drifted core data (roundToInt would
- * throw on NaN/Infinity, as the attendance feature's percentLabel guards).
+ * The percent figure the timetable shows, before formatting: ERP's printed
+ * percent when ERP printed one, else the app-computed percent (the producer's
+ * [AttendanceCourse.percent] is already that fallback). Null when there is no
+ * honest figure: no counted class yet, or both figures absent/non-finite in
+ * drifted core data. Shared by the pill, the class sheet's box and the watch
+ * list, so all three read the same figure.
  */
-internal fun percentDigits(c: AttendanceCourse): String? =
-    // Clamped like progressFraction: a drifted 140 / -5 must not print as "140%" / "-5%"
-    // beside a ring that shows 100% / 0%.
-    if (noClassesYet(c) || !c.percent.isFinite()) null else "${c.percent.coerceIn(0.0, 100.0).roundToInt()}"
+internal fun displayedPercent(c: AttendanceCourse): Double? =
+    if (noClassesYet(c)) null
+    else c.reportedPercent?.takeIf { it.isFinite() } ?: c.percent.takeIf { it.isFinite() }
+
+/** True when [displayedPercent] is the app's computed figure, not ERP's print. */
+internal fun isComputedPercent(c: AttendanceCourse): Boolean =
+    displayedPercent(c) != null && c.reportedPercent?.isFinite() != true
 
 /**
- * Ring fill in 0..1; a non-finite or out-of-range percent never reaches the
- * indicator raw, and no counted class ([noClassesYet]) is an empty ring —
- * never a partial arc around the "–" from a corrupt nonzero percent. Shared
- * by the pill, the class sheet's box and the watch list.
+ * Percent digits at the figure's own precision, or null when absent (the
+ * surfaces print "–"). An ERP-printed percent keeps ERP's precision
+ * (89.23% stays "89.23", never rounded to "89"; trailing zeros ERP did not
+ * print are not invented, so 85.0 reads "85") — the same reading as the
+ * attendance feature's percentLabel, which features cannot share. The
+ * computed fallback is a whole percent; [percentLabel] marks it estimated.
+ * Either figure clamps to 0–100 like the ring: a drifted 140 / -5 must not
+ * print as "140%" / "-5%" beside a ring that shows 100% / 0%.
+ */
+internal fun percentDigits(c: AttendanceCourse): String? {
+    val value = displayedPercent(c)?.coerceIn(0.0, 100.0) ?: return null
+    if (isComputedPercent(c)) return "${value.roundToInt()}"
+    val hundredths = (value * 100).roundToInt()
+    val whole = hundredths / 100
+    val fraction = hundredths % 100
+    return when {
+        fraction == 0 -> "$whole"
+        fraction % 10 == 0 -> "$whole.${fraction / 10}"
+        else -> "$whole.${fraction.toString().padStart(2, '0')}"
+    }
+}
+
+/**
+ * The pill/watch percent as printed: ERP's figure verbatim ("89.23%"), the
+ * computed figure labelled as the estimate it is ("85% est."), or "–" when
+ * neither exists. A computed percent must never sit in ERP's place unmarked.
+ */
+internal fun percentLabel(c: AttendanceCourse): String =
+    percentDigits(c)?.let { if (isComputedPercent(c)) "$it% est." else "$it%" } ?: "–"
+
+/**
+ * Ring fill in 0..1 from the same figure [percentLabel] prints; a non-finite
+ * or out-of-range percent never reaches the indicator raw, and no counted
+ * class ([noClassesYet]) is an empty ring — never a partial arc around the
+ * "–" from a corrupt nonzero percent.
  */
 internal fun progressFraction(c: AttendanceCourse): Float =
-    if (noClassesYet(c) || !c.percent.isFinite()) 0f else (c.percent / 100).toFloat().coerceIn(0f, 1f)
+    displayedPercent(c)?.let { (it / 100).toFloat().coerceIn(0f, 1f) } ?: 0f
 
 @Composable
 @ReadOnlyComposable
@@ -68,17 +105,24 @@ fun skipHint(c: AttendanceCourse): String = when {
 fun AttendancePill(record: AttendanceCourse, modifier: Modifier = Modifier, hint: Boolean = true) {
     val tone = toneOf(record)
     val noClasses = noClassesYet(record)
-    // No counted class has no percentage: "–", never the producer's placeholder 0%.
-    val percent = percentDigits(record)?.let { "$it%" } ?: "–"
+    // ERP's figure verbatim, a computed figure labelled "est.", or "–" when
+    // neither exists — never the producer's placeholder 0%.
+    val percent = percentLabel(record)
+    // Spoken form of the same figure: "89.23% attendance", or the computed
+    // one named as estimated rather than read out as "85% est. attendance".
+    val spoken = percentDigits(record)?.let {
+        if (isComputedPercent(record)) "$it% attendance, estimated" else "$it% attendance"
+    }
     // Debarred is a status, not skip advice: it shows even with skip advice off.
     val skips = hint && (record.debarred || Settings.current.effectiveSkipAdvice())
     Row(
         modifier.clearAndSetSemantics {
             contentDescription = when {
                 record.debarred && noClasses -> "Debarred, no classes yet"
-                record.debarred -> "$percent attendance, debarred"
+                record.debarred -> spoken?.let { "$it, debarred" } ?: "Debarred"
                 noClasses -> "No classes yet"
-                else -> "$percent attendance${if (skips) ", ${skipHint(record)}" else ""}"
+                spoken == null -> "Attendance percentage unavailable${if (skips) ", ${skipHint(record)}" else ""}"
+                else -> "$spoken${if (skips) ", ${skipHint(record)}" else ""}"
             }
         },
         horizontalArrangement = Arrangement.spacedBy(6.dp),

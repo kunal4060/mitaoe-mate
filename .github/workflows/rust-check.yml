@@ -57,6 +57,10 @@ jobs:
           bash ../scripts/ci-annotate.sh check-domain cargo check --locked -p vmate-domain -p vtop-analytics
           bash ../scripts/ci-annotate.sh check-core cargo check --locked -p vmate-core --no-default-features
           bash ../scripts/ci-annotate.sh check-client cargo check --locked -p vtop-client --no-default-features
+          # erp-client default features pull no HTTP stack (the phone brings
+          # OkHttp via FFI); reqwest/test-util ride its dev-dependency
+          # self-reference, so the isolated clippy/test leg below covers them.
+          bash ../scripts/ci-annotate.sh check-erp-client cargo check --locked -p erp-client --no-default-features
           bash ../scripts/ci-annotate.sh check-proof cargo check --locked -p vtop-proof --no-default-features
           bash ../scripts/ci-annotate.sh check-server cargo check --locked -p vmate-server --no-default-features
           bash ../scripts/ci-annotate.sh check-ffi cargo check --locked -p vmate-ffi --no-default-features
@@ -102,14 +106,16 @@ jobs:
         run: bash ../../scripts/ci-annotate.sh erp-test cargo test --locked
   isolated:
     # Workspace members, also checked on their own for isolated signal:
-    # public-web data + MCP skeleton.
+    # public-web data + MCP server + ERP transport client. (mmate-mcp was
+    # already here; erp-client previously rode only the --workspace job,
+    # so a legacy-crate failure could mask its clippy/test signal.)
     name: ${{ matrix.crate }} (isolated check)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        crate: [public-proto, mmate-mcp]
+        crate: [public-proto, mmate-mcp, erp-client]
     defaults:
       run:
         working-directory: rust/${{ matrix.crate }}
@@ -132,7 +138,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           # Workspace members: lockfile/target are at rust/, not in the
-          # member dir. key: both matrix legs share job id "isolated", so
+          # member dir. key: all matrix legs share job id "isolated", so
           # without it they would race on one cache entry.
           workspaces: rust
           key: ${{ matrix.crate }}
